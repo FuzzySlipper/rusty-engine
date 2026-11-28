@@ -456,6 +456,15 @@ engine.Animation.SetSplatAppearance(new(townsman, Vector3.One, 0, 0.5f, default,
 - **Light floor.** `LightFloor` (0 to 1) keeps that share of the baked
   colour however dark the light. At 0 the scene's ambient light is the
   floor.
+- **Wrap.** `DiffuseWrap` (0 to 1) lets each light's diffuse reach that
+  cosine past the terminator, falling off smoothly, as light reaches into
+  skin and cloth: `(n·l + w) / (1 + w)`. A torch beside a painted face then
+  shades it softly instead of cutting it in half with black; highlights
+  keep the plain cosine. 0.6 suits the painted characters.
+- **Material.** With `Material`, each Gaussian's occlusion, roughness and
+  metalness come from its `_ALBEDO` alpha byte (the high nibble occlusion,
+  0 enclosed to 15 open; bits 3 to 1 roughness; bit 0 metal). Without it
+  they are 1, 1 and 0.
 - **Normals.** With `_NORMAL` the asset's normals light him, and his
   clothes shade as smooth forms. Without it, each Gaussian's shortest axis
   stands in, pointing away from the centre of the Gaussians its heaviest
@@ -503,6 +512,33 @@ itself is a few hundredths of a millisecond. The web SDK's relighting cost
 Use `Splats` for a few close figures and `Ellipsoids` for crowds. A
 software adapter casts `Splats` as ellipsoids, and `GpuReadout.splats`
 says so (`refused_casters`). Splat figures receive shadows only when lit.
+
+## Hybrid base mesh
+
+A figure can carry a skinned triangle mesh beside its splats, on the same
+skin: a `TRIANGLES` primitive marked `extras.splatBaseMesh = true`, with a
+material of its own. Unlike a [core](#the-core) it is a full surface,
+textured and lit as any mesh, and it widens the figure's bounds. It draws
+as part of the opaque world, casts as any mesh does (so leave the figure's
+`ShadowCaster` at `None`), and takes the figure's colour multiplier.
+
+The splats draw over it. Rusty Dagger's characters use it as a backdrop:
+the splats lead at every distance, and the mesh, trimmed inside them,
+fills only what they leave open (a see-through cloth, a thin hood from a
+high view) and gives the figure a solid shadow.
+
+- **Surface bias.** `SurfaceBias` (0 to 0.5 m) pulls the splats' depth
+  test and occlusion toward the camera, so splats a little in front of
+  or behind their mesh still draw over it. Anything else within that
+  distance in front of the figure is drawn through too.
+- **Close up.** Within `CloseNear` metres the bias is `CloseBias`, easing
+  back to `SurfaceBias` by `CloseFar`: near the camera the splats cover
+  their mesh wholly (a hood brim the mesh holds more solid than the paint).
+- **Distance fade.** `FadeNear` and `FadeFar` fade the splats out over the
+  mesh, and past `FadeFar` they are not drawn at all; the shadow pass
+  ignores the fade. A figure without a base mesh vanishes past `FadeFar`.
+- **Pixel grid.** The mesh is not on the grid: on a gridded figure the
+  splats draw in blocks over a smooth mesh.
 
 ## How it draws
 

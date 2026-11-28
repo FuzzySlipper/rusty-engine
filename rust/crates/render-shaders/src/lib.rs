@@ -455,8 +455,9 @@ const PRODUCT_DISPLACES_NORMAL: u32 = 1 << 29;
 const PRODUCT_FLAGS: u32 = PRODUCT_CASTS | PRODUCT_DISPLACES | PRODUCT_DISPLACES_NORMAL;
 
 /// Shader defs a product keyword may not take.
-const RESERVED_DEFS: [&str; 7] = [
+const RESERVED_DEFS: [&str; 8] = [
     "DECALS",
+    "DIFFUSE_WRAP",
     "SCENE_COLOR",
     "PRODUCT_SHADER",
     "PRODUCT_CASTS",
@@ -872,6 +873,11 @@ impl Shaders {
         }
         let (path, source) = entry.source();
         let mut defs = features.defs();
+        // A lit splat run's light wraps past the terminator by its run's
+        // amount (`splat_light.wgsl`).
+        if matches!(entry, Entry::SplatLight) {
+            defs.insert("DIFFUSE_WRAP".to_string(), ShaderDefValue::Bool(true));
+        }
         if !self.decals {
             defs.remove("DECALS");
         }

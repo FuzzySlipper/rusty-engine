@@ -314,6 +314,13 @@ fn probe_light(position: vec3<f32>, normal: vec3<f32>, reflected: vec3<f32>, wan
     return result;
 }
 
+// How far a light's diffuse reaches past the terminator (`splat_light.wgsl`
+// sets it from its run; `SplatAppearance::diffuse_wrap`): a surface turned
+// up to this cosine away still takes some, falling off smoothly.
+#ifdef DIFFUSE_WRAP
+var<private> diffuse_wrap: f32;
+#endif
+
 fn add_light(
     index: u32,
     f0: vec3<f32>,
@@ -364,7 +371,11 @@ fn add_light(
                     attenuation = attenuation * smoothstep(light.extra.x, light.extra.y, angle);
                 }
             }
+#ifdef DIFFUSE_WRAP
+            let facing = clamp((dot(normal, direction) + diffuse_wrap) / (1.0 + diffuse_wrap), 0.0, 1.0);
+#else
             let facing = clamp(dot(normal, direction), 0.0, 1.0);
+#endif
             // A light that cannot reach the fragment needs no shadow lookup.
             let shadow = u32(light.extra.w);
             if shadow > 0u && attenuation * facing > 0.0 {
@@ -393,7 +404,13 @@ fn add_light(
             }
             let incident = color * attenuation * facing;
             *irradiance += incident;
+#ifdef DIFFUSE_WRAP
+            // Only the diffuse wraps: a highlight needs the light in front.
+            let lit = color * attenuation * clamp(dot(normal, direction), 0.0, 1.0);
+            *specular += lit * brdf_ggx(direction, view, normal, roughness, f0);
+#else
             *specular += incident * brdf_ggx(direction, view, normal, roughness, f0);
+#endif
         }
 }
 

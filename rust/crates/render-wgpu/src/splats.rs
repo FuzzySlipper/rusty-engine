@@ -305,8 +305,8 @@ pub(crate) struct SplatInstance {
     /// Its pixel grid: it draws in a run of its own.
     pub grid: Option<SplatGrid>,
     /// Lit by the world's lights (`SplatAppearance::lighting`), with its
-    /// light floor and shadow offset: it draws in runs of lit instances
-    /// with both the same.
+    /// light floor and diffuse wrap: it draws in runs of lit instances with
+    /// both the same.
     pub light: Option<(f32, f32)>,
     /// How it casts into shadow layers, when it casts.
     pub caster: Option<render_model::SplatShadowCaster>,
@@ -345,7 +345,7 @@ pub(crate) struct SplatRun<'a> {
     pub read_after: bool,
     /// Its one instance's pixel grid, with the instance's world bounds.
     pub grid: Option<(&'a SplatGrid, Aabb)>,
-    /// Lit, with its instances' light floor and shadow offset.
+    /// Lit, with its instances' light floor and diffuse wrap.
     pub light: Option<(f32, f32)>,
 }
 
@@ -1565,8 +1565,8 @@ impl Splats {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
             let normal_target = if finish.lit() { 1.0 } else { 0.0 };
-            let (floor, shadow_offset) = run.light.unwrap_or((0.0, 0.0));
-            for value in [cutoff, floor, normal_target, shadow_offset] {
+            let (floor, wrap) = run.light.unwrap_or((0.0, 0.0));
+            for value in [cutoff, floor, normal_target, wrap] {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
             let viewport = target.viewport;
@@ -3471,7 +3471,8 @@ mod tests {
 
     /// `splats.wgsl` `octahedral`, on the CPU.
     fn from_octahedral(word: u32) -> Vec3 {
-        let unpack = |bits: u32| ((((bits & 0xfff) << 20) as i32 >> 20) as f32 / 2047.0).clamp(-1.0, 1.0);
+        let unpack =
+            |bits: u32| ((((bits & 0xfff) << 20) as i32 >> 20) as f32 / 2047.0).clamp(-1.0, 1.0);
         let (x, y) = (unpack(word), unpack(word >> 12));
         let mut n = Vec3::new(x, y, 1.0 - x.abs() - y.abs());
         if n.z < 0.0 {

@@ -1215,7 +1215,7 @@ impl Renderer {
                     .animated
                     .get(&handle)
                     .map(|instance| &instance.parameters);
-                for (mesh, index_count, material, slot, core) in animated_parts {
+                for (mesh, index_count, material, slot, core, base) in animated_parts {
                     let (color, emission) = match &material {
                         // A splat core: its vertex colours scaled by the
                         // splat multiplier, in linear light.
@@ -1233,6 +1233,12 @@ impl Renderer {
                         },
                         _ => ([1.0; 4], [0.0; 3]),
                     };
+                    // A hybrid figure's base mesh takes its splat colour
+                    // multiplier, as its splats do.
+                    let mut color = color;
+                    for (channel, scale) in color.iter_mut().zip(base.unwrap_or([1.0; 3])) {
+                        *channel *= scale;
+                    }
                     let mut row = PartRow::new(color, emission);
                     row.fade = crate::tables::ANIMATED_PART_FADE;
                     part_cores.resize(parts.len(), false);

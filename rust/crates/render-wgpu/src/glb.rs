@@ -35,6 +35,9 @@ pub struct GlbPrimitive {
     /// For a splat figure's matte inset core (`extras.splatCore`), drawn
     /// opaque inside its splats: what it draws lit.
     pub core: Option<GlbCore>,
+    /// A hybrid splat figure's base mesh (`extras.splatBaseMesh`): it takes
+    /// the figure's splat colour multiplier.
+    pub base: bool,
 }
 
 /// A splat figure's core as a lit figure draws it: `_ALBEDO`, decoded to
@@ -320,6 +323,9 @@ pub(crate) fn decode(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String>
                 indices,
                 material: primitive.material().index(),
                 core: decode_core(&primitive, data)?,
+                base: extras(&primitive).is_some_and(|extras| {
+                    extras.get("splatBaseMesh").and_then(|base| base.as_bool()) == Some(true)
+                }),
             });
         }
         meshes.push(primitives);
@@ -832,6 +838,7 @@ mod tests {
             indices: vec![0, 1, 2, 0, 2, 3],
             material: None,
             core: None,
+            base: false,
         };
         for tangent in generated_tangents(&quad([0.0, 1.0, 1.0, 0.0]), 0).unwrap() {
             assert!(

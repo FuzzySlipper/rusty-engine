@@ -936,6 +936,12 @@ impl Renderer {
             .iter()
             .flatten()
             .any(|primitive| primitive.core.is_some());
+        let based = asset
+            .model
+            .meshes
+            .iter()
+            .flatten()
+            .any(|primitive| primitive.base);
         let Some(NodeKind::AnimatedMesh(descriptor)) =
             self.tables.nodes.get(&handle).map(|node| &node.kind)
         else {
@@ -949,7 +955,8 @@ impl Renderer {
                 appearance.shadow_caster == render_model::SplatShadowCaster::Core,
             )
         };
-        if !cored || (looked(before) == looked(now) && before.multiplier == now.multiplier) {
+        let recoloured = before.multiplier != now.multiplier;
+        if !(cored && (looked(before) != looked(now) || recoloured) || based && recoloured) {
             return;
         }
         if let Some(instance) = self.tables.animated.get_mut(&handle) {
@@ -1791,9 +1798,9 @@ impl Renderer {
                 continue;
             }
             let depth_sq = ((bounds.min + bounds.max) * 0.5).distance_squared(eye);
-            // One distance curve: the splats prominent close up (opacity
-            // boosted, weight above 1), their own through the middle, fading
-            // out over the base mesh far off (weight below 1).
+            // One distance curve: the splats over their own base mesh close
+            // up (the close bias), as they are through the middle, fading out
+            // over it far off (weight below 1).
             if apply_fade {
                 if let Some(a) = appearance {
                     let dist = depth_sq.sqrt();
@@ -1808,10 +1815,8 @@ impl Renderer {
                         }
                         weight = 1.0 - smooth((dist - a.fade_near) / (a.fade_far - a.fade_near));
                     } else if a.close_far > a.close_near && dist < a.close_far {
-                        let near = 1.0 - smooth((dist - a.close_near) / (a.close_far - a.close_near));
-                        if a.close_boost > 1.0 {
-                            weight = 1.0 + (a.close_boost - 1.0) * near;
-                        }
+                        let near =
+                            1.0 - smooth((dist - a.close_near) / (a.close_far - a.close_near));
                         if a.close_bias > 0.0 {
                             for draw in &mut sets {
                                 draw.surface_bias += (a.close_bias - draw.surface_bias) * near;
@@ -1841,7 +1846,7 @@ impl Renderer {
                 .map(|_| instance.slot);
             let light = appearance
                 .filter(|appearance| appearance.lighting == render_model::SplatLighting::Lit)
-                .map(|appearance| (appearance.light_floor, appearance.shadow_offset));
+                .map(|appearance| (appearance.light_floor, appearance.diffuse_wrap));
             let casts = match &node.kind {
                 NodeKind::AnimatedMesh(descriptor) => descriptor.shadow_casting.is_cast(),
                 _ => false,
@@ -2101,9 +2106,10 @@ impl Renderer {
     /// the materials it names, defined or not, are noted in `used`. A
     /// primitive whose mesh is not uploaded (skinned joints without
     /// weights) draws nothing.
-    /// Each part: its mesh, index count, material and material slot, and
-    /// for a splat core the colour multiplier it draws with and whether it
-    /// casts (`SplatShadowCaster::Core`).
+    /// Each part: its mesh, index count, material and material slot, for a
+    /// splat core the colour multiplier it draws with and whether it casts
+    /// (`SplatShadowCaster::Core`), and for a hybrid figure's base mesh the
+    /// colour multiplier its material's colour takes.
     pub(crate) fn animated_parts(
         &mut self,
         handle: RenderHandle,
@@ -2224,6 +2230,7 @@ impl Renderer {
                     material,
                     slot,
                     core.map(|_| (multiplier, core_casts)),
+                    primitive.base.then_some(multiplier),
                 ));
                 part_nodes.push(node_index);
             }
@@ -2711,6 +2718,7 @@ pub(crate) type AnimatedPart = (
     MaterialRef,
     Option<u16>,
     Option<([f32; 3], bool)>,
+    Option<[f32; 3]>,
 );
 
 /// Set in a rigid core's primitive index (`AnimatedAssetRow::rigid`,

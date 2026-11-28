@@ -6389,12 +6389,11 @@ impl RuntimeAppearanceBridge {
             fade_near: request.fade_near,
             fade_far: request.fade_far,
             surface_bias: request.surface_bias,
-            material: false,
-            close_boost: 0.0,
-            close_near: 0.0,
-            close_far: 0.0,
-            close_bias: 0.0,
-            shadow_offset: 0.0,
+            material: request.material,
+            close_near: request.close_near,
+            close_far: request.close_far,
+            close_bias: request.close_bias,
+            diffuse_wrap: request.diffuse_wrap,
         };
         if let Some(refusal) = appearance.refusal() {
             return Err(CsharpEngineServicesError::new(
@@ -16164,6 +16163,11 @@ fn shade(surface: Surface) -> vec4<f32> {
             fade_near: 0.0,
             fade_far: 0.0,
             surface_bias: 0.0,
+            close_near: 0.0,
+            close_far: 0.0,
+            close_bias: 0.0,
+            material: false,
+            diffuse_wrap: 0.0,
         };
         for refused in [
             splat(-1.0),
@@ -16194,6 +16198,19 @@ fn shade(surface: Surface) -> vec4<f32> {
             },
             NativeSplatAppearanceRequest {
                 surface_bias: -0.01,
+                ..splat(1.0)
+            },
+            NativeSplatAppearanceRequest {
+                surface_bias: 0.6,
+                ..splat(1.0)
+            },
+            NativeSplatAppearanceRequest {
+                close_near: 1.2,
+                close_far: 1.0,
+                ..splat(1.0)
+            },
+            NativeSplatAppearanceRequest {
+                diffuse_wrap: 1.5,
                 ..splat(1.0)
             },
         ] {

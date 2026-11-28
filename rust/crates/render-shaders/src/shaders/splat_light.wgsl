@@ -9,7 +9,7 @@
 // snapped to its palette. Its vertex stage is `splats.wgsl` `vs_composite`.
 
 #import rusty::view::frame
-#import rusty::lighting::standard_radiance
+#import rusty::lighting::{standard_radiance, diffuse_wrap}
 #import rusty::types::REACTIVE_OVERLAY
 #import rusty::splat_layer::{layer, surface_layer, grid, srgb_to_linear, linear_to_srgb, normal_at, material_at, facing_normal, block_sums, snapped}
 
@@ -36,8 +36,8 @@ fn world_normal(view: vec3<f32>) -> vec3<f32> {
 // `color` (linear, the baked colour as albedo) lit at `position` facing
 // `normal`, kept at least the floor's share of itself.
 fn lit(color: vec3<f32>, normal: vec3<f32>, position: vec3<f32>, material: vec3<f32>) -> vec3<f32> {
-    // The shadow offset (`cutoff.w`) stands the lookup out along the normal.
-    let radiance = standard_radiance(color, normal, position + normal * grid.cutoff.w, material.y, material.z, material.x);
+    diffuse_wrap = grid.cutoff.w;
+    let radiance = standard_radiance(color, normal, position, material.y, material.z, material.x);
     return max(radiance, color * grid.cutoff.y);
 }
 

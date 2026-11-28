@@ -753,6 +753,7 @@ mod tests {
             indices: Vec::new(),
             material: None,
             core: None,
+            base: false,
         };
         for _ in 0..count {
             primitive

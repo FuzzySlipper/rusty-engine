@@ -1584,29 +1584,28 @@ pub struct SplatAppearance {
     /// metal. Off: occlusion 1, roughness 1, not metal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub material: bool,
-    /// Splat prominence close up (#11211 experiment): within `close_near`
-    /// metres each Gaussian's opacity a becomes 1 - (1 - a)^`close_boost`,
-    /// easing back to its own by `close_far`, so near a co-located base
-    /// mesh the splats cover it wholly and carry the detail. A boost of 1 or
-    /// less is off.
-    #[serde(default, skip_serializing_if = "is_zero_f32")]
-    pub close_boost: f32,
+    /// Close up (#11211): within `close_near` metres the surface bias is
+    /// `close_bias`, easing back to `surface_bias` by `close_far`, so near
+    /// the camera the splats draw over their own base mesh, which only fills
+    /// what they leave open. `close_far` at or below `close_near` is off.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub close_near: f32,
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub close_far: f32,
-    /// The surface bias within `close_near`, eased to `surface_bias` by
-    /// `close_far` (0 keeps `surface_bias`): close up the splats draw over
-    /// their own base mesh, which only fills what they leave open.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub close_bias: f32,
-    /// A lit figure's shadow lookups stand this many metres out along its
-    /// splats' normal (#11211 experiment), so a base mesh's small features
-    /// (nose, lips) don't stamp shadows on the painted surface while large
-    /// ones (a hood, an arm) still shade it.
+    /// A lit figure's diffuse light wraps this far past the terminator, 0
+    /// to 1: each light reaches a surface turned up to this cosine away
+    /// from it, falling off smoothly, as light reaches into skin and cloth.
+    /// 0 is the plain cosine.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
-    pub shadow_offset: f32,
+    pub diffuse_wrap: f32,
 }
+
+/// The most a splat surface bias or close bias pulls the splats toward the
+/// camera, in metres: further, they would draw through whatever stands in
+/// front of the figure.
+pub const SPLAT_SURFACE_BIAS_MAX: f32 = 0.5;
 
 /// The most Gaussian groups one splat instance tints at once.
 pub const SPLAT_GROUP_TINTS_MAX: usize = 8;
@@ -1716,11 +1715,10 @@ impl Default for SplatAppearance {
             fade_far: 0.0,
             surface_bias: 0.0,
             material: false,
-            close_boost: 0.0,
             close_near: 0.0,
             close_far: 0.0,
             close_bias: 0.0,
-            shadow_offset: 0.0,
+            diffuse_wrap: 0.0,
         }
     }
 }
@@ -1768,6 +1766,9 @@ impl SplatAppearance {
         if !(0.0..=1.0).contains(&self.light_floor) {
             return Some("a splat light floor is from 0 to 1");
         }
+        if !(0.0..=1.0).contains(&self.diffuse_wrap) {
+            return Some("a splat diffuse wrap is from 0 to 1");
+        }
         if !(self.fade_near.is_finite()
             && self.fade_near >= 0.0
             && self.fade_far.is_finite()
@@ -1776,17 +1777,18 @@ impl SplatAppearance {
         {
             return Some("a splat distance fade takes finite non-negative near and far metres, with far above near (or 0 to disable)");
         }
-        if !(self.surface_bias.is_finite() && self.surface_bias >= 0.0) {
-            return Some("a splat surface bias is finite and not negative");
-        }
-        if self.close_boost > 1.0
-            && !(self.close_boost.is_finite()
-                && self.close_near.is_finite()
-                && self.close_far.is_finite()
-                && self.close_near >= 0.0
-                && self.close_far > self.close_near)
+        if !((0.0..=SPLAT_SURFACE_BIAS_MAX).contains(&self.surface_bias)
+            && (0.0..=SPLAT_SURFACE_BIAS_MAX).contains(&self.close_bias))
         {
-            return Some("a splat close boost takes finite near and far metres, far above near");
+            return Some("a splat surface bias and close bias are from 0 to 0.5 metres");
+        }
+        if !(self.close_near.is_finite()
+            && self.close_near >= 0.0
+            && self.close_far.is_finite()
+            && self.close_far >= 0.0)
+            || (self.close_far > 0.0 && self.close_far <= self.close_near)
+        {
+            return Some("a splat close curve takes finite non-negative near and far metres, with far above near (or 0 to disable)");
         }
         None
     }

@@ -9,7 +9,9 @@ mod support;
 use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::RendererOptions;
-use support::splat_glb::{cards_glb, splat_glb, splat_glb_with_core, Card, Core, Gaussian};
+use support::splat_glb::{
+    cards_glb, splat_glb, splat_glb_with_base, splat_glb_with_core, Card, Core, Gaussian,
+};
 use support::*;
 
 /// Admit a splat GLB and hold its runtime resource.
@@ -792,6 +794,47 @@ fn a_lit_splat_takes_the_suns_light_at_its_normal_down_to_its_floor() {
         gridded([0.0, 0.0, 1.0]),
         [byte(0.05), byte(0.02), byte(0.01)],
         1,
+    );
+}
+
+/// A lit figure's diffuse light wraps past the terminator by its diffuse
+/// wrap: a flat Gaussian turned a little away from the sun takes none of it
+/// with no wrap, some with one, and less than when it faces the sun.
+#[test]
+fn a_lit_splat_takes_light_past_its_terminator_by_its_diffuse_wrap() {
+    let options = RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    };
+    let render = |wrap, sun| {
+        let mut harness = Harness::new(options);
+        lit_disc(&mut harness, true, 0.0, sun, None);
+        harness.apply(vec![RenderDiff::SetSplatAppearance {
+            handle: RenderHandle::new(1),
+            appearance: SplatAppearance {
+                lighting: SplatLighting::Lit,
+                diffuse_wrap: wrap,
+                ..SplatAppearance::default()
+            },
+        }]);
+        at(&harness.render(&front()).1, CENTRE)
+    };
+    // The sun 17 degrees past the disc's edge-on.
+    let past = [-0.954, 0.0, 0.3];
+    let plain = render(0.0, past);
+    let wrapped = render(0.6, past);
+    let facing = render(0.6, [0.0, 0.0, -1.0]);
+    assert!(
+        luminance(plain) <= 6,
+        "unwrapped past the terminator: {plain:?}"
+    );
+    assert!(
+        luminance(wrapped) > luminance(plain) + 30,
+        "wrapped {wrapped:?}, plain {plain:?}"
+    );
+    assert!(
+        luminance(facing) > luminance(wrapped) + 60,
+        "facing {facing:?}, wrapped {wrapped:?}"
     );
 }
 
@@ -1940,6 +1983,48 @@ fn a_core_seals_a_translucent_figure_unlit_and_lit() {
     assert!(
         sealed[2] - sealed[0] > open[2] - open[0] + 10,
         "the blue core shows through, lit: {sealed:?} against {open:?}"
+    );
+}
+
+/// A hybrid figure's base mesh draws its own material and takes the
+/// figure's splat multiplier, as its splats do: halving blue halves the
+/// blue of the mesh where no Gaussian covers it.
+#[test]
+fn a_base_mesh_takes_the_splat_multiplier() {
+    // The one Gaussian stands aside, so the centre shows the mesh alone.
+    let figure = [Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255])];
+    let render = |multiplier| {
+        let mut harness = Harness::new(RendererOptions::default());
+        let asset = admit(
+            &mut harness,
+            "based",
+            splat_glb_with_base(&figure, blue_core()),
+        );
+        harness.apply(vec![
+            RenderDiff::DefineAnimatedMesh {
+                asset: asset.clone(),
+            },
+            splat_instance(1, &asset, [0.0, 0.0, -3.0]),
+            RenderDiff::SetSplatAppearance {
+                handle: RenderHandle::new(1),
+                appearance: SplatAppearance {
+                    multiplier,
+                    ..SplatAppearance::default()
+                },
+            },
+        ]);
+        at(&harness.render(&front()).1, CENTRE)
+    };
+    let plain = render([1.0; 3]);
+    let halved = render([1.0, 1.0, 0.5]);
+    assert!(plain[2] > plain[0] + 40, "the mesh's own blue: {plain:?}");
+    assert!(
+        halved[2] < plain[2] - 20,
+        "halved {halved:?}, plain {plain:?}"
+    );
+    assert!(
+        (halved[0] - plain[0]).abs() <= 3 && (halved[1] - plain[1]).abs() <= 3,
+        "halved {halved:?}, plain {plain:?}"
     );
 }
 

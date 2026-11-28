@@ -245,8 +245,24 @@ pub struct NativeSplatAppearanceRequest {
     pub fade_far: f32,
     /// Metres to pull splat depth testing and Hi-Z occlusion forward toward
     /// the camera in view space so surface splats sit cleanly over a
-    /// full-surface base mesh without Z-fighting; 0 disables the bias.
+    /// full-surface base mesh without Z-fighting; 0 disables the bias. At
+    /// most 0.5.
     pub surface_bias: f32,
+    /// Close up: within `close_near` metres of the camera the surface bias
+    /// is `close_bias` (at most 0.5), easing back to `surface_bias` by
+    /// `close_far`, so near the camera the splats draw over their own base
+    /// mesh, which only fills what they leave open. `close_far` 0 is off.
+    pub close_near: f32,
+    pub close_far: f32,
+    pub close_bias: f32,
+    /// Lit: each Gaussian's occlusion, roughness and metalness come from its
+    /// `_ALBEDO` alpha byte (the high nibble occlusion, bits 3..1 roughness,
+    /// bit 0 metal); otherwise occlusion 1, roughness 1, no metal.
+    pub material: bool,
+    /// Lit: how far each light's diffuse reaches past the terminator, 0 to
+    /// 1, falling off smoothly as light reaches into skin and cloth; 0 is
+    /// the plain cosine.
+    pub diffuse_wrap: f32,
 }
 
 /// Tints one Gaussian group of an animation instance's splats

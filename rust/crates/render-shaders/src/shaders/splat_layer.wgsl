@@ -16,7 +16,7 @@
 // and its palette's colours; `rect` the blocks it covers (x0, y0, x1, y1,
 // the far edges exclusive). `cutoff`: x the share of a block the figure
 // must cover; y a lit run's light floor; z 1 when its normal is in the
-// normal target rather than the surface. For a lit run: `viewport` the
+// normal target rather than the surface; w a lit run's diffuse wrap. For a lit run: `viewport` the
 // view's (x, y, width, height in target pixels) and `view_to_world` the
 // view's rotation (rows of view space to world). `colours` holds each
 // palette colour as its linear value, then its sRGB one.

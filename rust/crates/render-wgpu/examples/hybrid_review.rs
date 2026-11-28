@@ -9,7 +9,7 @@
 //!     [--frames N --fps F --from T] [--views NAME:AROUND:PITCH:DIST:AIM,...]
 //!     [--lit FLOOR] [--caster none|splats|ellipsoids|core]
 //!     [--mesh-casts on|off] [--fade NEAR,FAR] [--bias METRES] [--pixel N] [--fov DEG] [--material]
-//!     [--close BOOST,NEAR,FAR] [--close-bias METRES] [--shadow-offset METRES] [--dolly DIST0,DIST1,AIM0,AIM1]
+//!     [--close NEAR,FAR] [--close-bias METRES] [--wrap W] [--tint R,G,B] [--dolly DIST0,DIST1,AIM0,AIM1]
 //! ```
 //!
 //! - Views look at the pelvis (plus AIM metres up) from DIST metres,
@@ -55,9 +55,10 @@ struct Arguments {
     pixel: u32,
     fov: f64,
     material: bool,
-    close: [f32; 3],
+    close: [f32; 2],
     close_bias: f32,
-    shadow_offset: f32,
+    wrap: f32,
+    tint: [f32; 3],
     dolly: Option<[f64; 4]>,
 }
 
@@ -101,9 +102,10 @@ fn arguments() -> Result<Arguments, String> {
         pixel: 0,
         fov: 40.0,
         material: false,
-        close: [0.0; 3],
+        close: [0.0; 2],
         close_bias: 0.0,
-        shadow_offset: 0.0,
+        wrap: 0.0,
+        tint: [1.0; 3],
         dolly: None,
     };
     let (mut frames, mut fps, mut from) = (None::<u32>, 30.0, 0.0);
@@ -116,7 +118,10 @@ fn arguments() -> Result<Arguments, String> {
             "--size" => {
                 let text = value()?;
                 let (w, h) = text.split_once('x').ok_or("--size is WxH")?;
-                a.size = (w.parse().map_err(|_| "--size")?, h.parse().map_err(|_| "--size")?);
+                a.size = (
+                    w.parse().map_err(|_| "--size")?,
+                    h.parse().map_err(|_| "--size")?,
+                );
             }
             "--light" => a.light = value()?,
             "--clip-pack" => a.clip_pack = Some(value()?.into()),
@@ -155,20 +160,36 @@ fn arguments() -> Result<Arguments, String> {
             "--fade" => {
                 let text = value()?;
                 let (n, f) = text.split_once(',').ok_or("--fade is NEAR,FAR")?;
-                a.fade = [n.parse().map_err(|_| "--fade")?, f.parse().map_err(|_| "--fade")?];
+                a.fade = [
+                    n.parse().map_err(|_| "--fade")?,
+                    f.parse().map_err(|_| "--fade")?,
+                ];
             }
             "--bias" => a.bias = value()?.parse().map_err(|_| "--bias")?,
             "--pixel" => a.pixel = value()?.parse().map_err(|_| "--pixel")?,
             "--fov" => a.fov = value()?.parse().map_err(|_| "--fov")?,
             "--material" => a.material = true,
             "--close-bias" => a.close_bias = value()?.parse().map_err(|_| "--close-bias")?,
-            "--shadow-offset" => a.shadow_offset = value()?.parse().map_err(|_| "--shadow-offset")?,
+            "--wrap" => a.wrap = value()?.parse().map_err(|_| "--wrap")?,
+            "--tint" => {
+                let v: Vec<f32> = value()?
+                    .split(',')
+                    .map(|x| x.parse().map_err(|_| "--tint"))
+                    .collect::<Result<_, _>>()?;
+                a.tint = [v[0], v[1], v[2]];
+            }
             "--close" => {
-                let v: Vec<f32> = value()?.split(',').map(|x| x.parse().map_err(|_| "--close")).collect::<Result<_, _>>()?;
-                a.close = [v[0], v[1], v[2]];
+                let v: Vec<f32> = value()?
+                    .split(',')
+                    .map(|x| x.parse().map_err(|_| "--close"))
+                    .collect::<Result<_, _>>()?;
+                a.close = [v[0], v[1]];
             }
             "--dolly" => {
-                let v: Vec<f64> = value()?.split(',').map(|x| x.parse().map_err(|_| "--dolly")).collect::<Result<_, _>>()?;
+                let v: Vec<f64> = value()?
+                    .split(',')
+                    .map(|x| x.parse().map_err(|_| "--dolly"))
+                    .collect::<Result<_, _>>()?;
                 a.dolly = Some([v[0], v[1], v[2], v[3]]);
             }
             other => return Err(format!("unknown flag {other}")),
@@ -184,8 +205,14 @@ fn arguments() -> Result<Arguments, String> {
 }
 
 fn admit(path: &std::path::Path, bytes: &[u8]) -> AnimatedMeshAsset {
-    let name = path.file_name().map_or("asset.glb".into(), |n| n.to_string_lossy().into_owned());
-    let imported = import_animated_glb_asset(&SourceUri::RelativePath(name.clone()), bytes, &ImportContext::default());
+    let name = path
+        .file_name()
+        .map_or("asset.glb".into(), |n| n.to_string_lossy().into_owned());
+    let imported = import_animated_glb_asset(
+        &SourceUri::RelativePath(name.clone()),
+        bytes,
+        &ImportContext::default(),
+    );
     imported
         .assets
         .unwrap_or_else(|| panic!("{name} is not admitted: {:?}", imported.diagnostics))
@@ -406,11 +433,11 @@ fn main() {
                     fade_far: a.fade[1],
                     surface_bias: a.bias,
                     material: a.material,
-                    close_boost: a.close[0],
-                    close_near: a.close[1],
-                    close_far: a.close[2],
+                    close_near: a.close[0],
+                    close_far: a.close[1],
                     close_bias: a.close_bias,
-                    shadow_offset: a.shadow_offset,
+                    diffuse_wrap: a.wrap,
+                    multiplier: a.tint,
                     ..SplatAppearance::default()
                 },
                 splat_groups: Vec::new(),
@@ -437,7 +464,10 @@ fn main() {
         let index = rig_index("pelvis")
             .or_else(|| rig_index("mixamorig:Hips"))
             .expect("a pelvis joint");
-        let reading = harness.poses.joints(RenderHandle::new(FIGURE)).expect("posed");
+        let reading = harness
+            .poses
+            .joints(RenderHandle::new(FIGURE))
+            .expect("posed");
         let [x, y, z] = reading.latest.joints[index].world.translation;
         [f64::from(x), f64::from(y), f64::from(z)]
     };
@@ -483,7 +513,12 @@ fn main() {
         box_mesh([-0.04, -0.06, -0.04], [0.04, 0.06, 0.04], |_| 0),
         "material/flame",
     ));
-    scene.push(instance(90, None, "mesh/floor", transform(feet, 0.0, [1.0; 3])));
+    scene.push(instance(
+        90,
+        None,
+        "mesh/floor",
+        transform(feet, 0.0, [1.0; 3]),
+    ));
     scene.push(instance(
         91,
         None,
@@ -497,7 +532,12 @@ fn main() {
         transform([feet[0] - 1.9, 0.0, feet[2]], 0.0, [1.0; 3]),
     ));
     for (index, t) in torches.iter().enumerate() {
-        scene.push(instance(95 + index as u64, None, "mesh/flame", transform(*t, 0.0, [1.0; 3])));
+        scene.push(instance(
+            95 + index as u64,
+            None,
+            "mesh/flame",
+            transform(*t, 0.0, [1.0; 3]),
+        ));
     }
     harness.apply(scene);
 
@@ -509,14 +549,23 @@ fn main() {
         }
         // A dolly moves every view from one distance and aim to another over
         // the frames, eased.
-        let along = if a.times.len() > 1 { frame as f64 / (a.times.len() - 1) as f64 } else { 0.0 };
+        let along = if a.times.len() > 1 {
+            frame as f64 / (a.times.len() - 1) as f64
+        } else {
+            0.0
+        };
         let eased = along * along * (3.0 - 2.0 * along);
         for view in &a.views {
             let (distance, aim) = match a.dolly {
                 Some([d0, d1, a0, a1]) => (d0 + (d1 - d0) * eased, a0 + (a1 - a0) * eased),
                 None => (view.distance, view.aim),
             };
-            let view = View { name: view.name.clone(), distance, aim, ..*view };
+            let view = View {
+                name: view.name.clone(),
+                distance,
+                aim,
+                ..*view
+            };
             let target = [centre[0], centre[1] + view.aim, centre[2]];
             let (around, tilt) = (view.around.to_radians(), view.pitch.to_radians());
             let position = [
