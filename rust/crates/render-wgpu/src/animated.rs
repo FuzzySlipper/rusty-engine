@@ -2793,6 +2793,10 @@ pub fn joint_nodes(model: &GlbModel) -> HashMap<String, usize> {
 /// How a view draws `set` of `asset`, which GLB node `glb_node` draws, for
 /// `instance` at `world`: a skinned set moves by its skin's joints in the
 /// instance's pose, a rigid one by its node.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one splat set's draw description"
+)]
 fn splat_draw(
     instance: &AnimatedInstance,
     asset: &AnimatedAssetRow,
