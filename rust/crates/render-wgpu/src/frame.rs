@@ -4587,6 +4587,7 @@ impl Renderer {
                                 read_after: read_after || followed,
                                 grid: first.grid.as_ref().map(|grid| (grid, first.bounds)),
                                 light: first.light,
+                                base: crate::animated::base_draws(&self.tables, first),
                             }
                         })
                         .collect();

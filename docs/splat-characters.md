@@ -537,8 +537,13 @@ high view) and gives the figure a solid shadow.
 - **Distance fade.** `FadeNear` and `FadeFar` fade the splats out over the
   mesh, and past `FadeFar` they are not drawn at all; the shadow pass
   ignores the fade. A figure without a base mesh vanishes past `FadeFar`.
-- **Pixel grid.** The mesh is not on the grid: on a gridded figure the
-  splats draw in blocks over a smooth mesh.
+- **Pixel grid.** On a gridded figure the mesh is on the grid with its
+  splats: it draws into the figure's own layer before them, with its
+  colour, colour texture, occlusion map, roughness and metalness, and the
+  blocks average mesh and splats alike (unlit, it draws its colour as it
+  is, as the splats do). It then casts through the splat casters' pass,
+  whatever the figure's `ShadowCaster`, while the figure casts. It is
+  not one of the world's parts there, so ray-traced light does not see it.
 
 ## How it draws
 

@@ -2028,6 +2028,150 @@ fn a_base_mesh_takes_the_splat_multiplier() {
     );
 }
 
+/// On a pixel grid a hybrid figure's base mesh draws in its blocks, not as
+/// a part beside them: every block over the mesh's edge is one colour, the
+/// blocks inside it the mesh's blue though no Gaussian covers them, and what
+/// stands in front still hides it pixel by pixel.
+#[test]
+fn a_gridded_base_mesh_draws_in_the_figures_blocks() {
+    const SIDE: u32 = 4;
+    // The one Gaussian stands aside; the mesh is 0.8 m square at 3.05 m,
+    // about 41 pixels across about the view's centre.
+    let figure = [Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255])];
+    let mut harness = Harness::new(RendererOptions::default());
+    let asset = admit(
+        &mut harness,
+        "gridded-base",
+        splat_glb_with_base(&figure, blue_core()),
+    );
+    // A thin white box in front, its right edge 10 pixels left of centre,
+    // inside a block.
+    let edge = -10.5 * 2.0 / focal();
+    harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                unlit: true,
+                ..material("material/box", [1.0; 4], None)
+            },
+        },
+        static_mesh(
+            "mesh/box",
+            box_mesh([-2.0, -0.05, -0.01], [edge, 0.05, 0.01], |_| 0),
+            "material/box",
+        ),
+        instance(
+            10,
+            None,
+            "mesh/box",
+            transform([0.0, 0.0, -2.0], 0.0, [1.0; 3]),
+        ),
+        RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        },
+        splat_instance(1, &asset, [0.0, 0.0, -3.0]),
+    ]);
+    // Smooth first, so the grid takes the base mesh from its parts.
+    harness.render(&front());
+    harness.apply(vec![RenderDiff::SetSplatAppearance {
+        handle: RenderHandle::new(1),
+        appearance: SplatAppearance {
+            pixel_grid: SIDE,
+            pixel_coverage: 0.5,
+            ..SplatAppearance::default()
+        },
+    }]);
+    let rgba = harness.render(&front()).1;
+    let (cx, cy) = CENTRE;
+    // Blocks clear of the box, from well inside the mesh to past its edge.
+    for block_y in (cy - 6 * SIDE..cy + 7 * SIDE).step_by(SIDE as usize) {
+        for block_x in (cx - 2 * SIDE..cx + 7 * SIDE).step_by(SIDE as usize) {
+            let first = at(&rgba, (block_x, block_y));
+            for x in block_x..block_x + SIDE {
+                for y in block_y..block_y + SIDE {
+                    assert_eq!(
+                        at(&rgba, (x, y)),
+                        first,
+                        "block ({block_x}, {block_y}) at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+    let inside = at(&rgba, (cx + 1, cy + SIDE + 1));
+    assert!(
+        inside[2] > inside[0] + 40 && inside[2] > inside[1] + 40,
+        "the mesh's blue in its blocks: {inside:?}"
+    );
+    // The box where it stands, the mesh's block beside it.
+    assert_eq!(at(&rgba, (cx - 12, cy)), [255, 255, 255], "the box");
+    assert_eq!(at(&rgba, (cx - 10, cy)), inside, "the block beside it");
+}
+
+/// On a pixel grid a hybrid figure's base mesh still casts, through the
+/// splat casters' pass: flat a metre over the floor, the sun slanting past
+/// it, it darkens the floor where the Gaussians alone cast nothing.
+#[test]
+fn a_gridded_base_mesh_casts() {
+    let options = RendererOptions {
+        default_world_lights: false,
+        shadows: true,
+        ..RendererOptions::default()
+    };
+    // A faint, tiny Gaussian: the shadow is the base mesh's.
+    let figure = [Gaussian::round([0.0; 3], 0.005, [200, 200, 200, 8])];
+    let view = camera([1.0, 4.0, 0.0], 0.0, -89.9);
+    let floor_at = |based: bool| {
+        let mut harness = Harness::new(options);
+        let bytes = if based {
+            splat_glb_with_base(&figure, blue_core())
+        } else {
+            splat_glb(&figure, [0.0; 3])
+        };
+        let asset = admit(&mut harness, &format!("gridded-caster-{based}"), bytes);
+        let turn = std::f32::consts::FRAC_PI_4;
+        let mut create = splat_instance(1, &asset, [0.0, 1.0, 0.0]);
+        if let RenderDiff::CreateAnimatedMeshInstance { instance, .. } = &mut create {
+            instance.transform.rotation = [turn.sin(), 0.0, 0.0, turn.cos()];
+            instance.splat.pixel_grid = 4;
+            instance.splat.pixel_coverage = 0.5;
+            instance.splat.shadow_caster = SplatShadowCaster::None;
+        }
+        harness.apply(vec![
+            RenderDiff::DefineAnimatedMesh { asset },
+            create,
+            RenderDiff::CreateLight {
+                handle: RenderHandle::new(20),
+                parent: None,
+                light: LightDescriptor::Directional {
+                    color: [1.0; 3],
+                    intensity: 3.0,
+                    enabled: true,
+                    direction: [1.0, -1.0, 0.05],
+                    range: None,
+                    shadow_intent: LightShadowIntent::Requested,
+                    shadow: Default::default(),
+                },
+            },
+            RenderDiff::DefineMaterial {
+                material: material("material/floor", [0.6, 0.6, 0.6, 1.0], None),
+            },
+            static_mesh(
+                "mesh/floor",
+                box_mesh([-5.0, -0.1, -5.0], [5.0, 0.0, 5.0], |_| 0),
+                "material/floor",
+            ),
+            instance(30, None, "mesh/floor", transform([0.0; 3], 0.0, [1.0; 3])),
+        ]);
+        luminance(at(&harness.render(&view).1, CENTRE))
+    };
+    let open = floor_at(false);
+    let under = floor_at(true);
+    assert!(
+        open > under + 100,
+        "open {open}, under the base mesh {under}"
+    );
+}
+
 /// A core is opaque and writes the depth: a Gaussian behind it inside the
 /// figure is hidden, and the core draws its colour times the multiplier.
 #[test]

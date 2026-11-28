@@ -941,6 +941,11 @@ impl Renderer {
                 Entry::SplatCards,
                 Features::default(),
             )),
+            pipelines::standard(layouts.shaders.module(
+                device,
+                Entry::SplatBase,
+                Features::default(),
+            )),
             &layouts.frame,
         );
         let volumetric_fog = volumetric_fog::VolumetricFog::new(

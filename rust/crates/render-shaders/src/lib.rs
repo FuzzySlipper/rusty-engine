@@ -549,6 +549,9 @@ pub enum Entry {
     /// Splat characters casting into a shadow layer: their Gaussians or an
     /// ellipsoid per joint (`splat_caster.wgsl`).
     SplatCaster,
+    /// A hybrid splat figure's base mesh on a pixel grid, drawn into its
+    /// run's layer under its Gaussians (`splat_base.wgsl`).
+    SplatBase,
     /// Animated instances' skinned primitives posed from their joint
     /// palettes (`skin.wgsl`, compute).
     Skin,
@@ -627,6 +630,10 @@ impl Entry {
             Self::SplatLight => (
                 "shaders/splat_light.wgsl",
                 include_str!("shaders/splat_light.wgsl"),
+            ),
+            Self::SplatBase => (
+                "shaders/splat_base.wgsl",
+                include_str!("shaders/splat_base.wgsl"),
             ),
             Self::SplatCaster => (
                 "shaders/splat_caster.wgsl",
@@ -1104,6 +1111,7 @@ mod tests {
             Entry::SplatCards,
             Entry::SplatLight,
             Entry::SplatCaster,
+            Entry::SplatBase,
             Entry::Skin,
         ] {
             compose_case(&mut shaders, entry, Features::default());

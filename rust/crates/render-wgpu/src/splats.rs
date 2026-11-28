@@ -42,7 +42,11 @@
 //! over the blocks its bounds project to (`splats.wgsl` `grid_block`): each
 //! block the layer's coverage-weighted average in display space, snapped
 //! to its palette, at the layer's depth there, tested pixel by pixel
-//! against the world's.
+//! against the world's. A hybrid figure's base mesh (`glb::GlbPrimitive::base`)
+//! is drawn into the same layer first, writing a depth of the layer's own
+//! that its Gaussians are tested against, as the world's depth tests them
+//! smooth (`splat_base.wgsl`): its blocks average mesh and Gaussians alike,
+//! and it casts through the splat casters' pass.
 //!
 //! **Lighting.** A lit instance (`SplatAppearance::lighting`) draws in runs
 //! of lit instances. Its projection turns each Gaussian's normal (the
@@ -313,6 +317,39 @@ pub(crate) struct SplatInstance {
     /// For cards, its asset's slot: it draws in runs of that asset's
     /// instances, which share an atlas.
     pub cards: Option<u32>,
+    /// On a pixel grid, its base meshes: they draw in its layer, and cast
+    /// while it casts.
+    pub base: Vec<BaseMesh>,
+    /// Whether it casts into shadow layers (`ShadowCasting`).
+    pub casts: bool,
+}
+
+/// A gridded hybrid figure's base mesh (`glb::GlbPrimitive::base`): its
+/// primitive, skinned in its instance by GLB node and primitive index or
+/// rigid in its asset by GLB mesh and primitive index, the material it
+/// names, the figure's colour multiplier and its placing.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BaseMesh {
+    pub skinned: bool,
+    pub key: (u32, u32),
+    pub material: Option<String>,
+    pub multiplier: [f32; 3],
+    pub model: Mat4,
+}
+
+/// A base mesh as a layer or a shadow layer draws it.
+pub(crate) struct BaseDraw<'a> {
+    pub mesh: &'a crate::tables::GpuMesh,
+    pub model: Mat4,
+    /// Linear: the material's colour and texture tint times the multiplier.
+    pub color: [f32; 3],
+    /// The material's colour texture, when it names one that is defined.
+    pub texture: Option<(&'a wgpu::TextureView, &'a wgpu::Sampler)>,
+    pub roughness: f32,
+    pub metalness: f32,
+    /// Its occlusion map, when it names one that is defined: the texture,
+    /// its strength, and whether it packs roughness and metalness.
+    pub occlusion: Option<((&'a wgpu::TextureView, &'a wgpu::Sampler), f32, bool)>,
 }
 
 /// A set by its asset's slot and its index among the asset's sets.
@@ -347,6 +384,8 @@ pub(crate) struct SplatRun<'a> {
     pub grid: Option<(&'a SplatGrid, Aabb)>,
     /// Lit, with its instances' light floor and diffuse wrap.
     pub light: Option<(f32, f32)>,
+    /// Its one gridded instance's base meshes.
+    pub base: Vec<BaseDraw<'a>>,
 }
 
 /// How a run's layer is composited.
@@ -355,8 +394,13 @@ enum Finish {
     /// Smooth, writing the depth and motion its surface kept, if it kept them.
     Smooth { surface: bool, lit: bool },
     /// On a pixel grid: its blocks, inside the scissor rectangle
-    /// (x, y, width, height in target pixels).
-    Grid { scissor: [u32; 4], lit: bool },
+    /// (x, y, width, height in target pixels); `based` when base meshes
+    /// draw in its layer.
+    Grid {
+        scissor: [u32; 4],
+        lit: bool,
+        based: bool,
+    },
     /// On a pixel grid wholly outside the viewport: nothing.
     Off,
 }
@@ -384,6 +428,12 @@ impl Finish {
     /// its pixels is tested as the block draws.
     fn tested(&self) -> bool {
         matches!(self, Self::Smooth { .. })
+    }
+
+    /// Whether the run's Gaussians are tested against a depth: the world's,
+    /// or the base meshes' in its layer.
+    fn depth_tested(&self) -> bool {
+        matches!(self, Self::Smooth { .. } | Self::Grid { based: true, .. })
     }
 }
 
@@ -531,6 +581,8 @@ pub(crate) struct LayerCasters<'a> {
     pub splats: Vec<(&'a SplatSet, &'a SplatDraw)>,
     /// The sets cast as ellipsoids.
     pub ellipsoids: Vec<(&'a SplatSet, &'a SplatDraw)>,
+    /// Gridded hybrid figures' base meshes.
+    pub meshes: Vec<BaseDraw<'a>>,
 }
 
 /// What one shadow layer's splat instances cast this frame.
@@ -543,6 +595,9 @@ struct CasterLayer {
     total: u32,
     /// Its rows of the ellipsoid buffer.
     ellipsoids: std::ops::Range<u32>,
+    /// Each base mesh it casts: its vertices, its indices and their count,
+    /// and its row of the ellipsoid buffer (its placing).
+    meshes: Vec<(crate::tables::VertexStream, wgpu::Buffer, u32, u32)>,
 }
 
 /// Splat instances casting into shadow layers: their projection parameters
@@ -581,6 +636,21 @@ impl Casters {
             pipelines: None,
         }
     }
+}
+
+/// A base mesh's uniform (`splat_base.wgsl` `Base`): three matrices, its
+/// colour and its material.
+const BASE_BYTES: u64 = 3 * 64 + 2 * 16;
+/// Its slot, at the uniform offset alignment every adapter allows.
+const BASE_SLOT: u64 = 256;
+
+fn base_buffer(device: &wgpu::Device, slots: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("render-wgpu splat bases"),
+        size: slots * BASE_SLOT,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 fn ellipsoid_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
@@ -633,6 +703,13 @@ struct Pipelines {
     atlas_layout: wgpu::BindGroupLayout,
     card_draw_pipeline_layout: wgpu::PipelineLayout,
     atlas_sampler: wgpu::Sampler,
+    /// `splat_base.wgsl`: a gridded hybrid figure's base meshes, their
+    /// group (the placing and material, the colour texture, its sampler),
+    /// and the texture an untextured one binds, unread.
+    base_module: wgpu::ShaderModule,
+    base_layout: wgpu::BindGroupLayout,
+    base_pipeline_layout: wgpu::PipelineLayout,
+    base_blank: wgpu::TextureView,
     project: wgpu::ComputePipeline,
     project_card: wgpu::ComputePipeline,
     sort_count: wgpu::ComputePipeline,
@@ -687,6 +764,8 @@ struct Layer {
     /// Its run's parameters (`splat_layer.wgsl` `Grid`).
     grid: wgpu::Buffer,
     group: wgpu::BindGroup,
+    /// A gridded run's base meshes' depth, made when one has them.
+    base_depth: Option<wgpu::TextureView>,
 }
 
 pub(crate) struct Splats {
@@ -708,6 +787,12 @@ pub(crate) struct Splats {
     /// when it keeps its surface whether that holds motion, whether the run
     /// is lit, and whether it is cards.
     draws: HashMap<(u32, bool, Option<bool>, bool, bool), wgpu::RenderPipeline>,
+    /// Base meshes' draws, by samples, whether the layer keeps its surface,
+    /// whether that holds more than depth, and whether the run is lit.
+    bases: HashMap<(u32, bool, bool, bool), wgpu::RenderPipeline>,
+    /// Each base mesh's placing and material, a `BASE_SLOT` apiece.
+    base_uniforms: wgpu::Buffer,
+    base_slots: u64,
     /// How each of the view's runs is composited.
     finishes: Vec<Finish>,
     /// The viewport the view's runs were drawn for, which a grid's scissor
@@ -747,6 +832,7 @@ impl Splats {
         module: wgpu::ShaderModule,
         light_module: wgpu::ShaderModule,
         cards_module: wgpu::ShaderModule,
+        base_module: wgpu::ShaderModule,
         frame_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let device = &gpu.device;
@@ -762,9 +848,16 @@ impl Splats {
                         })
                     })
             });
-        let pipelines = refusal
-            .is_none()
-            .then(|| Pipelines::new(device, module, light_module, cards_module, frame_layout));
+        let pipelines = refusal.is_none().then(|| {
+            Pipelines::new(
+                device,
+                module,
+                light_module,
+                cards_module,
+                base_module,
+                frame_layout,
+            )
+        });
         // An empty pyramid for projections that are not tested.
         let unoccluded = pipelines.as_ref().map(|pipelines| {
             let empty = crate::occlusion::no_pyramid(device, "render-wgpu splats unoccluded");
@@ -782,6 +875,9 @@ impl Splats {
             layers: Vec::new(),
             layers_used: 0,
             draws: HashMap::new(),
+            bases: HashMap::new(),
+            base_uniforms: base_buffer(device, 4),
+            base_slots: 4,
             finishes: Vec::new(),
             viewport: crate::frame::PixelRect::whole(1, 1),
             composites: HashMap::new(),
@@ -1031,6 +1127,16 @@ impl Splats {
                     }
                 }
                 out.ellipsoids = first..(rows.len() / ELLIPSOID_ROW_FLOATS) as u32;
+                for mesh in &layer.meshes {
+                    let row = (rows.len() / ELLIPSOID_ROW_FLOATS) as u32;
+                    rows.extend_from_slice(&mesh.model.to_cols_array());
+                    out.meshes.push((
+                        mesh.mesh.vertices.clone(),
+                        mesh.mesh.indices.clone(),
+                        mesh.mesh.cpu.indices.len() as u32,
+                        row,
+                    ));
+                }
             }
             self.casters.layers.push(out);
         }
@@ -1113,10 +1219,9 @@ impl Splats {
 
     /// Whether shadow layer `layer` takes splat casters this frame.
     pub fn casts_into(&self, layer: usize) -> bool {
-        self.casters
-            .layers
-            .get(layer)
-            .is_some_and(|layer| layer.total > 0 || !layer.ellipsoids.is_empty())
+        self.casters.layers.get(layer).is_some_and(|layer| {
+            layer.total > 0 || !layer.ellipsoids.is_empty() || !layer.meshes.is_empty()
+        })
     }
 
     /// Project shadow layer `layer`'s Gaussian casters for its light, before
@@ -1150,7 +1255,8 @@ impl Splats {
 
     /// Draw shadow layer `layer`'s splat casters into its pass, whose groups
     /// 0 and 2 the shadow pass bound: the Gaussians `project_casters`
-    /// projected, then the ellipsoids, each a `sphere`. Returns the draws.
+    /// projected, then the ellipsoids, each a `sphere`, then the base
+    /// meshes, placed as an ellipsoid is. Returns the draws.
     pub fn draw_casters(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1182,6 +1288,16 @@ impl Splats {
             pass.set_index_buffer(sphere.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..count, 0, layer.ellipsoids.clone());
             draws += 1;
+        }
+        if !layer.meshes.is_empty() {
+            pass.set_pipeline(ellipsoids);
+            pass.set_vertex_buffer(1, self.casters.ellipsoids.slice(..));
+            for (vertices, indices, count, row) in &layer.meshes {
+                pass.set_vertex_buffer(0, vertices.slice());
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, *row..*row + 1);
+                draws += 1;
+            }
         }
         draws
     }
@@ -1506,6 +1622,7 @@ impl Splats {
                                 (rect[3] - rect[1]) as u32,
                             ],
                             lit: run.light.is_some(),
+                            based: !run.base.is_empty(),
                         },
                         Some(GridPlacement::Off) => Finish::Off,
                         Some(GridPlacement::Smooth) | None => Finish::Smooth {
@@ -1524,7 +1641,7 @@ impl Splats {
             self.ensure_draw(
                 &gpu.device,
                 target.samples,
-                finish.tested(),
+                finish.depth_tested(),
                 finish.keeps_surface().then_some(motion),
                 finish.lit(),
                 atlas.is_some(),
@@ -1534,6 +1651,7 @@ impl Splats {
             let lit = finish.lit();
             self.layer(&gpu.device, index, target, motion || lit, lit);
         }
+        let base_groups = self.prepare_bases(gpu, splat_runs, target, motion);
         // The view's rotation, for a lit run's normals (view space to world).
         let view_to_world = [
             target.camera.view.x_axis.truncate(),
@@ -1816,7 +1934,7 @@ impl Splats {
             let kept = finish.keeps_surface();
             let draw = &self.draws[&(
                 target.samples,
-                finish.tested(),
+                finish.depth_tested(),
                 kept.then_some(motion),
                 finish.lit(),
                 atlas.is_some(),
@@ -1870,13 +1988,26 @@ impl Splats {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("render-wgpu splat layer"),
                 color_attachments: &attachments[..targets],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: target.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
+                // A gridded layer's base meshes write a depth of its own.
+                depth_stencil_attachment: Some(match (finish, &layer.base_depth) {
+                    (Finish::Grid { based: true, .. }, Some(depth)) => {
+                        wgpu::RenderPassDepthStencilAttachment {
+                            view: depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        }
+                    }
+                    _ => wgpu::RenderPassDepthStencilAttachment {
+                        view: target.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    },
                 }),
                 timestamp_writes: timer
                     .filter(|_| index + 1 == runs.len())
@@ -1892,6 +2023,18 @@ impl Splats {
                 0.0,
                 1.0,
             );
+            // The base meshes first, writing the depth the Gaussians are
+            // tested against.
+            if let Some(groups) = base_groups.get(index).filter(|groups| !groups.is_empty()) {
+                let lit = finish.lit();
+                pass.set_pipeline(&self.bases[&(target.samples, kept, motion || lit, lit)]);
+                for (base, group) in splat_runs[index].base.iter().zip(groups) {
+                    pass.set_bind_group(0, group, &[]);
+                    pass.set_vertex_buffer(0, base.mesh.vertex_slice());
+                    pass.set_index_buffer(base.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..base.mesh.cpu.indices.len() as u32, 0, 0..1);
+                }
+            }
             pass.set_pipeline(draw);
             pass.set_bind_group(0, &buffers.draw_group, &[]);
             if let Some(atlas) = atlas {
@@ -2183,6 +2326,201 @@ impl Splats {
     /// The layer's draw at `samples`, tested against the world's depth or
     /// not, keeping its surface, with or without motion, when `surface` is
     /// some.
+    /// Ready each run's base meshes to draw in its layer (none in a run
+    /// drawn nowhere): their pipeline, a gridded layer's depth, and each
+    /// mesh's uniform and group, by run.
+    fn prepare_bases(
+        &mut self,
+        gpu: &Gpu,
+        splat_runs: &[SplatRun<'_>],
+        target: &SplatTarget<'_>,
+        motion: bool,
+    ) -> Vec<Vec<wgpu::BindGroup>> {
+        let device = &gpu.device;
+        let drawn =
+            |run: &SplatRun<'_>, finish: &Finish| !run.base.is_empty() && *finish != Finish::Off;
+        let mut count = 0;
+        for (index, (run, finish)) in splat_runs.iter().zip(self.finishes.clone()).enumerate() {
+            if !drawn(run, &finish) {
+                continue;
+            }
+            count += run.base.len() as u64;
+            let lit = finish.lit();
+            self.ensure_base(
+                device,
+                target.samples,
+                finish.keeps_surface(),
+                motion || lit,
+                lit,
+            );
+            let layer = &mut self.layers[index];
+            if matches!(finish, Finish::Grid { .. }) && layer.base_depth.is_none() {
+                let (width, height, samples, ..) = layer.size;
+                layer.base_depth = Some(
+                    device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some("render-wgpu splat base depth"),
+                            size: wgpu::Extent3d {
+                                width,
+                                height,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: samples,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: DEPTH_FORMAT,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            view_formats: &[],
+                        })
+                        .create_view(&Default::default()),
+                );
+            }
+        }
+        if count == 0 {
+            return Vec::new();
+        }
+        if count > self.base_slots {
+            self.base_slots = count.next_power_of_two();
+            self.base_uniforms = base_buffer(device, self.base_slots);
+        }
+        let pipelines = self.pipelines.as_ref().expect("a device that draws splats");
+        let blank = (&pipelines.base_blank, &pipelines.atlas_sampler);
+        let mut bytes: Vec<u8> = Vec::with_capacity((count * BASE_SLOT) as usize);
+        let mut groups = Vec::with_capacity(splat_runs.len());
+        for (run, finish) in splat_runs.iter().zip(&self.finishes) {
+            let mut run_groups = Vec::new();
+            for base in run.base.iter().filter(|_| drawn(run, finish)) {
+                let offset = bytes.len() as u64;
+                for matrix in [target.camera.view_proj, target.camera.view, base.model] {
+                    bytes.extend(matrix.to_cols_array().iter().flat_map(|v| v.to_le_bytes()));
+                }
+                let [r, g, b] = base.color;
+                let textured = if base.texture.is_some() { 1.0 } else { 0.0 };
+                let (strength, packed) =
+                    base.occlusion.map_or((0.0, 0.0), |(_, strength, packed)| {
+                        (strength, if packed { 1.0 } else { 0.0 })
+                    });
+                for value in [
+                    r,
+                    g,
+                    b,
+                    textured,
+                    base.roughness,
+                    base.metalness,
+                    strength,
+                    packed,
+                ] {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                bytes.resize((offset + BASE_SLOT) as usize, 0);
+                let (view, sampler) = base.texture.unwrap_or(blank);
+                let (occlusion, occlusion_sampler) =
+                    base.occlusion.map_or(blank, |(texture, ..)| texture);
+                run_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("render-wgpu splat base"),
+                    layout: &pipelines.base_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &self.base_uniforms,
+                                offset,
+                                size: wgpu::BufferSize::new(BASE_BYTES),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(occlusion),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(occlusion_sampler),
+                        },
+                    ],
+                }));
+            }
+            groups.push(run_groups);
+        }
+        gpu.queue.write_buffer(&self.base_uniforms, 0, &bytes);
+        groups
+    }
+
+    /// A base mesh's draw into a layer that keeps its surface or not, wide
+    /// or not, lit or not: double-sided, opaque, writing its depth.
+    fn ensure_base(
+        &mut self,
+        device: &wgpu::Device,
+        samples: u32,
+        kept: bool,
+        wide: bool,
+        lit: bool,
+    ) {
+        let pipelines = self.pipelines.as_ref().expect("a device that draws splats");
+        self.bases
+            .entry((samples, kept, wide, lit))
+            .or_insert_with(|| {
+                let normal = kept && lit;
+                let solid = |format| wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                };
+                let targets = [
+                    Some(solid(LAYER_FORMAT)),
+                    kept.then(|| solid(surface_format(wide))),
+                    normal.then(|| solid(NORMAL_FORMAT)),
+                    normal.then(|| solid(MATERIAL_FORMAT)),
+                ];
+                let fragment = match (kept, lit) {
+                    (false, _) => "fs_base_colour",
+                    (true, false) => "fs_base",
+                    (true, true) => "fs_base_lit",
+                };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("render-wgpu splat base"),
+                    layout: Some(&pipelines.base_pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &pipelines.base_module,
+                        entry_point: Some("vs_base"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: (crate::pipelines::VERTEX_FLOATS * 4) as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &crate::pipelines::MESH_ATTRIBUTES,
+                        })],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &pipelines.base_module,
+                        entry_point: Some(fragment),
+                        compilation_options: Default::default(),
+                        targets: &targets[..1 + usize::from(kept) + 2 * usize::from(normal)],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            });
+    }
+
     fn ensure_draw(
         &mut self,
         device: &wgpu::Device,
@@ -2398,6 +2736,7 @@ impl Splats {
             material,
             grid,
             group,
+            base_depth: None,
         };
         if index < self.layers.len() {
             self.layers[index] = layer;
@@ -2459,6 +2798,7 @@ impl Pipelines {
         module: wgpu::ShaderModule,
         light_module: wgpu::ShaderModule,
         cards_module: wgpu::ShaderModule,
+        base_module: wgpu::ShaderModule,
         frame_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let storage = |binding: u32, read_only: bool, visibility: wgpu::ShaderStages| {
@@ -2653,6 +2993,74 @@ impl Pipelines {
         let compact_count = kernel(&compact_pipeline_layout, "cs_compact_count");
         let compact_scan = kernel(&compact_pipeline_layout, "cs_compact_scan");
         let compact_scatter = kernel(&compact_pipeline_layout, "cs_compact_scatter");
+        let base_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("render-wgpu splat base"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(BASE_BYTES),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let base_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("render-wgpu splat base"),
+            bind_group_layouts: &[Some(&base_layout)],
+            immediate_size: 0,
+        });
+        let base_blank = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("render-wgpu splat base untextured"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         Self {
             project_layout,
             gaussian_layout,
@@ -2669,6 +3077,10 @@ impl Pipelines {
             atlas_layout,
             card_draw_pipeline_layout,
             atlas_sampler,
+            base_module,
+            base_layout,
+            base_pipeline_layout,
+            base_blank,
             project,
             project_card,
             sort_count,
@@ -3552,11 +3964,23 @@ mod tests {
             render_shaders::Entry::SplatCards,
             render_shaders::Features::default(),
         ));
+        let base_module = crate::pipelines::standard(shaders.module(
+            device,
+            render_shaders::Entry::SplatBase,
+            render_shaders::Features::default(),
+        ));
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[],
         });
-        let mut splats = Splats::new(&gpu, module, light_module, cards_module, &frame_layout);
+        let mut splats = Splats::new(
+            &gpu,
+            module,
+            light_module,
+            cards_module,
+            base_module,
+            &frame_layout,
+        );
         if let Some(refusal) = &splats.refusal {
             panic!("splats refused on this adapter: {refusal}");
         }
@@ -3628,6 +4052,7 @@ mod tests {
                 read_after: false,
                 grid: None,
                 light: None,
+                base: Vec::new(),
             }],
             &SplatTarget {
                 depth: &depth,
