@@ -115,6 +115,7 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
             },
         }),
         deferred: false,
+        puppet: None,
     };
     let atlas = SpriteAtlasDescriptor {
         id: "sprite/sparks".to_string(),

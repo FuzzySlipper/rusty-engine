@@ -1,0 +1,23 @@
+[package]
+name = "render-puppet"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Only this crate may depend on Catchlight, and it alone outside render-wgpu
+# draws with wgpu and glam (scripts/dependency_boundary_check.py). Catchlight
+# is Patch's puppet-studio, ported to the Engine's wgpu and glam; its default
+# `backends` feature is off, so the Engine's wgpu features stay its own.
+catchlight-core = { git = "https://github.com/FuzzySlipper/puppet-studio", rev = "172c50d3a22f72677b91e78274860250048f9cfd" }
+catchlight-wgpu = { git = "https://github.com/FuzzySlipper/puppet-studio", rev = "172c50d3a22f72677b91e78274860250048f9cfd", default-features = false }
+catchlight-extension-animations = { git = "https://github.com/FuzzySlipper/puppet-studio", rev = "172c50d3a22f72677b91e78274860250048f9cfd" }
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"] }
+glam.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true
+# The backends render-wgpu builds with, for the test's own device.
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "gles", "wgsl"] }

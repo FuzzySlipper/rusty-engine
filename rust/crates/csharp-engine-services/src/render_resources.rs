@@ -102,6 +102,8 @@ pub enum CsharpRenderResourceKind {
     AnimationClipPack,
     Shader,
     StarCatalogue,
+    /// A Catchlight `.clm` puppet (`appearance/puppets.rs`).
+    Puppet,
 }
 
 impl CsharpRenderResource {
@@ -342,6 +344,24 @@ impl CsharpRenderResource {
             identity: format!("video-resource/{}", &content_hash["sha256:".len()..]),
             content_hash,
             path,
+            bytes,
+            texture: None,
+            animated_mesh: None,
+            model_surface: ModelSurfaceCell::default(),
+            pose_model: PoseModelCell::default(),
+        })
+    }
+
+    /// A Catchlight `.clm` puppet's bytes, which realizers read to draw its
+    /// textures; named by their SHA-256.
+    pub(crate) fn admit_puppet(bytes: ContentBytes) -> Result<Self, CsharpEngineServicesError> {
+        use sha2::Digest;
+        let digest = format!("{:x}", sha2::Sha256::digest(&bytes[..]));
+        Ok(Self {
+            kind: CsharpRenderResourceKind::Puppet,
+            identity: format!("puppet-resource/{digest}"),
+            content_hash: format!("sha256:{digest}"),
+            path: String::new(),
             bytes,
             texture: None,
             animated_mesh: None,
@@ -879,6 +899,12 @@ impl RenderResourceRegistry {
                     return Err(CsharpEngineServicesError::new(
                         "CSHARP_RENDER_RESOURCE_KIND",
                         "video resources are exposed by the Video service, not Appearance",
+                    ));
+                }
+                CsharpRenderResourceKind::Puppet => {
+                    return Err(CsharpEngineServicesError::new(
+                        "CSHARP_RENDER_RESOURCE_KIND",
+                        "puppet resources are exposed by the Puppets service, not Appearance",
                     ));
                 }
                 CsharpRenderResourceKind::AnimatedMesh => {

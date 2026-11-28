@@ -50,6 +50,8 @@ RENDER_WGPU_WORKSPACE_DEPENDENCIES = frozenset(
         "render-presentation",
         "render-shaders",
         "render-video",
+        # Catchlight puppet textures, a trial feature (#11213).
+        "render-puppet",
     }
 )
 # External crates that only the named workspace crates may depend on, so a
@@ -62,11 +64,13 @@ EXTERNAL_DEPENDENCY_OWNERS = {
     "symphonia": frozenset({"render-audio"}),
     "fontdue": frozenset({"render-wgpu"}),
     # The renderer's math, and the pose evaluator it shares with simulation.
-    "glam": frozenset({"render-wgpu", "animation-pose"}),
+    # render-puppet hands Catchlight its camera (a trial feature, #11213).
+    "glam": frozenset({"render-wgpu", "animation-pose", "render-puppet"}),
     # Shader composition and checking (render-shaders); wgpu's own naga.
     "naga": frozenset({"render-shaders", "render-wgpu"}),
     "naga_oil": frozenset({"render-shaders"}),
-    "wgpu": frozenset({"render-wgpu"}),
+    # render-puppet draws Catchlight puppets on a realizer's device (#11213).
+    "wgpu": frozenset({"render-wgpu", "render-puppet"}),
     "wgpu-core": frozenset({"render-wgpu"}),
     "wgpu-hal": frozenset({"render-wgpu"}),
     "wgpu-types": frozenset({"render-wgpu"}),
@@ -85,6 +89,10 @@ EXTERNAL_DEPENDENCY_OWNERS = {
     "ashpd": frozenset({"svc-host"}),
     "rfd": frozenset({"svc-host"}),
     # Video clips: WebM demux and VP9 decode (#8791).
+    # Catchlight .clm puppets, a trial feature (#11213).
+    "catchlight-core": frozenset({"render-puppet"}),
+    "catchlight-wgpu": frozenset({"render-puppet"}),
+    "catchlight-extension-animations": frozenset({"render-puppet"}),
     "matroska-demuxer": frozenset({"render-video"}),
     "rusty_vp9": frozenset({"render-video"}),
     # TypeScript declarations are generated only for the host's wire; the

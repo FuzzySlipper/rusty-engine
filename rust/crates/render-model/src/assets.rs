@@ -1016,6 +1016,10 @@ pub struct TextureDescriptor {
     /// draws once it is ready (`render_wgpu`'s deferred preparation).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
+    /// Drawn by each realizer from a Catchlight puppet in a pose, not
+    /// decoded from a payload (`render-puppet`, a trial feature).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub puppet: Option<crate::PuppetTextureSource>,
 }
 
 impl TextureDescriptor {
@@ -1078,6 +1082,7 @@ impl TextureDescriptor {
                 source: TexturePayloadSource::Resource { resource },
             }),
             deferred: false,
+            puppet: None,
         }
     }
 
@@ -1798,6 +1803,7 @@ mod tests {
                 },
             }),
             deferred: false,
+            puppet: None,
         };
         assert_eq!(texture.validate(), Ok(()));
 
@@ -1885,6 +1891,7 @@ mod tests {
                 },
             }),
             deferred: false,
+            puppet: None,
         };
         assert_eq!(descriptor.validate(), Ok(()));
 

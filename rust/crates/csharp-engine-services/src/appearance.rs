@@ -3,10 +3,12 @@ use crate::composition::{borrowed_slice, borrowed_utf8, CsharpEngineServicesErro
 mod animation_pose;
 mod deformed;
 mod parts_rigs;
+mod puppets;
 pub(crate) use deformed::DeformedShape;
 #[cfg(test)]
 pub(crate) use deformed::{material_for_test, show_for_test};
 pub(crate) use parts_rigs::api as parts_rigs_api;
+pub(crate) use puppets::api as puppets_api;
 mod model_surface;
 pub(crate) use animation_pose::evaluate_poses;
 pub(crate) use animation_pose::RagdollSource;
@@ -1466,6 +1468,7 @@ pub(crate) struct RuntimeAppearanceData {
     billboard_resources: HeldResources,
     emitter_resources: HeldResources,
     parts_rig_resources: HeldResources,
+    puppet_resources: HeldResources,
     sprite_atlases: BTreeMap<u64, RuntimeSpriteAtlas>,
     sprite_atlas_appearances: BTreeMap<u64, BTreeSet<u64>>,
     sprite_appearance_atlases: BTreeMap<u64, u64>,
@@ -1486,6 +1489,8 @@ pub(crate) struct RuntimeAppearanceData {
     pub(crate) poses: ::animation_pose::AnimatedScene,
     /// The parts rigs the Engine poses, and their players.
     pub(crate) parts_rigs: parts_rigs::PartsRigScene,
+    /// Catchlight puppets, a trial feature (`puppets.rs`).
+    pub(crate) puppets: puppets::PuppetScene,
     /// The animation instance on each product object.
     animation_objects: BTreeMap<u64, u64>,
     /// Animation instances on each appearance, with how many.
@@ -1976,6 +1981,7 @@ impl RuntimeAppearanceBridge {
             billboard_resources: HeldResources::default(),
             emitter_resources: HeldResources::default(),
             parts_rig_resources: HeldResources::default(),
+            puppet_resources: HeldResources::default(),
             sprite_atlases: BTreeMap::new(),
             sprite_atlas_appearances: BTreeMap::new(),
             sprite_appearance_atlases: BTreeMap::new(),
@@ -1990,6 +1996,7 @@ impl RuntimeAppearanceBridge {
             animation_instances: BTreeMap::new(),
             poses: Default::default(),
             parts_rigs: Default::default(),
+            puppets: Default::default(),
             animation_objects: BTreeMap::new(),
             appearance_animation_instances: BTreeMap::new(),
             animation_graphs: BTreeMap::new(),
@@ -4245,6 +4252,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         appearance: NativeAppearanceHandle,
     ) -> Result<(), CsharpEngineServicesError> {
+        self.puppet_appearance_in_use(appearance.value)?;
         let staged = self.staged_mut()?;
         if staged
             .state
@@ -4354,7 +4362,7 @@ impl RuntimeAppearanceBridge {
         }
         release_unowned_internal_resources(&mut staged.state);
         staged.reconcile_resources = true;
-        Ok(())
+        self.forget_puppet_appearance(appearance.value)
     }
 
     fn replace_primitive(
@@ -10540,6 +10548,7 @@ enum Holder {
     Billboard,
     Emitter,
     PartsRig,
+    Puppet,
 }
 
 /// The resources each holder of one kind holds.
@@ -10597,6 +10606,7 @@ impl RuntimeAppearanceData {
             Holder::Billboard => &mut self.billboard_resources,
             Holder::Emitter => &mut self.emitter_resources,
             Holder::PartsRig => &mut self.parts_rig_resources,
+            Holder::Puppet => &mut self.puppet_resources,
         };
         (held, &mut self.render_resources)
     }
@@ -10643,6 +10653,7 @@ fn resource_live_owner(state: &RuntimeAppearanceState, handle: u64) -> Option<&'
         (&state.billboard_resources, "billboard"),
         (&state.emitter_resources, "particle emitter"),
         (&state.parts_rig_resources, "parts rig"),
+        (&state.puppet_resources, "puppet"),
     ]
     .into_iter()
     .find_map(|(holders, owner)| holders.holds(handle).then_some(owner))

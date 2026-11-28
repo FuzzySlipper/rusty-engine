@@ -33,6 +33,7 @@ members = [
     "rust/crates/render-export",
     "rust/crates/render-stream",
     "rust/crates/render-video",
+    "rust/crates/render-puppet",
     "rust/crates/desktop-shell",
     "rust/crates/engine-spatial",
     "rust/crates/entity-state",

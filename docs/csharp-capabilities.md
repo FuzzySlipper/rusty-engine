@@ -51,6 +51,7 @@ to force a rerun.
 | `Graphics` | Create and update renderer-owned materials, meshes (inline meshes and their partitions created and cut off the update with `Deferred`, readable through `ReadResourcePreparation`, and carrying `ProductData`, four values per vertex a [product shader](lighting-and-sky.md#product-shaders) reads as `Surface.product_data`), atlas sprites, sprite batches, synchronized sprite playback, lights, and retained appearance state. Water materials (`MaterialRequest.Water`) tint by depth, foam at the shore, ripple by `NormalScale` with or without a normal map, and absorb and refract what shows through them (`AbsorptionColor`, `AbsorptionDistance`, `Refraction`; [water](lighting-and-sky.md#water)). |
 | `Presentation` | Publish presentation effects and diagnostic facts without creating another renderer, including retained ghost-plate captures. |
 | `PartsRigs` | Play rig-c 2D parts rigs read from product content and draw them as upright pieces in the world: views seen from headings (each reading draws the one its camera sees, mirrored where asked) on one clip time, clips on layered tracks with alpha, additive layers, crossfades and speed, skins, driven bone values, events and bone positions, one synthetic lighting dome across the figure, a screen-pixel grid with a palette, a pose rate, and placement in a viewport rectangle for live portraits ([parts rigs](parts-rigs.md)). |
+| `Puppets` | A trial feature: show Catchlight `.clm` puppets as sprites the Engine draws, one texture per appearance, with an embedded clip played looped or once and named params set over it ([Catchlight puppets](#catchlight-puppets-trial)). |
 | `Tween` | Play eased presentation offsets (timelines of hops, squash and stretch, punches, shakes, splines and tints) over published appearance objects, started part way, sought, and sampled or eased without an object, with completion and marker events ([appearance tweens](appearance-tweens.md)). |
 | `RenderOutput` | Capture offline images and export GLB from the retained appearance snapshot ([offline images](csharp-offline-images.md)). |
 | `Host` | Whether the product can end itself, and the request that ends it (a menu's Quit), in window output only ([quit](csharp-lifecycle.md#quit)); the platform's folder picker and runs of the product's declared tools, with their output and outcome, for a setup screen ([setup steps](csharp-product-project.md#setup-steps-choosing-a-folder-and-running-a-tool)). |
@@ -240,6 +241,71 @@ host, disposing 200,000 atlas sprites takes about eight times as long as
 end of a call checks and defines only the renderer resources it changed, so
 creating or disposing one content mesh per call stays the same cost however
 many are live.
+
+### Catchlight puppets (trial)
+
+`Puppets` is a trial feature, kept apart so it can be removed: Catchlight
+`.clm` puppets (2D/2.5D rigged characters from
+[puppet-studio](https://github.com/FuzzySlipper/puppet-studio)) shown as
+sprites. A product creates a puppet from a container's bytes, read from its
+content like any bundle entry, and makes appearances of it. Each appearance
+is an ordinary sprite appearance: published with `AppearanceFact` on any
+layer, placed in the viewport with `SetSpriteViewport`, disposed with
+`Appearance.Dispose`. The Engine draws each appearance's puppet into a
+texture of its own, at the size the request names, whenever its pose
+changes, and the sprite path shows that texture in every reading (the
+window, the stream, captures, snapshots and offline renders).
+
+```csharp
+PuppetResourceInfo hero = engine.Puppets.CreatePuppetResource(new(clmBytes));
+Appearance look = engine.Puppets.CreatePuppetAppearance(new PuppetAppearanceRequest(
+    hero.Resource, Vector2.Zero, new Vector2(-1.8f / 1200, 1.8f / 1200), // mirrored
+    BillboardMode.Cylindrical, SpriteSizeMode.World, SpriteDepthPolicy.Default,
+    new Color(1, 1, 1, 1), 832, 1024));
+PuppetPlayback playback = engine.Puppets.CreatePuppetPlayback(new(look, "idle", PuppetPlaybackLoopMode.Loop, 1));
+engine.Puppets.ControlPuppetPlayback(new(playback, PuppetPlaybackControl.Play, "attack", PuppetPlaybackLoopMode.Once, 1));
+engine.Puppets.SetPuppetParameter(new(look, "windup", 1));
+// In Update:
+PuppetPlaybackReadout readout = engine.Puppets.AdvancePuppetPlayback(new(playback));
+```
+
+- **The resource.** `CreatePuppetResource` reads the container and its
+  embedded `catchlight.animations` clips. `Bounds` (`x0, y0, width,
+  height`, puppet units, y up) is what the rest pose and every frame of every
+  clip draw. `ReadPuppetClips` and `ReadPuppetParameters` name its clips and
+  its params in the model's order. Disposing it is refused while an
+  appearance shows it.
+- **An appearance.** `Pivot` is the puppet-unit point that sits at the
+  object's origin, its ground anchor. `Scale` is metres (CSS pixels for a
+  `Pixel`-sized one) per puppet unit; a negative x mirrors the puppet. The
+  texture frames the bounds widened about their centre to its aspect, so the
+  anchor stays put whichever clip plays. The sprite is unlit and blended:
+  straight alpha whose transparent texels carry their figure's colour, so a
+  filtered edge shows no dark fringe, and a blended sprite writes no depth.
+- **Playback.** An appearance has at most one playback, and the product
+  advances it as it advances a `SpritePlayback`: `AdvancePuppetPlayback`
+  in `Update` steps it through the update's admitted facts (the fixed step
+  times the admitted step count) at `Speed` times the clip's rate. Outside
+  an update it is refused, and a second advance in one update does nothing.
+  `Loop` repeats the clip; `Once` plays to its last frame and holds it (the
+  advance and `ReadPuppetPlayback` report `Completed`). `Play` switches clip
+  from its first frame; `Pause`, `Resume` and `Stop` (back to the rest pose)
+  act on it. Disposing the playback stops it, and an appearance with a
+  playback refuses disposal.
+- **Params.** `SetPuppetParameter` holds a named param at a value; a playing
+  clip that keys the same param plays over it. Params are scalar.
+- **Cost.** A pose is drawn only on the steps it changed, by Catchlight's
+  own renderer on the drawing device into the appearance's texture, before
+  the frame's passes and never in them. Their GPU time is the `puppets`
+  pass in `gpu.passes`; `gpu.puppets` gives each puppet texture's id and
+  size, their texels together, how many the last frame drew and the CPU time
+  that took.
+- **Not in the trial.** Addons and equipment swaps, scene lighting and
+  shadows on puppets, seeking, and Catchlight's motion responses (spring
+  physics): a pose is a pure function of its param values.
+
+See `fixtures/csharp-puppets` for two heroes in the scene, facing and
+mirrored, and a portrait in the lower left of the viewport.
 
 ### Ghost-plate presentation
 

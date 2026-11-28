@@ -577,6 +577,7 @@ impl Renderer {
         self.propagate_transforms();
         self.realize_poses();
         self.advance_video();
+        self.puppets.draw(&self.gpu);
         self.report_pending_bounds();
         self.shadows_chosen = false;
         self.sky_captured = false;
