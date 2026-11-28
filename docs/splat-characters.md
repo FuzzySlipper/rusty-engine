@@ -535,8 +535,9 @@ high view) and gives the figure a solid shadow.
   back to `SurfaceBias` by `CloseFar`: near the camera the splats cover
   their mesh wholly (a hood brim the mesh holds more solid than the paint).
 - **Distance fade.** `FadeNear` and `FadeFar` fade the splats out over the
-  mesh, and past `FadeFar` they are not drawn at all; the shadow pass
-  ignores the fade. A figure without a base mesh vanishes past `FadeFar`.
+  mesh, and past `FadeFar` they are not drawn at all, gridded or not; the
+  shadow pass ignores the fade. A figure without a base mesh vanishes past
+  `FadeFar`.
 - **Pixel grid.** On a gridded figure the mesh is on the grid with its
   splats: it draws into the figure's own layer before them, with its
   colour, colour texture, occlusion map, roughness and metalness, and the

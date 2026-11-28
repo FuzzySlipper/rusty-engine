@@ -2107,6 +2107,56 @@ fn a_gridded_base_mesh_draws_in_the_figures_blocks() {
     assert_eq!(at(&rgba, (cx - 10, cy)), inside, "the block beside it");
 }
 
+/// A gridded hybrid figure fades its Gaussians out over its base mesh as a
+/// smooth one does: short of `fade_far` both draw, and past it the mesh
+/// still draws in its blocks while the Gaussians are gone.
+#[test]
+fn a_gridded_base_mesh_outlasts_the_splats_fade() {
+    // The one Gaussian stands aside; the mesh is at the view's centre.
+    let figure = [Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255])];
+    let render = |fade_far: f32| {
+        let mut harness = Harness::new(RendererOptions::default());
+        let asset = admit(
+            &mut harness,
+            "faded-base",
+            splat_glb_with_base(&figure, blue_core()),
+        );
+        harness.apply(vec![
+            RenderDiff::DefineAnimatedMesh {
+                asset: asset.clone(),
+            },
+            splat_instance(1, &asset, [0.0, 0.0, -3.0]),
+            RenderDiff::SetSplatAppearance {
+                handle: RenderHandle::new(1),
+                appearance: SplatAppearance {
+                    pixel_grid: 2,
+                    pixel_coverage: 0.5,
+                    fade_near: 1.0,
+                    fade_far,
+                    ..SplatAppearance::default()
+                },
+            },
+        ]);
+        harness.render(&front()).1
+    };
+    let background = at(&render(2.0), (4, 4));
+    let gaussian = ahead(0.8, 0.0, -3.0);
+    for (fade_far, splats) in [(40.0, true), (2.0, false)] {
+        let rgba = render(fade_far);
+        let mesh = at(&rgba, CENTRE);
+        assert!(
+            mesh[2] > mesh[0] + 40 && mesh[2] > mesh[1] + 40,
+            "the mesh's blue with fade_far {fade_far}: {mesh:?}"
+        );
+        let aside = at(&rgba, gaussian);
+        assert_eq!(
+            aside != background,
+            splats,
+            "the Gaussian with fade_far {fade_far}: {aside:?} against {background:?}"
+        );
+    }
+}
+
 /// On a pixel grid a hybrid figure's base mesh still casts, through the
 /// splat casters' pass: flat a metre over the floor, the sun slanting past
 /// it, it darkens the floor where the Gaussians alone cast nothing.

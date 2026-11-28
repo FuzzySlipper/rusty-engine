@@ -1834,7 +1834,10 @@ impl Renderer {
                     };
                     let mut weight = 1.0;
                     if a.fade_far > a.fade_near && dist > a.fade_near {
-                        if dist >= a.fade_far {
+                        // Past it the Gaussians are gone; a gridded figure's
+                        // base meshes still draw in its run, as a smooth
+                        // figure's do as parts.
+                        if dist >= a.fade_far && base.is_empty() {
                             continue;
                         }
                         weight = 1.0 - smooth((dist - a.fade_near) / (a.fade_far - a.fade_near));
