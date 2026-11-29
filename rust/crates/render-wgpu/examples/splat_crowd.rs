@@ -13,7 +13,9 @@
 //!     [--counts 1,8,16,32] [--size 1920x1080] [--warm 2] [--frames 240]
 //!     [--lights] [--lit FLOOR] [--caster splats|ellipsoids]
 //!     [--tint GROUP:RRGGBB --tinted N] [--distance METRES]
-//!     [--occlusion] [--wall] [--cpu-skinning]
+//!     [--occlusion] [--wall] [--cpu-skinning] [--samples N]
+//!     [--pixel N] [--coverage C] [--bias METRES] [--material] [--wrap W]
+//!     [--close NEAR,FAR] [--close-bias METRES] [--spacing METRES]
 //! ```
 //!
 //! - `--fit JOINT:K,A`: the clip's translation of `JOINT` becomes
@@ -43,6 +45,15 @@
 //!   for timing a mesh character against the splat bodies both ways. The
 //!   GLB may be a skinned triangle mesh without splats, and its own clips
 //!   may be its clip pack.
+//!
+//! - `--samples N`: the target's multisampling (1 by default).
+//! - `--pixel N`, `--coverage C`: the figures on a pixel grid of N output
+//!   pixels, a block drawn where the layer covers at least C of it.
+//! - `--bias`, `--material`, `--wrap`, `--close`, `--close-bias`: a hybrid
+//!   figure's lit appearance (`SplatAppearance`), as `hybrid_review` takes
+//!   them.
+//! - `--spacing METRES`: the distance between neighbouring figures (1.4 m
+//!   by default, as the web page's).
 //!
 //! Writes `crowd.json`: per count, each timed pass's median GPU time (over
 //! the last 120 frames; `world` spans the splats' passes, which run inside
@@ -96,6 +107,15 @@ struct Arguments {
     occlusion: bool,
     wall: bool,
     cpu_skinning: bool,
+    samples: u32,
+    pixel: u32,
+    coverage: f32,
+    bias: f32,
+    material: bool,
+    wrap: f32,
+    close: [f32; 2],
+    close_bias: f32,
+    spacing: f64,
 }
 
 fn arguments() -> Result<Arguments, String> {
@@ -106,6 +126,9 @@ fn arguments() -> Result<Arguments, String> {
     let mut least_distance = 0.0;
     let (mut occlusion, mut wall, mut cpu_skinning) = (false, false, false);
     let (mut tint, mut tinted) = (None, 1);
+    let (mut samples, mut pixel, mut coverage, mut bias) = (1, 0, 0.5, 0.0);
+    let (mut material, mut wrap, mut close, mut close_bias) = (false, 0.0, [0.0; 2], 0.0);
+    let mut spacing = SPACING;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} takes a value"));
@@ -173,6 +196,22 @@ fn arguments() -> Result<Arguments, String> {
             "--occlusion" => occlusion = true,
             "--wall" => wall = true,
             "--cpu-skinning" => cpu_skinning = true,
+            "--samples" => samples = value()?.parse().map_err(|_| "--samples")?,
+            "--pixel" => pixel = value()?.parse().map_err(|_| "--pixel")?,
+            "--coverage" => coverage = value()?.parse().map_err(|_| "--coverage")?,
+            "--bias" => bias = value()?.parse().map_err(|_| "--bias")?,
+            "--material" => material = true,
+            "--wrap" => wrap = value()?.parse().map_err(|_| "--wrap")?,
+            "--close-bias" => close_bias = value()?.parse().map_err(|_| "--close-bias")?,
+            "--spacing" => spacing = value()?.parse().map_err(|_| "--spacing")?,
+            "--close" => {
+                let text = value()?;
+                let (near, far) = text.split_once(',').ok_or("--close is NEAR,FAR")?;
+                close = [
+                    near.parse().map_err(|_| "--close NEAR")?,
+                    far.parse().map_err(|_| "--close FAR")?,
+                ];
+            }
             "--distance" => {
                 least_distance = value()?.parse().map_err(|_| "--distance takes metres")?;
             }
@@ -197,6 +236,15 @@ fn arguments() -> Result<Arguments, String> {
         occlusion,
         wall,
         cpu_skinning,
+        samples,
+        pixel,
+        coverage,
+        bias,
+        material,
+        wrap,
+        close,
+        close_bias,
+        spacing,
     })
 }
 
@@ -341,7 +389,7 @@ fn main() {
             cpu_skinning: arguments.cpu_skinning,
             ..RendererOptions::default()
         });
-        harness.target = OffscreenTarget::new(&harness.gpu, width, height, 1);
+        harness.target = OffscreenTarget::new(&harness.gpu, width, height, arguments.samples);
         harness.resources.insert(
             &format!(
                 "animated-mesh-resource/{}",
@@ -376,8 +424,8 @@ fn main() {
         ];
         for index in 0..count {
             let (row, column) = (index / columns, index % columns);
-            let x = (column as f64 - (columns - 1) as f64 / 2.0) * SPACING;
-            let z = -(row as f64) * SPACING;
+            let x = (column as f64 - (columns - 1) as f64 / 2.0) * arguments.spacing;
+            let z = -(row as f64) * arguments.spacing;
             let phase = (index as f64 * PHASE_STEP) % PHASE_WRAP;
             ops.push(RenderDiff::CreateAnimatedMeshInstance {
                 handle: RenderHandle::new(100 + index as u64),
@@ -393,6 +441,14 @@ fn main() {
                         },
                         light_floor: arguments.lit.unwrap_or(0.0),
                         shadow_caster: arguments.caster,
+                        pixel_grid: arguments.pixel,
+                        pixel_coverage: arguments.coverage,
+                        surface_bias: arguments.bias,
+                        material: arguments.material,
+                        diffuse_wrap: arguments.wrap,
+                        close_near: arguments.close[0],
+                        close_far: arguments.close[1],
+                        close_bias: arguments.close_bias,
                         ..SplatAppearance::default()
                     },
                     splat_groups: Vec::new(),
@@ -428,7 +484,7 @@ fn main() {
                 2,
                 None,
                 "mesh/wall",
-                transform([0.0, 0.0, SPACING as f32], 0.0, [1.0; 3]),
+                transform([0.0, 0.0, arguments.spacing as f32], 0.0, [1.0; 3]),
             ));
         }
         if arguments.lights {
@@ -439,13 +495,14 @@ fn main() {
         // fit its columns across and its rows behind.
         let aspect = f64::from(width) / f64::from(height);
         let distance = NEAREST.max(arguments.distance).max(
-            columns as f64 * SPACING / (2.0 * (FOV_Y_DEGREES / 2.0).to_radians().tan() * aspect)
-                + rows_deep as f64 * SPACING / 2.0,
+            columns as f64 * arguments.spacing
+                / (2.0 * (FOV_Y_DEGREES / 2.0).to_radians().tan() * aspect)
+                + rows_deep as f64 * arguments.spacing / 2.0,
         );
         let target = [
             0.0,
             TARGET_HEIGHT,
-            -((rows_deep - 1) as f64) * SPACING / 2.0,
+            -((rows_deep - 1) as f64) * arguments.spacing / 2.0,
         ];
         let pitch = PITCH_DEGREES.to_radians();
         let mut view = camera(
