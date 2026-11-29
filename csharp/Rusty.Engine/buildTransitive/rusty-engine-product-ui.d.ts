@@ -546,7 +546,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
     export type ProductHostGpuPass = {
         pass: string;
         /**
-         * Recent frames whose GPU time was read back.
+         * Frames among the renderer's last 120 that ran the pass and read its GPU time back; 0 when it ran in none.
          */
         timedFrames: number;
         /**

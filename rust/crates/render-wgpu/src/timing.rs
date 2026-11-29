@@ -5,25 +5,29 @@
 //! mapped buffer after the pass, and reads them on a later frame without
 //! waiting for the GPU: one readback in flight at a time, so a frame whose
 //! previous readback is still mapping goes untimed. The readout is the
-//! median over the recent timed frames. Without `TIMESTAMP_QUERY` there is
-//! no timer and the pass runs untimed.
+//! median over the timed frames among the renderer's last `WINDOW` frames
+//! (its `FrameClock`), so a pass that stops running stops
+//! reporting once its last timed frame is older than that. Without
+//! `TIMESTAMP_QUERY` there is no timer and the pass runs untimed.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use crate::gpu::FrameClock;
 use crate::Gpu;
 
 /// Begin and end of the pass.
 const STAMPS: u32 = 2;
 const STAMP_BYTES: u64 = 8 * STAMPS as u64;
-/// Timed frames the median is taken over.
+/// The renderer's recent frames the median is taken over.
 const WINDOW: usize = 120;
 
 /// The GPU time of one timed pass over the recent frames.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GpuPassTiming {
     pub pass: &'static str,
-    /// Recent frames whose GPU time was read back.
+    /// Frames among the renderer's last 120 in which the pass ran and its
+    /// GPU time was read back; 0 for a pass that did not run in them.
     pub timed_frames: usize,
     /// Median GPU milliseconds of the pass over those frames; 0 with none.
     pub median_gpu_ms: f64,
@@ -36,11 +40,16 @@ pub(crate) struct PassTimer {
     readback: wgpu::Buffer,
     /// Nanoseconds per timestamp tick.
     period: f32,
+    /// The renderer's frame clock.
+    frames: FrameClock,
     /// The readback of a timed frame is mapping; its result arrives here.
     pending: Option<Receiver<Result<(), wgpu::BufferAsyncError>>>,
-    /// This frame's stamps were resolved and wait for the submit.
-    resolved: bool,
-    recent: VecDeque<f64>,
+    /// The frame whose stamps were resolved and wait for the submit, or
+    /// whose readback is mapping.
+    resolved: Option<u64>,
+    /// The frame and GPU milliseconds of each recent timed frame, oldest
+    /// first.
+    recent: VecDeque<(u64, f64)>,
 }
 
 impl PassTimer {
@@ -70,8 +79,9 @@ impl PassTimer {
                     mapped_at_creation: false,
                 }),
                 period: gpu.queue.get_timestamp_period(),
+                frames: gpu.frames().clone(),
                 pending: None,
-                resolved: false,
+                resolved: None,
                 recent: VecDeque::with_capacity(WINDOW),
             })
     }
@@ -96,7 +106,9 @@ impl PassTimer {
                     if self.recent.len() == WINDOW {
                         self.recent.pop_front();
                     }
-                    self.recent.push_back(ms);
+                    if let Some(frame) = self.resolved {
+                        self.recent.push_back((frame, ms));
+                    }
                 }
                 self.readback.unmap();
             }
@@ -105,6 +117,7 @@ impl PassTimer {
             Ok(Err(_)) | Err(TryRecvError::Disconnected) => {}
         }
         self.pending = None;
+        self.resolved = None;
     }
 
     /// Whether this frame's pass is timed: no earlier readback is mapping.
@@ -154,13 +167,13 @@ impl PassTimer {
         if self.armed() {
             encoder.resolve_query_set(&self.queries, 0..STAMPS, &self.resolve, 0);
             encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, None);
-            self.resolved = true;
+            self.resolved = Some(self.frames.now());
         }
     }
 
     /// After the encoder was submitted: start reading the stamps back.
     pub fn submitted(&mut self) {
-        if !std::mem::take(&mut self.resolved) {
+        if self.resolved.is_none() || self.pending.is_some() {
             return;
         }
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -178,7 +191,14 @@ impl PassTimer {
     }
 
     pub fn readout(&self) -> GpuPassTiming {
-        let mut values: Vec<f64> = self.recent.iter().copied().collect();
+        // Frames before the window's first are forgotten.
+        let first = self.frames.now().saturating_sub(WINDOW as u64 - 1);
+        let mut values: Vec<f64> = self
+            .recent
+            .iter()
+            .filter(|(frame, _)| *frame >= first)
+            .map(|(_, ms)| *ms)
+            .collect();
         values.sort_by(f64::total_cmp);
         GpuPassTiming {
             pass: self.pass,

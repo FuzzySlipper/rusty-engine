@@ -522,7 +522,7 @@ pub enum ProductHostAmbientOcclusionPath {
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostGpuPass {
     pub pass: String,
-    /// Recent frames whose GPU time was read back.
+    /// Frames among the renderer's last 120 that ran the pass and read its GPU time back; 0 when it ran in none.
     pub timed_frames: usize,
     /// Median GPU milliseconds of the pass over those frames; 0 with none.
     pub median_gpu_ms: f64,

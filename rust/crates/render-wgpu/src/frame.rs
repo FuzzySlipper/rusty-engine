@@ -568,6 +568,7 @@ impl Renderer {
 
     /// Bring GPU rows up to date with the tables. Returns rows uploaded.
     pub(crate) fn prepare(&mut self) -> u32 {
+        self.gpu.begin_frame();
         if let Some(args) = &mut self.draw_args {
             args.get_mut()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())

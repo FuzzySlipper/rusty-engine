@@ -1,6 +1,7 @@
 //! Device and adapter selection. The runtime owns one `Gpu`; the renderer,
 //! offscreen targets and window surfaces borrow it.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,9 +61,43 @@ pub struct Gpu {
     /// Why the device was lost, once it has been. wgpu reports a loss only
     /// through its callback; after it every use of the device fails.
     lost: Arc<Mutex<Option<String>>>,
+    /// The frames the renderer holding this handle has begun: each
+    /// [`Renderer`](crate::Renderer) takes a handle with a clock of its own
+    /// (`for_renderer`), so its pass timers forget frames older than its
+    /// readout's window (`timing.rs`).
+    frames: FrameClock,
+}
+
+/// The frames one renderer has begun, shared with its pass timers.
+#[derive(Clone, Default)]
+pub(crate) struct FrameClock(Arc<AtomicU64>);
+
+impl FrameClock {
+    /// The frame the renderer is drawing.
+    pub(crate) fn now(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 impl Gpu {
+    /// This device with a frame clock of its own, for one renderer.
+    pub(crate) fn for_renderer(&self) -> Self {
+        Self {
+            frames: FrameClock::default(),
+            ..self.clone()
+        }
+    }
+
+    /// The renderer's frame clock moves on: a new frame begins.
+    pub(crate) fn begin_frame(&self) {
+        self.frames.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The frame clock of the renderer holding this handle.
+    pub(crate) fn frames(&self) -> &FrameClock {
+        &self.frames
+    }
+
     /// A device with no presentation surface, for offscreen rendering.
     pub fn headless() -> Result<Self, GpuError> {
         let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -276,6 +311,7 @@ impl Gpu {
             #[cfg(feature = "dlss")]
             ngx: Default::default(),
             lost,
+            frames: FrameClock::default(),
         })
     }
 

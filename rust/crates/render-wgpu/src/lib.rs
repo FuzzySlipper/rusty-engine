@@ -814,6 +814,7 @@ const INITIAL_INSTANCES_BYTES: u64 = 16 * 1024;
 
 impl Renderer {
     pub fn new(gpu: &Gpu, options: RendererOptions) -> Self {
+        let gpu = &gpu.for_renderer();
         let device = &gpu.device;
         let mut layouts = Layouts::new(
             device,

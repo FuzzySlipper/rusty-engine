@@ -93,8 +93,10 @@ of the static meshes' GPU bytes (`static_pool_bytes` in `rusty-scene-render`'s
 batch at a time, and one whose draws may ignore their base vertex (OpenGL ES
 before 3.2) keeps each mesh in its own buffers.
 Where the adapter has timestamp queries, `gpu.passes` gives the median GPU
-milliseconds of each renderer pass that is timed, in the frames that draw it,
-with the adapter's compute limits beside them:
+milliseconds of each renderer pass that is timed, over the timed frames among
+the renderer's last 120 that ran it (`timedFrames`). A pass that ran in none
+of them reads `timedFrames` 0 and no time. The adapter's compute limits are
+beside them. The passes are:
 - the compute passes: `gpu-cull`, `occluder-select`, `occlusion` (the
   pyramid), `scatter-select`, `backdrop-scatter-select`,
   `light-clusters`, `volumetric-fog`, `fog-regions`

@@ -3322,6 +3322,58 @@ fn shadow_layers_report_their_gpu_time_and_atlas_bytes() {
     assert_eq!(shadows.timed_frames, 0, "{shadows:?}");
 }
 
+/// The frames `gpu.passes` takes each pass's median over.
+const READOUT_FRAMES: usize = 120;
+
+#[test]
+fn a_pass_that_stops_running_drops_out_of_the_readout_window() {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        shadows: true,
+        ..RendererOptions::default()
+    });
+    lamp_row(&mut harness, 2, 0);
+    let eye = camera([3.0, 3.0, 6.0], 0.0, -25.0);
+    for _ in 0..4 {
+        harness.renderer.rerender_shadows();
+        harness.render(&eye);
+    }
+    let pass = |harness: &Harness, name: &str| {
+        harness
+            .renderer
+            .gpu_readout()
+            .passes
+            .into_iter()
+            .find(|timing| timing.pass == name)
+            .unwrap_or_else(|| panic!("a {name} pass"))
+    };
+    if !harness.renderer.gpu_readout().timestamps {
+        return;
+    }
+    assert!(pass(&harness, "shadows").timed_frames > 0);
+    // A still scene keeps its shadow layers, so the pass stops running
+    // while the world goes on drawing.
+    for _ in 0..READOUT_FRAMES / 2 {
+        harness.render(&eye);
+    }
+    assert_eq!(harness.renderer.shadow_report().rendered_layers, 0);
+    let shadows = pass(&harness, "shadows");
+    assert!(
+        (1..=4).contains(&shadows.timed_frames),
+        "within the window the frames it ran still count: {shadows:?}"
+    );
+    for _ in 0..READOUT_FRAMES / 2 {
+        harness.render(&eye);
+    }
+    let shadows = pass(&harness, "shadows");
+    assert_eq!(
+        (shadows.timed_frames, shadows.median_gpu_ms),
+        (0, 0.0),
+        "a pass that did not run in the window reads as not run"
+    );
+    assert!(pass(&harness, "world").timed_frames > READOUT_FRAMES / 2);
+}
+
 /// A lamp over a floor ringed with thirty static crates, and one crate at
 /// `x` that a product moves (handle 99).
 fn crowded_lamp(harness: &mut Harness, x: f32) {
