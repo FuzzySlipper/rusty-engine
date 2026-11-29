@@ -5,9 +5,12 @@
 //! mapped buffer after the pass, and reads them on a later frame without
 //! waiting for the GPU: one readback in flight at a time, so a frame whose
 //! previous readback is still mapping goes untimed. The readout is the
-//! median over the timed frames among the renderer's last `WINDOW` frames
-//! (its `FrameClock`), so a pass that stops running stops
-//! reporting once its last timed frame is older than that. Without
+//! median over the pass's timed frames among the renderer's `WINDOW`
+//! frames up to the newest whose GPU time any of its timers has read back
+//! (its `FrameClock`). So a pass that stops running stops reporting once
+//! the renderer's other passes have returned `WINDOW` frames past it, while
+//! a renderer whose submissions run far ahead of the GPU, as an unpaced
+//! offscreen loop's do, keeps its timings. Without
 //! `TIMESTAMP_QUERY` there is no timer and the pass runs untimed.
 
 use std::collections::VecDeque;
@@ -19,15 +22,17 @@ use crate::Gpu;
 /// Begin and end of the pass.
 const STAMPS: u32 = 2;
 const STAMP_BYTES: u64 = 8 * STAMPS as u64;
-/// The renderer's recent frames the median is taken over.
+/// The renderer's frames, up to the newest whose time came back, the
+/// median is taken over.
 const WINDOW: usize = 120;
 
 /// The GPU time of one timed pass over the recent frames.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GpuPassTiming {
     pub pass: &'static str,
-    /// Frames among the renderer's last 120 in which the pass ran and its
-    /// GPU time was read back; 0 for a pass that did not run in them.
+    /// Frames among the renderer's 120 up to the newest whose GPU time came
+    /// back in which the pass ran and its time was read back; 0 for a pass
+    /// that did not run in them.
     pub timed_frames: usize,
     /// Median GPU milliseconds of the pass over those frames; 0 with none.
     pub median_gpu_ms: f64,
@@ -108,6 +113,7 @@ impl PassTimer {
                     }
                     if let Some(frame) = self.resolved {
                         self.recent.push_back((frame, ms));
+                        self.frames.returned(frame);
                     }
                 }
                 self.readback.unmap();
@@ -192,7 +198,10 @@ impl PassTimer {
 
     pub fn readout(&self) -> GpuPassTiming {
         // Frames before the window's first are forgotten.
-        let first = self.frames.now().saturating_sub(WINDOW as u64 - 1);
+        let first = self
+            .frames
+            .newest_returned()
+            .saturating_sub(WINDOW as u64 - 1);
         let mut values: Vec<f64> = self
             .recent
             .iter()
@@ -214,5 +223,51 @@ pub(crate) fn untimed(pass: &'static str) -> GpuPassTiming {
         pass,
         timed_frames: 0,
         median_gpu_ms: 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PassTimer;
+
+    /// An unpaced loop's submissions run frames ahead of the GPU: a timing
+    /// that comes back many frames after its own still counts, and a pass
+    /// drops out once timings 120 frames newer than its last have returned.
+    #[test]
+    fn timings_count_back_from_the_newest_frame_returned() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let gpu = gpu.for_renderer();
+        let (Some(mut early), Some(mut late)) =
+            (PassTimer::new(&gpu, "early"), PassTimer::new(&gpu, "late"))
+        else {
+            return;
+        };
+        let run = |timer: &mut PassTimer| {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("timed"),
+                timestamp_writes: timer.compute_writes(),
+            }));
+            timer.resolve(&mut encoder);
+            gpu.queue.submit([encoder.finish()]);
+            timer.submitted();
+        };
+        let read_back = |timer: &mut PassTimer| {
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            timer.collect(&gpu);
+        };
+        gpu.begin_frame();
+        run(&mut early);
+        // Submission runs 300 frames ahead before the time comes back.
+        for _ in 0..300 {
+            gpu.begin_frame();
+        }
+        read_back(&mut early);
+        assert_eq!(early.readout().timed_frames, 1);
+        // A frame 300 later returns its time; the early pass has not run since.
+        run(&mut late);
+        read_back(&mut late);
+        assert_eq!(late.readout().timed_frames, 1);
+        assert_eq!(early.readout().timed_frames, 0);
     }
 }

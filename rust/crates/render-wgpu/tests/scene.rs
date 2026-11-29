@@ -3362,7 +3362,9 @@ fn a_pass_that_stops_running_drops_out_of_the_readout_window() {
         (1..=4).contains(&shadows.timed_frames),
         "within the window the frames it ran still count: {shadows:?}"
     );
-    for _ in 0..READOUT_FRAMES / 2 {
+    // The window counts back from the newest frame whose time has come
+    // back, which trails the frame drawn by its readback: a few frames more.
+    for _ in 0..READOUT_FRAMES / 2 + 4 {
         harness.render(&eye);
     }
     let shadows = pass(&harness, "shadows");

@@ -68,14 +68,27 @@ pub struct Gpu {
     frames: FrameClock,
 }
 
-/// The frames one renderer has begun, shared with its pass timers.
+/// The frames one renderer has begun, and the newest of them whose GPU
+/// time has come back to any of its pass timers. The timers count their
+/// window back from the latter, so a renderer whose submissions run ahead
+/// of the GPU keeps its timings.
 #[derive(Clone, Default)]
-pub(crate) struct FrameClock(Arc<AtomicU64>);
+pub(crate) struct FrameClock(Arc<[AtomicU64; 2]>);
 
 impl FrameClock {
     /// The frame the renderer is drawing.
     pub(crate) fn now(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
+        self.0[0].load(Ordering::Relaxed)
+    }
+
+    /// A pass timer read back `frame`'s GPU time.
+    pub(crate) fn returned(&self, frame: u64) {
+        self.0[1].fetch_max(frame, Ordering::Relaxed);
+    }
+
+    /// The newest frame whose GPU time a timer has read back.
+    pub(crate) fn newest_returned(&self) -> u64 {
+        self.0[1].load(Ordering::Relaxed)
     }
 }
 
@@ -90,7 +103,7 @@ impl Gpu {
 
     /// The renderer's frame clock moves on: a new frame begins.
     pub(crate) fn begin_frame(&self) {
-        self.frames.0.fetch_add(1, Ordering::Relaxed);
+        self.frames.0[0].fetch_add(1, Ordering::Relaxed);
     }
 
     /// The frame clock of the renderer holding this handle.
