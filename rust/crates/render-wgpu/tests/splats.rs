@@ -2107,6 +2107,84 @@ fn a_gridded_base_mesh_draws_in_the_figures_blocks() {
     assert_eq!(at(&rgba, (cx - 10, cy)), inside, "the block beside it");
 }
 
+/// Gridded figures whose blocks overlap none share a layer, and each
+/// draws there as it does alone; one overlapping another takes a layer of
+/// its own. Lit and unlit, each with its base mesh.
+#[test]
+fn gridded_figures_share_a_layer_and_draw_as_each_does_alone() {
+    // Three hybrid figures abreast four metres away, each 0.8 m across
+    // with 0.4 m between them, and one behind the middle one.
+    let places = [
+        [-1.2, 0.0, -4.0],
+        [0.0, 0.0, -4.0],
+        [1.2, 0.0, -4.0],
+        [0.2, 0.3, -6.0],
+    ];
+    let figure = [Gaussian::round([0.0; 3], 0.1, [200, 100, 50, 255])];
+    for lighting in [SplatLighting::Unlit, SplatLighting::Lit] {
+        let draw = |shown: &[usize]| {
+            let mut harness = Harness::new(RendererOptions::default());
+            let asset = admit(
+                &mut harness,
+                "gridded-crowd",
+                splat_glb_with_base(&figure, blue_core()),
+            );
+            let mut ops = vec![RenderDiff::DefineAnimatedMesh {
+                asset: asset.clone(),
+            }];
+            for &index in shown {
+                ops.push(splat_instance(index as u64 + 1, &asset, places[index]));
+            }
+            harness.apply(ops);
+            // Smooth first, so the grid takes the base meshes from their
+            // parts.
+            harness.render(&front());
+            harness.apply(
+                shown
+                    .iter()
+                    .map(|&index| RenderDiff::SetSplatAppearance {
+                        handle: RenderHandle::new(index as u64 + 1),
+                        appearance: SplatAppearance {
+                            pixel_grid: 2,
+                            pixel_coverage: 0.5,
+                            lighting,
+                            ..SplatAppearance::default()
+                        },
+                    })
+                    .collect(),
+            );
+            // The readout counts the frame before.
+            harness.render(&front());
+            let rgba = harness.render(&front()).1;
+            (rgba, harness.renderer.gpu_readout().splats.runs)
+        };
+        let (together, runs) = draw(&[0, 1, 2, 3]);
+        assert_eq!(runs, 2, "{lighting:?}: three abreast share a layer");
+        let empty = draw(&[]).0;
+        let alone: Vec<Vec<u8>> = (0..places.len()).map(|index| draw(&[index]).0).collect();
+        // Every pixel one figure alone changes is as it draws alone.
+        let mut compared = 0;
+        for pixel in (0..together.len()).step_by(4) {
+            let texel = |image: &[u8]| image[pixel..pixel + 4].to_vec();
+            let changed: Vec<&Vec<u8>> = alone
+                .iter()
+                .filter(|image| texel(image) != texel(&empty))
+                .collect();
+            if let [only] = changed[..] {
+                assert_eq!(
+                    texel(&together),
+                    texel(only),
+                    "{lighting:?}: pixel ({}, {})",
+                    pixel / 4 % WIDTH as usize,
+                    pixel / 4 / WIDTH as usize
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared > 1500, "{lighting:?}: {compared} pixels compared");
+    }
+}
+
 /// A gridded hybrid figure fades its Gaussians out over its base mesh as a
 /// smooth one does: short of `fade_far` both draw, and past it the mesh
 /// still draws in its blocks while the Gaussians are gone.

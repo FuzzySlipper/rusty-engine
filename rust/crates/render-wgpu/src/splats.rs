@@ -38,7 +38,12 @@
 //!
 //! **Pixel grid.** An instance on a pixel grid (`SplatAppearance`) draws in
 //! a run of its own, its layer untested against the world so a block an
-//! occluder crosses keeps the figure's coverage. Its composite is one draw
+//! occluder crosses keeps the figure's coverage. Gridded runs whose blocks
+//! stand a pixel apart share a layer, its projection, sort and draw
+//! (`pages`): a figure draws within a pixel of its blocks, and each run's
+//! sort keys span its own depths, so every block reads what it would read
+//! in a layer alone, while the layer is cleared and resolved once for all
+//! of them. Its composite is one draw
 //! over the blocks its bounds project to (`splats.wgsl` `grid_block`): each
 //! block the layer's coverage-weighted average in display space, snapped
 //! to its palette, at the layer's depth there, tested pixel by pixel
@@ -521,6 +526,78 @@ fn place_grid(
     }
 }
 
+/// The runs drawn together, each group into one layer, in order of their
+/// first runs. A gridded run (not of cards) joins the first group of
+/// gridded runs alike in lighting and base meshes whose blocks stand at
+/// least a pixel clear of its own and with room in a run for its
+/// Gaussians. Every other run is a group alone, and a grid wholly outside
+/// the viewport draws in none.
+///
+/// A figure draws within a pixel of its blocks, so a block reads what it
+/// would read in a layer alone: they cover its bounds' projection widened
+/// by a pixel (`place_grid`), and a Gaussian's quad reaches past its
+/// bounds only by the projection's 0.3-pixel² widening, at most
+/// 2√2·√0.3 ≈ 1.55 pixels from its centre (`cs_project`).
+fn pages(finishes: &[Finish], atlases: &[Option<&CardAtlas>], totals: &[u32]) -> Vec<Vec<usize>> {
+    let overlap = |a: [u32; 4], b: [u32; 4]| {
+        a[0] < b[0] + b[2] + 1
+            && b[0] < a[0] + a[2] + 1
+            && a[1] < b[1] + b[3] + 1
+            && b[1] < a[1] + a[3] + 1
+    };
+    /// A group: its lighting and base meshes if it is gridded, its blocks
+    /// and its Gaussians.
+    struct Page {
+        key: Option<(bool, bool)>,
+        rects: Vec<[u32; 4]>,
+        total: u32,
+    }
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut shared: Vec<Page> = Vec::new();
+    for (run, finish) in finishes.iter().enumerate() {
+        match *finish {
+            Finish::Off => {}
+            Finish::Grid {
+                scissor,
+                lit,
+                based,
+            } if atlases[run].is_none() => {
+                let key = Some((lit, based));
+                let page = shared.iter().position(|page| {
+                    page.key == key
+                        && u64::from(page.total) + u64::from(totals[run])
+                            <= u64::from(MAX_RUN_GAUSSIANS)
+                        && page.rects.iter().all(|rect| !overlap(*rect, scissor))
+                });
+                match page {
+                    Some(page) => {
+                        groups[page].push(run);
+                        shared[page].rects.push(scissor);
+                        shared[page].total += totals[run];
+                    }
+                    None => {
+                        groups.push(vec![run]);
+                        shared.push(Page {
+                            key,
+                            rects: vec![scissor],
+                            total: totals[run],
+                        });
+                    }
+                }
+            }
+            _ => {
+                groups.push(vec![run]);
+                shared.push(Page {
+                    key: None,
+                    rects: Vec::new(),
+                    total: totals[run],
+                });
+            }
+        }
+    }
+    groups
+}
+
 /// The view a run is drawn for.
 pub(crate) struct SplatTarget<'a> {
     pub depth: &'a wgpu::TextureView,
@@ -761,11 +838,75 @@ struct Layer {
     normal: Option<(wgpu::TextureView, Option<wgpu::TextureView>)>,
     /// A lit run's material target (roughness, metalness), and its resolve.
     material: Option<(wgpu::TextureView, Option<wgpu::TextureView>)>,
-    /// Its run's parameters (`splat_layer.wgsl` `Grid`).
-    grid: wgpu::Buffer,
-    group: wgpu::BindGroup,
     /// A gridded run's base meshes' depth, made when one has them.
     base_depth: Option<wgpu::TextureView>,
+    /// Which layer it is among those made ([`Splats::layer_serial`]).
+    serial: u64,
+}
+
+/// A run's composite: its parameters (`splat_layer.wgsl` `Grid`) and the
+/// bind group over them and its layer, with the layer's serial.
+struct RunBinding {
+    grid: wgpu::Buffer,
+    group: Option<(u64, wgpu::BindGroup)>,
+}
+
+impl RunBinding {
+    fn new(device: &wgpu::Device) -> Self {
+        Self {
+            grid: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("render-wgpu splat grid"),
+                size: GRID_BYTES,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            group: None,
+        }
+    }
+
+    /// Bind it to `layer`, unless it already is.
+    fn bind(&mut self, device: &wgpu::Device, pipelines: &Pipelines, layer: &Layer) {
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|(serial, _)| *serial == layer.serial)
+        {
+            return;
+        }
+        let resolved = |view: &wgpu::TextureView, resolve: &Option<wgpu::TextureView>| {
+            resolve.as_ref().unwrap_or(view).clone()
+        };
+        let surface = resolved(&layer.surface, &layer.surface_resolve);
+        let entry = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        // Without a normal or material target the surface stands in, unread.
+        let normal = layer.normal.as_ref().map_or_else(
+            || surface.clone(),
+            |(view, resolve)| resolved(view, resolve),
+        );
+        let material = layer.material.as_ref().map_or_else(
+            || surface.clone(),
+            |(view, resolve)| resolved(view, resolve),
+        );
+        let color = resolved(&layer.color, &layer.resolve);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu splat layer"),
+            layout: &pipelines.composite_layout,
+            entries: &[
+                entry(30, &color),
+                entry(31, &surface),
+                wgpu::BindGroupEntry {
+                    binding: 32,
+                    resource: self.grid.as_entire_binding(),
+                },
+                entry(33, &normal),
+                entry(34, &material),
+            ],
+        });
+        self.group = Some((layer.serial, group));
+    }
 }
 
 pub(crate) struct Splats {
@@ -795,6 +936,15 @@ pub(crate) struct Splats {
     base_slots: u64,
     /// How each of the view's runs is composited.
     finishes: Vec<Finish>,
+    /// The layer each of the view's runs drew into, if any.
+    pages: Vec<Option<usize>>,
+    /// Each of the view's runs' composite parameters and bind group.
+    bindings: Vec<RunBinding>,
+    /// The most runs a view drew this frame; the rest are dropped at the
+    /// next.
+    bindings_used: usize,
+    /// Counts the layers made: a run's composite group names its layer's.
+    layer_serial: u64,
     /// The viewport the view's runs were drawn for, which a grid's scissor
     /// is put back to.
     viewport: crate::frame::PixelRect,
@@ -879,6 +1029,10 @@ impl Splats {
             base_uniforms: base_buffer(device, 4),
             base_slots: 4,
             finishes: Vec::new(),
+            pages: Vec::new(),
+            bindings: Vec::new(),
+            bindings_used: 0,
+            layer_serial: 0,
             viewport: crate::frame::PixelRect::whole(1, 1),
             composites: HashMap::new(),
             lit_composites: HashMap::new(),
@@ -1026,6 +1180,8 @@ impl Splats {
         self.last = std::mem::take(&mut self.counts);
         self.tally.collect(gpu);
         self.layers.truncate(std::mem::take(&mut self.layers_used));
+        self.bindings
+            .truncate(std::mem::take(&mut self.bindings_used));
     }
 
     /// Whether this device casts `SplatShadowCaster::Splats` as Gaussians:
@@ -1515,8 +1671,10 @@ impl Splats {
         }
     }
 
-    /// Project, sort and draw each run into a layer of its own, in order:
-    /// `runs[i]` is composited by [`Self::draw_composite`]`(.., i)`.
+    /// Project, sort and draw the runs into layers: `runs[i]` is composited
+    /// by [`Self::draw_composite`]`(.., i)`. A run draws into a layer of its
+    /// own, except that gridded runs whose blocks stand apart share one,
+    /// with one projection, sort and draw ([`pages`]).
     pub fn encode_runs(
         &mut self,
         gpu: &Gpu,
@@ -1528,21 +1686,6 @@ impl Splats {
             return;
         }
         let runs: Vec<&[RunSet<'_>]> = splat_runs.iter().map(|run| &run.sets[..]).collect();
-        let largest = runs
-            .iter()
-            .map(|run| run.iter().map(|entry| entry.set.count).sum::<u32>())
-            .max()
-            .unwrap_or(0);
-        let largest_bytes = runs
-            .iter()
-            .map(|run| {
-                run.iter()
-                    .map(|entry| u64::from(entry.set.count) * entry.set.projected_bytes())
-                    .sum::<u64>()
-            })
-            .max()
-            .unwrap_or(0);
-        let slots = runs.iter().map(|run| run.len() as u64 + 2).sum::<u64>();
         // Each set's placing in the previous frame that drew motion; sets
         // the last frame did not draw are forgotten.
         if let Some(motion) = &target.motion {
@@ -1582,13 +1725,15 @@ impl Splats {
             };
             palette_firsts.push((first, previous_first));
         }
-        self.ensure_params(&gpu.device, slots);
-        self.ensure_palettes(&gpu.device, palettes.len().max(4) as u64 * 4);
-        self.ensure_run(
-            &gpu.device,
-            largest.max(1),
-            largest_bytes.max(PROJECTED_BYTES),
-        );
+        // Each run's first set among all the runs' sets.
+        let run_firsts: Vec<usize> = runs
+            .iter()
+            .scan(0, |first, run| {
+                let at = *first;
+                *first += run.len();
+                Some(at)
+            })
+            .collect();
         let motion = target.motion.is_some();
         // A grid's blocks take blocks of whole output pixels, so of the render
         // pixels a scaled view draws, at least one.
@@ -1637,17 +1782,63 @@ impl Splats {
             .iter()
             .map(|run| run.first().and_then(|entry| entry.set.cards.as_ref()))
             .collect();
-        for (finish, atlas) in self.finishes.clone().iter().zip(&atlases) {
+        let totals: Vec<u32> = runs
+            .iter()
+            .map(|run| run.iter().map(|entry| entry.set.count).sum())
+            .collect();
+        let groups = pages(&self.finishes, &atlases, &totals);
+        self.pages.clear();
+        self.pages.resize(runs.len(), None);
+        for (index, group) in groups.iter().enumerate() {
+            for &run in group {
+                self.pages[run] = Some(index);
+            }
+        }
+        // Every run is a grid wholly outside the viewport.
+        if groups.is_empty() {
+            return;
+        }
+        let largest = groups
+            .iter()
+            .map(|group| group.iter().map(|&run| totals[run]).sum::<u32>())
+            .max()
+            .unwrap_or(0);
+        let largest_bytes = groups
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .flat_map(|&run| runs[run])
+                    .map(|entry| u64::from(entry.set.count) * entry.set.projected_bytes())
+                    .sum::<u64>()
+            })
+            .max()
+            .unwrap_or(0);
+        let slots = groups
+            .iter()
+            .map(|group| group.iter().map(|&run| runs[run].len() as u64).sum::<u64>() + 2)
+            .sum::<u64>();
+        self.ensure_params(&gpu.device, slots);
+        self.ensure_palettes(&gpu.device, palettes.len().max(4) as u64 * 4);
+        self.ensure_run(
+            &gpu.device,
+            largest.max(1),
+            largest_bytes.max(PROJECTED_BYTES),
+        );
+        // A group's runs share its first run's finish but for their blocks.
+        let group_finishes: Vec<Finish> =
+            groups.iter().map(|group| self.finishes[group[0]]).collect();
+        for (finish, group) in group_finishes.iter().zip(&groups) {
             self.ensure_draw(
                 &gpu.device,
                 target.samples,
                 finish.depth_tested(),
                 finish.keeps_surface().then_some(motion),
                 finish.lit(),
-                atlas.is_some(),
+                atlases[group[0]].is_some(),
             );
         }
-        for (index, finish) in self.finishes.clone().iter().enumerate() {
+        for (index, finish) in group_finishes.iter().enumerate() {
             let lit = finish.lit();
             self.layer(&gpu.device, index, target, motion || lit, lit);
         }
@@ -1658,12 +1849,18 @@ impl Splats {
             target.camera.view.y_axis.truncate(),
             target.camera.view.z_axis.truncate(),
         ];
-        for ((layer, finish), (run, placement)) in self
-            .layers
-            .iter()
-            .zip(&self.finishes)
-            .zip(splat_runs.iter().zip(&placements))
-        {
+        while self.bindings.len() < runs.len() {
+            self.bindings.push(RunBinding::new(&gpu.device));
+        }
+        for (index, (run, placement)) in splat_runs.iter().zip(&placements).enumerate() {
+            let Some(page) = self.pages[index] else {
+                continue;
+            };
+            let finish = self.finishes[index];
+            let layer = &self.layers[page];
+            let pipelines = self.pipelines.as_ref().expect("checked above");
+            let binding = &mut self.bindings[index];
+            binding.bind(&gpu.device, pipelines, layer);
             let gridded = run.grid.zip(match placement {
                 Some(GridPlacement::Grid { side, anchor, rect }) => Some((side, anchor, rect)),
                 _ => None,
@@ -1710,15 +1907,16 @@ impl Splats {
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
             }
-            gpu.queue.write_buffer(&layer.grid, 0, &bytes);
+            gpu.queue.write_buffer(&binding.grid, 0, &bytes);
         }
-        self.layers_used = self.layers_used.max(runs.len());
+        self.layers_used = self.layers_used.max(groups.len());
+        self.bindings_used = self.bindings_used.max(runs.len());
 
         // With occlusion culling, the view's depth as its opaque pass left it
         // (the world and the figures' cores) reduced to a pyramid, which the
         // runs whose layers are tested against the world test their splats
         // against. A gridded run's layer is drawn untested.
-        let tested = self.finishes.iter().any(Finish::tested);
+        let tested = group_finishes.iter().any(Finish::tested);
         let occluded = match target.occlusion.filter(|_| tested) {
             Some(occlusion) => {
                 let (_, levels) = self.pyramid.build(
@@ -1759,7 +1957,7 @@ impl Splats {
         }
 
         // Every slot this view's dispatches read, written at once: for each
-        // run its two sort passes, then its sets.
+        // group its two sort passes, then its runs' sets.
         let viewport = target.viewport;
         let (width, height) = (viewport.width as f32, viewport.height as f32);
         let projection = target.camera.projection;
@@ -1788,20 +1986,13 @@ impl Splats {
                 * glam::DMat4::from_translation(-motion.previous_eye.as_dvec3())
         });
         let mut bytes = Vec::new();
-        let mut offsets = Vec::with_capacity(runs.len());
-        let mut palette_index = palette_firsts.iter().copied();
-        let mut previous_models = previous.iter();
-        for (((run, &(near, far)), lit), run_tested) in runs
-            .iter()
-            .zip(splat_runs.iter().map(|run| &run.depth_range))
-            .zip(self.finishes.iter().map(Finish::lit))
-            .zip(self.finishes.iter().map(Finish::tested))
-        {
-            let total: u32 = run.iter().map(|entry| entry.set.count).sum();
+        let mut offsets = Vec::with_capacity(groups.len());
+        for (group, finish) in groups.iter().zip(&group_finishes) {
+            let total: u32 = group.iter().map(|&run| totals[run]).sum();
             let blocks = total.div_ceil(TILE);
             let sort = bytes.len() as u32;
             // The compaction tallies a card run's survivors apart.
-            let cards = u32::from(run.first().is_some_and(|entry| entry.set.cards.is_some()));
+            let cards = u32::from(atlases[group[0]].is_some());
             for shift in SORT_SHIFTS {
                 let mut slot = Vec::with_capacity(PARAMS_SLOT as usize);
                 for value in [total, blocks, shift, cards] {
@@ -1810,63 +2001,68 @@ impl Splats {
                 slot.resize(PARAMS_SLOT as usize, 0);
                 bytes.extend_from_slice(&slot);
             }
-            let mut sets = Vec::with_capacity(run.len());
+            let (lit, run_tested) = (finish.lit(), finish.tested());
+            let mut sets = Vec::new();
             let mut first = 0u32;
-            for (index, entry) in run.iter().enumerate() {
-                let (set, draw) = (entry.set, entry.draw);
-                let (palette_first, previous_first) =
-                    palette_index.next().expect("one palette start per set");
-                let previous = previous_models.next().expect("one placing per set");
-                let model = draw.model.as_dmat4();
-                let previous_model = previous
-                    .as_ref()
-                    .map_or(model, |previous| previous.model.as_dmat4());
+            for &run in group {
+                // A run's sort keys span its own depths, so a figure's
+                // Gaussians keep the order they take in a run alone.
+                let (near, far) = splat_runs[run].depth_range;
                 let span = (far - near).max(1e-3);
-                let flag = |on: bool| if on { 1.0 } else { 0.0 };
-                // A skinned set's palette in rows of four floats, three a
-                // joint; its Gaussians stand in bind space without one.
-                let skinned = set.joint_bounds.is_some() && !draw.palette.is_empty();
-                let [r, g, b] = draw.multiplier;
-                let slot = ProjectSlot {
-                    model_view: view * model,
-                    clip_from_model: view_proj * model,
-                    previous_pixels: previous_pixels
-                        .map_or(DMat4::IDENTITY, |to| to * previous_model),
-                    lens,
-                    depth: [near, 1.0 / span, flag(ortho), flag(lit)],
-                    range: [
-                        first,
-                        set.count,
-                        u32::from(index == 0),
-                        match (lit && set.albedo, draw.material) {
-                            (false, _) => 0,
-                            (true, false) => 1,
-                            (true, true) => 2,
-                        },
-                    ],
-                    skin: [
-                        palette_first,
-                        u32::from(skinned),
-                        previous_first,
-                        u32::from(previous_pixels.is_some()),
-                    ],
-                    tint: [r, g, b, draw.fade_weight],
-                    pixels,
-                    groups: draw.groups,
-                    surface_bias: draw.surface_bias,
-                    occlusion: match &occluded {
-                        Some((_, levels)) if run_tested => [
-                            OCCLUSION_BLOCK as f32,
-                            *levels as f32,
-                            viewport.x as f32,
-                            viewport.y as f32,
+                for (index, entry) in runs[run].iter().enumerate() {
+                    let (set, draw) = (entry.set, entry.draw);
+                    let flat = run_firsts[run] + index;
+                    let (palette_first, previous_first) = palette_firsts[flat];
+                    let model = draw.model.as_dmat4();
+                    let previous_model = previous[flat]
+                        .as_ref()
+                        .map_or(model, |previous| previous.model.as_dmat4());
+                    let flag = |on: bool| if on { 1.0 } else { 0.0 };
+                    // A skinned set's palette in rows of four floats, three a
+                    // joint; its Gaussians stand in bind space without one.
+                    let skinned = set.joint_bounds.is_some() && !draw.palette.is_empty();
+                    let [r, g, b] = draw.multiplier;
+                    let slot = ProjectSlot {
+                        model_view: view * model,
+                        clip_from_model: view_proj * model,
+                        previous_pixels: previous_pixels
+                            .map_or(DMat4::IDENTITY, |to| to * previous_model),
+                        lens,
+                        depth: [near, 1.0 / span, flag(ortho), flag(lit)],
+                        range: [
+                            first,
+                            set.count,
+                            u32::from(first == 0),
+                            match (lit && set.albedo, draw.material) {
+                                (false, _) => 0,
+                                (true, false) => 1,
+                                (true, true) => 2,
+                            },
                         ],
-                        _ => [0.0; 4],
-                    },
-                };
-                sets.push(bytes.len() as u32);
-                bytes.extend_from_slice(&slot.bytes());
-                first += set.count;
+                        skin: [
+                            palette_first,
+                            u32::from(skinned),
+                            previous_first,
+                            u32::from(previous_pixels.is_some()),
+                        ],
+                        tint: [r, g, b, draw.fade_weight],
+                        pixels,
+                        groups: draw.groups,
+                        surface_bias: draw.surface_bias,
+                        occlusion: match &occluded {
+                            Some((_, levels)) if run_tested => [
+                                OCCLUSION_BLOCK as f32,
+                                *levels as f32,
+                                viewport.x as f32,
+                                viewport.y as f32,
+                            ],
+                            _ => [0.0; 4],
+                        },
+                    };
+                    sets.push((run, index, bytes.len() as u32));
+                    bytes.extend_from_slice(&slot.bytes());
+                    first += set.count;
+                }
             }
             offsets.push((sort, sets, total, blocks));
         }
@@ -1880,8 +2076,9 @@ impl Splats {
         let pipelines = self.pipelines.as_ref().expect("checked above");
         let buffers = self.run.as_ref().expect("ensured above");
         let timer = self.timer.as_ref().filter(|_| !self.timed);
-        for (index, (run, (sort, sets, total, blocks))) in runs.iter().zip(&offsets).enumerate() {
-            let atlas = atlases[index];
+        for (index, (group, (sort, sets, total, blocks))) in groups.iter().zip(&offsets).enumerate()
+        {
+            let atlas = atlases[group[0]];
             encoder.clear_buffer(&buffers.args, 0, None);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1901,10 +2098,11 @@ impl Splats {
                     occluded.as_ref().map_or(unoccluded, |(group, _)| group),
                     &[],
                 );
-                for (entry, offset) in run.iter().zip(sets) {
-                    pass.set_bind_group(0, &buffers.project_group, &[*offset]);
-                    pass.set_bind_group(1, &entry.set.group, &[]);
-                    pass.dispatch_workgroups(entry.set.count.div_ceil(WORKGROUP).max(1), 1, 1);
+                for &(run, set, offset) in sets {
+                    let set = runs[run][set].set;
+                    pass.set_bind_group(0, &buffers.project_group, &[offset]);
+                    pass.set_bind_group(1, &set.group, &[]);
+                    pass.dispatch_workgroups(set.count.div_ceil(WORKGROUP).max(1), 1, 1);
                 }
                 // The visible keys, in slot order, are the sort's input;
                 // the sort runs over as many blocks as they fill.
@@ -1930,7 +2128,7 @@ impl Splats {
                 }
             }
             let layer = &self.layers[index];
-            let finish = self.finishes[index];
+            let finish = group_finishes[index];
             let kept = finish.keeps_surface();
             let draw = &self.draws[&(
                 target.samples,
@@ -2010,7 +2208,7 @@ impl Splats {
                     },
                 }),
                 timestamp_writes: timer
-                    .filter(|_| index + 1 == runs.len())
+                    .filter(|_| index + 1 == groups.len())
                     .and_then(|timer| timer.render_writes_between(false, true)),
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -2025,10 +2223,13 @@ impl Splats {
             );
             // The base meshes first, writing the depth the Gaussians are
             // tested against.
-            if let Some(groups) = base_groups.get(index).filter(|groups| !groups.is_empty()) {
+            for &run in group {
+                let Some(meshes) = base_groups.get(run).filter(|groups| !groups.is_empty()) else {
+                    continue;
+                };
                 let lit = finish.lit();
                 pass.set_pipeline(&self.bases[&(target.samples, kept, motion || lit, lit)]);
-                for (base, group) in splat_runs[index].base.iter().zip(groups) {
+                for (base, group) in splat_runs[run].base.iter().zip(meshes) {
                     pass.set_bind_group(0, group, &[]);
                     pass.set_vertex_buffer(0, base.mesh.vertex_slice());
                     pass.set_index_buffer(base.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -2076,9 +2277,12 @@ impl Splats {
     /// Composite run `run` of the view's last [`Self::encode_runs`] into a
     /// pass drawing into `format` (the frame's bind group in group 0).
     pub fn draw_composite(&self, pass: &mut wgpu::RenderPass<'_>, format: ColorTarget, run: usize) {
-        let (Some(pipelines), Some(layer), Some(finish)) = (
+        let (Some(pipelines), Some(Some((_, group))), Some(finish)) = (
             self.composites.get(&format),
-            self.layers.get(run),
+            self.pages
+                .get(run)
+                .and_then(|page| page.and(self.bindings.get(run)))
+                .map(|binding| binding.group.as_ref()),
             self.finishes.get(run),
         ) else {
             return;
@@ -2096,7 +2300,7 @@ impl Splats {
             Some([colour, grid]) => (colour, grid),
             None => (&pipelines[0], &pipelines[2]),
         };
-        pass.set_bind_group(1, &layer.group, &[]);
+        pass.set_bind_group(1, group, &[]);
         match *finish {
             Finish::Smooth { .. } => {
                 pass.set_pipeline(colour);
@@ -2353,7 +2557,10 @@ impl Splats {
                 motion || lit,
                 lit,
             );
-            let layer = &mut self.layers[index];
+            let Some(page) = self.pages[index] else {
+                continue;
+            };
+            let layer = &mut self.layers[page];
             if matches!(finish, Finish::Grid { .. }) && layer.base_depth.is_none() {
                 let (width, height, samples, ..) = layer.size;
                 layer.base_depth = Some(
@@ -2638,7 +2845,6 @@ impl Splats {
         {
             return;
         }
-        let pipelines = self.pipelines.as_ref().expect("a device that draws splats");
         let texture = |samples: u32, format: wgpu::TextureFormat, label: &str| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -2683,49 +2889,6 @@ impl Splats {
                     .then(|| texture(1, MATERIAL_FORMAT, "render-wgpu splat material resolved")),
             )
         });
-        let grid = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("render-wgpu splat grid"),
-            size: GRID_BYTES,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("render-wgpu splat layer"),
-            layout: &pipelines.composite_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 30,
-                    resource: wgpu::BindingResource::TextureView(
-                        resolve.as_ref().unwrap_or(&color),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 31,
-                    resource: wgpu::BindingResource::TextureView(
-                        surface_resolve.as_ref().unwrap_or(&surface),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 32,
-                    resource: grid.as_entire_binding(),
-                },
-                // Without a normal target the surface stands in, unread.
-                wgpu::BindGroupEntry {
-                    binding: 33,
-                    resource: wgpu::BindingResource::TextureView(match &normal {
-                        Some((view, resolve)) => resolve.as_ref().unwrap_or(view),
-                        None => surface_resolve.as_ref().unwrap_or(&surface),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 34,
-                    resource: wgpu::BindingResource::TextureView(match &material {
-                        Some((view, resolve)) => resolve.as_ref().unwrap_or(view),
-                        None => surface_resolve.as_ref().unwrap_or(&surface),
-                    }),
-                },
-            ],
-        });
         let layer = Layer {
             size,
             color,
@@ -2734,10 +2897,10 @@ impl Splats {
             surface_resolve,
             normal,
             material,
-            grid,
-            group,
             base_depth: None,
+            serial: self.layer_serial,
         };
+        self.layer_serial += 1;
         if index < self.layers.len() {
             self.layers[index] = layer;
         } else {
@@ -3853,6 +4016,43 @@ mod tests {
             splats.colors.push([1.0, 0.5, 0.25, opacity]);
         }
         splats
+    }
+
+    /// Gridded runs alike in lighting and base meshes share a layer while
+    /// their blocks stand a pixel clear of those there and their Gaussians
+    /// fit a run; any
+    /// other run draws alone, and a grid outside the viewport in none.
+    #[test]
+    fn gridded_runs_share_pages_where_their_blocks_do_not_overlap() {
+        let grid = |x, y, lit, based| Finish::Grid {
+            scissor: [x, y, 10, 10],
+            lit,
+            based,
+        };
+        let finishes = [
+            grid(0, 0, true, true),
+            // A pixel clear of the first: they share.
+            grid(11, 0, true, true),
+            // Touching both: another layer.
+            grid(10, 10, true, true),
+            Finish::Smooth {
+                surface: false,
+                lit: true,
+            },
+            // Unlit, and without base meshes: layers of their own.
+            grid(30, 0, false, true),
+            grid(40, 0, true, false),
+            Finish::Off,
+            grid(50, 0, true, true),
+            // Too many Gaussians for the first layer, room in the second.
+            grid(60, 0, true, true),
+        ];
+        let mut totals = [1; 9];
+        totals[8] = MAX_RUN_GAUSSIANS - 2;
+        assert_eq!(
+            pages(&finishes, &[None; 9], &totals),
+            vec![vec![0, 1, 7], vec![2, 8], vec![3], vec![4], vec![5]]
+        );
     }
 
     /// A spot layer's view and lens come back from its `view_proj` for any
