@@ -309,6 +309,8 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
     if project.depth.w > 0.5 {
         normal = normalize(to_view * (turn * octahedral(surface_of(index).x))).xy;
     }
+    // Drawn where its figure's layer keeps it, its motion where it stands.
+    ndc = vec3<f32>(ndc.xy + project.shift.xy, ndc.z);
     let clip_rect = vec2<u32>(
         project.clip.x | (project.clip.y << 16u),
         project.clip.z | (project.clip.w << 16u),

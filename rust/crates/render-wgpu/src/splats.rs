@@ -122,9 +122,9 @@ const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// `1 − depth` and, while the view draws motion, their motion,
 /// premultiplied and blended as the colour is. Half floats keep a depth's
 /// distance to about a part in 2048.
-/// A layer's run parameters (`splat_layer.wgsl` `Grid`): seven rows of
+/// A layer's run parameters (`splat_layer.wgsl` `Grid`): eight rows of
 /// four words, then each palette colour's linear and sRGB values.
-const GRID_HEADER_BYTES: u64 = 112;
+const GRID_HEADER_BYTES: u64 = 128;
 const GRID_BYTES: u64 = GRID_HEADER_BYTES + render_model::PARTS_RIG_PALETTE_MAX as u64 * 2 * 16;
 /// Bounds reaching this close to the eye's plane (clip w) draw smooth.
 const GRID_NEAREST_W: f32 = 1e-4;
@@ -525,54 +525,140 @@ fn place_grid(
 }
 
 /// The runs drawn together, each group into one layer, in order of their
-/// first runs. A gridded run (not of cards) joins the first group of
-/// gridded runs alike in lighting and base meshes whose blocks its own do
-/// not overlap and with room in a run for its Gaussians, and each of its
-/// figures draws only within its blocks there, so a block reads what it
-/// would read in a layer alone. Every other run is a group alone, and a
-/// grid wholly outside the viewport draws in none.
-fn pages(finishes: &[Finish], atlases: &[Option<&CardAtlas>], totals: &[u32]) -> Vec<Vec<usize>> {
-    let overlap = |a: [u32; 4], b: [u32; 4]| {
-        a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+/// first runs, and how far each run's figure is moved in its layer (x, y
+/// in target pixels). Gridded runs (not of cards) alike in lighting and
+/// base meshes share a layer while their Gaussians fit a run: a figure
+/// draws where it stands when its blocks overlap none drawn there before,
+/// and is otherwise moved to the first place in `viewport` (x0, y0, x1,
+/// y1) where they overlap none, a new layer taking it where none is free.
+/// Each figure draws only within its blocks, and its composite reads them
+/// where they were drawn. Every other run is a group alone, and a grid
+/// wholly outside the viewport draws in none.
+fn pages(
+    finishes: &[Finish],
+    atlases: &[Option<&CardAtlas>],
+    totals: &[u32],
+    viewport: [u32; 4],
+) -> (Vec<Vec<usize>>, Vec<[i32; 2]>) {
+    struct Page {
+        key: Option<(bool, bool)>,
+        /// Its figures' blocks where they were drawn (x0, y0, x1, y1).
+        rects: Vec<[u32; 4]>,
+        total: u32,
+    }
+    let overlap = |a: [u32; 4], b: [u32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let free = |page: &Page, rect: [u32; 4]| page.rects.iter().all(|placed| !overlap(*placed, rect));
+    // The first place, top to bottom and left to right among the corners
+    // its figures leave, where a rect of `size` overlaps none of them.
+    let room = |page: &Page, size: [u32; 2]| {
+        let xs = std::iter::once(viewport[0]).chain(page.rects.iter().map(|rect| rect[2]));
+        let ys = std::iter::once(viewport[1]).chain(page.rects.iter().map(|rect| rect[3]));
+        let mut corners: Vec<[u32; 2]> = ys
+            .flat_map(|y| xs.clone().map(move |x| [x, y]))
+            .filter(|[x, y]| x + size[0] <= viewport[2] && y + size[1] <= viewport[3])
+            .collect();
+        corners.sort_by_key(|[x, y]| (*y, *x));
+        corners
+            .into_iter()
+            .find(|[x, y]| free(page, [*x, *y, x + size[0], y + size[1]]))
     };
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    // Each group's page key (lighting, base meshes) if it is one, its
-    // blocks and its Gaussians.
-    let mut shared: Vec<(Option<(bool, bool)>, Vec<[u32; 4]>, u32)> = Vec::new();
+    let mut shifts = vec![[0, 0]; finishes.len()];
+    let mut pages: Vec<Page> = Vec::new();
+    let mut moved = Vec::new();
+    let fits = |page: &Page, key, run: usize| {
+        page.key == key
+            && u64::from(page.total) + u64::from(totals[run]) <= u64::from(MAX_RUN_GAUSSIANS)
+    };
+    // First every figure that can draw where it stands.
     for (run, finish) in finishes.iter().enumerate() {
         match *finish {
             Finish::Off => {}
             Finish::Grid {
-                scissor,
+                scissor: [x, y, width, height],
                 lit,
                 based,
             } if atlases[run].is_none() => {
                 let key = Some((lit, based));
-                let page = shared.iter().position(|(page, rects, total)| {
-                    *page == key
-                        && u64::from(*total) + u64::from(totals[run])
-                            <= u64::from(MAX_RUN_GAUSSIANS)
-                        && rects.iter().all(|rect| !overlap(*rect, scissor))
-                });
+                let rect = [x, y, x + width, y + height];
+                let page = pages.iter().position(|page| fits(page, key, run) && free(page, rect));
                 match page {
                     Some(page) => {
                         groups[page].push(run);
-                        shared[page].1.push(scissor);
-                        shared[page].2 += totals[run];
+                        pages[page].rects.push(rect);
+                        pages[page].total += totals[run];
                     }
+                    None if pages.iter().any(|page| fits(page, key, run)) => moved.push(run),
                     None => {
                         groups.push(vec![run]);
-                        shared.push((key, vec![scissor], totals[run]));
+                        pages.push(Page {
+                            key,
+                            rects: vec![rect],
+                            total: totals[run],
+                        });
                     }
                 }
             }
             _ => {
                 groups.push(vec![run]);
-                shared.push((None, Vec::new(), totals[run]));
+                pages.push(Page {
+                    key: None,
+                    rects: Vec::new(),
+                    total: totals[run],
+                });
             }
         }
     }
-    groups
+    // Then the rest where their layers have room.
+    for run in moved {
+        let Finish::Grid {
+            scissor: [x, y, width, height],
+            lit,
+            based,
+        } = finishes[run]
+        else {
+            unreachable!("only grids are moved");
+        };
+        let key = Some((lit, based));
+        // Where it stands in a layer begun after it was set aside, or
+        // moved.
+        let place = pages
+            .iter()
+            .position(|page| fits(page, key, run) && free(page, [x, y, x + width, y + height]))
+            .map(|index| (index, [x, y]))
+            .or_else(|| {
+                pages.iter().enumerate().find_map(|(index, page)| {
+                    fits(page, key, run)
+                        .then(|| room(page, [width, height]))
+                        .flatten()
+                        .map(|corner| (index, corner))
+                })
+            });
+        let (page, [to_x, to_y]) = match place {
+            Some(place) => place,
+            None => {
+                groups.push(Vec::new());
+                pages.push(Page {
+                    key,
+                    rects: Vec::new(),
+                    total: 0,
+                });
+                (pages.len() - 1, [x, y])
+            }
+        };
+        groups[page].push(run);
+        pages[page].rects.push([to_x, to_y, to_x + width, to_y + height]);
+        pages[page].total += totals[run];
+        shifts[run] = [to_x as i32 - x as i32, to_y as i32 - y as i32];
+    }
+    if std::env::var_os("SPLAT_PAGES_DEBUG").is_some() {
+        eprintln!("viewport {viewport:?} finishes {finishes:?} groups {groups:?} shifts {shifts:?}");
+    }
+    // A group's runs in run order.
+    for group in &mut groups {
+        group.sort_unstable();
+    }
+    (groups, shifts)
 }
 
 /// The view a run is drawn for.
@@ -1236,6 +1322,7 @@ impl Splats {
                         surface_bias: 0.0,
                         occlusion: [0.0; 4],
                         clip: FULL_CLIP,
+                        shift: [0.0; 2],
                     };
                     out.sets
                         .push((bytes.len() as u32, set.count, set.group.clone()));
@@ -1764,7 +1851,18 @@ impl Splats {
             .iter()
             .map(|run| run.iter().map(|entry| entry.set.count).sum())
             .collect();
-        let groups = pages(&self.finishes, &atlases, &totals);
+        let viewport = target.viewport;
+        let (groups, shifts) = pages(
+            &self.finishes,
+            &atlases,
+            &totals,
+            [
+                viewport.x,
+                viewport.y,
+                viewport.x + viewport.width,
+                viewport.y + viewport.height,
+            ],
+        );
         self.pages.clear();
         self.pages.resize(runs.len(), None);
         for (index, group) in groups.iter().enumerate() {
@@ -1856,7 +1954,8 @@ impl Splats {
             for value in [anchor[0], anchor[1], *side as i32, palette.len() as i32] {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
-            for value in rect {
+            let [dx, dy] = shifts[index];
+            for value in rect.iter().copied().chain([dx, dy, 0, 0]) {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
             let normal_target = if finish.lit() { 1.0 } else { 0.0 };
@@ -1989,14 +2088,20 @@ impl Splats {
                 // Gaussians keep the order they take in a run alone.
                 let (near, far) = splat_runs[run].depth_range;
                 let span = (far - near).max(1e-3);
-                // A gridded figure sharing its layer draws in its blocks.
+                // A gridded figure sharing its layer draws in its blocks,
+                // where the layer keeps them.
+                let [dx, dy] = shifts[run];
                 let clip = match self.finishes[run] {
                     Finish::Grid {
                         scissor: [x, y, width, height],
                         ..
-                    } => [x, y, x + width, y + height],
+                    } => {
+                        let (x, y) = (x.saturating_add_signed(dx), y.saturating_add_signed(dy));
+                        [x, y, x + width, y + height]
+                    }
                     _ => FULL_CLIP,
                 };
+                let shift = [2.0 * dx as f32 / width, -2.0 * dy as f32 / height];
                 for (index, entry) in runs[run].iter().enumerate() {
                     let (set, draw) = (entry.set, entry.draw);
                     let flat = run_firsts[run] + index;
@@ -2047,6 +2152,7 @@ impl Splats {
                             _ => [0.0; 4],
                         },
                         clip,
+                        shift,
                     };
                     sets.push((run, index, bytes.len() as u32));
                     bytes.extend_from_slice(&slot.bytes());
@@ -2221,7 +2327,21 @@ impl Splats {
                     ..
                 } = self.finishes[run]
                 {
-                    pass.set_scissor_rect(x, y, width, height);
+                    let [dx, dy] = shifts[run];
+                    pass.set_viewport(
+                        (viewport.x as i32 + dx) as f32,
+                        (viewport.y as i32 + dy) as f32,
+                        viewport.width as f32,
+                        viewport.height as f32,
+                        0.0,
+                        1.0,
+                    );
+                    pass.set_scissor_rect(
+                        x.saturating_add_signed(dx),
+                        y.saturating_add_signed(dy),
+                        width,
+                        height,
+                    );
                 }
                 let lit = finish.lit();
                 pass.set_pipeline(&self.bases[&(target.samples, kept, motion || lit, lit)]);
@@ -2232,6 +2352,14 @@ impl Splats {
                     pass.draw_indexed(0..base.mesh.cpu.indices.len() as u32, 0, 0..1);
                 }
             }
+            pass.set_viewport(
+                viewport.x as f32,
+                viewport.y as f32,
+                width,
+                height,
+                0.0,
+                1.0,
+            );
             pass.set_scissor_rect(viewport.x, viewport.y, viewport.width, viewport.height);
             pass.set_pipeline(draw);
             pass.set_bind_group(0, &buffers.draw_group, &[]);
@@ -3464,6 +3592,8 @@ struct ProjectSlot {
     occlusion: [f32; 4],
     /// The target pixels it draws in (`splat_common.wgsl` `clip`).
     clip: [u32; 4],
+    /// How far its figure is moved in its layer, in NDC (`shift`).
+    shift: [f32; 2],
 }
 
 impl ProjectSlot {
@@ -3497,6 +3627,9 @@ impl ProjectSlot {
             slot.extend_from_slice(&value.to_le_bytes());
         }
         for value in self.clip {
+            slot.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [self.shift[0], self.shift[1], 0.0, 0.0] {
             slot.extend_from_slice(&value.to_le_bytes());
         }
         slot.resize(PARAMS_SLOT as usize, 0);

@@ -49,6 +49,8 @@ struct Project {
     // exclusive): a gridded figure's blocks, when its layer is shared with
     // other figures' (`splats.rs` pages); every pixel otherwise.
     clip: vec4<u32>,
+    // xy: how far the set's figure is moved in that layer, in NDC.
+    shift: vec4<f32>,
 };
 
 // The indirect draw of a run's layer: 4 vertices per visible splat, the

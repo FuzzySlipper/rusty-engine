@@ -14,7 +14,9 @@
 // A run's parameters (`splats.rs` `run_params`). For a pixel grid: `block`
 // is the grid's anchor (a block corner, in target pixels), its block side
 // and its palette's colours; `rect` the blocks it covers (x0, y0, x1, y1,
-// the far edges exclusive). `cutoff`: x the share of a block the figure
+// the far edges exclusive); `shift` where in the layer its figure was
+// drawn, from where it stands (xy, target pixels): a layer of several
+// figures moves some aside. `cutoff`: x the share of a block the figure
 // must cover; y a lit run's light floor; z 1 when its normal is in the
 // normal target rather than the surface; w a lit run's diffuse wrap. For a lit run: `viewport` the
 // view's (x, y, width, height in target pixels) and `view_to_world` the
@@ -23,6 +25,7 @@
 struct Grid {
     block: vec4<i32>,
     rect: vec4<i32>,
+    shift: vec4<i32>,
     cutoff: vec4<f32>,
     viewport: vec4<f32>,
     view_to_world: array<vec4<f32>, 3>,
@@ -95,10 +98,11 @@ fn block_sums(position: vec4<f32>, lit: bool) -> BlockSums {
         for (var x = 0; x < side; x++) {
             let at = corner + vec2<i32>(x, y);
             if all(at >= low) && all(at < high) {
-                sums.color += textureLoad(layer, at, 0);
-                sums.depth += textureLoad(surface_layer, at, 0).x;
+                let drawn = at + grid.shift.xy;
+                sums.color += textureLoad(layer, drawn, 0);
+                sums.depth += textureLoad(surface_layer, drawn, 0).x;
                 if lit {
-                    sums.normal += normal_at(at);
+                    sums.normal += normal_at(drawn);
                 }
                 sums.count += 1.0;
             }
