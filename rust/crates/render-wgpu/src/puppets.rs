@@ -142,6 +142,7 @@ impl Puppets {
                 ..Default::default()
             }),
             size,
+            repeat: false,
             mipped: None,
         };
         self.shown.insert(

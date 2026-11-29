@@ -79,6 +79,7 @@ mod stars;
 mod surface;
 mod tables;
 mod target;
+mod texture_period;
 mod timing;
 mod upscale;
 mod variants;
@@ -1766,6 +1767,7 @@ fn white_texture(gpu: &Gpu) -> GpuTexture {
     );
     GpuTexture {
         size: (1, 1),
+        repeat: false,
         view: texture.create_view(&Default::default()),
         sampler: gpu.device.create_sampler(&Default::default()),
         mipped: None,

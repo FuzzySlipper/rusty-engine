@@ -68,6 +68,8 @@ pub(crate) struct GpuTexture {
     pub sampler: wgpu::Sampler,
     /// Pixel size; voxel atlas regions are resolved against it.
     pub size: (u32, u32),
+    /// Its samplers repeat (`TextureWrap::Repeat`) rather than clamp.
+    pub repeat: bool,
     /// Every mip level with a trilinear sampler, for material sampling; None
     /// for nearest-filtered and single-level textures.
     pub mipped: Option<(wgpu::TextureView, wgpu::Sampler)>,
@@ -90,6 +92,9 @@ pub(crate) struct MaterialRow {
     pub features: crate::shaders::Features,
     /// A GLB material's maps, kept for variants (matte inspection).
     pub maps: crate::apply::MaterialMaps,
+    /// The texture-space length its triplanar sampling repeats by exactly,
+    /// which its parts' texture origins wrap by (`texture_period`).
+    pub texture_period: Option<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

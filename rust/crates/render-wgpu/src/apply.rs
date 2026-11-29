@@ -1430,12 +1430,20 @@ impl Renderer {
                 .mesh(&part.mesh)
                 .expect("each kind above binds only meshes that are defined");
             if let Some(space) = mesh.texture_space {
-                row.texture_space = [
-                    space.origin[0],
-                    space.origin[1],
-                    space.origin[2],
-                    1.0 / space.cell_size,
-                ];
+                // Far from the world origin the material's period keeps the
+                // origin small (`texture_period`).
+                let period = match part.material {
+                    MaterialRef::Retained(id) => self
+                        .tables
+                        .materials
+                        .get(id)
+                        .and_then(|row| row.texture_period),
+                    _ => None,
+                };
+                let [x, y, z] = period.map_or(space.origin, |period| {
+                    crate::texture_period::wrapped(space.origin, period)
+                });
+                row.texture_space = [x, y, z, 1.0 / space.cell_size];
             }
             if let Some(morph) = mesh.morph.as_ref() {
                 row.fade = self.morph_fade(handle, morph);
@@ -2159,6 +2167,11 @@ impl Renderer {
         self.tables.materials.insert(
             id,
             MaterialRow {
+                texture_period: crate::texture_period::texture_period(
+                    descriptor.texture.as_deref(),
+                    params,
+                    |texture| self.tables.textures.get(texture).map(|held| held.repeat),
+                ),
                 descriptor,
                 bind_group,
                 features,
@@ -2812,6 +2825,7 @@ pub(crate) fn upload_rgba_texture(
     };
     GpuTexture {
         size: (width, height),
+        repeat,
         view: texture.create_view(&wgpu::TextureViewDescriptor {
             mip_level_count: Some(1),
             ..Default::default()

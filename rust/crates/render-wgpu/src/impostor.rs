@@ -379,6 +379,7 @@ impl Renderer {
                     view,
                     sampler: sampler.clone(),
                     size: (side, side),
+                    repeat: false,
                     mipped: None,
                 },
             );
