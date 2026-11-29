@@ -90,8 +90,14 @@ fn scenes_edits_residency_meshes_and_rays_work_at_the_coordinate_bound() {
                     if mode != SurfaceMode::GreedyCubes {
                         continue;
                     }
-                    // Every greedy tile coordinate is its absolute corner, exactly.
+                    // Every greedy tile coordinate and its group's offset of
+                    // the chunk origin are its absolute corner, exactly.
                     let direction = group.direction.expect("greedy faces have a direction");
+                    let offset = svc_mesh::texture_mapping::voxel_tile_offset(
+                        direction,
+                        group.state,
+                        mesh.origin_voxel.map(|cell| cell as f64),
+                    );
                     for &index in &mesh.indices[group.start as usize..][..group.count as usize] {
                         let vertex = index as usize * 3;
                         let grid_point: [i64; 3] = std::array::from_fn(|axis| {
@@ -101,7 +107,9 @@ fn scenes_edits_residency_meshes_and_rays_work_at_the_coordinate_bound() {
                         let exact = [basis.u, basis.v]
                             .map(|axis| grid_point[axis.axis().index()] * i64::from(axis.sign()));
                         let tile = &mesh.tile_coordinates[index as usize * 2..][..2];
-                        assert_eq!([tile[0] as i64, tile[1] as i64], exact);
+                        let absolute =
+                            [0, 1].map(|axis| (f64::from(tile[axis]) + offset[axis]) as i64);
+                        assert_eq!(absolute, exact);
                     }
                 }
             }

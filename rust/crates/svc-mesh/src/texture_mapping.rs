@@ -120,6 +120,21 @@ pub fn project_voxel_surface_tile_point(
     ]
 }
 
+/// Where a mesh group's tile coordinates start: `origin` (a chunk's origin
+/// voxel, or that moved back by whole tile repeats) in the tile space of a
+/// group drawn facing `direction` in cell state `state`
+/// ([`crate::MeshGroup`]), whose cell-state turns about the vertical carry
+/// its texture with them. A group's absolute tile coordinates are its
+/// vertices' plus this.
+pub fn voxel_tile_offset(direction: Direction6, state: u16, origin: [f64; 3]) -> [f64; 2] {
+    let mut point = origin;
+    for _ in 0..(state & 3) {
+        point = [-point[2], point[1], point[0]];
+    }
+    let basis = voxel_surface_texture_basis(direction);
+    [basis.u, basis.v].map(|axis| point[axis.axis().index()] * f64::from(axis.sign()))
+}
+
 /// Project the four already-wound grid corners of one greedy rectangle.
 pub fn project_voxel_surface_tile_corners(
     direction: Direction6,

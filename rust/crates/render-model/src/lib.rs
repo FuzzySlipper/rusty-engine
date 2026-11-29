@@ -22,6 +22,7 @@ mod scatter;
 mod settings_options;
 mod sprite_batch;
 mod stars;
+mod texture_period;
 mod voxel_object;
 
 pub use assets::*;
@@ -40,6 +41,7 @@ pub use scatter::*;
 pub use settings_options::*;
 pub use sprite_batch::*;
 pub use stars::*;
+pub use texture_period::*;
 pub use voxel_object::*;
 
 mod irradiance;

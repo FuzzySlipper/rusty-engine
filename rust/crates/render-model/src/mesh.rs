@@ -360,6 +360,12 @@ impl MeshDistanceField {
 pub struct MeshTextureSpace {
     pub cell_size: f32,
     pub origin: [f32; 3],
+    /// The mesh's uvs are its texture space's x and z (a heightfield tile's):
+    /// the renderer draws them from each vertex's texture-space position,
+    /// whose origin it keeps small far from the world origin, in place of
+    /// the uv stream's absolute values.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plane_uvs: bool,
 }
 
 impl MeshPayloadDescriptor {

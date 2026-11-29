@@ -4,12 +4,13 @@ use std::sync::Arc;
 use core_space::Direction6;
 use engine_spatial::{VoxelCollisionScene, VoxelMeshChunk};
 use render_model::{
-    Geometry, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
-    MeshBufferLayout, MeshDistanceField, MeshGroupDescriptor, MeshIndexWidth,
+    wrap_by_period, Geometry, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName,
+    MeshBoundsDescriptor, MeshBufferLayout, MeshDistanceField, MeshGroupDescriptor, MeshIndexWidth,
     MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, MeshTextureSpace, RenderDiff,
     RenderFrameDiff, RenderFramePublication, RenderHandle, RenderLayer, RenderMaterialDescriptor,
     RenderMetadata, RenderNode, Transform,
 };
+use svc_mesh::texture_mapping::voxel_tile_offset;
 
 use crate::voxel_scatter::{scatter_changed, ScatterProjection, ScatterSnapshot};
 use crate::{
@@ -384,6 +385,17 @@ impl VoxelRenderProjector {
             .last_materials
             .keys()
             .any(|slot| !materials.contains_key(slot));
+        // Chunks' tile coordinates start where their materials' tile repeats
+        // allow (`chunk_tile_coordinates`): a material whose repeats changed
+        // redraws every chunk.
+        let periods: BTreeMap<u16, f64> = materials
+            .iter()
+            .filter_map(|(slot, material)| Some((*slot, material.voxel_tile_period()?)))
+            .collect();
+        let periods_changed = self
+            .last_materials
+            .iter()
+            .any(|(slot, held)| held.voxel_tile_period() != periods.get(slot).copied());
 
         // Plan and check every instance before any retained state changes.
         let mut plans = Vec::with_capacity(instances.len());
@@ -394,7 +406,7 @@ impl VoxelRenderProjector {
             let scene = instance.scene;
             let previous = self.continued(instance);
             let replace_all = previous.is_some_and(|previous| {
-                previous.mapped != mapped || previous.material_slots != *slots
+                previous.mapped != mapped || previous.material_slots != *slots || periods_changed
             });
             let visit = match previous
                 .filter(|_| !replace_all)
@@ -590,6 +602,7 @@ impl VoxelRenderProjector {
                 root,
                 retained: &mut snapshot.chunks,
                 slots: plan.slots,
+                periods: &periods,
                 replace_all: plan.replace_all,
                 visited: 0,
                 published: 0,
@@ -747,6 +760,8 @@ struct ChunkProjection<'a> {
     root: RenderHandle,
     retained: &'a mut BTreeMap<[i64; 3], ChunkSnapshot>,
     slots: &'a VoxelMaterialSlotMapping,
+    /// Each renderer slot's tile repeat (`voxel_tile_period`).
+    periods: &'a BTreeMap<u16, f64>,
     replace_all: bool,
     /// Chunks projected so far, and the meshes sent for them.
     visited: u64,
@@ -808,7 +823,7 @@ impl ChunkProjection<'_> {
             self.published += 1;
             self.operations.push(RenderDiff::ReplaceMeshPayload {
                 handle,
-                payload: voxel_mesh_payload_with_material_slots(chunk, self.slots),
+                payload: voxel_mesh_payload_with_material_slots(chunk, self.slots, self.periods),
             });
         } else if previous.is_some_and(|previous| previous.field_hash != chunk.field_hash) {
             // A neighbour's edit reached the field, not the mesh; or the
@@ -1074,12 +1089,17 @@ fn chunk_node(instance_id: &str, chunk: &VoxelMeshChunk) -> RenderNode {
 }
 
 pub fn voxel_mesh_payload(chunk: &VoxelMeshChunk) -> MeshPayloadDescriptor {
-    voxel_mesh_payload_with_material_slots(chunk, &VoxelMaterialSlotMapping::default())
+    voxel_mesh_payload_with_material_slots(
+        chunk,
+        &VoxelMaterialSlotMapping::default(),
+        &BTreeMap::new(),
+    )
 }
 
 fn voxel_mesh_payload_with_material_slots(
     chunk: &VoxelMeshChunk,
     material_slots: &VoxelMaterialSlotMapping,
+    periods: &BTreeMap<u16, f64>,
 ) -> MeshPayloadDescriptor {
     let mut attributes = vec![
         MeshAttribute {
@@ -1156,7 +1176,7 @@ fn voxel_mesh_payload_with_material_slots(
         source: MeshPayloadSource::Inline {
             positions: chunk.positions.clone().into(),
             normals: chunk.normals.clone().into(),
-            uvs: Some(chunk.tile_coordinates.clone().into()),
+            uvs: Some(chunk_tile_coordinates(chunk, material_slots, periods).into()),
             colors: colors.map(Into::into),
             indices: chunk.indices.clone().into(),
         },
@@ -1168,11 +1188,53 @@ fn voxel_mesh_payload_with_material_slots(
         texture_space: Some(MeshTextureSpace {
             cell_size: chunk.voxel_size,
             origin: chunk.origin_voxel.map(|cell| cell as f32),
+            plane_uvs: false,
         }),
         distance_field: chunk_distance_field(chunk),
         morph: None,
         product_data: None,
     }
+}
+
+/// A chunk's tile coordinates as its groups draw them. The mesher's start at
+/// the chunk's origin voxel; each group adds its offset of that origin
+/// (`voxel_tile_offset`), moved back by whole repeats of its material's
+/// tiles. Far from the world origin absolute cells are too large for f32 to
+/// place a texel (it steps 0.0078 cells at 110 km); the moved origin is
+/// below one repeat, so the pattern is the same, runs on across chunks whose
+/// origins moved by other whole repeats, and resolves as finely as at the
+/// origin. A material without a period keeps absolute cells.
+fn chunk_tile_coordinates(
+    chunk: &VoxelMeshChunk,
+    material_slots: &VoxelMaterialSlotMapping,
+    periods: &BTreeMap<u16, f64>,
+) -> Vec<f32> {
+    let relative = &chunk.tile_coordinates;
+    let mut drawn = relative.as_ref().clone();
+    let origin = chunk.origin_voxel.map(|cell| cell as f64);
+    let mut placed = vec![false; relative.len() / 2];
+    for group in &chunk.groups {
+        let Some(direction) = group.direction else {
+            continue;
+        };
+        let slot = material_slots.renderer_slot(group.material_slot, group.state, group.direction);
+        let start = periods.get(&slot).map_or(origin, |period| {
+            origin.map(|cell| wrap_by_period(cell, *period))
+        });
+        let offset = voxel_tile_offset(direction, group.state, start);
+        let indices = &chunk.indices[group.start as usize..][..group.count as usize];
+        for &index in indices {
+            let vertex = index as usize;
+            if std::mem::replace(&mut placed[vertex], true) {
+                continue;
+            }
+            for (axis, offset) in offset.iter().enumerate() {
+                let at = vertex * 2 + axis;
+                drawn[at] = (f64::from(relative[at]) + offset) as f32;
+            }
+        }
+    }
+    drawn
 }
 
 /// Groups as the renderer draws them. A voxel mesh keeps a group per
@@ -1263,7 +1325,7 @@ mod tests {
             ]),
         };
         let chunk = &scene.mesh_chunks().cloned().collect::<Vec<_>>()[0];
-        let payload = voxel_mesh_payload_with_material_slots(chunk, &mapping);
+        let payload = voxel_mesh_payload_with_material_slots(chunk, &mapping, &BTreeMap::new());
         for source in &chunk.groups {
             let expected = match source.direction.unwrap() {
                 Direction6::PosZ => 12,
@@ -1304,7 +1366,7 @@ mod tests {
             base: BTreeMap::from([(1, 10)]),
             directional: BTreeMap::new(),
         };
-        let payload = voxel_mesh_payload_with_material_slots(chunk, &mapping);
+        let payload = voxel_mesh_payload_with_material_slots(chunk, &mapping, &BTreeMap::new());
         assert_eq!(
             payload.groups,
             [MeshGroupDescriptor {
@@ -1346,6 +1408,91 @@ mod tests {
             water: None,
             translucent_shadow: false,
         }
+    }
+
+    /// A material tiling a voxel surface every `scale` cells.
+    fn tiled(slot: u16, scale: [f32; 2]) -> RenderMaterialDescriptor {
+        RenderMaterialDescriptor {
+            voxel_surface: Some(render_model::VoxelSurfaceDescriptor {
+                schema_version: 1,
+                filter: render_model::TextureFilter::Nearest,
+                wrap: render_model::TextureWrap::Repeat,
+                alpha_mode: render_model::VoxelSurfaceAlphaModeDescriptor::Opaque,
+                mapping: render_model::VoxelSurfaceMappingDescriptor::Repeat {
+                    texture: "texture/ground".to_owned(),
+                    texture_version: 1,
+                    texture_content_hash: "0".repeat(64),
+                    tile_scale_cells: scale,
+                    tile_origin_cells: [0.0; 2],
+                },
+            }),
+            ..material(slot)
+        }
+    }
+
+    /// Cubes around the #11246 canyon benches, 110 km out, one turned.
+    fn far_cubes() -> VoxelCollisionScene {
+        let voxels = (0..3).flat_map(|x| {
+            (0..2).map(move |z| MaterialVoxel {
+                address: [110_250 + x, 7, -36_920 + z],
+                material_slot: 1,
+                state: u16::from(x == 1),
+            })
+        });
+        VoxelCollisionScene::from_material_voxels(1.0, 8, voxels).unwrap()
+    }
+
+    #[test]
+    fn far_chunk_tile_coordinates_start_within_their_materials_repeat() {
+        let scene = far_cubes();
+        let periods = BTreeMap::from([(1, 24.0)]);
+        for chunk in scene.mesh_chunks() {
+            let drawn =
+                chunk_tile_coordinates(chunk, &VoxelMaterialSlotMapping::default(), &periods);
+            let origin = chunk.origin_voxel.map(|cell| cell as f64);
+            for group in &chunk.groups {
+                let offset = voxel_tile_offset(group.direction.unwrap(), group.state, origin);
+                for &index in &chunk.indices[group.start as usize..][..group.count as usize] {
+                    for (axis, offset) in offset.iter().enumerate() {
+                        let at = index as usize * 2 + axis;
+                        let absolute = f64::from(chunk.tile_coordinates[at]) + offset;
+                        let kept = f64::from(drawn[at]);
+                        // Below a repeat and a chunk, and moved by whole repeats.
+                        assert!(kept.abs() <= 24.0 + 8.0, "{kept}");
+                        let moved = (absolute - kept) / 24.0;
+                        assert_eq!(moved, moved.round(), "{absolute} drawn at {kept}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_material_whose_tiles_change_republishes_its_chunks() {
+        let scene = far_cubes();
+        let instances = [VoxelProjectionInstance {
+            instance_id: "canyon".to_owned(),
+            asset_id: "voxel-object/canyon".to_owned(),
+            transform: Transform::IDENTITY,
+            scene: &scene,
+        }];
+        let published = |projector: &mut VoxelRenderProjector, scale: [f32; 2]| {
+            let materials = BTreeMap::from([(1, tiled(1, scale))]);
+            let projected = projector.project(&instances, &materials).unwrap();
+            projected
+                .frame
+                .ops
+                .iter()
+                .filter(|operation| matches!(operation, RenderDiff::ReplaceMeshPayload { .. }))
+                .count()
+        };
+        let mut projector = VoxelRenderProjector::new();
+        let chunks = published(&mut projector, [6.0, 8.0]);
+        assert!(chunks > 0);
+        // The same tiles again leave the chunks as they were.
+        assert_eq!(published(&mut projector, [6.0, 8.0]), 0);
+        // Tiles of 7 cells repeat by another period.
+        assert_eq!(published(&mut projector, [7.0, 8.0]), chunks);
     }
 
     /// A dual-contoured floor three voxels thick across four 8³ chunks
@@ -1394,15 +1541,22 @@ mod tests {
                         let coarse = scene.coarse_mesh_chunk([x, 0, 0]).unwrap().unwrap();
                         let fine = scene.mesh_chunk([x, 0, 0]).unwrap();
                         let drawn = if *payload
-                            == voxel_mesh_payload_with_material_slots(&coarse, &mapping)
-                        {
+                            == voxel_mesh_payload_with_material_slots(
+                                &coarse,
+                                &mapping,
+                                &BTreeMap::new(),
+                            ) {
                             // The scene's own coarse mesh is drawn.
                             assert_eq!(**scene.coarse_mesh([x, 0, 0]).unwrap(), coarse);
                             true
                         } else {
                             assert_eq!(
                                 *payload,
-                                voxel_mesh_payload_with_material_slots(fine, &mapping)
+                                voxel_mesh_payload_with_material_slots(
+                                    fine,
+                                    &mapping,
+                                    &BTreeMap::new()
+                                )
                             );
                             false
                         };
@@ -1993,15 +2147,14 @@ mod tests {
         else {
             panic!("a voxel chunk's payload is inline");
         };
-        // A refresh copies no vertex or index values: the payload holds the
-        // scene's own streams.
+        // A refresh copies no positions, normals or indices: the payload holds
+        // the scene's own streams. Its uvs are the chunk's tile coordinates
+        // moved to its groups' origins (`chunk_tile_coordinates`): at the
+        // world origin, the same values.
         let chunk = scene.mesh_chunk([0, 0, 0]).unwrap();
         assert_eq!(positions.as_ptr(), chunk.positions.as_ptr());
         assert_eq!(normals.as_ptr(), chunk.normals.as_ptr());
-        assert_eq!(
-            uvs.as_ref().unwrap().as_ptr(),
-            chunk.tile_coordinates.as_ptr()
-        );
+        assert_eq!(uvs.as_ref().unwrap().as_ref(), &chunk.tile_coordinates[..]);
         assert_eq!(indices.as_ptr(), chunk.indices.as_ptr());
     }
 

@@ -738,6 +738,7 @@ fn voxel_object_render_asset_as(
     let texture_space = MeshTextureSpace {
         cell_size: grid.cell_size as f32,
         origin: grid.pivot.map(|cell| cell as f32),
+        plane_uvs: false,
     };
     VoxelObjectRenderAsset {
         asset: render_asset_id.to_string(),

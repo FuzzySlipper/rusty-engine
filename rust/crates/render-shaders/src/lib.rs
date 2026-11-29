@@ -151,12 +151,18 @@ impl Features {
     /// with a product shader; an inline mesh has neither tangents, a morph
     /// nor a skin, so it shares their stream's slot and location.
     pub const PRODUCT_DATA: Self = Self::bit(268435456);
+    /// The mesh's uvs are its texture space's x and z (a mesh feature, not a
+    /// material one; a heightfield tile's): the vertex stage draws them from
+    /// the part's texture-space position, whose origin render-wgpu keeps
+    /// small far from the world origin (`texture_period`), not from the uv
+    /// stream's absolute values.
+    pub const PLANE_UVS: Self = Self::bit(536870912);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE and RAY_GI.
     #[cfg(test)]
     const ALL_BITS: u32 = 4194303;
 
-    const DEFS: [(Self, &'static str); 29] = [
+    const DEFS: [(Self, &'static str); 30] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -186,6 +192,7 @@ impl Features {
         (Self::RAY_GI, "RAY_GI"),
         (Self::BILLBOARD, "BILLBOARD"),
         (Self::PRODUCT_DATA, "PRODUCT_DATA"),
+        (Self::PLANE_UVS, "PLANE_UVS"),
     ];
 
     const fn bit(bits: u32) -> Self {
@@ -242,7 +249,8 @@ impl Features {
                     | Self::SCATTER.bits
                     | Self::SCATTER_SELECTED.bits
                     | Self::IMPOSTOR.bits
-                    | Self::BILLBOARD.bits),
+                    | Self::BILLBOARD.bits
+                    | Self::PLANE_UVS.bits),
             product: if self.product & (PRODUCT_CASTS | PRODUCT_DISPLACES) != 0 {
                 self.product
             } else {
@@ -328,6 +336,17 @@ impl Features {
                     != 0,
             // Selected copies are a scatter run's, opaque.
             self.contains(Self::SCATTER_SELECTED) && !self.contains(Self::SCATTER),
+            // Plane uvs are a heightfield tile's: placed itself, with no
+            // tangents, skin or product data.
+            excluded(
+                Self::PLANE_UVS,
+                Self::SCATTER
+                    | Self::IMPOSTOR
+                    | Self::BILLBOARD
+                    | Self::SKINNED
+                    | Self::VERTEX_TANGENTS
+                    | Self::PRODUCT_DATA,
+            ),
             // A billboard is a scattered copy, and an impostor's card its own.
             self.contains(Self::BILLBOARD)
                 && (!self.contains(Self::SCATTER) || self.contains(Self::IMPOSTOR)),
@@ -993,6 +1012,27 @@ mod tests {
         ] {
             for selected in [Features::default(), Features::SCATTER_SELECTED] {
                 let features = extra | selected | Features::SCATTER | Features::BILLBOARD;
+                assert!(features.occurs(), "{features:?}");
+                cases.push(FeatureCase::Material(features));
+                if include_casters && casters.insert(features.caster()) {
+                    cases.push(FeatureCase::Caster(features.caster()));
+                }
+            }
+        }
+        // Heightfield tiles past the bits above: plane uvs, morphing or not,
+        // under the materials ground draws with.
+        for material in [
+            Features::default(),
+            Features::MASK,
+            Features::NORMAL_MAP | Features::ORM_MAP,
+            Features::VOXEL_SURFACE,
+            Features::VOXEL_SURFACE | Features::MASK,
+            Features::VOXEL_SURFACE | Features::TERRAIN_LAYERS | Features::LAYER_WEIGHTS,
+            Features::TRIPLANAR | Features::NORMAL_MAP,
+            Features::STOCHASTIC_TILING | Features::NORMAL_MAP,
+        ] {
+            for morph in [Features::default(), Features::MORPH] {
+                let features = material | morph | Features::PLANE_UVS;
                 assert!(features.occurs(), "{features:?}");
                 cases.push(FeatureCase::Material(features));
                 if include_casters && casters.insert(features.caster()) {

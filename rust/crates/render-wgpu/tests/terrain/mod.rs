@@ -2,6 +2,8 @@
 //! `tests/snow.rs`): rings of tiles from `svc_mesh::heightfield_tiles`,
 //! projected by `HeightfieldProjector` as the services settle a call.
 
+#![allow(dead_code, reason = "each test binary uses a subset")]
+
 use std::collections::BTreeMap;
 
 use render_model::*;
@@ -81,6 +83,8 @@ pub struct Terrain {
     tiles: HeightfieldTiles,
     projector: HeightfieldProjector,
     materials: BTreeMap<u32, String>,
+    /// Where the heightfield's point (0, 0, 0) stands.
+    origin: [f32; 3],
 }
 
 impl Terrain {
@@ -111,7 +115,13 @@ impl Terrain {
             tiles: HeightfieldTiles::new(layout),
             projector: HeightfieldProjector::default(),
             materials: BTreeMap::from([(0, "material/ground".to_owned())]),
+            origin: [0.0; 3],
         }
+    }
+
+    /// The same, its point (0, 0, 0) standing at `origin`.
+    pub fn placed(self, origin: [f32; 3]) -> Self {
+        Self { origin, ..self }
     }
 
     /// Focus on `focus`, sample every tile asked for, and project as the
@@ -136,7 +146,7 @@ impl Terrain {
             .place(
                 1,
                 HeightfieldPlacement {
-                    origin: [0.0; 3],
+                    origin: self.origin,
                     scale: 1.0,
                     layer: RenderLayer::Scene,
                     shadow_casting: ShadowCasting::Cast,

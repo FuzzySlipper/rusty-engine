@@ -1345,14 +1345,16 @@ fn dominant_direction(facing: [f64; 3], fallback: [f64; 3]) -> Direction6 {
 
 /// Assemble render attributes for reconstructed voxel geometry: one group
 /// per material slot and box-projection face, crease-angle normals, and
-/// tile coordinates continuous across regions. A lattice unit is `scale`
-/// voxels (2 for a coarse lattice); `pivot` and owners are in voxels.
+/// tile coordinates continuous across regions, from `tile_origin` (a
+/// chunk's origin voxel). A lattice unit is `scale` voxels (2 for a coarse
+/// lattice); `pivot`, `tile_origin` and owners are in voxels.
 #[allow(clippy::too_many_arguments, reason = "one payload")]
 pub(super) fn voxel_payload(
     mut reconstruction: Reconstruction,
     characters: Characters<'_>,
     cell_size: f64,
     pivot: [f64; 3],
+    tile_origin: [f64; 3],
     scale: f64,
     limits: SurfaceMeshLimits,
     layers: Option<&LayerField<'_>>,
@@ -1442,7 +1444,8 @@ pub(super) fn voxel_payload(
                             normals.push(rendered_normal);
                         }
                         let project = |axis: super::texture_mapping::SignedTextureAxis| {
-                            (point[axis.axis().index()] * f64::from(axis.sign())) as f32
+                            let index = axis.axis().index();
+                            ((point[index] - tile_origin[index]) * f64::from(axis.sign())) as f32
                         };
                         tile_coordinates.push(project(basis.u));
                         tile_coordinates.push(project(basis.v));

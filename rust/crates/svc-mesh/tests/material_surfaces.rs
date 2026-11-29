@@ -309,10 +309,16 @@ fn reconstructed_tile_coordinates_are_continuous_across_chunks() {
                     (mesh.positions[i * 3 + 1] * 1024.0) as i32,
                     (mesh.positions[i * 3 + 2] * 1024.0) as i32,
                 ];
-                let uv = [
-                    mesh.tile_coordinates[i * 2].to_bits(),
-                    mesh.tile_coordinates[i * 2 + 1].to_bits(),
-                ];
+                // Each chunk's coordinates start at its origin voxel.
+                let offset = svc_mesh::texture_mapping::voxel_tile_offset(
+                    group.direction.unwrap(),
+                    group.state,
+                    [cx as f64 * 4.0, 0.0, 0.0],
+                );
+                let uv = [0, 1].map(|axis| {
+                    ((f64::from(mesh.tile_coordinates[i * 2 + axis]) + offset[axis]) as f32)
+                        .to_bits()
+                });
                 let key = (world_position, group.direction.unwrap() as u8);
                 if let Some(previous) = by_position.insert(key, uv) {
                     assert_eq!(previous, uv, "tile coordinate seam at {key:?}");

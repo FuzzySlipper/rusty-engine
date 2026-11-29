@@ -26,6 +26,7 @@ fn chunk(at: [f32; 3]) -> MeshPayloadDescriptor {
     payload.texture_space = Some(MeshTextureSpace {
         cell_size: 1.0,
         origin: at,
+        plane_uvs: false,
     });
     payload
 }

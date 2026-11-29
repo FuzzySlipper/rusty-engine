@@ -142,8 +142,8 @@ and `SampleMilliseconds` report its work.
 - **Textures.** A tile's uvs are the heightfield's own x and z, which a voxel
   surface material reads as tile coordinates (`TileScale` cells a repeat),
   and triplanar materials project the heightfield's own positions: textures
-  run on across tiles and rings, and triplanar ones keep their precision far
-  from the world origin ([how](smooth-voxel-surfaces.md#textures-on-reconstructed-surfaces)).
+  run on across tiles and rings, and keep their precision far from the
+  world origin ([how](smooth-voxel-surfaces.md#textures-on-reconstructed-surfaces)).
 - **Placement.** A heightfield draws in `RenderLayer.Scene` or
   `RenderLayer.Backdrop`. Its point (0, 0, 0) stands at `Origin`, one of its
   units spanning `Scale` layer units, never turned. With a `Session`, it

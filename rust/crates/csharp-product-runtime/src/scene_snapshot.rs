@@ -563,6 +563,7 @@ mod tests {
             texture_space: Some(render_model::MeshTextureSpace {
                 cell_size: 1.0,
                 origin: [32.0, 0.0, -16.0],
+                plane_uvs: true,
             }),
             distance_field: Some(render_model::MeshDistanceField {
                 cells: 1,

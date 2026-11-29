@@ -96,16 +96,19 @@ the planes run over its object-space positions in metres, repeating once per
 metre unless `MaterialRequest.TextureScale` sets another repeat.
 
 Absolute cells far from the world origin are too large for the shader's f32
-to place a texel, so the renderer moves each chunk's (and heightfield tile's)
-triplanar cells back by whole repeats of every tile its material reads, the
-least common multiple of their `TileScale`s (24 for tiles of 6, 8 and 12
-cells; for a `MaterialRequest` material, of its maps' repeats). The pattern is
-unchanged and runs on across chunks, and ground 100 km out resolves as finely
-as at the origin. A material with no such repeat below 2²⁴ cells (stochastic
-tiling, a clamped texture, a `TextureScale` like 1/3 that no whole number of
-cells repeats exactly) keeps absolute cells. Without `TriplanarSharpness`,
-tile coordinates stay absolute: at 110 km they step 0.0078 cells, two thirds
-of a texel on a 6-cell, 512-texel tile.
+to place a texel: at 110 km they step 0.0078 cells, two thirds of a texel on a
+6-cell, 512-texel tile. So each chunk's and heightfield tile's texture
+coordinates start from its origin moved back by whole repeats of every tile
+its material reads, the least common multiple of their `TileScale`s (24 for
+tiles of 6, 8 and 12 cells; for a `MaterialRequest` material, of its maps'
+repeats): its triplanar cells, its cube faces' and smooth surfaces' tile
+coordinates, and a heightfield tile's uvs alike. The pattern is unchanged and
+runs on across chunks, and ground 100 km out resolves as finely as at the
+origin. A material with no such repeat below 2²⁴ cells (stochastic tiling, a
+clamped texture, a `TextureScale` like 1/3 that no whole number of cells
+repeats exactly) keeps absolute cells, as does a chunk's `MaterialRequest`
+material without `TriplanarSharpness`, since chunks are projected without
+knowing whether its textures repeat.
 
 ## Blending terrain layers
 

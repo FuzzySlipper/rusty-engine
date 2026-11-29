@@ -243,6 +243,10 @@ impl GpuMesh {
                 self.product_data.is_some(),
             )
             .with(crate::shaders::Features::SKINNED, self.skinned.is_some())
+            .with(
+                crate::shaders::Features::PLANE_UVS,
+                self.texture_space.is_some_and(|space| space.plane_uvs),
+            )
     }
 
     /// What a skinned mesh binds as its previous vertices

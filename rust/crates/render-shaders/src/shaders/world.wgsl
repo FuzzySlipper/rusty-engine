@@ -344,7 +344,14 @@ fn vs_world(
     out.turn_y = vec3<f32>(lean_share, 0.0, 0.0);
     out.turn_z = quad.toward;
 #else
+#ifdef PLANE_UVS
+    // A heightfield tile's uvs, its texture space's x and z, from its
+    // texture-space origin: kept small far from the world origin, where the
+    // uv stream's absolute values step whole fractions of a texel.
+    out.uv = texture_space_position(row, mesh_position).xz;
+#else
     out.uv = uv;
+#endif
 #ifdef SCATTER
     out.turn_x = row.normal_x.xyz;
     out.turn_y = row.normal_y.xyz;

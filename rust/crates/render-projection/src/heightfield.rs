@@ -358,6 +358,7 @@ fn tile_asset(
             texture_space: Some(MeshTextureSpace {
                 cell_size: 1.0,
                 origin: [origin[0] as f32, 0.0, origin[1] as f32],
+                plane_uvs: true,
             }),
             distance_field: None,
             morph: mesh

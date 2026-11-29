@@ -283,6 +283,7 @@ fn parts_keep_the_texture_space_distance_field_and_each_vertex_morph() {
     mesh.texture_space = Some(crate::MeshTextureSpace {
         cell_size: 0.25,
         origin: [8.0, 0.0, -8.0],
+        plane_uvs: false,
     });
     mesh.distance_field = Some(crate::MeshDistanceField {
         cells: 1,

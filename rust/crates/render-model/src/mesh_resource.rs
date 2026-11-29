@@ -856,6 +856,7 @@ mod tests {
         payload.texture_space = Some(crate::MeshTextureSpace {
             cell_size: 0.5,
             origin: [64.0, -32.0, 128.0],
+            plane_uvs: true,
         });
         payload.distance_field = Some(crate::MeshDistanceField {
             cells: 2,

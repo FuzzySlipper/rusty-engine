@@ -152,7 +152,11 @@ fn vs_shadow(
     out.uv = quad_uv;
     out.lean_share = lean_share;
 #else
+#ifdef PLANE_UVS
+    out.uv = texture_space_position(parts[part], mesh_position).xz;
+#else
     out.uv = uv;
+#endif
 #endif
 #endif
     out.part = part;

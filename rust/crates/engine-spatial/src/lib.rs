@@ -236,6 +236,8 @@ pub struct VoxelMeshChunk {
     /// payload holds them without copying.
     pub positions: Arc<Vec<f32>>,
     pub normals: Arc<Vec<f32>>,
+    /// From `origin_voxel`: each group's absolute tile coordinates add
+    /// `svc_mesh::texture_mapping::voxel_tile_offset` of it.
     pub tile_coordinates: Arc<Vec<f32>>,
     /// Four terrain layer weights per vertex when the session has terrain
     /// layers (`svc_mesh::MeshPayload::layer_weights`); empty otherwise.

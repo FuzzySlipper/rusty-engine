@@ -350,8 +350,12 @@ pub struct MeshPayload {
     pub positions: Vec<f32>,
     /// 3 `f32` per vertex (outward face normal).
     pub normals: Vec<f32>,
-    /// 2 signed `f32` cell-space coordinates per vertex. World chunks use
-    /// absolute voxel coordinates; voxel objects use object-local coordinates.
+    /// 2 signed `f32` cell-space coordinates per vertex, from the mesher's
+    /// texture origin: a world chunk's origin voxel, or a voxel object's
+    /// cell zero. A world chunk's absolute coordinates add each group's
+    /// [`texture_mapping::voxel_tile_offset`] of its origin, which a drawing
+    /// moves back by whole tile repeats far from the world origin, where f32
+    /// would no longer hold them to a texel.
     pub tile_coordinates: Vec<f32>,
     /// With [`SurfaceMeshOptions::terrain_layers`], 4 `f32` per vertex: each
     /// layer's weight, summing to 1, in layer order or, with a
@@ -1197,6 +1201,7 @@ fn reconstruct(
         options.characters(),
         cell_size,
         pivot,
+        [0.0; 3],
         1.0,
         options.limits,
         layers,
@@ -1591,6 +1596,7 @@ fn mesh_chunk_reconstructed(
         options.characters(),
         spec.voxel_size(),
         origin.map(|value| value as f64),
+        origin.map(|value| value as f64),
         1.0,
         options.limits,
         field.as_ref(),
@@ -1646,6 +1652,7 @@ pub fn mesh_chunk_coarse_in_world(
             reconstruction,
             options.characters(),
             spec.voxel_size(),
+            origin.map(|value| value as f64),
             origin.map(|value| value as f64),
             2.0,
             options.limits,
@@ -1923,17 +1930,11 @@ fn state_direction(mut dir: Direction6, state: u16) -> Direction6 {
     }
     dir
 }
-fn state_tile_point(
-    dir: Direction6,
-    mut point: [i64; 3],
-    mut origin: [i64; 3],
-    state: u16,
-) -> [f32; 2] {
+fn state_tile_point(dir: Direction6, mut point: [i64; 3], state: u16) -> [f32; 2] {
     for _ in 0..(state & 3) {
         point = [-point[2], point[1], point[0]];
-        origin = [-origin[2], origin[1], origin[0]];
     }
-    project_voxel_surface_tile_point(state_direction(dir, state), point, origin)
+    project_voxel_surface_tile_point(state_direction(dir, state), point, [0; 3])
 }
 
 #[allow(clippy::too_many_arguments, reason = "one payload")]
@@ -2020,12 +2021,7 @@ fn emit_quads(
             }
             positions.extend_from_slice(&p);
             normals.extend_from_slice(&[nx, ny, nz]);
-            tile_coordinates.extend_from_slice(&state_tile_point(
-                quad.dir,
-                point,
-                texture_coordinate_origin,
-                quad.state,
-            ));
+            tile_coordinates.extend_from_slice(&state_tile_point(quad.dir, point, quad.state));
         }
         // Two CCW triangles of the quad: (0,1,2) (0,2,3).
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -3029,7 +3025,9 @@ mod tests {
     }
 
     #[test]
-    fn production_mesh_stream_uses_world_chunk_origins_and_object_local_coordinates() {
+    fn production_mesh_stream_draws_tile_coordinates_from_the_chunk_origin() {
+        // Chunk (1, 0, 0) starts at voxel (4, 0, 0): its tile coordinates
+        // are an object's at cell zero, and its groups' offsets carry the 4.
         let chunk = chunk_with(&[(l(0, 0, 0), 1)]);
         let world_mesh = mesh_chunk_standalone(&spec(), ChunkCoord::new(1, 0, 0), &chunk).unwrap();
         let object_mesh = mesh_cells_standalone(
@@ -3042,8 +3040,19 @@ mod tests {
             10,
         )
         .unwrap();
-        assert!(world_mesh.tile_coordinates.contains(&4.0));
-        assert!(!object_mesh.tile_coordinates.contains(&4.0));
+        assert_eq!(world_mesh.tile_coordinates, object_mesh.tile_coordinates);
+        let offsets: Vec<[f64; 2]> = world_mesh
+            .groups
+            .iter()
+            .map(|group| {
+                texture_mapping::voxel_tile_offset(
+                    group.direction.unwrap(),
+                    group.state,
+                    [4.0, 0.0, 0.0],
+                )
+            })
+            .collect();
+        assert!(offsets.iter().flatten().any(|offset| offset.abs() == 4.0));
 
         let pivoted = mesh_cells_standalone(
             1.0,
@@ -3057,6 +3066,31 @@ mod tests {
         .unwrap();
         assert_eq!(object_mesh.tile_coordinates, pivoted.tile_coordinates);
         assert_ne!(object_mesh.positions, pivoted.positions);
+    }
+
+    #[test]
+    fn a_groups_offset_restores_its_absolute_tile_coordinates_in_every_state() {
+        let origin = [110_248_i64, -16, -36_920];
+        let point = [3_i64, 1, 2];
+        let absolute = std::array::from_fn(|axis| point[axis] + origin[axis]);
+        for dir in Direction6::ALL {
+            for state in 0..4 {
+                let relative = state_tile_point(dir, point, state);
+                let offset = texture_mapping::voxel_tile_offset(
+                    state_direction(dir, state),
+                    state,
+                    origin.map(|value| value as f64),
+                );
+                let expected = state_tile_point(dir, absolute, state);
+                for axis in 0..2 {
+                    assert_eq!(
+                        f64::from(relative[axis]) + offset[axis],
+                        f64::from(expected[axis]),
+                        "{dir:?} state {state}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
