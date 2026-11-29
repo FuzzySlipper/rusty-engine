@@ -38,6 +38,32 @@ pub struct InspectedCollider {
     pub omitted: usize,
 }
 
+/// One collision triangle meeting a region, in the projection's coordinate
+/// frame, with the collider it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CollisionTriangle {
+    pub source: InspectedColliderSource,
+    pub vertices: [[f64; 3]; 3],
+}
+
+/// One voxel chunk's collision cuboid meeting a region, as its min and max
+/// corners in the projection's coordinate frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CollisionBox {
+    pub chunk: ChunkCoord,
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+}
+
+/// The collision parts meeting a region ([`CollisionProjection::collision_parts`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CollisionParts {
+    pub triangles: Vec<CollisionTriangle>,
+    pub boxes: Vec<CollisionBox>,
+    /// The limit left parts out.
+    pub truncated: bool,
+}
+
 impl CollisionProjection {
     /// The voxel chunks and static-mesh instances whose bounds meet the box
     /// `min..max`, nearest its centre first, each with its parts (cuboids
@@ -50,8 +76,86 @@ impl CollisionProjection {
         max: WorldPos,
         mut budget: usize,
     ) -> Vec<InspectedCollider> {
-        let region = WorldAabb { min, max };
         let query = Aabb::new(world_to_point(min), world_to_point(max));
+        self.colliders_meeting(min, max)
+            .into_iter()
+            .map(|(source, bounds)| {
+                let mut inspected = InspectedCollider {
+                    source,
+                    min: [bounds.min.x, bounds.min.y, bounds.min.z],
+                    max: [bounds.max.x, bounds.max.y, bounds.max.z],
+                    boxes: Vec::new(),
+                    triangles: Vec::new(),
+                    omitted: 0,
+                };
+                if let Some(cubes) = self.collider_cuboids(source) {
+                    read_cuboids(cubes, &query, &mut budget, &mut inspected);
+                }
+                if let Some(mesh) = self.collider_triangles(source) {
+                    read_triangles(mesh, &query, &mut budget, &mut inspected);
+                }
+                inspected
+            })
+            .collect()
+    }
+
+    /// The collision parts whose bounds meet the box `min..max`, unclipped:
+    /// the voxel chunks' reconstructed surface triangles and collision
+    /// cuboids, and the static-mesh instances' triangles. Colliders nearest
+    /// its centre come first; a chunk gives its triangles, then its cuboids,
+    /// each in its own order. At most `limit` parts are kept in that order;
+    /// `truncated` says the limit left some out.
+    pub fn collision_parts(&self, min: WorldPos, max: WorldPos, limit: usize) -> CollisionParts {
+        let query = Aabb::new(world_to_point(min), world_to_point(max));
+        let mut parts = CollisionParts::default();
+        let full = |parts: &CollisionParts| parts.triangles.len() + parts.boxes.len() == limit;
+        for (source, _) in self.colliders_meeting(min, max) {
+            if let Some(mesh) = self.collider_triangles(source) {
+                for index in mesh.bvh().intersect_aabb(&query) {
+                    if full(&parts) {
+                        parts.truncated = true;
+                        return parts;
+                    }
+                    let triangle = mesh.triangle(index);
+                    parts.triangles.push(CollisionTriangle {
+                        source,
+                        vertices: [triangle.a, triangle.b, triangle.c]
+                            .map(|point| point.to_array()),
+                    });
+                }
+            }
+            let (Some(cubes), InspectedColliderSource::VoxelChunk(chunk)) =
+                (self.collider_cuboids(source), source)
+            else {
+                continue;
+            };
+            for index in cubes.bvh().intersect_aabb(&query) {
+                let (pose, shape) = &cubes.shapes()[index as usize];
+                let Some(cuboid) = shape.as_cuboid() else {
+                    continue;
+                };
+                if full(&parts) {
+                    parts.truncated = true;
+                    return parts;
+                }
+                let (middle, half) = (pose.translation, cuboid.half_extents);
+                parts.boxes.push(CollisionBox {
+                    chunk,
+                    min: (middle - half).to_array(),
+                    max: (middle + half).to_array(),
+                });
+            }
+        }
+        parts
+    }
+
+    /// The colliders whose bounds meet `min..max`, nearest its centre first.
+    fn colliders_meeting(
+        &self,
+        min: WorldPos,
+        max: WorldPos,
+    ) -> Vec<(InspectedColliderSource, WorldAabb)> {
+        let region = WorldAabb { min, max };
         let center = [
             (min.x + max.x) * 0.5,
             (min.y + max.y) * 0.5,
@@ -96,35 +200,27 @@ impl CollisionProjection {
         found.sort_by(|left, right| left.0.total_cmp(&right.0));
         found
             .into_iter()
-            .map(|(_, source, bounds)| {
-                let mut inspected = InspectedCollider {
-                    source,
-                    min: [bounds.min.x, bounds.min.y, bounds.min.z],
-                    max: [bounds.max.x, bounds.max.y, bounds.max.z],
-                    boxes: Vec::new(),
-                    triangles: Vec::new(),
-                    omitted: 0,
-                };
-                match source {
-                    InspectedColliderSource::VoxelChunk(coord) => {
-                        let collider = &self.chunks[&coord];
-                        if let Some(cubes) = &collider.cubes {
-                            read_cuboids(cubes, &query, &mut budget, &mut inspected);
-                        }
-                        if let Some(surface) = &collider.surface {
-                            read_triangles(&surface.shape, &query, &mut budget, &mut inspected);
-                        }
-                    }
-                    InspectedColliderSource::StaticMesh { instance, .. } => {
-                        if let Some(mesh) = self.static_meshes.instance_shape(instance).as_trimesh()
-                        {
-                            read_triangles(mesh, &query, &mut budget, &mut inspected);
-                        }
-                    }
-                }
-                inspected
-            })
+            .map(|(_, source, bounds)| (source, bounds))
             .collect()
+    }
+
+    fn collider_cuboids(&self, source: InspectedColliderSource) -> Option<&Compound> {
+        match source {
+            InspectedColliderSource::VoxelChunk(coord) => self.chunks[&coord].cubes.as_deref(),
+            InspectedColliderSource::StaticMesh { .. } => None,
+        }
+    }
+
+    fn collider_triangles(&self, source: InspectedColliderSource) -> Option<&TriMesh> {
+        match source {
+            InspectedColliderSource::VoxelChunk(coord) => self.chunks[&coord]
+                .surface
+                .as_ref()
+                .map(|surface| &*surface.shape),
+            InspectedColliderSource::StaticMesh { instance, .. } => {
+                self.static_meshes.instance_shape(instance).as_trimesh()
+            }
+        }
     }
 }
 

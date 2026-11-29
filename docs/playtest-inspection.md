@@ -322,6 +322,8 @@ product `instance` and `asset`; `entity`; dynamics `world` and `body`; voxel
 the cap. `fixtures/csharp-collision-inspection` has one collider of each kind,
 including a content platform drawn a metre above its collision and a product
 ramp that is never drawn.
+A product reads the voxel and static-mesh cuboids and triangles as values
+with [`Spatial.ReadCollisionGeometry`](contact-queries.md#collision-geometry-diagnostic).
 
 ## Inspection views
 

@@ -121,12 +121,13 @@ pub use svc_collision::{
     cast_character_capsule_against_obstacles, character_capsule_overlap_obstacles,
     CharacterCapsule, CharacterCapsuleCastHit, CharacterCapsuleOverlap,
     CharacterCollisionQueryError, CharacterCollisionQueryStats, CharacterCollisionSource,
-    CharacterObstacle, CharacterSurfaceContact, ContactPose, ContactQueryError, ContactShape,
-    ContactSource, ContactTarget, InspectedCollider, InspectedColliderSource, ModelSurface,
-    ModelSurfaceHit, ModelSurfacePoint, PlacedModelSurface, ShapeContact, StaticMeshAssetId,
-    StaticMeshBaked, StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshCollisionError,
-    StaticMeshCollisionProjection, StaticMeshCollisionReceipt, StaticMeshHit, StaticMeshInstanceId,
-    StaticMeshResidencyPlan, StaticMeshTransform, CUBOID_LINES, TRIANGLE_LINES,
+    CharacterObstacle, CharacterSurfaceContact, CollisionBox, CollisionParts, CollisionTriangle,
+    ContactPose, ContactQueryError, ContactShape, ContactSource, ContactTarget, InspectedCollider,
+    InspectedColliderSource, ModelSurface, ModelSurfaceHit, ModelSurfacePoint, PlacedModelSurface,
+    ShapeContact, StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset,
+    StaticMeshColliderInstance, StaticMeshCollisionError, StaticMeshCollisionProjection,
+    StaticMeshCollisionReceipt, StaticMeshHit, StaticMeshInstanceId, StaticMeshResidencyPlan,
+    StaticMeshTransform, CUBOID_LINES, TRIANGLE_LINES,
 };
 pub use svc_mesh::distance_field;
 pub use svc_mesh::{
@@ -1289,6 +1290,16 @@ impl VoxelCollisionScene {
             WorldPos::new(min[0], min[1], min[2]),
             WorldPos::new(max[0], max[1], max[2]),
             budget,
+        )
+    }
+
+    /// At most `limit` collision triangles and voxel cuboids meeting the box
+    /// `min..max` ([`svc_collision::CollisionProjection::collision_parts`]).
+    pub fn collision_parts(&self, min: [f64; 3], max: [f64; 3], limit: usize) -> CollisionParts {
+        self.projection.collision_parts(
+            WorldPos::new(min[0], min[1], min[2]),
+            WorldPos::new(max[0], max[1], max[2]),
+            limit,
         )
     }
 

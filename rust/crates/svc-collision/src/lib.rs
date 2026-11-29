@@ -50,7 +50,10 @@ mod wind;
 pub use contacts::{
     ContactPose, ContactQueryError, ContactShape, ContactSource, ContactTarget, ShapeContact,
 };
-pub use inspection::{InspectedCollider, InspectedColliderSource, CUBOID_LINES, TRIANGLE_LINES};
+pub use inspection::{
+    CollisionBox, CollisionParts, CollisionTriangle, InspectedCollider, InspectedColliderSource,
+    CUBOID_LINES, TRIANGLE_LINES,
+};
 pub use water::{shape_volume, submerged, DynamicsWaterPlane, DynamicsWaterReadout, Submerged};
 pub use wind::DynamicsWind;
 

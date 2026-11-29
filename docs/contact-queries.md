@@ -71,6 +71,38 @@ target that lies wholly between the end poses is still met, because each
 target's first time of impact is found along the path. A long arc can be
 chained from a few sweeps whose ends meet.
 
+## Collision geometry (diagnostic)
+
+`Spatial.ReadCollisionGeometry(new(session, min, max, maxParts))` copies the
+session's resident collision in a world box (corners in either order, in
+the frame `CastRay` uses), so a traversal diagnostic can show what the
+character controller meets: slivers, connectivity, and surfaces behind the
+first hit a ray would report. It is a readout for debugging and tools, not
+a gameplay query. It reads what is resident at the call and changes
+nothing.
+
+`Triangles` holds `SpatialCollisionTriangle`s: vertices `A`, `B` and `C` in
+world space, in their stored winding, and a source. `Kind` is `Voxel`, with
+`ChunkX`, `ChunkY` and `ChunkZ` naming the voxel chunk whose reconstructed
+surface it belongs to, or `StaticMesh`, with `Instance`, `Asset` and
+`GeometryHash`. A static mesh's triangles are read as placed. Heightfield
+collider tiles and vegetation colliders are static meshes too, with
+instance ids the Engine chose (from 2⁶³ up).
+
+`Boxes` holds a voxel chunk's collision cuboids as `SpatialCollisionBox`es,
+the chunk's address and the cuboid's world `Min` and `Max`: all of a
+cube-drawn material's collision, and the solid deep under a reconstructed
+surface. Entity colliders, which the product passes to each query, are not
+read.
+
+A part is read when its bounds meet the box; it is not clipped to it. The
+parts come in this order: colliders whose bounds meet the box nearest its
+centre first; within a voxel chunk, its surface triangles and then its
+cuboids, each in the chunk's own order. `MaxParts` counts triangles and
+boxes together, keeps the first so many in that order and sets
+`Truncated`; zero keeps every one. The cap is the only bound on the call's
+cost, which grows with the parts in the box.
+
 ## Pose sampling
 
 `SampleJointPose` poses an animated mesh through the same evaluator the

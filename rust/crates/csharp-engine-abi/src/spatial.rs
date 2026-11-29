@@ -547,6 +547,68 @@ pub struct NativeSpatialContactResult {
     pub source_revision: u64,
 }
 
+/// A diagnostic readout of the session's resident collision in a world box,
+/// `min` to `max` (corners in either order), in the frame `CastRay` uses:
+/// the voxel chunks' reconstructed surface triangles and collision cuboids,
+/// and the static-mesh instances' placed triangles. `max_parts` keeps that
+/// many triangles and boxes together; zero keeps every one. It reads only
+/// what is resident and changes nothing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeSpatialCollisionGeometryRequest {
+    pub session: NativeSpatialSessionHandle,
+    pub min: NativeVec3,
+    pub max: NativeVec3,
+    pub max_parts: u32,
+}
+
+/// One collision triangle in world space, vertices in their stored winding.
+/// `kind` is `Voxel`, with the chunk's address, or `StaticMesh`, with the
+/// instance, its asset and geometry hash; the other source fields are zero.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeSpatialCollisionTriangle {
+    pub kind: NativeSpatialHitKind,
+    pub chunk_x: i64,
+    pub chunk_y: i64,
+    pub chunk_z: i64,
+    pub instance: u64,
+    pub asset: u64,
+    pub geometry_hash: u64,
+    pub a: NativeVec3,
+    pub b: NativeVec3,
+    pub c: NativeVec3,
+}
+
+/// One voxel chunk's collision cuboid, as its world-space corners.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeSpatialCollisionBox {
+    pub chunk_x: i64,
+    pub chunk_y: i64,
+    pub chunk_z: i64,
+    pub min: NativeVec3,
+    pub max: NativeVec3,
+}
+
+/// The parts whose bounds meet the box, unclipped. The colliders (voxel
+/// chunks and static-mesh instances) whose bounds meet it come nearest its
+/// centre first; a chunk gives its surface triangles, then its cuboids, each
+/// in its own order. `max_parts` keeps the first so many in that order and
+/// sets `truncated`. `triangles` and `boxes` point into Spatial bridge
+/// storage until the next call on the same context.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeSpatialCollisionGeometryResult {
+    pub triangles: *const NativeSpatialCollisionTriangle,
+    pub triangles_len: usize,
+    pub boxes: *const NativeSpatialCollisionBox,
+    pub boxes_len: usize,
+    pub truncated: bool,
+    pub projection_version: u64,
+    pub source_revision: u64,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeMeshResourceReference {
@@ -1151,8 +1213,9 @@ pub struct NativeCollisionNavigationEdgeReadout {
 /// Atomically replaces the grid `config.grid_id` names, leaving the session's
 /// other collision-derived grids as they are, by sampling the coherent Engine
 /// collision scene in the explicit finite world region.
-/// The product supplies policy and bounds only; collision geometry never
-/// crosses the ABI boundary.
+/// The product supplies policy and bounds only; the derivation reads the
+/// collision in the Engine. Collision triangles cross the ABI only as the
+/// diagnostic copy `ReadCollisionGeometry` returns.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeCollisionNavigationReplaceRequest {

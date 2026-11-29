@@ -1,4 +1,5 @@
 mod artifact_binary;
+mod collision_geometry;
 mod collision_inspection;
 mod collision_navigation;
 mod contacts;
@@ -6447,6 +6448,7 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeSpatialApi {
         query_triggers_at_points,
         overlap_contacts: contacts::overlap_contacts,
         sweep_contacts: contacts::sweep_contacts,
+        read_collision_geometry: collision_geometry::read_collision_geometry,
     }
 }
 

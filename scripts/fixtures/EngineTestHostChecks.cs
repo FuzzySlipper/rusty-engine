@@ -213,6 +213,19 @@ internal static class EngineTestHostChecks
             Require(met.Length == 2 && met[0].Entity == 21 && met[0].Holder == 20 && met[1].Entity == 20 && met[1].Part == 2
                 && met[0].Fraction < met[1].Fraction,
                 $"A turning blade did not meet the shield before its holder: {string.Join(", ", met)}");
+
+            // The collision parts in a box: the floor's two triangles, tagged
+            // by instance and asset, in world space; a cap keeps the first.
+            SpatialCollisionGeometryResult geometry = engine.Spatial.ReadCollisionGeometry(new(session,
+                new(-1, -1, -1), new(2, 1, 2), 0));
+            SpatialCollisionTriangle[] read = geometry.Triangles.ToArray();
+            Require(!geometry.Truncated && read.Length == 2 && geometry.Boxes.IsEmpty
+                && Array.TrueForAll(read, triangle => triangle.Kind == SpatialHitKind.StaticMesh && triangle.Instance == 1 && triangle.Asset == 1)
+                && Array.Exists(read, triangle => triangle.A == Vector3.Zero && triangle.B == new Vector3(1, 0, 1) && triangle.C == new Vector3(1, 0, 0)),
+                $"A collision readout did not read the floor's triangles: {string.Join(", ", read)}");
+            SpatialCollisionGeometryResult capped = engine.Spatial.ReadCollisionGeometry(new(session,
+                new(-1, -1, -1), new(2, 1, 2), 1));
+            Require(capped.Truncated && capped.Triangles.Length == 1, "A capped collision readout did not truncate.");
         });
 
         host.Call(engine =>

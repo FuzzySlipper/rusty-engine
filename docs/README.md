@@ -90,8 +90,8 @@ The root [README](../README.md) is the repository landing page and
   floor, wall or ceiling under them, over edges, letting go to fall, and
   surface grids that route them across floors, walls and ceilings.
 - [Contact queries and melee](contact-queries.md): every actor a volume
-  overlaps, ordered per-part contacts of a turning swing, and poses sampled
-  at simulation time.
+  overlaps, ordered per-part contacts of a turning swing, poses sampled at
+  simulation time, and a diagnostic copy of the collision in a box.
 - [Implicit topology on ambiguous faces](implicit-topology-diagnosis.md): how
   implicit meshing resolves ambiguous faces.
 
