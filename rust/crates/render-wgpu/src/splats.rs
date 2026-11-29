@@ -127,9 +127,12 @@ const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// `1 − depth` and, while the view draws motion, their motion,
 /// premultiplied and blended as the colour is. Half floats keep a depth's
 /// distance to about a part in 2048.
-/// A layer's run parameters (`splat_layer.wgsl` `Grid`): seven rows of
+/// A layer's run parameters (`splat_layer.wgsl` `Grid`): eight rows of
 /// four words, then each palette colour's linear and sRGB values.
-const GRID_HEADER_BYTES: u64 = 112;
+const GRID_HEADER_BYTES: u64 = 128;
+/// A gridded page's layer is made in steps of this many pixels a side, so
+/// a page whose blocks move a little keeps its layer.
+const PAGE_STEP: u32 = 64;
 const GRID_BYTES: u64 = GRID_HEADER_BYTES + render_model::PARTS_RIG_PALETTE_MAX as u64 * 2 * 16;
 /// Bounds reaching this close to the eye's plane (clip w) draw smooth.
 const GRID_NEAREST_W: f32 = 1e-4;
@@ -294,6 +297,9 @@ pub struct SplatReadout {
     /// Splat instances that had no room in their run
     /// ([`MAX_RUN_GAUSSIANS`]) and drew nothing.
     pub refused_instances: u32,
+    /// Bytes of the layers the runs drew into: a smooth run's covers the
+    /// target, a gridded page's only its runs' blocks.
+    pub layer_bytes: u64,
     /// Why splats draw nothing on this device, if they do not.
     pub refused: Option<String>,
     /// Why figures that cast as their Gaussians cast as ellipsoids, if
@@ -830,6 +836,8 @@ struct Layer {
     /// Width, height, samples, whether its surface holds more than depth
     /// (motion or a lit run's normal), and whether it has a normal target.
     size: (u32, u32, u32, bool, bool),
+    /// Bytes of its targets.
+    bytes: u64,
     color: wgpu::TextureView,
     resolve: Option<wgpu::TextureView>,
     surface: wgpu::TextureView,
@@ -838,7 +846,7 @@ struct Layer {
     normal: Option<(wgpu::TextureView, Option<wgpu::TextureView>)>,
     /// A lit run's material target (roughness, metalness), and its resolve.
     material: Option<(wgpu::TextureView, Option<wgpu::TextureView>)>,
-    /// A gridded run's base meshes' depth, made when one has them.
+    /// A gridded page's base meshes' depth, made when one has them.
     base_depth: Option<wgpu::TextureView>,
     /// Which layer it is among those made ([`Splats::layer_serial`]).
     serial: u64,
@@ -1838,9 +1846,40 @@ impl Splats {
                 atlases[group[0]].is_some(),
             );
         }
-        for (index, finish) in group_finishes.iter().enumerate() {
+        // Where each group's layer stands in the target (x, y, width,
+        // height): a gridded page's covers its runs' blocks, which its
+        // composite reads, any other layer the target.
+        let extents: Vec<[u32; 4]> = groups
+            .iter()
+            .map(|group| {
+                let blocks = group.iter().filter_map(|&run| match self.finishes[run] {
+                    Finish::Grid { scissor, .. } => Some(scissor),
+                    _ => None,
+                });
+                blocks
+                    .reduce(|a, b| {
+                        let x = a[0].min(b[0]);
+                        let y = a[1].min(b[1]);
+                        [
+                            x,
+                            y,
+                            (a[0] + a[2]).max(b[0] + b[2]) - x,
+                            (a[1] + a[3]).max(b[1] + b[3]) - y,
+                        ]
+                    })
+                    .unwrap_or([0, 0, target.width, target.height])
+            })
+            .collect();
+        for (index, (finish, extent)) in group_finishes.iter().zip(&extents).enumerate() {
             let lit = finish.lit();
-            self.layer(&gpu.device, index, target, motion || lit, lit);
+            self.layer(
+                &gpu.device,
+                index,
+                (extent[2], extent[3]),
+                target,
+                motion || lit,
+                lit,
+            );
         }
         let base_groups = self.prepare_bases(gpu, splat_runs, target, motion);
         // The view's rotation, for a lit run's normals (view space to world).
@@ -1879,6 +1918,10 @@ impl Splats {
             for value in rect {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
+            let origin = extents[page];
+            for value in [origin[0] as i32, origin[1] as i32, 0, 0] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
             let normal_target = if finish.lit() { 1.0 } else { 0.0 };
             let (floor, wrap) = run.light.unwrap_or((0.0, 0.0));
             for value in [cutoff, floor, normal_target, wrap] {
@@ -1910,6 +1953,7 @@ impl Splats {
             gpu.queue.write_buffer(&binding.grid, 0, &bytes);
         }
         self.layers_used = self.layers_used.max(groups.len());
+        self.counts.layer_bytes = self.layers.iter().map(|layer| layer.bytes).sum();
         self.bindings_used = self.bindings_used.max(runs.len());
 
         // With occlusion culling, the view's depth as its opaque pass left it
@@ -2186,9 +2230,10 @@ impl Splats {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("render-wgpu splat layer"),
                 color_attachments: &attachments[..targets],
-                // A gridded layer's base meshes write a depth of its own.
-                depth_stencil_attachment: Some(match (finish, &layer.base_depth) {
-                    (Finish::Grid { based: true, .. }, Some(depth)) => {
+                // A gridded layer's base meshes write a depth of its own; a
+                // grid without them tests none.
+                depth_stencil_attachment: match finish {
+                    Finish::Grid { .. } => layer.base_depth.as_ref().map(|depth| {
                         wgpu::RenderPassDepthStencilAttachment {
                             view: depth,
                             depth_ops: Some(wgpu::Operations {
@@ -2197,25 +2242,28 @@ impl Splats {
                             }),
                             stencil_ops: None,
                         }
-                    }
-                    _ => wgpu::RenderPassDepthStencilAttachment {
+                    }),
+                    _ => Some(wgpu::RenderPassDepthStencilAttachment {
                         view: target.depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Load,
                             store: wgpu::StoreOp::Store,
                         }),
                         stencil_ops: None,
-                    },
-                }),
+                    }),
+                },
                 timestamp_writes: timer
                     .filter(|_| index + 1 == groups.len())
                     .and_then(|timer| timer.render_writes_between(false, true)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // A gridded page draws as the view would, moved by whole pixels
+            // to where its layer stands.
+            let origin = extents[index];
             pass.set_viewport(
-                viewport.x as f32,
-                viewport.y as f32,
+                viewport.x as f32 - origin[0] as f32,
+                viewport.y as f32 - origin[1] as f32,
                 width,
                 height,
                 0.0,
@@ -2563,6 +2611,7 @@ impl Splats {
             let layer = &mut self.layers[page];
             if matches!(finish, Finish::Grid { .. }) && layer.base_depth.is_none() {
                 let (width, height, samples, ..) = layer.size;
+                layer.bytes += u64::from(width) * u64::from(height) * u64::from(samples) * 4;
                 layer.base_depth = Some(
                     device
                         .create_texture(&wgpu::TextureDescriptor {
@@ -2798,14 +2847,12 @@ impl Splats {
                         topology: wgpu::PrimitiveTopology::TriangleStrip,
                         ..Default::default()
                     },
-                    depth_stencil: Some(wgpu::DepthStencilState {
+                    // An untested layer (a grid's without base meshes) has
+                    // no depth.
+                    depth_stencil: tested.then(|| wgpu::DepthStencilState {
                         format: DEPTH_FORMAT,
                         depth_write_enabled: Some(false),
-                        depth_compare: Some(if tested {
-                            wgpu::CompareFunction::LessEqual
-                        } else {
-                            wgpu::CompareFunction::Always
-                        }),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -2826,25 +2873,37 @@ impl Splats {
             });
     }
 
-    /// Layer `index`, made or remade at the target's size, its surface
-    /// RGBA16F when `wide` (motion or a lit run's normal) and with a normal
-    /// target when `normal` (a lit run under motion).
+    /// Layer `index`, at least `extent` (width, height) and at most the
+    /// target, made or remade, its surface RGBA16F when `wide` (motion or a
+    /// lit run's normal) and with a normal target when `normal` (a lit run
+    /// under motion). A layer that holds `extent` is kept unless it is more
+    /// than four times its area; a new one is made in `PAGE_STEP`s.
     fn layer(
         &mut self,
         device: &wgpu::Device,
         index: usize,
+        extent: (u32, u32),
         target: &SplatTarget<'_>,
         wide: bool,
         normal: bool,
     ) {
-        let size = (target.width, target.height, target.samples, wide, normal);
-        if self
-            .layers
-            .get(index)
-            .is_some_and(|layer| layer.size == size)
-        {
+        let samples = target.samples;
+        let stepped = |side: u32, limit: u32| side.next_multiple_of(PAGE_STEP).min(limit).max(side);
+        let made = (
+            stepped(extent.0, target.width),
+            stepped(extent.1, target.height),
+        );
+        let area = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+        if self.layers.get(index).is_some_and(|layer| {
+            let (width, height, ..) = layer.size;
+            (layer.size.2, layer.size.3, layer.size.4) == (samples, wide, normal)
+                && width >= extent.0
+                && height >= extent.1
+                && area((width, height)) <= 4 * area(made)
+        }) {
             return;
         }
+        let size = (made.0, made.1, samples, wide, normal);
         let texture = |samples: u32, format: wgpu::TextureFormat, label: &str| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -2889,8 +2948,22 @@ impl Splats {
                     .then(|| texture(1, MATERIAL_FORMAT, "render-wgpu splat material resolved")),
             )
         });
+        let pixels = u64::from(size.0) * u64::from(size.1);
+        let bytes_of = |format: wgpu::TextureFormat| {
+            let texel = u64::from(format.block_copy_size(None).unwrap_or(0));
+            // Multisampled, and its resolve.
+            pixels * texel * (u64::from(size.2) + u64::from(size.2 > 1))
+        };
+        let bytes = bytes_of(LAYER_FORMAT)
+            + bytes_of(surface_format(size.3))
+            + if size.4 {
+                bytes_of(NORMAL_FORMAT) + bytes_of(MATERIAL_FORMAT)
+            } else {
+                0
+            };
         let layer = Layer {
             size,
+            bytes,
             color,
             resolve,
             surface,

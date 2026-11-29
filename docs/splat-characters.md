@@ -405,9 +405,11 @@ least one render pixel under a render scale):
   overlap each draw whole blocks, the nearer over the farther. Gridded
   figures whose blocks stand at least a pixel apart, alike in lighting and
   base mesh, still share one layer, with one projection, sort and draw,
-  and each looks exactly as it would alone. A layer is cleared and resolved
-  over the whole view, so a gridded crowd costs about one layer per stack
-  of figures overlapping on screen rather than one per figure.
+  and each looks exactly as it would alone. A gridded figure's layer covers
+  only the blocks of the figures it holds, so a gridded crowd costs about
+  one layer per stack of figures overlapping on screen rather than one per
+  figure, and its layers' memory and clearing go with the blocks' area
+  rather than the view's (the renderer readout's `splats.layer_bytes`).
 - **Temporal stages.** Under TAAU or DLSS the blocks mark the reactive
   mask, so the stage keeps no history over them.
 - **Pose rate.** `PoseRate` poses the instance's clips that many times a

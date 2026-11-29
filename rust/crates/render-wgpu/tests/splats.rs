@@ -2122,7 +2122,7 @@ fn gridded_figures_share_a_layer_and_draw_as_each_does_alone() {
     ];
     let figure = [Gaussian::round([0.0; 3], 0.1, [200, 100, 50, 255])];
     for lighting in [SplatLighting::Unlit, SplatLighting::Lit] {
-        let draw = |shown: &[usize]| {
+        let draw_with = |shown: &[usize], pixel_grid: u32| {
             let mut harness = Harness::new(RendererOptions::default());
             let asset = admit(
                 &mut harness,
@@ -2145,7 +2145,7 @@ fn gridded_figures_share_a_layer_and_draw_as_each_does_alone() {
                     .map(|&index| RenderDiff::SetSplatAppearance {
                         handle: RenderHandle::new(index as u64 + 1),
                         appearance: SplatAppearance {
-                            pixel_grid: 2,
+                            pixel_grid,
                             pixel_coverage: 0.5,
                             lighting,
                             ..SplatAppearance::default()
@@ -2156,10 +2156,21 @@ fn gridded_figures_share_a_layer_and_draw_as_each_does_alone() {
             // The readout counts the frame before.
             harness.render(&front());
             let rgba = harness.render(&front()).1;
-            (rgba, harness.renderer.gpu_readout().splats.runs)
+            (rgba, harness.renderer.gpu_readout().splats)
         };
-        let (together, runs) = draw(&[0, 1, 2, 3]);
-        assert_eq!(runs, 2, "{lighting:?}: three abreast share a layer");
+        let draw = |shown: &[usize]| draw_with(shown, 2);
+        let (together, readout) = draw(&[0, 1, 2, 3]);
+        assert_eq!(readout.runs, 2, "{lighting:?}: three abreast share a layer");
+        // Each page's layer covers its blocks only: both take less than
+        // the one layer the figures take smooth, which covers the view.
+        let smooth = draw_with(&[0, 1, 2, 3], 0).1;
+        assert_eq!(smooth.runs, 1);
+        assert!(
+            readout.layer_bytes < smooth.layer_bytes,
+            "{lighting:?}: {} bytes gridded, {} smooth",
+            readout.layer_bytes,
+            smooth.layer_bytes
+        );
         let empty = draw(&[]).0;
         let alone: Vec<Vec<u8>> = (0..places.len()).map(|index| draw(&[index]).0).collect();
         // Every pixel one figure alone changes is as it draws alone.
