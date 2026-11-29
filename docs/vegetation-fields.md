@@ -245,7 +245,9 @@ thinning; setting the layer again keeps them.
   the baked normals turned with the copy. The bake draws each mesh group
   with its own material once per mesh and set of materials, when a layer
   first needs it; the atlases are derived from the mesh and its materials
-  alone and are not saved. A card casts no shadow: a copy at an impostor
+  alone and are not saved. Releasing or redefining the mesh or one of those
+  materials releases the atlases, and a layer that still needs them bakes
+  them again. A card casts no shadow: a copy at an impostor
   level casts at the last mesh level, so keep the shadow distance short of
   where that costs too much. `engine.renderer`'s `gpu.impostors` reports
   the impostors baked, their atlases' bytes and the last bake's time.

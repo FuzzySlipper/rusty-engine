@@ -1198,6 +1198,49 @@ fn an_impostor_bakes_again_when_its_material_is_defined_anew() {
 }
 
 #[test]
+fn a_released_meshs_impostor_releases_its_atlases_and_material() {
+    // A town's scatter meshes are released when the player travels on: the
+    // cards baked from one go with it, not only the record of the bake, or
+    // every town visited keeps its impostors' atlases resident (#11245).
+    let mut harness = harness(false);
+    let mut ops = stage(false);
+    let mut created = patch(20, 5, whole(), ScatterFade::default(), false);
+    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+        patch.lods = vec![ScatterLod {
+            asset: format!("mesh/{POST}"),
+            material_overrides: Vec::new(),
+            start: 2.0,
+            impostor: true,
+        }];
+    }
+    ops.push(created);
+    harness.apply(ops);
+    render(&mut harness);
+    if !harness.renderer.gpu_readout().scatter_selection.enabled {
+        return;
+    }
+    assert_eq!(harness.renderer.gpu_readout().impostors.impostors, 1);
+    let baked = harness.renderer.table_counts();
+    harness.apply(vec![
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(20),
+        },
+        RenderDiff::ReleaseStaticMesh {
+            asset: format!("mesh/{POST}"),
+        },
+    ]);
+    render(&mut harness);
+    let released = harness.renderer.table_counts();
+    assert_eq!(
+        released.textures,
+        baked.textures - 2,
+        "its colour and normal atlases"
+    );
+    assert_eq!(released.materials, baked.materials - 1, "its material");
+    assert_eq!(harness.renderer.gpu_readout().impostors.impostors, 0);
+}
+
+#[test]
 fn copies_shadows_move_with_the_wind_as_an_instances_do() {
     // A tree bending in a gusting wind under the sun, the camera and light
     // still: as time moves, its shadow moves as the same tree placed as an

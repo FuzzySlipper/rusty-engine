@@ -59,15 +59,22 @@ pub(crate) struct Impostors {
 
 impl Impostors {
     /// Forget the bakes made from `source` (a mesh or material defined anew
-    /// or released): the parts drawing them bake again when rebuilt.
-    pub fn forget(&mut self, source: &str) {
-        let before = self.baked.len();
-        self.baked
-            .retain(|_, sources| !sources.iter().any(|from| from == source));
-        let forgotten = (before - self.baked.len()) as u32;
+    /// or released), answering their keys: the parts drawing them bake again
+    /// when rebuilt.
+    fn forget(&mut self, source: &str) -> Vec<String> {
+        let forgotten: Vec<String> = self
+            .baked
+            .iter()
+            .filter(|(_, sources)| sources.iter().any(|from| from == source))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &forgotten {
+            self.baked.remove(key);
+        }
         let side = u64::from(VIEWS * VIEW_TEXELS);
-        self.readout.impostors -= forgotten;
-        self.readout.bytes -= u64::from(forgotten) * side * side * 8;
+        self.readout.impostors -= forgotten.len() as u32;
+        self.readout.bytes -= forgotten.len() as u64 * side * side * 8;
+        forgotten
     }
 
     pub fn new(device: &wgpu::Device) -> Self {
@@ -115,6 +122,24 @@ fn view_up(view: Vec3) -> Vec3 {
 }
 
 impl Renderer {
+    /// Forget the impostors baked from `source` (a mesh or material defined
+    /// anew or released) and release what each holds, its two atlases and
+    /// its material, so a town's impostors go with its meshes. Answers the
+    /// released materials, whose users the caller rebuilds.
+    pub(crate) fn forget_impostors(&mut self, source: &str) -> Vec<u32> {
+        let mut released = Vec::new();
+        for key in self.impostors.forget(source) {
+            self.tables.textures.remove(&format!("{key}/colour"));
+            self.tables.textures.remove(&format!("{key}/normals"));
+            if let Some(id) = self.tables.names.get(&key) {
+                if self.tables.materials.remove(id).is_some() {
+                    released.push(id);
+                }
+            }
+        }
+        released
+    }
+
     /// The material an impostor of static mesh `asset` draws with, its
     /// slots bound as `overrides` say (its own bindings otherwise): baked
     /// now if it was not. None while the mesh or a material it draws is

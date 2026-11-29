@@ -124,8 +124,8 @@ impl Renderer {
             RenderDiff::ReleaseMaterial { id } => {
                 // Its narrowed variants go with it; what drew any of them
                 // draws the lit fallback.
-                self.impostors.forget(id);
-                let mut released = self.release_layer_variants(id);
+                let mut released = self.forget_impostors(id);
+                released.extend(self.release_layer_variants(id));
                 released.extend(
                     self.tables
                         .names
@@ -137,7 +137,7 @@ impl Renderer {
             RenderDiff::DefineStaticMesh { asset } => self.define_static_mesh(asset, resources)?,
             RenderDiff::ReleaseStaticMesh { asset } => {
                 self.preparation.forget(asset);
-                self.impostors.forget(asset);
+                let mut released = self.forget_impostors(asset);
                 if let Some(id) = self.tables.names.get(asset) {
                     self.tables.static_meshes.remove(id);
                     self.static_pool.forget(&MeshRef::Static(id));
@@ -145,8 +145,9 @@ impl Renderer {
                         *place = None;
                     }
                     self.static_pool_released = true;
-                    self.rebuild_users(&[id]);
+                    released.push(id);
                 }
+                self.rebuild_users(&released);
             }
             RenderDiff::DefineSpriteAtlas { atlas } => {
                 let id = self.tables.names.id(&atlas.id);
@@ -2168,8 +2169,9 @@ impl Renderer {
         // rows, parts waiting for it draw the fallback, and impostors baked
         // with it bake again: re-derive the nodes that name it.
         let name = self.tables.names.name(id).to_owned();
-        self.impostors.forget(&name);
-        self.rebuild_users(&[id]);
+        let mut rebuilt = self.forget_impostors(&name);
+        rebuilt.push(id);
+        self.rebuild_users(&rebuilt);
         error.map_or(Ok(()), Err)
     }
 
@@ -2417,8 +2419,9 @@ impl Renderer {
         // Its instances and scatter patches draw it, including those that
         // arrived before it (scatter patches come from another service's
         // frames than the mesh's appearance), and its impostors bake again.
-        self.impostors.forget(&asset.asset);
-        self.rebuild_users(&[id]);
+        let mut rebuilt = self.forget_impostors(&asset.asset);
+        rebuilt.push(id);
+        self.rebuild_users(&rebuilt);
         Ok(())
     }
 
