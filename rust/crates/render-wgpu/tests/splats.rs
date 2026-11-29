@@ -2196,6 +2196,95 @@ fn gridded_figures_share_a_layer_and_draw_as_each_does_alone() {
     }
 }
 
+/// A gridded figure's appearance, `pixel_grid` 2.
+fn gridded() -> SplatAppearance {
+    SplatAppearance {
+        pixel_grid: 2,
+        pixel_coverage: 0.5,
+        ..SplatAppearance::default()
+    }
+}
+
+/// A page's layer kept from a frame whose grid had base meshes draws a
+/// grid without them the next frame: the layer's base depth stays out of
+/// that pass.
+#[test]
+fn a_kept_page_draws_a_grid_without_base_meshes_after_one_with_them() {
+    let figure = [Gaussian::round([0.0; 3], 0.1, [200, 100, 50, 255])];
+    let mut harness = Harness::new(RendererOptions::default());
+    let hybrid = admit(
+        &mut harness,
+        "kept-page-hybrid",
+        splat_glb_with_base(&figure, blue_core()),
+    );
+    let plain = admit(
+        &mut harness,
+        "kept-page-plain",
+        splat_glb(&figure, [0.0; 3]),
+    );
+    harness.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: hybrid.clone(),
+        },
+        RenderDiff::DefineAnimatedMesh {
+            asset: plain.clone(),
+        },
+        splat_instance(1, &hybrid, [0.0, 0.0, -4.0]),
+    ]);
+    // Smooth first, so the grid takes the base mesh from its parts.
+    harness.render(&front());
+    harness.apply(vec![RenderDiff::SetSplatAppearance {
+        handle: RenderHandle::new(1),
+        appearance: gridded(),
+    }]);
+    harness.render(&front());
+    harness.apply(vec![
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(1),
+        },
+        splat_instance(2, &plain, [0.0, 0.0, -4.0]),
+        RenderDiff::SetSplatAppearance {
+            handle: RenderHandle::new(2),
+            appearance: gridded(),
+        },
+    ]);
+    let background = at(&harness.render(&front()).1, (4, 4));
+    let rgba = harness.render(&front()).1;
+    assert_eq!(harness.renderer.gpu_readout().splats.runs, 1);
+    assert_ne!(at(&rgba, CENTRE), background, "the plain figure draws");
+}
+
+/// A smooth run's layer goes with the target: drawn into a smaller target
+/// after a larger one, it is made at the smaller one's size, which the
+/// target's depth has.
+#[test]
+fn a_smooth_layer_follows_a_shrinking_target() {
+    let figure = [Gaussian::round([0.0; 3], 0.3, [200, 100, 50, 255])];
+    let mut harness = Harness::new(RendererOptions::default());
+    let asset = admit(&mut harness, "shrinking", splat_glb(&figure, [0.0; 3]));
+    harness.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        },
+        splat_instance(1, &asset, [0.0, 0.0, -3.0]),
+    ]);
+    // The readout counts the frame before.
+    harness.render(&front());
+    harness.render(&front());
+    let large = harness.renderer.gpu_readout().splats.layer_bytes;
+    harness.target = render_wgpu::OffscreenTarget::new(&harness.gpu, WIDTH / 2, HEIGHT / 2, 4);
+    harness.render(&front());
+    let rgba = harness.render(&front()).1;
+    let small = harness.renderer.gpu_readout().splats.layer_bytes;
+    assert_eq!(small * 4, large, "the layer has the smaller target's size");
+    let centre = (((HEIGHT / 4) * (WIDTH / 2) + WIDTH / 4) * 4) as usize;
+    assert!(
+        rgba[centre] > 100,
+        "the figure draws: {:?}",
+        &rgba[centre..centre + 4]
+    );
+}
+
 /// A gridded hybrid figure fades its Gaussians out over its base mesh as a
 /// smooth one does: short of `fade_far` both draw, and past it the mesh
 /// still draws in its blocks while the Gaussians are gone.

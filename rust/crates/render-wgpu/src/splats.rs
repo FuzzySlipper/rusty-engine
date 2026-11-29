@@ -1875,6 +1875,7 @@ impl Splats {
             self.layer(
                 &gpu.device,
                 index,
+                matches!(finish, Finish::Grid { .. }),
                 (extent[2], extent[3]),
                 target,
                 motion || lit,
@@ -2231,9 +2232,11 @@ impl Splats {
                 label: Some("render-wgpu splat layer"),
                 color_attachments: &attachments[..targets],
                 // A gridded layer's base meshes write a depth of its own; a
-                // grid without them tests none.
+                // grid without them tests none, though its layer may keep the
+                // depth of an earlier frame's page that had them.
                 depth_stencil_attachment: match finish {
-                    Finish::Grid { .. } => layer.base_depth.as_ref().map(|depth| {
+                    Finish::Grid { based: false, .. } => None,
+                    Finish::Grid { based: true, .. } => layer.base_depth.as_ref().map(|depth| {
                         wgpu::RenderPassDepthStencilAttachment {
                             view: depth,
                             depth_ops: Some(wgpu::Operations {
@@ -2873,15 +2876,19 @@ impl Splats {
             });
     }
 
-    /// Layer `index`, at least `extent` (width, height) and at most the
-    /// target, made or remade, its surface RGBA16F when `wide` (motion or a
-    /// lit run's normal) and with a normal target when `normal` (a lit run
-    /// under motion). A layer that holds `extent` is kept unless it is more
-    /// than four times its area; a new one is made in `PAGE_STEP`s.
+    /// Layer `index`, made or remade, its surface RGBA16F when `wide`
+    /// (motion or a lit run's normal) and with a normal target when `normal`
+    /// (a lit run under motion). A gridded page's (`page`) is at least
+    /// `extent` (width, height) and at most the target: one that holds
+    /// `extent` is kept unless it is more than four times its area, and a
+    /// new one is made in `PAGE_STEP`s. Any other is the target's size, as
+    /// the target's depth it is drawn with.
+    #[allow(clippy::too_many_arguments, reason = "one layer's shape")]
     fn layer(
         &mut self,
         device: &wgpu::Device,
         index: usize,
+        page: bool,
         extent: (u32, u32),
         target: &SplatTarget<'_>,
         wide: bool,
@@ -2889,17 +2896,25 @@ impl Splats {
     ) {
         let samples = target.samples;
         let stepped = |side: u32, limit: u32| side.next_multiple_of(PAGE_STEP).min(limit).max(side);
-        let made = (
-            stepped(extent.0, target.width),
-            stepped(extent.1, target.height),
-        );
+        let made = if page {
+            (
+                stepped(extent.0, target.width),
+                stepped(extent.1, target.height),
+            )
+        } else {
+            (target.width, target.height)
+        };
         let area = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
         if self.layers.get(index).is_some_and(|layer| {
             let (width, height, ..) = layer.size;
             (layer.size.2, layer.size.3, layer.size.4) == (samples, wide, normal)
-                && width >= extent.0
-                && height >= extent.1
-                && area((width, height)) <= 4 * area(made)
+                && if page {
+                    width >= extent.0
+                        && height >= extent.1
+                        && area((width, height)) <= 4 * area(made)
+                } else {
+                    (width, height) == made
+                }
         }) {
             return;
         }
