@@ -45,6 +45,10 @@ struct Project {
     // tested against it, 0 when not; y its levels; zw the target pixel its
     // level 0 starts at.
     occlusion: vec4<f32>,
+    // The target pixels the set draws in (x0, y0, x1, y1, the far edges
+    // exclusive): a gridded figure's blocks, when its layer is shared with
+    // other figures' (`splats.rs` pages); every pixel otherwise.
+    clip: vec4<u32>,
 };
 
 // The indirect draw of a run's layer: 4 vertices per visible splat, the

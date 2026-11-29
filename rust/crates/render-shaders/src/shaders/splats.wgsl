@@ -54,6 +54,8 @@ struct Projected {
     // experiment): occlusion 1, roughness 1, metalness 0 unless the
     // instance reads them from its albedo's alpha byte.
     material: u32,
+    // Its set's `Project.clip`, x and y then the far edges, 16 bits each.
+    clip: vec2<u32>,
 };
 
 struct Sort {
@@ -307,7 +309,11 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
     if project.depth.w > 0.5 {
         normal = normalize(to_view * (turn * octahedral(surface_of(index).x))).xy;
     }
-    projected[slot] = Projected(ndc, pack4x8unorm(color), vec4<f32>(axis1, axis2), vec4<f32>(motion, normal), material);
+    let clip_rect = vec2<u32>(
+        project.clip.x | (project.clip.y << 16u),
+        project.clip.z | (project.clip.w << 16u),
+    );
+    projected[slot] = Projected(ndc, pack4x8unorm(color), vec4<f32>(axis1, axis2), vec4<f32>(motion, normal), material, clip_rect);
 
     keep(slot, depth);
 }
@@ -610,6 +616,7 @@ struct SplatVarying {
     @location(2) @interpolate(flat) motion: vec2<f32>,
     @location(3) @interpolate(flat) normal: vec2<f32>,
     @location(4) @interpolate(flat) material: vec4<f32>,
+    @location(5) @interpolate(flat) clip: vec2<u32>,
 };
 
 @vertex
@@ -631,6 +638,7 @@ fn vs_splat(
     out.motion = splat.motion.xy;
     out.normal = splat.motion.zw;
     out.material = unpack4x8unorm(splat.material);
+    out.clip = splat.clip;
     return out;
 }
 
@@ -643,9 +651,15 @@ struct SplatOut {
     @location(1) surface: vec4<f32>,
 };
 
-// The Gaussian's alpha at the fragment; fragments past its reach or too
-// faint to show are discarded.
+// The Gaussian's alpha at the fragment; fragments past its reach, too
+// faint to show or outside its set's pixels are discarded.
 fn splat_alpha(in: SplatVarying) -> f32 {
+    let pixel = vec2<u32>(in.position.xy);
+    let low = vec2<u32>(in.clip.x & 0xffffu, in.clip.x >> 16u);
+    let high = vec2<u32>(in.clip.y & 0xffffu, in.clip.y >> 16u);
+    if any(pixel < low) || any(pixel >= high) {
+        discard;
+    }
     let a = dot(in.uv, in.uv);
     if a > 1.0 {
         discard;
