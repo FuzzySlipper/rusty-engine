@@ -11,6 +11,16 @@
     </Task>
   </UsingTask>
 
+  <!-- Each bundle root's .rusty-exclude names files staging leaves out. -->
+  <UsingTask TaskName="RustyEngineContentExcludeTask"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Code Type="Class" Language="cs"
+            Source="$(MSBuildThisFileDirectory)Tasks/RustyEngineContentExcludeTask.cs" />
+    </Task>
+  </UsingTask>
+
   <!-- The product project that declares RustyEngineProductEntryType compiles
        its own bind export and debug catalog. It loads as a CoreCLR component:
        the SDK writes its runtimeconfig and copies its dependencies beside it.
@@ -248,6 +258,18 @@
     <ItemGroup>
       <_RustyEngineUiFiles Include="$(RustyEngineProductUiRoot)/**/*" />
       <_RustyEngineContentFiles Include="$(RustyEngineProductContentRoot)/**/*" />
+    </ItemGroup>
+    <!-- A bundle's .rusty-exclude leaves files out of the copy, so out of its
+         inventory and identity too. -->
+    <RustyEngineContentExcludeTask
+        Condition="'@(RustyEngineContentBundle)' != ''"
+        ContentRoot="$(RustyEngineProductContentRoot)"
+        Bundles="@(RustyEngineContentBundle)"
+        Files="@(_RustyEngineContentFiles)">
+      <Output TaskParameter="Excluded" ItemName="_RustyEngineExcludedContentFiles" />
+    </RustyEngineContentExcludeTask>
+    <ItemGroup>
+      <_RustyEngineContentFiles Remove="@(_RustyEngineExcludedContentFiles)" />
       <_RustyEngineStagedUiFiles Include="@(_RustyEngineUiFiles->'$(RustyEngineStagedProductDirectory)/ui/%(RecursiveDir)%(Filename)%(Extension)')" />
       <_RustyEngineStagedContentFiles Include="@(_RustyEngineContentFiles->'$(RustyEngineStagedProductDirectory)/content/%(RecursiveDir)%(Filename)%(Extension)')" />
       <_RustyEngineRemovedStagedFiles Include="$(RustyEngineStagedProductDirectory)/ui/**/*;$(RustyEngineStagedProductDirectory)/content/**/*"

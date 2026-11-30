@@ -7,8 +7,8 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    is_relative_path, join, write, Body, Bundle, Container, Error, NewEntry, ProductSource,
-    WriteReport,
+    is_relative_path, join, write, Body, Bundle, Container, Error, Exclusion, NewEntry,
+    ProductSource, WriteReport,
 };
 
 /// The container's file name in a release directory.
@@ -145,8 +145,9 @@ pub fn pack_product(staged: &Path, release: &Path, compress: bool) -> Result<Pac
 }
 
 /// Packs one content directory into a standalone container at `out`: every
-/// file at its directory-relative path, with no manifest and no bundles. The
-/// output must lie outside the directory. With `compress`, files that zstd
+/// file at its directory-relative path, with no manifest and no bundles,
+/// except the files its [`Exclusion`] leaves out. The output must lie outside
+/// the directory. With `compress`, files that zstd
 /// shrinks enough are stored compressed (see [`write`]).
 pub fn pack_content(directory: &Path, out: &Path, compress: bool) -> Result<WriteReport, Error> {
     let source = ProductSource::open(directory)?;
@@ -160,9 +161,11 @@ pub fn pack_content(directory: &Path, out: &Path, compress: bool) -> Result<Writ
             release: resolved,
         });
     }
+    let exclusion = Exclusion::read(root)?;
     let entries = source
         .files("")?
         .into_iter()
+        .filter(|path| !exclusion.excludes(path))
         .map(|path| NewEntry {
             body: Body::File(root.join(&path)),
             path,
@@ -236,6 +239,7 @@ fn resolve(path: &Path) -> Result<PathBuf, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EXCLUDE_FILE;
 
     fn staged_fixture(staged: &Path) {
         for dir in ["ui", "content/rules", "coreclr"] {
@@ -338,6 +342,34 @@ mod tests {
             Err(Error::Overlap { .. })
         ));
         assert!(!inside.exists());
+    }
+
+    #[test]
+    fn excluded_files_leave_the_container_and_its_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let plain = directory.path().join("plain");
+        fs::create_dir_all(plain.join("sprites")).unwrap();
+        fs::write(plain.join("sprites/y.png"), b"runtime").unwrap();
+        let declared = directory.path().join("declared");
+        fs::create_dir_all(declared.join("sprites")).unwrap();
+        fs::create_dir_all(declared.join("source/rig/build")).unwrap();
+        fs::write(declared.join("sprites/y.png"), b"runtime").unwrap();
+        fs::write(declared.join("sprites/Thumbs.db"), b"thumbs").unwrap();
+        fs::write(declared.join("source/x.png"), b"painting").unwrap();
+        fs::write(declared.join("source/rig/build/bake.bin"), b"bake").unwrap();
+        fs::write(declared.join(EXCLUDE_FILE), "source/**\n**/Thumbs.db\n").unwrap();
+
+        let packed = |module: &Path| {
+            let name = module.file_name().unwrap().to_str().unwrap();
+            let out = directory.path().join(format!("{name}.rpak"));
+            pack_content(module, &out, false).unwrap();
+            let container = Container::open(&out).unwrap();
+            let paths: Vec<_> = container.entries().iter().map(|e| e.path.clone()).collect();
+            (paths, container.identity().unwrap())
+        };
+        let (paths, identity) = packed(&declared);
+        assert_eq!(paths, ["sprites/y.png"]);
+        assert_eq!(identity, packed(&plain).1);
     }
 
     #[test]

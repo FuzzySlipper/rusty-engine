@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use product_container::{Exclusion, EXCLUDE_FILE};
 use serde_json::Value;
 
 use pair::{InstalledPair, Pin};
@@ -388,6 +389,9 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
         for path in quiet.iter().chain(&changed) {
             unrouted.remove(path);
         }
+        if changed.is_empty() && quiet.is_empty() {
+            continue;
+        }
         if changed.is_empty() {
             diagnostic(
                 "change-already-staged",
@@ -409,6 +413,7 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
         if assets_only {
             if let Some(active_child) = child.as_mut() {
                 let reloaded = stage_assets(&options)
+                    .and_then(|()| content.reread_exclusions())
                     .and_then(|()| {
                         // The stage copies every changed UI and content file,
                         // so one edited while it ran is staged but not yet
@@ -1541,7 +1546,9 @@ fn pack_content_usage() -> String {
 
 Packs every file under <directory>, at its directory-relative path, into one content container: the
 format `rusty build --pack` writes, with each file's length and SHA-256, and no product manifest,
-UI or code. A running product opens it with `Content.OpenContainer(path)` as an ordinary content
+UI or code. Files that <directory>/.rusty-exclude names are left out, as SDK staging leaves them
+out of a content bundle, and so is that file: one pattern per line, such as `source/**` or
+`**/Thumbs.db`, `**` matching any number of directories and `*` any run of characters in a name. A running product opens it with `Content.OpenContainer(path)` as an ordinary content
 bundle. --compress stores each file zstd shrinks by at least a tenth compressed. The file appears
 at <file> by rename once complete; the output must lie outside <directory>.
 
@@ -2593,7 +2600,8 @@ struct Routing {
 }
 
 /// Routes watched changes. A file in `unrouted` was staged by an earlier
-/// asset stage without its reload, so it is never quiet.
+/// asset stage without its reload, so it is never quiet. A file a bundle
+/// excludes is neither: it is not staged, so it needs nothing.
 fn route(
     changed: Vec<PathBuf>,
     unrouted: &BTreeSet<PathBuf>,
@@ -2603,6 +2611,7 @@ fn route(
 ) -> Routing {
     let (quiet, changed): (Vec<_>, Vec<_>) = changed
         .into_iter()
+        .filter(|path| !content.excluded(path))
         .partition(|path| !unrouted.contains(path) && content.already_staged(path, staged));
     let under_asset_root = |path: &PathBuf| asset_roots.iter().any(|root| path.starts_with(root));
     let live = changed
@@ -2640,13 +2649,15 @@ fn lexical(path: &Path) -> PathBuf {
     resolved
 }
 
-/// The source content root and the loose content the product declared live
+/// The source content root, the loose content the product declared live
 /// (`RustyEngineLiveContent`, staged as the manifest's `content.live`): files
-/// and directories it reloads in place.
+/// and directories it reloads in place, and each bundle root's
+/// `.rusty-exclude`: files staging leaves out.
 #[derive(Debug, Default)]
 struct ContentRoots {
     root: Option<PathBuf>,
     live: Vec<PathBuf>,
+    excluded: Vec<(PathBuf, Exclusion)>,
 }
 
 impl ContentRoots {
@@ -2672,10 +2683,48 @@ impl ContentRoots {
             .filter_map(Value::as_str)
             .map(|path| lexical(&root.join(path)))
             .collect();
+        let excluded = bundle_roots(&root, result)?
+            .into_iter()
+            .map(|bundle| {
+                let exclusion = Exclusion::read(&bundle).map_err(|error| {
+                    format!("RUSTY_DEV_STAGE: a bundle exclusion could not be read: {error}")
+                })?;
+                Ok((bundle, exclusion))
+            })
+            .collect::<Result<_, String>>()?;
         Ok(Self {
             root: Some(root),
             live,
+            excluded,
         })
+    }
+
+    /// Whether a bundle's `.rusty-exclude` leaves this file out of staging.
+    /// The declaration itself is not: an edit to it restages the bundle.
+    fn excluded(&self, path: &Path) -> bool {
+        self.excluded.iter().any(|(root, exclusion)| {
+            path.strip_prefix(root).ok().is_some_and(|relative| {
+                relative
+                    .components()
+                    .map(|part| part.as_os_str().to_str())
+                    .collect::<Option<Vec<_>>>()
+                    .map(|parts| parts.join("/"))
+                    .is_some_and(|relative| {
+                        relative != EXCLUDE_FILE && exclusion.excludes(&relative)
+                    })
+            })
+        })
+    }
+
+    /// Reads each bundle's `.rusty-exclude` again after an asset stage, which
+    /// applied the declarations as they now stand.
+    fn reread_exclusions(&mut self) -> Result<(), String> {
+        for (root, exclusion) in &mut self.excluded {
+            *exclusion = Exclusion::read(root).map_err(|error| {
+                format!("RUSTY_DEV_STAGE: a bundle exclusion could not be read: {error}")
+            })?;
+        }
+        Ok(())
     }
 
     /// `path` relative to the content root, `/`-separated.
@@ -2793,17 +2842,26 @@ fn asset_roots(project: &Path, result: &Value) -> Result<Vec<PathBuf>, String> {
         .filter_map(path)
         .collect();
     if let Some(content_root) = path(CONTENT_ROOT_PROPERTY) {
-        let bundles = result["Items"][CONTENT_BUNDLE_ITEM].as_array();
-        for bundle in bundles.into_iter().flatten() {
+        roots.extend(bundle_roots(&content_root, result)?);
+    }
+    Ok(roots)
+}
+
+/// Each declared content bundle's source root.
+fn bundle_roots(content_root: &Path, result: &Value) -> Result<Vec<PathBuf>, String> {
+    let bundles = result["Items"][CONTENT_BUNDLE_ITEM].as_array();
+    bundles
+        .into_iter()
+        .flatten()
+        .map(|bundle| {
             let root = bundle["Root"]
                 .as_str()
                 .filter(|root| !root.is_empty())
                 .or_else(|| bundle["Identity"].as_str())
                 .ok_or("RUSTY_DEV_MSBUILD: content bundle item has no identity")?;
-            roots.push(lexical(&content_root.join(root)));
-        }
-    }
-    Ok(roots)
+            Ok(lexical(&content_root.join(root)))
+        })
+        .collect()
 }
 
 /// Restage only UI and content through the SDK asset target. The project was
@@ -4182,6 +4240,80 @@ mod tests {
         assert_eq!(routed.quiet, [content.join("rules.json")]);
         assert_eq!(routed.live, ["tuning/b.json"]);
         assert!(routed.assets_only, "the live edit reloads in place");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn files_a_bundle_excludes_need_no_restage_while_its_other_files_do() {
+        let base = env::temp_dir().join(format!("rusty-bundle-exclude-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let content = base.join("content");
+        let staged = base.join("src/Game/obj/Rusty.Engine/Product");
+        let module = content.join("modules/art");
+        fs::create_dir_all(module.join("source")).unwrap();
+        fs::create_dir_all(module.join("sprites")).unwrap();
+        fs::create_dir_all(staged.join("content/modules/art/sprites")).unwrap();
+        fs::write(module.join(".rusty-exclude"), "source/**\n").unwrap();
+        fs::write(module.join("source/x.png"), "painting").unwrap();
+        fs::write(module.join("sprites/y.png"), "sprite").unwrap();
+        fs::write(staged.join("content/modules/art/sprites/y.png"), "sprite").unwrap();
+        fs::write(
+            staged.join("product.json"),
+            r#"{"content":{"root":"content"}}"#,
+        )
+        .unwrap();
+        let result = serde_json::json!({
+            "Properties": { "RustyEngineProductContentRoot": content.to_str().unwrap() },
+            "Items": { "RustyEngineContentBundle": [{ "Identity": "art", "Root": "modules/art" }] },
+        });
+        let project = base.join("src/Game/Game.csproj");
+        let roots = ContentRoots::read(&project, &result, &staged).unwrap();
+        let asset_roots = asset_roots(&project, &result).unwrap();
+        let watches = [content.clone()];
+
+        let before = FileSnapshot::capture(&watches).unwrap();
+        fs::write(module.join("source/x.png"), "painting, again").unwrap();
+        fs::write(module.join("source/new.png"), "added").unwrap();
+        let changed = before.changed_paths(&FileSnapshot::capture(&watches).unwrap());
+        assert_eq!(changed.len(), 2);
+        let routed = route(changed, &BTreeSet::new(), &roots, &staged, &asset_roots);
+        assert!(
+            routed.quiet.is_empty() && routed.changed.is_empty(),
+            "an excluded edit is not routed"
+        );
+
+        fs::write(module.join("sprites/y.png"), "sprite, again").unwrap();
+        fs::remove_file(module.join("source/new.png")).unwrap();
+        let routed = route(
+            vec![module.join("sprites/y.png"), module.join("source/new.png")],
+            &BTreeSet::new(),
+            &roots,
+            &staged,
+            &asset_roots,
+        );
+        assert_eq!(routed.changed, [module.join("sprites/y.png")]);
+        assert!(
+            routed.assets && routed.assets_only,
+            "a bundle edit reloads in place"
+        );
+
+        let routed = route(
+            vec![module.join(".rusty-exclude")],
+            &BTreeSet::new(),
+            &roots,
+            &staged,
+            &asset_roots,
+        );
+        assert_eq!(routed.changed, [module.join(".rusty-exclude")]);
+        assert!(
+            routed.assets_only,
+            "a changed declaration restages the bundle"
+        );
+
+        let mut roots = roots;
+        fs::write(module.join(".rusty-exclude"), "").unwrap();
+        roots.reread_exclusions().unwrap();
+        assert!(!roots.excluded(&module.join("source/x.png")));
         fs::remove_dir_all(&base).unwrap();
     }
 

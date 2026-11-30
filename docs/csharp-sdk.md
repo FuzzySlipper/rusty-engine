@@ -309,6 +309,9 @@ with `ProductContentBundle.PackContainer(engine.Content, directory, output)` and
 test host reads a container's identity, entries and files through `rusty
 inspect-content` and `rusty unpack-content`
 ([reading a container without the Engine](csharp-product-project.md#reading-a-container-without-the-engine)).
+A tool that lists a bundle directory itself applies its `.rusty-exclude` and
+computes its identity by
+[the documented rule](csharp-product-project.md#leaving-authoring-files-out-of-a-bundle).
 
 ## Update
 

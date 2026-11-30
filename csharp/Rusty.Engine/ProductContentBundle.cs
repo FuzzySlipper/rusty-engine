@@ -52,8 +52,9 @@ public sealed class ProductContentBundle : IDisposable
 
     /// <summary>
     /// Pack every file under <paramref name="directory"/>, at its directory-relative path, into one
-    /// content container at <paramref name="output"/>: the container <c>rusty pack-content</c>
-    /// writes, which <see cref="OpenContainer"/> opens with the same <see cref="Identity"/> as the
+    /// content container at <paramref name="output"/>, leaving out the files the directory's
+    /// <c>.rusty-exclude</c> names as staging leaves them out of a bundle: the container
+    /// <c>rusty pack-content</c> writes, which <see cref="OpenContainer"/> opens with the same <see cref="Identity"/> as the
     /// files. With <paramref name="compress"/>, files zstd shrinks by at least a tenth are stored
     /// compressed. The file appears at <paramref name="output"/> by rename once complete. An output
     /// inside the directory throws <see cref="EngineCallException"/> with

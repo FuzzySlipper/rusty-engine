@@ -359,6 +359,13 @@ PY
 # source-format test and is not substituted for this runtime asset contract.
 cp "$repo_root/fixtures/csharp-static-mesh/triangle.static-mesh.json" \
   "$repo_root/fixtures/csharp-static-mesh/triangle.rstatmsh" "$consumer_dir/content/mixed/"
+# Authoring sources the mixed bundle's .rusty-exclude leaves out of staging,
+# its inventory and identity, and pack-content.
+mkdir -p "$consumer_dir/content/mixed/source/rig/build"
+printf 'source painting' > "$consumer_dir/content/mixed/source/x.png"
+printf 'bake' > "$consumer_dir/content/mixed/source/rig/build/bake.bin"
+printf 'thumbs' > "$consumer_dir/content/mixed/Thumbs.db"
+printf '# authoring sources\nsource/**\n**/Thumbs.db\n' > "$consumer_dir/content/mixed/.rusty-exclude"
 
 # Two content modules packed on their own into a library outside the product,
 # which the product names in its own content.
@@ -521,6 +528,34 @@ jq -e '.bundles | map(.id) == ["mixed", "rules"] and map(.root) == ["mixed", "ru
          ["NotoSans-LICENSE.txt", "NotoSans-Regular.woff2", "character.glb", "clip-pack.glb", "general.bin", "readme.txt", "texture.png", "tone.wav", "triangle.rstatmsh", "triangle.static-mesh.json", "wall.voxel.json"]' \
     "$staged_product_directory/content/.rusty-bundles.json" >/dev/null || {
     echo "test-csharp-sdk-package: SDK staging did not generate the mixed bundle inventory." >&2
+    exit 1
+}
+[[ ! -e "$staged_product_directory/content/mixed/source" && ! -e "$staged_product_directory/content/mixed/Thumbs.db" && ! -e "$staged_product_directory/content/mixed/.rusty-exclude" ]] || {
+    echo "test-csharp-sdk-package: SDK staging copied files the mixed bundle excludes." >&2
+    exit 1
+}
+# The documented identity over the staged inventory, pack-content of the
+# source directory (applying its .rusty-exclude) and pack-content of the
+# staged bundle are one identity.
+inventory_identity=$(python3 - "$staged_product_directory/content/.rusty-bundles.json" <<'PY'
+import hashlib, json, sys
+bundle = next(b for b in json.load(open(sys.argv[1]))["bundles"] if b["id"] == "mixed")
+digest = hashlib.sha256()
+for path, sha in sorted((f["path"].encode(), f["sha256"]) for f in bundle["files"]):
+    digest.update(path + b"\0" + bytes.fromhex(sha))
+print(digest.hexdigest())
+PY
+)
+packed_identity() {
+    cargo run --quiet --manifest-path "$repo_root/Cargo.toml" -p rusty-cli --bin rusty --locked -- \
+        pack-content "$1" --output "$work_dir/$2.rpak" > /dev/null
+    cargo run --quiet --manifest-path "$repo_root/Cargo.toml" -p rusty-cli --bin rusty --locked -- \
+        inspect-content "$work_dir/$2.rpak" | jq -r .identity
+}
+source_identity=$(packed_identity "$consumer_dir/content/mixed" mixed-source)
+staged_identity=$(packed_identity "$staged_product_directory/content/mixed" mixed-staged)
+[[ ${#inventory_identity} == 64 && "$inventory_identity" == "$source_identity" && "$source_identity" == "$staged_identity" ]] || {
+    echo "test-csharp-sdk-package: mixed bundle identities differ: inventory $inventory_identity, pack-content $source_identity, staged pack $staged_identity." >&2
     exit 1
 }
 jq -e '.coreclr.assembly == "coreclr/Consumer.dll" and .coreclr.runtimeconfig == "coreclr/Consumer.runtimeconfig.json" and (.nativeAot | not)' \

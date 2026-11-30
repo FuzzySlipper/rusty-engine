@@ -353,6 +353,41 @@ Do not author that file. Restaging regenerates it after edits, additions or
 removals; JSON and asset bytes retain their formats. A root is a directory
 relative to the content root, and an ID may be declared once.
 
+#### Leaving authoring files out of a bundle
+
+A bundle that keeps what made it but never runs (rig workspaces, source
+paintings, tool output) names those files in a `.rusty-exclude` file in its
+root:
+
+```text
+# authoring sources
+source/**
+**/Thumbs.db
+```
+
+Staging does not copy them, so they are not in `.rusty-bundles.json` or the
+bundle's identity; `rusty dev` neither restages nor reloads when they are
+edited, added or removed; and `rusty pack-content` (and
+`ProductContentBundle.PackContainer`) applies the `.rusty-exclude` of the
+directory it packs, so a module's container has its staged bundle's identity.
+`.rusty-exclude` itself is always left out. Editing it restages the bundle.
+
+The rule, for a product that lists the same files itself:
+
+- Only the bundle root's `.rusty-exclude` is read. It is UTF-8, one pattern
+  per line; each line is trimmed of surrounding whitespace, and blank lines
+  and lines starting with `#` are skipped.
+- A pattern matches a file's path relative to the bundle root, with `/`
+  separators, and is anchored at the root. Split on `/`, a `**` segment
+  matches zero or more whole path segments; any other segment matches exactly
+  one, where `*` matches any run of characters (possibly none) and every other
+  character matches itself, compared ordinally on every OS. There is no `?`,
+  `[...]` or negation. A file is left out when any pattern matches it.
+- A bundle's identity (`ProductContentBundle.Identity`, and `identity` from
+  `rusty inspect-content`) is SHA-256 over the files that remain, in order of
+  their UTF-8 relative paths compared bytewise: for each, its UTF-8 path, one
+  zero byte, and the 32 bytes of the SHA-256 of its contents.
+
 ```csharp
 ReadOnlyMemory<ContentBundleInfo> available = context.Content.ListBundles(); // metadata only
 using ProductContentBundle bundle = context.Content.OpenBundle("procgen");
@@ -421,7 +456,9 @@ find:
 ProductContentBundle.PackContainer(engine.Content, "modules/srd-ruleset", "library/srd-ruleset.rpak", compress: true);
 ```
 
-Every file keeps its directory-relative path, length and SHA-256; `--compress`
+Every file keeps its directory-relative path, length and SHA-256, except the
+files the directory's [`.rusty-exclude`](#leaving-authoring-files-out-of-a-bundle)
+leaves out; `--compress`
 (`compress`) works as for `--pack`. An output inside the directory throws
 `EngineCallException` with `PRODUCT_PACK_OVERLAP`. The file appears by rename once complete, so replace an
 installed container by packing or copying a new file and renaming it into
