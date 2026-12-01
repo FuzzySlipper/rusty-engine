@@ -526,6 +526,10 @@ pub struct ProductHostGpuPass {
     pub timed_frames: usize,
     /// Median GPU milliseconds of the pass over those frames; 0 with none.
     pub median_gpu_ms: f64,
+    /// The timed pass whose span this pass runs inside, so its time is part of that pass's (as `world` holds `splats`); absent for a top-level pass. The passes without it sum to the frame's timed GPU time once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub within: Option<String>,
 }
 
 /// The adapter's compute limits; the renderer's device takes wgpu's defaults.

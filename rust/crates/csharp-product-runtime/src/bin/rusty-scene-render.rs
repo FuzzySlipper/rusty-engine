@@ -816,11 +816,17 @@ fn run() -> Result<(), String> {
         "gpu": {
             "timestamps": gpu_readout.timestamps,
             "limits": format!("{:?}", gpu_readout.limits),
-            "passes": gpu_readout.passes.iter().map(|pass| json!({
-                "pass": pass.pass,
-                "timedFrames": pass.timed_frames,
-                "medianGpuMs": pass.median_gpu_ms,
-            })).collect::<Vec<_>>(),
+            "passes": gpu_readout.passes.iter().map(|pass| {
+                let mut entry = json!({
+                    "pass": pass.pass,
+                    "timedFrames": pass.timed_frames,
+                    "medianGpuMs": pass.median_gpu_ms,
+                });
+                if let Some(within) = pass.within {
+                    entry["within"] = json!(within);
+                }
+                entry
+            }).collect::<Vec<_>>(),
             "ambientOcclusion": {
                 "path": format!("{:?}", gpu_readout.ambient_occlusion.path),
                 "computeRefused": gpu_readout.ambient_occlusion.compute_refused,

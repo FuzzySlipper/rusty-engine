@@ -1609,7 +1609,7 @@ impl Renderer {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: self.finish.glow_writes().filter(|_| timed),
+            timestamp_writes: timed.then(|| self.finish.glow_writes()).flatten(),
             occlusion_query_set: None,
             multiview_mask: None,
         });

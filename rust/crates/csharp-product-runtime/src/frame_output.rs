@@ -1143,6 +1143,7 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
                 pass: pass.pass.to_owned(),
                 timed_frames: pass.timed_frames,
                 median_gpu_ms: pass.median_gpu_ms,
+                within: pass.within.map(str::to_owned),
             })
             .collect(),
         ambient_occlusion: ProductHostAmbientOcclusionStatistics {

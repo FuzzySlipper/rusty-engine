@@ -2949,3 +2949,100 @@ fn the_kept_counts_clear_when_no_splats_draw() {
         "{empty:?}"
     );
 }
+
+/// The splats' passes and the water's copy draw between the world pass's
+/// first and last stamps, so `gpu.passes` names `world` as the pass each
+/// runs within, and the passes without `within` count each one once
+/// (#11273).
+#[test]
+fn splats_and_the_water_copy_are_timed_within_the_world_pass() {
+    let mut harness = Harness::new(RendererOptions {
+        occlusion_culling: true,
+        ..RendererOptions::default()
+    });
+    let mut water = material("material/water", [1.0, 1.0, 1.0, 0.3], None);
+    water.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+    water.water = Some(MaterialWaterDescriptor {
+        shallow_color: [0.3, 0.9, 0.8],
+        deep_color: [0.0, 0.05, 0.3],
+        depth_scale: 1.0,
+        shoreline_width: 0.01,
+        foam_threshold: 1.0,
+        foam_scroll: [0.0; 2],
+        normal_scroll_a: [0.0; 2],
+        normal_scroll_b: [0.0; 2],
+        wave_scale: 4.0,
+        foam_texture: None,
+        ripple_texture: None,
+        ripple_scale: 1.0,
+        absorption_color: [1.0; 3],
+        absorption_distance: 0.0,
+        refraction: 0.0,
+    });
+    let mut ops = vec![
+        RenderDiff::DefineMaterial {
+            material: material("material/wall", [0.6, 0.6, 0.6, 1.0], None),
+        },
+        RenderDiff::DefineMaterial { material: water },
+        static_mesh(
+            "mesh/wall",
+            box_mesh([-4.0, -3.0, -0.1], [4.0, 3.0, 0.1], |_| 0),
+            "material/wall",
+        ),
+        static_mesh(
+            "mesh/water",
+            box_mesh([-4.0, -0.01, -3.0], [4.0, 0.0, 3.0], |_| 0),
+            "material/water",
+        ),
+        instance(
+            10,
+            None,
+            "mesh/wall",
+            transform([0.0, 0.0, -6.0], 0.0, [1.0; 3]),
+        ),
+        instance(
+            11,
+            None,
+            "mesh/water",
+            transform([0.0, -0.5, -3.0], 0.0, [1.0; 3]),
+        ),
+    ];
+    ops.extend(splats(
+        &mut harness,
+        1,
+        &[Gaussian::round([0.0; 3], 0.3, [255, 0, 0, 255])],
+        [0.0, 0.0, -3.0],
+    ));
+    harness.apply(ops);
+    for _ in 0..8 {
+        harness.render(&front());
+    }
+    let readout = harness.renderer.gpu_readout();
+    if !readout.timestamps {
+        return;
+    }
+    let pass = |name: &str| {
+        readout
+            .passes
+            .iter()
+            .find(|timing| timing.pass == name)
+            .unwrap_or_else(|| panic!("a {name} pass in {:?}", readout.passes))
+    };
+    assert!(pass("world").timed_frames > 0);
+    assert_eq!(pass("world").within, None, "the world pass is top level");
+    for name in ["water-copy", "splats", "splats-occlusion"] {
+        let timing = pass(name);
+        assert!(timing.timed_frames > 0, "{timing:?} ran");
+        assert_eq!(timing.within, Some("world"), "{timing:?}");
+    }
+    // A total over the passes without `within` holds every nested pass
+    // once, inside the pass it names, which is itself top level.
+    for nested in readout
+        .passes
+        .iter()
+        .filter(|timing| timing.within.is_some())
+    {
+        let outer = pass(nested.within.unwrap());
+        assert_eq!(outer.within, None, "{nested:?} nests one deep");
+    }
+}

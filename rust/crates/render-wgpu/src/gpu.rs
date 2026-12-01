@@ -71,24 +71,55 @@ pub struct Gpu {
 /// The frames one renderer has begun, and the newest of them whose GPU
 /// time has come back to any of its pass timers. The timers count their
 /// window back from the latter, so a renderer whose submissions run ahead
-/// of the GPU keeps its timings.
+/// of the GPU keeps its timings. It also holds the timed spans open in the
+/// frame's encoding, innermost last: a timer stamping a stage of several
+/// passes opens its span on the first and closes it on the last, so a pass
+/// resolved between them runs inside it.
 #[derive(Clone, Default)]
-pub(crate) struct FrameClock(Arc<[AtomicU64; 2]>);
+pub(crate) struct FrameClock(Arc<Clock>);
+
+#[derive(Default)]
+struct Clock {
+    frames: [AtomicU64; 2],
+    spans: Mutex<Vec<&'static str>>,
+}
 
 impl FrameClock {
     /// The frame the renderer is drawing.
     pub(crate) fn now(&self) -> u64 {
-        self.0[0].load(Ordering::Relaxed)
+        self.0.frames[0].load(Ordering::Relaxed)
     }
 
     /// A pass timer read back `frame`'s GPU time.
     pub(crate) fn returned(&self, frame: u64) {
-        self.0[1].fetch_max(frame, Ordering::Relaxed);
+        self.0.frames[1].fetch_max(frame, Ordering::Relaxed);
     }
 
     /// The newest frame whose GPU time a timer has read back.
     pub(crate) fn newest_returned(&self) -> u64 {
-        self.0[1].load(Ordering::Relaxed)
+        self.0.frames[1].load(Ordering::Relaxed)
+    }
+
+    /// `pass`'s span opens on its first pass.
+    pub(crate) fn open(&self, pass: &'static str) {
+        self.spans().push(pass);
+    }
+
+    /// The innermost open span closes on its last pass.
+    pub(crate) fn close(&self) {
+        self.spans().pop();
+    }
+
+    /// The innermost open span.
+    pub(crate) fn within(&self) -> Option<&'static str> {
+        self.spans().last().copied()
+    }
+
+    fn spans(&self) -> std::sync::MutexGuard<'_, Vec<&'static str>> {
+        self.0
+            .spans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -103,7 +134,9 @@ impl Gpu {
 
     /// The renderer's frame clock moves on: a new frame begins.
     pub(crate) fn begin_frame(&self) {
-        self.frames.0[0].fetch_add(1, Ordering::Relaxed);
+        self.frames.0.frames[0].fetch_add(1, Ordering::Relaxed);
+        // A span a frame left open does not reach into the next.
+        self.frames.spans().clear();
     }
 
     /// The frame clock of the renderer holding this handle.

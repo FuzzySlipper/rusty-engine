@@ -164,7 +164,11 @@ timedFrames: number,
 /**
  * Median GPU milliseconds of the pass over those frames; 0 with none.
  */
-medianGpuMs: number, };
+medianGpuMs: number, 
+/**
+ * The timed pass whose span this pass runs inside, so its time is part of that pass's (as `world` holds `splats`); absent for a top-level pass. The passes without it sum to the frame's timed GPU time once.
+ */
+within?: string, };
 
 /**
  * What the renderer's GPU passes cost, from the device's timestamp

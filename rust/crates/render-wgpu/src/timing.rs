@@ -12,6 +12,11 @@
 //! a renderer whose submissions run far ahead of the GPU, as an unpaced
 //! offscreen loop's do, keeps its timings. Without
 //! `TIMESTAMP_QUERY` there is no timer and the pass runs untimed.
+//!
+//! A timer stamping a stage of several passes opens a span on the frame
+//! clock with its first pass and closes it with its last; a timer resolved
+//! while a span is open reports that span's pass as the one it runs inside
+//! (`within`), so the order the renderer encodes is the nesting it reports.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -36,6 +41,10 @@ pub struct GpuPassTiming {
     pub timed_frames: usize,
     /// Median GPU milliseconds of the pass over those frames; 0 with none.
     pub median_gpu_ms: f64,
+    /// The timed pass whose span this pass ran inside in its last timed
+    /// frame, so its time is part of that pass's; `None` for a pass between
+    /// the others.
+    pub within: Option<&'static str>,
 }
 
 pub(crate) struct PassTimer {
@@ -55,6 +64,8 @@ pub(crate) struct PassTimer {
     /// The frame and GPU milliseconds of each recent timed frame, oldest
     /// first.
     recent: VecDeque<(u64, f64)>,
+    /// The span open when the pass last resolved a timed frame.
+    within: Option<&'static str>,
 }
 
 impl PassTimer {
@@ -88,6 +99,7 @@ impl PassTimer {
                 pending: None,
                 resolved: None,
                 recent: VecDeque::with_capacity(WINDOW),
+                within: None,
             })
     }
 
@@ -142,6 +154,7 @@ impl PassTimer {
         begin: bool,
         end: bool,
     ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.span(begin, end);
         (self.armed() && (begin || end)).then_some(wgpu::RenderPassTimestampWrites {
             query_set: &self.queries,
             beginning_of_pass_write_index: begin.then_some(0),
@@ -160,6 +173,7 @@ impl PassTimer {
         begin: bool,
         end: bool,
     ) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        self.span(begin, end);
         (self.armed() && (begin || end)).then_some(wgpu::ComputePassTimestampWrites {
             query_set: &self.queries,
             beginning_of_pass_write_index: begin.then_some(0),
@@ -167,10 +181,21 @@ impl PassTimer {
         })
     }
 
+    /// A stage's first pass opens its span and its last closes it, timed
+    /// or not, so the passes between them run inside it.
+    fn span(&self, begin: bool, end: bool) {
+        match (begin, end) {
+            (true, false) => self.frames.open(self.pass),
+            (false, true) => self.frames.close(),
+            _ => {}
+        }
+    }
+
     /// After the pass, in the same encoder: bring the stamps to the
     /// readback buffer.
     pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
         if self.armed() {
+            self.within = self.frames.within();
             encoder.resolve_query_set(&self.queries, 0..STAMPS, &self.resolve, 0);
             encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, None);
             self.resolved = Some(self.frames.now());
@@ -213,6 +238,7 @@ impl PassTimer {
             pass: self.pass,
             timed_frames: values.len(),
             median_gpu_ms: values.get(values.len() / 2).copied().unwrap_or(0.0),
+            within: self.within,
         }
     }
 }
@@ -223,6 +249,7 @@ pub(crate) fn untimed(pass: &'static str) -> GpuPassTiming {
         pass,
         timed_frames: 0,
         median_gpu_ms: 0.0,
+        within: None,
     }
 }
 

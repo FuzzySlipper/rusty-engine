@@ -664,7 +664,9 @@ binding's.
   sorted and drawn (`surviving_gaussians`, `surviving_cards`), read back
   from the GPU a frame or two later; a frame that draws no splats keeps
   none. The `splats` pass timer covers the projection, sort and layers of
-  the frame's first view with a run.
+  the frame's first view with a run. They draw inside the view's `world`
+  pass, so `gpu.passes` gives `splats` and `splats-occlusion` with
+  `within: "world"`: their time is part of `world`'s.
 - **Only what can show is sorted.** A run sorts only the splats its
   projection kept, in the order they stand in the run, so splats at the same
   depth draw in the same order every frame.

@@ -95,8 +95,12 @@ before 3.2) keeps each mesh in its own buffers.
 Where the adapter has timestamp queries, `gpu.passes` gives the median GPU
 milliseconds of each renderer pass that is timed, over the timed frames among
 the renderer's last 120 that ran it (`timedFrames`). A pass that ran in none
-of them reads `timedFrames` 0 and no time. The adapter's compute limits are
-beside them. The passes are:
+of them reads `timedFrames` 0 and no time. A pass that runs inside another
+timed pass's span names that pass in `within`, so its time is already part
+of that pass's; the passes without `within` sum to the frame's timed GPU
+time once. The renderer reports the nesting as it encoded the last timed
+frame, so the list below need not be read to total a frame. The adapter's
+compute limits are beside the passes. The passes are:
 - the compute passes: `gpu-cull`, `occluder-select`, `occlusion` (the
   pyramid), `scatter-select`, `backdrop-scatter-select`,
   `light-clusters`, `volumetric-fog`, `fog-regions`
@@ -109,10 +113,12 @@ beside them. The passes are:
   ([occlusion culling](#occlusion-culling));
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
   for [the backdrop](lighting-and-sky.md#the-backdrop)'s cascades);
-- the first world view's `world` pass, with the
-  [water](lighting-and-sky.md#water)'s copy of the opaque scene inside it
-  (`water-copy`), and its `clouds`, `backdrop`, `particles` (soft sprites and
-  billboards) and `precipitation` passes;
+- the first world view's `world` pass, and inside it (`within: "world"`)
+  the [water](lighting-and-sky.md#water)'s copy of the opaque scene
+  (`water-copy`), the [splats](splat-characters.md)' passes (`splats`,
+  `splats-occlusion`) and ray-traced GI's (`gi-light-tiles`,
+  `gi-world-cache`, `gi-paths`). Then its `clouds`, `backdrop`, `particles`
+  (soft sprites and billboards) and `precipitation` passes;
 - its `bloom-exposure` passes (with sun shafts) together and its `finish`
   pass
   ([exposure, tone mapping and fog](lighting-and-sky.md#exposure-tone-mapping-and-fog));
