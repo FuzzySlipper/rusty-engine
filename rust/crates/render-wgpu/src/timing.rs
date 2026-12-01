@@ -191,6 +191,18 @@ impl PassTimer {
         }
     }
 
+    /// The stage stops after its first pass without its last, as an
+    /// evaluation that fails does: its span closes, so what draws next
+    /// (another try with this timer, the rest of the frame) is not inside
+    /// it.
+    #[cfg_attr(
+        not(feature = "dlss"),
+        allow(dead_code, reason = "only DLSS abandons a stage")
+    )]
+    pub fn abandon(&self) {
+        self.frames.close();
+    }
+
     /// After the pass, in the same encoder: bring the stamps to the
     /// readback buffer.
     pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
@@ -296,5 +308,48 @@ mod tests {
         read_back(&mut late);
         assert_eq!(late.readout().timed_frames, 1);
         assert_eq!(early.readout().timed_frames, 0);
+    }
+}
+
+#[cfg(test)]
+mod spans {
+    use super::PassTimer;
+
+    /// A stage that fails after its first stamp, as DLSS evaluating does,
+    /// closes its span: the try again with its timer (TAAU) and the passes
+    /// after it are top level, not inside the failed stage (#11273).
+    #[test]
+    fn an_abandoned_stage_leaves_no_parent_behind() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let gpu = gpu.for_renderer();
+        let (Some(mut upscale), Some(mut after)) = (
+            PassTimer::new(&gpu, "upscale"),
+            PassTimer::new(&gpu, "after"),
+        ) else {
+            return;
+        };
+        gpu.begin_frame();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        // The failed try: its first stamp, then nothing.
+        let _ = upscale.compute_writes_between(true, false);
+        upscale.abandon();
+        // The fallback, stamped and resolved by the same timer.
+        drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("fallback"),
+            timestamp_writes: upscale.compute_writes_between(true, false),
+        }));
+        drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("fallback ends"),
+            timestamp_writes: upscale.compute_writes_between(false, true),
+        }));
+        upscale.resolve(&mut encoder);
+        drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("after"),
+            timestamp_writes: after.compute_writes(),
+        }));
+        after.resolve(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
+        assert_eq!(upscale.readout().within, None);
+        assert_eq!(after.readout().within, None);
     }
 }

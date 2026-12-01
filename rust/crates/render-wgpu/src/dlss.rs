@@ -810,6 +810,9 @@ mod built {
             let commands = match rendered {
                 Ok(commands) => commands,
                 Err(error) => {
+                    if let Some(timer) = timer.as_deref() {
+                        timer.abandon();
+                    }
                     let refused = failed("Ray Reconstruction could not evaluate", error);
                     self.reconstruction_failed = Some(refused.clone());
                     self.reconstructor = None;
@@ -1016,7 +1019,13 @@ mod built {
                     &mut encoder,
                     &gpu.adapter,
                 )
-                .map_err(|error| failed("DLSS could not evaluate", error))?;
+                .map_err(|error| {
+                    // Upscale draws TAAU with this timer instead.
+                    if let Some(timer) = timer.as_deref() {
+                        timer.abandon();
+                    }
+                    failed("DLSS could not evaluate", error)
+                })?;
             let drawing = self.output.get_or_insert_with(|| Output::new(&gpu.device));
             let group = drawing.bind_group(
                 &gpu.device,
