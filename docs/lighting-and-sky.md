@@ -439,8 +439,8 @@ so frames wait for its refresh with vsync off), `SoftwareAdapter` (a
 GPU-only feature on a software adapter, the temporal stage among them,
 and `anisotropicFiltering`, which no setting asks for: material textures
 sample trilinear there),
-`TooFewTextureBindings` (screen reflections on a device without the colour
-copy), `NoRayQueries` (a ray-traced setting on a device made without ray
+`TooFewTextureBindings` (screen reflections on a device that binds fewer
+than 21 sampled textures per shader stage), `NoRayQueries` (a ray-traced setting on a device made without ray
 queries, or not on Vulkan), `NeedsDlss` (global illumination without `Dlss`
 antialiasing), and for DLSS `NotBuilt`, `UnsupportedAdapter` and
 `InitializationFailed` ([DLSS](#dlss)). A refused
@@ -1139,10 +1139,10 @@ What it misses:
   and no copy is taken for them.
 
 A software adapter draws without it (`SoftwareAdapter` in the readout), and
-a device that binds fewer than 17 sampled textures per shader stage
-(`TooFewTextureBindings`) does too. A device that binds 17 to 20 draws
-water's reflection but reflecting materials as plain ones: their pass binds
-the copy beside the view's occlusion and the decals, 21 in all. Views
+so does a device that binds fewer than 21 sampled textures per shader stage
+(`TooFewTextureBindings`): a reflecting material's pass binds the copy
+beside the view's occlusion and the decals. Water on a device that binds 17
+or more still absorbs and refracts through the copy. Views
 without water or reflecting materials pay nothing; the cost is part of the
 `world` pass:
 

@@ -1419,14 +1419,14 @@ impl Renderer {
     }
 
     /// Why water and reflecting materials cannot reflect the view on this
-    /// device, if they cannot: a software adapter, or a device that cannot
-    /// bind the scene's colour. (A device that binds it for water but too
-    /// few textures for an opaque pass draws reflecting materials plain:
-    /// `Gpu::reflect_refusal`.)
+    /// device, if they cannot: a software adapter, or a device that binds
+    /// too few textures for the scene's colour copy or for a reflecting
+    /// material's pass beside it (`Gpu::reflect_refusal`). Water still
+    /// absorbs and refracts where the device binds the copy.
     fn screen_reflections_refusal(&self) -> Option<SettingRefusal> {
         if self.gpu.is_software() {
             Some(SettingRefusal::SoftwareAdapter)
-        } else if !self.water.scene_color() {
+        } else if !self.water.scene_color() || self.layouts.reflect.is_none() {
             Some(SettingRefusal::TooFewTextureBindings)
         } else {
             None
