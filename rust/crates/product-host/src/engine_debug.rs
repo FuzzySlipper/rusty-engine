@@ -184,7 +184,6 @@ pub struct ProductHostGpuStatistics {
     pub snow: Option<ProductHostSnowStatistics>,
     pub decals: ProductHostDecalStatistics,
     pub parts_rig_grid: ProductHostPartsRigGridStatistics,
-    pub puppets: ProductHostPuppetStatistics,
     pub water: ProductHostWaterStatistics,
     pub upscale: ProductHostUpscaleStatistics,
 }
@@ -222,30 +221,6 @@ pub struct ProductHostPartsRigGridStatistics {
     /// Drawn smooth: the scratch image the size of the view had no room
     /// left for its rectangle, or it stood across the eye's plane.
     pub smooth: u32,
-}
-
-/// Catchlight puppet textures (a trial feature): what they hold, and what
-/// drawing the ones whose pose changed cost the last frame. Drawing them
-/// precedes the frame's passes; their GPU time is the `puppets` pass.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ProductHostPuppetStatistics {
-    pub textures: Vec<ProductHostPuppetTexture>,
-    #[ts(type = "number")]
-    pub texels: u64,
-    pub drawn: u32,
-    /// CPU time recording and submitting them.
-    #[ts(type = "number")]
-    pub draw_micros: u64,
-}
-
-/// One puppet texture: its id and size in texels.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ProductHostPuppetTexture {
-    pub id: String,
-    pub width: u32,
-    pub height: u32,
 }
 
 /// The projected decals the world pass lays (`CameraView.SetDecal`): what

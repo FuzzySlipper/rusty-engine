@@ -195,7 +195,7 @@ wetness?: ProductHostWetnessStatistics,
 /**
  * The snow in force (`CameraView.SetSnow`); absent without snow.
  */
-snow?: ProductHostSnowStatistics, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, puppets: ProductHostPuppetStatistics, water: ProductHostWaterStatistics, upscale: ProductHostUpscaleStatistics, };
+snow?: ProductHostSnowStatistics, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, water: ProductHostWaterStatistics, upscale: ProductHostUpscaleStatistics, };
 
 /**
  * The impostor levels' baked views: how many meshes are baked, their
@@ -342,22 +342,6 @@ smooth: number, };
  * runs on between steps while the world runs.
  */
 export type ProductHostPresentedFrame = { atUnixMs: number, step: number, presentationSeconds: number, };
-
-/**
- * Catchlight puppet textures (a trial feature): what they hold, and what
- * drawing the ones whose pose changed cost the last frame. Drawing them
- * precedes the frame's passes; their GPU time is the `puppets` pass.
- */
-export type ProductHostPuppetStatistics = { textures: Array<ProductHostPuppetTexture>, texels: number, drawn: number, 
-/**
- * CPU time recording and submitting them.
- */
-drawMicros: number, };
-
-/**
- * One puppet texture: its id and size in texels.
- */
-export type ProductHostPuppetTexture = { id: string, width: number, height: number, };
 
 /**
  * Where the runtime presents the frames it renders.

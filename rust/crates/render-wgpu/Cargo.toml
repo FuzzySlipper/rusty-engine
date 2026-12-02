@@ -21,8 +21,6 @@ wgpu = { version = "30.0.1", default-features = false, features = ["std", "parki
 # The standard shader family, composed into the modules pipelines take.
 render-shaders.workspace = true
 glam.workspace = true
-# Catchlight puppet textures, a trial feature (#11213).
-render-puppet = { path = "../render-puppet" }
 png.workspace = true
 jpeg-decoder = { version = "0.3.2", default-features = false }
 # GLB EXT_texture_webp images.

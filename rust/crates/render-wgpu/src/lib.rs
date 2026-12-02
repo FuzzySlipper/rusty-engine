@@ -63,7 +63,6 @@ mod precipitation;
 mod prepare;
 mod primitives;
 mod probes;
-mod puppets;
 mod ray_gi;
 mod ray_scene;
 mod ray_shadows;
@@ -162,7 +161,6 @@ pub use overlays::{
 };
 pub use particles::EntityPositions;
 pub use probes::IndirectLightReadout;
-pub use puppets::PuppetReadout;
 pub use resources::{decode_png_rgba, encode_png, NoResources, ResourceSource, SharedBytes};
 pub use surface::{PresentSkip, SurfaceFrame, WindowSurface};
 pub use target::OffscreenTarget;
@@ -258,8 +256,6 @@ pub struct GpuReadout {
     /// Parts rigs on a screen-pixel grid: drawn as blocks, or smooth where
     /// the scratch image had no room (`effects/grid.rs`).
     pub parts_rig_grid: PartsRigGridReadout,
-    /// The puppet textures and what drawing them cost (`puppets.rs`).
-    pub puppets: PuppetReadout,
     /// Gaussian splats drawn over the last frame: runs, instances and
     /// Gaussians, or why this device draws none (`splats.rs`).
     pub splats: SplatReadout,
@@ -776,8 +772,6 @@ pub struct Renderer {
     particles: particles::Particles,
     labels: labels::Labels,
     video: video::Video,
-    /// Puppet textures (`puppets.rs`, a trial feature).
-    puppets: puppets::Puppets,
     /// The size of the window surface last presented, if any.
     surface_size: Option<(u32, u32)>,
     /// The scene's acceleration structures, while something asks for them
@@ -1109,7 +1103,6 @@ impl Renderer {
             particles: Default::default(),
             labels: Default::default(),
             video: video::Video::new(device),
-            puppets: Default::default(),
         };
         for kind in [
             Builtin::Cube,
@@ -1488,7 +1481,6 @@ impl Renderer {
                     self.upscale.reconstruction_timing(),
                     self.water.timing(),
                     self.effects.grid_timing(),
-                    self.puppets.timing(),
                     self.splats.timing(),
                     self.splats.occlusion_timing(),
                     self.skinning.timing(),
@@ -1529,7 +1521,6 @@ impl Renderer {
             decals: self.decals.readout(),
             water: self.water.readout(),
             parts_rig_grid: self.effects.grid_readout(),
-            puppets: self.puppets.readout(),
             splats: self.splats.readout(),
             upscale: self.upscaled,
             dlss: self.options.dlss.then(|| self.dlss_refusal()).flatten(),

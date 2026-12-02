@@ -47,10 +47,6 @@ pub(crate) fn evaluate_poses(
         .ops
         .extend(state.parts_rigs.settle(world.elapsed_seconds(), world));
     settled
-        .poses
-        .ops
-        .extend(state.puppets.settle(&mut state.projector));
-    settled
 }
 
 /// The decoded mesh of an animated mesh asset a renderer change defines.

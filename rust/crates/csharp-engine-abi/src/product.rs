@@ -2293,8 +2293,6 @@ pub struct NativeEngineApi {
     pub presentation: NativePresentationApi,
     pub tween: NativeTweenApi,
     pub parts_rigs: NativePartsRigsApi,
-    /// Catchlight `.clm` puppets, a trial feature (#11213).
-    pub puppets: NativePuppetsApi,
     pub animation: NativeAnimationApi,
     pub audio: NativeAudioApi,
     pub video: NativeVideoApi,

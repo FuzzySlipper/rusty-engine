@@ -20,8 +20,6 @@ crc32fast.workspace = true
 engine-spatial.workspace = true
 entity-state.workspace = true
 render-model.workspace = true
-# Catchlight puppets, a trial feature (#11213).
-render-puppet = { path = "../render-puppet" }
 render-presentation.workspace = true
 render-host-contracts.workspace = true
 render-projection.workspace = true

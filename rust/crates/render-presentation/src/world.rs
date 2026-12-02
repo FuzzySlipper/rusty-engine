@@ -2435,7 +2435,6 @@ mod tests {
             version: 1,
             payload: None,
             deferred: false,
-            puppet: None,
         }
     }
 

@@ -45,9 +45,8 @@ use product_host::{
     ProductHostGpuCullingStatistics, ProductHostGpuPass, ProductHostGpuStatistics,
     ProductHostImpostorStatistics, ProductHostIndirectLightStatistics,
     ProductHostLightClusterStatistics, ProductHostOcclusionStatistics,
-    ProductHostPartsRigGridStatistics, ProductHostPresentedFrame, ProductHostPuppetStatistics,
-    ProductHostPuppetTexture, ProductHostRendererInspection, ProductHostRendererSettingValues,
-    ProductHostRendererSettings, ProductHostRendererStatistics,
+    ProductHostPartsRigGridStatistics, ProductHostPresentedFrame, ProductHostRendererInspection,
+    ProductHostRendererSettingValues, ProductHostRendererSettings, ProductHostRendererStatistics,
     ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
     ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
     ProductHostStreamStatistics, ProductHostTimedStep, ProductHostUiRepaints,
@@ -1251,21 +1250,6 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
         parts_rig_grid: ProductHostPartsRigGridStatistics {
             drawn: readout.parts_rig_grid.drawn,
             smooth: readout.parts_rig_grid.smooth,
-        },
-        puppets: ProductHostPuppetStatistics {
-            textures: readout
-                .puppets
-                .textures
-                .iter()
-                .map(|(id, width, height)| ProductHostPuppetTexture {
-                    id: id.clone(),
-                    width: *width,
-                    height: *height,
-                })
-                .collect(),
-            texels: readout.puppets.texels,
-            drawn: readout.puppets.drawn,
-            draw_micros: (readout.puppets.draw_ms * 1e3).round() as u64,
         },
         water: ProductHostWaterStatistics {
             refused: readout.water.refused,

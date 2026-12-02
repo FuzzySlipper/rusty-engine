@@ -1218,79 +1218,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "catchlight-core"
-version = "0.4.0"
-source = "git+https://github.com/FuzzySlipper/puppet-studio?rev=172c50d3a22f72677b91e78274860250048f9cfd#172c50d3a22f72677b91e78274860250048f9cfd"
-dependencies = [
- "blake3",
- "bytemuck",
- "ciborium",
- "glam 0.33.12",
- "image",
- "rayon",
- "serde",
- "serde_bytes",
- "serde_json",
- "smallvec 1.16.3",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "catchlight-extension-animations"
-version = "0.4.0"
-source = "git+https://github.com/FuzzySlipper/puppet-studio?rev=172c50d3a22f72677b91e78274860250048f9cfd#172c50d3a22f72677b91e78274860250048f9cfd"
-dependencies = [
- "catchlight-core",
- "catchlight-extension-expressions",
- "catchlight-extension-humanoid",
- "ciborium",
- "serde",
- "serde_bytes",
- "tracing",
-]
-
-[[package]]
-name = "catchlight-extension-expressions"
-version = "0.4.0"
-source = "git+https://github.com/FuzzySlipper/puppet-studio?rev=172c50d3a22f72677b91e78274860250048f9cfd#172c50d3a22f72677b91e78274860250048f9cfd"
-dependencies = [
- "catchlight-core",
- "catchlight-extension-humanoid",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "catchlight-extension-humanoid"
-version = "0.4.0"
-source = "git+https://github.com/FuzzySlipper/puppet-studio?rev=172c50d3a22f72677b91e78274860250048f9cfd#172c50d3a22f72677b91e78274860250048f9cfd"
-dependencies = [
- "catchlight-core",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "catchlight-wgpu"
-version = "0.4.0"
-source = "git+https://github.com/FuzzySlipper/puppet-studio?rev=172c50d3a22f72677b91e78274860250048f9cfd#172c50d3a22f72677b91e78274860250048f9cfd"
-dependencies = [
- "bytemuck",
- "catchlight-core",
- "futures-channel",
- "glam 0.33.12",
- "pollster 0.3.0",
- "smallvec 1.16.3",
- "thiserror 2.0.21",
- "tracing",
- "wgpu",
- "wgpu-profiler",
-]
-
-[[package]]
 name = "cbc"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1459,33 +1386,6 @@ dependencies = [
  "serde",
  "wasm-bindgen",
  "windows-link",
-]
-
-[[package]]
-name = "ciborium"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42e69ffd6f0917f5c029256a24d0161db17cea3997d185db0d35926308770f0e"
-dependencies = [
- "ciborium-io",
- "ciborium-ll",
- "serde",
-]
-
-[[package]]
-name = "ciborium-io"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757"
-
-[[package]]
-name = "ciborium-ll"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9"
-dependencies = [
- "ciborium-io",
- "half",
 ]
 
 [[package]]
@@ -2110,7 +2010,6 @@ dependencies = [
  "render-model",
  "render-presentation",
  "render-projection",
- "render-puppet",
  "render-shaders",
  "runtime-diagnostics",
  "runtime-input",
@@ -3889,10 +3788,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
 dependencies = [
  "approx",
- "bytemuck",
  "libm",
  "mint",
- "serde_core",
 ]
 
 [[package]]
@@ -7899,12 +7796,6 @@ dependencies = [
 
 [[package]]
 name = "pollster"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22686f4785f02a4fcc856d3b3bb19bf6c8160d103f7a99cc258bddd0251dc7f2"
-
-[[package]]
-name = "pollster"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc6355899e1c9462875b6757c79f3caa011a1fdae12bbb1a2e72dd1f234f8336"
@@ -8682,18 +8573,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "render-puppet"
-version = "0.1.0"
-dependencies = [
- "catchlight-core",
- "catchlight-extension-animations",
- "catchlight-wgpu",
- "glam 0.33.12",
- "pollster 1.0.1",
- "wgpu",
-]
-
-[[package]]
 name = "render-shaders"
 version = "0.1.0"
 dependencies = [
@@ -8752,12 +8631,11 @@ dependencies = [
  "jpeg-decoder",
  "jpeg-encoder",
  "png",
- "pollster 1.0.1",
+ "pollster",
  "render-host-contracts",
  "render-model",
  "render-presentation",
  "render-projection",
- "render-puppet",
  "render-shaders",
  "render-video",
  "rustls",
@@ -11626,7 +11504,7 @@ name = "svc-host"
 version = "0.1.0"
 dependencies = [
  "ashpd",
- "pollster 1.0.1",
+ "pollster",
  "rfd",
  "tempfile",
 ]
@@ -13580,17 +13458,6 @@ checksum = "d2f62e73117bb7a62bfd9c5a5841438a823f6566c6442a808ee269d2d055c081"
 dependencies = [
  "naga",
  "wgpu-types",
-]
-
-[[package]]
-name = "wgpu-profiler"
-version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a15a635a2a2ec0b9787589f17dbbffaa7960e779bcf0348a67f73c3e7665f9eb"
-dependencies = [
- "parking_lot",
- "thiserror 2.0.21",
- "wgpu",
 ]
 
 [[package]]

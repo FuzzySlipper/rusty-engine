@@ -108,7 +108,6 @@ impl Renderer {
         match op {
             RenderDiff::DefineTexture { texture } => self.define_texture(texture, resources)?,
             RenderDiff::ReleaseTexture { id } => {
-                self.puppets.release(id);
                 self.preparation.forget(id);
                 self.tables.textures.remove(id);
                 self.decals.texture_changed(id);
@@ -1682,14 +1681,6 @@ impl Renderer {
         texture: &TextureDescriptor,
         resources: &dyn ResourceSource,
     ) -> Result<(), String> {
-        if let Some(source) = &texture.puppet {
-            self.preparation.forget(&texture.id);
-            if let Some(uploaded) = self.puppets.define(&self.gpu, texture, source, resources)? {
-                self.install_texture(texture, None, uploaded);
-            }
-            return Ok(());
-        }
-        self.puppets.release(&texture.id);
         if texture.deferred && texture.payload.is_some() {
             // The work holds the encoded bytes, shared or copied; it decodes
             // and uploads.
