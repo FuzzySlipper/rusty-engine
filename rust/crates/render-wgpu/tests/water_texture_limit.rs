@@ -96,7 +96,7 @@ fn absorbing_water_falls_back_and_reports_why_on_a_sixteen_texture_device() {
     let refused = readout.water.refused.expect("the readout says why");
     assert!(refused.contains("16"), "{refused}");
     // The default screen reflections need the colour copy: refused, and
-    // said so.
+    // said so (a software adapter says that first).
     let settings = harness.renderer.settings_readout();
     assert_eq!(
         settings.requested.screen_reflections,
@@ -104,7 +104,11 @@ fn absorbing_water_falls_back_and_reports_why_on_a_sixteen_texture_device() {
     );
     assert_eq!(
         settings.screen_reflections,
-        Some(render_wgpu::SettingRefusal::TooFewTextureBindings)
+        Some(if harness.gpu.is_software() {
+            render_wgpu::SettingRefusal::SoftwareAdapter
+        } else {
+            render_wgpu::SettingRefusal::TooFewTextureBindings
+        })
     );
     // It draws as water that does not read the scene.
     let plain = scene(&gpu, plain_water()).single(&eye);
