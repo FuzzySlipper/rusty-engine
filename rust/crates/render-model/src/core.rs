@@ -1070,15 +1070,17 @@ pub enum VolumetricCloudsQuality {
     High,
 }
 
-/// How water reflects the scene (`RendererSettingsDescriptor`): the sky's
-/// light and the probes alone, or also what the view shows, found by
-/// marching the reflected ray across the view's depth at low or high
-/// quality, the sky and probes taking over where the ray leaves the view.
+/// How water and reflecting materials (`RenderMaterialDescriptor::
+/// screen_reflection`) reflect the scene (`RendererSettingsDescriptor`):
+/// the sky's light and the probes alone, or also what the view shows, found
+/// by marching the reflected ray across the view's depth at low (the
+/// default) or high quality, the sky and probes taking over where the ray
+/// leaves the view.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum WaterReflectionsQuality {
-    #[default]
+pub enum ScreenReflectionsQuality {
     Off,
+    #[default]
     Low,
     High,
 }
@@ -1324,7 +1326,7 @@ pub struct RendererSettingsDescriptor {
     /// Water materials reflect what the view shows, in screen space.
     /// Settings written before it existed have it off.
     #[serde(default)]
-    pub water_reflections: WaterReflectionsQuality,
+    pub screen_reflections: ScreenReflectionsQuality,
     /// The sun's shadows traced as rays against the scene in place of its
     /// shadow cascades. Takes effect on a device made while it is on (a
     /// GPU with ray queries); settings written before it existed have it
@@ -1362,7 +1364,7 @@ impl RendererSettingsDescriptor {
         occlusion_culling: false,
         volumetric_fog: VolumetricFogQuality::Off,
         volumetric_clouds: VolumetricCloudsQuality::Off,
-        water_reflections: WaterReflectionsQuality::Off,
+        screen_reflections: ScreenReflectionsQuality::Low,
         ray_traced_shadows: false,
         global_illumination: GlobalIllumination::Off,
     };

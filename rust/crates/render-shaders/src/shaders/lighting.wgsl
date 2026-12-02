@@ -10,6 +10,12 @@
 #endif
 #import rusty::clouds::{cloud_light, cloud_noise}
 #import rusty::types::Surface
+#ifdef SCENE_COLOR
+#import rusty::scene_reflection::scene_reflection
+#endif
+#ifdef SCREEN_REFLECTION
+#import rusty::scene_reflection::screen_reflection
+#endif
 #import rusty::view::{frame, world_equivalent, lights, shadow_maps, shadow_sampler, shadow_views, clusters, sky_specular, sky_sampler, sky_irradiance, probes, probes_sampler}
 
 // The shadow atlas page's side in texels (`shadows.rs` PAGE_SIZE).
@@ -428,13 +434,6 @@ fn sky_irradiance_along(normal: vec3<f32>) -> vec3<f32> {
         + sky_irradiance[8].rgb * (0.546274 * (d.x * d.x - d.y * d.y));
 }
 
-#ifdef SCENE_COLOR
-// The water's screen-space reflection of the opaque scene (`world.wgsl`
-// `water_surface` sets it before shading): rgb the radiance the reflected
-// ray meets, a the share of the reflection it stands for (0 where the
-// march found nothing), the standard reflection taking the rest.
-var<private> water_reflection: vec4<f32>;
-#endif
 
 // Whether a dielectric reflects the ambient and hemisphere environment as
 // metals do: water (WATER) mirrors its surroundings by Fresnel even where no
@@ -518,9 +517,15 @@ fn standard_radiance(
         reflection = (prefiltered * sky + probe.reflected / PI * occlusion * probe.coverage)
             * environment_brdf(f0, roughness, n_dot_v);
     }
+#ifdef SCREEN_REFLECTION
+    // A reflecting opaque material marches its own reflected ray, with the
+    // normal and roughness it shades with.
+    scene_reflection = screen_reflection(world_position, reflected, roughness);
+#endif
 #ifdef SCENE_COLOR
-    reflection = mix(reflection, water_reflection.rgb * environment_brdf(f0, roughness, n_dot_v),
-        water_reflection.a);
+    // The scene's reflection where water's stage or the march found it.
+    reflection = mix(reflection, scene_reflection.rgb * environment_brdf(f0, roughness, n_dot_v),
+        scene_reflection.a);
 #endif
     return albedo * (1.0 - metalness) * irradiance / PI + specular + reflection;
 #endif

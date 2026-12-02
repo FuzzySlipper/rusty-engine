@@ -602,6 +602,7 @@ fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
         wind_flutter: 0.0,
         water: Default::default(),
         translucent_shadow: false,
+        screen_reflection: 0.0,
     };
     let mut handle = NativeMaterialHandle::default();
     let graphics = &api.graphics;

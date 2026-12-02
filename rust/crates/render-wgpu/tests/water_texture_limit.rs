@@ -97,10 +97,10 @@ fn absorbing_water_falls_back_and_reports_why_on_a_sixteen_texture_device() {
     // Reflections stay off: the refusal does not depend on them.
     let settings = harness.renderer.settings_readout();
     assert_eq!(
-        settings.requested.water_reflections,
-        WaterReflectionsQuality::Off
+        settings.requested.screen_reflections,
+        ScreenReflectionsQuality::Off
     );
-    assert_eq!(settings.water_reflections, None);
+    assert_eq!(settings.screen_reflections, None);
     // It draws as water that does not read the scene.
     let plain = scene(&gpu, plain_water()).single(&eye);
     assert_eq!(fallback, plain, "absorbing water draws as plain water");

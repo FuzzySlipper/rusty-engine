@@ -155,5 +155,6 @@ fn material() -> RenderMaterialDescriptor {
         wind: None,
         water: None,
         translucent_shadow: false,
+        screen_reflection: 0.0,
     }
 }

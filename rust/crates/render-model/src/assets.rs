@@ -339,6 +339,15 @@ pub struct RenderMaterialDescriptor {
     /// cast as opaque ones do.
     #[serde(default, skip_serializing_if = "is_false")]
     pub translucent_shadow: bool,
+    /// Reflect what the view shows (the standard shader's
+    /// `SCREEN_REFLECTION`): the roughness up to which an opaque or masked
+    /// surface mirrors the opaque scene by the view's screen-space march
+    /// (`RendererSettingsDescriptor::screen_reflections`), fully below half
+    /// of it and fading out toward it. 0 (the default) reflects only the
+    /// sky and probes; blended materials take none (water reflects through
+    /// its own stage).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub screen_reflection: f32,
     /// Multiplies the emission colour and intensity, read through the same
     /// uv as the base texture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -782,6 +791,15 @@ impl RenderMaterialDescriptor {
                 return Err(MaterialDescriptorError::InvalidWater);
             }
         }
+        if self.screen_reflection != 0.0 {
+            let blended = match &self.voxel_surface {
+                Some(surface) => surface.alpha_mode == VoxelSurfaceAlphaModeDescriptor::Blend,
+                None => self.alpha_mode == MaterialAlphaModeDescriptor::Blend,
+            };
+            if blended || !(0.0..=1.0).contains(&self.screen_reflection) {
+                return Err(MaterialDescriptorError::InvalidScreenReflection);
+            }
+        }
         if self.texture_transform.is_some_and(|transform| {
             !transform
                 .scale
@@ -876,6 +894,9 @@ pub enum MaterialDescriptorError {
     InvalidWind,
     /// A water material must be blended, with valid water values.
     InvalidWater,
+    /// A screen reflection's roughness must be within 0 to 1, on an opaque
+    /// or masked material.
+    InvalidScreenReflection,
     InvalidTextureTransform,
     InvalidStochasticTiling,
     InvalidShader,
@@ -1981,6 +2002,7 @@ mod tests {
             wind: None,
             water: None,
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         assert_eq!(material.validate(), Ok(()));
         let material_json = serde_json::to_string(&material).unwrap();
@@ -2046,11 +2068,32 @@ mod tests {
             wind: None,
             water: None,
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         material.validate().unwrap();
         let encoded = serde_json::to_string(&material).unwrap();
         assert!(encoded.contains("\"alphaMode\":{\"kind\":\"mask\",\"cutoff\":0.5}"));
         assert!(encoded.contains("\"doubleSided\":true"));
+
+        let mut reflecting = material.clone();
+        reflecting.screen_reflection = 0.3;
+        reflecting.validate().unwrap();
+        for (alpha_mode, limit) in [
+            (MaterialAlphaModeDescriptor::Blend, 0.3),
+            (MaterialAlphaModeDescriptor::Opaque, 1.5),
+            (MaterialAlphaModeDescriptor::Opaque, f32::NAN),
+        ] {
+            let invalid = RenderMaterialDescriptor {
+                alpha_mode,
+                screen_reflection: limit,
+                ..material.clone()
+            };
+            assert_eq!(
+                invalid.validate(),
+                Err(MaterialDescriptorError::InvalidScreenReflection),
+                "{alpha_mode:?} reflecting to {limit}"
+            );
+        }
 
         let mut invalid = material;
         invalid.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: 1.5 };

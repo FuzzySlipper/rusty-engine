@@ -26,6 +26,10 @@ pub(crate) struct ColorTarget {
     pub ray_shadows: bool,
     /// Opaque pipelines draw direct light alone (`RAY_GI`, `ray_gi.rs`).
     pub ray_gi: bool,
+    /// Reflecting opaque materials march the view's copy of the opaque
+    /// scene (`SCREEN_REFLECTION`, `water.rs`): the view's screen
+    /// reflections are on and the device binds the copy.
+    pub screen_reflections: bool,
 }
 
 impl ColorTarget {
@@ -38,6 +42,7 @@ impl ColorTarget {
             guides: false,
             ray_shadows: false,
             ray_gi: false,
+            screen_reflections: false,
         }
     }
 

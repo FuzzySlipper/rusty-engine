@@ -60,13 +60,14 @@ pub enum NativeVolumetricCloudsQuality {
     High = 2,
 }
 
-/// How water reflects the scene: the sky's light and the probes alone, or
-/// also what the view shows, marched across the view's depth at low or high
-/// quality. A software adapter, or a device that binds too few textures,
-/// reflects the sky and probes alone.
+/// How water and reflecting materials (`NativeMaterialRequest`
+/// `screen_reflection`) reflect the scene: the sky's light and the probes
+/// alone, or also what the view shows, marched across the view's depth at
+/// low (the default) or high quality. A software adapter, or a device that
+/// binds too few textures, reflects the sky and probes alone.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeWaterReflectionsQuality {
+pub enum NativeScreenReflectionsQuality {
     Off = 0,
     Low = 1,
     High = 2,
@@ -142,8 +143,9 @@ pub struct NativeRendererSettingsRequest {
     pub volumetric_fog: NativeVolumetricFogQuality,
     /// Draw the cloud layer raymarched, with thickness.
     pub volumetric_clouds: NativeVolumetricCloudsQuality,
-    /// Water materials reflect what the view shows, in screen space.
-    pub water_reflections: NativeWaterReflectionsQuality,
+    /// Water and reflecting materials reflect what the view shows, in
+    /// screen space.
+    pub screen_reflections: NativeScreenReflectionsQuality,
     /// The sun's shadows traced as rays in place of its shadow maps, on a
     /// device made while it is on (a GPU with ray queries).
     pub ray_traced_shadows: bool,
@@ -196,7 +198,7 @@ pub struct NativeRendererSettingsReadout {
     pub occlusion_culling_refusal: NativeRendererSettingRefusal,
     pub volumetric_fog_refusal: NativeRendererSettingRefusal,
     pub volumetric_clouds_refusal: NativeRendererSettingRefusal,
-    pub water_reflections_refusal: NativeRendererSettingRefusal,
+    pub screen_reflections_refusal: NativeRendererSettingRefusal,
     pub ray_traced_shadows_refusal: NativeRendererSettingRefusal,
     pub global_illumination_refusal: NativeRendererSettingRefusal,
 }

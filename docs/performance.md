@@ -316,7 +316,7 @@ top quality, each turned on at its Engine default:
 - the [video options](lighting-and-sky.md#video-options) catalogue's
   features: render scale 1, 4× antialiasing, shadows, backdrop shadows, no
   shadow budget, each ambient occlusion mode not drawn, low volumetric fog,
-  clouds and water reflections, clustered lighting, GPU culling and
+  clouds and screen reflections, clustered lighting, GPU culling and
   occlusion culling (vsync and occlusion strength and radius are tuning,
   not features);
 - indirect light, when the scene has no probe volume: one 48×24×48 m around

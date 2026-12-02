@@ -146,15 +146,19 @@ pub struct SceneSnapshotOptions {
     /// Snapshots written before volumetric clouds draw the flat layer.
     #[serde(default)]
     pub volumetric_clouds: render_model::VolumetricCloudsQuality,
-    /// Snapshots written before water reflections draw without them.
-    #[serde(default)]
-    pub water_reflections: render_model::WaterReflectionsQuality,
+    /// Snapshots written before screen reflections draw without them.
+    #[serde(default = "reflections_off")]
+    pub screen_reflections: render_model::ScreenReflectionsQuality,
     /// Snapshots written before ray-traced shadows draw the cascades.
     #[serde(default)]
     pub ray_traced_shadows: bool,
     /// Snapshots written before global illumination draw the probes.
     #[serde(default)]
     pub global_illumination: render_model::GlobalIllumination,
+}
+
+fn reflections_off() -> render_model::ScreenReflectionsQuality {
+    render_model::ScreenReflectionsQuality::Off
 }
 
 fn default_render_scale() -> f32 {
@@ -271,7 +275,7 @@ impl From<SceneSnapshotOptions> for render_wgpu::RendererOptions {
             render_scale: options.render_scale,
             volumetric_fog: options.volumetric_fog,
             volumetric_clouds: options.volumetric_clouds,
-            water_reflections: options.water_reflections,
+            screen_reflections: options.screen_reflections,
             ray_traced_shadows: options.ray_traced_shadows,
             global_illumination: options.global_illumination,
             // Skinned as the live frame is (`skin.rs`).
@@ -299,7 +303,7 @@ impl From<render_wgpu::RendererOptions> for SceneSnapshotOptions {
             render_scale: options.render_scale,
             volumetric_fog: options.volumetric_fog,
             volumetric_clouds: options.volumetric_clouds,
-            water_reflections: options.water_reflections,
+            screen_reflections: options.screen_reflections,
             ray_traced_shadows: options.ray_traced_shadows,
             global_illumination: options.global_illumination,
         }

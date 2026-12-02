@@ -321,6 +321,7 @@ pub fn coloured_mesh(
                 wind: None,
                 water: None,
                 translucent_shadow: false,
+                screen_reflection: 0.0,
             },
         },
         RenderDiff::DefineStaticMesh {

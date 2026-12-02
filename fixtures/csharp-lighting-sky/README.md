@@ -26,8 +26,9 @@ calls and how many updates passed before the renderer, compiling the shader on
 its workers, drew them. `generate-water.py`
 regenerates `content/foam.png` and `content/ripples.png`, the shore's foam
 mask and ripple normal map (`lighting.water`; `lighting.water 2` absorbs and
-refracts the sand, and `lighting.water.reflections off|low|high` mirrors the
-bank and pier in it).
+refracts the sand, `lighting.water 3` freezes it into an opaque glossy slab
+that reflects through its material's `ScreenReflection`, and
+`lighting.reflections off|low|high` sets how both mirror the bank and pier).
 `lighting.volumetric off|low|high` sets the volumetric fog setting,
 `lighting.fog.medium <density> <anisotropy>` the fog medium, and
 `lighting.fog.volume <id> <x> <y> <z> <radius> <density> <glow>` and

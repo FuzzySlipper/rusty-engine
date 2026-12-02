@@ -425,6 +425,19 @@ impl Gpu {
         })
     }
 
+    /// Why reflecting opaque materials cannot bind the opaque scene's
+    /// copy on this device (`water.rs`), if they cannot: their pass binds
+    /// the copy beside the view's occlusion and the decals.
+    pub(crate) fn reflect_refusal(&self) -> Option<String> {
+        let granted = self.device.limits().max_sampled_textures_per_shader_stage;
+        (granted < crate::water::REFLECT_SAMPLED_TEXTURES).then(|| {
+            format!(
+                "the device binds {granted} sampled textures per shader stage; a reflecting material binds {}",
+                crate::water::REFLECT_SAMPLED_TEXTURES
+            )
+        })
+    }
+
     /// Why this device cannot draw the guide targets, if it cannot: the
     /// world pass's colour, motion and guides take more bytes a sample than
     /// WebGPU guarantees.
@@ -523,7 +536,8 @@ impl Gpu {
 /// wgpu's default limits at the adapter's resolution, with the adapter's
 /// largest storage binding and buffer, so dense scatter holds as many
 /// copies as the device can bind (at most `binding_limit` bytes), the
-/// sampled textures a world pass with decals binds, when the adapter has
+/// sampled textures a reflecting world pass with decals binds
+/// (`water::REFLECT_SAMPLED_TEXTURES`), when the adapter has
 /// them (at most `texture_limit`), and the adapter's colour attachment
 /// bytes a sample, which the guide targets pass (`motion.rs`; at most
 /// `color_bytes_limit`).
@@ -544,7 +558,7 @@ fn limits(
             .min(color_bytes_limit.unwrap_or(u32::MAX)),
         max_sampled_textures_per_shader_stage: adapter
             .max_sampled_textures_per_shader_stage
-            .min(crate::decals::WORLD_SAMPLED_TEXTURES)
+            .min(crate::water::REFLECT_SAMPLED_TEXTURES)
             .max(defaults.max_sampled_textures_per_shader_stage)
             .min(texture_limit.unwrap_or(u32::MAX)),
         ..defaults.using_resolution(adapter.clone())

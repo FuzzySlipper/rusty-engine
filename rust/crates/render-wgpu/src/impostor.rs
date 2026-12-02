@@ -416,6 +416,7 @@ impl Renderer {
             wind: None,
             water: None,
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         let mut params = MaterialParams::of(&descriptor, Some((side, side)));
         params.parameters[0] = [center.x, center.y, center.z, radius];

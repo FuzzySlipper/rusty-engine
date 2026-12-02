@@ -129,6 +129,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     // The shore water absorbing the sand behind it toward blue-green every metre and a half, and wavering it under the ripples.
     private static readonly Color ShoreAbsorption = new(.3f,.75f,.7f,1);
     private const float ShoreAbsorptionDistance = 1.5f, ShoreRefraction = .3f;
+    // The frozen slab (`lighting.water 3`): pale, glossy ice that reflects the view up to this roughness.
+    private static readonly Color IceColor = new(.55f,.68f,.75f,1);
+    private const float IceRoughness = .05f, IceReflection = .3f;
     private static readonly Vector3 ShoreEye = new(22, 5.5f, 3), ShoreTarget = new(28, 1.6f, 15);
     private SpatialSession? shore;
     private VoxelScenePresentation? shorePresentation;
@@ -383,7 +386,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine.CameraView.SetWind(new(WindDirection,strength,WindGust));
         return Inspect();
     }
-    // Show (or clear) the shore: the sand bank, the water slab (depth tint, foam at the bank and the pier, scrolling ripples, Fresnel) and the pier; 2 the same water absorbing and refracting the sand behind it; 0 builds the slab without the water feature, so the plain blended material shows for comparison; below 0 clears the scene.
+    // Show (or clear) the shore: the sand bank, the water slab (depth tint, foam at the bank and the pier, scrolling ripples, Fresnel) and the pier; 2 the same water absorbing and refracting the sand behind it; 3 freezes it: an opaque, glossy ice slab that reflects the bank and pier by its material's screen reflection; 0 builds the slab without the water feature, so the plain blended material shows for comparison; below 0 clears the scene.
     [DebugCommand("lighting.water")]
     public string Water(float mode)
     {
@@ -401,7 +404,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         ripplesMap ??= engine.Graphics.OpenResource(new("ripples.png",TextureFilter.Linear,TextureWrap.Repeat,TextureColorSpace.Linear)).Handle;
         foamSprite ??= engine.Graphics.OpenResource(new("foam.png",TextureFilter.Linear,TextureWrap.Repeat,TextureColorSpace.Linear)).Handle;
         // The ripple map twice: as the material's normal map and as the water's second, scrolled apart.
-        MaterialRequest slab = new MaterialRequest(WaterTint,default(RenderResourceReference),.08f,white,Vector3.Zero,0,true,MaterialAlphaMode.Blend,0) with
+        MaterialRequest slab = mode > 2
+            ? new MaterialRequest(IceColor,default(RenderResourceReference),IceRoughness,white,Vector3.Zero,0,false) with { ScreenReflection = IceReflection }
+            : new MaterialRequest(WaterTint,default(RenderResourceReference),.08f,white,Vector3.Zero,0,true,MaterialAlphaMode.Blend,0) with
         {
             NormalMap = ripplesMap,
             NormalScale = .6f,
@@ -842,12 +847,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine.CameraView.SetFogVolume(new((uint)id,FogVolumeShape.Ellipsoid,new(x,y,z),new(radius,radius*.6f,radius),0,Math.Clamp(density,0,4),FogAlbedo,FogGlow*Math.Clamp(glow,0,4),FogEdge,FogNoiseCell,FogNoiseStrength,FogDrift));
         return Inspect();
     }
-    // How water reflects the view (off, low, high), as a player's video option sets it.
-    [DebugCommand("lighting.water.reflections")]
-    public string WaterReflections(string quality)
+    // How water and reflecting materials reflect the view (off, low, high), as a player's video option sets it.
+    [DebugCommand("lighting.reflections")]
+    public string ScreenReflections(string quality)
     {
-        var level = quality switch { "low" => WaterReflectionsQuality.Low, "high" => WaterReflectionsQuality.High, _ => WaterReflectionsQuality.Off };
-        engine.RendererSettings.Set(engine.RendererSettings.Read().Requested with { WaterReflections = level });
+        var level = quality switch { "low" => ScreenReflectionsQuality.Low, "high" => ScreenReflectionsQuality.High, _ => ScreenReflectionsQuality.Off };
+        engine.RendererSettings.Set(engine.RendererSettings.Read().Requested with { ScreenReflections = level });
         return Inspect();
     }
     // How the sky's clouds draw (off, low, high), as a player's video option sets it.

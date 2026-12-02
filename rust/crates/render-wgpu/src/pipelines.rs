@@ -119,6 +119,10 @@ pub(crate) struct Layouts {
     /// (`RAY_SHADOWS`, `ray_scene.rs`); none on a device without ray
     /// queries.
     pub ray: Option<wgpu::BindGroupLayout>,
+    /// Group 2 of a reflecting opaque material's pipelines
+    /// (`SCREEN_REFLECTION`, `water.rs`): the view's occlusion and the
+    /// opaque scene's copies; none on a device that cannot bind them.
+    pub reflect: Option<wgpu::BindGroupLayout>,
     sky_pipeline: wgpu::PipelineLayout,
     /// The volumetric clouds' reduced march (`cloud_march.rs`): its group 2
     /// holds the view's history, and its pipeline draws into the reduced
@@ -347,7 +351,13 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 impl Layouts {
     /// `decals`: the device can bind the decals' textures beside the
     /// world pass's own (`Gpu::decals_refusal`).
-    pub fn new(device: &wgpu::Device, decals: bool, scene_color: bool, ray: bool) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        decals: bool,
+        scene_color: bool,
+        reflect: bool,
+        ray: bool,
+    ) -> Self {
         // The frame is visible to compute passes too, which light from it
         // (`volumetric_fog.rs`).
         let frame_entries = [
@@ -525,6 +535,31 @@ impl Layouts {
             "render-wgpu water ray",
             [Some(&frame), Some(&material), Some(&water_depth), None],
         );
+        let reflect = reflect
+            .then(|| device.create_bind_group_layout(&crate::water::reflect_layout_descriptor()));
+        let reflecting = reflect.as_ref().map(|reflect| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("render-wgpu reflecting"),
+                bind_group_layouts: &[
+                    Some(&frame),
+                    Some(&material),
+                    Some(reflect),
+                    decals.as_ref(),
+                ][..if decals.is_some() { 4 } else { 3 }],
+                immediate_size: 0,
+            })
+        });
+        let reflecting_ray = reflect.as_ref().and_then(|reflect| {
+            with_ray(
+                "render-wgpu reflecting ray",
+                [
+                    Some(&frame),
+                    Some(&material),
+                    Some(reflect),
+                    decals.as_ref(),
+                ],
+            )
+        });
         let sky_pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu sky"),
             bind_group_layouts: &[Some(&frame), Some(&sky)],
@@ -756,9 +791,12 @@ impl Layouts {
                 water,
                 world_ray,
                 water_ray,
+                reflecting,
+                reflecting_ray,
                 shadow: shadow_pipeline,
             },
             ray,
+            reflect,
             sky_pipeline,
             cloud_march,
             cloud_march_pipeline,
@@ -1197,8 +1235,22 @@ impl Layouts {
 
 /// What `features` compiles as in `pass` on `target`: beside a motion target
 /// the variant writes motion too, and an opaque one the guides beside guide
-/// targets; without one, skinned vertices compile as any others.
+/// targets; without one, skinned vertices compile as any others. A material
+/// reflects the scene only in an opaque pass while the target's screen
+/// reflections are on, and not under ray-traced indirect light, whose rays
+/// bring the reflection.
 pub(crate) fn compiled(target: ColorTarget, features: Features, pass: Pass) -> Features {
+    // A selected scatter copy (`draw_selected`) draws with the opaque pass's
+    // other parts, before the copy.
+    let reflects = target.screen_reflections
+        && !pass.blends()
+        && !target.ray_gi
+        && !features.contains(Features::SCATTER_SELECTED);
+    let features = if reflects {
+        features
+    } else {
+        features.without(Features::SCREEN_REFLECTION)
+    };
     let opaque_guides = target.guides && !pass.blends();
     if target.motion {
         (features | Features::MOTION).with(Features::GUIDES, opaque_guides)
@@ -1223,6 +1275,11 @@ pub(crate) struct VariantLayouts {
     /// device without ray queries.
     world_ray: Option<wgpu::PipelineLayout>,
     water_ray: Option<wgpu::PipelineLayout>,
+    /// The world layouts for a reflecting opaque material
+    /// (`SCREEN_REFLECTION`): group 2 its occlusion and the scene's copies.
+    /// None on a device that cannot bind them.
+    reflecting: Option<wgpu::PipelineLayout>,
+    reflecting_ray: Option<wgpu::PipelineLayout>,
     /// Shadow casters and the pre-pass: parts, instances, shadow views.
     shadow: wgpu::PipelineLayout,
 }
@@ -1256,11 +1313,23 @@ impl VariantLayouts {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu world"),
             layout: Some(
-                match (features.contains(Features::WATER), target.ray_shadows) {
-                    (true, false) => &self.water,
-                    (false, false) => &self.world,
-                    (true, true) => self.water_ray.as_ref().expect("a ray device's layout"),
-                    (false, true) => self.world_ray.as_ref().expect("a ray device's layout"),
+                match (
+                    features.contains(Features::WATER),
+                    compiled.contains(Features::SCREEN_REFLECTION),
+                    target.ray_shadows,
+                ) {
+                    (true, _, false) => &self.water,
+                    (false, false, false) => &self.world,
+                    (false, true, false) => self
+                        .reflecting
+                        .as_ref()
+                        .expect("a reflecting device's layout"),
+                    (true, _, true) => self.water_ray.as_ref().expect("a ray device's layout"),
+                    (false, false, true) => self.world_ray.as_ref().expect("a ray device's layout"),
+                    (false, true, true) => self
+                        .reflecting_ray
+                        .as_ref()
+                        .expect("a reflecting ray device's layout"),
                 },
             ),
             vertex: wgpu::VertexState {

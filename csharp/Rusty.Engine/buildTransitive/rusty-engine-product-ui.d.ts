@@ -822,7 +822,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         /**
          * `off`, `low` or `high`.
          */
-        waterReflections: string;
+        screenReflections: string;
         rayTracedShadows: boolean;
         globalIllumination: string;
     };

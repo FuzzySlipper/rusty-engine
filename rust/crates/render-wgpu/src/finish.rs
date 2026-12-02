@@ -744,6 +744,7 @@ impl Finish {
                                 guides,
                                 ray_shadows: false,
                                 ray_gi: false,
+                                screen_reflections: false,
                             }
                             .targets(
                                 HDR_FORMAT.into(),

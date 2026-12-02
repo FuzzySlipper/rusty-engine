@@ -10,8 +10,15 @@
 //! (`Gpu::scene_color_refusal`), the copy can take the opaque pass's colour
 //! too (`SCENE_COLOR`): a view copies it when one of its water materials
 //! reads the scene (`Features::WATER_SCENE`: absorption, refraction) or it
-//! reflects in its water (`RendererOptions::water_reflections`). Otherwise
+//! reflects in its water (`RendererOptions::screen_reflections`). Otherwise
 //! group 2 binds a 1×1 stand-in that nothing reads.
+//!
+//! The same copy serves opaque materials that reflect the scene
+//! (`Features::SCREEN_REFLECTION`, `rusty::scene_reflection`): a view with
+//! them copies its opaque pass's depth and colour before they draw, and they
+//! draw in a second opaque pass that binds the copy after the view's
+//! occlusion in group 2 (`reflect_layout_descriptor`), so a reflecting
+//! surface never finds itself in the copy.
 
 use std::collections::HashMap;
 
@@ -30,6 +37,10 @@ const PASS: &str = "water-copy";
 /// material's 12, the frame's 3, the depth copy (16, WebGPU's guarantee),
 /// then the colour copy.
 pub(crate) const SCENE_SAMPLED_TEXTURES: u32 = 17;
+/// The sampled textures a reflecting opaque material binds: a world pass's
+/// with decals (`decals::WORLD_SAMPLED_TEXTURES`), then the depth and colour
+/// copies.
+pub(crate) const REFLECT_SAMPLED_TEXTURES: u32 = crate::decals::WORLD_SAMPLED_TEXTURES + 2;
 
 /// The copy, its bind groups for the water pipelines and the copy pipelines
 /// per sample count of the source and whether they copy the colour.
@@ -286,6 +297,41 @@ impl WaterScene {
         self.timed = false;
     }
 
+    /// Group 2 of a reflecting opaque material's pipeline, after a
+    /// `capture` that took the colour: the view's occlusion (`occlusion`,
+    /// bindings 0 to 2) and the copies.
+    pub fn reflect_bind_group(
+        &self,
+        gpu: &Gpu,
+        layout: &wgpu::BindGroupLayout,
+        occlusion: [wgpu::BindGroupEntry<'_>; 3],
+    ) -> wgpu::BindGroup {
+        let copy = self.copy.as_ref().expect("captured this view");
+        let color = copy.color.as_ref().expect("captured the colour");
+        let [map, sampler, params] = occlusion;
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu reflecting scene"),
+            layout,
+            entries: &[
+                map,
+                sampler,
+                params,
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&copy.depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(color),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
     /// Group 2 of a water pipeline, after `capture`: with the colour copy
     /// when this view's capture took it.
     pub fn bind_group(&self) -> &wgpu::BindGroup {
@@ -416,36 +462,69 @@ fn copy_pipeline(
 /// Group 2 of the water pipelines: the single-sample depth copy, and with
 /// `scene_color` the colour copy and its sampler.
 pub(crate) fn layout_descriptor(scene_color: bool) -> wgpu::BindGroupLayoutDescriptor<'static> {
-    const SCENE: [wgpu::BindGroupLayoutEntry; 3] = [
-        wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        },
-        wgpu::BindGroupLayoutEntry {
-            binding: 1,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        },
-        wgpu::BindGroupLayoutEntry {
-            binding: 2,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            count: None,
-        },
-    ];
     wgpu::BindGroupLayoutDescriptor {
         label: Some("render-wgpu water scene"),
         entries: if scene_color { &SCENE } else { &SCENE[..1] },
+    }
+}
+
+/// Water's group 2: the depth copy, the colour copy and its sampler.
+const SCENE: [wgpu::BindGroupLayoutEntry; 3] = [
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    },
+    wgpu::BindGroupLayoutEntry {
+        binding: 1,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    },
+    wgpu::BindGroupLayoutEntry {
+        binding: 2,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    },
+];
+
+/// Group 2 of a reflecting opaque material's pipelines: the view's
+/// occlusion (`ambient_occlusion::APPLY_ENTRIES`), then the depth copy,
+/// the colour copy and its sampler.
+pub(crate) fn reflect_layout_descriptor() -> wgpu::BindGroupLayoutDescriptor<'static> {
+    const ENTRIES: [wgpu::BindGroupLayoutEntry; 6] = {
+        let [map, sampler, params] = crate::ambient_occlusion::APPLY_ENTRIES;
+        let [depth, color, scene_sampler] = SCENE;
+        [
+            map,
+            sampler,
+            params,
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                ..depth
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                ..color
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                ..scene_sampler
+            },
+        ]
+    };
+    wgpu::BindGroupLayoutDescriptor {
+        label: Some("render-wgpu reflecting scene"),
+        entries: &ENTRIES,
     }
 }

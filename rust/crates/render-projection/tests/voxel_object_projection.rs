@@ -789,6 +789,7 @@ fn material(id: &str, color: [f32; 4]) -> RenderMaterialDescriptor {
         wind: None,
         water: None,
         translucent_shadow: false,
+        screen_reflection: 0.0,
     }
 }
 

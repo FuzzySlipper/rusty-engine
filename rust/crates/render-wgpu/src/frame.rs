@@ -1896,9 +1896,14 @@ impl Renderer {
     /// (`mesh_pool.rs`), whose places the arguments hold. Neighbouring runs
     /// a pass draws alike join: a `depth_only` pass keeps the bound material
     /// where the caster shader reads none (`draw_depth`). An `occluders`
-    /// pass draws only the runs that occlude (`CandidateList::occludes`).
+    /// pass draws only the runs that occlude (`CandidateList::occludes`),
+    /// and every pass only the runs whose features it `keep`s.
     /// Without multi-draw each batch is an indirect draw of its own. Returns
     /// what was encoded and the multi-draws issued.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one draw of the candidates, as each pass selects them"
+    )]
     fn draw_batches_indirect<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1906,6 +1911,7 @@ impl Renderer {
         candidates: &CandidateList,
         depth_only: bool,
         occluders: bool,
+        keep: impl Fn(Features) -> bool,
         pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
     ) -> (Encoded, u32) {
         let args = self.culling.args(layer);
@@ -1946,6 +1952,9 @@ impl Renderer {
             }
             let draw = &batches[run.start];
             let (part, mesh, material, features) = self.drawn_part(draw.part);
+            if !keep(features) {
+                continue;
+            }
             let selected = pipeline(draw.pass, features);
             let reads_material = !depth_only || features.caster() != Features::default();
             let drawn_from =
@@ -3223,6 +3232,7 @@ impl Renderer {
                     guides: false,
                     ray_shadows: false,
                     ray_gi: false,
+                    screen_reflections: false,
                 };
                 self.overlays.ensure_pipelines(&self.gpu.device, target);
                 self.overlays
@@ -3621,9 +3631,9 @@ impl Renderer {
         for value in [snow.color[0], snow.color[1], snow.color[2], 0.0] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        // The puddles' ice, and the water's reflection march (`world.wgsl`
-        // `water_reflection_of`).
-        let (steps, reach) = self.water_reflection_march().unwrap_or((0, 0.0));
+        // The puddles' ice, and the screen reflection's march
+        // (`rusty::scene_reflection`).
+        let (steps, reach) = self.screen_reflection_march().unwrap_or((0, 0.0));
         for value in [wetness.frozen, steps as f32, reach, 0.0] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
@@ -3748,6 +3758,10 @@ impl Renderer {
                 .is_some_and(|motion| motion.guides.is_some()),
             ray_shadows: ray_shadows.is_some(),
             ray_gi,
+            // Reflecting materials march the view's copy of the opaque
+            // scene (`water.rs`) where the device binds it.
+            screen_reflections: self.screen_reflection_march().is_some()
+                && self.layouts.reflect.is_some(),
         };
         // Rigs placed in the viewport draw after the finish, into the image
         // it finished, one sample a pixel; a primary pass's beside the
@@ -4000,6 +4014,7 @@ impl Renderer {
                             candidates,
                             true,
                             true,
+                            |_| true,
                             |pass, features| self.layouts.prepass.sampled(pass, features, samples),
                         );
                     });
@@ -4038,6 +4053,7 @@ impl Renderer {
                     candidates,
                     true,
                     false,
+                    |_| true,
                     |pass, features| this.layouts.prepass.get(pass, features),
                 );
             }
@@ -4368,10 +4384,44 @@ impl Renderer {
         );
         // The opaque colour too where a water reads it or the view reflects
         // in its water.
-        let scene_color = water && (reads_scene || self.water_reflection_march().is_some());
+        let scene_color = water && (reads_scene || self.screen_reflection_march().is_some());
+        // Reflecting opaque parts draw after a copy of the rest of the
+        // opaque pass, which they read (`water.rs`, `rusty::scene_reflection`).
+        let reflects = |features: Features| {
+            crate::pipelines::compiled(hdr_format, features, batch::Pass::Opaque)
+                .contains(Features::SCREEN_REFLECTION)
+        };
+        let part_reflects = |part: crate::tables::PartId| {
+            reflects(self.tables.parts.state[part as usize].class.features)
+        };
+        let reflecting = hdr_format.screen_reflections
+            && (batches[..blend_start]
+                .iter()
+                .any(|batch| part_reflects(batch.part))
+                || candidates.is_some_and(|candidates| {
+                    candidates
+                        .list
+                        .batches
+                        .iter()
+                        .any(|batch| part_reflects(batch.part))
+                }));
+        let (opaque_batches, reflecting_batches): (Vec<batch::Batch>, Vec<batch::Batch>) =
+            if reflecting {
+                batches[..blend_start]
+                    .iter()
+                    .cloned()
+                    .partition(|batch| !part_reflects(batch.part))
+            } else {
+                (Vec::new(), Vec::new())
+            };
+        let opaque_batches = if reflecting {
+            &opaque_batches[..]
+        } else {
+            &batches[..blend_start]
+        };
         let blended = self.blended_order(&batches[blend_start..], &effects, eye, &splat_instances);
         self.splats.refused_instances(blended.refused);
-        let split = water || ray_gi || !blended.runs.is_empty();
+        let split = water || ray_gi || !blended.runs.is_empty() || reflecting;
         // The HDR colour, and the motion target beside it when there is one,
         // and the guide targets after it.
         let attached = 1 + view
@@ -4459,18 +4509,18 @@ impl Renderer {
                         candidates,
                         false,
                         false,
+                        |features| !reflecting || !reflects(features),
                         |pass, features| pipelines.get(pass, features),
                     );
                     multi_draws = runs;
                     // The scatter runs the CPU lists beside the candidates.
                     let mut encoded = encoded;
-                    encoded +=
-                        self.draw_batches(&mut pass, &batches[..blend_start], |pass, features| {
-                            pipelines.get(pass, features)
-                        });
+                    encoded += self.draw_batches(&mut pass, opaque_batches, |pass, features| {
+                        pipelines.get(pass, features)
+                    });
                     encoded
                 }
-                None => self.draw_batches(&mut pass, &batches[..blend_start], |pass, features| {
+                None => self.draw_batches(&mut pass, opaque_batches, |pass, features| {
                     pipelines.get(pass, features)
                 }),
             };
@@ -4511,6 +4561,61 @@ impl Renderer {
                 .draw_solid_sprites(&mut pass, hdr_format, &effects);
             if split {
                 drop(pass);
+                if reflecting {
+                    // The opaque scene so far, which the reflecting parts
+                    // march, then those parts over it in a pass of their own.
+                    self.water
+                        .capture(&self.gpu, &mut encoder, &view.target, Some(&hdr.color));
+                    let reflect_group = self.water.reflect_bind_group(
+                        &self.gpu,
+                        self.layouts
+                            .reflect
+                            .as_ref()
+                            .expect("a reflecting device's layout"),
+                        self.ambient_occlusion.apply_entries(occlusion.as_ref()),
+                    );
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("render-wgpu world reflecting"),
+                        color_attachments: &kept(&hdr, view.motion.as_ref())[..attached],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: view.target.depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    in_viewport(&mut pass);
+                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                    pass.set_bind_group(2, &reflect_group, &[]);
+                    if let Some(decals) = self.decals.bind_group(world_layer) {
+                        pass.set_bind_group(3, decals, &[]);
+                    }
+                    if let Some(ray_shadows) = &ray_shadows {
+                        pass.set_bind_group(4, ray_shadows, &[]);
+                    }
+                    if let Some(candidates) = candidates {
+                        let (reflected, runs) = self.draw_batches_indirect(
+                            &mut pass,
+                            view.layer,
+                            candidates,
+                            false,
+                            false,
+                            reflects,
+                            |pass, features| pipelines.get(pass, features),
+                        );
+                        multi_draws += runs;
+                        encoded += reflected;
+                    }
+                    encoded +=
+                        self.draw_batches(&mut pass, &reflecting_batches, |pass, features| {
+                            pipelines.get(pass, features)
+                        });
+                }
                 if ray_gi {
                     let rays = self
                         .ray_shadows
@@ -4907,7 +5012,7 @@ impl Renderer {
         if let Some(gi) = self.ray_gi.as_mut().filter(|_| ray_gi) {
             gi.submitted();
         }
-        if water {
+        if water || reflecting {
             self.water.submitted();
         }
         if occlusion.is_some() {

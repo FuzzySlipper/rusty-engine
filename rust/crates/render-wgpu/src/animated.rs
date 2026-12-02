@@ -474,6 +474,7 @@ impl Renderer {
                 wind: None,
                 water: None,
                 translucent_shadow: false,
+                screen_reflection: 0.0,
             };
             self.define_material_with(descriptor, material.unlit, maps);
         }

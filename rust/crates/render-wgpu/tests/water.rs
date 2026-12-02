@@ -548,10 +548,10 @@ fn refracting_water_shifts_the_bed_by_its_ripples() {
 
 /// Still black water before a glowing red wall, in a scene with no light
 /// but the wall's (#10184), seen from `eye` pitched by `pitch`.
-fn wall_over_water(reflections: WaterReflectionsQuality) -> Harness {
+fn wall_over_water(reflections: ScreenReflectionsQuality) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
-        water_reflections: reflections,
+        screen_reflections: reflections,
         ..RendererOptions::default()
     });
     let mut ops = vec![RenderDiff::SetBackgroundColor {
@@ -612,15 +612,15 @@ fn redness(frame: &[u8], x: std::ops::Range<u32>, y: std::ops::Range<u32>) -> f3
 #[test]
 fn still_water_reflects_what_the_view_shows() {
     let eye = camera("eye", [0.0, 1.0, 0.0], 0.0, -8.0);
-    let off = wall_over_water(WaterReflectionsQuality::Off).single(&eye);
-    let mut harness = wall_over_water(WaterReflectionsQuality::Low);
+    let off = wall_over_water(ScreenReflectionsQuality::Off).single(&eye);
+    let mut harness = wall_over_water(ScreenReflectionsQuality::Low);
     let on = harness.single(&eye);
     // The water between the eye and the wall's foot, the lower middle.
     let water = (WIDTH * 2 / 5..WIDTH * 3 / 5, HEIGHT * 3 / 5..HEIGHT * 4 / 5);
     if harness.gpu.is_software() {
         let readout = harness.renderer.settings_readout();
         assert_eq!(
-            readout.water_reflections,
+            readout.screen_reflections,
             Some(render_wgpu::SettingRefusal::SoftwareAdapter)
         );
         assert_eq!(on, off, "a refused reflection draws as off");
@@ -638,7 +638,7 @@ fn still_water_reflects_what_the_view_shows() {
     // Looking down, the wall is above the view: nothing to reflect but
     // the standard reflection, so the frames match.
     let down = camera("eye", [0.0, 1.0, -1.0], 0.0, -70.0);
-    let off_down = wall_over_water(WaterReflectionsQuality::Off).single(&down);
+    let off_down = wall_over_water(ScreenReflectionsQuality::Off).single(&down);
     let on_down = harness.single(&down);
     let all = (0..WIDTH, 0..HEIGHT);
     let stray = difference(&on_down, &off_down, all.0, all.1);
@@ -653,10 +653,10 @@ fn still_water_reflects_what_the_view_shows() {
 /// must not find the bed, so reflections draw what they draw off.
 #[test]
 fn reflections_never_find_what_lies_under_the_surface() {
-    let render = |reflections: WaterReflectionsQuality| {
+    let render = |reflections: ScreenReflectionsQuality| {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: false,
-            water_reflections: reflections,
+            screen_reflections: reflections,
             ..RendererOptions::default()
         });
         let mut ops = vec![RenderDiff::SetBackgroundColor {
@@ -688,8 +688,8 @@ fn reflections_never_find_what_lies_under_the_surface() {
         let frame = harness.single(&camera("eye", [0.0, 0.4, 0.0], 0.0, -8.0));
         (frame, harness.gpu.is_software())
     };
-    let (off, _) = render(WaterReflectionsQuality::Off);
-    let (on, software) = render(WaterReflectionsQuality::High);
+    let (off, _) = render(ScreenReflectionsQuality::Off);
+    let (on, software) = render(ScreenReflectionsQuality::High);
     let all = (0..WIDTH, 0..HEIGHT);
     let stray = difference(&on, &off, all.0, all.1);
     assert!(

@@ -205,6 +205,7 @@ pub(crate) fn material_for_test(bridge: &mut RuntimeAppearanceBridge) -> NativeM
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         })
         .expect("material")
 }

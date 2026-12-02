@@ -10486,6 +10486,7 @@ fn render_material(id: String, color: NativeColor) -> RenderMaterialDescriptor {
         wind: None,
         water: None,
         translucent_shadow: false,
+        screen_reflection: 0.0,
     }
 }
 
@@ -10796,6 +10797,7 @@ fn material_descriptor(
         ),
         water: water_descriptor(resources, request.water, request.normal_scale)?,
         translucent_shadow: request.translucent_shadow,
+        screen_reflection: request.screen_reflection,
         emission_map,
         occlusion_map,
         triplanar: triplanar_descriptor(request.triplanar_sharpness),
@@ -12474,6 +12476,7 @@ pub(super) mod tests {
                 wind_flutter: 0.0,
                 water: Default::default(),
                 translucent_shadow: false,
+                screen_reflection: 0.0,
             };
         let none = NativeRenderResourceHandle::default();
         let plain = material_descriptor(
@@ -12542,6 +12545,7 @@ pub(super) mod tests {
                 wind_flutter: 0.0,
                 water: Default::default(),
                 translucent_shadow: false,
+                screen_reflection: 0.0,
                 ..request(false, none, occlusion_map)
             };
         let packed =
@@ -12635,6 +12639,7 @@ pub(super) mod tests {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         let material = bridge.create_material(material_request).unwrap();
         let bindings = [NativeMeshMaterialBinding {
@@ -12905,6 +12910,7 @@ pub(super) mod tests {
                 wind_flutter: 0.0,
                 water: Default::default(),
                 translucent_shadow: false,
+                screen_reflection: 0.0,
             })
             .unwrap();
         let positions = [
@@ -13141,6 +13147,7 @@ pub(super) mod tests {
                 wind_flutter: 0.0,
                 water: Default::default(),
                 translucent_shadow: false,
+                screen_reflection: 0.0,
             })
             .unwrap()
     }
@@ -13470,6 +13477,7 @@ pub(super) mod tests {
                 wind_flutter: 0.0,
                 water: Default::default(),
                 translucent_shadow: false,
+                screen_reflection: 0.0,
             })
             .unwrap();
         let mut positions = [
@@ -14111,6 +14119,7 @@ pub(super) mod tests {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         let original = bridge.create_material(request).expect("material");
         let replacement = bridge
@@ -14177,6 +14186,7 @@ pub(super) mod tests {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         let resources = RenderResourceRegistry::default();
         let descriptor = material_descriptor("material/metal".to_owned(), metal, &resources)
@@ -14200,6 +14210,19 @@ pub(super) mod tests {
         assert!(
             dry.sinks_under_snow && !descriptor.sinks_under_snow,
             "SinksUnderSnow reaches the descriptor"
+        );
+        let glossy = material_descriptor(
+            "material/glossy".to_owned(),
+            NativeMaterialRequest {
+                screen_reflection: 0.3,
+                ..metal
+            },
+            &resources,
+        )
+        .expect("glossy material");
+        assert!(
+            glossy.screen_reflection == 0.3 && descriptor.screen_reflection == 0.0,
+            "ScreenReflection reaches the descriptor"
         );
         // Above-1 metalness and an HDR tint are a look; the renderer takes
         // metalness at most 1 where it shades.
@@ -14276,6 +14299,7 @@ pub(super) mod tests {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         let resources = RenderResourceRegistry::default();
         let descriptor = material_descriptor("material/plain".to_owned(), plain, &resources)
@@ -14449,6 +14473,7 @@ pub(super) mod tests {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         let refused =
             material_descriptor("material/a".to_owned(), request(colour.handle), resources)
@@ -14557,6 +14582,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         // A bound that grows no box is not one.
         for bound in [-1.0, f32::NAN, f32::INFINITY] {
@@ -14695,6 +14721,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         assert_eq!(
             bridge
@@ -14929,6 +14956,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         for texture in [first.handle, first.handle, repeat.handle] {
             bridge.create_material(material(texture)).unwrap();
@@ -15089,6 +15117,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     wind_flutter: 0.0,
                     water: Default::default(),
                     translucent_shadow: false,
+                    screen_reflection: 0.0,
                 })
                 .unwrap();
         }
@@ -15391,6 +15420,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 wind_flutter: 0.0,
                 water: Default::default(),
                 translucent_shadow: false,
+                screen_reflection: 0.0,
             })
             .unwrap();
         assert_eq!(
@@ -15509,6 +15539,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 ..Default::default()
             },
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         let material = bridge.create_material(water(0, 0)).unwrap();
         // Updated to name a foam texture and an emission map, twice: each
@@ -16908,6 +16939,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 wind_flutter: 0.0,
                 water: Default::default(),
                 translucent_shadow: false,
+                screen_reflection: 0.0,
             })
             .expect("material");
         let bindings = [NativeMeshMaterialBinding {
@@ -17512,6 +17544,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         let material = bridge.create_material(material_request(0.5)).unwrap();
         bridge

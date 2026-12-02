@@ -547,8 +547,8 @@ pub fn markdown(report: &GalleryReport) -> String {
 mod tests {
     use super::*;
     use render_model::{
-        AmbientOcclusionMode, VolumetricCloudsQuality, VolumetricFogQuality,
-        WaterReflectionsQuality,
+        AmbientOcclusionMode, ScreenReflectionsQuality, VolumetricCloudsQuality,
+        VolumetricFogQuality,
     };
 
     #[test]
@@ -575,7 +575,7 @@ mod tests {
                 "ambientOcclusion-rayTraced",
                 "volumetricFog-low",
                 "volumetricClouds-low",
-                "waterReflections-low",
+                "screenReflections-low",
                 "globalIllumination-rayTraced",
                 "clusteredLighting-true",
                 "gpuCulling-true",
@@ -612,7 +612,7 @@ mod tests {
                 occlusion_culling: true,
                 volumetric_fog: VolumetricFogQuality::High,
                 volumetric_clouds: VolumetricCloudsQuality::High,
-                water_reflections: WaterReflectionsQuality::High,
+                screen_reflections: ScreenReflectionsQuality::High,
                 ray_traced_shadows: true,
                 global_illumination: render_model::GlobalIllumination::RayTraced,
                 ..RendererSettingsDescriptor::DEFAULT

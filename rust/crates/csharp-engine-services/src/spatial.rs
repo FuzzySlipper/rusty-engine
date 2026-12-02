@@ -8055,6 +8055,7 @@ mod tests {
                         wind_flutter: 0.0,
                         water: Default::default(),
                         translucent_shadow: false,
+                        screen_reflection: 0.0,
                     },
                     &mut material,
                     std::ptr::null_mut(),

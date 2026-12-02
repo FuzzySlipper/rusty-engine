@@ -2117,7 +2117,7 @@ mod tests {
             occlusion_culling: true,
             volumetric_fog: csharp_engine_abi::NativeVolumetricFogQuality::Off,
             volumetric_clouds: csharp_engine_abi::NativeVolumetricCloudsQuality::Off,
-            water_reflections: csharp_engine_abi::NativeWaterReflectionsQuality::Off,
+            screen_reflections: csharp_engine_abi::NativeScreenReflectionsQuality::Off,
             ray_traced_shadows: false,
             global_illumination: csharp_engine_abi::NativeGlobalIllumination::Off,
         };
@@ -2147,7 +2147,7 @@ mod tests {
                 occlusion_culling: true,
                 volumetric_fog: render_model::VolumetricFogQuality::Off,
                 volumetric_clouds: render_model::VolumetricCloudsQuality::Off,
-                water_reflections: render_model::WaterReflectionsQuality::Off,
+                screen_reflections: render_model::ScreenReflectionsQuality::Off,
                 ray_traced_shadows: false,
                 global_illumination: render_model::GlobalIllumination::Off,
             },
@@ -2176,7 +2176,7 @@ mod tests {
             occlusion_culling_refusal: NativeRendererSettingRefusal::None,
             volumetric_fog_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
             volumetric_clouds_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
-            water_reflections_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
+            screen_reflections_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
             ray_traced_shadows_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
             global_illumination_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         };
@@ -2844,6 +2844,7 @@ mod tests {
             wind_flutter: 0.0,
             water: Default::default(),
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         let mut material = NativeMaterialHandle::default();
         assert_eq!(

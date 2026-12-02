@@ -85,6 +85,7 @@ pub fn project_catalog_material(
         wind: None,
         water: None,
         translucent_shadow: false,
+        screen_reflection: 0.0,
     };
     // Keep the resolved texture identity as the only renderer dependency even
     // when a legacy texture field differs in an invalid candidate.

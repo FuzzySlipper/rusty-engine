@@ -120,7 +120,7 @@ pub struct ProductHostRendererSettingValues {
     /// `off`, `low` or `high`.
     pub volumetric_clouds: String,
     /// `off`, `low` or `high`.
-    pub water_reflections: String,
+    pub screen_reflections: String,
     pub ray_traced_shadows: bool,
     pub global_illumination: String,
 }

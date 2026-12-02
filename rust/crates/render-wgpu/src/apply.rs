@@ -2863,6 +2863,9 @@ pub(crate) struct MaterialParams {
     pub keep_dry: bool,
     /// Its scatter copies sink and pale under snow (`MaterialUniform.weather`).
     pub sinks_under_snow: bool,
+    /// The roughness up to which it reflects the scene (`SCREEN_REFLECTION`,
+    /// `MaterialUniform.weather`); 0 for none.
+    pub screen_reflection: f32,
     /// Sway in the scene's wind (`rusty::wind`).
     pub wind: Option<render_model::MaterialWindDescriptor>,
     /// A water surface (`world.wgsl` `water_surface`); its textures are in
@@ -3026,6 +3029,7 @@ impl MaterialParams {
             flat_shading: descriptor.flat_shading,
             keep_dry: descriptor.keep_dry,
             sinks_under_snow: descriptor.sinks_under_snow,
+            screen_reflection: descriptor.screen_reflection,
             wind: descriptor.wind,
             water: descriptor.water.clone(),
             // Metalness above 1 would turn the diffuse term negative.
@@ -3105,6 +3109,10 @@ impl MaterialParams {
             )
             .with(Features::WIND, self.wind.is_some())
             .with(Features::WATER, self.water.is_some())
+            .with(
+                Features::SCREEN_REFLECTION,
+                self.screen_reflection > 0.0 && !self.unlit,
+            )
             .with(
                 Features::WATER_SCENE,
                 self.water
@@ -3293,6 +3301,7 @@ pub(crate) fn material_bind_group(
     }
     floats[124] = if params.keep_dry { 1.0 } else { 0.0 };
     floats[125] = if params.sinks_under_snow { 1.0 } else { 0.0 };
+    floats[126] = params.screen_reflection;
     let uniform: &[u8] = bytemuck::cast_slice(&floats);
     let buffer = crate::gpu::buffer_init(
         device,
@@ -3410,6 +3419,7 @@ pub(crate) fn builtin_materials(
                 flat_shading: false,
                 keep_dry: false,
                 sinks_under_snow: false,
+                screen_reflection: 0.0,
                 wind: None,
                 water: None,
                 metalness: 0.0,
@@ -3442,6 +3452,7 @@ pub(crate) fn builtin_materials(
                 flat_shading: false,
                 keep_dry: false,
                 sinks_under_snow: false,
+                screen_reflection: 0.0,
                 wind: None,
                 water: None,
                 metalness: 0.0,
@@ -3938,6 +3949,7 @@ mod tests {
             wind: None,
             water: None,
             translucent_shadow: false,
+            screen_reflection: 0.0,
         };
         assert_eq!(MaterialParams::of(&material(1.5), None).metalness, 1.0);
         assert_eq!(MaterialParams::of(&material(0.25), None).metalness, 0.25);

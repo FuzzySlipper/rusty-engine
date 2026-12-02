@@ -820,7 +820,7 @@ impl FrameOutput {
             occlusion_culling_refusal: refusal(readout.occlusion_culling),
             volumetric_fog_refusal: refusal(readout.volumetric_fog),
             volumetric_clouds_refusal: refusal(readout.volumetric_clouds),
-            water_reflections_refusal: refusal(readout.water_reflections),
+            screen_reflections_refusal: refusal(readout.screen_reflections),
             ray_traced_shadows_refusal: refusal(readout.ray_traced_shadows),
             global_illumination_refusal: refusal(readout.global_illumination),
         }
@@ -1051,10 +1051,10 @@ fn settings_statistics(
                 render_model::VolumetricCloudsQuality::High => "high",
             }
             .to_owned(),
-            water_reflections: match settings.water_reflections {
-                render_model::WaterReflectionsQuality::Off => "off",
-                render_model::WaterReflectionsQuality::Low => "low",
-                render_model::WaterReflectionsQuality::High => "high",
+            screen_reflections: match settings.screen_reflections {
+                render_model::ScreenReflectionsQuality::Off => "off",
+                render_model::ScreenReflectionsQuality::Low => "low",
+                render_model::ScreenReflectionsQuality::High => "high",
             }
             .to_owned(),
             ray_traced_shadows: settings.ray_traced_shadows,
@@ -1095,7 +1095,7 @@ fn settings_statistics(
         ("occlusionCulling", readout.occlusion_culling),
         ("volumetricFog", readout.volumetric_fog),
         ("volumetricClouds", readout.volumetric_clouds),
-        ("waterReflections", readout.water_reflections),
+        ("screenReflections", readout.screen_reflections),
         ("rayTracedShadows", readout.ray_traced_shadows),
         ("globalIllumination", readout.global_illumination),
         ("anisotropicFiltering", readout.anisotropic_filtering),

@@ -640,7 +640,7 @@ struct ManifestRendererLighting {
     volumetric_clouds: Option<String>,
     /// `off`, `low` or `high`; absent is off.
     #[serde(default)]
-    water_reflections: Option<String>,
+    screen_reflections: Option<String>,
     /// `enabled` or `disabled`; absent is disabled.
     #[serde(default)]
     ray_traced_shadows: Option<String>,
@@ -809,13 +809,13 @@ impl ProductRendererSettings {
                 ))
             }
         };
-        let water_reflections = match value.lighting.water_reflections.as_deref() {
-            None | Some("off") => render_model::WaterReflectionsQuality::Off,
-            Some("low") => render_model::WaterReflectionsQuality::Low,
-            Some("high") => render_model::WaterReflectionsQuality::High,
+        let screen_reflections = match value.lighting.screen_reflections.as_deref() {
+            Some("off") => render_model::ScreenReflectionsQuality::Off,
+            None | Some("low") => render_model::ScreenReflectionsQuality::Low,
+            Some("high") => render_model::ScreenReflectionsQuality::High,
             Some(_) => {
                 return Err(field_error(
-                    "renderer.lighting.waterReflections",
+                    "renderer.lighting.screenReflections",
                     "must be off, low or high",
                 ))
             }
@@ -866,7 +866,7 @@ impl ProductRendererSettings {
                 )?,
                 volumetric_fog,
                 volumetric_clouds,
-                water_reflections,
+                screen_reflections,
                 global_illumination,
                 ray_traced_shadows: switch(
                     value.lighting.ray_traced_shadows.as_deref(),

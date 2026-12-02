@@ -170,6 +170,9 @@ pub(crate) struct AmbientOcclusionPass {
     sampler: wgpu::Sampler,
     /// Group 2 of a world pass without occlusion: white, strength 0.
     off: wgpu::BindGroup,
+    /// The off group's map and strength.
+    white: wgpu::TextureView,
+    off_params: wgpu::Buffer,
     targets: Vec<Target>,
     prepass_timer: Option<PassTimer>,
     occlusion_timer: Option<PassTimer>,
@@ -184,36 +187,40 @@ pub(crate) struct AmbientOcclusionPass {
 pub(crate) fn apply_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("render-wgpu ambient occlusion apply"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ],
+        entries: &APPLY_ENTRIES,
     })
 }
+
+/// `apply_layout`'s entries, which a reflecting material's group 2 starts
+/// with (`water.rs`).
+pub(crate) const APPLY_ENTRIES: [wgpu::BindGroupLayoutEntry; 3] = [
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    },
+    wgpu::BindGroupLayoutEntry {
+        binding: 1,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    },
+    wgpu::BindGroupLayoutEntry {
+        binding: 2,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    },
+];
 
 fn params_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -406,6 +413,8 @@ impl AmbientOcclusionPass {
             apply_layout: apply_layout.clone(),
             sampler,
             off,
+            white,
+            off_params,
             targets: Vec::new(),
             prepass_timer: PassTimer::new(gpu, PREPASS),
             occlusion_timer: PassTimer::new(gpu, OCCLUSION),
@@ -664,6 +673,32 @@ impl AmbientOcclusionPass {
             Some(view) => &self.targets[view.target].apply,
             None => &self.off,
         }
+    }
+
+    /// Group 2's occlusion entries (bindings 0 to 2) for a group that binds
+    /// more after them: a reflecting material's (`water.rs`).
+    pub fn apply_entries(&self, view: Option<&ViewOcclusion>) -> [wgpu::BindGroupEntry<'_>; 3] {
+        let (map, params) = match view {
+            Some(view) => {
+                let target = &self.targets[view.target];
+                (&target.blurred, &target.apply_params)
+            }
+            None => (&self.white, &self.off_params),
+        };
+        [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(map),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: params.as_entire_binding(),
+            },
+        ]
     }
 
     /// After the view's encoder was submitted: read the timed passes back.

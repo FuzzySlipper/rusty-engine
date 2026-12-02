@@ -378,11 +378,11 @@ pub struct RendererOptions {
     /// `fs_clouds_volumetric`). Off by default; a software adapter draws the
     /// flat layer.
     pub volumetric_clouds: render_model::VolumetricCloudsQuality,
-    /// Water reflects what the view shows (`world.wgsl`
-    /// `water_reflection_of`), from the opaque scene's colour copy
-    /// (`water.rs`). Off by default; a software adapter, or a device that
+    /// Water and reflecting materials reflect what the view shows
+    /// (`rusty::scene_reflection`), from the opaque scene's colour copy
+    /// (`water.rs`). Low by default; a software adapter, or a device that
     /// cannot bind the copy, reflects the sky's light and the probes alone.
-    pub water_reflections: render_model::WaterReflectionsQuality,
+    pub screen_reflections: render_model::ScreenReflectionsQuality,
     /// Trace the brightest shadowing sun's shadows as rays against the ray
     /// scene in place of its cascades (`ray_scene.rs`, `rusty::ray`). Off
     /// by default; a device without ray queries, or a software one, draws
@@ -417,7 +417,7 @@ impl Default for RendererOptions {
             render_scale: RendererSettingsDescriptor::DEFAULT.render_scale,
             volumetric_fog: render_model::VolumetricFogQuality::Off,
             volumetric_clouds: render_model::VolumetricCloudsQuality::Off,
-            water_reflections: render_model::WaterReflectionsQuality::Off,
+            screen_reflections: render_model::ScreenReflectionsQuality::Low,
             ray_traced_shadows: false,
             global_illumination: render_model::GlobalIllumination::Off,
             cpu_skinning: false,
@@ -462,7 +462,7 @@ impl RendererOptions {
         self.occlusion_culling = settings.occlusion_culling;
         self.volumetric_fog = settings.volumetric_fog;
         self.volumetric_clouds = settings.volumetric_clouds;
-        self.water_reflections = settings.water_reflections;
+        self.screen_reflections = settings.screen_reflections;
         self.ray_traced_shadows = settings.ray_traced_shadows;
         self.global_illumination = settings.global_illumination;
         self
@@ -501,7 +501,7 @@ impl RendererOptions {
             occlusion_culling: self.occlusion_culling,
             volumetric_fog: self.volumetric_fog,
             volumetric_clouds: self.volumetric_clouds,
-            water_reflections: self.water_reflections,
+            screen_reflections: self.screen_reflections,
             ray_traced_shadows: self.ray_traced_shadows,
             global_illumination: self.global_illumination,
         }
@@ -562,7 +562,7 @@ pub struct RendererSettingsReadout {
     pub occlusion_culling: Option<SettingRefusal>,
     pub volumetric_fog: Option<SettingRefusal>,
     pub volumetric_clouds: Option<SettingRefusal>,
-    pub water_reflections: Option<SettingRefusal>,
+    pub screen_reflections: Option<SettingRefusal>,
     pub ray_traced_shadows: Option<SettingRefusal>,
     pub global_illumination: Option<SettingRefusal>,
     /// Anisotropic filtering of mipmapped material textures, which no
@@ -804,9 +804,9 @@ pub struct Renderer {
     failed_variants: HashMap<shaders::Features, String>,
 }
 
-/// The water reflection's march at low and high quality: its steps and its
+/// The screen reflection's march at low and high quality: its steps and its
 /// reach in metres.
-const WATER_REFLECTION_MARCH: [(u32, f32); 2] = [(16, 24.0), (40, 48.0)];
+const SCREEN_REFLECTION_MARCH: [(u32, f32); 2] = [(16, 24.0), (40, 48.0)];
 
 /// Initial storage sizes; both grow by doubling.
 const INITIAL_PARTS_BYTES: u64 = 64 * 1024;
@@ -821,6 +821,7 @@ impl Renderer {
             device,
             gpu.decals_refusal().is_none(),
             gpu.scene_color_refusal().is_none(),
+            gpu.scene_color_refusal().is_none() && gpu.reflect_refusal().is_none(),
             ray_scene::refusal(gpu).is_none(),
         );
         let frame_buffer = frame::frame_uniform_buffer(device);
@@ -1355,12 +1356,12 @@ impl Renderer {
             effective.volumetric_clouds = render_model::VolumetricCloudsQuality::Off;
             SettingRefusal::SoftwareAdapter
         });
-        let water_reflections = (requested.water_reflections
-            != render_model::WaterReflectionsQuality::Off)
-            .then(|| self.water_reflections_refusal())
+        let screen_reflections = (requested.screen_reflections
+            != render_model::ScreenReflectionsQuality::Off)
+            .then(|| self.screen_reflections_refusal())
             .flatten()
             .inspect(|_| {
-                effective.water_reflections = render_model::WaterReflectionsQuality::Off;
+                effective.screen_reflections = render_model::ScreenReflectionsQuality::Off;
             });
         let ray_traced_shadows = requested
             .ray_traced_shadows
@@ -1390,7 +1391,7 @@ impl Renderer {
             occlusion_culling,
             volumetric_fog,
             volumetric_clouds,
-            water_reflections,
+            screen_reflections,
             ray_traced_shadows,
             global_illumination,
             anisotropic_filtering: self
@@ -1417,9 +1418,12 @@ impl Renderer {
             && ray_scene::refusal(&self.gpu).is_none()
     }
 
-    /// Why water cannot reflect the view on this device, if it cannot: a
-    /// software adapter, or a device that cannot bind the scene's colour.
-    fn water_reflections_refusal(&self) -> Option<SettingRefusal> {
+    /// Why water and reflecting materials cannot reflect the view on this
+    /// device, if they cannot: a software adapter, or a device that cannot
+    /// bind the scene's colour. (A device that binds it for water but too
+    /// few textures for an opaque pass draws reflecting materials plain:
+    /// `Gpu::reflect_refusal`.)
+    fn screen_reflections_refusal(&self) -> Option<SettingRefusal> {
         if self.gpu.is_software() {
             Some(SettingRefusal::SoftwareAdapter)
         } else if !self.water.scene_color() {
@@ -1429,14 +1433,14 @@ impl Renderer {
         }
     }
 
-    /// The water reflection's march, steps and reach in metres, as it
+    /// The screen reflection's march, steps and reach in metres, as it
     /// draws: none when off or refused.
-    pub(crate) fn water_reflection_march(&self) -> Option<(u32, f32)> {
-        match self.options.water_reflections {
-            render_model::WaterReflectionsQuality::Off => None,
-            _ if self.water_reflections_refusal().is_some() => None,
-            render_model::WaterReflectionsQuality::Low => Some(WATER_REFLECTION_MARCH[0]),
-            render_model::WaterReflectionsQuality::High => Some(WATER_REFLECTION_MARCH[1]),
+    pub(crate) fn screen_reflection_march(&self) -> Option<(u32, f32)> {
+        match self.options.screen_reflections {
+            render_model::ScreenReflectionsQuality::Off => None,
+            _ if self.screen_reflections_refusal().is_some() => None,
+            render_model::ScreenReflectionsQuality::Low => Some(SCREEN_REFLECTION_MARCH[0]),
+            render_model::ScreenReflectionsQuality::High => Some(SCREEN_REFLECTION_MARCH[1]),
         }
     }
 

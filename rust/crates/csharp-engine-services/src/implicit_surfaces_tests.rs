@@ -49,6 +49,7 @@ fn opaque_material() -> NativeMaterialRequest {
         wind_flutter: 0.0,
         water: Default::default(),
         translucent_shadow: false,
+        screen_reflection: 0.0,
     }
 }
 

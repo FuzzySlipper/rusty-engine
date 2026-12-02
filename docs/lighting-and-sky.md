@@ -439,7 +439,7 @@ so frames wait for its refresh with vsync off), `SoftwareAdapter` (a
 GPU-only feature on a software adapter, the temporal stage among them,
 and `anisotropicFiltering`, which no setting asks for: material textures
 sample trilinear there),
-`TooFewTextureBindings` (water reflections on a device without the colour
+`TooFewTextureBindings` (screen reflections on a device without the colour
 copy), `NoRayQueries` (a ray-traced setting on a device made without ray
 queries, or not on Vulkan), `NeedsDlss` (global illumination without `Dlss`
 antialiasing), and for DLSS `NotBuilt`, `UnsupportedAdapter` and
@@ -656,14 +656,14 @@ renderer setting, is reported and ignored.
 | `ambientOcclusionRadius` | Lighting | 0.25 to 2 m |
 | `volumetricFog` | Lighting | `off`, `low`, `high` |
 | `volumetricClouds` | Lighting | `off`, `low`, `high` |
-| `waterReflections` | Lighting | `off`, `low`, `high` |
+| `screenReflections` | Lighting | `off`, `low`, `high` |
 | `clusteredLighting` | Advanced | on or off |
 | `gpuCulling` | Advanced | on or off |
 | `occlusionCulling` | Advanced | on or off |
 
 The presets Low, Medium, High and Ultra set render scale, antialiasing,
 shadows, their budget, the occlusion mode, and volumetric fog, clouds and
-water reflections (off, off, low, high), over the player's other choices. A setting the device refuses is shown with the reason, from the
+screen reflections (off, off, low, high), over the player's other choices. A setting the device refuses is shown with the reason, from the
 same refusals the readout carries, and a refused toggle is disabled. A
 ray-traced choice (`rayTracedShadows`, `globalIllumination`, `rayTraced`
 occlusion) refused `NoRayQueries` on a GPU that traces rays on Vulkan,
@@ -779,6 +779,7 @@ material compiles only the features its contents use:
 | Flat shading | `MaterialRequest.FlatShading` is set (or a static mesh asset's material says `flatShading`): each triangle shades from its own plane, taken from the world position's screen derivatives and turned to face the mesh's normal, so a low-poly prop with welded smooth normals reads as faceted; its normal map is ignored. A GLB's authored materials are never flat by themselves: replace a slot's material with a flat one through `Animation.UpdateAnimatedMeshMaterials` or bind it on a static mesh |
 | Stochastic tiling | its `StochasticTiling` is nonzero (three blended hex tiles per sample) |
 | Water | `MaterialRequest.Water` (or an authored material's `Water`) has a depth scale, on a blended material: the surface is tinted by the depth of the scene behind it, foams along the shore, ripples and reflects at grazing angles ([water](#water)) |
+| Screen reflection | `MaterialRequest.ScreenReflection` is nonzero on an opaque or masked, lit material: it reflects what the view shows up to that roughness ([screen reflections](#screen-reflections)) |
 | Wind | `MaterialRequest.WindBend` or `WindFlutter` is nonzero (or a static mesh asset's material has `wind`): the part sways in [the scene's wind](#wind) in the world and shadow passes alike. `WindBend` is how far each metre of a vertex's height above the part's origin leans with the wind at unit strength, in metres, so a trunk or stalk bends from its root; `WindFlutter` is how far a vertex circles at unit strength, in metres, times its colour's alpha, so leaves and grass tips flutter while their roots (alpha 0) hold; a mesh without vertex colours flutters whole. Masked leaves resolve anti-aliased under multisampling: a masked material covers its pixel's samples by its alpha sharpened about the cutoff, and masked sprites do the same |
 
 Materials with the same features share pipelines and batch together. A new
@@ -1049,9 +1050,9 @@ The copy is timed as the `water-copy` pass. Blended materials cast no shadow unl
 A device that binds fewer than 17 sampled textures per shader stage (WebGPU
 guarantees 16) has no colour copy: its water draws as water that does not
 read the scene, without absorption, refraction or
-[reflections](#water-reflections). The renderer statistics say why under
+[reflections](#screen-reflections). The renderer statistics say why under
 `gpu.water.refused` (`engine.renderer`, `Diagnostics.ReadRenderer`) whatever
-the settings, and the `WaterReflections` readout says
+the settings, and the `ScreenReflections` readout says
 `TooFewTextureBindings`.
 
 ```csharp
@@ -1067,18 +1068,50 @@ Material lake = engine.Graphics.CreateMaterial(new MaterialRequest(new Color(1, 
 });
 ```
 
-### Water reflections
+## Screen reflections
 
-With the renderer's `WaterReflections` setting `Low` or `High`
-(`RustyEngineProductWaterReflections`, `RendererSettings`, the player's
-[video options](#video-options)), water reflects what the view shows: each
-water pixel follows its reflected ray across the view's depth copy, and
-where the ray passes behind the opaque scene, the colour there takes the
-place of the standard reflection, by the same Fresnel weight. It suits many
-small pools at different heights as well as one lake: there is no view per
-plane. Every water material reflects this way; the setting draws through the
-same copy as absorption.
+With the renderer's `ScreenReflections` setting `Low` (the default) or `High`
+(`RustyEngineProductScreenReflections`, `RendererSettings`, the player's
+[video options](#video-options)), water and glossy opaque materials reflect
+what the view shows: each pixel follows its reflected ray across a copy of
+the view's opaque scene, and where the ray passes behind it, the colour
+there takes the place of the standard reflection, by the same Fresnel
+weight. It suits many small pools and glossy formations at different heights
+as well as one lake: there is no view per plane. `Off` reflects the sky's
+light and the probes alone.
 
+Every [water](#water) material reflects this way, through the same copy as
+absorption. An opaque or masked material asks for it with
+`MaterialRequest.ScreenReflection`, the roughness up to which it reflects:
+
+```csharp
+// Ice glaze on cave formations: mirrors the passage around it.
+Material glaze = engine.Graphics.CreateMaterial(new MaterialRequest(iceColor, default, 0.05f, white, Vector3.Zero, 0, false) with
+{
+    ScreenReflection = 0.3f,
+});
+// Wet rock: an ORM map's roughness keeps the reflection to the wet film.
+Material wetRock = engine.Graphics.CreateMaterial(new MaterialRequest(rockColor, rockTexture, 1f, white, Vector3.Zero, 0, false) with
+{
+    OrmMap = wetness, ScreenReflection = 0.25f,
+});
+```
+
+- The reflection is whole below half the limit and fades out toward it, so
+  a roughness map limits it to the texels glossy enough, and rougher texels
+  skip the march. 0 (the default) reflects as before. A blended material
+  with it is refused (`InvalidScreenReflection`); an unlit one ignores it.
+- It reflects with the normal and roughness the surface shades with: a
+  [product shader](#product-shaders) whose `shade` ends in
+  `standard_shade` (or calls `standard_radiance`) reflects with whatever it
+  set, such as a glaze's smoothed normal or a wet film's roughness. A
+  `shade` that never calls them draws no reflection.
+- A view with reflecting materials copies its opaque pass's depth and colour
+  before they draw, and draws them in a second opaque pass after the copy,
+  so a reflecting surface never finds itself. The copy is the water's
+  (timed as `water-copy`; a view with both water and reflecting materials
+  copies twice, and `water-copy` reports the last). With GPU culling, a
+  reflecting material anywhere in the layer makes the copy, seen or not.
 - `Low` marches 16 steps out to 24 m, `High` 40 steps out to 48 m, spread
   evenly over the ray's length on screen and offset per pixel, then refined
   by halving where the ray first passes behind the scene.
@@ -1086,15 +1119,44 @@ same copy as absorption.
   step, or reaches its end, the probes and the sky's light reflect as
   without the setting, faded in over about a twelfth of the view at its edges
   and the last quarter of the reach, so the reflection has no seam.
-- Only what the view shows reflects: the far side of a pillar, or a lamp
-  above the top of the view, does not. Blended parts and particles do not
-  reflect.
-- Ripples bend the reflection with the surface. The reflection is sharp
-  whatever the material's roughness, which weights it as it weights the
-  standard reflection.
-- A software adapter draws without it (`SoftwareAdapter`). It is part of
-  the `world` pass, `High` costing more than `Low`. Views without water pay
-  nothing.
+
+What it misses:
+
+- Only what the view shows reflects: anything off-screen, behind the
+  camera (a ray turning toward the camera is cut at its plane), the far
+  side of a pillar, or a lamp above the top of the view does not. The sky
+  is not in the copy: the sky's light and probes reflect it as before.
+- Blended parts, particles and sprites do not reflect, nor do reflecting
+  materials one another: they draw after the copy, so a reflecting surface
+  marches past another one to what lies behind it. Water reflects them, as
+  its copy is taken after them.
+- A selected scatter copy (a scatter run's crossfading levels) draws
+  without it.
+- The reflection is sharp whatever the roughness below the limit, which
+  weights it as it weights the standard reflection: no blur.
+- Under [ray-traced global illumination](#indirect-light-ray-traced-global-illumination)
+  the rays bring the reflection: opaque materials draw without the march,
+  and no copy is taken for them.
+
+A software adapter draws without it (`SoftwareAdapter` in the readout), and
+a device that binds fewer than 17 sampled textures per shader stage
+(`TooFewTextureBindings`) does too. A device that binds 17 to 20 draws
+water's reflection but reflecting materials as plain ones: their pass binds
+the copy beside the view's occlusion and the decals, 21 in all. Views
+without water or reflecting materials pay nothing; the cost is part of the
+`world` pass:
+
+the `world` pass's median at 1920×1080 with 4× multisampling on an RX 9070
+XT rises by
+
+| View | `Low` | `High` |
+| --- | --- | --- |
+| Five glazed pillars in a lit cave | 0.16 ms | 0.20 ms |
+| The same with a reflecting floor filling the lower half | 0.28 ms | 0.42 ms |
+| Still water filling the lower view before a wall | 0.18 ms | 0.30 ms |
+| No water or reflecting materials | none | none |
+
+of which the copy of the scene's colour is about 0.07 ms.
 
 ## Wind
 
@@ -2192,13 +2254,14 @@ and `lighting.wind <strength>` (the tree under a material with a wind bend,
 a clump of grass cards whose vertex alpha weights their flutter, and a
 banner a product displace stage (`content/wave.wgsl`) waves, with the
 camera on them; 0 stills the wind, below 0 clears the scene),
-`lighting.water 2|1|0|-1` (a dual-contoured sand bank sloping into a water
+`lighting.water 3|2|1|0|-1` (a dual-contoured sand bank sloping into a water
 slab with a cube pier, seen from the bank under the sun: 1 the water
 feature with the fixture's foam and ripple textures, 2 the same water
-absorbing and refracting the sand behind it, 0 the same slab as a plain
+absorbing and refracting the sand behind it, 3 an opaque glossy ice slab
+reflecting through `ScreenReflection`, 0 the same slab as a plain
 blended material, below 0 clears the scene),
-`lighting.water.reflections off|low|high` (the renderer's water
-reflections: the bank and the pier in the water), and
+`lighting.reflections off|low|high` (the renderer's screen
+reflections: the bank and the pier in the water or the ice), and
 `lighting.vertexocclusion <strength>` (the room's cube vertices darkened by
 the voxels around them, with the camera on the room's far corner), and
 `lighting.flash <strength> <shimmer>` (an image effect from

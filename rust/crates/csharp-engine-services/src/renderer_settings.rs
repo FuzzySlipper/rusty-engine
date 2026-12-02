@@ -10,13 +10,13 @@ use csharp_engine_abi::{
     NativeOperationErrorReceipt, NativeRendererSettingChoiceReadout, NativeRendererSettingKind,
     NativeRendererSettingOptionReadout, NativeRendererSettingRefusal, NativeRendererSettingsApi,
     NativeRendererSettingsCatalogueResult, NativeRendererSettingsReadout,
-    NativeRendererSettingsRequest, NativeUtf8Slice, NativeVolumetricCloudsQuality,
-    NativeVolumetricFogQuality, NativeWaterReflectionsQuality, NativeWindowMode,
+    NativeRendererSettingsRequest, NativeScreenReflectionsQuality, NativeUtf8Slice,
+    NativeVolumetricCloudsQuality, NativeVolumetricFogQuality, NativeWindowMode,
 };
 use render_model::{
     renderer_setting_value, AmbientOcclusionMode, AmbientOcclusionSettings, Antialiasing,
-    GlobalIllumination, RendererSettingKind, RendererSettingsDescriptor, VolumetricCloudsQuality,
-    VolumetricFogQuality, WaterReflectionsQuality, WindowMode, RENDERER_SETTING_OPTIONS,
+    GlobalIllumination, RendererSettingKind, RendererSettingsDescriptor, ScreenReflectionsQuality,
+    VolumetricCloudsQuality, VolumetricFogQuality, WindowMode, RENDERER_SETTING_OPTIONS,
 };
 
 use crate::composition::ABI_OK;
@@ -80,7 +80,7 @@ impl RuntimeRendererSettingsBridge {
                 occlusion_culling_refusal: NativeRendererSettingRefusal::None,
                 volumetric_fog_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
                 volumetric_clouds_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
-                water_reflections_refusal: NativeRendererSettingRefusal::None,
+                screen_reflections_refusal: NativeRendererSettingRefusal::None,
                 ray_traced_shadows_refusal: NativeRendererSettingRefusal::None,
                 global_illumination_refusal: NativeRendererSettingRefusal::None,
             },
@@ -105,7 +105,7 @@ impl RuntimeRendererSettingsBridge {
             "occlusionCulling" => readout.occlusion_culling_refusal,
             "volumetricFog" => readout.volumetric_fog_refusal,
             "volumetricClouds" => readout.volumetric_clouds_refusal,
-            "waterReflections" => readout.water_reflections_refusal,
+            "screenReflections" => readout.screen_reflections_refusal,
             "rayTracedShadows" => readout.ray_traced_shadows_refusal,
             "globalIllumination" => readout.global_illumination_refusal,
             _ => NativeRendererSettingRefusal::None,
@@ -265,10 +265,10 @@ pub(crate) fn renderer_settings_descriptor(
             NativeVolumetricCloudsQuality::Low => VolumetricCloudsQuality::Low,
             NativeVolumetricCloudsQuality::High => VolumetricCloudsQuality::High,
         },
-        water_reflections: match request.water_reflections {
-            NativeWaterReflectionsQuality::Off => WaterReflectionsQuality::Off,
-            NativeWaterReflectionsQuality::Low => WaterReflectionsQuality::Low,
-            NativeWaterReflectionsQuality::High => WaterReflectionsQuality::High,
+        screen_reflections: match request.screen_reflections {
+            NativeScreenReflectionsQuality::Off => ScreenReflectionsQuality::Off,
+            NativeScreenReflectionsQuality::Low => ScreenReflectionsQuality::Low,
+            NativeScreenReflectionsQuality::High => ScreenReflectionsQuality::High,
         },
         ray_traced_shadows: request.ray_traced_shadows,
         global_illumination: match request.global_illumination {
@@ -321,10 +321,10 @@ pub fn renderer_settings_request(
             VolumetricCloudsQuality::Low => NativeVolumetricCloudsQuality::Low,
             VolumetricCloudsQuality::High => NativeVolumetricCloudsQuality::High,
         },
-        water_reflections: match settings.water_reflections {
-            WaterReflectionsQuality::Off => NativeWaterReflectionsQuality::Off,
-            WaterReflectionsQuality::Low => NativeWaterReflectionsQuality::Low,
-            WaterReflectionsQuality::High => NativeWaterReflectionsQuality::High,
+        screen_reflections: match settings.screen_reflections {
+            ScreenReflectionsQuality::Off => NativeScreenReflectionsQuality::Off,
+            ScreenReflectionsQuality::Low => NativeScreenReflectionsQuality::Low,
+            ScreenReflectionsQuality::High => NativeScreenReflectionsQuality::High,
         },
         ray_traced_shadows: settings.ray_traced_shadows,
         global_illumination: match settings.global_illumination {
