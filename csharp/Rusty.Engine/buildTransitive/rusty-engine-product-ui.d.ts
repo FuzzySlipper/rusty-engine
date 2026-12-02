@@ -802,6 +802,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         screenReflections: string;
         rayTracedShadows: boolean;
         globalIllumination: string;
+        specularAntialiasing: boolean;
     };
     /**
      * The renderer settings (`RendererSettings`): what the product or its

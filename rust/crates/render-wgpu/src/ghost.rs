@@ -341,6 +341,7 @@ impl Renderer {
                 screen_reflections: render_model::ScreenReflectionsQuality::Off,
                 ray_traced_shadows: false,
                 global_illumination: render_model::GlobalIllumination::Off,
+                specular_antialiasing: self.options.specular_antialiasing,
                 // Skinned as the scene it was captured from is.
                 cpu_skinning: self.options.cpu_skinning,
             },

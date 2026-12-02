@@ -387,6 +387,11 @@ pub struct RendererOptions {
     /// `RustyEngineProductGlobalIllumination`: trace the world's indirect
     /// light (`ray_gi.rs`).
     pub global_illumination: render_model::GlobalIllumination,
+    /// The standard shade stage widens a surface's specular roughness by
+    /// how fast its shading normal turns across the pixel
+    /// (`rusty::lighting::filtered_roughness`), so glossy highlights do not
+    /// pop between pixels. On by default.
+    pub specular_antialiasing: bool,
     /// Skin animated meshes on the CPU, as a device without compute shaders
     /// does, instead of on the GPU (`skin.rs`): for comparing the two. Not
     /// a product setting.
@@ -416,6 +421,7 @@ impl Default for RendererOptions {
             screen_reflections: render_model::ScreenReflectionsQuality::Low,
             ray_traced_shadows: false,
             global_illumination: render_model::GlobalIllumination::Off,
+            specular_antialiasing: true,
             cpu_skinning: false,
         }
     }
@@ -461,6 +467,7 @@ impl RendererOptions {
         self.screen_reflections = settings.screen_reflections;
         self.ray_traced_shadows = settings.ray_traced_shadows;
         self.global_illumination = settings.global_illumination;
+        self.specular_antialiasing = settings.specular_antialiasing;
         self
     }
 
@@ -500,6 +507,7 @@ impl RendererOptions {
             screen_reflections: self.screen_reflections,
             ray_traced_shadows: self.ray_traced_shadows,
             global_illumination: self.global_illumination,
+            specular_antialiasing: self.specular_antialiasing,
         }
     }
 }

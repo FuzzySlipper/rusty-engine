@@ -2119,6 +2119,7 @@ mod tests {
             screen_reflections: csharp_engine_abi::NativeScreenReflectionsQuality::Off,
             ray_traced_shadows: false,
             global_illumination: csharp_engine_abi::NativeGlobalIllumination::Off,
+            specular_antialiasing: false,
         };
         services.begin_call(binding());
         let api = services.api();
@@ -2149,6 +2150,7 @@ mod tests {
                 screen_reflections: render_model::ScreenReflectionsQuality::Off,
                 ray_traced_shadows: false,
                 global_illumination: render_model::GlobalIllumination::Off,
+                specular_antialiasing: false,
             },
         };
         assert_eq!(call.take_output().frames[0].ops, vec![selected.clone()]);

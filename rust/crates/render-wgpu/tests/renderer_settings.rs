@@ -33,6 +33,7 @@ fn settings() -> RendererSettingsDescriptor {
         screen_reflections: render_model::ScreenReflectionsQuality::Off,
         ray_traced_shadows: false,
         global_illumination: GlobalIllumination::Off,
+        specular_antialiasing: false,
     }
 }
 

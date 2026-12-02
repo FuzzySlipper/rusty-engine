@@ -1339,6 +1339,12 @@ pub struct RendererSettingsDescriptor {
     /// it existed have it off.
     #[serde(default)]
     pub global_illumination: GlobalIllumination,
+    /// Widen the standard shade stage's specular roughness by how fast the
+    /// shading normal turns across the pixel, so glossy highlights on
+    /// ripples and curves stay put instead of popping between pixels. On by
+    /// default; settings written before it existed have it on.
+    #[serde(default = "enabled")]
+    pub specular_antialiasing: bool,
 }
 
 fn enabled() -> bool {
@@ -1367,6 +1373,7 @@ impl RendererSettingsDescriptor {
         screen_reflections: ScreenReflectionsQuality::Low,
         ray_traced_shadows: false,
         global_illumination: GlobalIllumination::Off,
+        specular_antialiasing: true,
     };
 
     /// Whether a ray-traced setting is on: a device made for these settings

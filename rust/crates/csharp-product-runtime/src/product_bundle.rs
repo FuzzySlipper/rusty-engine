@@ -645,6 +645,9 @@ struct ManifestRendererLighting {
     #[serde(default)]
     ray_traced_shadows: Option<String>,
     global_illumination: Option<String>,
+    /// `enabled` or `disabled`; absent is enabled.
+    #[serde(default)]
+    specular_antialiasing: Option<String>,
     #[serde(default)]
     default_lights: ManifestDefaultLights,
 }
@@ -872,6 +875,16 @@ impl ProductRendererSettings {
                     value.lighting.ray_traced_shadows.as_deref(),
                     "renderer.lighting.rayTracedShadows",
                 )?,
+                specular_antialiasing: match value.lighting.specular_antialiasing.as_deref() {
+                    None | Some("enabled") => true,
+                    Some("disabled") => false,
+                    Some(_) => {
+                        return Err(field_error(
+                            "renderer.lighting.specularAntialiasing",
+                            "must be enabled or disabled",
+                        ))
+                    }
+                },
             },
             world: ProductDefaultLights::parse(
                 value.lighting.default_lights.world,

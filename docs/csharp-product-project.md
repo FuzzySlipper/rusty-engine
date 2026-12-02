@@ -1329,6 +1329,15 @@ marched in screen space
 adapter, or a device without the scene's colour copy, reflects the sky and
 probes alone and says so in the `RendererSettings` readout.
 
+### Specular antialiasing
+
+`RustyEngineProductSpecularAntialiasing` (default `enabled`,
+`renderer.lighting.specularAntialiasing`) widens the standard shade stage's
+specular roughness where the shading normal turns faster than a pixel, so
+glossy highlights on ripples, beads and curves stop popping between pixels
+([glossy highlights](lighting-and-sky.md#glossy-highlights-specular-antialiasing)).
+`disabled` shades every surface with its roughness as given.
+
 ### Screen-space ambient occlusion
 
 `RustyEngineProductAmbientOcclusion` turns ambient occlusion on world views

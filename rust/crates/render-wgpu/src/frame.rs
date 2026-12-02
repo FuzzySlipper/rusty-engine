@@ -3520,6 +3520,7 @@ impl Renderer {
             self.tables.tone_mapping,
             self.tables.fog,
             self.tables.color_grading.is_some(),
+            self.options.specular_antialiasing,
         ));
         // The presentation time (`set_presentation_time`): it holds while
         // the simulation does, so a held frame draws the same. Then the
@@ -5265,11 +5266,14 @@ fn neutral_rig(rows: &mut Vec<f32>, key_position: [f32; 3]) {
 }
 
 /// The frame uniform's finish rows: exposure and fog distances, fog colour,
-/// then the tone mapping, fog and grading modes (`rusty::finish`).
+/// then the tone mapping, fog and grading modes (`rusty::finish`) and
+/// whether the standard shade stage filters its specular roughness
+/// (`rusty::lighting::filtered_roughness`).
 fn finish_uniform(
     tone_mapping: ToneMappingDescriptor,
     fog: Option<FogDescriptor>,
     graded: bool,
+    specular_antialiasing: bool,
 ) -> Vec<u8> {
     let operator: u32 = match tone_mapping.operator {
         ToneMappingOperator::None => 0,
@@ -5288,7 +5292,12 @@ fn finish_uniform(
     for value in [tone_mapping.exposure, start, end, density, r, g, b, 0.0] {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
-    for value in [operator, mode, u32::from(graded), 0] {
+    for value in [
+        operator,
+        mode,
+        u32::from(graded),
+        u32::from(specular_antialiasing),
+    ] {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     bytes

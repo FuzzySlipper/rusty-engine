@@ -150,6 +150,10 @@ pub struct NativeRendererSettingsRequest {
     /// device made while it is on (a GPU with ray queries).
     pub ray_traced_shadows: bool,
     pub global_illumination: NativeGlobalIllumination,
+    /// The standard shade stage widens a surface's specular roughness by how
+    /// fast its shading normal turns across the pixel, so glossy highlights
+    /// on ripples and curves do not pop between pixels. On by default.
+    pub specular_antialiasing: bool,
 }
 
 /// Why the device draws a setting differently from the request.

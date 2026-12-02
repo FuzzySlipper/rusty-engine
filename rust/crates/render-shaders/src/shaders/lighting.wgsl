@@ -61,6 +61,32 @@ fn brdf_ggx(light: vec3<f32>, view: vec3<f32>, normal: vec3<f32>, roughness: f32
     return fresnel * visibility * distribution;
 }
 
+// Geometric specular antialiasing (Kaplanyan et al. 2016, as Filament
+// has it): where the shading normal turns across a pixel, a GGX peak at low
+// roughness lands on single pixels and jumps between them as the normal or
+// the view moves. The pixel's normals are taken as a filter of variance
+// `SPECULAR_AA_VARIANCE` (in the normal's screen derivatives, squared)
+// added to the distribution's alpha², at most `SPECULAR_AA_THRESHOLD`, so a
+// rippled or curved glossy surface shows a soft highlight rather than
+// sparkle, while a flat one keeps its roughness. Off with the renderer
+// setting `SpecularAntialiasing` (`Frame.modes.w`).
+const SPECULAR_AA_VARIANCE: f32 = 0.25;
+const SPECULAR_AA_THRESHOLD: f32 = 0.18;
+
+// `roughness` widened by how fast `normal` turns across the pixel. It takes
+// screen derivatives: call it where every fragment of the quad does
+// (`rusty::shade::standard_shade` calls it on the surface it is handed).
+fn filtered_roughness(normal: vec3<f32>, roughness: f32) -> f32 {
+    if frame.modes.w == 0u {
+        return roughness;
+    }
+    let dx = dpdx(normal);
+    let dy = dpdy(normal);
+    let kernel = min(2.0 * SPECULAR_AA_VARIANCE * (dot(dx, dx) + dot(dy, dy)), SPECULAR_AA_THRESHOLD);
+    let alpha = roughness * roughness;
+    return sqrt(sqrt(min(alpha * alpha + kernel, 1.0)));
+}
+
 // Point light faces: +X, -X, +Y, -Y, +Z, -Z (shadows.rs CUBE_FACES).
 fn point_face(to_fragment: vec3<f32>) -> u32 {
     let a = abs(to_fragment);

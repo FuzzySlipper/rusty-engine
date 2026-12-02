@@ -155,6 +155,9 @@ pub struct SceneSnapshotOptions {
     /// Snapshots written before global illumination draw the probes.
     #[serde(default)]
     pub global_illumination: render_model::GlobalIllumination,
+    /// Snapshots written before specular antialiasing draw without it.
+    #[serde(default)]
+    pub specular_antialiasing: bool,
 }
 
 fn reflections_off() -> render_model::ScreenReflectionsQuality {
@@ -278,6 +281,7 @@ impl From<SceneSnapshotOptions> for render_wgpu::RendererOptions {
             screen_reflections: options.screen_reflections,
             ray_traced_shadows: options.ray_traced_shadows,
             global_illumination: options.global_illumination,
+            specular_antialiasing: options.specular_antialiasing,
             // Skinned as the live frame is (`skin.rs`).
             cpu_skinning: false,
         }
@@ -306,6 +310,7 @@ impl From<render_wgpu::RendererOptions> for SceneSnapshotOptions {
             screen_reflections: options.screen_reflections,
             ray_traced_shadows: options.ray_traced_shadows,
             global_illumination: options.global_illumination,
+            specular_antialiasing: options.specular_antialiasing,
         }
     }
 }

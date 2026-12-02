@@ -3,10 +3,14 @@
 // The standard shade stage: a surface lit by the pass's lights
 // (`rusty::lighting`), plus its emission, then finished (`rusty::finish`).
 // Unlit materials are finished as they are. A product shader may call it and
-// change its result, or shade in its own way.
+// change its result, or shade in its own way. The surface's roughness is
+// widened by how fast its normal turns across the pixel
+// (`filtered_roughness`, the `SpecularAntialiasing` setting) before
+// anything is lit with it, so a product that widens its own roughness calls
+// `standard_radiance` and `finish` instead.
 
 #import rusty::types::Surface
-#import rusty::lighting::standard_radiance
+#import rusty::lighting::{standard_radiance, filtered_roughness}
 #import rusty::finish::finish
 
 #ifdef GUIDES
@@ -24,8 +28,9 @@ fn standard_shade(surface: Surface) -> vec4<f32> {
 #ifdef UNLIT
     return finish(surface.base, surface.world_position);
 #else
+    let roughness = filtered_roughness(surface.normal, surface.roughness);
     let radiance = standard_radiance(surface.base.rgb, surface.normal, surface.world_position,
-        surface.roughness, surface.metalness, surface.occlusion) + surface.emission;
+        roughness, surface.metalness, surface.occlusion) + surface.emission;
     return finish(vec4<f32>(radiance, surface.base.a), surface.world_position);
 #endif
 }

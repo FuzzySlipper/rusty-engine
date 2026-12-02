@@ -417,7 +417,8 @@ frame's size and are upscaled into it by the `upscale` pass, bilinearly
 unless the temporal stage draws, while a playing video and the browser or
 window UI keep their full size), vsync, the window mode (`Windowed`,
 `Maximized` or `Fullscreen`, borderless; [the window](desktop-shell.md#shape)),
-and the clustered lighting, GPU culling and occlusion culling switches. The product manifest's
+and the clustered lighting, GPU culling, occlusion culling and
+[specular antialiasing](#glossy-highlights-specular-antialiasing) switches. The product manifest's
 `RustyEngineProduct*` properties are the initial values
 ([the product project](csharp-product-project.md#renderer-settings)), so a
 graphics menu starts from `Read().Requested`, changes what it offers and sets
@@ -657,6 +658,7 @@ renderer setting, is reported and ignored.
 | `volumetricFog` | Lighting | `off`, `low`, `high` |
 | `volumetricClouds` | Lighting | `off`, `low`, `high` |
 | `screenReflections` | Lighting | `off`, `low`, `high` |
+| `specularAntialiasing` | Lighting | on or off |
 | `clusteredLighting` | Advanced | on or off |
 | `gpuCulling` | Advanced | on or off |
 | `occlusionCulling` | Advanced | on or off |
@@ -799,6 +801,46 @@ for the common case), as `Animation.UpdateAnimatedMeshMaterialFactors` does
 for a GLB's slots; an empty set restores the materials' own. Appearances of
 one mesh each carry their own factors, and the instances still batch.
 
+### Glossy highlights (specular antialiasing)
+
+A low roughness puts a light's whole GGX highlight on a few pixels: at
+roughness 0.05 its peak is tens of thousands of times its edge. Where the
+shading normal turns quickly across the screen (ripples, beads, texel facets,
+curved formations), the peak lands on single pixels and jumps between them as
+the normal or the view moves, and no antialiasing settles it: multisampling
+shades once a pixel, and the temporal stage cannot hold a peak that moves
+every frame. With the renderer setting `SpecularAntialiasing` (on by
+default; `RustyEngineProductSpecularAntialiasing`, the player's video option
+*Glossy highlight smoothing*), the standard shade stage widens the surface's
+roughness by how fast its normal turns across the pixel before it lights
+anything (`rusty::lighting::filtered_roughness`; Kaplanyan et al. 2016, as
+Filament has it): alpha² gains 2 × 0.25 × (|dpdx n|² + |dpdy n|²), at most
+0.18. The widened roughness feeds every light's GGX, the sky's prefiltered
+reflection, the environment term and the [screen reflection](#screen-reflections)
+march, so wet ground, puddles, ice, water and any material set glossy get it
+alike. A flat glossy surface keeps its roughness (its normal does not turn),
+and a smooth curve barely changes; a rippled one shows a soft sheen in place
+of sparkle and still reads glossy.
+
+How it meets a [product shader](#product-shaders): `Surface.roughness`
+arrives as the material gives it, not widened, since `shade` may still change
+the normal. A `shade` that ends in `standard_shade` is widened from the
+normal it hands over, its own ripples included, so it needs no widening of
+its own; one that already widens should drop that, or it is widened twice (a
+kernel about twice as wide, nothing worse). A `shade` that wants its
+roughness as it is calls `standard_radiance` and `finish` itself, which are
+never widened. The widening takes screen derivatives, so `standard_shade`
+belongs where every fragment of the pixel quad calls it; inside a branch
+that splits a quad its widening there is undefined.
+
+It costs a few instructions a fragment: about 0.01 ms of the world pass for
+a rippled glossy sheet filling half a 1920×1080 view with 4× multisampling
+on an RX 9070 XT (measured beside another game's GPU load); off, the shade
+stage skips the derivatives. On rippled sheets at roughness 0.05 under a
+near lamp, the pixels that jump from dark to bright between frames fell by
+83 to 100% multisampled and 69 to 86% under the temporal stage; a flat sheet and a
+rough (0.6) one drew the same or within a few levels.
+
 ### Surfaces close together
 
 The world pass projects each vertex from its offset from the camera, so depth
@@ -872,7 +914,8 @@ fn shade(surface: Surface) -> vec4<f32> {
   cost nothing per frame on the C# side. `material.parameters` change only
   when an update sets them, so motion integrated in C# steps at the update
   rate; so does `Surface.instance_parameter`. Any standard module may
-  be imported: `rusty::shade::standard_shade` lights and finishes a surface,
+  be imported: `rusty::shade::standard_shade` lights and finishes a surface
+  (its roughness [widened](#glossy-highlights-specular-antialiasing) first),
   `rusty::lighting` has `standard_radiance` and the light rows (laid out
   in `rusty::types::Light`; a shadowed directional light's row carries its
   cascades' split depths and view axis rather than a position and range),
@@ -1115,7 +1158,8 @@ Material wetRock = engine.Graphics.CreateMaterial(new MaterialRequest(rockColor,
 - It reflects with the normal and roughness the surface shades with: a
   [product shader](#product-shaders) whose `shade` ends in
   `standard_shade` (or calls `standard_radiance`) reflects with whatever it
-  set, such as a glaze's smoothed normal or a wet film's roughness. A
+  set, such as a glaze's smoothed normal or a wet film's roughness
+  (through `standard_shade`, [widened](#glossy-highlights-specular-antialiasing)). A
   `shade` that never calls them draws no reflection.
 - A view with reflecting materials copies its opaque pass's depth and colour
   before they draw, and draws them in a second opaque pass after the copy,

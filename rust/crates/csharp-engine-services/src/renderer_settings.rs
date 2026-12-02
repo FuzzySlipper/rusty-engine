@@ -275,6 +275,7 @@ pub(crate) fn renderer_settings_descriptor(
             NativeGlobalIllumination::Off => GlobalIllumination::Off,
             NativeGlobalIllumination::RayTraced => GlobalIllumination::RayTraced,
         },
+        specular_antialiasing: request.specular_antialiasing,
     }
 }
 
@@ -331,6 +332,7 @@ pub fn renderer_settings_request(
             GlobalIllumination::Off => NativeGlobalIllumination::Off,
             GlobalIllumination::RayTraced => NativeGlobalIllumination::RayTraced,
         },
+        specular_antialiasing: settings.specular_antialiasing,
     }
 }
 

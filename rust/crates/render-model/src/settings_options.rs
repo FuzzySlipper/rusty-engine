@@ -257,6 +257,10 @@ const GLOBAL_ILLUMINATION_COST: &str = "On CraftSurvive at 2560×1440 on an RTX 
 /// pillars in a lit cave (#11314).
 const SCREEN_REFLECTIONS_COST: &str = "At 1920×1080 with 4× multisampling on an RX 9070 XT: still water filling the lower view, Low about 0.18 ms and High about 0.30 ms; five glazed pillars, Low about 0.16 ms and High about 0.20 ms, and 0.28 and 0.42 ms with a reflecting floor filling the lower half as well; about 0.07 ms of it the copy of the scene's colour. Nothing in views without water or reflecting materials.";
 
+/// Measured at 1920×1080 on rippled and flat glossy sheets under a near
+/// lamp (#11360).
+const SPECULAR_ANTIALIASING_COST: &str = "At 1920×1080 with 4× multisampling on an RX 9070 XT (measured beside another game's GPU load), a rippled glossy sheet filling half the view adds about 0.01 ms to the world pass (0.300 to 0.311 ms). Nothing with it off.";
+
 pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
     RendererSettingOption {
         id: "renderScale",
@@ -420,6 +424,16 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         gallery: GalleryExperiment::Try { values: &["low"], alternatives: false, everything: Some("low"), requires: None, setup: Some(GallerySetup::Product("water materials (MaterialRequest.Water) or reflecting materials (MaterialRequest.ScreenReflection)")) },
     },
     RendererSettingOption {
+        id: "specularAntialiasing",
+        label: "Glossy highlight smoothing",
+        group: "Lighting",
+        description: "Softens the bright highlights on rippled water, ice and wet stone where the surface turns faster than a pixel, so they stop flickering from pixel to pixel as the view moves. Glossy surfaces stay glossy.",
+        kind: RendererSettingKind::Toggle,
+        restart: false,
+        cost: SPECULAR_ANTIALIASING_COST,
+        gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: None, setup: None },
+    },
+    RendererSettingOption {
         id: "rayTracedShadows",
         label: "Ray-traced sun shadows",
         group: "Lighting",
@@ -543,6 +557,8 @@ pub struct RendererSettingsOverrides {
     pub gpu_culling: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub occlusion_culling: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub specular_antialiasing: Option<bool>,
 }
 
 /// `Option<Option<T>>` as absent / `null` / a value.
@@ -629,6 +645,9 @@ impl RendererSettingsOverrides {
         if let Some(value) = self.occlusion_culling {
             settings.occlusion_culling = value;
         }
+        if let Some(value) = self.specular_antialiasing {
+            settings.specular_antialiasing = value;
+        }
         settings
     }
 
@@ -653,6 +672,7 @@ impl RendererSettingsOverrides {
             "clusteredLighting" => self.clustered_lighting.is_some(),
             "gpuCulling" => self.gpu_culling.is_some(),
             "occlusionCulling" => self.occlusion_culling.is_some(),
+            "specularAntialiasing" => self.specular_antialiasing.is_some(),
             _ => false,
         }
     }
@@ -750,6 +770,7 @@ impl RendererSettingsOverrides {
             }
             "gpuCulling" => self.gpu_culling = Some(toggle()?),
             "occlusionCulling" => self.occlusion_culling = Some(toggle()?),
+            "specularAntialiasing" => self.specular_antialiasing = Some(toggle()?),
             _ => return Err(format!("no renderer setting {id}")),
         }
         Ok(())
@@ -776,6 +797,7 @@ impl RendererSettingsOverrides {
             "clusteredLighting" => self.clustered_lighting = None,
             "gpuCulling" => self.gpu_culling = None,
             "occlusionCulling" => self.occlusion_culling = None,
+            "specularAntialiasing" => self.specular_antialiasing = None,
             _ => return Err(format!("no renderer setting {id}")),
         }
         Ok(())
@@ -860,6 +882,7 @@ impl RendererSettingsOverrides {
             clustered_lighting: preset.clustered_lighting.or(self.clustered_lighting),
             gpu_culling: preset.gpu_culling.or(self.gpu_culling),
             occlusion_culling: preset.occlusion_culling.or(self.occlusion_culling),
+            specular_antialiasing: preset.specular_antialiasing.or(self.specular_antialiasing),
         }
     }
 }
@@ -913,6 +936,7 @@ pub fn renderer_setting_value(settings: &RendererSettingsDescriptor, id: &str) -
         }),
         "gpuCulling" => Value::from(settings.gpu_culling),
         "occlusionCulling" => Value::from(settings.occlusion_culling),
+        "specularAntialiasing" => Value::from(settings.specular_antialiasing),
         _ => return None,
     })
 }

@@ -1062,6 +1062,7 @@ fn settings_statistics(
                 render_model::GlobalIllumination::RayTraced => "rayTraced",
             }
             .to_owned(),
+            specular_antialiasing: settings.specular_antialiasing,
         };
     let reason = |refusal: SettingRefusal| match refusal {
         SettingRefusal::NoComputeShaders => "the adapter has no compute shaders",

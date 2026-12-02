@@ -123,6 +123,7 @@ pub struct ProductHostRendererSettingValues {
     pub screen_reflections: String,
     pub ray_traced_shadows: bool,
     pub global_illumination: String,
+    pub specular_antialiasing: bool,
 }
 
 /// The scene's shadow layers and which requesting lights cast.

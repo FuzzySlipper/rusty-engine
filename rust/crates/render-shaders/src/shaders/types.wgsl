@@ -35,7 +35,8 @@ struct Frame {
     fog_color: vec4<f32>,
     // x: tone mapping operator (0 none, 1 neutral, 2 ACES filmic);
     // y: fog (0 off, 1 linear, 2 exponential, 3 exponential squared);
-    // z: colour grading (0 off, 1 on)
+    // z: colour grading (0 off, 1 on); w: specular antialiasing
+    // (`rusty::lighting::filtered_roughness`; 0 off, 1 on)
     modes: vec4<u32>,
     // x: the Engine's presentation time in seconds: it advances with the
     // simulation, holds while it is paused, and is the same in every view;
