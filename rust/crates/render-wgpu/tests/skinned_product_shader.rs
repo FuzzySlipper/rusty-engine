@@ -234,7 +234,9 @@ fn view() -> render_host_contracts::RendererCompositionCamera {
 
 /// Where `colour` is drawn: each pixel's (x, y).
 fn drawn(rgba: &[u8], colour: [u8; 3]) -> Vec<(u32, u32)> {
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(_, pixel)| {
             pixel[..3]
