@@ -1,7 +1,8 @@
 //! Water on a device that binds only WebGPU's guaranteed 16 sampled textures
 //! per stage (R10183-1): no copy of the opaque scene's colour, so a water
 //! material that asks to absorb and refract draws as water that does not,
-//! and the GPU readout says why, with the water reflections setting off.
+//! and the GPU readout says why; the screen reflections it asks for by
+//! default are refused too.
 //! Its own test binary: it makes a device of its own.
 
 mod common;
@@ -94,13 +95,17 @@ fn absorbing_water_falls_back_and_reports_why_on_a_sixteen_texture_device() {
     let readout = harness.renderer.gpu_readout();
     let refused = readout.water.refused.expect("the readout says why");
     assert!(refused.contains("16"), "{refused}");
-    // Reflections stay off: the refusal does not depend on them.
+    // The default screen reflections need the colour copy: refused, and
+    // said so.
     let settings = harness.renderer.settings_readout();
     assert_eq!(
         settings.requested.screen_reflections,
-        ScreenReflectionsQuality::Off
+        ScreenReflectionsQuality::Low
     );
-    assert_eq!(settings.screen_reflections, None);
+    assert_eq!(
+        settings.screen_reflections,
+        Some(render_wgpu::SettingRefusal::TooFewTextureBindings)
+    );
     // It draws as water that does not read the scene.
     let plain = scene(&gpu, plain_water()).single(&eye);
     assert_eq!(fallback, plain, "absorbing water draws as plain water");
