@@ -46,6 +46,7 @@ fn splat_instance(handle: u64, asset: &AnimatedMeshAsset, translation: [f32; 3])
         instance: AnimatedMeshInstanceDescriptor {
             splat: Default::default(),
             splat_groups: Vec::new(),
+            instance_parameter: [0.0; 4],
             playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
             asset: asset.asset.clone(),

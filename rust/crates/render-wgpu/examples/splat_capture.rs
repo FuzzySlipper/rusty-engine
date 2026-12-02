@@ -384,6 +384,7 @@ fn main() {
                     ..SplatAppearance::default()
                 },
                 splat_groups: arguments.tints.clone(),
+                instance_parameter: [0.0; 4],
                 asset: asset.asset.clone(),
                 transform: Transform::IDENTITY,
                 visible: true,

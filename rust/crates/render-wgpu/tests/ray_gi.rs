@@ -738,9 +738,10 @@ fn floor_under_leaves(gpu: &Gpu, leaves: bool, walls: Walls) -> f32 {
         });
         walled.shader = Some(MaterialShaderDescriptor {
             shader: "shader/caster".to_owned(),
-            parameters: [[0.0; 4]; 4],
+            parameters: Default::default(),
             textures: [None, None],
             displacement_bound: 0.0,
+            skinned: false,
         });
     }
     ops.push(RenderDiff::DefineMaterial { material: walled });

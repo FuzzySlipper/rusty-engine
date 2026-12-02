@@ -256,9 +256,10 @@ fn a_product_shader_changing_its_surface_gets_guides_of_what_it_shaded() {
     let mut material = plain("material/shaded", RED);
     material.shader = Some(MaterialShaderDescriptor {
         shader: "shader/blue-copy".to_owned(),
-        parameters: [[0.0; 4]; 4],
+        parameters: Default::default(),
         textures: [None, None],
         displacement_bound: 0.0,
+        skinned: false,
     });
     harness.apply(vec![RenderDiff::DefineShader {
         shader: ShaderDescriptor {

@@ -845,17 +845,23 @@ fn shade(surface: Surface) -> vec4<f32> {
 }
 ```
 
-- **Per material, not per instance.** `MaterialShader`'s four parameter
-  vectors and two textures belong to the material, like the standard
-  shader's colour and maps: an object that needs its own values gets its own
-  material (`UpdateMaterial` changes them at runtime), and the per-instance
-  factors above (base colour, texture tint, emission) still apply over a
-  product-shaded material. A per-instance parameter vector is not built until
-  a product needs one.
+- **Per material, and one vector per instance.** `MaterialShader`'s eight
+  parameter vectors (`Parameter0` to `Parameter7`) and two textures belong
+  to the material, like the standard shader's colour and maps
+  (`UpdateMaterial` changes them at runtime), and the per-instance factors
+  above (base colour, texture tint, emission) still apply over a
+  product-shaded material. An animated instance also has one vector of its
+  own, `Surface.instance_parameter`, which every part of its mesh reads
+  whatever material it draws with: `Animation.SetInstanceParameter(new(instance,
+  value))`, zero until set. It is meant to change every update (a face's
+  expression, a fade): characters sharing one material each read their own,
+  a changed value rewrites only that instance's GPU part rows, and an
+  unchanged one sends nothing. `fixtures/csharp-skinned-product-shader`
+  draws two skinned chains sharing one material, each with its own value.
 - **What it gets.** `Surface` holds the base colour and alpha, the tint
   (material, node and vertex colour without the texture), the shading normal,
   world position, uv, roughness, metalness, occlusion and emission.
-  `material.parameters` holds the four `MaterialShader` vectors, and
+  `material.parameters` holds the eight `MaterialShader` vectors, and
   `product_map_a` and `product_map_b` (with `product_sampler_a`/`_b`, in
   `rusty::material`) its `TextureA` and `TextureB`: white when unset, sampled
   as they were opened (a ramp or noise read as data is opened with
@@ -865,7 +871,7 @@ fn shade(surface: Surface) -> vec4<f32> {
   paused, and needs no material update, so scrolling, pulsing and dissolving
   cost nothing per frame on the C# side. `material.parameters` change only
   when an update sets them, so motion integrated in C# steps at the update
-  rate. Any standard module may
+  rate; so does `Surface.instance_parameter`. Any standard module may
   be imported: `rusty::shade::standard_shade` lights and finishes a surface,
   `rusty::lighting` has `standard_radiance` and the light rows (laid out
   in `rusty::types::Light`; a shadowed directional light's row carries its
@@ -948,7 +954,12 @@ fn shade(surface: Surface) -> vec4<f32> {
   frame. The material's call joins a [preparation
   batch](csharp-product-project.md#deferred-textures-and-meshes), so
   `ReadResourcePreparation` says when it draws, and making a material before
-  anything draws with it compiles the shader ahead. A shader that does not
+  anything draws with it compiles the shader ahead. A skinned mesh draws a
+  material with variants of its own; a material that skinned meshes draw
+  sets `MaterialShader.Skinned`, and its call makes those (with and without
+  vertex tangents) in the same batch, so once the batch is done a character
+  shown with it draws in its first frame. Without it, a skinned part waits
+  for them at its first draw. A shader that does not
   compose counts as failed there, its materials draw with the standard shade
   stage, and the renderer's skipped ops name its file, line and column. A
   product shader draws in blended passes too.

@@ -696,9 +696,10 @@ pub(crate) struct PartState {
 }
 
 /// GPU row per part: model matrix, normal matrix (3 columns), linear colour
-/// (rgb, alpha), emission (rgb pre-multiplied by intensity) and the distance
-/// fade (start, end), or a morphing part's morph (start, end, focus x, z).
-pub(crate) const PART_ROW_FLOATS: usize = 16 + 12 + 4 + 4 + 4;
+/// (rgb, alpha), emission (rgb pre-multiplied by intensity), the distance
+/// fade (start, end), or a morphing part's morph (start, end, focus x, z),
+/// and an animated instance's product shader value.
+pub(crate) const PART_ROW_FLOATS: usize = 16 + 12 + 4 + 4 + 4 + 4;
 
 #[derive(Clone, Copy)]
 pub(crate) struct PartRow {
@@ -713,6 +714,9 @@ pub(crate) struct PartRow {
     /// mesh's part: its morph's range and its focus in the part's own x and
     /// z (`rusty::view::morph_share`).
     pub fade: [f32; 4],
+    /// Its animated instance's product shader value
+    /// (`Surface.instance_parameter`); zero for any other part.
+    pub instance: [f32; 4],
 }
 
 impl PartRow {
@@ -722,6 +726,7 @@ impl PartRow {
             emission,
             texture_space: OBJECT_TEXTURE_SPACE,
             fade: [0.0; 4],
+            instance: [0.0; 4],
         }
     }
 }
@@ -849,6 +854,14 @@ impl Parts {
         self.dirty.insert(id);
     }
 
+    /// Replace a part's instance value and mark it for upload.
+    pub fn set_instance(&mut self, id: PartId, instance: [f32; 4]) {
+        self.rows[id as usize].instance = instance;
+        let start = id as usize * PART_ROW_FLOATS + 40;
+        self.gpu[start..start + 4].copy_from_slice(&instance);
+        self.dirty.insert(id);
+    }
+
     /// Write a part's world state into its GPU row and mark it for upload.
     pub fn write(
         &mut self,
@@ -880,6 +893,7 @@ impl Parts {
         out[32..35].copy_from_slice(&row.emission);
         out[35] = row.texture_space[3];
         out[36..40].copy_from_slice(&row.fade);
+        out[40..44].copy_from_slice(&row.instance);
         let state = &mut self.state[id as usize];
         let mirrored = world.determinant() < 0.0;
         if state.mirrored != mirrored

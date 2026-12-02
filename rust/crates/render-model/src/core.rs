@@ -1836,6 +1836,12 @@ pub enum RenderDiff {
         handle: RenderHandle,
         inspection: crate::AnimatedMeshInspection,
     },
+    /// Replaces the instance's product shader value
+    /// (`Surface.instance_parameter`).
+    SetAnimatedMeshInstanceParameter {
+        handle: RenderHandle,
+        parameter: [f32; 4],
+    },
     /// Replaces how the instance's Gaussian splats draw.
     SetSplatAppearance {
         handle: RenderHandle,
@@ -2015,6 +2021,7 @@ impl RenderFrameDiff {
                 | RenderDiff::SetAnimatedMeshInspection { .. }
                 | RenderDiff::SetSplatAppearance { .. }
                 | RenderDiff::SetSplatGroupTints { .. }
+                | RenderDiff::SetAnimatedMeshInstanceParameter { .. }
                 | RenderDiff::SetAnimatedMeshPlayback { .. }
                 | RenderDiff::SetAnimatedMeshPose { .. }
                 | RenderDiff::SetEvaluatedPose { .. }

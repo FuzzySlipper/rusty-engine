@@ -283,6 +283,20 @@ pub struct NativeSplatGroupTintRequest {
     pub weight: f32,
 }
 
+/// Sets an animation instance's own value for a product shader: its
+/// animated mesh's parts read it as `Surface.instance_parameter`, whatever
+/// material each slot draws with, while other instances of the appearance
+/// and the material read their own. Zero until set; it holds until set
+/// again. Meant to change every update (a face's expression, a fade):
+/// a changed value rewrites the instance's GPU part rows in place, and an
+/// unchanged one sends nothing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeInstanceParameterRequest {
+    pub instance: NativeAnimationInstanceHandle,
+    pub value: crate::NativeVec4,
+}
+
 /// How a splat appearance casts shadows.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

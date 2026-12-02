@@ -63,9 +63,10 @@ fn render(meshes: Vec<MeshPayloadDescriptor>) -> Vec<u8> {
     let mut material = material("material/data", [1.0; 4], None);
     material.shader = Some(MaterialShaderDescriptor {
         shader: "shader/data".to_owned(),
-        parameters: [[0.0; 4]; 4],
+        parameters: Default::default(),
         textures: [None, None],
         displacement_bound: 0.0,
+        skinned: false,
     });
     let mut ops = vec![
         RenderDiff::DefineShader {

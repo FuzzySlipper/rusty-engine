@@ -1656,6 +1656,10 @@ struct AnimationInstance {
     splat_groups: Vec<render_model::SplatGroupTint>,
     /// The target and tints last sent to the renderer.
     splat_groups_sent: Option<(RenderHandle, Vec<render_model::SplatGroupTint>)>,
+    /// Its product shader value (`SetInstanceParameter`).
+    instance_parameter: [f32; 4],
+    /// The target and value last sent to the renderer.
+    instance_parameter_sent: Option<(RenderHandle, [f32; 4])>,
 }
 
 #[derive(Clone)]
@@ -6467,6 +6471,25 @@ impl RuntimeAppearanceBridge {
         Ok(())
     }
 
+    fn set_instance_parameter(
+        &mut self,
+        request: &NativeInstanceParameterRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let value = request.value;
+        self.staged_mut()?
+            .state
+            .animation_instances
+            .get_mut(&request.instance.value)
+            .ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_ANIMATION_INSTANCE",
+                    "animation instance is not live",
+                )
+            })?
+            .instance_parameter = [value.x, value.y, value.z, value.w];
+        Ok(())
+    }
+
     fn create_animated_mesh_appearance(
         &mut self,
         request: NativeAnimatedMeshAppearanceRequest,
@@ -6542,6 +6565,8 @@ impl RuntimeAppearanceBridge {
                 pose_sent: None,
                 splat_groups: Vec::new(),
                 splat_groups_sent: None,
+                instance_parameter: [0.0; 4],
+                instance_parameter_sent: None,
             },
         );
         Ok(NativeAnimationInstanceHandle { value: handle })
@@ -6652,6 +6677,18 @@ impl RuntimeAppearanceBridge {
                 render_model::RenderDiff::SetAnimatedMeshPose {
                     handle: target,
                     pose: AnimatedMeshPose::default(),
+                },
+            ]);
+            push_extra_frame(staged, frame);
+        }
+        if let Some((target, _)) = instance.instance_parameter_sent.filter(|(target, value)| {
+            *value != [0.0; 4]
+                && staged.state.projector.object_handle(instance.object_id) == Some(*target)
+        }) {
+            let frame = render_model::RenderFrameDiff::from_ops(vec![
+                render_model::RenderDiff::SetAnimatedMeshInstanceParameter {
+                    handle: target,
+                    parameter: [0.0; 4],
                 },
             ]);
             push_extra_frame(staged, frame);
@@ -9629,6 +9666,20 @@ pub(crate) unsafe extern "C" fn set_splat_group_tint(
         })
     })
 }
+pub(crate) unsafe extern "C" fn set_instance_parameter(
+    context: *mut c_void,
+    request: *const NativeInstanceParameterRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if context.is_null() || request.is_null() {
+            return 0;
+        }
+        animation_void(context, |bridge| {
+            bridge.set_instance_parameter(unsafe { &*request })
+        })
+    })
+}
 pub(crate) unsafe extern "C" fn create_animated_mesh_appearance(
     context: *mut c_void,
     request: *const NativeAnimatedMeshAppearanceRequest,
@@ -10022,6 +10073,7 @@ pub(crate) fn animation_api(bridge: &mut RuntimeAppearanceBridge) -> NativeAnima
         set_mesh_inspection,
         set_splat_appearance,
         set_splat_group_tint,
+        set_instance_parameter,
         update_animated_mesh_materials,
         update_animated_mesh_material_factors,
         destroy_appearance: destroy_animated_mesh_appearance,
@@ -11006,9 +11058,14 @@ fn material_shader(
                 row(request.parameter_1),
                 row(request.parameter_2),
                 row(request.parameter_3),
+                row(request.parameter_4),
+                row(request.parameter_5),
+                row(request.parameter_6),
+                row(request.parameter_7),
             ],
             textures,
             displacement_bound: request.displacement_bound,
+            skinned: request.skinned,
         },
         shader,
     )))

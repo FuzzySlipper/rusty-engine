@@ -280,6 +280,7 @@ fn figure(
             inspection: AnimatedMeshInspection::default(),
             splat: SplatAppearance::default(),
             splat_groups: Vec::new(),
+            instance_parameter: [0.0; 4],
             asset: asset.asset.clone(),
             transform: transform(translation, yaw_degrees, [1.0; 3]),
             visible: true,

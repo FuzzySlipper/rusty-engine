@@ -168,6 +168,7 @@ fn a_skinned_mesh_too_large_for_the_device_is_refused_and_the_frame_draws() {
                 instance: AnimatedMeshInstanceDescriptor {
                     splat: Default::default(),
                     splat_groups: Vec::new(),
+                    instance_parameter: [0.0; 4],
                     playback_fade: None,
                     inspection: AnimatedMeshInspection::default(),
                     asset: strip.asset.clone(),

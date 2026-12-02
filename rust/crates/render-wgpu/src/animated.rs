@@ -1621,6 +1621,11 @@ impl Renderer {
         ) else {
             return;
         };
+        // Waiting for a texture or a product shader's variant
+        // (`rebuild_parts`), it has no parts yet.
+        if node.parts.is_empty() {
+            return;
+        }
         // `rebuild_parts` sets both from one `animated_parts` call.
         debug_assert_eq!(node.parts.len(), instance.part_nodes.len());
         let asset = self.tables.animated_assets.get(instance.slot);

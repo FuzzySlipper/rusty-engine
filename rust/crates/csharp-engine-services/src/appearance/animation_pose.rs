@@ -721,8 +721,8 @@ impl RuntimeAppearanceBridge {
     }
 }
 
-/// Send each instance's pose, and its splat group tints, to its current
-/// target when either changed. Runs as the call settles, after every other
+/// Send each instance's pose, its splat group tints and its product shader
+/// value to its current target when one changed. Runs as the call settles, after every other
 /// write of the call.
 pub(super) fn settle_poses(
     staged: &mut RuntimeAppearanceCall,
@@ -750,6 +750,23 @@ pub(super) fn settle_poses(
                 .get_mut(&handle)
                 .expect("listed above")
                 .splat_groups_sent = Some((target, tints));
+        }
+        let instance = &state.animation_instances[&handle];
+        let parameter = instance.instance_parameter;
+        let parameter_changed = match instance.instance_parameter_sent {
+            Some((sent, value)) if sent == target => value != parameter,
+            _ => parameter != [0.0; 4],
+        };
+        if parameter_changed {
+            ops.push(RenderDiff::SetAnimatedMeshInstanceParameter {
+                handle: target,
+                parameter,
+            });
+            state
+                .animation_instances
+                .get_mut(&handle)
+                .expect("listed above")
+                .instance_parameter_sent = Some((target, parameter));
         }
         let instance = &state.animation_instances[&handle];
         let mut pose = instance.pose.clone();
@@ -2058,6 +2075,77 @@ mod tests {
         bridge.destroy_animation_instance(instance).unwrap();
         let call = bridge.take_staged_call();
         assert_eq!(sent(&call), [Vec::new()]);
+        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+    }
+
+    /// An instance's product shader value is held on it, sent as the call
+    /// settles only when it changed (the last value of the call), and
+    /// cleared from a target the instance leaves.
+    #[test]
+    fn an_instance_parameter_is_sent_when_it_changes_and_cleared() {
+        let mut content_resources = BTreeMap::new();
+        content_resources.insert(
+            "body.glb".to_owned(),
+            crate::ContentBytes::from(CHARACTER_GLB),
+        );
+        let mut bridge =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut world = render_presentation::PresentationWorld::default();
+        bridge.begin_call();
+        let (instance, _) = character_for_test(&mut bridge);
+        let set = |bridge: &mut RuntimeAppearanceBridge, x: f32| {
+            bridge
+                .set_instance_parameter(&NativeInstanceParameterRequest {
+                    instance,
+                    value: NativeVec4 {
+                        x,
+                        y: 2.0,
+                        z: 3.0,
+                        w: 4.0,
+                    },
+                })
+                .unwrap();
+        };
+        let sent = |call: &RuntimeAppearanceCall| -> Vec<[f32; 4]> {
+            call.render_ops()
+                .into_iter()
+                .filter_map(|op| match op {
+                    RenderDiff::SetAnimatedMeshInstanceParameter { parameter, .. } => {
+                        Some(parameter)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // Zero until set: a new instance sends nothing.
+        let call = bridge.take_staged_call();
+        assert!(sent(&call).is_empty());
+        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+
+        bridge.begin_call();
+        set(&mut bridge, 0.5);
+        set(&mut bridge, 1.0);
+        let call = bridge.take_staged_call();
+        assert_eq!(sent(&call), [[1.0, 2.0, 3.0, 4.0]]);
+        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+
+        bridge.begin_call();
+        set(&mut bridge, 1.0);
+        let call = bridge.take_staged_call();
+        assert!(sent(&call).is_empty(), "unchanged, it is not sent again");
+        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+
+        bridge.begin_call();
+        let missing = bridge
+            .set_instance_parameter(&NativeInstanceParameterRequest {
+                instance: NativeAnimationInstanceHandle { value: 999 },
+                value: NativeVec4::default(),
+            })
+            .unwrap_err();
+        assert_eq!(missing.code(), "CSHARP_ANIMATION_INSTANCE");
+        bridge.destroy_animation_instance(instance).unwrap();
+        let call = bridge.take_staged_call();
+        assert_eq!(sent(&call), [[0.0; 4]]);
         settle_call_posed(&mut bridge, call, &mut world, 0.0);
     }
 }

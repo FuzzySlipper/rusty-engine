@@ -1508,6 +1508,10 @@ pub struct AnimatedMeshInstanceDescriptor {
     /// `SPLAT_GROUP_TINTS_MAX`, each a different group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub splat_groups: Vec<SplatGroupTint>,
+    /// A product shader's value for this instance alone
+    /// (`Surface.instance_parameter`), zero until set.
+    #[serde(default, skip_serializing_if = "is_zero_vec4")]
+    pub instance_parameter: [f32; 4],
     pub asset: String,
     pub transform: Transform,
     pub visible: bool,
@@ -1696,6 +1700,10 @@ impl SplatLighting {
 
 fn is_zero(value: &u32) -> bool {
     *value == 0
+}
+
+fn is_zero_vec4(value: &[f32; 4]) -> bool {
+    *value == [0.0; 4]
 }
 
 fn is_zero_f32(value: &f32) -> bool {

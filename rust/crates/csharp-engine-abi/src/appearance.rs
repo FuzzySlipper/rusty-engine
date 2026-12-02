@@ -932,7 +932,7 @@ pub struct NativeMaterialBillboard {
 }
 
 /// A product shader resource (`.wgsl`, `NativeRenderResourceKind::Shader`),
-/// the values it reads as `material.parameters[0..4]`, and two textures of
+/// the values it reads as `material.parameters[0..8]`, and two textures of
 /// its own (`product_map_a`, `product_map_b`; 0 binds white; a water
 /// material's foam and ripple textures take these slots).
 #[repr(C)]
@@ -943,6 +943,10 @@ pub struct NativeMaterialShader {
     pub parameter_1: NativeVec4,
     pub parameter_2: NativeVec4,
     pub parameter_3: NativeVec4,
+    pub parameter_4: NativeVec4,
+    pub parameter_5: NativeVec4,
+    pub parameter_6: NativeVec4,
+    pub parameter_7: NativeVec4,
     pub texture_a: NativeRenderResourceReference,
     pub texture_b: NativeRenderResourceReference,
     /// How far, in metres, the shader's `displace` stage may move a vertex
@@ -951,6 +955,13 @@ pub struct NativeMaterialShader {
     /// this far. Finite and non-negative; 0 (the default) culls by the
     /// mesh's bounds alone.
     pub displacement_bound: f32,
+    /// Skinned meshes draw the material: the renderer makes the variants a
+    /// skinned mesh draws it with (with and without vertex tangents) as it
+    /// makes the material's own, in the same preparation batch, so
+    /// `ReadResourcePreparation` reports it done only once a skinned part
+    /// would draw at once. Without it, those variants are made when a
+    /// skinned part first draws the material, and it waits for them.
+    pub skinned: bool,
 }
 
 /// Projects one admitted authored material through Engine-owned catalog and

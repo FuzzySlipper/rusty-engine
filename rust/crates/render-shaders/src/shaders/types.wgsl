@@ -133,6 +133,8 @@ struct Part {
     // between x and y metres from the camera; y 0 keeps it whole. A MORPH
     // part's morph instead (`rusty::view::morph_share`).
     fade: vec4<f32>,
+    // An animated instance's product shader value (`Surface.instance_parameter`).
+    instance: vec4<f32>,
 };
 
 // A scatter run's copy (render-wgpu `scatter.rs`): where it stands under its
@@ -238,7 +240,7 @@ struct MaterialUniform {
     // The uv set (0 or 1) each slot reads: base, emissive, normal, occlusion.
     tex_coords: vec4<u32>,
     // A product shader's own values (`MaterialShaderDescriptor::parameters`).
-    parameters: array<vec4<f32>, 4>,
+    parameters: array<vec4<f32>, 8>,
     // Terrain layers 1 to 3 (TERRAIN_LAYERS): each one's `tile` and
     // `sample_rect`; layer_factors xyz: each one's normal scale, w: the
     // weight contrast.
@@ -296,6 +298,10 @@ struct Surface {
     // The mesh's product data, interpolated: values the Engine never reads,
     // for a product shader. Zero for a mesh without.
     product_data: vec4<f32>,
+    // The animated instance's own value for a product shader
+    // (`SetInstanceParameter`), the same over all its parts; zero for
+    // anything else.
+    instance_parameter: vec4<f32>,
 };
 
 // What the shadow pass gives a product shader's caster stage

@@ -308,7 +308,11 @@ public readonly partial record struct MaterialShader
         Vector4 Parameter3)
         : this(Shader, Parameter0, Parameter1, Parameter2, Parameter3, default, default) { }
 
-    /// <summary>A product shader whose vertices stay within the mesh's bounds.</summary>
+    /// <summary>
+    /// A product shader reading four parameter vectors and its two textures, whose vertices stay
+    /// within the mesh's bounds; set <c>Parameter4</c> to <c>Parameter7</c> and <c>Skinned</c>
+    /// with <c>with</c>.
+    /// </summary>
     public MaterialShader(
         RenderResourceReference Shader,
         Vector4 Parameter0,
@@ -317,7 +321,8 @@ public readonly partial record struct MaterialShader
         Vector4 Parameter3,
         RenderResourceReference TextureA,
         RenderResourceReference TextureB)
-        : this(Shader, Parameter0, Parameter1, Parameter2, Parameter3, TextureA, TextureB, 0f) { }
+        : this(Shader, Parameter0, Parameter1, Parameter2, Parameter3, default, default, default, default,
+            TextureA, TextureB, 0f, false) { }
 }
 
 public readonly partial record struct MaterialWater

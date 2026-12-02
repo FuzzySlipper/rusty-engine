@@ -240,6 +240,7 @@ fn character(resources: &mut Resources) -> (Vec<RenderDiff>, AnimatedMeshAsset) 
             instance: AnimatedMeshInstanceDescriptor {
                 splat: Default::default(),
                 splat_groups: Vec::new(),
+                instance_parameter: [0.0; 4],
                 playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: asset.asset.clone(),
@@ -355,6 +356,7 @@ fn a_joint_attachment_follows_the_skin_joint_when_another_node_shares_its_name()
             instance: AnimatedMeshInstanceDescriptor {
                 splat: Default::default(),
                 splat_groups: Vec::new(),
+                instance_parameter: [0.0; 4],
                 playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: body.asset.clone(),
@@ -435,6 +437,7 @@ fn a_reopened_character_renders_the_sampled_pose_as_the_original_did() {
             instance: AnimatedMeshInstanceDescriptor {
                 splat: Default::default(),
                 splat_groups: Vec::new(),
+                instance_parameter: [0.0; 4],
                 playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: reopened.asset.clone(),

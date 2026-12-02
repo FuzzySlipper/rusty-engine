@@ -576,7 +576,7 @@ pub struct MaterialShaderDescriptor {
     /// A defined `ShaderDescriptor`.
     pub shader: String,
     /// The shader's own values, `material.parameters` in WGSL.
-    pub parameters: [[f32; 4]; 4],
+    pub parameters: [[f32; 4]; MATERIAL_SHADER_PARAMETERS],
     /// The shader's own textures by slot, `product_map_a` and
     /// `product_map_b` in WGSL (white when absent).
     #[serde(default, skip_serializing_if = "no_shader_textures")]
@@ -587,10 +587,18 @@ pub struct MaterialShaderDescriptor {
     /// non-negative; 0 culls by the mesh's bounds alone.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub displacement_bound: f32,
+    /// Skinned meshes draw it: the renderer makes the variants a skinned
+    /// mesh draws it with as it makes its own, so a skinned part's first
+    /// draw does not wait for them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skinned: bool,
 }
 
 /// How many textures of its own a product shader can sample.
 pub const MATERIAL_SHADER_TEXTURES: usize = 2;
+
+/// How many vectors of its own values a product shader's material holds.
+pub const MATERIAL_SHADER_PARAMETERS: usize = 8;
 
 fn no_shader_textures(textures: &[Option<String>; MATERIAL_SHADER_TEXTURES]) -> bool {
     textures.iter().all(Option::is_none)

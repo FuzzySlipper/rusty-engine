@@ -48,10 +48,10 @@ pub struct ApplyIssue {
 /// the base, emissive, normal and occlusion uv transforms (two rows each); the
 /// occlusion strength, triplanar sharpness and stochastic tiling contrast;
 /// each slot's uv set; a
-/// product shader's 16 parameters; terrain layers 1 to 3's tilings, sample
+/// product shader's eight parameter vectors; terrain layers 1 to 3's tilings, sample
 /// rects and normal scales, and the layer contrast; the wind; the water
 /// feature's six rows; whether the surface keeps dry.
-const MATERIAL_UNIFORM_BYTES: usize = 512;
+const MATERIAL_UNIFORM_BYTES: usize = 576;
 /// Anisotropic filtering of mipmapped material textures on a GPU. A software
 /// adapter samples them trilinear: the filter is a GPU look feature and
 /// costly there, and llvmpipe on Mesa 26.2 takes the footprint of a
@@ -834,6 +834,21 @@ impl Renderer {
                     descriptor.splat_groups.clone_from(tints);
                 }
             }
+            // Written into the instance's part rows in place: no part is
+            // made again and nothing regroups.
+            RenderDiff::SetAnimatedMeshInstanceParameter { handle, parameter } => {
+                let tables = &mut self.tables;
+                let node = tables
+                    .nodes
+                    .get_mut(handle)
+                    .ok_or_else(|| format!("unknown node {}", handle.raw()))?;
+                if let NodeKind::AnimatedMesh(descriptor) = &mut node.kind {
+                    descriptor.instance_parameter = *parameter;
+                    for &part in &node.parts {
+                        tables.parts.set_instance(part, *parameter);
+                    }
+                }
+            }
             // What an instance plays and its pose controls are the Engine's
             // to evaluate; the renderer draws the pose it evaluated.
             RenderDiff::SetAnimatedMeshPlayback { .. } | RenderDiff::SetAnimatedMeshPose { .. } => {
@@ -1242,6 +1257,7 @@ impl Renderer {
                     }
                     let mut row = PartRow::new(color, emission);
                     row.fade = crate::tables::ANIMATED_PART_FADE;
+                    row.instance = descriptor.instance_parameter;
                     part_cores.resize(parts.len(), false);
                     part_cores.push(core.is_some_and(|(_, casts)| !casts));
                     parts.push((
@@ -2148,6 +2164,13 @@ impl Renderer {
             features = features.with_product(0);
         }
         self.prepare_material(features, blends(&descriptor), descriptor.double_sided);
+        if descriptor
+            .shader
+            .as_ref()
+            .is_some_and(|shader| shader.skinned)
+        {
+            self.prepare_skinned(features, &descriptor);
+        }
         let composed = self.layouts.shader_errors.drain(..).next();
         if let Some(composed) = composed {
             error = Some(composed);
@@ -2177,6 +2200,27 @@ impl Renderer {
         rebuilt.push(id);
         self.rebuild_users(&rebuilt);
         error.map_or(Ok(()), Err)
+    }
+
+    /// Ask for the variants a skinned mesh's part draws a product shader
+    /// material with (`MaterialShaderDescriptor::skinned`), as
+    /// `part_variant_ready` will, with and without vertex tangents.
+    fn prepare_skinned(&mut self, features: Features, descriptor: &RenderMaterialDescriptor) {
+        if features.product() == 0 {
+            return;
+        }
+        for streams in [
+            Features::SKINNED,
+            Features::SKINNED | Features::VERTEX_TANGENTS,
+        ] {
+            self.part_variant_ready(PartClass {
+                blend: blends(descriptor),
+                shadow: false,
+                double_sided: descriptor.double_sided,
+                lines: false,
+                features: features | streams,
+            });
+        }
     }
 
     /// Make the pipelines a part of `class` draws with, mirrored or not, on
@@ -2869,7 +2913,7 @@ pub(crate) struct MaterialParams {
     /// Stochastic tiling's blend contrast.
     pub stochastic_tiling: Option<f32>,
     /// A product shader's parameters (`material.parameters`).
-    pub parameters: [[f32; 4]; 4],
+    pub parameters: [[f32; 4]; render_model::MATERIAL_SHADER_PARAMETERS],
     /// A product shader's own textures (`product_map_a`, `product_map_b`).
     pub product_textures: [Option<String>; 2],
     pub maps: MaterialMaps,
@@ -3034,7 +3078,7 @@ impl MaterialParams {
             parameters: match (&descriptor.shader, &descriptor.billboard) {
                 (Some(shader), _) => shader.parameters,
                 (None, Some(billboard)) => billboard_parameters(billboard),
-                (None, None) => [[0.0; 4]; 4],
+                (None, None) => Default::default(),
             },
             // A water's foam and ripple textures take the shader slots.
             product_textures: {
@@ -3249,24 +3293,24 @@ pub(crate) fn material_bind_group(
     // An unused layer keeps a unit tiling: its share is 0, but a zero scale
     // would make its normal NaN, which no share can cancel.
     for index in 0..3 {
-        floats[68 + index * 4..70 + index * 4].copy_from_slice(&[1.0, 1.0]);
-        floats[82 + index * 4..84 + index * 4].copy_from_slice(&[1.0, 1.0]);
+        floats[84 + index * 4..86 + index * 4].copy_from_slice(&[1.0, 1.0]);
+        floats[98 + index * 4..100 + index * 4].copy_from_slice(&[1.0, 1.0]);
     }
     if let Some(layers) = &params.terrain_layers {
         for (index, layer) in layers.layers.iter().enumerate() {
-            let tile = 68 + index * 4;
+            let tile = 84 + index * 4;
             floats[tile..tile + 2].copy_from_slice(&layer.surface.tile_scale);
             floats[tile + 2..tile + 4].copy_from_slice(&layer.surface.tile_origin);
-            let rect = 80 + index * 4;
+            let rect = 96 + index * 4;
             floats[rect..rect + 2].copy_from_slice(&layer.surface.uv_min);
             floats[rect + 2..rect + 4].copy_from_slice(&layer.surface.uv_max);
-            floats[92 + index] = layer.normal.as_ref().map_or(0.0, |(_, scale)| *scale);
+            floats[108 + index] = layer.normal.as_ref().map_or(0.0, |(_, scale)| *scale);
         }
-        floats[95] = layers.contrast;
+        floats[111] = layers.contrast;
     }
     if let Some(wind) = &params.wind {
-        floats[96] = wind.bend;
-        floats[97] = wind.flutter;
+        floats[112] = wind.bend;
+        floats[113] = wind.flutter;
     }
     if let Some(water) = &params.water {
         // Which maps the water reads: 1 foam (`product_map_a`), 2 a second
@@ -3275,24 +3319,24 @@ pub(crate) fn material_bind_group(
             | (u32::from(water.ripple_texture.is_some()) << 1)
             | (u32::from(params.maps.normal.is_some()) << 2);
         floats[47] = flags as f32;
-        floats[100..103].copy_from_slice(&water.shallow_color);
-        floats[103] = water.depth_scale;
-        floats[104..107].copy_from_slice(&water.deep_color);
-        floats[107] = water.shoreline_width;
-        floats[108..110].copy_from_slice(&water.foam_scroll);
-        floats[110..112].copy_from_slice(&water.normal_scroll_a);
-        floats[112..114].copy_from_slice(&water.normal_scroll_b);
-        floats[114] = water.foam_threshold;
-        floats[115] = water.wave_scale;
+        floats[116..119].copy_from_slice(&water.shallow_color);
+        floats[119] = water.depth_scale;
+        floats[120..123].copy_from_slice(&water.deep_color);
+        floats[123] = water.shoreline_width;
+        floats[124..126].copy_from_slice(&water.foam_scroll);
+        floats[126..128].copy_from_slice(&water.normal_scroll_a);
+        floats[128..130].copy_from_slice(&water.normal_scroll_b);
+        floats[130] = water.foam_threshold;
+        floats[131] = water.wave_scale;
         // The ripples' scale, with or without a normal map.
         floats[3] = water.ripple_scale;
-        floats[116..119].copy_from_slice(&water.absorption_color);
-        floats[119] = water.absorption_distance;
-        floats[120] = water.refraction;
+        floats[132..135].copy_from_slice(&water.absorption_color);
+        floats[135] = water.absorption_distance;
+        floats[136] = water.refraction;
     }
-    floats[124] = if params.keep_dry { 1.0 } else { 0.0 };
-    floats[125] = if params.sinks_under_snow { 1.0 } else { 0.0 };
-    floats[126] = params.screen_reflection;
+    floats[140] = if params.keep_dry { 1.0 } else { 0.0 };
+    floats[141] = if params.sinks_under_snow { 1.0 } else { 0.0 };
+    floats[142] = params.screen_reflection;
     let uniform: &[u8] = bytemuck::cast_slice(&floats);
     let buffer = crate::gpu::buffer_init(
         device,
@@ -3417,7 +3461,7 @@ pub(crate) fn builtin_materials(
                 voxel_surface: None,
                 triplanar: None,
                 stochastic_tiling: None,
-                parameters: [[0.0; 4]; 4],
+                parameters: Default::default(),
                 product_textures: [None, None],
                 maps: MaterialMaps::default(),
                 terrain_layers: None,
@@ -3450,7 +3494,7 @@ pub(crate) fn builtin_materials(
                 voxel_surface: None,
                 triplanar: None,
                 stochastic_tiling: None,
-                parameters: [[0.0; 4]; 4],
+                parameters: Default::default(),
                 product_textures: [None, None],
                 maps: MaterialMaps::default(),
                 terrain_layers: None,
@@ -3777,6 +3821,7 @@ fn op_name(op: &RenderDiff) -> &'static str {
         RenderDiff::SetAnimatedMeshInspection { .. } => "setAnimatedMeshInspection",
         RenderDiff::SetSplatAppearance { .. } => "setSplatAppearance",
         RenderDiff::SetSplatGroupTints { .. } => "setSplatGroupTints",
+        RenderDiff::SetAnimatedMeshInstanceParameter { .. } => "setAnimatedMeshInstanceParameter",
         RenderDiff::SetAnimatedMeshPlayback { .. } => "setAnimatedMeshPlayback",
         RenderDiff::SetAnimatedMeshPose { .. } => "setAnimatedMeshPose",
         RenderDiff::SetEvaluatedPose { .. } => "setEvaluatedPose",
@@ -3870,7 +3915,9 @@ impl Renderer {
 /// quad's size, whether it turns against the camera's heading and the share
 /// of its own yaw it keeps. The strength of a mapped lighting is as a
 /// sprite's.
-fn billboard_parameters(billboard: &render_model::MaterialBillboardDescriptor) -> [[f32; 4]; 4] {
+fn billboard_parameters(
+    billboard: &render_model::MaterialBillboardDescriptor,
+) -> [[f32; 4]; render_model::MATERIAL_SHADER_PARAMETERS] {
     use render_model::MaterialBillboardLighting as Lighting;
     let (lighting, strength) = match billboard.lighting {
         Lighting::Flat => (0.0, 0.0),
@@ -3899,6 +3946,10 @@ fn billboard_parameters(billboard: &render_model::MaterialBillboardDescriptor) -
             f32::from(billboard.heading),
             billboard.authored_facing.clamp(0.0, 1.0),
         ],
+        [0.0; 4],
+        [0.0; 4],
+        [0.0; 4],
+        [0.0; 4],
         [0.0; 4],
     ]
 }

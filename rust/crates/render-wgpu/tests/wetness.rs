@@ -203,9 +203,10 @@ fn wetting_does_not_raise_an_already_smooth_materials_roughness() {
     smooth.roughness = 0.05;
     smooth.shader = Some(MaterialShaderDescriptor {
         shader: "roughness".into(),
-        parameters: [[0.0; 4]; 4],
+        parameters: Default::default(),
         textures: [None, None],
         displacement_bound: 0.0,
+        skinned: false,
     });
     harness.apply(vec![
         RenderDiff::DefineShader {

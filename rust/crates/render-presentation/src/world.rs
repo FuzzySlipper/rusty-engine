@@ -1698,6 +1698,12 @@ impl PresentationWorld {
                     _ => return Err(PresentationWorldError::WrongNodeKind(*handle)),
                 }
             }
+            RenderDiff::SetAnimatedMeshInstanceParameter { handle, parameter } => {
+                match &mut self.node_mut(*handle)?.kind {
+                    NodeKind::AnimatedMesh(value) => value.instance_parameter = *parameter,
+                    _ => return Err(PresentationWorldError::WrongNodeKind(*handle)),
+                }
+            }
             RenderDiff::SetAnimatedMeshPlayback { handle, playback } => {
                 let now = self.elapsed_seconds;
                 let node = self.node_mut(*handle)?;
@@ -3297,6 +3303,7 @@ mod joint_attachment_tests {
                 instance: AnimatedMeshInstanceDescriptor {
                     splat: Default::default(),
                     splat_groups: Vec::new(),
+                    instance_parameter: [0.0; 4],
                     playback_fade: None,
                     asset: asset.asset.clone(),
                     transform: Transform::IDENTITY,

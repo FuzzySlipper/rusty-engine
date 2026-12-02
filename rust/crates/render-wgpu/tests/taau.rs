@@ -386,6 +386,7 @@ fn runner_against_a_fresh_frame(antialiasing: Antialiasing) -> (Option<UpscaleMe
             instance: AnimatedMeshInstanceDescriptor {
                 splat: Default::default(),
                 splat_groups: Vec::new(),
+                instance_parameter: [0.0; 4],
                 playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: body.asset.clone(),
@@ -531,6 +532,7 @@ fn splat_figure_against_a_fresh_frame(speed: f32) -> (f64, usize) {
             instance: AnimatedMeshInstanceDescriptor {
                 splat: Default::default(),
                 splat_groups: Vec::new(),
+                instance_parameter: [0.0; 4],
                 playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: figure.asset.clone(),

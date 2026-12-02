@@ -57,6 +57,7 @@ fn character(asset: &AnimatedMeshAsset, normalized_time: f32) -> RenderDiff {
         instance: AnimatedMeshInstanceDescriptor {
             splat: Default::default(),
             splat_groups: Vec::new(),
+            instance_parameter: [0.0; 4],
             playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
             asset: asset.asset.clone(),

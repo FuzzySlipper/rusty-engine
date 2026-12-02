@@ -1340,9 +1340,10 @@ fn cast_shadow(caster: Caster) {
         if let RenderDiff::DefineMaterial { material } = &mut tree_ops[0] {
             material.shader = Some(MaterialShaderDescriptor {
                 shader: "shader/blinking".into(),
-                parameters: [[0.0; 4]; 4],
+                parameters: Default::default(),
                 textures: [None, None],
                 displacement_bound: 0.0,
+                skinned: false,
             });
         }
         ops.extend(tree_ops);
@@ -1627,9 +1628,10 @@ fn shade(surface: Surface) -> vec4<f32> {
     if let RenderDiff::DefineMaterial { material } = &mut wall_ops[0] {
         material.shader = Some(MaterialShaderDescriptor {
             shader: "shader/slit".into(),
-            parameters: [[0.0; 4]; 4],
+            parameters: Default::default(),
             textures: [None, None],
             displacement_bound: 0.0,
+            skinned: false,
         });
     }
     ops.extend(wall_ops);

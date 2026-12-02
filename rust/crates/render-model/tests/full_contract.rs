@@ -290,6 +290,7 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
             instance: AnimatedMeshInstanceDescriptor {
                 splat: Default::default(),
                 splat_groups: Vec::new(),
+                instance_parameter: [0.0; 4],
                 playback_fade: None,
                 inspection: Default::default(),
                 asset: animated_mesh.asset.clone(),

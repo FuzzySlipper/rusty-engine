@@ -47,6 +47,11 @@ reads use; `Parent` is its parent's index, or `uint.MaxValue` for a root. The
 names are the exact authored glTF names, as for
 [joint attachments](portable-assets.md#mesh-to-joint-attachments). A GLB
 without a skin has no joints, and pose controls on it are refused.
+A mesh's skin has no joint limit of its own: a vertex names its joints in
+16 bits, so a skin can hold up to 65,536 joints, and cloth or hair bones
+added to a 14-bone rig cost a palette row each. Gaussian splats are the
+exception: one primitive indexes at most 256
+([splat characters](splat-characters.md)).
 
 ## Order
 

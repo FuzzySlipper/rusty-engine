@@ -548,6 +548,7 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 #ifdef PRODUCT_DATA
     surface.product_data = in.product_data;
 #endif
+    surface.instance_parameter = row.instance;
     surface.world_position = in.world_position;
     surface.uv = in.uv;
     surface.roughness = 1.0;

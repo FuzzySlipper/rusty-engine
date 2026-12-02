@@ -50,9 +50,12 @@ fn shaded(
     let mut descriptor = material(id, color, None);
     descriptor.shader = Some(MaterialShaderDescriptor {
         shader: "shader/flat".to_owned(),
-        parameters: [first, second, [0.0; 4], [0.0; 4]],
+        parameters: [
+            first, second, [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4],
+        ],
         textures: [None, None],
         displacement_bound: 0.0,
+        skinned: false,
     });
     descriptor
 }
@@ -332,9 +335,10 @@ fn a_product_shader_samples_its_own_textures_and_animates_with_presentation_time
     let mut blink = material("material/right", [1.0; 4], None);
     blink.shader = Some(MaterialShaderDescriptor {
         shader: "shader/blink".to_owned(),
-        parameters: [[0.0; 4]; 4],
+        parameters: Default::default(),
         textures: [Some(red.id.clone()), Some(blue.id.clone())],
         displacement_bound: 0.0,
+        skinned: false,
     });
     harness.apply(vec![
         RenderDiff::DefineTexture { texture: red },
@@ -364,9 +368,10 @@ fn a_product_shader_samples_its_own_textures_and_animates_with_presentation_time
     let mut only_b = material("material/right", [1.0; 4], None);
     only_b.shader = Some(MaterialShaderDescriptor {
         shader: "shader/blink".to_owned(),
-        parameters: [[0.0; 4]; 4],
+        parameters: Default::default(),
         textures: [None, Some("texture/blue".to_owned())],
         displacement_bound: 0.0,
+        skinned: false,
     });
     harness.apply(vec![RenderDiff::DefineMaterial { material: only_b }]);
     assert_eq!(
@@ -415,9 +420,19 @@ fn a_keyword_variant_dissolves_a_material_and_its_caster_stage_cuts_the_shadow_a
         let mut dissolving = material("material/right", [0.8, 0.8, 0.8, 1.0], None);
         dissolving.shader = Some(MaterialShaderDescriptor {
             shader: "shader/dissolve".to_owned(),
-            parameters: [[0.6, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], [0.0; 4]],
+            parameters: [
+                [0.6, 0.0, 0.0, 0.0],
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+            ],
             textures: [None, None],
             displacement_bound: 0.0,
+            skinned: false,
         });
         harness.apply(vec![RenderDiff::DefineShader {
             shader: ShaderDescriptor {
@@ -481,9 +496,10 @@ fn a_caster_stage_reads_presentation_time_and_the_shadow_follows_it() {
     let mut fading = material("material/right", [0.8, 0.8, 0.8, 1.0], None);
     fading.shader = Some(MaterialShaderDescriptor {
         shader: "shader/fading".to_owned(),
-        parameters: [[0.0; 4]; 4],
+        parameters: Default::default(),
         textures: [None, None],
         displacement_bound: 0.0,
+        skinned: false,
     });
     harness.apply(vec![shader("shader/fading", FADING_SHADOW)]);
     scene(&mut harness, fading);
@@ -548,9 +564,19 @@ fn a_displace_stage_moves_the_vertices_with_time_and_the_shadow_follows() {
     let mut rising = material("material/right", [0.8, 0.8, 0.8, 1.0], None);
     rising.shader = Some(MaterialShaderDescriptor {
         shader: "shader/rising".to_owned(),
-        parameters: [[0.6, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], [0.0; 4]],
+        parameters: [
+            [0.6, 0.0, 0.0, 0.0],
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+        ],
         textures: [None, None],
         displacement_bound: 0.0,
+        skinned: false,
     });
     harness.apply(vec![shader("shader/rising", RISING)]);
     scene(&mut harness, rising);
@@ -700,9 +726,10 @@ fn a_displaced_normal_lights_a_rolled_grid_smoothly() {
         let mut rolled = material("material/rolled", [0.8, 0.8, 0.8, 1.0], None);
         rolled.shader = Some(MaterialShaderDescriptor {
             shader: "shader/rolling".to_owned(),
-            parameters: [[0.0; 4]; 4],
+            parameters: Default::default(),
             textures: [None, None],
             displacement_bound: 0.0,
+            skinned: false,
         });
         harness.apply(vec![
             RenderDiff::DefineShader {
@@ -822,9 +849,12 @@ fn a_displacement_bound_keeps_a_carried_part_drawn_and_shadowed() {
         let mut descriptor = material("material/carried", [1.0, 0.0, 0.0, 1.0], None);
         descriptor.shader = Some(MaterialShaderDescriptor {
             shader: "shader/carried".to_owned(),
-            parameters: [CARRY, [0.0; 4], [0.0; 4], [0.0; 4]],
+            parameters: [
+                CARRY, [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4],
+            ],
             textures: [None, None],
             displacement_bound: bound,
+            skinned: false,
         });
         RenderDiff::DefineMaterial {
             material: descriptor,
@@ -942,9 +972,10 @@ fn shaded_by(id: &str, shader: &str) -> RenderMaterialDescriptor {
     let mut descriptor = material(id, [0.8, 0.8, 0.8, 1.0], None);
     descriptor.shader = Some(MaterialShaderDescriptor {
         shader: shader.to_owned(),
-        parameters: [[0.0; 4]; 4],
+        parameters: Default::default(),
         textures: [None, None],
         displacement_bound: 0.0,
+        skinned: false,
     });
     descriptor
 }
