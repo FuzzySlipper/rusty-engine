@@ -17,6 +17,9 @@ public sealed class Product(ProductCreateContext context) : IEngineProduct, IDeb
     private const string GitHubJson = "application/vnd.github+json";
     // Nothing listens on port 1, so the connection is refused on any network.
     private const string UnreachableUrl = "https://127.0.0.1:1/index.json";
+    private const string WakeJson = "{\"instance\":\"fixture\",\"turnId\":7}";
+    private const string PutText = "turn 7 state";
+    private const uint WakeTimeoutMilliseconds = 2000;
     private const ulong ProgressReportBytes = 16 * 1024 * 1024;
 
     private readonly IHttpService http = context.Engine.Http;
@@ -25,6 +28,7 @@ public sealed class Product(ProductCreateContext context) : IEngineProduct, IDeb
     private HttpTransfer? index;
     private HttpTransfer? download;
     private HttpTransfer? failure;
+    private HttpTransfer? send;
     private string indexEtag = "";
     private string? assetUrl;
     private ulong reportedBytes;
@@ -64,6 +68,22 @@ public sealed class Product(ProductCreateContext context) : IEngineProduct, IDeb
         return "requested an unreachable host";
     }
 
+    [DebugCommand("http.post")]
+    public string Post(int port)
+    {
+        send?.Dispose();
+        send = http.PostJson($"http://127.0.0.1:{port}/wake", WakeJson, WakeTimeoutMilliseconds);
+        return $"posted {WakeJson} to port {port}";
+    }
+
+    [DebugCommand("http.put")]
+    public string Put(int port)
+    {
+        send?.Dispose();
+        send = http.Send(new HttpSendRequest(HttpSendMethod.Put, $"http://127.0.0.1:{port}/state", "text/plain", Encoding.UTF8.GetBytes(PutText), UserAgent, "", "", 0));
+        return $"put {PutText} to port {port}";
+    }
+
     [DebugCommand("http.inspect")]
     public string Inspect()
     {
@@ -90,6 +110,12 @@ public sealed class Product(ProductCreateContext context) : IEngineProduct, IDeb
         }
         if (download is not null) text.AppendLine(Describe("download", download));
         if (failure is not null) text.AppendLine(Describe("failure probe", failure));
+        if (send is not null)
+        {
+            text.AppendLine(Describe("send", send));
+            if (http.Read(send).State == HttpTransferState.Completed)
+                text.AppendLine($"  content-type={http.ReadHeader(send, "content-type")} body={http.ReadBodyText(send)}");
+        }
         return text.ToString().TrimEnd();
     }
 
@@ -169,6 +195,7 @@ public sealed class Product(ProductCreateContext context) : IEngineProduct, IDeb
         index?.Dispose();
         download?.Dispose();
         failure?.Dispose();
+        send?.Dispose();
         library?.Dispose();
     }
 }

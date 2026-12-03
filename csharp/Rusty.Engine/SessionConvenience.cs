@@ -49,7 +49,20 @@ public static class HttpConvenience
         return Encoding.UTF8.GetString(http.ReadDiagnostic(transfer).Span);
     }
 
-    /// <summary>A completed GET's body as UTF-8 text.</summary>
+    /// <summary>
+    /// POSTs <paramref name="json"/> as UTF-8 <c>application/json</c>, accepting JSON back.
+    /// A nonzero <paramref name="timeoutMilliseconds"/> bounds the whole request.
+    /// </summary>
+    public static HttpTransfer PostJson(this IHttpService http, string url, string json, uint timeoutMilliseconds = 0)
+    {
+        ArgumentNullException.ThrowIfNull(http);
+        ArgumentNullException.ThrowIfNull(json);
+        return http.Send(new HttpSendRequest(HttpSendMethod.Post, url, JsonContentType, Encoding.UTF8.GetBytes(json), "", JsonContentType, "", timeoutMilliseconds));
+    }
+
+    private const string JsonContentType = "application/json";
+
+    /// <summary>A completed GET's or send's body as UTF-8 text.</summary>
     public static string ReadBodyText(this IHttpService http, HttpTransfer transfer)
     {
         ArgumentNullException.ThrowIfNull(http);

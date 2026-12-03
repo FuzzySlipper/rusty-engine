@@ -74,8 +74,9 @@ The root [README](../README.md) is the repository landing page and
   animated meshes, evaluated once by the Engine, and reading the evaluated
   joints.
 - [Recorded audio](recorded-audio.md): clip containers and device playback.
-- [HTTP downloads](http-downloads.md): outbound HTTPS fetches, library
-  downloads and update checks.
+- [HTTP downloads](http-downloads.md): outbound HTTPS fetches, POST and PUT
+  requests (JSON to a local agent or model server), library downloads and
+  update checks.
 - [Multiplayer sessions](multiplayer-sessions.md): hosting and joining by
   invitation, delivery guarantees, chat, and running a relay.
 - [Rope physics](rope-physics.md): Dynamics tethers, character coupling and

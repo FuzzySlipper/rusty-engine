@@ -1,11 +1,12 @@
 //! Outbound HTTPS for the product: `svc-http` transfers behind the generated
 //! table. Workers never reach the product. Each product call begins with a
 //! fresh snapshot of every transfer, so a call reads one consistent state.
-use std::{collections::BTreeMap, ffi::c_void, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, ffi::c_void, path::PathBuf, sync::Arc, time::Duration};
 
 use csharp_engine_abi::*;
 use svc_http::{
-    Destination, Failure, Headers, HttpClient, Transfer, TransferSnapshot, TransferState,
+    Destination, Failure, Headers, HttpClient, Method, Payload, Transfer, TransferSnapshot,
+    TransferState,
 };
 
 use crate::{
@@ -59,6 +60,10 @@ impl RuntimeHttpBridge {
         value
     }
 
+    fn client(&mut self) -> &HttpClient {
+        self.client.get_or_insert_with(HttpClient::default)
+    }
+
     fn start(
         &mut self,
         url: NativeUtf8Slice,
@@ -67,14 +72,17 @@ impl RuntimeHttpBridge {
     ) -> Result<NativeHttpTransferHandle, CsharpEngineServicesError> {
         let url = utf8(url, "url")?;
         let transfer = self
-            .client
-            .get_or_insert_with(HttpClient::default)
+            .client()
             .start(url, headers, destination)
             .map_err(|cause| error(cause.0))?;
+        Ok(self.track(transfer))
+    }
+
+    fn track(&mut self, transfer: Transfer) -> NativeHttpTransferHandle {
         let snapshot = transfer.snapshot();
         let value = self.handle();
         self.transfers.insert(value, Entry { transfer, snapshot });
-        Ok(NativeHttpTransferHandle { value })
+        NativeHttpTransferHandle { value }
     }
 
     fn get(
@@ -88,6 +96,35 @@ impl RuntimeHttpBridge {
             if_none_match: utf8(request.if_none_match, "if-none-match")?.to_owned(),
         };
         self.start(request.url, headers, Destination::Memory)
+    }
+
+    fn send(
+        &mut self,
+        request: &NativeHttpSendRequest,
+    ) -> Result<NativeHttpTransferHandle, CsharpEngineServicesError> {
+        let url = utf8(request.url, "url")?;
+        let headers = Headers {
+            user_agent: utf8(request.user_agent, "user agent")?.to_owned(),
+            accept: utf8(request.accept, "accept")?.to_owned(),
+            bearer_token: utf8(request.bearer_token, "bearer token")?.to_owned(),
+            if_none_match: String::new(),
+        };
+        let payload = Payload {
+            method: match request.method {
+                NativeHttpSendMethod::Post => Method::Post,
+                NativeHttpSendMethod::Put => Method::Put,
+            },
+            content_type: utf8(request.content_type, "content type")?.to_owned(),
+            // The one copy: the body leaves the product's memory with the call.
+            bytes: unsafe { borrowed_bytes(request.body) }.to_vec(),
+        };
+        let deadline = (request.timeout_milliseconds != 0)
+            .then(|| Duration::from_millis(request.timeout_milliseconds.into()));
+        let transfer = self
+            .client()
+            .send(url, headers, payload, deadline)
+            .map_err(|cause| error(cause.0))?;
+        Ok(self.track(transfer))
     }
 
     fn download(
@@ -266,6 +303,15 @@ fn utf8<'call>(
     unsafe { borrowed_utf8(value.bytes, value.len, field) }
 }
 
+/// The borrowed bytes, valid only during the ABI call that supplied them.
+unsafe fn borrowed_bytes<'call>(value: NativeByteSlice) -> &'call [u8] {
+    if value.len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(value.bytes, value.len) }
+    }
+}
+
 fn slice(bytes: &[u8]) -> NativeUtf8Slice {
     NativeUtf8Slice {
         bytes: bytes.as_ptr(),
@@ -326,6 +372,19 @@ unsafe extern "C" fn download(
     unsafe {
         refusable(context, input, result, receipt, |bridge, input| {
             bridge.download(request(input)?)
+        })
+    }
+}
+
+unsafe extern "C" fn send(
+    context: *mut c_void,
+    input: *const NativeHttpSendRequest,
+    result: *mut NativeHttpTransferHandle,
+    receipt: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    unsafe {
+        refusable(context, input, result, receipt, |bridge, input| {
+            bridge.send(request(input)?)
         })
     }
 }
@@ -470,6 +529,7 @@ pub(crate) fn api(bridge: &mut RuntimeHttpBridge) -> NativeHttpApi {
         context: (bridge as *mut RuntimeHttpBridge).cast(),
         get,
         download,
+        send,
         read,
         read_headers,
         read_body,
@@ -648,6 +708,117 @@ mod tests {
                 .removed
         );
         assert!(bridge.remove_library_file(&file("../escape")).is_err());
+    }
+
+    fn send_request(url: &str, body: &[u8], timeout_milliseconds: u32) -> NativeHttpSendRequest {
+        NativeHttpSendRequest {
+            method: NativeHttpSendMethod::Post,
+            url: text(url),
+            content_type: text("application/json"),
+            body: NativeByteSlice {
+                bytes: body.as_ptr(),
+                len: body.len(),
+            },
+            user_agent: text(""),
+            accept: text("application/json"),
+            bearer_token: text(""),
+            timeout_milliseconds,
+        }
+    }
+
+    #[test]
+    fn a_json_post_round_trips_through_the_table() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/wake", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = Vec::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                head.push(line.trim_end().to_owned());
+            }
+            let mut body = vec![0; length];
+            std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+            let answer = br#"{"woken":true}"#;
+            write!(
+                stream,
+                "HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                answer.len()
+            )
+            .unwrap();
+            stream.write_all(answer).unwrap();
+            (head, body)
+        });
+
+        let mut bridge = RuntimeHttpBridge::new();
+        let api = api(&mut bridge);
+        let mut body = br#"{"instance":"tales","turnId":7}"#.to_vec();
+        let request = send_request(&url, &body, 0);
+        let mut handle = NativeHttpTransferHandle::default();
+        let mut receipt = empty_receipt();
+        assert_eq!(
+            unsafe { (api.send)(api.context, &request, &mut handle, &mut receipt) },
+            ABI_OK
+        );
+        // The body was copied during the call; the caller may reuse it.
+        body.fill(b'#');
+
+        let done = settle(&mut bridge, handle);
+        assert_eq!(done.state, NativeHttpTransferState::Completed);
+        assert_eq!(done.status, 202);
+        let answer = bridge.read_bytes(handle, false).unwrap();
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(answer.bytes, answer.len) },
+            br#"{"woken":true}"#
+        );
+        let (head, sent) = server.join().unwrap();
+        assert_eq!(head[0], "POST /wake HTTP/1.1");
+        let head: Vec<String> = head.iter().map(|line| line.to_ascii_lowercase()).collect();
+        assert!(
+            head.contains(&"content-type: application/json".to_owned()),
+            "{head:?}"
+        );
+        assert!(
+            head.contains(&"accept: application/json".to_owned()),
+            "{head:?}"
+        );
+        assert_eq!(sent, br#"{"instance":"tales","turnId":7}"#);
+    }
+
+    #[test]
+    fn a_post_to_a_closed_port_fails_to_connect_at_once() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut bridge = RuntimeHttpBridge::new();
+        let started = Instant::now();
+        let handle = bridge
+            .send(&send_request(
+                &format!("http://127.0.0.1:{port}/wake"),
+                b"{}",
+                0,
+            ))
+            .unwrap();
+        let returned = started.elapsed();
+        let done = settle(&mut bridge, handle);
+        let failed = started.elapsed();
+        assert_eq!(
+            (done.state, done.failure),
+            (NativeHttpTransferState::Failed, NativeHttpFailure::Connect)
+        );
+        assert!(failed < Duration::from_millis(500), "{failed:?}");
+        println!("closed loopback POST: call returned after {returned:?}, read Failed/Connect after {failed:?}");
     }
 
     #[test]

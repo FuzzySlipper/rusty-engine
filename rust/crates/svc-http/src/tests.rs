@@ -416,9 +416,170 @@ fn the_interruptible_wrapper_keeps_what_its_connection_reports() {
     }
     let mut wrapped = InterruptibleTransport {
         inner: Box::new(Tls(LazyBuffers::new(64, 64))),
-        shared: Arc::new(Shared::new()),
+        shared: Arc::new(Shared::new(Some(STALL_TIMEOUT))),
     };
     // ureq refuses an https response from a transport that reports no TLS.
     assert!(wrapped.is_tls());
     assert!(wrapped.is_open());
+}
+
+/// Answers each request with `201 Created` and a body naming its method,
+/// content type and body, after `delay`. Port zero is never listening.
+fn serve_sends(delay: Duration) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let method = line.split_whitespace().next().unwrap_or("").to_owned();
+                let (mut length, mut content_type) = (0usize, String::new());
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap() <= 2 {
+                        break;
+                    }
+                    let (name, value) = header.split_once(':').unwrap();
+                    match name.to_ascii_lowercase().as_str() {
+                        "content-length" => length = value.trim().parse().unwrap(),
+                        "content-type" => content_type = value.trim().to_owned(),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                std::thread::sleep(delay);
+                let mut answer = format!("{method} {content_type} ").into_bytes();
+                answer.extend_from_slice(&body);
+                respond(&mut stream, "201 Created", "", &answer);
+            });
+        }
+    });
+    format!("http://{address}")
+}
+
+fn payload(method: Method, content_type: &str, bytes: &[u8]) -> Payload {
+    Payload {
+        method,
+        content_type: content_type.to_owned(),
+        bytes: bytes.to_vec(),
+    }
+}
+
+#[test]
+fn a_post_and_a_put_send_their_body_and_read_the_answer() {
+    let server = serve_sends(Duration::ZERO);
+    let client = HttpClient::default();
+    let post = wait(
+        &client
+            .send(
+                &format!("{server}/wake"),
+                Headers::default(),
+                payload(Method::Post, "application/json", br#"{"turn":7}"#),
+                None,
+            )
+            .unwrap(),
+    );
+    assert_eq!(post.state, TransferState::Completed);
+    assert_eq!(post.status, 201);
+    assert_eq!(&post.body[..], br#"POST application/json {"turn":7}"#);
+
+    let put = wait(
+        &client
+            .send(
+                &format!("{server}/state"),
+                Headers::default(),
+                payload(Method::Put, "", b"raw"),
+                None,
+            )
+            .unwrap(),
+    );
+    assert_eq!(put.state, TransferState::Completed);
+    assert_eq!(
+        &put.body[..],
+        b"PUT  raw",
+        "an empty content type sends none"
+    );
+}
+
+#[test]
+fn a_send_does_not_follow_a_redirect() {
+    let server = serve(routes);
+    let done = wait(
+        &HttpClient::default()
+            .send(
+                &format!("{server}/moved"),
+                Headers::default(),
+                payload(Method::Post, "text/plain", b"x"),
+                None,
+            )
+            .unwrap(),
+    );
+    assert_eq!(done.state, TransferState::Completed);
+    assert_eq!(done.status, 302);
+}
+
+#[test]
+fn a_send_to_a_closed_port_fails_to_connect_at_once() {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let started = Instant::now();
+    let done = wait(
+        &HttpClient::default()
+            .send(
+                &format!("http://127.0.0.1:{port}/wake"),
+                Headers::default(),
+                payload(Method::Post, "application/json", b"{}"),
+                None,
+            )
+            .unwrap(),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(done.state, TransferState::Failed(Failure::Connect));
+    assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+    println!("closed loopback port failed as Connect after {elapsed:?}");
+}
+
+#[test]
+fn a_deadline_bounds_the_whole_send_and_replaces_the_stall_limit() {
+    // Answers after twice the stall limit: a deadline beyond that completes.
+    let slow = serve_sends(STALL_TIMEOUT * 2);
+    let client = HttpClient::default();
+    let patient = wait(
+        &client
+            .send(
+                &format!("{slow}/v1/chat/completions"),
+                Headers::default(),
+                payload(Method::Post, "application/json", b"{}"),
+                Some(STALL_TIMEOUT * 4),
+            )
+            .unwrap(),
+    );
+    assert_eq!(
+        patient.state,
+        TransferState::Completed,
+        "{}",
+        patient.diagnostic
+    );
+
+    // A connected request past its deadline reads as interrupted.
+    let started = Instant::now();
+    let late = wait(
+        &client
+            .send(
+                &format!("{slow}/v1/chat/completions"),
+                Headers::default(),
+                payload(Method::Post, "application/json", b"{}"),
+                Some(Duration::from_millis(300)),
+            )
+            .unwrap(),
+    );
+    assert_eq!(late.state, TransferState::Failed(Failure::Interrupted));
+    assert!(started.elapsed() < STALL_TIMEOUT, "{:?}", started.elapsed());
 }

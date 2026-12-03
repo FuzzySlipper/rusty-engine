@@ -1,7 +1,8 @@
 //! Outbound HTTPS transfers on Engine worker threads.
 //!
-//! A [`Transfer`] runs one GET on its own thread. Its body goes to memory or
-//! to a file in a library directory; a file download is written to a hidden
+//! A [`Transfer`] runs one request on its own thread: a GET whose body goes
+//! to memory or to a file in a library directory, or a POST or PUT carrying
+//! a body whose answer goes to memory; a file download is written to a hidden
 //! partial file and renamed into place only once complete, so the library
 //! never holds a file that looks finished but is not. Owners read a
 //! [`TransferSnapshot`] whenever they choose; the worker never calls them.
@@ -28,7 +29,7 @@ use ureq::{
             Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
         },
     },
-    Agent,
+    Agent, RequestBuilder,
 };
 
 /// A GET body larger than this fails instead of growing memory without
@@ -88,6 +89,20 @@ pub struct Headers {
     pub if_none_match: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Post,
+    Put,
+}
+
+/// What a POST or PUT sends. An empty content type sends no header.
+#[derive(Debug, Clone)]
+pub struct Payload {
+    pub method: Method,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Destination {
     Memory,
@@ -135,6 +150,31 @@ impl HttpClient {
         headers: Headers,
         destination: Destination,
     ) -> Result<Transfer, RequestError> {
+        self.spawn(url, headers, None, None, destination)
+    }
+
+    /// Starts a POST or PUT on a new worker thread; the answer's body is kept
+    /// in memory. Redirects are not followed, so a 3xx answer completes with
+    /// its status and the body is never resent elsewhere. A `deadline` bounds
+    /// the whole request in place of the connect, response and stall limits.
+    pub fn send(
+        &self,
+        url: &str,
+        headers: Headers,
+        payload: Payload,
+        deadline: Option<Duration>,
+    ) -> Result<Transfer, RequestError> {
+        self.spawn(url, headers, Some(payload), deadline, Destination::Memory)
+    }
+
+    fn spawn(
+        &self,
+        url: &str,
+        headers: Headers,
+        payload: Option<Payload>,
+        deadline: Option<Duration>,
+        destination: Destination,
+    ) -> Result<Transfer, RequestError> {
         let uri: Uri = url
             .parse()
             .map_err(|cause| RequestError(format!("`{url}` is not a URL: {cause}")))?;
@@ -153,7 +193,12 @@ impl HttpClient {
                 Some(Partial::claim(directory, file_name))
             }
         };
-        let shared = Arc::new(Shared::new());
+        // A deadline replaces the stall limit: a model server may think for
+        // longer than a minute before it answers.
+        let shared = Arc::new(Shared::new(match deadline {
+            Some(_) => None,
+            None => Some(STALL_TIMEOUT),
+        }));
         // Each transfer's connections watch its own cancel flag.
         let agent = Agent::with_parts(
             self.config.clone(),
@@ -166,6 +211,8 @@ impl HttpClient {
             agent,
             uri,
             headers,
+            payload,
+            deadline,
             shared: Arc::clone(&shared),
         };
         std::thread::Builder::new()
@@ -196,6 +243,9 @@ impl Connector<Box<dyn Transport>> for Interruptible {
         _: &ConnectionDetails,
         chained: Option<Box<dyn Transport>>,
     ) -> Result<Option<Self::Out>, ureq::Error> {
+        if chained.is_some() {
+            self.shared.connected.store(true, Ordering::Relaxed);
+        }
         Ok(chained.map(|inner| InterruptibleTransport {
             inner,
             shared: Arc::clone(&self.shared),
@@ -273,9 +323,7 @@ impl Transfer {
     /// The transfer now. A running transfer that has stalled fails here.
     pub fn snapshot(&self) -> TransferSnapshot {
         let mut progress = self.shared.lock();
-        if progress.state == TransferState::Running
-            && progress.last_progress.elapsed() >= STALL_TIMEOUT
-        {
+        if progress.state == TransferState::Running && self.shared.stalled_at(&progress) {
             self.shared.cancel.store(true, Ordering::Relaxed);
             progress.finish(TransferState::Failed(Failure::Interrupted), stall_message());
         }
@@ -300,13 +348,20 @@ impl Drop for Transfer {
 
 struct Shared {
     cancel: AtomicBool,
+    /// Set once a connection is open, so a timeout that passes before it
+    /// reads as a connect failure and one after it as an interruption.
+    connected: AtomicBool,
+    /// None when a deadline bounds the request instead.
+    stall_after: Option<Duration>,
     progress: Mutex<Progress>,
 }
 
 impl Shared {
-    fn new() -> Self {
+    fn new(stall_after: Option<Duration>) -> Self {
         Self {
             cancel: AtomicBool::new(false),
+            connected: AtomicBool::new(false),
+            stall_after,
             progress: Mutex::new(Progress {
                 state: TransferState::Running,
                 status: 0,
@@ -328,7 +383,11 @@ impl Shared {
     /// The worker's own view of a stall, so it stops even when no owner is
     /// looking.
     fn stalled(&self) -> bool {
-        self.lock().last_progress.elapsed() >= STALL_TIMEOUT
+        self.stalled_at(&self.lock())
+    }
+    fn stalled_at(&self, progress: &Progress) -> bool {
+        self.stall_after
+            .is_some_and(|after| progress.last_progress.elapsed() >= after)
     }
 }
 
@@ -369,6 +428,8 @@ struct Worker {
     agent: Agent,
     uri: Uri,
     headers: Headers,
+    payload: Option<Payload>,
+    deadline: Option<Duration>,
     shared: Arc<Shared>,
 }
 
@@ -403,7 +464,7 @@ impl Worker {
                 progress.finish(TransferState::Cancelled, String::new());
                 false
             }
-            Err(_) if progress.last_progress.elapsed() >= STALL_TIMEOUT => {
+            Err(_) if self.shared.stalled_at(&progress) => {
                 progress.finish(TransferState::Failed(Failure::Interrupted), stall_message());
                 false
             }
@@ -418,8 +479,8 @@ impl Worker {
         }
     }
 
-    fn transfer(&self, destination: Destination, partial: Option<&Partial>) -> Outcome {
-        let mut request = self.agent.get(&self.uri);
+    /// The product's headers, and the deadline's timeouts.
+    fn prepare<B>(&self, mut request: RequestBuilder<B>) -> RequestBuilder<B> {
         for (name, value) in [
             ("user-agent", &self.headers.user_agent),
             ("accept", &self.headers.accept),
@@ -435,12 +496,45 @@ impl Worker {
                 format!("Bearer {}", self.headers.bearer_token),
             );
         }
-        let response = request.call().map_err(|cause| {
+        match self.deadline {
+            Some(deadline) => request
+                .config()
+                .timeout_global(Some(deadline))
+                .timeout_connect(None)
+                .timeout_recv_response(None)
+                .build(),
+            None => request,
+        }
+    }
+
+    fn transfer(&self, destination: Destination, partial: Option<&Partial>) -> Outcome {
+        let response = match &self.payload {
+            None => self.prepare(self.agent.get(&self.uri)).call(),
+            Some(payload) => {
+                let request = match payload.method {
+                    Method::Post => self.agent.post(&self.uri),
+                    Method::Put => self.agent.put(&self.uri),
+                };
+                let mut request = self.prepare(request);
+                if !payload.content_type.is_empty() {
+                    request = request.header("content-type", &payload.content_type);
+                }
+                request
+                    .config()
+                    .max_redirects(0)
+                    .build()
+                    .send(&payload.bytes[..])
+            }
+        }
+        .map_err(|cause| {
             let failure = match cause {
                 ureq::Error::TooManyRedirects
                 | ureq::Error::Protocol(_)
                 | ureq::Error::BadUri(_)
                 | ureq::Error::Http(_) => Failure::Protocol,
+                ureq::Error::Timeout(_) if self.shared.connected.load(Ordering::Relaxed) => {
+                    Failure::Interrupted
+                }
                 _ => Failure::Connect,
             };
             (failure, cause.to_string())

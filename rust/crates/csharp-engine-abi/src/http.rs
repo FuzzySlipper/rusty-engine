@@ -1,5 +1,6 @@
-//! Engine-owned outbound HTTPS: small fetches into memory and large downloads
-//! into a product-chosen library directory. Transfers run on Engine threads;
+//! Engine-owned outbound HTTPS: small fetches into memory, POST and PUT
+//! requests carrying a body, and large downloads into a product-chosen
+//! library directory. Transfers run on Engine threads;
 //! their progress and outcome reach the product only as readouts refreshed at
 //! the start of each product call. Nothing calls into the product.
 use crate::*;
@@ -32,6 +33,36 @@ pub struct NativeHttpGetRequest {
     pub if_none_match: NativeUtf8Slice,
 }
 
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeHttpSendMethod {
+    Post = 0,
+    Put = 1,
+}
+
+/// A POST or PUT carrying `body`, whose answer the Engine keeps in memory
+/// like a GET's. Any HTTP status completes the transfer. Redirects are not
+/// followed: a 3xx answer completes with its status.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeHttpSendRequest {
+    pub method: NativeHttpSendMethod,
+    /// An absolute `https://` or `http://` URL.
+    pub url: NativeUtf8Slice,
+    /// Sent as `Content-Type`; empty sends none.
+    pub content_type: NativeUtf8Slice,
+    /// Copied once, during the call, for the transfer's thread.
+    pub body: NativeByteSlice,
+    pub user_agent: NativeUtf8Slice,
+    pub accept: NativeUtf8Slice,
+    /// Sent as `Authorization: Bearer …`.
+    pub bearer_token: NativeUtf8Slice,
+    /// A deadline for the whole request, in place of the connect, response
+    /// and stall limits; it fails as `Connect` before a connection opens and
+    /// as `Interrupted` after. Zero keeps a GET's limits.
+    pub timeout_milliseconds: u32,
+}
+
 /// A GET whose body is written to `file_name` in `library`. The body goes to
 /// a hidden partial file first and is renamed into place only once complete,
 /// replacing any file of that name. A status other than 2xx fails it.
@@ -62,7 +93,8 @@ pub enum NativeHttpFailure {
     None = 0,
     /// Name resolution, connection or TLS failed before a response arrived.
     Connect = 1,
-    /// The connection failed or stalled while the body was arriving.
+    /// The connection failed or stalled while the body was arriving, or a
+    /// send's deadline passed after it connected.
     Interrupted = 2,
     /// A download answered with a status other than 2xx.
     Status = 3,
@@ -153,6 +185,12 @@ pub type NativeHttpDownload = unsafe extern "C" fn(
     *mut NativeHttpTransferHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeHttpSend = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeHttpSendRequest,
+    *mut NativeHttpTransferHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadHttpTransfer = unsafe extern "C" fn(
     *mut c_void,
     NativeHttpTransferHandle,
@@ -208,9 +246,10 @@ pub struct NativeHttpApi {
     pub context: *mut c_void,
     pub get: NativeHttpGet,
     pub download: NativeHttpDownload,
+    pub send: NativeHttpSend,
     pub read: NativeReadHttpTransfer,
     pub read_headers: NativeReadHttpHeaders,
-    /// A completed GET's body.
+    /// A completed GET's or send's body.
     pub read_body: NativeReadHttpBody,
     /// UTF-8 text describing a failure; empty otherwise.
     pub read_diagnostic: NativeReadHttpDiagnostic,

@@ -19,6 +19,10 @@ the system temporary directory.
 - `http.cancel` cancels it; `http.library` then lists no file. Run
   `http.download` again to start over.
 - `http.fail` requests a refused port and reports a `Connect` failure.
+- `http.post <port>` posts a JSON wake with `PostJson` (2 s deadline) and
+  `http.put <port>` puts text with `Send`, both to `127.0.0.1:<port>`;
+  `http.inspect` then shows the answer's status, content type and body, or a
+  `Connect` failure when nothing listens there. These two need no internet.
 - `http.library` lists the library, `http.open` opens the container with
   `Content.OpenContainer` and prints its file count and bundle identity, and
   `http.remove` removes it.
