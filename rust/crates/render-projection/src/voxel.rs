@@ -886,7 +886,7 @@ impl ChunkCheck<'_> {
         chunks: impl Iterator<Item = &'c VoxelMeshChunk>,
     ) -> Result<(), VoxelProjectionError> {
         for chunk in chunks {
-            for group in &chunk.groups {
+            for group in chunk.groups.iter() {
                 let slot = if self.mapped {
                     self.slots
                         .mapped_slot(group.material_slot, group.state, group.direction)
@@ -1132,11 +1132,11 @@ fn voxel_mesh_payload_with_material_slots(
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .zip(&chunk.occlusion)
+                .zip(chunk.occlusion.iter())
                 .flat_map(|(weights, occlusion)| [weights[0], weights[1], weights[2], *occlusion])
                 .collect(),
         ),
-        (true, false) => Some(chunk.layer_weights.clone()),
+        (true, false) => Some(chunk.layer_weights.to_vec()),
         (false, true) => Some(
             chunk
                 .occlusion
@@ -1182,7 +1182,7 @@ fn voxel_mesh_payload_with_material_slots(
         },
         provenance: MeshProvenance::VoxelChunk,
         layer_weights: layered,
-        layer_palette: chunk.layer_palette.clone(),
+        layer_palette: chunk.layer_palette.to_vec(),
         billboard: false,
         vertex_occlusion: occluded,
         texture_space: Some(MeshTextureSpace {
@@ -1213,7 +1213,7 @@ fn chunk_tile_coordinates(
     let mut drawn = relative.as_ref().clone();
     let origin = chunk.origin_voxel.map(|cell| cell as f64);
     let mut placed = vec![false; relative.len() / 2];
-    for group in &chunk.groups {
+    for group in chunk.groups.iter() {
         let Some(direction) = group.direction else {
             continue;
         };
@@ -1264,7 +1264,7 @@ fn chunk_distance_field(chunk: &VoxelMeshChunk) -> Option<MeshDistanceField> {
         cells: engine_spatial::distance_field::FIELD_CELLS as u32,
         origin: [0.0; 3],
         extent: chunk.size.map(|voxels| voxels as f32 * chunk.voxel_size),
-        data: chunk.distance_field.clone(),
+        data: chunk.distance_field.to_vec(),
     })
 }
 
@@ -1326,7 +1326,7 @@ mod tests {
         };
         let chunk = &scene.mesh_chunks().cloned().collect::<Vec<_>>()[0];
         let payload = voxel_mesh_payload_with_material_slots(chunk, &mapping, &BTreeMap::new());
-        for source in &chunk.groups {
+        for source in chunk.groups.iter() {
             let expected = match source.direction.unwrap() {
                 Direction6::PosZ => 12,
                 Direction6::PosY => 11,
@@ -1451,7 +1451,7 @@ mod tests {
             let drawn =
                 chunk_tile_coordinates(chunk, &VoxelMaterialSlotMapping::default(), &periods);
             let origin = chunk.origin_voxel.map(|cell| cell as f64);
-            for group in &chunk.groups {
+            for group in chunk.groups.iter() {
                 let offset = voxel_tile_offset(group.direction.unwrap(), group.state, origin);
                 for &index in &chunk.indices[group.start as usize..][..group.count as usize] {
                     for (axis, offset) in offset.iter().enumerate() {

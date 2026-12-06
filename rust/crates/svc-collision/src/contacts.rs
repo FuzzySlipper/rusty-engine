@@ -247,20 +247,22 @@ fn sort(contacts: &mut [ShapeContact]) {
 }
 
 /// The world's shapes a query within `bounds` can touch, each with the
-/// source it answers as.
+/// source it answers as and where it sits.
 fn world_shapes(
     projection: &CollisionProjection,
     bounds: Option<WorldAabb>,
-) -> Vec<(ContactSource, &dyn Shape)> {
+) -> Vec<(ContactSource, Pose, &dyn Shape)> {
     let mut shapes = Vec::new();
+    let voxel = projection.shape_pose();
     for (_, collider) in projection.character_candidates(bounds) {
-        if !character_query_may_intersect(bounds, collider.bounds) {
+        if !character_query_may_intersect(bounds, projection.collider_bounds(collider)) {
             continue;
         }
         for shape in collider.shapes() {
-            shapes.push((ContactSource::Voxel, shape));
+            shapes.push((ContactSource::Voxel, voxel, shape));
         }
     }
+    let placed = projection.static_meshes.shape_pose();
     for (instance, asset, geometry_hash, shape, shape_bounds) in
         projection.static_meshes.character_shapes()
     {
@@ -271,6 +273,7 @@ fn world_shapes(
                     asset,
                     geometry_hash,
                 },
+                placed,
                 shape.as_ref(),
             ));
         }
@@ -353,10 +356,8 @@ impl CollisionProjection {
         let bounds = bounds_of(aabb.mins, aabb.maxs);
         let mut contacts = Vec::new();
         if world {
-            for (source, shape) in world_shapes(self, bounds) {
-                if let Some(found) =
-                    overlap(source, &query, built.shape.as_ref(), &Pose::IDENTITY, shape)?
-                {
+            for (source, at, shape) in world_shapes(self, bounds) {
+                if let Some(found) = overlap(source, &query, built.shape.as_ref(), &at, shape)? {
                     keep(&mut contacts, found);
                 }
             }
@@ -470,8 +471,8 @@ impl CollisionProjection {
             Ok(())
         };
         if world {
-            for (source, shape) in world_shapes(self, bounds) {
-                meet(source, &Pose::IDENTITY, shape)?;
+            for (source, at, shape) in world_shapes(self, bounds) {
+                meet(source, &at, shape)?;
             }
         }
         for target in &placed {

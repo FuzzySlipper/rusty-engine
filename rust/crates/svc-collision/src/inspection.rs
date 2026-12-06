@@ -3,6 +3,7 @@
 
 use core_space::{ChunkCoord, WorldPos};
 use parry3d_f64::bounding_volume::Aabb;
+use parry3d_f64::math::Vector;
 use parry3d_f64::shape::{Compound, TriMesh};
 
 use crate::static_mesh::{StaticMeshAssetId, StaticMeshInstanceId};
@@ -76,10 +77,11 @@ impl CollisionProjection {
         max: WorldPos,
         mut budget: usize,
     ) -> Vec<InspectedCollider> {
-        let query = Aabb::new(world_to_point(min), world_to_point(max));
         self.colliders_meeting(min, max)
             .into_iter()
             .map(|(source, bounds)| {
+                let shift = self.source_shift(source);
+                let query = Aabb::new(world_to_point(min) - shift, world_to_point(max) - shift);
                 let mut inspected = InspectedCollider {
                     source,
                     min: [bounds.min.x, bounds.min.y, bounds.min.z],
@@ -89,10 +91,10 @@ impl CollisionProjection {
                     omitted: 0,
                 };
                 if let Some(cubes) = self.collider_cuboids(source) {
-                    read_cuboids(cubes, &query, &mut budget, &mut inspected);
+                    read_cuboids(cubes, &query, shift, &mut budget, &mut inspected);
                 }
                 if let Some(mesh) = self.collider_triangles(source) {
-                    read_triangles(mesh, &query, &mut budget, &mut inspected);
+                    read_triangles(mesh, &query, shift, &mut budget, &mut inspected);
                 }
                 inspected
             })
@@ -106,10 +108,11 @@ impl CollisionProjection {
     /// each in its own order. At most `limit` parts are kept in that order;
     /// `truncated` says the limit left some out.
     pub fn collision_parts(&self, min: WorldPos, max: WorldPos, limit: usize) -> CollisionParts {
-        let query = Aabb::new(world_to_point(min), world_to_point(max));
         let mut parts = CollisionParts::default();
         let full = |parts: &CollisionParts| parts.triangles.len() + parts.boxes.len() == limit;
         for (source, _) in self.colliders_meeting(min, max) {
+            let shift = self.source_shift(source);
+            let query = Aabb::new(world_to_point(min) - shift, world_to_point(max) - shift);
             if let Some(mesh) = self.collider_triangles(source) {
                 for index in mesh.bvh().intersect_aabb(&query) {
                     if full(&parts) {
@@ -120,7 +123,7 @@ impl CollisionProjection {
                     parts.triangles.push(CollisionTriangle {
                         source,
                         vertices: [triangle.a, triangle.b, triangle.c]
-                            .map(|point| point.to_array()),
+                            .map(|point| (point + shift).to_array()),
                     });
                 }
             }
@@ -138,7 +141,7 @@ impl CollisionProjection {
                     parts.truncated = true;
                     return parts;
                 }
-                let (middle, half) = (pose.translation, cuboid.half_extents);
+                let (middle, half) = (pose.translation + shift, cuboid.half_extents);
                 parts.boxes.push(CollisionBox {
                     chunk,
                     min: (middle - half).to_array(),
@@ -162,16 +165,17 @@ impl CollisionProjection {
             (min.z + max.z) * 0.5,
         ];
         let mut found: Vec<(f64, InspectedColliderSource, WorldAabb)> = Vec::new();
+        let shift = self.shape_pose().translation;
         for (coord, collider) in &self.chunks {
-            let bounds = collider.bounds.or_else(|| {
+            let bounds = self.collider_bounds(collider).or_else(|| {
                 let shapes = collider
                     .cubes
                     .iter()
-                    .map(|cubes| local_bounds(*cubes.local_aabb()));
+                    .map(|cubes| local_bounds(*cubes.local_aabb(), shift));
                 let surface = collider
                     .surface
                     .iter()
-                    .map(|surface| local_bounds(surface.shape.local_aabb()));
+                    .map(|surface| local_bounds(surface.shape.local_aabb(), shift));
                 shapes.chain(surface).reduce(union)
             });
             if let Some(bounds) = bounds.filter(|bounds| bounds.intersects(region)) {
@@ -184,7 +188,12 @@ impl CollisionProjection {
         }
         for (instance, asset, geometry_hash, shape, bounds) in self.static_meshes.character_shapes()
         {
-            let bounds = bounds.unwrap_or_else(|| local_bounds(shape.compute_local_aabb()));
+            let bounds = bounds.unwrap_or_else(|| {
+                local_bounds(
+                    shape.compute_local_aabb(),
+                    self.static_meshes.shape_pose().translation,
+                )
+            });
             if bounds.intersects(region) {
                 found.push((
                     distance(center, bounds),
@@ -202,6 +211,17 @@ impl CollisionProjection {
             .into_iter()
             .map(|(_, source, bounds)| (source, bounds))
             .collect()
+    }
+
+    /// Where a source's shapes sit: they stay in the frame they were built
+    /// in while world-origin rebases move the projection's.
+    fn source_shift(&self, source: InspectedColliderSource) -> Vector {
+        match source {
+            InspectedColliderSource::VoxelChunk(_) => self.shape_pose().translation,
+            InspectedColliderSource::StaticMesh { .. } => {
+                self.static_meshes.shape_pose().translation
+            }
+        }
     }
 
     fn collider_cuboids(&self, source: InspectedColliderSource) -> Option<&Compound> {
@@ -227,6 +247,7 @@ impl CollisionProjection {
 fn read_cuboids(
     cubes: &Compound,
     query: &Aabb,
+    shift: Vector,
     budget: &mut usize,
     inspected: &mut InspectedCollider,
 ) {
@@ -240,7 +261,7 @@ fn read_cuboids(
             continue;
         }
         *budget -= CUBOID_LINES;
-        let (middle, half) = (pose.translation, cuboid.half_extents);
+        let (middle, half) = (pose.translation + shift, cuboid.half_extents);
         inspected
             .boxes
             .push([(middle - half).to_array(), (middle + half).to_array()]);
@@ -250,6 +271,7 @@ fn read_cuboids(
 fn read_triangles(
     mesh: &TriMesh,
     query: &Aabb,
+    shift: Vector,
     budget: &mut usize,
     inspected: &mut InspectedCollider,
 ) {
@@ -262,14 +284,16 @@ fn read_triangles(
         let triangle = mesh.triangle(index);
         inspected
             .triangles
-            .push([triangle.a, triangle.b, triangle.c].map(|point| point.to_array()));
+            .push([triangle.a, triangle.b, triangle.c].map(|point| (point + shift).to_array()));
     }
 }
 
-fn local_bounds(aabb: Aabb) -> WorldAabb {
+/// Shape bounds placed `shift` from where the shape was built.
+fn local_bounds(aabb: Aabb, shift: Vector) -> WorldAabb {
+    let (min, max) = (aabb.mins + shift, aabb.maxs + shift);
     WorldAabb {
-        min: WorldPos::new(aabb.mins.x, aabb.mins.y, aabb.mins.z),
-        max: WorldPos::new(aabb.maxs.x, aabb.maxs.y, aabb.maxs.z),
+        min: WorldPos::new(min.x, min.y, min.z),
+        max: WorldPos::new(max.x, max.y, max.z),
     }
 }
 

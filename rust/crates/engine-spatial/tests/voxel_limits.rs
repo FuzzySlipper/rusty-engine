@@ -85,7 +85,7 @@ fn scenes_edits_residency_meshes_and_rays_work_at_the_coordinate_bound() {
                     mesh.positions.iter().all(|value| value.is_finite()),
                     "{mode:?} {sign}"
                 );
-                for group in &mesh.groups {
+                for group in mesh.groups.iter() {
                     slots_drawn.push(group.material_slot);
                     if mode != SurfaceMode::GreedyCubes {
                         continue;

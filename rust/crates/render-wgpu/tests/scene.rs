@@ -2487,7 +2487,7 @@ fn a_session_of_six_terrain_layers_draws_each_chunk_as_the_layers_it_weighs() {
     );
     let palettes: BTreeSet<Vec<u8>> = scene
         .mesh_chunks()
-        .map(|chunk| chunk.layer_palette.clone())
+        .map(|chunk| chunk.layer_palette.to_vec())
         .collect();
     assert!(
         palettes.iter().all(
@@ -2659,7 +2659,7 @@ fn six_ground_materials_blend_on_one_dual_contoured_session() {
     let palettes: BTreeSet<Vec<u8>> = scene
         .mesh_chunks()
         .filter(|chunk| !chunk.layer_weights.is_empty())
-        .map(|chunk| chunk.layer_palette.clone())
+        .map(|chunk| chunk.layer_palette.to_vec())
         .collect();
     assert!(palettes.len() > 2, "{palettes:?}");
     assert!(palettes

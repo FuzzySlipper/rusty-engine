@@ -343,6 +343,13 @@ impl WorldAabb {
         (self.min, self.max)
     }
 
+    pub(crate) fn shifted(self, by: WorldVec) -> Self {
+        Self {
+            min: self.min + by,
+            max: self.max + by,
+        }
+    }
+
     fn intersects(self, other: Self) -> bool {
         self.min.x <= other.max.x
             && self.max.x >= other.min.x
@@ -360,6 +367,11 @@ pub struct CollisionProjection {
     /// Translation from canonical voxel coordinates into the runtime coordinate
     /// frame queried by cameras, combat, and picking.
     world_offset: WorldVec,
+    /// Translation from the frame the chunk shapes (and their cached bounds)
+    /// were built in to the runtime frame: a world-origin rebase adds to it
+    /// and keeps the shapes ([`Self::rebase`]), and later shapes are built
+    /// in the same frame. Queries place the shapes with [`Self::shape_pose`].
+    shape_shift: WorldVec,
     /// Only chunks with at least one solid voxel appear here (deterministic order).
     chunks: BTreeMap<ChunkCoord, ChunkCollider>,
     /// A reconstructed surface has been installed: its triangles may reach up
@@ -637,6 +649,7 @@ impl CollisionProjection {
         let mut proj = Self {
             grid: world.grid(),
             world_offset,
+            shape_shift: WorldVec::ZERO,
             chunks: BTreeMap::new(),
             has_surfaces: false,
             unbounded: BTreeSet::new(),
@@ -652,6 +665,41 @@ impl CollisionProjection {
 
     pub fn grid(&self) -> VoxelGridSpec {
         self.grid
+    }
+
+    /// Move the projection into the frame of a world origin moved by
+    /// `delta` (the old origin less the new), where `grid` places the
+    /// voxels. The shapes stay as built: only the translation queries place
+    /// them with changes, so this costs the same with any number of chunks
+    /// or static meshes resident. The version stays: the same shapes stand
+    /// in a moved frame, and a character's support survives it.
+    pub fn rebase(
+        &mut self,
+        grid: VoxelGridSpec,
+        delta: WorldVec,
+    ) -> Result<(), StaticMeshCollisionError> {
+        self.static_meshes.rebase(delta)?;
+        self.grid = grid;
+        self.shape_shift = self.shape_shift + delta;
+        Ok(())
+    }
+
+    /// Where the chunk shapes sit in the runtime frame.
+    fn shape_pose(&self) -> Pose {
+        let shift = self.shape_shift;
+        Pose::translation(shift.x, shift.y, shift.z)
+    }
+
+    /// A runtime-frame point in the frame the chunk shapes were built in.
+    fn shape_point(&self, point: WorldPos) -> Vector {
+        world_to_point(point - self.shape_shift)
+    }
+
+    /// A chunk collider's cached bounds in the runtime frame.
+    fn collider_bounds(&self, collider: &ChunkCollider) -> Option<WorldAabb> {
+        collider
+            .bounds
+            .map(|bounds| bounds.shifted(self.shape_shift))
     }
 
     /// The projection version (incremented on each build/rebuild/reconcile change).
@@ -729,7 +777,7 @@ impl CollisionProjection {
         let moving_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
         let moving_shape = Capsule::new_y(capsule.half_height, capsule.radius);
         let velocity = Vector::new(translation.x, translation.y, translation.z);
-        let obstacle_pose = identity();
+        let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let options = ShapeCastOptions {
             max_time_of_impact: 1.0,
             target_distance: contact_skin,
@@ -740,7 +788,7 @@ impl CollisionProjection {
         let query_bounds = swept_capsule_bounds(capsule, translation, contact_skin);
         let mut stats = CharacterCollisionQueryStats::default();
         for (coord, collider) in self.character_candidates(query_bounds) {
-            if !character_query_may_intersect(query_bounds, collider.bounds) {
+            if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
                 continue;
             }
             stats.voxel_candidates = stats.voxel_candidates.saturating_add(1);
@@ -760,7 +808,7 @@ impl CollisionProjection {
                 keep_nearest_character_hit(
                     &mut best,
                     CharacterCollisionSource::VoxelChunk(*coord),
-                    hit,
+                    placed(hit, &obstacle_pose),
                 );
             }
         }
@@ -776,7 +824,7 @@ impl CollisionProjection {
                 &moving_pose,
                 velocity,
                 &moving_shape,
-                &obstacle_pose,
+                &static_pose,
                 Vector::ZERO,
                 shape.as_ref(),
                 options,
@@ -789,7 +837,7 @@ impl CollisionProjection {
                     asset,
                     geometry_hash,
                 },
-                hit,
+                placed(hit, &static_pose),
             );
         }
         Ok((best, stats))
@@ -816,25 +864,27 @@ impl CollisionProjection {
         validate_character_query(capsule, WorldVec::ZERO, 0.0)?;
         let capsule_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
         let capsule_shape = Capsule::new_y(capsule.half_height, capsule.radius);
-        let obstacle_pose = identity();
+        let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let query_bounds = swept_capsule_bounds(capsule, WorldVec::ZERO, 0.0);
-        let intersects = |shape: &dyn Shape| {
-            intersection_test(&capsule_pose, &capsule_shape, &obstacle_pose, shape)
+        let intersects = |pose: &Pose, shape: &dyn Shape| {
+            intersection_test(&capsule_pose, &capsule_shape, pose, shape)
                 .map(|hit| hit.intersecting)
                 .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)
         };
         for (_, collider) in self.character_candidates(query_bounds) {
-            if !character_query_may_intersect(query_bounds, collider.bounds) {
+            if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
                 continue;
             }
             for shape in collider.shapes() {
-                if intersects(shape)? {
+                if intersects(&obstacle_pose, shape)? {
                     return Ok(true);
                 }
             }
         }
         for (_, _, _, shape, bounds) in self.static_meshes.character_shapes() {
-            if character_query_may_intersect(query_bounds, bounds) && intersects(shape.as_ref())? {
+            if character_query_may_intersect(query_bounds, bounds)
+                && intersects(&static_pose, shape.as_ref())?
+            {
                 return Ok(true);
             }
         }
@@ -854,12 +904,17 @@ impl CollisionProjection {
         validate_character_query(capsule, WorldVec::ZERO, 0.0)?;
         let capsule_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
         let capsule_shape = Capsule::new_y(capsule.half_height, capsule.radius);
-        let obstacle_pose = identity();
+        let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let mut best = None;
         let query_bounds = swept_capsule_bounds(capsule, WorldVec::ZERO, 0.0);
         let mut stats = CharacterCollisionQueryStats::default();
+        // The capsule where the cube shapes were built.
+        let buried = CharacterCapsule {
+            center: capsule.center - self.shape_shift,
+            ..capsule
+        };
         for (coord, collider) in self.character_candidates(query_bounds) {
-            if !character_query_may_intersect(query_bounds, collider.bounds) {
+            if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
                 continue;
             }
             stats.voxel_candidates = stats.voxel_candidates.saturating_add(1);
@@ -884,7 +939,11 @@ impl CollisionProjection {
                     keep_deepest_character_overlap(
                         &mut best,
                         CharacterCollisionSource::VoxelChunk(*coord),
-                        buried_capsule_contact(capsule, cubes),
+                        buried_capsule_contact(buried, cubes).map(|mut contact| {
+                            contact.point1 += obstacle_pose.translation;
+                            contact.point2 += obstacle_pose.translation;
+                            contact
+                        }),
                     );
                 }
             }
@@ -900,7 +959,7 @@ impl CollisionProjection {
             let result = contact(
                 &capsule_pose,
                 &capsule_shape,
-                &obstacle_pose,
+                &static_pose,
                 shape.as_ref(),
                 0.0,
             )
@@ -936,11 +995,11 @@ impl CollisionProjection {
         validate_character_query(probe, WorldVec::ZERO, reach)?;
         let ball_pose = Pose::translation(center.x, center.y, center.z);
         let ball = Ball::new(radius);
-        let obstacle_pose = identity();
+        let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let query_bounds = swept_capsule_bounds(probe, WorldVec::ZERO, reach);
         let mut best: Option<CharacterSurfaceContact> = None;
-        let mut keep = |source: CharacterCollisionSource, shape: &dyn Shape| {
-            let found = contact(&ball_pose, &ball, &obstacle_pose, shape, reach)
+        let mut keep = |source: CharacterCollisionSource, pose: &Pose, shape: &dyn Shape| {
+            let found = contact(&ball_pose, &ball, pose, shape, reach)
                 .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
             let Some(found) = found else {
                 return Ok(());
@@ -971,11 +1030,15 @@ impl CollisionProjection {
             Ok::<_, CharacterCollisionQueryError>(())
         };
         for (coord, collider) in self.character_candidates(query_bounds) {
-            if !character_query_may_intersect(query_bounds, collider.bounds) {
+            if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
                 continue;
             }
             for shape in collider.shapes() {
-                keep(CharacterCollisionSource::VoxelChunk(*coord), shape)?;
+                keep(
+                    CharacterCollisionSource::VoxelChunk(*coord),
+                    &obstacle_pose,
+                    shape,
+                )?;
             }
         }
         for (instance, asset, geometry_hash, shape, bounds) in self.static_meshes.character_shapes()
@@ -987,6 +1050,7 @@ impl CollisionProjection {
                         asset,
                         geometry_hash,
                     },
+                    &static_pose,
                     shape.as_ref(),
                 )?;
             }
@@ -1011,7 +1075,7 @@ impl CollisionProjection {
             stop_at_penetration: true,
             compute_impact_geometry_on_penetration: true,
         };
-        let obstacle_pose = identity();
+        let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let mut best = None;
         for (coord, collider) in &self.chunks {
             for shape in collider.shapes() {
@@ -1028,7 +1092,7 @@ impl CollisionProjection {
                 keep_nearest_character_hit(
                     &mut best,
                     CharacterCollisionSource::VoxelChunk(*coord),
-                    hit,
+                    placed(hit, &obstacle_pose),
                 );
             }
         }
@@ -1037,7 +1101,7 @@ impl CollisionProjection {
                 &moving_pose,
                 velocity,
                 &moving_shape,
-                &obstacle_pose,
+                &static_pose,
                 Vector::ZERO,
                 shape.as_ref(),
                 options,
@@ -1050,7 +1114,7 @@ impl CollisionProjection {
                     asset,
                     geometry_hash,
                 },
-                hit,
+                placed(hit, &static_pose),
             );
         }
         Ok(best)
@@ -1096,17 +1160,6 @@ impl CollisionProjection {
         self.static_meshes = source.static_meshes.clone();
     }
 
-    /// Copy the immutable static-mesh projection into another local coordinate
-    /// frame while preserving its authored revision and stable identities.
-    pub fn copy_translated_static_meshes_from(
-        &mut self,
-        source: &Self,
-        delta: WorldVec,
-    ) -> Result<(), StaticMeshCollisionError> {
-        self.static_meshes = source.static_meshes.translated(delta)?;
-        Ok(())
-    }
-
     /// Whether `chunk` currently has a collider in the projection.
     pub fn has_collider(&self, chunk: ChunkCoord) -> bool {
         self.chunks.contains_key(&chunk)
@@ -1131,6 +1184,7 @@ impl CollisionProjection {
         Self {
             grid: self.grid,
             world_offset: self.world_offset,
+            shape_shift: self.shape_shift,
             chunks: coords
                 .into_iter()
                 .filter_map(|coord| Some((coord, self.chunks.get(&coord)?.clone())))
@@ -1245,7 +1299,8 @@ impl CollisionProjection {
                             (low.x + high.x) * 0.5,
                             (low.y + high.y) * 0.5,
                             (low.z + high.z) * 0.5,
-                        ) + self.world_offset;
+                        ) + self.world_offset
+                            - self.shape_shift;
                         (
                             Pose::translation(center.x, center.y, center.z),
                             SharedShape::cuboid(
@@ -1263,7 +1318,7 @@ impl CollisionProjection {
             surface()
                 .filter(|surface| !surface.triangles.is_empty())
                 .and_then(|surface| {
-                    let offset = self.world_offset;
+                    let offset = self.world_offset - self.shape_shift;
                     let vertices = surface
                         .positions
                         .iter()
@@ -1405,7 +1460,7 @@ impl CollisionProjection {
     pub fn contains_point(&self, p: WorldPos) -> bool {
         let voxel = self.grid.world_to_voxel(p - self.world_offset);
         let chunk = self.grid.voxel_to_chunk(voxel);
-        let point = world_to_point(p);
+        let point = self.shape_point(p);
         if let Some(cubes) = self.chunks.get(&chunk).and_then(|c| c.cubes.as_ref()) {
             // Each part is already world-positioned; test against the part transforms.
             if cubes
@@ -1419,8 +1474,9 @@ impl CollisionProjection {
         self.surface_contains(chunk, point)
     }
 
-    /// Whether `point` lies behind the nearest reconstructed surface
-    /// triangle of its chunk and the chunks around it, within reach.
+    /// Whether `point` (in the shapes' frame) lies behind the nearest
+    /// reconstructed surface triangle of its chunk and the chunks around
+    /// it, within reach.
     fn surface_contains(&self, chunk: ChunkCoord, point: Vector) -> bool {
         let reach = self.grid.voxel_size() * SURFACE_CONTAINMENT_REACH_VOXELS;
         let mut nearest: Option<(Real, bool)> = None;
@@ -1490,7 +1546,10 @@ impl CollisionProjection {
         }
         let inv = 1.0 / len;
         let dir = WorldVec::new(ray.dir.x * inv, ray.dir.y * inv, ray.dir.z * inv);
-        let parry_ray = ParryRay::new(world_to_point(ray.origin), Vector::new(dir.x, dir.y, dir.z));
+        let parry_ray = ParryRay::new(
+            self.shape_point(ray.origin),
+            Vector::new(dir.x, dir.y, dir.z),
+        );
         let end = WorldPos::new(
             ray.origin.x + dir.x * max_distance,
             ray.origin.y + dir.y * max_distance,
@@ -1510,7 +1569,7 @@ impl CollisionProjection {
         });
         let mut best: Option<(Real, Vector, VoxelCoord)> = None;
         for (_, collider) in self.character_candidates(segment) {
-            if !character_query_may_intersect(segment, collider.bounds) {
+            if !character_query_may_intersect(segment, self.collider_bounds(collider)) {
                 continue;
             }
             if let Some((primitive, hit)) = collider.cubes.as_ref().and_then(|cubes| {
@@ -1692,12 +1751,12 @@ impl CollisionProjection {
     /// A box overlaps a chunk's solid when it meets a cuboid or surface
     /// triangle, or lies wholly behind a reconstructed surface.
     fn aabb_overlaps_chunks(&self, span: ChunkRegion, pose: &Pose, cuboid: &Cuboid) -> bool {
-        let id = identity();
+        let shapes = self.shape_pose();
         let mut surfaces = false;
         let mut overlaps = |collider: &ChunkCollider| {
             surfaces |= collider.surface.is_some();
             collider.shapes().any(|shape| {
-                intersection_test(pose, cuboid, &id, shape).is_ok_and(|hit| hit.intersecting)
+                intersection_test(pose, cuboid, &shapes, shape).is_ok_and(|hit| hit.intersecting)
             })
         };
         // A span covering more chunk cells than there are colliders is
@@ -1919,6 +1978,15 @@ fn validate_obstacle(obstacle: CharacterObstacle) -> Result<(), CharacterCollisi
     } else {
         Ok(())
     }
+}
+
+/// A cast hit on a shape translated by `pose`: parry gives the shape's
+/// witness in the shape's own frame.
+fn placed(hit: Option<ShapeCastHit>, pose: &Pose) -> Option<ShapeCastHit> {
+    hit.map(|mut hit| {
+        hit.witness2 += pose.translation;
+        hit
+    })
 }
 
 fn keep_nearest_character_hit(
@@ -2143,6 +2211,170 @@ mod tests {
                 max: VoxelCoord::new(1, 0, 0),
             }]
         );
+    }
+
+    #[test]
+    fn a_rebased_projection_keeps_its_shapes_and_answers_as_one_built_there() {
+        // A world-origin rebase 370 km along x: the voxels move by `delta`.
+        let delta = WorldVec::new(-370_000.0, 0.0, 16.0);
+        let at = |x: f64, y: f64, z: f64| WorldPos::new(x, y, z) + delta;
+        let coord = ChunkCoord::new(0, 0, 0);
+        let cubes: Vec<_> = (0..4)
+            .flat_map(|x| (0..2).flat_map(move |y| (0..3).map(move |z| VoxelCoord::new(x, y, z))))
+            .collect();
+        let surface = |offset: WorldVec| ChunkSurfaceCollider {
+            positions: [[0.0, 3.0, 0.0], [0.0, 3.0, 8.0], [8.0, 3.0, 0.0]]
+                .map(|p| [p[0] + offset.x, p[1] + offset.y, p[2] + offset.z])
+                .to_vec(),
+            triangles: vec![[0, 1, 2]],
+            owners: vec![VoxelBox::single(VoxelCoord::new(1, 2, 1))],
+        };
+        let ramp = || {
+            StaticMeshColliderAsset::new(
+                StaticMeshAssetId(3),
+                vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+                vec![[0, 1, 2]],
+            )
+            .unwrap()
+        };
+        let placed = |offset: WorldVec| StaticMeshColliderInstance {
+            id: StaticMeshInstanceId(9),
+            asset: StaticMeshAssetId(3),
+            transform: StaticMeshTransform {
+                translation: [5.0 + offset.x, offset.y, -1.0 + offset.z],
+                ..StaticMeshTransform::IDENTITY
+            },
+        };
+        let mut rebased = CollisionProjection::build(&VoxelWorld::new(spec()));
+        rebased.set_chunk_parts(coord, &cubes, 7, || Some(surface(WorldVec::ZERO)));
+        rebased
+            .replace_static_meshes([ramp()], [placed(WorldVec::ZERO)])
+            .unwrap();
+        let moved = spec().with_origin(WorldPos::new(delta.x, delta.y, delta.z));
+        let mut built = CollisionProjection::build(&VoxelWorld::new(moved));
+        built.set_chunk_parts(coord, &cubes, 7, || Some(surface(delta)));
+        built
+            .replace_static_meshes([ramp()], [placed(delta)])
+            .unwrap();
+        let shapes = rebased.chunks[&coord].cubes.clone().unwrap();
+        let version = rebased.version();
+        rebased.rebase(moved, delta).unwrap();
+        assert!(Arc::ptr_eq(
+            &shapes,
+            rebased.chunks[&coord].cubes.as_ref().unwrap()
+        ));
+        assert_eq!(rebased.version(), version);
+        // A chunk set after the rebase is built in the frame of the others.
+        let later = ChunkCoord::new(1, 0, 0);
+        let more = [VoxelCoord::new(8, 0, 0), VoxelCoord::new(9, 1, 0)];
+        rebased.set_chunk_parts(later, &more, 0, || None);
+        built.set_chunk_parts(later, &more, 0, || None);
+
+        let near = |a: WorldPos, b: WorldPos| (a - b).length() < 1.0e-6;
+        for (origin, direction) in [
+            (at(-2.0, 1.5, 2.5), WorldVec::new(1.0, 0.0, 0.0)),
+            (at(1.5, 5.0, 1.5), WorldVec::new(0.0, -1.0, 0.0)),
+            (at(8.5, 5.0, 0.5), WorldVec::new(0.0, -1.0, 0.0)),
+            (at(5.5, 3.0, -1.0), WorldVec::new(0.0, 0.0, 1.0)),
+            (at(20.0, 5.0, 0.0), WorldVec::new(0.0, -1.0, 0.0)),
+        ] {
+            let ray = Ray::new(origin, direction);
+            let (left, right) = (
+                rebased.raycast_world(ray, 10.0),
+                built.raycast_world(ray, 10.0),
+            );
+            assert_eq!(left.is_some(), right.is_some(), "{origin:?}");
+            if let (Some(left), Some(right)) = (left, right) {
+                assert!((left.distance() - right.distance()).abs() < 1.0e-6);
+            }
+            assert_eq!(
+                rebased.raycast(ray, 10.0).map(|hit| hit.voxel),
+                built.raycast(ray, 10.0).map(|hit| hit.voxel)
+            );
+        }
+        for center in [
+            at(1.5, 2.2, 1.5),
+            at(1.5, 1.0, 1.5),
+            at(5.5, 3.5, -1.0),
+            at(8.5, 1.4, 0.5),
+        ] {
+            let capsule = CharacterCapsule {
+                center,
+                half_height: 0.4,
+                radius: 0.3,
+            };
+            let down = WorldVec::new(0.0, -2.0, 0.0);
+            let (left, right) = (
+                rebased.cast_character_capsule(capsule, down, 0.01).unwrap(),
+                built.cast_character_capsule(capsule, down, 0.01).unwrap(),
+            );
+            assert_eq!(left.map(|hit| hit.source), right.map(|hit| hit.source));
+            if let (Some(left), Some(right)) = (left, right) {
+                assert!(near(left.point, right.point), "{left:?} {right:?}");
+                assert!((left.time_of_impact - right.time_of_impact).abs() < 1.0e-6);
+            }
+            let (left, right) = (
+                rebased.character_capsule_overlap(capsule).unwrap(),
+                built.character_capsule_overlap(capsule).unwrap(),
+            );
+            assert_eq!(left.map(|hit| hit.source), right.map(|hit| hit.source));
+            if let (Some(left), Some(right)) = (left, right) {
+                assert!(near(left.point, right.point), "{left:?} {right:?}");
+            }
+            assert_eq!(
+                rebased.character_capsule_intersects(capsule).unwrap(),
+                built.character_capsule_intersects(capsule).unwrap()
+            );
+            let (left, right) = (
+                rebased.nearest_character_surface(center, 0.3, 1.0).unwrap(),
+                built.nearest_character_surface(center, 0.3, 1.0).unwrap(),
+            );
+            assert_eq!(left.map(|hit| hit.source), right.map(|hit| hit.source));
+            if let (Some(left), Some(right)) = (left, right) {
+                assert!(near(left.point, right.point), "{left:?} {right:?}");
+            }
+            assert_eq!(rebased.contains_point(center), built.contains_point(center));
+            let (low, high) = (
+                center - WorldVec::new(0.2, 0.2, 0.2),
+                center + WorldVec::new(0.2, 0.2, 0.2),
+            );
+            assert_eq!(
+                rebased.aabb_overlaps_solid(low, high),
+                built.aabb_overlaps_solid(low, high)
+            );
+        }
+        let (low, high) = (at(-1.0, -1.0, -2.0), at(12.0, 4.0, 9.0));
+        let close = |left: &[[f64; 3]], right: &[[f64; 3]]| {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(a, b)| (0..3).all(|axis| (a[axis] - b[axis]).abs() < 1.0e-6))
+        };
+        let (left, right) = (
+            rebased.inspect_region(low, high, 1000),
+            built.inspect_region(low, high, 1000),
+        );
+        assert_eq!(left.len(), right.len());
+        for (left, right) in left.iter().zip(&right) {
+            assert_eq!(left.source, right.source);
+            assert!(close(&[left.min, left.max], &[right.min, right.max]));
+            assert!(close(&left.boxes.concat(), &right.boxes.concat()));
+            assert!(close(&left.triangles.concat(), &right.triangles.concat()));
+        }
+        let (left, right) = (
+            rebased.collision_parts(low, high, 100),
+            built.collision_parts(low, high, 100),
+        );
+        let corners = |parts: &CollisionParts| {
+            parts
+                .triangles
+                .iter()
+                .flat_map(|triangle| triangle.vertices)
+                .chain(parts.boxes.iter().flat_map(|part| [part.min, part.max]))
+                .collect::<Vec<_>>()
+        };
+        assert!(close(&corners(&left), &corners(&right)));
     }
 
     #[test]

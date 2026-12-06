@@ -232,8 +232,9 @@ pub struct VoxelMeshChunk {
     /// Voxels per axis: the chunk's box is `size * voxel_size` from its
     /// origin.
     pub size: [u32; 3],
-    /// The vertex and index streams are shared, so a presentation's mesh
-    /// payload holds them without copying.
+    /// The vertex and index streams, and every other stream, are shared, so
+    /// a presentation's mesh payload holds them without copying and a
+    /// world-origin rebase moves the chunk without copying them.
     pub positions: Arc<Vec<f32>>,
     pub normals: Arc<Vec<f32>>,
     /// From `origin_voxel`: each group's absolute tile coordinates add
@@ -241,30 +242,30 @@ pub struct VoxelMeshChunk {
     pub tile_coordinates: Arc<Vec<f32>>,
     /// Four terrain layer weights per vertex when the session has terrain
     /// layers (`svc_mesh::MeshPayload::layer_weights`); empty otherwise.
-    pub layer_weights: Vec<f32>,
+    pub layer_weights: Arc<Vec<f32>>,
     /// The layer each weight stands for when the session has more than four
     /// (`svc_mesh::MeshPayload::layer_palette`); empty otherwise.
-    pub layer_palette: Vec<u8>,
+    pub layer_palette: Arc<Vec<u8>>,
     /// One occlusion per vertex when the session has vertex occlusion
     /// (`svc_mesh::MeshPayload::occlusion`); empty otherwise.
-    pub occlusion: Vec<f32>,
+    pub occlusion: Arc<Vec<f32>>,
     /// The chunk's coarse signed distance field over its box
     /// (`svc_mesh::distance_field`, `FIELD_CELLS`³ bytes, x fastest); empty
     /// when the mesher made none.
-    pub distance_field: Vec<u8>,
+    pub distance_field: Arc<Vec<u8>>,
     /// Hash of `distance_field` alone: a neighbour's edit within the field's
     /// reach changes it without `content_hash`, and republishes the field
     /// alone.
     pub field_hash: u64,
     pub indices: Arc<Vec<u32>>,
-    pub groups: Vec<VoxelMeshGroup>,
+    pub groups: Arc<Vec<VoxelMeshGroup>>,
     /// The chunk-local storage index (x-fastest) of the voxel owning each
     /// triangle. Collision maps a reconstructed triangle to its voxel.
-    pub triangle_owners: Vec<u32>,
+    pub triangle_owners: Arc<Vec<u32>>,
     /// For each triangle, how many voxels along x, y and z its owners cover
     /// from its owner: a merged block face is owned by the voxels under it.
     /// Empty when every triangle has one owner.
-    pub triangle_owner_spans: Vec<[u32; 3]>,
+    pub triangle_owner_spans: Arc<Vec<[u32; 3]>>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
     pub vertices: u32,
@@ -1045,45 +1046,82 @@ impl VoxelCollisionScene {
         self.rebase_revision
     }
 
+    /// This scene in the frame of `target`. Nothing is remeshed or rebuilt:
+    /// the voxels, meshes and collision shapes are shared with this scene,
+    /// each chunk mesh is placed again, and the collision projection carries
+    /// the move ([`CollisionProjection::rebase`]), so the cost follows the
+    /// resident chunk count only through those placements.
     fn rebased_candidate(
         &self,
         target: WorldOrigin,
         rebase_revision: u64,
     ) -> Result<Self, CollisionSceneError> {
         let target_cell = target.cell();
-        let origin_world = WorldPos::new(
-            -(target_cell[0] as f64),
-            -(target_cell[1] as f64),
-            -(target_cell[2] as f64),
-        );
-        let voxel_world = self.voxel_world.clone().with_world_origin(origin_world);
-        let mut candidate = Self::build_from_voxel_world_at_revision(
-            self.voxel_size,
-            self.chunk_size,
-            voxel_world,
-            SceneBuildRevision {
-                source: self.source_revision,
-                world_origin: target,
-                rebase: rebase_revision,
-            },
-            self.mesh_options.clone(),
-        )?;
-        if !self.noncollidable_materials.is_empty() {
-            candidate.set_noncollidable_materials(self.noncollidable_materials.clone());
-        }
         let previous = self.world_origin.cell();
         let delta = WorldVec::new(
             (i128::from(previous[0]) - i128::from(target_cell[0])) as f64,
             (i128::from(previous[1]) - i128::from(target_cell[1])) as f64,
             (i128::from(previous[2]) - i128::from(target_cell[2])) as f64,
         );
+        let mut candidate = self.clone();
+        candidate.voxel_world = candidate.voxel_world.with_world_origin(WorldPos::new(
+            -(target_cell[0] as f64),
+            -(target_cell[1] as f64),
+            -(target_cell[2] as f64),
+        ));
+        let grid = candidate.voxel_world.grid();
         candidate
             .projection
-            .copy_translated_static_meshes_from(&self.projection, delta)
+            .rebase(grid, delta)
             .map_err(CollisionSceneError::StaticMeshRebase)?;
+        // Where a chunk's mesh goes in the new frame, as a build places it.
+        let placed = |mesh: &Arc<VoxelMeshChunk>| {
+            let origin = grid.voxel_min_world(VoxelCoord::new(
+                mesh.origin_voxel[0],
+                mesh.origin_voxel[1],
+                mesh.origin_voxel[2],
+            ));
+            Arc::new(VoxelMeshChunk {
+                translation: [origin.x as f32, origin.y as f32, origin.z as f32],
+                ..mesh.as_ref().clone()
+            })
+        };
+        candidate.mesh_chunks = self
+            .mesh_chunks
+            .iter()
+            .map(|(coordinate, mesh)| (*coordinate, placed(mesh)))
+            .collect();
+        if let Some(coarse) = &self.coarse_chunks {
+            candidate.coarse_chunks = Some(
+                coarse
+                    .iter()
+                    .map(|(coordinate, mesh)| (*coordinate, placed(mesh)))
+                    .collect(),
+            );
+        }
+        // Every mesh moved: readers compare them all, as after a build, and
+        // a deferred rebuild prepared in the old frame is stale.
+        candidate.mesh_update = VoxelChunkMeshUpdate {
+            source_revision: self.source_revision,
+            previous_mesh_state: None,
+            surface_mode: self.mesh_options.mode,
+            dirty_chunks: self
+                .mesh_chunks
+                .keys()
+                .map(|coordinate| coordinate.to_array())
+                .collect(),
+            rebuilt_chunks: 0,
+            reused_chunks: self.mesh_chunks.len(),
+            removed_chunks: 0,
+            mesh_microseconds: 0,
+            collider_microseconds: 0,
+        };
+        candidate.mesh_state = next_mesh_state();
+        candidate.mesh_history.clear();
+        candidate.mesh_history_chunks = 0;
+        candidate.synchronous_state = next_mesh_state();
         candidate.world_origin = target;
         candidate.rebase_revision = rebase_revision;
-        candidate.set_coarse_meshes(self.keeps_coarse_meshes());
         Ok(candidate)
     }
 
@@ -1690,10 +1728,10 @@ impl VoxelCollisionScene {
         // the voxels.
         for (coordinate, field) in rebuild.fields {
             if let Some(current) = self.mesh_chunks.get(&coordinate) {
-                if current.distance_field != field {
+                if *current.distance_field != field {
                     let mut chunk = current.as_ref().clone();
                     chunk.field_hash = field_hash(&field);
-                    chunk.distance_field = field;
+                    chunk.distance_field = Arc::new(field);
                     rebuild.meshes.insert(coordinate, Some(Arc::new(chunk)));
                 }
             }
@@ -2295,25 +2333,26 @@ fn voxel_mesh_chunk(
         positions: Arc::new(mesh.positions),
         normals: Arc::new(mesh.normals),
         tile_coordinates: Arc::new(mesh.tile_coordinates),
-        layer_weights: mesh.layer_weights,
-        layer_palette: mesh.layer_palette,
-        occlusion: mesh.occlusion,
-        distance_field,
+        layer_weights: Arc::new(mesh.layer_weights),
+        layer_palette: Arc::new(mesh.layer_palette),
+        occlusion: Arc::new(mesh.occlusion),
+        distance_field: Arc::new(distance_field),
         indices: Arc::new(mesh.indices),
-        groups: mesh
-            .groups
-            .into_iter()
-            .map(|group| VoxelMeshGroup {
-                state: group.state,
-                material_slot: group.material_slot,
-                direction: group.direction,
-                surface_mode: group.surface_mode,
-                start: group.start,
-                count: group.count,
-            })
-            .collect(),
-        triangle_owners,
-        triangle_owner_spans: mesh.triangle_owner_spans,
+        groups: Arc::new(
+            mesh.groups
+                .into_iter()
+                .map(|group| VoxelMeshGroup {
+                    state: group.state,
+                    material_slot: group.material_slot,
+                    direction: group.direction,
+                    surface_mode: group.surface_mode,
+                    start: group.start,
+                    count: group.count,
+                })
+                .collect(),
+        ),
+        triangle_owners: Arc::new(triangle_owners),
+        triangle_owner_spans: Arc::new(mesh.triangle_owner_spans),
         bounds_min: mesh.bounds.min,
         bounds_max: mesh.bounds.max,
         vertices: mesh.stats.vertices,
@@ -2334,11 +2373,11 @@ pub(crate) fn refresh_distance_field(
     enabled: bool,
 ) -> Option<VoxelMeshChunk> {
     let data = distance_field_data(world, coordinate, enabled)?;
-    if data == retained.distance_field {
+    if data == *retained.distance_field {
         return None;
     }
     let mut chunk = retained.clone();
-    chunk.distance_field = data;
+    chunk.distance_field = Arc::new(data);
     chunk.field_hash = field_hash(&chunk.distance_field);
     Some(chunk)
 }

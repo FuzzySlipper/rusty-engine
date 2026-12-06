@@ -861,7 +861,7 @@ impl RuntimeVoxelScenePresentationBridge {
             }
         }
         keys.extend(presentation.face_materials.keys().copied());
-        for group in scene.mesh_chunks().flat_map(|chunk| &chunk.groups) {
+        for group in scene.mesh_chunks().flat_map(|chunk| chunk.groups.iter()) {
             if let Some(direction) = group.direction {
                 keys.insert((group.material_slot, group.state >> 2, direction));
             }
@@ -3713,95 +3713,11 @@ mod tests {
             },
             ABI_OK
         );
-        let height = |x: i64, z: i64| {
-            20.0 + 6.0 * (x as f64 / 13.0).sin()
-                + 5.0 * (z as f64 / 17.0).cos()
-                + 2.0 * ((x + 2 * z) as f64 / 5.0).sin()
-        };
         let apply = |spatial: &mut RuntimeSpatialBridge,
                      admitted: &[[i64; 3]],
                      evicted: &[[i64; 3]],
                      deferred: bool| {
-            let volume = (EDGE * EDGE * EDGE) as u32;
-            let mut slots = Vec::new();
-            let mut densities = Vec::new();
-            let mut operations = Vec::new();
-            for chunk in admitted {
-                let offset = slots.len() as u32;
-                for z in 0..EDGE {
-                    for y in 0..EDGE {
-                        for x in 0..EDGE {
-                            let (wx, wy, wz) = (
-                                chunk[0] * EDGE + x,
-                                chunk[1] * EDGE + y,
-                                chunk[2] * EDGE + z,
-                            );
-                            let h = height(wx, wz);
-                            let d = wy as f64 + 0.5 - h;
-                            slots.push(if d < 0.0 {
-                                if d > -1.5 {
-                                    2
-                                } else {
-                                    1
-                                }
-                            } else {
-                                0
-                            });
-                            densities.push(d.abs().min(4.0) as f32);
-                        }
-                    }
-                }
-                operations.push(NativeVoxelResidencyOperation {
-                    kind: NativeVoxelResidencyOperationKind::Admit,
-                    chunk: NativeVoxelChunkIdentity {
-                        x: chunk[0],
-                        y: chunk[1],
-                        z: chunk[2],
-                    },
-                    material_offset: offset,
-                    material_count: volume,
-                    density_offset: offset,
-                    density_count: volume,
-                });
-            }
-            for chunk in evicted {
-                operations.push(NativeVoxelResidencyOperation {
-                    kind: NativeVoxelResidencyOperationKind::Evict,
-                    chunk: NativeVoxelChunkIdentity {
-                        x: chunk[0],
-                        y: chunk[1],
-                        z: chunk[2],
-                    },
-                    ..Default::default()
-                });
-            }
-            let voxel = crate::voxel::api(spatial);
-            let mut receipt = NativeVoxelResidencyReceipt::default();
-            let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
-            let started = Instant::now();
-            assert_eq!(
-                unsafe {
-                    (voxel.apply_residency)(
-                        voxel.context,
-                        &NativeVoxelResidencyTransaction {
-                            states: std::ptr::null(),
-                            states_len: 0,
-                            session,
-                            operations: operations.as_ptr(),
-                            operations_len: operations.len(),
-                            material_slots: slots.as_ptr(),
-                            material_slots_len: slots.len(),
-                            densities: densities.as_ptr(),
-                            densities_len: densities.len(),
-                            deferred,
-                        },
-                        &mut receipt,
-                        &mut error,
-                    )
-                },
-                ABI_OK
-            );
-            (started.elapsed().as_secs_f64() * 1e3, receipt)
+            apply_probe_residency(spatial, session, admitted, evicted, deferred)
         };
         // The initial ring, synchronously.
         let mut all = Vec::new();
@@ -3967,5 +3883,326 @@ mod tests {
             );
             eprintln!("{name:8} median={median:.2} p95={p95:.2} max={max:.2}");
         }
+    }
+
+    /// A cost probe, not a check: a world-origin rebase 370 km away (the
+    /// product's `Prepare` with one root, then `Commit`) over about 2,600
+    /// resident dual-contoured 16³ chunks drawn coarse beyond 48 m, and the
+    /// updates after it, one a 60 Hz frame. The last rebase commits with a
+    /// deferred residency change still building.
+    #[test]
+    #[ignore]
+    fn world_origin_rebase_cost() {
+        const EDGE: i64 = 16;
+        const SIDE: i64 = 36;
+        const HIGH: i64 = 2;
+        const COARSE_DISTANCE: f64 = 48.0;
+        // Metres, in whole cells: CraftSurvive's far teleport.
+        const FAR: i64 = 370_000;
+        const REBASES: usize = 4;
+        const UPDATES_AFTER: usize = 6;
+        let mut spatial = RuntimeSpatialBridge::new();
+        let spatial_api = crate::spatial::api(&mut spatial);
+        let mut session = NativeSpatialSessionHandle::default();
+        assert_eq!(
+            unsafe {
+                (spatial_api.create_session)(
+                    spatial_api.context,
+                    NativeSpatialSessionConfig {
+                        collision_voxel_size: 1.0,
+                        collision_chunk_size: EDGE as u32,
+                        voxel_surface_mode: NativeVoxelSurfaceMode::DualContouring,
+                    },
+                    &mut session,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        let mut all = Vec::new();
+        for x in 0..SIDE {
+            for z in 0..SIDE {
+                for y in 0..HIGH {
+                    all.push([x, y, z]);
+                }
+            }
+        }
+        let started = Instant::now();
+        apply_probe_residency(&mut spatial, session, &all, &[], false);
+        eprintln!(
+            "initial admit {} chunks: {:.1} ms",
+            all.len(),
+            started.elapsed().as_secs_f64() * 1e3
+        );
+
+        let mut appearance =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        appearance.begin_call();
+        let stone = material(&mut appearance);
+        let grass = material_with_color(
+            &mut appearance,
+            NativeColor {
+                r: 0.2,
+                g: 0.6,
+                b: 0.2,
+                a: 1.0,
+            },
+        );
+        let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
+        bridge.bind_appearance(&mut appearance);
+        bridge.bind_spatial(&mut spatial);
+        bridge.begin_call();
+        let bindings = [
+            NativeVoxelSceneMaterialBinding {
+                material_slot: 1,
+                material: stone,
+            },
+            NativeVoxelSceneMaterialBinding {
+                material_slot: 2,
+                material: grass,
+            },
+        ];
+        let presentation = bridge
+            .project_scene(NativeProjectVoxelSceneRequest {
+                session,
+                materials: bindings.as_ptr(),
+                materials_len: bindings.len(),
+            })
+            .unwrap();
+        bridge
+            .set_level_of_detail(NativeVoxelSceneLevelOfDetailRequest {
+                presentation,
+                coarse_distance: COARSE_DISTANCE,
+            })
+            .unwrap();
+        // The viewer stands at the middle of the terrain in the frame of the
+        // origin at `origin_x`.
+        let viewer = |origin_x: i64| {
+            standing([
+                (SIDE / 2 * EDGE - origin_x) as f64,
+                30.0,
+                (SIDE / 2 * EDGE) as f64,
+            ])
+        };
+        let mut call = bridge.take_staged_call().unwrap();
+        bridge.settle_level_of_detail(&mut call, viewer(0)).unwrap();
+        bridge.commit_call(call);
+        for _ in 0..4 {
+            spatial.settle_deferred_residency();
+            bridge.begin_call();
+            bridge.refresh(presentation).unwrap();
+            let mut call = bridge.take_staged_call().unwrap();
+            bridge.settle_level_of_detail(&mut call, viewer(0)).unwrap();
+            bridge.commit_call(call);
+        }
+
+        let world_origin = crate::world_origin::api(&mut spatial);
+        let mut origin_x = 0;
+        let mut pending = 0;
+        for rebase in 0..REBASES {
+            // Away and back: every rebase moves the origin 370 km.
+            let target = if origin_x == 0 { FAR } else { 0 };
+            if rebase + 1 == REBASES {
+                // A residency change still building when the rebase commits.
+                let admitted: Vec<_> = (0..8).map(|z| [SIDE + pending, 0, z]).collect();
+                pending += 1;
+                apply_probe_residency(&mut spatial, session, &admitted, &[], true);
+            }
+            let rows = [NativeWorldOriginEntityRow {
+                entity_id: 1,
+                local_transform: NativeTransform {
+                    translation: NativeVec3 {
+                        x: 0.0,
+                        y: 30.0,
+                        z: 0.0,
+                    },
+                    rotation: NativeQuat {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 1.0,
+                    },
+                    scale: NativeVec3 {
+                        x: 1.0,
+                        y: 1.0,
+                        z: 1.0,
+                    },
+                },
+                global_position: NativeWorldOriginGlobalPosition {
+                    cell_x: target,
+                    cell_y: 30,
+                    ..Default::default()
+                },
+            }];
+            let t0 = Instant::now();
+            let mut prepared = NativeWorldOriginPreparedHandle::default();
+            assert_eq!(
+                unsafe {
+                    (world_origin.prepare)(
+                        world_origin.context,
+                        &NativeWorldOriginPrepareRequest {
+                            session,
+                            target_cell_x: target,
+                            target_cell_y: 0,
+                            target_cell_z: 0,
+                            entities: rows.as_ptr(),
+                            entities_len: rows.len(),
+                            exclude_outside_envelope: false,
+                        },
+                        &mut prepared,
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+            let prepare_ms = t0.elapsed().as_secs_f64() * 1e3;
+            let t1 = Instant::now();
+            let mut receipt = NativeWorldOriginCommitReceipt::default();
+            assert_eq!(
+                unsafe {
+                    (world_origin.commit)(
+                        world_origin.context,
+                        NativeWorldOriginCommitRequest { prepared },
+                        &mut receipt,
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+            let commit_ms = t1.elapsed().as_secs_f64() * 1e3;
+            assert_eq!(receipt.origin_after_cell_x, target);
+            origin_x = target;
+            eprintln!("rebase {rebase} to x={target}: prepare={prepare_ms:.2} ms commit={commit_ms:.2} ms");
+            let mut last_update = Instant::now();
+            for update in 0..UPDATES_AFTER {
+                let frame = std::time::Duration::from_micros(16_667);
+                if let Some(rest) = frame.checked_sub(Instant::now() - last_update) {
+                    std::thread::sleep(rest);
+                }
+                last_update = Instant::now();
+                let t0 = Instant::now();
+                spatial.settle_deferred_residency();
+                let settle = t0.elapsed().as_secs_f64() * 1e3;
+                bridge.begin_call();
+                let t1 = Instant::now();
+                let readout = bridge.refresh(presentation).unwrap();
+                let refresh = t1.elapsed().as_secs_f64() * 1e3;
+                let t2 = Instant::now();
+                let mut call = bridge.take_staged_call().unwrap();
+                bridge
+                    .settle_level_of_detail(&mut call, viewer(origin_x))
+                    .unwrap();
+                let lod = t2.elapsed().as_secs_f64() * 1e3;
+                let ops: usize = call.frames.iter().map(|f| f.ops.len()).sum();
+                bridge.commit_call(call);
+                eprintln!(
+                    "  after {update}: settle={settle:.2} refresh={refresh:.2} lod={lod:.2} ops={ops} chunks={} published={} coarse={}",
+                    readout.chunk_count,
+                    readout.published_mesh_count,
+                    readout.coarse_chunk_count,
+                );
+            }
+        }
+    }
+
+    /// The probes' terrain: rolling hills of stone under a grass skin, with
+    /// densities for a reconstructed surface.
+    fn probe_terrain_height(x: i64, z: i64) -> f64 {
+        20.0 + 6.0 * (x as f64 / 13.0).sin()
+            + 5.0 * (z as f64 / 17.0).cos()
+            + 2.0 * ((x + 2 * z) as f64 / 5.0).sin()
+    }
+
+    /// Admit the probe terrain's `admitted` chunks and evict `evicted` in one
+    /// residency transaction; the call's milliseconds and its receipt.
+    fn apply_probe_residency(
+        spatial: &mut RuntimeSpatialBridge,
+        session: NativeSpatialSessionHandle,
+        admitted: &[[i64; 3]],
+        evicted: &[[i64; 3]],
+        deferred: bool,
+    ) -> (f64, NativeVoxelResidencyReceipt) {
+        const EDGE: i64 = 16;
+        let height = probe_terrain_height;
+        let volume = (EDGE * EDGE * EDGE) as u32;
+        let mut slots = Vec::new();
+        let mut densities = Vec::new();
+        let mut operations = Vec::new();
+        for chunk in admitted {
+            let offset = slots.len() as u32;
+            for z in 0..EDGE {
+                for y in 0..EDGE {
+                    for x in 0..EDGE {
+                        let (wx, wy, wz) = (
+                            chunk[0] * EDGE + x,
+                            chunk[1] * EDGE + y,
+                            chunk[2] * EDGE + z,
+                        );
+                        let h = height(wx, wz);
+                        let d = wy as f64 + 0.5 - h;
+                        slots.push(if d < 0.0 {
+                            if d > -1.5 {
+                                2
+                            } else {
+                                1
+                            }
+                        } else {
+                            0
+                        });
+                        densities.push(d.abs().min(4.0) as f32);
+                    }
+                }
+            }
+            operations.push(NativeVoxelResidencyOperation {
+                kind: NativeVoxelResidencyOperationKind::Admit,
+                chunk: NativeVoxelChunkIdentity {
+                    x: chunk[0],
+                    y: chunk[1],
+                    z: chunk[2],
+                },
+                material_offset: offset,
+                material_count: volume,
+                density_offset: offset,
+                density_count: volume,
+            });
+        }
+        for chunk in evicted {
+            operations.push(NativeVoxelResidencyOperation {
+                kind: NativeVoxelResidencyOperationKind::Evict,
+                chunk: NativeVoxelChunkIdentity {
+                    x: chunk[0],
+                    y: chunk[1],
+                    z: chunk[2],
+                },
+                ..Default::default()
+            });
+        }
+        let voxel = crate::voxel::api(spatial);
+        let mut receipt = NativeVoxelResidencyReceipt::default();
+        let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
+        let started = Instant::now();
+        assert_eq!(
+            unsafe {
+                (voxel.apply_residency)(
+                    voxel.context,
+                    &NativeVoxelResidencyTransaction {
+                        states: std::ptr::null(),
+                        states_len: 0,
+                        session,
+                        operations: operations.as_ptr(),
+                        operations_len: operations.len(),
+                        material_slots: slots.as_ptr(),
+                        material_slots_len: slots.len(),
+                        densities: densities.as_ptr(),
+                        densities_len: densities.len(),
+                        deferred,
+                    },
+                    &mut receipt,
+                    &mut error,
+                )
+            },
+            ABI_OK
+        );
+        (started.elapsed().as_secs_f64() * 1e3, receipt)
     }
 }

@@ -296,7 +296,7 @@ impl DynamicsSolver {
     ) -> DynamicsEnvironmentReceipt {
         let mut receipt = DynamicsEnvironmentReceipt::default();
         let mut next = BTreeMap::new();
-        for shape in projection.dynamics_shapes() {
+        for (shape, at) in projection.dynamics_shapes() {
             let key = shape_key(&shape);
             if next.contains_key(&key) {
                 continue;
@@ -304,12 +304,19 @@ impl DynamicsSolver {
             let entry = match self.environment.remove(&key) {
                 Some(entry) => {
                     receipt.retained += 1;
+                    // A world-origin rebase keeps the shapes and moves them.
+                    if let Some(collider) = self.world.colliders.get_mut(entry.1) {
+                        if collider.translation() != at {
+                            collider.set_translation(at);
+                        }
+                    }
                     entry
                 }
                 None => {
                     receipt.inserted += 1;
                     let collider = self.world.insert_collider(
                         ColliderBuilder::new(shape.clone())
+                            .translation(at)
                             // Fixed terrain contributes no dynamic mass. Avoid
                             // walking every voxel child to derive its inertia.
                             .mass_properties(MassProperties::default())
@@ -1324,18 +1331,25 @@ fn dynamic_id(user_data: u128) -> Option<DynamicsBodyId> {
 }
 
 impl CollisionProjection {
-    fn dynamics_shapes(&self) -> Vec<SharedShape> {
+    /// Each static shape and where it sits.
+    fn dynamics_shapes(&self) -> Vec<(SharedShape, Vector)> {
         let mut shapes =
             Vec::with_capacity(self.chunks.len() + self.static_meshes.instance_count());
+        let at = self.shape_pose().translation;
         for chunk in self.chunks.values() {
             if let Some(cubes) = &chunk.cubes {
-                shapes.push(SharedShape(cubes.clone()));
+                shapes.push((SharedShape(cubes.clone()), at));
             }
             if let Some(surface) = &chunk.surface {
-                shapes.push(SharedShape(surface.shape.clone()));
+                shapes.push((SharedShape(surface.shape.clone()), at));
             }
         }
-        shapes.extend(self.static_meshes.dynamics_shapes());
+        let at = self.static_meshes.shape_pose().translation;
+        shapes.extend(
+            self.static_meshes
+                .dynamics_shapes()
+                .map(|shape| (shape, at)),
+        );
         shapes
     }
 }
@@ -2149,6 +2163,36 @@ mod tests {
         settle(&mut solver, 30);
         assert!(output(&solver, 1).sleeping);
         assert!(output(&solver, 2).translation[1] < -0.5);
+    }
+
+    #[test]
+    fn a_rebased_environment_keeps_its_colliders_and_moves_them() {
+        let world = floor_world(&[0, 1]);
+        let mut projection = CollisionProjection::build(&world);
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        assert_eq!(solver.bind_environment(&projection).inserted, 2);
+        // The origin moves 370 km; the floor and a ball over it with it.
+        let delta = [-370_000.0, 0.0, 16.0];
+        let moved = core_space::WorldVec::new(delta[0], delta[1], delta[2]);
+        projection
+            .rebase(
+                spec().with_origin(core_space::WorldPos::new(delta[0], delta[1], delta[2])),
+                moved,
+            )
+            .unwrap();
+        let rebound = solver.bind_environment(&projection);
+        assert_eq!(
+            (rebound.retained, rebound.inserted, rebound.removed),
+            (2, 0, 0)
+        );
+        let mut ball = body();
+        ball.translation = [12.0 + delta[0], 1.5, 4.0 + delta[2]];
+        ball.gravity_scale = 1.0;
+        solver.insert_body(ball).unwrap();
+        settle(&mut solver, 180);
+        let rest = output(&solver, ball.id.0).translation;
+        assert!(output(&solver, ball.id.0).sleeping);
+        assert!((rest[1] - 0.5).abs() < 0.05, "rests on the floor: {rest:?}");
     }
 
     #[test]

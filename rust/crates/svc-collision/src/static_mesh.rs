@@ -129,10 +129,13 @@ struct PreparedInstance {
 }
 
 impl PreparedInstance {
+    /// Bake an instance's triangles where `transform` places them, less
+    /// `shift` (the projection's [`StaticMeshCollisionProjection::shape_pose`]).
     fn bake(
         id: StaticMeshInstanceId,
         asset: &StaticMeshColliderAsset,
         transform: StaticMeshTransform,
+        shift: Vector,
     ) -> Result<Self, StaticMeshCollisionError> {
         validate_transform(transform)?;
         let vertices = asset
@@ -140,7 +143,7 @@ impl PreparedInstance {
             .iter()
             .copied()
             .map(|position| transform_position(position, transform))
-            .map(|position| Vector::new(position[0], position[1], position[2]))
+            .map(|position| Vector::new(position[0], position[1], position[2]) - shift)
             .collect();
         let shape = SharedShape::trimesh(vertices, asset.triangles.clone())
             .map_err(|_| StaticMeshCollisionError::InvalidTriangleMesh)?;
@@ -162,6 +165,8 @@ impl PreparedInstance {
 pub struct StaticMeshResidencyPlan {
     /// The projection's revision the plan was checked against.
     revision_before: u64,
+    /// The projection's shift then: its instances bake in that frame.
+    shift: Vector,
     admitted: BTreeMap<StaticMeshAssetId, Arc<StaticMeshColliderAsset>>,
     removed_assets: BTreeSet<StaticMeshAssetId>,
     removed_instances: BTreeSet<StaticMeshInstanceId>,
@@ -185,7 +190,7 @@ impl StaticMeshResidencyPlan {
         &self,
         progress: &AtomicUsize,
     ) -> Result<StaticMeshBaked, StaticMeshCollisionError> {
-        bake_all(&self.bakes, progress).map(StaticMeshBaked)
+        bake_all(&self.bakes, self.shift, progress).map(StaticMeshBaked)
     }
 }
 
@@ -199,6 +204,7 @@ fn bake_all(
         Arc<StaticMeshColliderAsset>,
         StaticMeshTransform,
     )],
+    shift: Vector,
     progress: &AtomicUsize,
 ) -> Result<Vec<(StaticMeshInstanceId, PreparedInstance)>, StaticMeshCollisionError> {
     let bake = |(id, asset, transform): &(
@@ -206,7 +212,7 @@ fn bake_all(
         Arc<StaticMeshColliderAsset>,
         StaticMeshTransform,
     )| {
-        let baked = PreparedInstance::bake(*id, asset, *transform);
+        let baked = PreparedInstance::bake(*id, asset, *transform, shift);
         progress.fetch_add(1, Ordering::Relaxed);
         baked.map(|baked| (*id, baked))
     };
@@ -261,6 +267,10 @@ pub struct StaticMeshCollisionProjection {
     /// Order-independent sum of every asset and posed instance contribution,
     /// maintained by each change so identity reads stay O(moving).
     topology: u64,
+    /// Translation from the frame the instances' shapes and bounds were
+    /// baked in to the frame of their transforms: a world-origin rebase adds
+    /// to it and keeps the shapes ([`Self::rebase`]).
+    shift: Vector,
 }
 
 impl StaticMeshCollisionProjection {
@@ -281,12 +291,23 @@ impl StaticMeshCollisionProjection {
                 instance.asset,
                 instance.geometry_hash,
                 &instance.shape,
-                instance.bounds,
+                self.frame_bounds(instance),
             )
         })
     }
 
-    /// One instance's baked world-space shape.
+    /// Where the baked shapes sit in the frame of the instances' transforms.
+    pub(crate) fn shape_pose(&self) -> Pose {
+        Pose::from_translation(self.shift)
+    }
+
+    /// An instance's cached bounds in the frame of its transform.
+    fn frame_bounds(&self, instance: &PreparedInstance) -> Option<WorldAabb> {
+        let shift = WorldVec::new(self.shift.x, self.shift.y, self.shift.z);
+        instance.bounds.map(|bounds| bounds.shifted(shift))
+    }
+
+    /// One instance's baked shape, in the frame [`Self::shape_pose`] places.
     pub(crate) fn instance_shape(&self, id: StaticMeshInstanceId) -> &SharedShape {
         &self.instances[&id].shape
     }
@@ -341,7 +362,7 @@ impl StaticMeshCollisionProjection {
             (
                 *id,
                 instance.posed_topology,
-                instance.bounds.map(|bounds| {
+                self.frame_bounds(instance).map(|bounds| {
                     let (min, max) = bounds.corners();
                     ([min.x, min.y, min.z], [max.x, max.y, max.z])
                 }),
@@ -349,40 +370,27 @@ impl StaticMeshCollisionProjection {
         })
     }
 
-    /// Every instance moved by `delta`; their triangles are rebaked.
-    pub(crate) fn translated(&self, delta: WorldVec) -> Result<Self, StaticMeshCollisionError> {
+    /// Move every instance by `delta`, as a world-origin rebase moves the
+    /// frame: their transforms and identities change, and their baked
+    /// triangles stay, placed by the shift ([`Self::shape_pose`]).
+    pub(crate) fn rebase(&mut self, delta: WorldVec) -> Result<(), StaticMeshCollisionError> {
         if ![delta.x, delta.y, delta.z].into_iter().all(f64::is_finite) {
             return Err(StaticMeshCollisionError::InvalidTransform);
         }
-        let mut candidate = Self {
-            assets: self.assets.clone(),
-            instances: BTreeMap::new(),
-            revision: self.revision,
-            topology: self.topology,
-        };
-        let bakes: Vec<_> = self
-            .instances
-            .iter()
-            .map(|(id, instance)| {
-                let mut transform = instance.transform;
-                transform.translation[0] += delta.x;
-                transform.translation[1] += delta.y;
-                transform.translation[2] += delta.z;
-                (
-                    *id,
-                    Arc::clone(&self.assets[&instance.asset].asset),
-                    transform,
-                )
-            })
-            .collect();
-        for (id, moved) in bake_all(&bakes, &AtomicUsize::new(0))? {
-            candidate.topology = candidate
+        for (id, instance) in &mut self.instances {
+            let asset = &self.assets[&instance.asset].asset;
+            instance.transform.translation[0] += delta.x;
+            instance.transform.translation[1] += delta.y;
+            instance.transform.translation[2] += delta.z;
+            let posed = instance_topology(*id, asset, instance.transform, true);
+            self.topology = self
                 .topology
-                .wrapping_sub(self.instances[&id].posed_topology)
-                .wrapping_add(moved.posed_topology);
-            candidate.instances.insert(id, moved);
+                .wrapping_sub(instance.posed_topology)
+                .wrapping_add(posed);
+            instance.posed_topology = posed;
         }
-        Ok(candidate)
+        self.shift += Vector::new(delta.x, delta.y, delta.z);
+        Ok(())
     }
 
     pub fn asset_count(&self) -> usize {
@@ -532,6 +540,7 @@ impl StaticMeshCollisionProjection {
         }
         Ok(StaticMeshResidencyPlan {
             revision_before: self.revision,
+            shift: self.shift,
             admitted,
             removed_assets,
             removed_instances,
@@ -546,7 +555,8 @@ impl StaticMeshCollisionProjection {
         plan: StaticMeshResidencyPlan,
         baked: StaticMeshBaked,
     ) -> Result<StaticMeshCollisionReceipt, StaticMeshCollisionError> {
-        if plan.revision_before != self.revision {
+        // A plan baked before a rebase baked in the frame it left.
+        if plan.revision_before != self.revision || plan.shift != self.shift {
             return Err(StaticMeshCollisionError::Superseded);
         }
         let revision_before = self.revision;
@@ -616,13 +626,13 @@ impl StaticMeshCollisionProjection {
             world_to_point(ray.origin),
             Vector::new(direction.x, direction.y, direction.z),
         );
-        let pose = identity();
+        let pose = self.shape_pose();
         let mut best = None;
         for (instance_id, instance) in &self.instances {
             // An instance whose bounds the segment misses has no triangle it
             // meets, so its mesh is not descended.
-            if instance
-                .bounds
+            if self
+                .frame_bounds(instance)
                 .is_some_and(|bounds| !segment_meets(bounds, ray.origin, direction, max_distance))
             {
                 continue;
@@ -674,7 +684,8 @@ impl StaticMeshCollisionProjection {
         }
         let inv = 1.0 / len;
         let direction = WorldVec::new(ray.dir.x * inv, ray.dir.y * inv, ray.dir.z * inv);
-        let origin = world_to_point(ray.origin);
+        // The triangles stay where they were baked: the ray goes there.
+        let origin = world_to_point(ray.origin) - self.shift;
         let dir = Vector::new(direction.x, direction.y, direction.z);
         let parry_ray = ParryRay::new(origin, dir);
         // A frame across the ray, the same for every triangle and for the
@@ -701,8 +712,8 @@ impl StaticMeshCollisionProjection {
             [offset.dot(across), offset.dot(up)]
         };
         for instance in self.instances.values() {
-            if instance
-                .bounds
+            if self
+                .frame_bounds(instance)
                 .is_some_and(|bounds| !segment_meets(bounds, ray.origin, direction, max_distance))
             {
                 continue;
@@ -757,10 +768,10 @@ impl StaticMeshCollisionProjection {
 
     pub fn aabb_overlaps(&self, min: WorldPos, max: WorldPos) -> bool {
         let (pose, cuboid) = query_cuboid(min, max);
-        let collider_pose = identity();
+        let collider_pose = self.shape_pose();
         let query = span(min, max, WorldVec::new(0.0, 0.0, 0.0));
         self.instances.values().any(|instance| {
-            may_meet(query, instance.bounds)
+            may_meet(query, self.frame_bounds(instance))
                 && intersection_test(&pose, &cuboid, &collider_pose, instance.shape.as_ref())
                     .is_ok_and(|hit| hit.intersecting)
         })
@@ -775,10 +786,10 @@ impl StaticMeshCollisionProjection {
         }
         let (pose, cuboid) = query_cuboid(min, max);
         let velocity = Vector::new(translation.x, translation.y, translation.z);
-        let collider_pose = identity();
+        let collider_pose = self.shape_pose();
         let query = span(min, max, translation);
         self.instances.values().any(|instance| {
-            may_meet(query, instance.bounds)
+            may_meet(query, self.frame_bounds(instance))
                 && cast_shapes(
                     &pose,
                     velocity,
@@ -1142,9 +1153,8 @@ mod tests {
             .apply_residency([], [], [StaticMeshAssetId(7)], [StaticMeshInstanceId(11)])
             .unwrap();
         assert_eq!(projection.asset_count(), 1);
-        let shifted = projection
-            .translated(WorldVec::new(-10.0, 0.0, 0.0))
-            .unwrap();
+        let mut shifted = projection.clone();
+        shifted.rebase(WorldVec::new(-10.0, 0.0, 0.0)).unwrap();
         let hit = shifted
             .raycast(
                 Ray::new(WorldPos::new(1.0, 3.0, 0.0), WorldVec::new(0.0, -1.0, 0.0)),
@@ -1152,6 +1162,80 @@ mod tests {
             )
             .unwrap();
         assert_eq!(hit.instance, StaticMeshInstanceId(12));
+    }
+
+    #[test]
+    fn a_rebase_moves_instances_without_rebaking_them() {
+        let instance = |id, x| StaticMeshColliderInstance {
+            id: StaticMeshInstanceId(id),
+            asset: StaticMeshAssetId(7),
+            transform: StaticMeshTransform {
+                translation: [x, 0.0, 0.0],
+                ..StaticMeshTransform::IDENTITY
+            },
+        };
+        let mut projection = StaticMeshCollisionProjection::default();
+        projection
+            .replace_all([ramp()], [instance(1, 0.0), instance(2, 4.0)])
+            .unwrap();
+        let shape = projection.instances[&StaticMeshInstanceId(1)].shape.clone();
+        let revision = projection.revision();
+        projection.rebase(WorldVec::new(-100.0, 0.0, 0.0)).unwrap();
+        assert!(Arc::ptr_eq(
+            &shape.0,
+            &projection.instances[&StaticMeshInstanceId(1)].shape.0
+        ));
+        assert_eq!(projection.revision(), revision);
+        // Placed after the rebase, a third bakes into the same frame; the
+        // two moved ones, given again where they now are, are unchanged.
+        let receipt = projection
+            .apply_residency(
+                [],
+                [instance(1, -100.0), instance(2, -96.0), instance(3, -92.0)],
+                [],
+                [],
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &shape.0,
+            &projection.instances[&StaticMeshInstanceId(1)].shape.0
+        ));
+        // It answers as one built where they now are.
+        let mut built = StaticMeshCollisionProjection::default();
+        let direct = built
+            .replace_all(
+                [ramp()],
+                [instance(1, -100.0), instance(2, -96.0), instance(3, -92.0)],
+            )
+            .unwrap();
+        assert_eq!(receipt.projection_hash, direct.projection_hash);
+        let down = |x| Ray::new(WorldPos::new(x, 3.0, 0.0), WorldVec::new(0.0, -1.0, 0.0));
+        for x in [-99.0, -95.5, -91.0, -90.0, 1.0] {
+            let found = |projection: &StaticMeshCollisionProjection| {
+                projection
+                    .raycast(down(x), 10.0)
+                    .map(|hit| (hit.instance, hit.point, hit.distance))
+            };
+            assert_eq!(found(&projection), found(&built), "ray down at {x}");
+        }
+        assert_eq!(
+            projection.instance_footprints().collect::<Vec<_>>(),
+            built.instance_footprints().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            projection.aabb_overlaps(
+                WorldPos::new(-99.5, 0.0, -0.5),
+                WorldPos::new(-99.0, 0.5, 0.5)
+            ),
+            built.aabb_overlaps(
+                WorldPos::new(-99.5, 0.0, -0.5),
+                WorldPos::new(-99.0, 0.5, 0.5)
+            )
+        );
+        assert_eq!(
+            projection.crossings(down(-95.5), 10.0),
+            built.crossings(down(-95.5), 10.0)
+        );
     }
 
     #[test]
