@@ -7,7 +7,7 @@ use engine_spatial::{
     DeferredChunkRebuild, DynamicsBodyId, DynamicsBodyInput, DynamicsShape, DynamicsSolver,
     MaterialVoxel, SurfaceMeshOptions, SurfaceMode, VoxelChunkIdentity, VoxelChunkPayload,
     VoxelChunkResidencyOperation, VoxelChunkResidencyService, VoxelCollisionScene, VoxelEdit,
-    VoxelEditService,
+    VoxelEditService, WorldOriginRebaseRequest, WorldOriginRebaseService, WorldOriginState,
 };
 
 const CHUNK: i64 = 8;
@@ -561,6 +561,98 @@ fn a_deferred_residency_change_installs_what_a_synchronous_one_builds() {
         let _ = VoxelEditService::apply(&mut deferred, &edit);
         rebuild.install(&mut deferred).unwrap();
         assert_same_scene(&deferred, &sync, &format!("{mode:?} edit before install"));
+    }
+}
+
+#[test]
+fn a_deferred_change_still_building_installs_into_the_frame_a_rebase_moved_to() {
+    for mode in [SurfaceMode::GreedyCubes, SurfaceMode::DualContouring] {
+        let admit = |x: i64, y: i64, z: i64, seed: u64| VoxelChunkResidencyOperation::Admit {
+            chunk: VoxelChunkIdentity::new(x, y, z),
+            payload: rock(seed),
+        };
+        let mut scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+            1.0,
+            CHUNK as u32,
+            [],
+            SurfaceMeshOptions::with_mode(mode),
+        )
+        .unwrap();
+        let block: Vec<_> = (0..2)
+            .flat_map(|x| (0..2).map(move |z| admit(x, 0, z, (x * 2 + z) as u64)))
+            .collect();
+        VoxelChunkResidencyService::apply(&mut scene, &block).unwrap();
+        scene.set_coarse_meshes(true);
+        let arrival = [admit(2, 0, 0, 20), admit(2, 0, 1, 21), admit(3, 1, 1, 22)];
+        let target = core_space::WorldOrigin::new([3 * CHUNK + 5, -2, 11]);
+        let rebase = |scene: &VoxelCollisionScene| {
+            let mut origin = WorldOriginState::default();
+            let prepared = WorldOriginRebaseService
+                .prepare(
+                    &origin,
+                    WorldOriginRebaseRequest {
+                        target_origin: target,
+                        entities: Vec::new(),
+                        exclude_outside_envelope: false,
+                    },
+                )
+                .unwrap();
+            WorldOriginRebaseService
+                .commit(&mut origin, scene, &prepared)
+                .unwrap()
+                .0
+        };
+
+        // Installed before the rebase, as a commit that waited would.
+        let mut settled = scene.clone();
+        let (_, rebuild) =
+            VoxelChunkResidencyService::apply_deferred(&mut settled, &arrival).unwrap();
+        rebuild.install(&mut settled).unwrap();
+        let settled = rebase(&settled);
+
+        // Still building when the rebase commits, installed after it.
+        let (_, rebuild) =
+            VoxelChunkResidencyService::apply_deferred(&mut scene, &arrival).unwrap();
+        let mut straddled = rebase(&scene);
+        rebuild.install(&mut straddled).unwrap();
+
+        let context = format!("{mode:?}");
+        assert_same_scene(&straddled, &settled, &context);
+        let placed = |scene: &VoxelCollisionScene| {
+            scene
+                .mesh_chunks()
+                .map(|chunk| (chunk.chunk, chunk.translation))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(placed(&straddled), placed(&settled), "{context}");
+        // The worker's build installed, coarse meshes and all, rather than
+        // one made again on the caller's thread, which leaves them stale.
+        assert!(!straddled.has_stale_coarse_meshes(), "{context}");
+        for chunk in settled.mesh_chunks() {
+            let coarse = |scene: &VoxelCollisionScene| {
+                scene
+                    .coarse_mesh(chunk.chunk)
+                    .map(|mesh| (mesh.content_hash, mesh.translation))
+            };
+            assert_eq!(
+                coarse(&straddled),
+                coarse(&settled),
+                "{context} {:?}",
+                chunk.chunk
+            );
+        }
+        // A ray in the new frame meets the arrival where it stands.
+        let local = |x: i64, z: i64| {
+            [
+                (x - target.cell()[0]) as f64 + 0.5,
+                40.0 - target.cell()[1] as f64,
+                (z - target.cell()[2]) as f64 + 0.5,
+            ]
+        };
+        let hit = straddled
+            .raycast(local(2 * CHUNK + 3, CHUNK + 3), [0.0, -1.0, 0.0], 80.0)
+            .unwrap();
+        assert_eq!(hit.voxel[0].div_euclid(CHUNK), 2, "{context}");
     }
 }
 

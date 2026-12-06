@@ -1074,33 +1074,20 @@ impl VoxelCollisionScene {
             .projection
             .rebase(grid, delta)
             .map_err(CollisionSceneError::StaticMeshRebase)?;
-        // Where a chunk's mesh goes in the new frame, as a build places it.
-        let placed = |mesh: &Arc<VoxelMeshChunk>| {
-            let origin = grid.voxel_min_world(VoxelCoord::new(
-                mesh.origin_voxel[0],
-                mesh.origin_voxel[1],
-                mesh.origin_voxel[2],
-            ));
-            Arc::new(VoxelMeshChunk {
-                translation: [origin.x as f32, origin.y as f32, origin.z as f32],
-                ..mesh.as_ref().clone()
-            })
-        };
         candidate.mesh_chunks = self
             .mesh_chunks
             .iter()
-            .map(|(coordinate, mesh)| (*coordinate, placed(mesh)))
+            .map(|(coordinate, mesh)| (*coordinate, placed_in(grid, mesh.clone())))
             .collect();
         if let Some(coarse) = &self.coarse_chunks {
             candidate.coarse_chunks = Some(
                 coarse
                     .iter()
-                    .map(|(coordinate, mesh)| (*coordinate, placed(mesh)))
+                    .map(|(coordinate, mesh)| (*coordinate, placed_in(grid, mesh.clone())))
                     .collect(),
             );
         }
-        // Every mesh moved: readers compare them all, as after a build, and
-        // a deferred rebuild prepared in the old frame is stale.
+        // Every mesh moved: readers compare them all, as after a build.
         candidate.mesh_update = VoxelChunkMeshUpdate {
             source_revision: self.source_revision,
             previous_mesh_state: None,
@@ -1119,7 +1106,10 @@ impl VoxelCollisionScene {
         candidate.mesh_state = next_mesh_state();
         candidate.mesh_history.clear();
         candidate.mesh_history_chunks = 0;
-        candidate.synchronous_state = next_mesh_state();
+        // The voxels are as they were, so a deferred rebuild still building
+        // stays good: its collider parts stand where these do (see
+        // `CollisionProjection::rebase`) and its meshes are placed in this
+        // frame as they install.
         candidate.world_origin = target;
         candidate.rebase_revision = rebase_revision;
         Ok(candidate)
@@ -1739,10 +1729,13 @@ impl VoxelCollisionScene {
         let mut rebuilt_chunks = 0;
         let mut removed_chunks = 0;
         let mut rebuilt = Vec::new();
+        let grid = self.voxel_world.grid();
         for (coordinate, mesh) in rebuild.meshes {
             match mesh {
                 Some(mesh) => {
-                    self.mesh_chunks.insert(coordinate, mesh);
+                    // Built before a world-origin rebase, it goes where this
+                    // frame places it.
+                    self.mesh_chunks.insert(coordinate, placed_in(grid, mesh));
                     rebuilt_chunks += 1;
                     rebuilt.push(coordinate);
                 }
@@ -1793,7 +1786,9 @@ impl VoxelCollisionScene {
         let mut changed = BTreeSet::new();
         match built {
             Some(built) => {
+                let grid = self.voxel_world.grid();
                 for (coordinate, mesh) in built {
+                    let mesh = mesh.map(|mesh| placed_in(grid, mesh));
                     self.stale_coarse.remove(&coordinate);
                     // Only a chunk with a mesh has a coarse one, and only a
                     // coarse mesh that came, went or differs is a change.
@@ -2168,6 +2163,25 @@ impl ChunkRebuild {
     pub(crate) fn built_coarse(&self) -> bool {
         self.coarse.is_some()
     }
+}
+
+/// `mesh` where `grid` places its chunk, as a build would: the same mesh
+/// when it is there already, a copy moved there when a world-origin rebase
+/// moved the grid since it was built. Its streams are shared, not copied.
+fn placed_in(grid: VoxelGridSpec, mesh: Arc<VoxelMeshChunk>) -> Arc<VoxelMeshChunk> {
+    let origin = grid.voxel_min_world(VoxelCoord::new(
+        mesh.origin_voxel[0],
+        mesh.origin_voxel[1],
+        mesh.origin_voxel[2],
+    ));
+    let translation = [origin.x as f32, origin.y as f32, origin.z as f32];
+    if mesh.translation == translation {
+        return mesh;
+    }
+    Arc::new(VoxelMeshChunk {
+        translation,
+        ..mesh.as_ref().clone()
+    })
 }
 
 fn build_mesh_chunks(

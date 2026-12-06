@@ -693,10 +693,17 @@ impl SpatialSession {
     /// follows. Callers republish the scene, as
     /// [`RuntimeSpatialBridge::edit_scene`] does.
     pub(crate) fn settle(&mut self) {
-        self.flush_heightfield_colliders();
         while let Some(rebuild) = self.deferred.pop_front() {
             self.install(rebuild);
         }
+        self.settle_static();
+    }
+
+    /// Install the deferred static collision and content batches, with the
+    /// heightfield tiles sampled so far, waiting for those still baking.
+    /// Deferred residency rebuilds keep building.
+    pub(crate) fn settle_static(&mut self) {
+        self.flush_heightfield_colliders();
         while !self.static_deferred.is_empty() {
             self.start_deferred();
             if let Some(taken) = self.static_deferred.take() {
@@ -1916,6 +1923,20 @@ impl RuntimeSpatialBridge {
         let session = self.session_mut(handle)?;
         if !session.deferred.is_empty() || !session.static_deferred.is_empty() {
             self.edit_scene(handle, |_| ())?;
+        }
+        Ok(())
+    }
+
+    /// Install a session's deferred static collision and content batches
+    /// before a world-origin rebase: a batch prepared in one frame does not
+    /// install in another. Its deferred residency rebuilds keep building
+    /// and install in whichever frame they finish in.
+    pub(crate) fn settle_static_deferred(
+        &mut self,
+        handle: NativeSpatialSessionHandle,
+    ) -> Result<(), CsharpEngineServicesError> {
+        if !self.session_mut(handle)?.static_deferred.is_empty() {
+            self.edit_scene_deferring(handle, SpatialSession::settle_static)?;
         }
         Ok(())
     }

@@ -49,8 +49,10 @@ Meshes are chunk-local, so each resident and coarse chunk keeps its mesh and
 only its placement moves; collider shapes stay in the frame they were built
 in and the scene offsets every query by the moved origin, and a bound Dynamics
 world moves its environment colliders rather than replacing them. Its cost is
-one pass over the resident chunks plus waiting for any deferred change still
-building, and the next `RefreshScene` sends each chunk's new transform.
+one pass over the resident chunks, and the next `RefreshScene` sends each
+chunk's new transform. A deferred residency change still building is not
+waited for: it installs in the new frame when it is built. Deferred static
+collision, content and heightfield batches install before the rebase.
 
 A failed edit changes nothing:
 - invalid coordinates, material slots or states are refused before any write;
@@ -120,9 +122,9 @@ deferred installs at the call's start, `ApplyResidency`, `RefreshScene` and the
 level-of-detail settle. Compare runs on the same machine at a similar load.
 
 The ignored `world_origin_rebase_cost` test rebases about 2,600 resident
-dual-contoured chunks 370 km and back four times, the last with a deferred
-residency change still building, and prints `Prepare`, `Commit` and the next
-six updates' settle, refresh and level-of-detail times:
+dual-contoured chunks 370 km and back five times, the last three just after a
+deferred arrival of 64, 256 and 1,024 chunks, and prints `Prepare`, `Commit`
+and the next eight updates' settle, refresh and level-of-detail times:
 
 ```sh
 cargo test --release -p csharp-engine-services --lib world_origin_rebase_cost -- --ignored --nocapture

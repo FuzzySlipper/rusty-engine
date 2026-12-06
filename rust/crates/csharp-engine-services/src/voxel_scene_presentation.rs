@@ -3899,8 +3899,10 @@ mod tests {
         const COARSE_DISTANCE: f64 = 48.0;
         // Metres, in whole cells: CraftSurvive's far teleport.
         const FAR: i64 = 370_000;
-        const REBASES: usize = 4;
-        const UPDATES_AFTER: usize = 6;
+        // The chunks a far arrival admits around the target, still building
+        // when each rebase commits.
+        const ARRIVALS: [usize; 5] = [0, 0, 64, 256, 1024];
+        const UPDATES_AFTER: usize = 8;
         let mut spatial = RuntimeSpatialBridge::new();
         let spatial_api = crate::spatial::api(&mut spatial);
         let mut session = NativeSpatialSessionHandle::default();
@@ -3998,15 +4000,22 @@ mod tests {
 
         let world_origin = crate::world_origin::api(&mut spatial);
         let mut origin_x = 0;
-        let mut pending = 0;
-        for rebase in 0..REBASES {
+        for (rebase, arrival) in ARRIVALS.into_iter().enumerate() {
             // Away and back: every rebase moves the origin 370 km.
             let target = if origin_x == 0 { FAR } else { 0 };
-            if rebase + 1 == REBASES {
-                // A residency change still building when the rebase commits.
-                let admitted: Vec<_> = (0..8).map(|z| [SIDE + pending, 0, z]).collect();
-                pending += 1;
-                apply_probe_residency(&mut spatial, session, &admitted, &[], true);
+            if arrival > 0 {
+                // A block of chunks west of the target, apart from every
+                // earlier arrival.
+                let west = target / EDGE - 64 * (rebase as i64 + 1);
+                let side = (arrival as f64 / HIGH as f64).sqrt().ceil() as i64;
+                let admitted: Vec<_> = (0..side)
+                    .flat_map(|x| {
+                        (0..side).flat_map(move |z| (0..HIGH).map(move |y| [west + x, y, z]))
+                    })
+                    .take(arrival)
+                    .collect();
+                let (ms, _) = apply_probe_residency(&mut spatial, session, &admitted, &[], true);
+                eprintln!("arrival of {} chunks, deferred: {ms:.2} ms", admitted.len());
             }
             let rows = [NativeWorldOriginEntityRow {
                 entity_id: 1,
