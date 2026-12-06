@@ -36,5 +36,16 @@ page's read and for the person's own paste, so with the read refused there
 the desktop window can answer every request it gets with the system
 clipboard, and `Ctrl+V` pastes into a focused field.
 
+Engine #11416 carries Servo's own fix for servo/servo#48538 (servo/servo#48548,
+commit 3ae0049380fefea2f27905663c8ea7031ce801c2, in Servo 0.8.0) in
+`event_loop/timers.rs` and `dom/globalscope/globalscope.rs`: the timers a
+timer event fires are rooted while they run. 0.7.0 took the due timers out of
+the traced timer list into a plain vector first, so a garbage collection in
+one timer's callback freed the callbacks of the timers due with it, and
+calling the next read a dead object (`JS::GetNonCCWObjectGlobal`): the host
+process died, minutes into a game, whenever a collection fell inside a timer
+callback that had others due with it. `scripts/green-path/check.py --only
+timers` reproduces it.
+
 Remove this vendored copy once a Servo release carries these fixes (and the
 read refusal can be told apart by the embedder).

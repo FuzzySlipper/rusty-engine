@@ -268,7 +268,12 @@ python3 scripts/green-path/check.py --route x11 --window-ui servo \
     an `engine.ui.eval` change captured once `engine.renderer` shows its
     repaint (not run on Windows);
   - `latency`: a key to the first presented frame showing the page's
-    change, and the repaint's cost, from `engine.renderer`.
+    change, and the repaint's cost, from `engine.renderer`;
+  - `timers`: 200 rounds of twelve timers due at once, the first allocating
+    enough to start a garbage collection, while the window is minimized and
+    restored again and again; every timer has to run and the window's
+    process has to stay up (Servo 0.7 freed the rest of the round's
+    callbacks, [servo-script patch](../rust/vendor/servo-script/RUSTY_PATCH.md)).
 - **Results.** It prints a table and writes `results.md`, `results.json`, the
   page reports (`reports.ndjson`) and screenshots to `--out`, and exits 1 when
   an item fails. Differences between the engines that

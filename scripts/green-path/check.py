@@ -55,7 +55,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 FIXTURE = 'fixtures/csharp-controller-interaction/CsharpControllerInteraction.csproj'
 FIXTURE_TITLE = 'Controller Interaction'
-PAGES = ['audit', 'probe', 'drag', 'review', 'pickers', 'svg', 'mask', 'latency']
+PAGES = ['audit', 'probe', 'drag', 'review', 'pickers', 'svg', 'mask', 'latency', 'timers']
 WINDOWS = sys.platform == 'win32'
 # Edge pixels a masked element may draw unlike its reference.
 MASK_DIFFERING_SHARE = 0.02
@@ -78,6 +78,10 @@ KEYS = {
 # 30), and the runtime's answer to the press could arrive first; Chromium
 # polls the pad itself (6 ms, up to 19).
 PAD_SHOWN_MS = 10
+# The timers page's rounds, and how long they may take while the window is
+# minimized and restored over and over.
+TIMER_ROUNDS = 200
+TIMER_SECONDS = 180
 EXTENDED_VK = {0x25, 0x26, 0x27, 0x28, 0xA3, 0x22}
 
 
@@ -445,7 +449,13 @@ class Runtime:
             body = urllib.request.urlopen(request, timeout=30).read().decode()
         except urllib.error.HTTPError as error:
             body = error.read().decode()
-        return json.loads(body)
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+            # The runtime went away under the request, as when it crashes.
+            return {'message': json.dumps({'error': f'no answer: {error}'})}
+        try:
+            return json.loads(body)
+        except ValueError:
+            return {'message': json.dumps({'error': f'unreadable answer: {body[:200]!r}'})}
 
     def eval(self, expression):
         answer = self.debug(f'engine.ui.eval {expression}')
@@ -1061,6 +1071,37 @@ class Check:
                     f'{len(rows)}/30 measured; receipt to shown p50 {statistics.median(shown):.1f} ms, '
                     f'p90 {shown[int(0.9 * (len(shown) - 1))]:.1f} ms; repaint {final["uiRepaints"]["medianMs"]:.2f} ms '
                     f'on the window thread; {final["uiRepaints"]["errors"]} import errors')
+
+    def timers(self):
+        """Timers due together run across a garbage collection, while the
+        window is minimized and restored. Servo 0.7.0 took the due timers out
+        of the traced timer list before running them (servo/servo#48538), so a
+        collection in the first freed the closures of the rest and the next
+        call read a dead object: the window's process died
+        (JS::GetNonCCWObjectGlobal, #11416)."""
+        token = f'{os.getpid()}-{time.time()}'
+        self.runtime.eval(f'window.__greenPathToken = {json.dumps(token)}; null')
+        self.mark('timers')
+        self.runtime.eval(f'__timers.start({TIMER_ROUNDS})')
+        deadline, cycles, done = time.time() + TIMER_SECONDS, 0, None
+        while time.time() < deadline and done is None:
+            if self.control.focus_away():
+                cycles += 1
+            done = next((e for e in self.step_events('timers') if e.get('event') == 'timers done'), None)
+            if done is None and self.runtime.eval('window.__greenPathToken ?? null').get('value') != token:
+                break
+        same_page = self.runtime.eval('window.__greenPathToken ?? null').get('value') == token
+        self.record('timers', 'window stays up', same_page,
+                    f'the page is the one the check loaded, after {cycles} minimize/restore cycles'
+                    if same_page else 'the page was replaced or does not answer: the window\'s process restarted')
+        if done is None:
+            self.record('timers', 'timers due together across a GC', False,
+                        f'not finished in {TIMER_SECONDS} s: {self.runtime.eval("[__timers.ran, __timers.expected]")}'
+                        if same_page else 'the rounds stopped when the window\'s process restarted')
+            return
+        self.record('timers', 'timers due together across a GC', done['ran'] == done['expected'],
+                    f'{done["ran"]} of {done["expected"]} timers ran over {TIMER_ROUNDS} rounds of '
+                    f'{done["expected"] // TIMER_ROUNDS}, {cycles} minimize/restore cycles')
 
     def input_geometry(self):
         if isinstance(self.input, WaylandInput):

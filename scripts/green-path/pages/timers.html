@@ -1,0 +1,51 @@
+<!doctype html><meta charset="utf-8">
+<title>Timers across a GC</title>
+<body style="background:#123;color:#cde;font:24px sans-serif;margin:40px">
+<h1>Timers across a GC</h1>
+<p>Each round queues several timers due at once. The first allocates enough
+to start a garbage collection; the rest are closures nothing else holds.
+Every one of them has to run, and the window has to stay up.</p>
+<p id="state">idle</p>
+<script>
+const report = (body) => fetch('/report', { method: 'POST', body: JSON.stringify(body) });
+// Timers due together in one round: the first collects, the others only count.
+const DUE_TOGETHER = 12;
+// Arrays the first timer of a round allocates, as servo/servo#48538's crash test does.
+const ARRAYS_PER_ROUND = 100000;
+const ARRAY_LENGTH = 100;
+
+window.__timers = {
+  rounds: 0, ran: 0, expected: 0, done: false,
+  start(rounds) {
+    Object.assign(this, { rounds: 0, ran: 0, expected: rounds * DUE_TOGETHER, done: false });
+    const state = document.getElementById('state');
+    const round = () => {
+      if (this.rounds === rounds) {
+        this.done = true;
+        state.textContent = `${this.ran} of ${this.expected} timers ran`;
+        report({ event: 'timers done', ran: this.ran, expected: this.expected });
+        return;
+      }
+      this.rounds += 1;
+      let garbage = [];
+      setTimeout(() => {
+        for (let i = 0; i < ARRAYS_PER_ROUND; i++) garbage.push(new Array(ARRAY_LENGTH));
+        garbage = null;
+        this.ran += 1;
+      }, 0);
+      for (let n = 1; n < DUE_TOGETHER; n++) {
+        const last = n === DUE_TOGETHER - 1;
+        setTimeout(() => {
+          this.ran += 1;
+          if (last) setTimeout(round, 1);
+        }, 0);
+      }
+    };
+    state.textContent = 'running';
+    round();
+    return 'started';
+  },
+};
+report({ event: 'loaded', url: location.pathname });
+</script>
+</body>
