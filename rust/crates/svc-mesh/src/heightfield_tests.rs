@@ -280,6 +280,11 @@ fn materials_group_triangles_by_majority_and_samples_are_validated() {
     let surface = TileSurface::new(&layout, 0, both);
     let mesh = mesh_tile(&layout, key, &surface, None).unwrap();
     assert_eq!(mesh.layer_palette, [20]);
+    // Skirt vertices carry their top vertex's weights as every other stream.
+    assert_eq!(
+        mesh.layer_weights.len(),
+        mesh.positions.len() / 3 * crate::CHUNK_TERRAIN_LAYERS
+    );
     assert_eq!(
         mesh.colors.as_ref().unwrap().len(),
         mesh.positions.len() / 3 * 4

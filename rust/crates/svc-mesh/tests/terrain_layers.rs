@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use core_space::{ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::{VoxelMaterialId, VoxelValue};
 use svc_mesh::{
-    mesh_chunk_in_world_with_options, MeshError, MeshPayload, SurfaceMeshOptions, SurfaceMode,
-    TerrainLayers, CHUNK_TERRAIN_LAYERS, MAX_TERRAIN_LAYERS,
+    mesh_chunk_coarse_in_world, mesh_chunk_in_world_with_options, MeshError, MeshPayload,
+    SurfaceMeshOptions, SurfaceMode, TerrainLayers, CHUNK_TERRAIN_LAYERS, MAX_TERRAIN_LAYERS,
 };
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
@@ -107,6 +107,24 @@ fn vertices(
         }
     }
     all
+}
+
+/// A coarse chunk's skirt vertices carry weights as its surface's do, so its
+/// weight stream covers every vertex.
+#[test]
+fn a_coarse_chunk_weighs_every_vertex_its_skirts_add() {
+    let world = slope();
+    for cx in 0..CHUNKS {
+        let coarse =
+            mesh_chunk_coarse_in_world(&world, ChunkCoord::new(cx, 0, 0), &options(Some(2)))
+                .unwrap()
+                .unwrap();
+        assert!(!coarse.positions.is_empty());
+        assert_eq!(
+            coarse.layer_weights.len(),
+            coarse.positions.len() / 3 * CHUNK_TERRAIN_LAYERS
+        );
+    }
 }
 
 #[test]

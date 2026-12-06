@@ -672,6 +672,11 @@ pub fn mesh_tile(
                     let target: [f32; 3] = morph[top * 3..top * 3 + 3].try_into().unwrap();
                     morph.extend_from_slice(&target);
                 }
+                if let Some(wide) = wide.as_mut() {
+                    wide.extend_from_within(
+                        top * MAX_TERRAIN_LAYERS..(top + 1) * MAX_TERRAIN_LAYERS,
+                    );
+                }
             }
             let (a, b) = (a as u32, b as u32);
             let quad = if flip {

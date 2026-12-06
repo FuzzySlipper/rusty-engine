@@ -2910,6 +2910,8 @@ pub(crate) mod tests {
         let resource = admit_generated(&mut meshes, &request).unwrap();
         let payload = &meshes.resources[&resource.value].definition.payload;
         assert_eq!(payload.layer_palette, [2, 7, 31]);
+        // Sixteen weights a vertex: the payload packs as a snapshot packs it.
+        assert_eq!(payload.validate(), Ok(()));
         let rows: Vec<&[u8]> = payload
             .layer_weights
             .as_deref()
