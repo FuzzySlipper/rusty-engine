@@ -637,7 +637,7 @@ impl Renderer {
         }
         self.decals.prepare(
             &self.gpu,
-            self.layouts.decals.as_ref(),
+            &self.layouts.decals,
             &self.tables.textures,
             &self.white,
         );
@@ -4500,9 +4500,7 @@ impl Renderer {
             let occlusion_bind_group = self.ambient_occlusion.apply_bind_group(occlusion.as_ref());
             pass.set_bind_group(2, occlusion_bind_group, &[]);
             // World views lay the decals; nothing else binds group 3.
-            if let Some(decals) = self.decals.bind_group(world_layer) {
-                pass.set_bind_group(3, decals, &[]);
-            }
+            pass.set_bind_group(3, self.decals.bind_group(world_layer), &[]);
             // A world view whose sun's shadows rays trace binds them in 4.
             if let Some(ray_shadows) = &ray_shadows {
                 pass.set_bind_group(4, ray_shadows, &[]);
@@ -4598,9 +4596,7 @@ impl Renderer {
                     in_viewport(&mut pass);
                     pass.set_bind_group(0, &self.frame_bind_group, &[]);
                     pass.set_bind_group(2, &reflect_group, &[]);
-                    if let Some(decals) = self.decals.bind_group(world_layer) {
-                        pass.set_bind_group(3, decals, &[]);
-                    }
+                    pass.set_bind_group(3, self.decals.bind_group(world_layer), &[]);
                     if let Some(ray_shadows) = &ray_shadows {
                         pass.set_bind_group(4, ray_shadows, &[]);
                     }
@@ -4753,9 +4749,7 @@ impl Renderer {
                 in_viewport(&mut pass);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 pass.set_bind_group(2, self.ambient_occlusion.apply_bind_group(None), &[]);
-                if let Some(decals) = self.decals.bind_group(world_layer) {
-                    pass.set_bind_group(3, decals, &[]);
-                }
+                pass.set_bind_group(3, self.decals.bind_group(world_layer), &[]);
                 if let Some(ray_shadows) = &ray_shadows {
                     pass.set_bind_group(4, ray_shadows, &[]);
                 }

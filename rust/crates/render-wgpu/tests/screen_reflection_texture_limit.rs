@@ -1,10 +1,9 @@
 //! Screen reflections on a device that binds WebGPU's guaranteed 16 sampled
-//! textures per stage (R11314-1): enough for water's copy of the scene (13)
+//! textures per stage (R11314-1): enough for the world pass with decals (15)
 //! but not for a reflecting material's pass beside the occlusion and decals
-//! (17). The
-//! settings readout refuses the setting, and a reflecting material draws as
-//! it does with the setting off. Its own test binary: it makes a device of
-//! its own.
+//! (17). The settings readout refuses the setting, and a reflecting material
+//! draws as it does with the setting off. Its own test binary: it makes a
+//! device of its own.
 
 mod common;
 
@@ -78,8 +77,6 @@ fn reflections_refuse_on_a_sixteen_texture_device() {
         settings.effective.screen_reflections,
         ScreenReflectionsQuality::Off
     );
-    // Water still has its copy of the scene on this device.
-    assert_eq!(harness.renderer.gpu_readout().water.refused, None);
     let off = scene(&gpu, ScreenReflectionsQuality::Off).single(&eye);
     assert_eq!(
         on, off,

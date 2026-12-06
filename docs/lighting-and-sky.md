@@ -1103,10 +1103,7 @@ The copy is timed as the `water-copy` pass. Blended materials cast no shadow unl
 
 The water pass with the colour copy binds 13 sampled textures per shader
 stage, within the 16 WebGPU guarantees, so every device reads the scene for
-absorption and refraction. A device that could not would draw water that
-does not read the scene, and the renderer statistics would say why under
-`gpu.water.refused` (`engine.renderer`, `Diagnostics.ReadRenderer`).
-[Reflections](#screen-reflections) need more.
+absorption and refraction. [Reflections](#screen-reflections) need more.
 
 ```csharp
 Material lake = engine.Graphics.CreateMaterial(new MaterialRequest(new Color(1, 1, 1, 0.35f), default, 0.08f, white, Vector3.Zero, 0, true, MaterialAlphaMode.Blend, 0) with
@@ -1947,9 +1944,8 @@ DecalReadout decals = engine.CameraView.ReadDecals();
   none placed pays one read, and a decal that emits nothing skips the
   emission. A decal placed again rebuilds the grid like any change, so a
   product cooling its coals every update pays that rebuild each update.
-- They need 15 sampled textures per shader stage, within the 16 WebGPU
-  guarantees. A device without them would lay none, and `gpu.decals.refused`
-  would say why.
+- The world pass with them binds 15 sampled textures per shader stage,
+  within the 16 WebGPU guarantees, so every device lays them.
 
 ## Precipitation
 

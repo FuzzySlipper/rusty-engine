@@ -34,8 +34,6 @@ const EMISSION_ATLAS: u32 = 2;
 /// What the decals hold and cost, for `engine.renderer`'s `gpu.decals`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DecalReadout {
-    /// Why this device lays no decals; None while it can.
-    pub refused: Option<String>,
     /// Decals placed.
     pub decals: u32,
     /// Grid entries: a decal counts once in each bucket its box reaches.
@@ -102,7 +100,7 @@ pub(crate) struct Decals {
     buffer: Option<wgpu::Buffer>,
     world: Option<wgpu::BindGroup>,
     /// A set of no decals, for views that lay none.
-    empty: Option<wgpu::BindGroup>,
+    empty: wgpu::BindGroup,
     /// The decals changed since the last upload; the bind group must be
     /// made again (a new buffer, or the atlas or its textures changed).
     dirty: bool,
@@ -111,16 +109,14 @@ pub(crate) struct Decals {
 }
 
 impl Decals {
-    pub fn new(gpu: &Gpu, layout: Option<&wgpu::BindGroupLayout>, white: &GpuTexture) -> Self {
-        let empty = layout.map(|layout| {
-            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("render-wgpu no decals"),
-                size: (HEADER_WORDS * 4) as u64,
-                usage: wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
-            bind_group(gpu, layout, &buffer, [white; 3])
+    pub fn new(gpu: &Gpu, layout: &wgpu::BindGroupLayout, white: &GpuTexture) -> Self {
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("render-wgpu no decals"),
+            size: (HEADER_WORDS * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
         });
+        let empty = bind_group(gpu, layout, &buffer, [white; 3]);
         Self {
             decals: BTreeMap::new(),
             atlas: None,
@@ -130,10 +126,7 @@ impl Decals {
             empty,
             dirty: true,
             rebind: true,
-            readout: DecalReadout {
-                refused: gpu.decals_refusal(),
-                ..Default::default()
-            },
+            readout: DecalReadout::default(),
         }
     }
 
@@ -172,13 +165,10 @@ impl Decals {
     pub fn prepare(
         &mut self,
         gpu: &Gpu,
-        layout: Option<&wgpu::BindGroupLayout>,
+        layout: &wgpu::BindGroupLayout,
         textures: &HashMap<String, GpuTexture>,
         white: &GpuTexture,
     ) {
-        let Some(layout) = layout else {
-            return;
-        };
         if !self.dirty && !self.rebind {
             return;
         }
@@ -194,7 +184,13 @@ impl Decals {
             .and_then(|id| textures.get(id));
         if self.dirty {
             let started = std::time::Instant::now();
-            self.build(normals.is_some(), emission.is_some());
+            build(
+                &self.decals,
+                normals.is_some(),
+                emission.is_some(),
+                &mut self.words,
+                &mut self.readout,
+            );
             self.readout.build_micros = started.elapsed().as_secs_f64() * 1e6;
             let bytes = (self.words.len() * 4) as u64;
             if self
@@ -234,85 +230,91 @@ impl Decals {
     }
 
     /// The set a view's world pass binds as group 3: the decals for world
-    /// views, none for the others. None on a device that lays no decals.
-    pub fn bind_group(&self, world: bool) -> Option<&wgpu::BindGroup> {
-        if world {
-            self.world.as_ref().or(self.empty.as_ref())
-        } else {
-            self.empty.as_ref()
+    /// views, none for the others.
+    pub fn bind_group(&self, world: bool) -> &wgpu::BindGroup {
+        match &self.world {
+            Some(decals) if world => decals,
+            _ => &self.empty,
         }
     }
 
     pub fn readout(&self) -> DecalReadout {
         self.readout.clone()
     }
+}
 
-    /// The header, the buckets' first entries, their lists and the rows.
-    fn build(&mut self, normals: bool, emission: bool) {
-        let count = self.decals.len();
-        // Each decal's buckets: every cell its box's footprint reaches, each
-        // bucket once, so no decal lays twice over one fragment.
-        let mut placed: Vec<(u32, u32)> = Vec::new();
-        let mut buckets: Vec<usize> = Vec::new();
-        let mut rows: Vec<u32> = Vec::with_capacity(count * ROW_WORDS);
-        let mut emissive = 0;
-        for (index, decal) in self.decals.values().enumerate() {
-            emissive += u32::from(decal.emission != [0.0; 3]);
-            let (row, low, high) = row(decal);
-            rows.extend(row.iter().map(|value| value.to_bits()));
-            let cells = |low: f32, high: f32| {
-                (low / CELL_METRES).floor() as i32..=(high / CELL_METRES).floor() as i32
-            };
-            let (xs, zs) = (cells(low[0], high[0]), cells(low[2], high[2]));
-            buckets.clear();
-            let span = (xs.end() - xs.start() + 1) as usize * (zs.end() - zs.start() + 1) as usize;
-            if span >= BUCKETS {
-                buckets.extend(0..BUCKETS);
-            } else {
-                for x in xs {
-                    for z in zs.clone() {
-                        buckets.push(bucket(x, z));
-                    }
+/// `decals`' words: the header, the buckets' first entries, their lists and
+/// the rows.
+fn build(
+    decals: &BTreeMap<u64, DecalDescriptor>,
+    normals: bool,
+    emission: bool,
+    words: &mut Vec<u32>,
+    readout: &mut DecalReadout,
+) {
+    let count = decals.len();
+    // Each decal's buckets: every cell its box's footprint reaches, each
+    // bucket once, so no decal lays twice over one fragment.
+    let mut placed: Vec<(u32, u32)> = Vec::new();
+    let mut buckets: Vec<usize> = Vec::new();
+    let mut rows: Vec<u32> = Vec::with_capacity(count * ROW_WORDS);
+    let mut emissive = 0;
+    for (index, decal) in decals.values().enumerate() {
+        emissive += u32::from(decal.emission != [0.0; 3]);
+        let (row, low, high) = row(decal);
+        rows.extend(row.iter().map(|value| value.to_bits()));
+        let cells = |low: f32, high: f32| {
+            (low / CELL_METRES).floor() as i32..=(high / CELL_METRES).floor() as i32
+        };
+        let (xs, zs) = (cells(low[0], high[0]), cells(low[2], high[2]));
+        buckets.clear();
+        let span = (xs.end() - xs.start() + 1) as usize * (zs.end() - zs.start() + 1) as usize;
+        if span >= BUCKETS {
+            buckets.extend(0..BUCKETS);
+        } else {
+            for x in xs {
+                for z in zs.clone() {
+                    buckets.push(bucket(x, z));
                 }
-                buckets.sort_unstable();
-                buckets.dedup();
             }
-            placed.extend(buckets.iter().map(|bucket| (*bucket as u32, index as u32)));
+            buckets.sort_unstable();
+            buckets.dedup();
         }
-        // A counting sort by bucket, keeping each bucket's decals in their
-        // placing order.
-        let mut first = vec![0u32; BUCKETS + 1];
-        for (bucket, _) in &placed {
-            first[*bucket as usize + 1] += 1;
-        }
-        self.readout.busiest_bucket = first.iter().copied().max().unwrap_or(0);
-        for bucket in 0..BUCKETS {
-            first[bucket + 1] += first[bucket];
-        }
-        let mut lists = vec![0u32; placed.len()];
-        let mut next = first.clone();
-        for (bucket, index) in &placed {
-            lists[next[*bucket as usize] as usize] = *index;
-            next[*bucket as usize] += 1;
-        }
-        let lists_at = HEADER_WORDS + BUCKETS + 1;
-        let rows_at = lists_at + lists.len();
-        self.words.clear();
-        self.words.extend([
-            count as u32,
-            rows_at as u32,
-            lists_at as u32,
-            if normals { NORMAL_ATLAS } else { 0 } | if emission { EMISSION_ATLAS } else { 0 },
-        ]);
-        self.words.extend(first);
-        self.words.extend(lists);
-        self.words.extend(rows);
-        self.readout.decals = count as u32;
-        self.readout.entries = placed.len() as u32;
-        self.readout.normals = normals;
-        self.readout.emissive = emissive;
-        self.readout.emission = emission;
+        placed.extend(buckets.iter().map(|bucket| (*bucket as u32, index as u32)));
     }
+    // A counting sort by bucket, keeping each bucket's decals in their
+    // placing order.
+    let mut first = vec![0u32; BUCKETS + 1];
+    for (bucket, _) in &placed {
+        first[*bucket as usize + 1] += 1;
+    }
+    readout.busiest_bucket = first.iter().copied().max().unwrap_or(0);
+    for bucket in 0..BUCKETS {
+        first[bucket + 1] += first[bucket];
+    }
+    let mut lists = vec![0u32; placed.len()];
+    let mut next = first.clone();
+    for (bucket, index) in &placed {
+        lists[next[*bucket as usize] as usize] = *index;
+        next[*bucket as usize] += 1;
+    }
+    let lists_at = HEADER_WORDS + BUCKETS + 1;
+    let rows_at = lists_at + lists.len();
+    words.clear();
+    words.extend([
+        count as u32,
+        rows_at as u32,
+        lists_at as u32,
+        if normals { NORMAL_ATLAS } else { 0 } | if emission { EMISSION_ATLAS } else { 0 },
+    ]);
+    words.extend(first);
+    words.extend(lists);
+    words.extend(rows);
+    readout.decals = count as u32;
+    readout.entries = placed.len() as u32;
+    readout.normals = normals;
+    readout.emissive = emissive;
+    readout.emission = emission;
 }
 
 /// A decal's row (`decals.wgsl`), and its box's world bounds.
@@ -426,21 +428,13 @@ mod tests {
     /// and a fragment's bucket lists every decal over it.
     #[test]
     fn the_grid_lists_each_decal_once_in_every_bucket_it_reaches() {
-        let mut decals = Decals {
-            decals: BTreeMap::new(),
-            atlas: None,
-            words: Vec::new(),
-            buffer: None,
-            world: None,
-            empty: None,
-            dirty: true,
-            rebind: true,
-            readout: DecalReadout::default(),
-        };
-        decals.set(7, decal([0.5, 0.0, 0.5], [0.4, 1.0, 0.4]));
-        decals.set(3, decal([3.0, 0.0, -1.0], [6.0, 1.0, 1.0]));
-        decals.build(false, false);
-        let words = &decals.words;
+        let decals = BTreeMap::from([
+            (7, decal([0.5, 0.0, 0.5], [0.4, 1.0, 0.4])),
+            (3, decal([3.0, 0.0, -1.0], [6.0, 1.0, 1.0])),
+        ]);
+        let (mut words, mut readout) = (Vec::new(), DecalReadout::default());
+        build(&decals, false, false, &mut words, &mut readout);
+        let words = &words;
         assert_eq!(words[0], 2);
         let (rows, lists) = (words[1] as usize, words[2] as usize);
         let listed = |x: f32, z: f32| -> Vec<u32> {
@@ -457,7 +451,7 @@ mod tests {
         for x in [0.1, 2.5, 5.9] {
             assert!(listed(x, -1.0).contains(&0), "the long decal at x {x}");
         }
-        assert_eq!(decals.readout.entries, 1 + 4);
+        assert_eq!(readout.entries, 1 + 4);
         // The small decal's row maps its centre to the box's middle and its
         // corner to the box's.
         let row = &words[rows + ROW_WORDS..rows + 2 * ROW_WORDS];

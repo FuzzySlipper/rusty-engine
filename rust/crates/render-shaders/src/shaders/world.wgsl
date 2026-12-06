@@ -83,9 +83,7 @@
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_pixel
 #endif
-#ifdef DECALS
 #import rusty::decals::decaled
-#endif
 #ifdef PRODUCT_SHADER
 #import rusty::product::shade
 #endif
@@ -1062,7 +1060,6 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     let copy_open = 0.0;
 #endif
     surface = weathered(surface, material.weather.x < 0.5, pales, copy_open);
-#ifdef DECALS
     // Decals over the opaque world, after the weather, so tracks show in
     // the snow. A scatter run's copies are vegetation; an animated mesh's
     // part has no fade and its fade's x below 0 (render-wgpu
@@ -1074,7 +1071,6 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
         surface = decaled(surface, false, parts[in.part].fade.x < 0.0);
 #endif
     }
-#endif
 #endif
 #endif
 #ifdef GUIDES

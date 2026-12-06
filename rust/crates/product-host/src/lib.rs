@@ -77,8 +77,8 @@ pub use engine_debug::{
     ProductHostRendererWidget, ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
     ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
     ProductHostStreamStatistics, ProductHostTimeAnswer, ProductHostTimeMode, ProductHostTimedStep,
-    ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostWaterStatistics,
-    ProductHostWetnessStatistics, ProductHostWindowMedians, ProductHostWindowStatistics,
+    ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostWetnessStatistics,
+    ProductHostWindowMedians, ProductHostWindowStatistics,
 };
 pub use error::{ProductHostError, ProductHostRuntimeError};
 pub use frames::{

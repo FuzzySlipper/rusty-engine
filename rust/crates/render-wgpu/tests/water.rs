@@ -434,11 +434,6 @@ fn absorbing_water_tints_the_bed_more_with_depth() {
         ..clear
     }));
     let absorbed = absorbing.single(&view());
-    assert_eq!(
-        absorbing.renderer.gpu_readout().water.refused,
-        None,
-        "this device copies the scene's colour"
-    );
     let (plain_shallow, plain_deep) = (
         mean(&plain, SHALLOW.0, SHALLOW.1),
         mean(&plain, DEEP.0, DEEP.1),

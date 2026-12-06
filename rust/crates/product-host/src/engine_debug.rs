@@ -185,7 +185,6 @@ pub struct ProductHostGpuStatistics {
     pub snow: Option<ProductHostSnowStatistics>,
     pub decals: ProductHostDecalStatistics,
     pub parts_rig_grid: ProductHostPartsRigGridStatistics,
-    pub water: ProductHostWaterStatistics,
     pub upscale: ProductHostUpscaleStatistics,
 }
 
@@ -230,10 +229,6 @@ pub struct ProductHostPartsRigGridStatistics {
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostDecalStatistics {
-    /// Why this device lays no decals; absent while it can.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub refused: Option<String>,
     pub decals: u32,
     /// Grid entries (a decal counts once in each cell bucket its box
     /// reaches), and the most one bucket lists: what a fragment there tests.
@@ -251,19 +246,6 @@ pub struct ProductHostDecalStatistics {
     /// Decals that emit light, and whether an emission atlas gives it.
     pub emissive: u32,
     pub emission: bool,
-}
-
-/// The water pass's view of the scene: whether water materials can absorb,
-/// refract and reflect what lies behind them on this device.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct ProductHostWaterStatistics {
-    /// Why this device has no copy of the opaque scene's colour (it binds
-    /// too few textures), so water draws without absorption, refraction and
-    /// reflections; absent while it has one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub refused: Option<String>,
 }
 
 /// How wet the scene's lit surfaces are, as the world pass draws them.

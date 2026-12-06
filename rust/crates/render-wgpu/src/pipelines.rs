@@ -180,9 +180,8 @@ pub(crate) struct Layouts {
     pub prepass: PrepassPipelines,
     /// Group 2 of the world pipelines: a view's ambient occlusion.
     pub ambient_occlusion: wgpu::BindGroupLayout,
-    /// Group 3 of the world pipelines: the decals (`decals.rs`); None on a
-    /// device that cannot bind them, whose world pass lays none.
-    pub decals: Option<wgpu::BindGroupLayout>,
+    /// Group 3 of the world pipelines: the decals (`decals.rs`).
+    pub decals: wgpu::BindGroupLayout,
     /// Product shaders that did not compose since last taken; their
     /// materials draw with the standard shade stage.
     pub shader_errors: Vec<String>,
@@ -382,15 +381,9 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Layouts {
-    /// `decals`: the device can bind the decals' textures beside the
-    /// world pass's own (`Gpu::decals_refusal`).
-    pub fn new(
-        device: &wgpu::Device,
-        decals: bool,
-        scene_color: bool,
-        reflect: bool,
-        ray: bool,
-    ) -> Self {
+    /// `reflect`: the device can bind the opaque scene's copy beside a
+    /// world pass's own textures (`Gpu::reflect_refusal`).
+    pub fn new(device: &wgpu::Device, reflect: bool, ray: bool) -> Self {
         // The frame is visible to compute passes too, which light from it
         // (`volumetric_fog.rs`).
         let frame_entries = [
@@ -525,19 +518,18 @@ impl Layouts {
             ],
         });
         let ambient_occlusion = crate::ambient_occlusion::apply_layout(device);
-        let decals = decals.then(|| crate::decals::layout(device));
+        let decals = crate::decals::layout(device);
         let world = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu world"),
             bind_group_layouts: &[
                 Some(&frame),
                 Some(&material),
                 Some(&ambient_occlusion),
-                decals.as_ref(),
-            ][..if decals.is_some() { 4 } else { 3 }],
+                Some(&decals),
+            ],
             immediate_size: 0,
         });
-        let water_depth =
-            device.create_bind_group_layout(&crate::water::layout_descriptor(scene_color));
+        let water_depth = device.create_bind_group_layout(&crate::water::layout_descriptor());
         let water = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu water"),
             bind_group_layouts: &[Some(&frame), Some(&material), Some(&water_depth)],
@@ -559,7 +551,7 @@ impl Layouts {
                 Some(&frame),
                 Some(&material),
                 Some(&ambient_occlusion),
-                decals.as_ref(),
+                Some(&decals),
             ],
         );
         let water_ray = with_ray(
@@ -571,24 +563,14 @@ impl Layouts {
         let reflecting = reflect.as_ref().map(|reflect| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("render-wgpu reflecting"),
-                bind_group_layouts: &[
-                    Some(&frame),
-                    Some(&material),
-                    Some(reflect),
-                    decals.as_ref(),
-                ][..if decals.is_some() { 4 } else { 3 }],
+                bind_group_layouts: &[Some(&frame), Some(&material), Some(reflect), Some(&decals)],
                 immediate_size: 0,
             })
         });
         let reflecting_ray = reflect.as_ref().and_then(|reflect| {
             with_ray(
                 "render-wgpu reflecting ray",
-                [
-                    Some(&frame),
-                    Some(&material),
-                    Some(reflect),
-                    decals.as_ref(),
-                ],
+                [Some(&frame), Some(&material), Some(reflect), Some(&decals)],
             )
         });
         let sky_pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -669,14 +651,7 @@ impl Layouts {
             bind_group_layouts: &[Some(&casters), Some(&material), Some(&shadow_layer)],
             immediate_size: 0,
         });
-        let mut shaders = if decals.is_some() {
-            Shaders::new()
-        } else {
-            Shaders::new().without_decals()
-        };
-        if !scene_color {
-            shaders = shaders.without_scene_color();
-        }
+        let mut shaders = Shaders::new();
         let sky_shader = standard(shaders.module(device, Entry::Sky, Features::default()));
         let stars_shader = standard(shaders.module(device, Entry::Stars, Features::default()));
         let compose = standard(shaders.module(device, Entry::Compose, Features::default()));

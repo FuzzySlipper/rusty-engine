@@ -47,11 +47,7 @@ export type ProductHostDebugCommandParameterDescriptor = { name: string, type: s
  * they hold and what keeping them costs. Their shading is part of the
  * `world` pass's time.
  */
-export type ProductHostDecalStatistics = { 
-/**
- * Why this device lays no decals; absent while it can.
- */
-refused?: string, decals: number, 
+export type ProductHostDecalStatistics = { decals: number, 
 /**
  * Grid entries (a decal counts once in each cell bucket its box
  * reaches), and the most one bucket lists: what a fragment there tests.
@@ -195,7 +191,7 @@ wetness?: ProductHostWetnessStatistics,
 /**
  * The snow in force (`CameraView.SetSnow`); absent without snow.
  */
-snow?: ProductHostSnowStatistics, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, water: ProductHostWaterStatistics, upscale: ProductHostUpscaleStatistics, };
+snow?: ProductHostSnowStatistics, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, upscale: ProductHostUpscaleStatistics, };
 
 /**
  * The impostor levels' baked views: how many meshes are baked, their
@@ -651,18 +647,6 @@ render: [number, number],
  * The output's size, in pixels.
  */
 output: [number, number], };
-
-/**
- * The water pass's view of the scene: whether water materials can absorb,
- * refract and reflect what lies behind them on this device.
- */
-export type ProductHostWaterStatistics = { 
-/**
- * Why this device has no copy of the opaque scene's colour (it binds
- * too few textures), so water draws without absorption, refraction and
- * reflections; absent while it has one.
- */
-refused?: string, };
 
 /**
  * How wet the scene's lit surfaces are, as the world pass draws them.

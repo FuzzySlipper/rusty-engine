@@ -1326,8 +1326,9 @@ adapter draws the flat layer and says so in the `RendererSettings` readout.
 with `MaterialRequest.ScreenReflection`, reflect what the view shows,
 marched in screen space
 ([screen reflections](lighting-and-sky.md#screen-reflections)). A software
-adapter, or a device without the scene's colour copy, reflects the sky and
-probes alone and says so in the `RendererSettings` readout.
+adapter, or a device that binds too few textures for a reflecting
+material's pass, reflects the sky and probes alone and says so in the
+`RendererSettings` readout.
 
 ### Specular antialiasing
 

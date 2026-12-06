@@ -50,8 +50,8 @@ use product_host::{
     ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
     ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
     ProductHostStreamStatistics, ProductHostTimedStep, ProductHostUiRepaints,
-    ProductHostUpscaleStatistics, ProductHostWaterStatistics, ProductHostWetnessStatistics,
-    ProductHostWindowMedians, ProductHostWindowStatistics,
+    ProductHostUpscaleStatistics, ProductHostWetnessStatistics, ProductHostWindowMedians,
+    ProductHostWindowStatistics,
 };
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
 use render_stream::{DrawnFrame, FrameStreamer, StreamStats};
@@ -1237,7 +1237,6 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             last_batch_bricks: readout.indirect_light.last_batch_bricks,
         },
         decals: ProductHostDecalStatistics {
-            refused: readout.decals.refused,
             decals: readout.decals.decals,
             entries: readout.decals.entries,
             busiest_bucket: readout.decals.busiest_bucket,
@@ -1251,9 +1250,6 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
         parts_rig_grid: ProductHostPartsRigGridStatistics {
             drawn: readout.parts_rig_grid.drawn,
             smooth: readout.parts_rig_grid.smooth,
-        },
-        water: ProductHostWaterStatistics {
-            refused: readout.water.refused,
         },
         upscale: ProductHostUpscaleStatistics {
             method: readout

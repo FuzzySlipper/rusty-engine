@@ -129,9 +129,7 @@ compute limits are beside the passes. The passes are:
   [DLSS](lighting-and-sky.md#dlss), to the output's size.
 
 `gpu.upscale` names that stage and the last frame's render and output
-resolutions, and why DLSS is refused while asked for. `gpu.water.refused`
-says why a device has no copy of the scene's colour for water, if it has
-none. `gpu.decals` is the [projected decals](lighting-and-sky.md#projected-decals)
+resolutions, and why DLSS is refused while asked for. `gpu.decals` is the [projected decals](lighting-and-sky.md#projected-decals)
 (their count, grid entries, busiest cell, bytes, last rebuild and how many
 emit),
 `gpu.wetness` the [wetness](lighting-and-sky.md#wet-surfaces) and

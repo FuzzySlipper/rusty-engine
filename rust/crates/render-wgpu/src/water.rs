@@ -6,12 +6,11 @@
 //! (`world.wgsl` `water_surface`). A view copies only when a water material
 //! is among its blended parts; other views draw as before.
 //!
-//! Where the device binds the textures for it
-//! (`Gpu::scene_color_refusal`), the copy can take the opaque pass's colour
-//! too (`SCENE_COLOR`): a view copies it when one of its water materials
-//! reads the scene (`Features::WATER_SCENE`: absorption, refraction) or it
-//! reflects in its water (`RendererOptions::screen_reflections`). Otherwise
-//! group 2 binds a 1×1 stand-in that nothing reads.
+//! The copy can take the opaque pass's colour too (`SCENE_COLOR`): a view
+//! copies it when one of its water materials reads the scene
+//! (`Features::WATER_SCENE`: absorption, refraction) or it reflects in its
+//! water (`RendererOptions::screen_reflections`). Otherwise group 2 binds a
+//! 1×1 stand-in that nothing reads.
 //!
 //! The same copy serves opaque materials that reflect the scene
 //! (`Features::SCREEN_REFLECTION`, `rusty::scene_reflection`): a view with
@@ -33,10 +32,6 @@ use crate::timing::{GpuPassTiming, PassTimer};
 
 /// The copy's pass in the GPU readout.
 const PASS: &str = "water-copy";
-/// The sampled textures a water pass binds with the scene's colour: the
-/// material's 8, the frame's 3, the depth copy and the colour copy (13,
-/// within WebGPU's guaranteed 16).
-pub(crate) const SCENE_SAMPLED_TEXTURES: u32 = 13;
 /// The sampled textures a reflecting opaque material binds: a world pass's
 /// with decals (`decals::WORLD_SAMPLED_TEXTURES`), then the depth and colour
 /// copies.
@@ -46,10 +41,9 @@ pub(crate) const REFLECT_SAMPLED_TEXTURES: u32 = crate::decals::WORLD_SAMPLED_TE
 /// per sample count of the source and whether they copy the colour.
 pub(crate) struct WaterScene {
     shader: wgpu::ShaderModule,
-    /// Group 2 of the water pipelines: the depth copy, and with
-    /// `scene_color` the colour copy and its sampler.
+    /// Group 2 of the water pipelines: the depth copy, the colour copy and
+    /// its sampler.
     layout: wgpu::BindGroupLayout,
-    scene_color: bool,
     sampler: wgpu::Sampler,
     /// Group 2's colour where a view copies none.
     stand_in: wgpu::TextureView,
@@ -63,17 +57,6 @@ pub(crate) struct WaterScene {
     timer: Option<PassTimer>,
     /// The last capture was timed and waits for its submit.
     timed: bool,
-    /// Why this device has no colour copy, if it has none.
-    refused: Option<String>,
-}
-
-/// The water pass's view of the scene, as the GPU readout reports it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct WaterReadout {
-    /// Why this device has no copy of the opaque scene's colour, so water
-    /// draws without absorption, refraction and reflections; None while it
-    /// has one.
-    pub refused: Option<String>,
 }
 
 struct Copy {
@@ -88,10 +71,7 @@ struct Copy {
 }
 
 impl WaterScene {
-    /// Water with the opaque scene's colour copy unless `refused` says why
-    /// the device cannot bind it.
-    pub fn new(gpu: &Gpu, shaders: &mut Shaders, refused: Option<String>) -> Self {
-        let scene_color = refused.is_none();
+    pub fn new(gpu: &Gpu, shaders: &mut Shaders) -> Self {
         let device = &gpu.device;
         let shader = standard(shaders.module(device, Entry::WaterDepth, Features::default()));
         let stand_in = device
@@ -109,8 +89,7 @@ impl WaterScene {
         Self {
             shader,
             // The same layout `Layouts` gives the water pipelines' group 2.
-            layout: device.create_bind_group_layout(&layout_descriptor(scene_color)),
-            scene_color,
+            layout: device.create_bind_group_layout(&layout_descriptor()),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("render-wgpu water scene"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -123,13 +102,6 @@ impl WaterScene {
             colored: false,
             timer: PassTimer::new(gpu, PASS),
             timed: false,
-            refused,
-        }
-    }
-
-    pub fn readout(&self) -> WaterReadout {
-        WaterReadout {
-            refused: self.refused.clone(),
         }
     }
 
@@ -142,11 +114,6 @@ impl WaterScene {
                 scene || features.contains(Features::WATER_SCENE),
             )
         })
-    }
-
-    /// Whether water may take the colour copy on this device.
-    pub fn scene_color(&self) -> bool {
-        self.scene_color
     }
 
     /// Before the frame's views: take the last timed copy's time.
@@ -167,7 +134,6 @@ impl WaterScene {
         target: &TargetView<'_>,
         color: Option<&wgpu::TextureView>,
     ) {
-        let color = color.filter(|_| self.scene_color);
         let size = (target.width, target.height);
         if self.copy.as_ref().is_none_or(|copy| copy.size != size) {
             let depth = gpu
@@ -354,20 +320,20 @@ impl WaterScene {
         depth: &wgpu::TextureView,
         color: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(depth),
-        }];
-        if self.scene_color {
-            entries.push(wgpu::BindGroupEntry {
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(depth),
+            },
+            wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::TextureView(color),
-            });
-            entries.push(wgpu::BindGroupEntry {
+            },
+            wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(&self.sampler),
-            });
-        }
+            },
+        ];
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu water scene"),
             layout: &self.layout,
@@ -459,12 +425,12 @@ fn copy_pipeline(
     (source_layout, pipeline)
 }
 
-/// Group 2 of the water pipelines: the single-sample depth copy, and with
-/// `scene_color` the colour copy and its sampler.
-pub(crate) fn layout_descriptor(scene_color: bool) -> wgpu::BindGroupLayoutDescriptor<'static> {
+/// Group 2 of the water pipelines: the single-sample depth copy, the
+/// colour copy and its sampler.
+pub(crate) fn layout_descriptor() -> wgpu::BindGroupLayoutDescriptor<'static> {
     wgpu::BindGroupLayoutDescriptor {
         label: Some("render-wgpu water scene"),
-        entries: if scene_color { &SCENE } else { &SCENE[..1] },
+        entries: &SCENE,
     }
 }
 

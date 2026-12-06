@@ -112,7 +112,7 @@ impl Features {
     /// A WATER surface that reads the opaque scene's colour behind it
     /// (render-wgpu `water.rs`): it absorbs and refracts what shows through
     /// it, and draws it over what lies behind in place of blending. Only
-    /// with WATER, on a device that binds the copy (`SCENE_COLOR`).
+    /// with WATER (`SCENE_COLOR`).
     pub const WATER_SCENE: Self = Self::bit(1048576);
     /// The mesh is an animated instance's CPU-skinned vertices (a mesh
     /// feature, not a material one). With MOTION its vertices also read
@@ -164,9 +164,8 @@ impl Features {
     /// (`rusty::scene_reflection`): its pass draws after a copy of the
     /// opaque scene (render-wgpu `water.rs`), bound after the view's
     /// occlusion in group 2, and `standard_radiance` marches its reflected
-    /// ray across that copy. Only on a device that binds the copy
-    /// (SCENE_COLOR); render-wgpu compiles it only while the view's
-    /// screen reflections are on.
+    /// ray across that copy (SCENE_COLOR). render-wgpu compiles it only
+    /// while the view's screen reflections are on.
     pub const SCREEN_REFLECTION: Self = Self::bit(1073741824);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE and RAY_GI.
@@ -414,12 +413,8 @@ impl Features {
                 ShaderDefValue::Bool(true),
             );
         }
-        // The world pass lays projected decals (`rusty::decals`), unless
-        // the device cannot bind them (`Shaders::without_decals`).
-        defs.insert("DECALS".to_string(), ShaderDefValue::Bool(true));
         // Water binds the opaque scene's colour copy, and so does a
-        // reflecting material, unless the device cannot
-        // (`Shaders::without_scene_color`).
+        // reflecting material.
         if self.contains(Self::WATER) || self.contains(Self::SCREEN_REFLECTION) {
             defs.insert("SCENE_COLOR".to_string(), ShaderDefValue::Bool(true));
         }
@@ -498,8 +493,7 @@ const PRODUCT_DISPLACES_NORMAL: u32 = 1 << 29;
 const PRODUCT_FLAGS: u32 = PRODUCT_CASTS | PRODUCT_DISPLACES | PRODUCT_DISPLACES_NORMAL;
 
 /// Shader defs a product keyword may not take.
-const RESERVED_DEFS: [&str; 8] = [
-    "DECALS",
+const RESERVED_DEFS: [&str; 7] = [
     "DIFFUSE_WRAP",
     "SCENE_COLOR",
     "PRODUCT_SHADER",
@@ -780,20 +774,8 @@ pub fn check_keyword(keyword: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What a family composes beside the standard modules: whatever a device
-/// can bind (`Shaders::without_decals`, `Shaders::without_scene_color`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Composing {
-    pub decals: bool,
-    pub scene_color: bool,
-}
-
 pub struct Shaders {
     composer: Composer,
-    /// The world pass lays decals (DECALS).
-    decals: bool,
-    /// Water binds the opaque scene's colour copy (SCENE_COLOR).
-    scene_color: bool,
     /// Product shaders by id - 1; the module last added as `rusty::product`.
     products: Vec<ProductShader>,
     current: Option<u32>,
@@ -828,43 +810,9 @@ impl Shaders {
         }
         Self {
             composer,
-            decals: true,
-            scene_color: true,
             products: Vec::new(),
             current: None,
         }
-    }
-
-    /// Compose the world pass without decals, for a device that cannot bind
-    /// their textures.
-    pub fn without_decals(mut self) -> Self {
-        self.decals = false;
-        self
-    }
-
-    /// Compose water without the opaque scene's colour copy (no
-    /// SCENE_COLOR, WATER_SCENE drawn as WATER and SCREEN_REFLECTION as
-    /// a plain material), for a device that cannot bind it.
-    pub fn without_scene_color(mut self) -> Self {
-        self.scene_color = false;
-        self
-    }
-
-    /// What this family composes beside the standard modules.
-    pub fn composing(&self) -> Composing {
-        Composing {
-            decals: self.decals,
-            scene_color: self.scene_color,
-        }
-    }
-
-    /// A new family composing as `composing`, with no product shaders: one
-    /// a worker composes with (render-wgpu's variant preparation).
-    pub fn composing_as(composing: Composing) -> Self {
-        let mut shaders = Self::new();
-        shaders.decals = composing.decals;
-        shaders.scene_color = composing.scene_color;
-        shaders
     }
 
     /// The product shader `product` (a `Features::product` id) names.
@@ -927,16 +875,6 @@ impl Shaders {
         // amount (`splat_light.wgsl`).
         if matches!(entry, Entry::SplatLight) {
             defs.insert("DIFFUSE_WRAP".to_string(), ShaderDefValue::Bool(true));
-        }
-        if !self.decals {
-            defs.remove("DECALS");
-        }
-        // Without the colour copy a water that reads the scene draws as
-        // water that does not.
-        if !self.scene_color {
-            defs.remove("SCENE_COLOR");
-            defs.remove("WATER_SCENE");
-            defs.remove("SCREEN_REFLECTION");
         }
         if index != 0 {
             for keyword in &self.products[index - 1].keywords {
@@ -1615,108 +1553,29 @@ fn shade(surface: Surface) -> vec4<f32> {
 }
 ";
 
-    /// A device that cannot bind the decals' textures composes the world
-    /// pass without them: no binding in group 3.
+    /// A reflecting material binds the view's occlusion and then the
+    /// opaque scene's copies in group 2 (bindings 0 to 5).
     #[test]
-    fn the_world_pass_composes_without_decals() {
-        for decals in [true, false] {
-            let mut shaders = if decals {
-                Shaders::new()
-            } else {
-                Shaders::new().without_decals()
-            };
-            for features in [
-                Features::default(),
-                Features::NORMAL_MAP | Features::MASK,
-                Features::SCATTER,
-                Features::WATER,
-            ] {
-                let module = shaders.compose(Entry::World, features).unwrap();
-                let group_three = module.global_variables.iter().any(|(_, global)| {
+    fn a_reflecting_material_binds_the_copy_after_the_occlusion() {
+        let mut shaders = Shaders::new();
+        for features in [
+            Features::SCREEN_REFLECTION,
+            Features::SCREEN_REFLECTION | Features::MASK | Features::NORMAL_MAP,
+        ] {
+            let module = shaders.compose(Entry::World, features).unwrap();
+            let mut group_two: Vec<u32> = module
+                .global_variables
+                .iter()
+                .filter_map(|(_, global)| {
                     global
                         .binding
                         .as_ref()
-                        .is_some_and(|binding| binding.group == 3)
-                });
-                assert_eq!(
-                    group_three,
-                    decals && !features.contains(Features::WATER),
-                    "{features:?} with decals {decals}"
-                );
-            }
-        }
-    }
-
-    /// A device that cannot bind the scene's colour composes water without
-    /// it: group 2 holds the depth copy alone, and water that reads the
-    /// scene composes as water that does not.
-    #[test]
-    fn water_composes_without_the_scene_color() {
-        for scene_color in [true, false] {
-            let mut shaders = if scene_color {
-                Shaders::new()
-            } else {
-                Shaders::new().without_scene_color()
-            };
-            for features in [Features::WATER, Features::WATER | Features::WATER_SCENE] {
-                let module = shaders.compose(Entry::World, features).unwrap();
-                let group_two = module
-                    .global_variables
-                    .iter()
-                    .filter(|(_, global)| {
-                        global
-                            .binding
-                            .as_ref()
-                            .is_some_and(|binding| binding.group == 2)
-                    })
-                    .count();
-                assert_eq!(
-                    group_two,
-                    if scene_color { 3 } else { 1 },
-                    "{features:?} with the scene's colour {scene_color}"
-                );
-            }
-        }
-    }
-
-    /// A reflecting material binds the view's occlusion and then the
-    /// opaque scene's copies in group 2 (bindings 0 to 5); without the
-    /// colour copy it composes as a plain material, occlusion alone.
-    #[test]
-    fn a_reflecting_material_binds_the_copy_after_the_occlusion() {
-        for scene_color in [true, false] {
-            let mut shaders = if scene_color {
-                Shaders::new()
-            } else {
-                Shaders::new().without_scene_color()
-            };
-            for features in [
-                Features::SCREEN_REFLECTION,
-                Features::SCREEN_REFLECTION | Features::MASK | Features::NORMAL_MAP,
-            ] {
-                let module = shaders.compose(Entry::World, features).unwrap();
-                let mut group_two: Vec<u32> = module
-                    .global_variables
-                    .iter()
-                    .filter_map(|(_, global)| {
-                        global
-                            .binding
-                            .as_ref()
-                            .filter(|binding| binding.group == 2)
-                            .map(|binding| binding.binding)
-                    })
-                    .collect();
-                group_two.sort_unstable();
-                let expected: Vec<u32> = if scene_color {
-                    (0..6).collect()
-                } else {
-                    (0..3).collect()
-                };
-                assert_eq!(
-                    group_two, expected,
-                    "{features:?} with the scene's colour {scene_color}"
-                );
-            }
+                        .filter(|binding| binding.group == 2)
+                        .map(|binding| binding.binding)
+                })
+                .collect();
+            group_two.sort_unstable();
+            assert_eq!(group_two, (0..6).collect::<Vec<u32>>(), "{features:?}");
         }
     }
 

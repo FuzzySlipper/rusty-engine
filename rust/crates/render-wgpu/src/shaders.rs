@@ -1,34 +1,12 @@
 //! The standard shader family (`render-shaders`) as wgpu shader modules.
 
-pub(crate) use render_shaders::{Composing, Entry, Features, ProductShader};
+pub(crate) use render_shaders::{Entry, Features, ProductShader};
 
 pub(crate) struct Shaders(render_shaders::Shaders);
 
 impl Shaders {
     pub fn new() -> Self {
         Self(render_shaders::Shaders::new())
-    }
-
-    /// The world pass without decals (`render_shaders::Shaders::without_decals`).
-    pub fn without_decals(self) -> Self {
-        Self(self.0.without_decals())
-    }
-
-    /// Water without the scene's colour
-    /// (`render_shaders::Shaders::without_scene_color`).
-    pub fn without_scene_color(self) -> Self {
-        Self(self.0.without_scene_color())
-    }
-
-    /// What it composes beside the standard modules.
-    pub fn composing(&self) -> Composing {
-        self.0.composing()
-    }
-
-    /// A new family composing as `composing`
-    /// (`render_shaders::Shaders::composing_as`).
-    pub fn composing_as(composing: Composing) -> Self {
-        Self(render_shaders::Shaders::composing_as(composing))
     }
 
     /// The product shader a `Features::product` id names.

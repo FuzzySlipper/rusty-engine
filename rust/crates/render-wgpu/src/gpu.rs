@@ -412,19 +412,6 @@ impl Gpu {
         self.device.limits().max_buffer_size
     }
 
-    /// Why water on this device cannot read the opaque scene's colour
-    /// (`water.rs`), if it cannot: the water pass binds more textures than
-    /// it has.
-    pub(crate) fn scene_color_refusal(&self) -> Option<String> {
-        let granted = self.device.limits().max_sampled_textures_per_shader_stage;
-        (granted < crate::water::SCENE_SAMPLED_TEXTURES).then(|| {
-            format!(
-                "the device binds {granted} sampled textures per shader stage; water with the scene's colour binds {}",
-                crate::water::SCENE_SAMPLED_TEXTURES
-            )
-        })
-    }
-
     /// Why reflecting opaque materials cannot bind the opaque scene's
     /// copy on this device (`water.rs`), if they cannot: their pass binds
     /// the copy beside the view's occlusion and the decals.
@@ -447,18 +434,6 @@ impl Gpu {
             format!(
                 "the device draws {granted} bytes a sample to its colour attachments; the world pass with guides draws {}",
                 crate::motion::GUIDED_BYTES_PER_SAMPLE
-            )
-        })
-    }
-
-    /// Why this device cannot lay decals, if it cannot: the world pass binds
-    /// more textures with them than it has.
-    pub(crate) fn decals_refusal(&self) -> Option<String> {
-        let granted = self.device.limits().max_sampled_textures_per_shader_stage;
-        (granted < crate::decals::WORLD_SAMPLED_TEXTURES).then(|| {
-            format!(
-                "the device binds {granted} sampled textures per shader stage; the world pass with decals binds {}",
-                crate::decals::WORLD_SAMPLED_TEXTURES
             )
         })
     }

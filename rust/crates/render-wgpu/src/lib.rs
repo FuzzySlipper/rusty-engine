@@ -137,7 +137,6 @@ pub use ray_gi::RayGiReadout;
 pub use ray_scene::{ProbeHit, ProbeRay, RaySceneReadout};
 pub use scatter_select::ScatterSelectionReadout;
 pub use splats::SplatReadout;
-pub use water::WaterReadout;
 
 /// Scatter patches taken in since the renderer was made (cumulative: read
 /// twice and subtract): the patches and copies created, the CPU time
@@ -252,8 +251,6 @@ pub struct GpuReadout {
     pub snow: Option<render_model::SnowDescriptor>,
     /// The projected decals (`decals.rs`).
     pub decals: DecalReadout,
-    /// Whether water reads the opaque scene's colour on this device.
-    pub water: water::WaterReadout,
     /// Parts rigs on a screen-pixel grid: drawn as blocks, or smooth where
     /// the scratch image had no room (`effects/grid.rs`).
     pub parts_rig_grid: PartsRigGridReadout,
@@ -825,9 +822,7 @@ impl Renderer {
         let device = &gpu.device;
         let mut layouts = Layouts::new(
             device,
-            gpu.decals_refusal().is_none(),
-            gpu.scene_color_refusal().is_none(),
-            gpu.scene_color_refusal().is_none() && gpu.reflect_refusal().is_none(),
+            gpu.reflect_refusal().is_none(),
             ray_scene::refusal(gpu).is_none(),
         );
         let frame_buffer = frame::frame_uniform_buffer(device);
@@ -912,12 +907,12 @@ impl Renderer {
             scatter_copies.buffer(),
         );
         let white = white_texture(gpu);
-        let decals = decals::Decals::new(gpu, layouts.decals.as_ref(), &white);
+        let decals = decals::Decals::new(gpu, &layouts.decals, &white);
         let layer_builder = layers::LayerBuilder::new(device, &gpu.queue);
         let (unlit_material, lit_fallback_material) =
             apply::builtin_materials(device, &layouts.material, &white, &layer_builder.defaults);
         let finish = finish::Finish::new(gpu, &mut layouts.shaders);
-        let water = water::WaterScene::new(gpu, &mut layouts.shaders, gpu.scene_color_refusal());
+        let water = water::WaterScene::new(gpu, &mut layouts.shaders);
         let effects = effects::Effects::new(
             gpu,
             &layouts.frame,
@@ -1427,13 +1422,12 @@ impl Renderer {
 
     /// Why water and reflecting materials cannot reflect the view on this
     /// device, if they cannot: a software adapter, or a device that binds
-    /// too few textures for the scene's colour copy or for a reflecting
-    /// material's pass beside it (`Gpu::reflect_refusal`). Water still
-    /// absorbs and refracts where the device binds the copy.
+    /// too few textures for a reflecting material's pass
+    /// (`Gpu::reflect_refusal`). Water still absorbs and refracts.
     fn screen_reflections_refusal(&self) -> Option<SettingRefusal> {
         if self.gpu.is_software() {
             Some(SettingRefusal::SoftwareAdapter)
-        } else if !self.water.scene_color() || self.layouts.reflect.is_none() {
+        } else if self.layouts.reflect.is_none() {
             Some(SettingRefusal::TooFewTextureBindings)
         } else {
             None
@@ -1533,7 +1527,6 @@ impl Renderer {
             wetness: self.tables.wetness,
             snow: self.tables.snow,
             decals: self.decals.readout(),
-            water: self.water.readout(),
             parts_rig_grid: self.effects.grid_readout(),
             splats: self.splats.readout(),
             upscale: self.upscaled,

@@ -13,7 +13,7 @@ use std::cell::RefCell;
 
 use crate::batch::Pass;
 use crate::pipelines::{compiled, Layouts, Pipelines, ShadowPipelines, VariantLayouts};
-use crate::shaders::{Composing, Entry, Features, ProductShader, Shaders};
+use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
 
 /// What a variant is wanted for. Either makes its pipelines on each target
@@ -57,7 +57,6 @@ pub(crate) struct VariantWork {
     world_shaders: Vec<(Features, wgpu::ShaderModule)>,
     shadow_shaders: Vec<(Features, wgpu::ShaderModule)>,
     layouts: VariantLayouts,
-    composing: Composing,
     product: ProductShader,
 }
 
@@ -163,7 +162,6 @@ impl Layouts {
             world_shaders,
             shadow_shaders,
             layouts: self.variant_layouts.clone(),
-            composing: self.shaders.composing(),
             product: self.shaders.product_shader(features.product())?.clone(),
         })
     }
@@ -193,9 +191,9 @@ impl Layouts {
 }
 
 thread_local! {
-    /// Each worker's own families, by what they compose: made on a worker's
-    /// first variant, as a renderer makes its own.
-    static FAMILIES: RefCell<Vec<Shaders>> = const { RefCell::new(Vec::new()) };
+    /// Each worker's own family: made on a worker's first variant, as a
+    /// renderer makes its own.
+    static FAMILY: RefCell<Shaders> = RefCell::new(Shaders::new());
 }
 
 impl VariantWork {
@@ -203,20 +201,7 @@ impl VariantWork {
     /// entry the shader does not compose under is made with the standard
     /// stages instead, as `Layouts::world_shader` does, and its error kept.
     pub(crate) fn make(self, device: &wgpu::Device) -> MadeVariant {
-        FAMILIES.with(|families| {
-            let mut families = families.borrow_mut();
-            let index = match families
-                .iter()
-                .position(|family| family.composing() == self.composing)
-            {
-                Some(index) => index,
-                None => {
-                    families.push(Shaders::composing_as(self.composing));
-                    families.len() - 1
-                }
-            };
-            self.make_with(&mut families[index], device)
-        })
+        FAMILY.with(|family| self.make_with(&mut family.borrow_mut(), device))
     }
 
     fn make_with(self, family: &mut Shaders, device: &wgpu::Device) -> MadeVariant {

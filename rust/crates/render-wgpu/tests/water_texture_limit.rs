@@ -1,7 +1,6 @@
 //! Water on a device that binds only WebGPU's guaranteed 16 sampled textures
 //! per stage: the water pass binds 13 with the opaque scene's colour, so a
-//! water material that absorbs and refracts reads the scene; the screen
-//! reflections it asks for by default bind 17 and are refused.
+//! water material that absorbs and refracts reads the scene on every device.
 //! Its own test binary: it makes a device of its own.
 
 mod common;
@@ -91,22 +90,6 @@ fn absorbing_water_reads_the_scene_on_a_sixteen_texture_device() {
     let eye = camera("eye", [0.0, 2.5, 0.5], 0.0, -40.0);
     let mut harness = scene(&gpu, absorbing);
     let absorbed = harness.single(&eye);
-    assert_eq!(harness.renderer.gpu_readout().water.refused, None);
-    // The default screen reflections bind more: refused, and said so (a
-    // software adapter says that first).
-    let settings = harness.renderer.settings_readout();
-    assert_eq!(
-        settings.requested.screen_reflections,
-        ScreenReflectionsQuality::Low
-    );
-    assert_eq!(
-        settings.screen_reflections,
-        Some(if harness.gpu.is_software() {
-            render_wgpu::SettingRefusal::SoftwareAdapter
-        } else {
-            render_wgpu::SettingRefusal::TooFewTextureBindings
-        })
-    );
     // It draws as water that reads the scene.
     let plain = scene(&gpu, plain_water()).single(&eye);
     assert_ne!(absorbed, plain, "absorbing water draws unlike plain water");
