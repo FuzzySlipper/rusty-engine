@@ -229,6 +229,10 @@ pub enum MeshPayloadSource {
     },
 }
 
+/// How many terrain layer weights a mesh carries per vertex
+/// ([`MeshPayloadDescriptor::layer_weights`]): its palette's size.
+pub const LAYER_WEIGHTS_PER_VERTEX: usize = 16;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MeshPayloadDescriptor {
@@ -237,16 +241,17 @@ pub struct MeshPayloadDescriptor {
     pub bounds: MeshBoundsDescriptor,
     pub source: MeshPayloadSource,
     pub provenance: MeshProvenance,
-    /// The vertex colours are terrain layer weights, not a tint (a voxel
-    /// chunk meshed with terrain layers): the four layers', or with
-    /// `vertex_occlusion` the first three's and the fourth's as the
-    /// remainder.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub layer_weights: bool,
-    /// The layer of a terrain layer material each weight stands for, when
-    /// the material has more than four (`svc_mesh::MeshPayload::layer_palette`,
-    /// or a product mesh's own): the mesh draws as that material narrowed to
-    /// these layers. Empty: the weights are layers 0 to 3.
+    /// Terrain layer weights, [`LAYER_WEIGHTS_PER_VERTEX`] unorm8 per vertex
+    /// in [`Self::layer_palette`]'s order (a voxel chunk or heightfield tile
+    /// meshed with terrain layers, or a product mesh's own). The shader
+    /// draws the four heaviest at each pixel; the vertex colours stay a
+    /// tint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_weights: Option<MeshStream<u8>>,
+    /// The layer of a terrain layer material each weight stands for, up to
+    /// [`LAYER_WEIGHTS_PER_VERTEX`] of them, each below
+    /// [`crate::MAX_TERRAIN_LAYERS`] (`svc_mesh::MeshPayload::layer_palette`,
+    /// or a product mesh's own). Empty: the weights are layers 0 to 15.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layer_palette: Vec<u8>,
     /// A scattered copy of this mesh stands upright and turns about the
@@ -377,6 +382,23 @@ impl MeshPayloadDescriptor {
         }
         if let Some(morph) = &self.morph {
             morph.validate(self.layout.vertex_count)?;
+        }
+        if let Some(weights) = &self.layer_weights {
+            let expected = self.layout.vertex_count as usize * LAYER_WEIGHTS_PER_VERTEX;
+            if weights.len() != expected {
+                return Err(MeshDescriptorError::LayerWeightsLengthMismatch {
+                    expected,
+                    actual: weights.len(),
+                });
+            }
+        }
+        if self.layer_palette.len() > LAYER_WEIGHTS_PER_VERTEX
+            || self
+                .layer_palette
+                .iter()
+                .any(|layer| usize::from(*layer) >= crate::MAX_TERRAIN_LAYERS)
+        {
+            return Err(MeshDescriptorError::InvalidLayerPalette);
         }
         if let Some(data) = &self.product_data {
             let expected = self.layout.vertex_count as usize * 4;
@@ -776,6 +798,13 @@ pub enum MeshDescriptorError {
         actual: usize,
     },
     InvalidMorph,
+    LayerWeightsLengthMismatch {
+        expected: usize,
+        actual: usize,
+    },
+    /// More layers than [`LAYER_WEIGHTS_PER_VERTEX`], or a layer from
+    /// [`crate::MAX_TERRAIN_LAYERS`] on.
+    InvalidLayerPalette,
     ProductDataLengthMismatch {
         expected: usize,
         actual: usize,
@@ -2290,7 +2319,7 @@ mod tests {
                 indices: vec![0, 1, 2].into(),
             },
             provenance: MeshProvenance::StaticAsset,
-            layer_weights: false,
+            layer_weights: None,
             layer_palette: Vec::new(),
             billboard: false,
             vertex_occlusion: false,

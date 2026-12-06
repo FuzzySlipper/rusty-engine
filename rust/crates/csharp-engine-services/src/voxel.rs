@@ -133,7 +133,7 @@ impl RuntimeSpatialBridge {
             } else {
                 let layers = layers
                     .iter()
-                    .map(|layer| u8::try_from(*layer).map_err(|_| invalid("layer must be 0 to 15")))
+                    .map(|layer| u8::try_from(*layer).map_err(|_| invalid("layer must be 0 to 31")))
                     .collect::<Result<Vec<_>, _>>()?;
                 TerrainLayers::mapped(slots, layers, cells)
             };
@@ -1699,7 +1699,7 @@ mod tests {
         // Malformed sets and a transition as long as the 8-voxel chunk are
         // refused, leaving the meshes as they were.
         for (slots, cells) in [
-            ((1..=17).collect(), 1),
+            ((1..=33).collect(), 1),
             (vec![1, 1], 1),
             (vec![1, 2], 0),
             (vec![1, 2], 7),
@@ -1707,13 +1707,13 @@ mod tests {
         ] {
             assert_eq!(configure(&slots, cells), 0, "{slots:?} {cells}");
         }
-        // So are duplicate or conflicting slot mappings, a layer past 15, a
+        // So are duplicate or conflicting slot mappings, a layer past 31, a
         // layer count that does not match the slots, and too many slots.
-        let many: Vec<u32> = (1..=33).collect();
+        let many: Vec<u32> = (1..=65).collect();
         for (slots, layers) in [
             (vec![1, 2, 1], vec![0, 1, 0]),
             (vec![1, 2, 1], vec![0, 1, 1]),
-            (vec![1, 2], vec![0, 16]),
+            (vec![1, 2], vec![0, 32]),
             (vec![1, 2], vec![0, 256]),
             (vec![1, 2], vec![0]),
             (vec![], vec![0]),
@@ -1732,26 +1732,33 @@ mod tests {
             assert_eq!(plain.positions, layered.positions);
             assert_eq!(plain.indices, layered.indices);
             assert_eq!(plain.groups, layered.groups);
-            assert_eq!(layered.layer_weights.len(), layered.positions.len() / 3 * 4);
+            assert_eq!(
+                layered.layer_weights.len(),
+                layered.positions.len() / 3 * render_model::LAYER_WEIGHTS_PER_VERTEX
+            );
         }
         assert!(layered
             .iter()
-            .flat_map(|chunk| chunk.layer_weights.chunks(4))
-            .any(|weights| weights[0] > 0.0 && weights[1] > 0.0));
+            .filter(|chunk| *chunk.layer_palette == [0, 1])
+            .flat_map(|chunk| chunk
+                .layer_weights
+                .chunks(render_model::LAYER_WEIGHTS_PER_VERTEX))
+            .any(|weights| weights[0] > 0 && weights[1] > 0));
         // Sand and an unused slot 3 mapped onto layer 1, rock onto layer 3:
-        // the same blend lands on layers 1 and 3, geometry still unchanged.
+        // the same blend lands on layers 1 and 3, the chunks' palettes naming
+        // them in place of 0 and 1, geometry still unchanged.
         assert_eq!(configure_mapped(&[1, 3, 2], &[1, 1, 3], 2), ABI_OK);
         let mapped = meshes(&mut bridge);
         for (layered, mapped) in layered.iter().zip(&mapped) {
             assert_eq!(layered.positions, mapped.positions);
             assert_eq!(layered.groups, mapped.groups);
-            for (layered, mapped) in layered
-                .layer_weights
-                .chunks(4)
-                .zip(mapped.layer_weights.chunks(4))
-            {
-                assert_eq!([0.0, layered[0], 0.0, layered[1]], mapped);
-            }
+            assert_eq!(layered.layer_weights, mapped.layer_weights);
+            let renamed: Vec<u8> = layered
+                .layer_palette
+                .iter()
+                .map(|layer| [1, 3][usize::from(*layer)])
+                .collect();
+            assert_eq!(*mapped.layer_palette, renamed);
         }
         // No slots removes the weights.
         assert_eq!(configure(&[], 0), ABI_OK);

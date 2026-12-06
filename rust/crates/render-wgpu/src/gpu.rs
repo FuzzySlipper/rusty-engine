@@ -413,8 +413,8 @@ impl Gpu {
     }
 
     /// Why water on this device cannot read the opaque scene's colour
-    /// (`water.rs`), if it cannot: the water pass binds one more texture
-    /// than WebGPU guarantees.
+    /// (`water.rs`), if it cannot: the water pass binds more textures than
+    /// it has.
     pub(crate) fn scene_color_refusal(&self) -> Option<String> {
         let granted = self.device.limits().max_sampled_textures_per_shader_stage;
         (granted < crate::water::SCENE_SAMPLED_TEXTURES).then(|| {
@@ -452,7 +452,7 @@ impl Gpu {
     }
 
     /// Why this device cannot lay decals, if it cannot: the world pass binds
-    /// three more textures with them than WebGPU guarantees.
+    /// more textures with them than it has.
     pub(crate) fn decals_refusal(&self) -> Option<String> {
         let granted = self.device.limits().max_sampled_textures_per_shader_stage;
         (granted < crate::decals::WORLD_SAMPLED_TEXTURES).then(|| {

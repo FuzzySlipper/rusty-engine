@@ -103,16 +103,11 @@ fn vs_shadow(
 #endif
 #endif
 #endif
-#ifdef LAYER_WEIGHTS
-    // The vertex colour holds layer weights.
-    let alpha = 1.0;
-#else
 #ifdef VERTEX_OCCLUSION
     // The vertex colour's alpha holds occlusion.
     let alpha = 1.0;
 #else
     let alpha = color.a;
-#endif
 #endif
 #ifdef WIND
 #ifdef BILLBOARD

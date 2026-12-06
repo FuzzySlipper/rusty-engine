@@ -136,6 +136,9 @@ struct Part {
     fade: vec4<f32>,
     // An animated instance's product shader value (`Surface.instance_parameter`).
     instance: vec4<f32>,
+    // A layered mesh's palette (LAYER_WEIGHTS): the terrain layer each of its
+    // sixteen weights stands for, a byte each, four to a word.
+    palette: vec4<u32>,
 };
 
 // A scatter run's copy (render-wgpu `scatter.rs`): where it stands under its
@@ -215,6 +218,18 @@ struct ShadowView {
     params: vec4<f32>,
 };
 
+// A layered material's terrain layers (TERRAIN_LAYERS, `rusty::material`
+// layer_params): layer 0 is the material's own maps. Each layer's `tile` and
+// `sample_rect` in its slice of the layer arrays, its normal scale (four to
+// a vec4), and of `settings` x the weight contrast, y how many layers the
+// arrays hold.
+struct TerrainLayerUniform {
+    tile: array<vec4<f32>, 32>,
+    rect: array<vec4<f32>, 32>,
+    normal_scale: array<vec4<f32>, 8>,
+    settings: vec4<f32>,
+};
+
 struct MaterialUniform {
     roughness: f32,
     alpha_cutoff: f32,
@@ -242,12 +257,6 @@ struct MaterialUniform {
     tex_coords: vec4<u32>,
     // A product shader's own values (`MaterialShaderDescriptor::parameters`).
     parameters: array<vec4<f32>, 8>,
-    // Terrain layers 1 to 3 (TERRAIN_LAYERS): each one's `tile` and
-    // `sample_rect`; layer_factors xyz: each one's normal scale, w: the
-    // weight contrast.
-    layer_tile: array<vec4<f32>, 3>,
-    layer_rect: array<vec4<f32>, 3>,
-    layer_factors: vec4<f32>,
     // The wind feature (WIND): x how far the part leans per metre above its
     // origin at unit wind, y how far a vertex flutters at unit wind, by its
     // colour's alpha.

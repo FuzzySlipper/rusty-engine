@@ -1,6 +1,6 @@
 //! Per-vertex terrain layer weights for reconstructed voxel surfaces.
 //!
-//! A terrain layer set maps material slots to up to sixteen layers; several
+//! A terrain layer set maps material slots to up to 32 layers; several
 //! slots may share a layer, so physically distinct materials (grass and the
 //! dirt under it) draw as one texture. Each reconstructed vertex gets one
 //! weight per layer: the share, under a tent filter `transition_cells` voxels
@@ -10,9 +10,10 @@
 //! the same weights, and a world-origin rebase changes none. They only colour
 //! the surface: geometry, material slots and collision are unchanged.
 //!
-//! A chunk draws at most [`CHUNK_TERRAIN_LAYERS`] of them: a set of more
-//! layers narrows each chunk's weights to the layers its vertices weigh
-//! ([`narrow`]), its palette.
+//! A chunk draws at most [`CHUNK_TERRAIN_LAYERS`] of them, its palette: the
+//! layers its vertices weigh ([`narrow`]). Its vertices carry one unorm8
+//! weight per palette layer, and the shader draws the four heaviest at each
+//! pixel.
 
 use core_space::{ChunkCoord, LocalVoxelCoord, VoxelCoord, VoxelGridSpec};
 use svc_spatial::VoxelWorld;
@@ -20,14 +21,14 @@ use svc_spatial::VoxelWorld;
 use crate::MeshError;
 
 /// The most layers one set blends.
-pub const MAX_TERRAIN_LAYERS: usize = 16;
-/// The most layers one chunk's vertices weigh: a mesh carries this many
-/// weights per vertex.
-pub const CHUNK_TERRAIN_LAYERS: usize = 4;
+pub const MAX_TERRAIN_LAYERS: usize = 32;
+/// The most layers one chunk's vertices weigh, its palette: a mesh carries
+/// this many unorm8 weights per vertex.
+pub const CHUNK_TERRAIN_LAYERS: usize = 16;
 /// The most material slots one set maps onto its layers, twice the layers.
 /// Weights are per layer, so slots cost no vertex or shader space; meshing
 /// looks each voxel's slot up in the set, so the set stays short.
-pub const MAX_TERRAIN_LAYER_SLOTS: usize = 32;
+pub const MAX_TERRAIN_LAYER_SLOTS: usize = 64;
 /// The widest transition, in voxels on each side of a vertex.
 pub const MAX_TERRAIN_TRANSITION_CELLS: u8 = 4;
 
@@ -116,9 +117,9 @@ impl TerrainLayers {
     }
 
     /// All weight on `slot`'s layer: a vertex with no layer voxel in reach,
-    /// or a cube face. A slot outside the set reads layer 0, or past four
-    /// layers no weight, so it widens no palette, and then [`narrow`] gives
-    /// it the palette's first.
+    /// or a cube face. A slot outside the set reads layer 0, or past
+    /// [`CHUNK_TERRAIN_LAYERS`] layers no weight, so it widens no palette,
+    /// and then [`narrow`] gives it the palette's first.
     pub(crate) fn one_hot(&self, slot: u16) -> [f32; MAX_TERRAIN_LAYERS] {
         let Some(layer) = self.layer(slot) else {
             return self.outside();
@@ -265,18 +266,18 @@ impl<'a> LayerField<'a> {
 }
 
 /// Narrows `weights`, [`TerrainLayers::width`] per vertex, to
-/// [`CHUNK_TERRAIN_LAYERS`] per vertex and the palette they stand for: the
-/// layers any vertex weighs, in layer order. A set of at most four layers
-/// keeps its weights in layer order and no palette. Neighbouring chunks
-/// weigh a seam vertex alike, so both palettes hold its layers and it
-/// blends alike in both. Past four layers in one chunk the four most
-/// weighed draw, and a vertex's share of the others goes to them; a vertex
-/// weighing none of them (a slot outside the set) takes the first.
-pub(crate) fn narrow(layers: &TerrainLayers, weights: Vec<f32>) -> (Vec<f32>, Vec<u8>) {
-    let width = layers.width();
-    if width == CHUNK_TERRAIN_LAYERS {
-        return (weights, Vec::new());
-    }
+/// [`CHUNK_TERRAIN_LAYERS`] unorm8 weights per vertex and the palette they
+/// stand for: the layers any vertex weighs, in layer order. Neighbouring
+/// chunks weigh a seam vertex alike, so both palettes hold its layers and it
+/// blends alike in both. Past [`CHUNK_TERRAIN_LAYERS`] layers in one chunk
+/// the most weighed draw, and a vertex's share of the others goes to them;
+/// a vertex weighing none of them (a slot outside the set) takes the first.
+pub(crate) fn narrow(layers: &TerrainLayers, weights: Vec<f32>) -> (Vec<u8>, Vec<u8>) {
+    narrow_wide(layers.width(), &weights)
+}
+
+/// [`narrow`] for `width` weights per vertex in layer order.
+pub(crate) fn narrow_wide(width: usize, weights: &[f32]) -> (Vec<u8>, Vec<u8>) {
     let mut totals = vec![0.0_f64; width];
     for vertex in weights.chunks_exact(width) {
         for (total, weight) in totals.iter_mut().zip(vertex) {
@@ -294,27 +295,24 @@ pub(crate) fn narrow(layers: &TerrainLayers, weights: Vec<f32>) -> (Vec<f32>, Ve
     if palette.is_empty() {
         palette.push(0);
     }
-    let narrowed = weights
-        .chunks_exact(width)
-        .flat_map(|vertex| {
-            let mut kept = [0.0_f32; CHUNK_TERRAIN_LAYERS];
-            for (weight, layer) in kept.iter_mut().zip(&palette) {
-                *weight = vertex[usize::from(*layer)];
-            }
-            let outside = vertex
-                .iter()
-                .enumerate()
-                .any(|(layer, weight)| *weight > 0.0 && !palette.contains(&(layer as u8)));
-            if outside || kept == [0.0; CHUNK_TERRAIN_LAYERS] {
-                let total: f32 = kept.iter().sum();
-                if total > 0.0 {
-                    kept = kept.map(|weight| weight / total);
-                } else {
-                    kept = [1.0, 0.0, 0.0, 0.0];
-                }
-            }
-            kept
-        })
-        .collect();
+    let mut narrowed = Vec::with_capacity(weights.len() / width * CHUNK_TERRAIN_LAYERS);
+    for vertex in weights.chunks_exact(width) {
+        let mut kept = [0.0_f32; CHUNK_TERRAIN_LAYERS];
+        for (weight, layer) in kept.iter_mut().zip(&palette) {
+            *weight = vertex[usize::from(*layer)];
+        }
+        let total: f32 = kept.iter().sum();
+        if total > 0.0 {
+            kept = kept.map(|weight| weight / total);
+        } else {
+            kept[0] = 1.0;
+        }
+        narrowed.extend(kept.map(unorm8));
+    }
     (narrowed, palette)
+}
+
+/// A weight of 0 to 1 as unorm8.
+pub(crate) fn unorm8(weight: f32) -> u8 {
+    (weight.clamp(0.0, 1.0) * 255.0).round() as u8
 }

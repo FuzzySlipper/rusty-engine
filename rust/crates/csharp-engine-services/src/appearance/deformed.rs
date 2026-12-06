@@ -65,7 +65,7 @@ impl DeformedShape<'_> {
                 indices: self.indices.to_vec().into(),
             },
             provenance: MeshProvenance::Generated,
-            layer_weights: false,
+            layer_weights: None,
             layer_palette: Vec::new(),
             billboard: false,
             vertex_occlusion: false,

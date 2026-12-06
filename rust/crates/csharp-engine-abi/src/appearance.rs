@@ -992,7 +992,9 @@ pub struct NativeAuthoredMaterialAppearanceRequest {
 
 /// A material blending voxel surface materials by a voxel mesh's terrain
 /// layer weights (`Voxel.ConfigureTerrainLayers`): `base` is layer 0 and
-/// `layers` (1 to 15) the next ones. Each layer takes its material's texture,
+/// `layers` (1 to 31) the next ones. Each pixel draws the four layers it
+/// weighs most. The layers' textures are drawn at the largest one's size.
+/// Each layer takes its material's texture,
 /// tiling and normal map as they are now; the new material keeps them while
 /// it lives. Every material must be a voxel surface material; `base` gives
 /// the rest, triplanar sharpness included.
@@ -1107,13 +1109,13 @@ pub struct NativeMeshPartitionPartRequest {
 /// attributes. The Engine bounds a fully attributed inline mesh to its named
 /// admission budget before copying.
 ///
-/// Vertex colours are linear RGBA, drawn as given. `layer_weights` instead
-/// gives each vertex the weights of a terrain layer material's first four
-/// layers (`create_terrain_layer_material`), which slots bound to such a
-/// material blend by; the uvs are then the layers' tile coordinates. A mesh
-/// has colours or layer weights, not both. `layer_palette` names the layers
-/// its four weights stand for instead, one to four of the material's 16 in
-/// the order of the weights, so one mesh picks the layers it touches; empty
+/// Vertex colours are linear RGBA, multiplying the slots' materials.
+/// `layer_weights` gives each vertex the weights, 0 to 1, of four layers of
+/// a terrain layer material (`create_terrain_layer_material`), which slots
+/// bound to such a material blend by; the uvs are then the layers' tile
+/// coordinates, and colours still tint. `layer_palette` names the layers
+/// the four weights stand for, one to four of the material's 32 in the
+/// order of the weights, so one mesh picks the layers it touches; empty
 /// means layers 0 to 3. A layer the material lacks draws as its layer 0.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

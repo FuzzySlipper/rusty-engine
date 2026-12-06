@@ -297,18 +297,13 @@ fn a_new_target_shadows_and_occlusion_draw_the_variants_already_in_use() {
     // A part bringing a mesh feature set the scene had not drawn, with
     // shadows and occlusion already drawing.
     let mut colored = crate_mesh(1.0);
-    if let MeshPayloadSource::Inline {
-        positions, colors, ..
-    } = &mut colored.source
-    {
-        *colors = Some(vec![1.0; positions.len() / 3 * 4].into());
+    if let MeshPayloadSource::Inline { positions, .. } = &colored.source {
+        colored.morph = Some(MeshMorph {
+            targets: vec![0.0; positions.len()],
+            start: 1.0,
+            end: 2.0,
+        });
     }
-    colored.layout.attributes.push(MeshAttribute {
-        name: MeshAttributeName::Color,
-        components: 4,
-        kind: MeshAttributeKind::F32,
-    });
-    colored.layer_weights = true;
     harness.apply(vec![
         static_mesh("mesh/weighted", colored, "material/crate"),
         instance(

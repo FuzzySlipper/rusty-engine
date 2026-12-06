@@ -12,12 +12,10 @@ use svc_mesh::heightfield::{HeightfieldLayout, HeightfieldRingSpec, TileSamples}
 use svc_mesh::heightfield_tiles::HeightfieldTiles;
 
 /// How a tile weighs a terrain layer material: six layers' weights at a
-/// point, and whether the tile names the layers it touches in a palette or
-/// leaves its weights as layers 0 to 3.
+/// point.
 #[derive(Clone, Copy)]
 pub struct Layers {
     pub weights: fn(f64, f64) -> [f32; 6],
-    pub palette: bool,
 }
 
 fn samples(
@@ -32,40 +30,21 @@ fn samples(
     let cell = layout.rings[ring as usize].cell_size;
     let origin = layout.origin(key);
     let side = layout.height_side() as i64;
-    let (layer_weights, layer_palette) = layers.map_or((None, Vec::new()), |layers| {
+    let layer_weights = layers.map(|layers| {
         let vertices = layout.side() as i64;
-        let at: Vec<[f32; 6]> = (0..vertices * vertices)
-            .map(|index| {
+        (0..vertices * vertices)
+            .flat_map(|index| {
                 let (i, j) = (index % vertices, index / vertices);
-                (layers.weights)(origin[0] + i as f64 * cell, origin[1] + j as f64 * cell)
+                let six =
+                    (layers.weights)(origin[0] + i as f64 * cell, origin[1] + j as f64 * cell);
+                let mut all = [0.0; MAX_TERRAIN_LAYERS];
+                all[..6].copy_from_slice(&six);
+                all
             })
-            .collect();
-        let palette: Vec<u8> = if layers.palette {
-            (0..6)
-                .filter(|layer| at.iter().any(|weights| weights[usize::from(*layer)] > 0.0))
-                .collect()
-        } else {
-            vec![0, 1, 2, 3]
-        };
-        assert!(palette.len() <= 4, "a tile touches {palette:?}");
-        let weights = at
-            .iter()
-            .map(|weights| {
-                let mut kept = [0.0; 4];
-                for (slot, layer) in kept.iter_mut().zip(&palette) {
-                    *slot = weights[usize::from(*layer)];
-                }
-                kept
-            })
-            .collect();
-        (
-            Some(weights),
-            if layers.palette { palette } else { Vec::new() },
-        )
+            .collect()
     });
     TileSamples {
         layer_weights,
-        layer_palette,
         heights: (0..side * side)
             .map(|index| {
                 let (i, j) = (index % side - 1, index / side - 1);

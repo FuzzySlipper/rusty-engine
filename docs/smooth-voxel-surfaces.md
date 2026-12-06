@@ -126,8 +126,8 @@ Material terrain = engine.Graphics.CreateTerrainLayerMaterial(
 
 Several physical slots can draw as one layer, so grass and the dirt under it
 keep their own identities and still blend as one texture. `Layers` gives the
-layer (0 to 15) of each slot at the same index, for up to 32 distinct slots
-on up to 16 layers:
+layer (0 to 31) of each slot at the same index, for up to 64 distinct slots
+on up to 32 layers:
 
 ```csharp
 engine.Voxel.ConfigureTerrainLayers(new VoxelTerrainLayerRequest(
@@ -138,7 +138,7 @@ engine.Voxel.ConfigureTerrainLayers(new VoxelTerrainLayerRequest(
 // Bind the four-layer material to all six slots.
 ```
 
-Or give each its own layer: each chunk then draws the up to four it touches.
+Or give each its own layer: each pixel then draws the four it weighs most.
 
 ```csharp
 engine.Voxel.ConfigureTerrainLayers(new VoxelTerrainLayerRequest(
@@ -160,52 +160,56 @@ or noise); the Engine only blends what it chose:
   the same weights in both chunks, and a world-origin rebase changes none. An
   edit within reach of a chunk border remeshes the neighbour as well. A vertex
   with no layer voxel in reach, and every cube face, takes its own slot's
-  layer whole. Without `Layers`, 1 to 16 slots are layers 0 to 15 in order. A
-  duplicate slot, a layer past 15, or `Layers` of another length than `Slots`
+  layer whole. Without `Layers`, 1 to 32 slots are layers 0 to 31 in order. A
+  duplicate slot, a layer past 31, or `Layers` of another length than `Slots`
   is refused and the previous layers stay. No slots removes the weights.
 - **Material.** `CreateTerrainLayerMaterial` takes the base material as layer 0
-  and 1 to 15 more (`Layers`), all voxel surface materials. Each layer keeps
+  and 1 to 31 more (`Layers`), all voxel surface materials. Each layer keeps
   its own texture, repeat or atlas tiling and normal map, as they are when the
   material is made; the base gives the rest, triplanar sharpness included. The
-  material keeps those textures while it lives. `Contrast` (1 or more) raises
+  material keeps copies of those textures while it lives, all at the largest
+  one's size (a texture array each for the base textures and, if any layer
+  has one, the normal maps), so give its layers textures of one size. `Contrast` (1 or more) raises
   the weights to that power before normalizing them: 1 blends them as they
   are, higher narrows each transition toward the dominant layer. Width comes
   from `TransitionCells`, sharpness from `Contrast`, and texture scale and
   triplanar sharpness from the layer materials, each independently.
-- **More than four layers.** A chunk draws at most four. With more layers in
-  the session, each chunk keeps the weights of the layers its vertices weigh,
-  its palette, and draws the material narrowed to them. Most chunks touch two
-  or three grounds. A seam vertex weighs the same voxels in both chunks, so
-  both palettes hold its layers and it blends alike on both sides. Where more
-  than four layers reach one chunk, it draws the four with the most weight, a
-  vertex's share of the others goes to those four, and its seams can then
-  show. A vertex of a slot outside the set takes the chunk's first layer.
+- **Many layers.** Each chunk keeps the weights of the up to 16 layers its
+  vertices weigh most, its palette, and each pixel draws the four it weighs
+  most among them. A seam vertex weighs the same voxels in both chunks, so it
+  blends alike on both sides. Where more than 16 layers reach one chunk, it
+  keeps the 16 with the most weight, a vertex's share of the others goes to
+  those, and its seams can then show. A vertex of a slot outside the set
+  takes the chunk's first layer. Colours a mesh has besides its weights tint
+  the layers.
 - **Product meshes.** A mesh made with `Graphics.CreateMeshResource` blends
   the same materials by the weights it gives each vertex (its `LayerWeights`
   stream, [runtime-generated
   geometry](csharp-lifecycle.md#runtime-generated-geometry)): layers 0 to 3,
-  or, with a `LayerPalette`, the one to four of the material's 16 layers its
+  or, with a `LayerPalette`, the one to four of the material's 32 layers its
   weights stand for, in their order. A mesh per cell picks the layers its cell
-  touches. Each palette in use costs one narrowed material, as a chunk's does.
-  Neighbouring meshes on different palettes match along a shared edge only
-  where their weights name the same layers there, so give a shared vertex the
-  same layers on both sides; that is the product's to arrange. A palette
-  applies to the whole mesh, and an instance's override of a terrain layer
-  material draws by it too.
+  touches. Neighbouring meshes match along a shared edge only where their
+  weights give the same layers there, so give a shared vertex the same layers
+  on both sides; that is the product's to arrange. A palette applies to the
+  whole mesh, and an instance's override of a terrain layer material draws by
+  it too. A scattered copy of such a mesh ([scatter](#scatter), vegetation
+  fields) draws without its weights: the material's base, layer 0, alone,
+  and the scene readout lists no `TERRAIN_LAYERS` for the scatter.
 - **Heightfields.** A [heightfield tile](heightfield-terrain.md#layers-across-tiles)
-  takes the same `LayerPalette`, and draws the same narrowed materials.
+  gives every vertex a weight for each of the 32 layers and keeps its 16
+  heaviest as a chunk does.
 - **What stays.** Geometry, groups, material slots, collision, navigation and
   voxel readouts are unchanged: blending is drawn only. A slot outside the layers, bound to an
   ordinary material, draws as it would without layers.
 - **Cost.** Meshing reads up to (2 × `TransitionCells`)³ voxels per vertex
-  and looks each voxel's slot up in the set; past four layers it keeps a
-  weight per layer for each vertex until it narrows them.
-  The material samples every layer's texture and normal map (four layers: 4×
-  the samples, 12× with triplanar planes), in a shader variant only terrain
-  layer materials compile. Layer materials are opaque. A session of more
-  than four layers costs the same per pixel as one of four, since each chunk
-  draws four at most; the renderer makes one narrowed material per palette
-  in use.
+  and looks each voxel's slot up in the set, keeping a weight per layer for
+  each vertex until it chooses the chunk's 16; a chunk's weights are 16 bytes
+  a vertex. A pixel picks its four heaviest of the 16 and samples those
+  layers' textures and normal maps (up to 4× the samples, 12× with triplanar
+  planes; a layer without weight there is skipped), in a shader variant only
+  terrain layer materials compile. Layer materials are opaque. A material of
+  32 layers costs a pixel the same as one of four; it costs memory for its
+  copies of the layers' textures.
 
 ## Vertex occlusion
 
@@ -418,7 +422,9 @@ the rest:
   not see them. They shrink toward their origin over the
   fade distance from the camera, in the vertex stage and the shadow pass
   alike, so nothing pops at the edge of the radius. The material's wind
-  sways them: bend grows with height above each copy's own origin.
+  sways them: bend grows with height above each copy's own origin. A
+  [terrain layer material](#blending-terrain-layers) draws its base, layer
+  0, alone on copies, whatever weights the mesh has.
 - **Following the ground.** A patch is placed when its chunk comes within
   the radius and removed when the chunk is 10% farther (so a camera at the
   boundary does not rebuild it), when the chunk is drawn coarse (distant

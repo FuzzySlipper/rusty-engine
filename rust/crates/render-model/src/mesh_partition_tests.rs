@@ -83,7 +83,7 @@ fn attributed_mesh() -> MeshPayloadDescriptor {
             indices: (0..9).collect(),
         },
         provenance: MeshProvenance::StaticAsset,
-        layer_weights: false,
+        layer_weights: None,
         layer_palette: Vec::new(),
         billboard: false,
         vertex_occlusion: false,

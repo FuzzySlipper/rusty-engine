@@ -6,7 +6,7 @@ use core_space::{ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::{VoxelMaterialId, VoxelValue};
 use svc_mesh::{
     mesh_chunk_in_world_with_options, MeshError, MeshPayload, SurfaceMeshOptions, SurfaceMode,
-    TerrainLayers,
+    TerrainLayers, CHUNK_TERRAIN_LAYERS, MAX_TERRAIN_LAYERS,
 };
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
@@ -64,17 +64,37 @@ fn mesh(world: &VoxelWorld, cx: i64, options: &SurfaceMeshOptions) -> MeshPayloa
         .unwrap()
 }
 
+/// Each layer's weight at a vertex, from its unorm8 weights in its chunk's
+/// palette order.
+fn layer_weights(weights: &[u8], palette: &[u8]) -> [f32; MAX_TERRAIN_LAYERS] {
+    let mut layers = [0.0; MAX_TERRAIN_LAYERS];
+    for (weight, layer) in weights.iter().zip(palette) {
+        layers[usize::from(*layer)] += f32::from(*weight) / 255.0;
+    }
+    layers
+}
+
+/// How far unorm8 weights may sum from 1: half a step each.
+const SUM_TOLERANCE: f32 = CHUNK_TERRAIN_LAYERS as f32 * 0.5 / 255.0;
+
 /// Each vertex's absolute voxel-space position (voxel centres at integers)
-/// and weights, over every chunk.
-fn vertices(world: &VoxelWorld, options: &SurfaceMeshOptions) -> Vec<([f32; 3], [f32; 4])> {
+/// and each layer's weight, over every chunk.
+fn vertices(
+    world: &VoxelWorld,
+    options: &SurfaceMeshOptions,
+) -> Vec<([f32; 3], [f32; MAX_TERRAIN_LAYERS])> {
     let mut all = Vec::new();
     for cx in 0..CHUNKS {
         let payload = mesh(world, cx, options);
-        assert_eq!(payload.layer_weights.len(), payload.positions.len() / 3 * 4);
+        assert_eq!(
+            payload.layer_weights.len(),
+            payload.positions.len() / 3 * CHUNK_TERRAIN_LAYERS
+        );
+        assert!((1..=CHUNK_TERRAIN_LAYERS).contains(&payload.layer_palette.len()));
         for (position, weights) in payload
             .positions
             .chunks(3)
-            .zip(payload.layer_weights.chunks(4))
+            .zip(payload.layer_weights.chunks(CHUNK_TERRAIN_LAYERS))
         {
             all.push((
                 [
@@ -82,7 +102,7 @@ fn vertices(world: &VoxelWorld, options: &SurfaceMeshOptions) -> Vec<([f32; 3], 
                     position[1] / 0.5,
                     position[2] / 0.5,
                 ],
-                [weights[0], weights[1], weights[2], weights[3]],
+                layer_weights(weights, &payload.layer_palette),
             ));
         }
     }
@@ -110,9 +130,12 @@ fn weights_are_shares_that_follow_the_materials() {
     let world = slope();
     for (position, weights) in vertices(&world, &options(Some(1))) {
         let total: f32 = weights.iter().sum();
-        assert!((total - 1.0).abs() < 1e-5, "{weights:?}");
+        assert!((total - 1.0).abs() <= SUM_TOLERANCE, "{weights:?}");
         assert!(weights.iter().all(|weight| (0.0..=1.0).contains(weight)));
-        assert_eq!(weights[2..], [0.0, 0.0], "only two layers");
+        assert!(
+            weights[2..].iter().all(|weight| *weight == 0.0),
+            "only two layers"
+        );
         // Two voxels from the boundary a one-voxel transition is pure.
         if position[0] < BOUNDARY as f32 - 2.0 {
             assert_eq!(weights[0], 1.0, "sand at {position:?}");
@@ -131,7 +154,7 @@ fn a_shared_seam_vertex_has_the_same_weights_in_both_chunks() {
         terrain_layers: Some(TerrainLayers::new(vec![SAND, ROCK], 4).unwrap()),
         ..SurfaceMeshOptions::with_mode(SurfaceMode::DualContouring)
     };
-    let mut seen = BTreeMap::<[i64; 3], [u32; 4]>::new();
+    let mut seen = BTreeMap::<[i64; 3], [u32; MAX_TERRAIN_LAYERS]>::new();
     let mut shared = 0;
     for (position, weights) in vertices(&world, &options) {
         let key = position.map(|value| (value * 1024.0).round() as i64);
@@ -173,7 +196,8 @@ fn a_vertex_beyond_the_set_takes_its_own_layer() {
         ..SurfaceMeshOptions::with_mode(SurfaceMode::DualContouring)
     };
     for (_, weights) in vertices(&world, &options) {
-        assert_eq!(weights, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(weights[0], 1.0);
+        assert!(weights[1..].iter().all(|weight| *weight == 0.0));
     }
 }
 
@@ -277,10 +301,14 @@ fn a_cube_face_takes_its_slots_mapped_layer() {
     let mut seen = [false; 4];
     for cx in 0..CHUNKS {
         let payload = mesh(&world, cx, &options);
-        for weights in payload.layer_weights.chunks(4) {
-            let layer = weights.iter().position(|weight| *weight == 1.0).unwrap();
-            assert_eq!(weights.iter().sum::<f32>(), 1.0, "{weights:?}");
-            seen[layer] = true;
+        for weights in payload.layer_weights.chunks(CHUNK_TERRAIN_LAYERS) {
+            let at = weights.iter().position(|weight| *weight == 255).unwrap();
+            assert_eq!(
+                weights.iter().map(|weight| u32::from(*weight)).sum::<u32>(),
+                255,
+                "{weights:?}"
+            );
+            seen[usize::from(payload.layer_palette[at])] = true;
         }
     }
     assert_eq!(seen, [true; 4]);
@@ -299,37 +327,35 @@ fn banded_layers(slots: Vec<u16>, layers: Vec<u8>) -> SurfaceMeshOptions {
 }
 
 #[test]
-fn a_set_of_more_than_four_layers_narrows_each_chunk_to_its_palette() {
+fn each_chunk_draws_the_layers_its_vertices_weigh() {
     let world = banded_slope(4);
     let slots: Vec<u16> = (20..26).collect();
     let six = banded_layers(slots.clone(), (0..6).collect());
-    // The same set with the last three layers merged: four layers, no
-    // palette. The west chunk reaches only the first three bands, so its
-    // weights are those of the four-layer set to the bit.
+    // The west chunk reaches only the first three bands: its palette is
+    // those three, and the same set with the last three layers merged
+    // weighs it to the bit.
     let four = banded_layers(slots, vec![0, 1, 2, 3, 3, 3]);
     let west = mesh(&world, 0, &six);
     assert_eq!(west.layer_palette, [0, 1, 2]);
-    assert_eq!(mesh(&world, 0, &four).layer_palette, Vec::<u8>::new());
+    assert_eq!(mesh(&world, 0, &four).layer_palette, [0, 1, 2]);
     assert_eq!(west.layer_weights, mesh(&world, 0, &four).layer_weights);
-    // Every chunk draws at most four, the chunks together all six, and a
-    // seam vertex blends the same layers alike in both its chunks.
+    // The chunks together draw all six, and a seam vertex blends the same
+    // layers alike in both its chunks.
     let mut drawn = [false; 6];
-    let mut seen = BTreeMap::<[i64; 3], [u32; 6]>::new();
+    let mut seen = BTreeMap::<[i64; 3], [u32; MAX_TERRAIN_LAYERS]>::new();
     let mut shared = 0;
     for cx in 0..CHUNKS {
         let payload = mesh(&world, cx, &six);
-        assert!((1..=4).contains(&payload.layer_palette.len()));
         for (position, weights) in payload
             .positions
             .chunks(3)
-            .zip(payload.layer_weights.chunks(4))
+            .zip(payload.layer_weights.chunks(CHUNK_TERRAIN_LAYERS))
         {
-            let total: f32 = weights.iter().sum();
-            assert!((total - 1.0).abs() < 1e-5, "{weights:?}");
-            let mut layers = [0.0_f32; 6];
-            for (weight, layer) in weights.iter().zip(&payload.layer_palette) {
-                layers[usize::from(*layer)] = *weight;
-                drawn[usize::from(*layer)] |= *weight > 0.0;
+            let layers = layer_weights(weights, &payload.layer_palette);
+            let total: f32 = layers.iter().sum();
+            assert!((total - 1.0).abs() <= SUM_TOLERANCE, "{weights:?}");
+            for (drawn, weight) in drawn.iter_mut().zip(layers) {
+                *drawn |= weight > 0.0;
             }
             let key = [
                 ((position[0] / 0.5 + (cx * SIZE) as f32) * 1024.0).round() as i64,
@@ -347,19 +373,25 @@ fn a_set_of_more_than_four_layers_narrows_each_chunk_to_its_palette() {
 }
 
 #[test]
-fn a_chunk_reaching_more_than_four_layers_draws_the_four_most_weighed() {
-    // Bands one voxel wide, sixteen of them layers: the two western chunks
-    // each reach eight or more.
-    let world = banded_slope(1);
-    let slots: Vec<u16> = (20..36).collect();
-    let options = banded_layers(slots, (0..16).collect());
-    for cx in 0..2 {
+fn a_chunk_reaching_more_than_sixteen_layers_draws_the_sixteen_most_weighed() {
+    // Thirty-two layers in diagonal bands one voxel wide: each chunk reaches
+    // more than sixteen.
+    let world = slope_of(|vx, vy| 20 + ((vx * 3 + vy * 5).rem_euclid(32)) as u16);
+    let options = banded_layers((20..52).collect(), (0..32).collect());
+    for cx in 0..CHUNKS {
         let payload = mesh(&world, cx, &options);
-        assert_eq!(payload.layer_palette.len(), 4, "chunk {cx}");
+        assert_eq!(
+            payload.layer_palette.len(),
+            CHUNK_TERRAIN_LAYERS,
+            "chunk {cx}"
+        );
         assert!(payload.layer_palette.is_sorted());
-        for weights in payload.layer_weights.chunks(4) {
-            let total: f32 = weights.iter().sum();
-            assert!((total - 1.0).abs() < 1e-5, "{weights:?}");
+        for weights in payload.layer_weights.chunks(CHUNK_TERRAIN_LAYERS) {
+            let total: u32 = weights.iter().map(|weight| u32::from(*weight)).sum();
+            assert!(
+                total.abs_diff(255) <= CHUNK_TERRAIN_LAYERS as u32 / 2,
+                "{weights:?}"
+            );
         }
     }
 }
@@ -393,16 +425,9 @@ fn eighteen_slots_on_sixteen_layers_each_weigh_their_layer() {
         let middle: Vec<f32> = payload
             .positions
             .chunks(3)
-            .zip(payload.layer_weights.chunks(4))
+            .zip(payload.layer_weights.chunks(CHUNK_TERRAIN_LAYERS))
             .filter(|(position, _)| (2.0..=6.0).contains(&(position[0] / 0.5)))
-            .map(|(_, weights)| {
-                weights
-                    .iter()
-                    .zip(&payload.layer_palette)
-                    .filter(|(_, palette)| *palette == layer)
-                    .map(|(weight, _)| *weight)
-                    .sum()
-            })
+            .map(|(_, weights)| layer_weights(weights, &payload.layer_palette)[usize::from(*layer)])
             .collect();
         assert!(!middle.is_empty(), "chunk {cx}");
         assert!(
@@ -414,12 +439,12 @@ fn eighteen_slots_on_sixteen_layers_each_weigh_their_layer() {
 
 #[test]
 fn malformed_mappings_are_refused() {
-    let many: Vec<u16> = (1..=33).collect();
+    let many: Vec<u16> = (1..=65).collect();
     for (slots, layers) in [
         (vec![], vec![]),
         (vec![1, 2, 1], vec![0, 1, 0]),
         (vec![1, 2, 1], vec![0, 1, 1]),
-        (vec![1, 2], vec![0, 16]),
+        (vec![1, 2], vec![0, 32]),
         (vec![1, 2], vec![0]),
         (many.clone(), vec![0; many.len()]),
     ] {
@@ -434,7 +459,7 @@ fn malformed_mappings_are_refused() {
 fn malformed_sets_are_refused() {
     for (slots, cells) in [
         (vec![], 1),
-        ((1..=17).collect(), 1),
+        ((1..=33).collect(), 1),
         (vec![1, 1], 1),
         (vec![1], 0),
         (vec![1], 5),

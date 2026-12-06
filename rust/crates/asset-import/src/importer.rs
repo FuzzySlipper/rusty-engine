@@ -239,7 +239,7 @@ pub fn import_with_context(source: &SourceMesh, context: &ImportContext) -> Impo
                 indices: source.indices.clone().into(),
             },
             provenance: MeshProvenance::StaticAsset,
-            layer_weights: false,
+            layer_weights: None,
             layer_palette: Vec::new(),
             billboard: false,
             vertex_occlusion: false,

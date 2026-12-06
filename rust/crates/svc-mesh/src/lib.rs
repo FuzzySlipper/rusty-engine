@@ -357,16 +357,20 @@ pub struct MeshPayload {
     /// moves back by whole tile repeats far from the world origin, where f32
     /// would no longer hold them to a texel.
     pub tile_coordinates: Vec<f32>,
-    /// With [`SurfaceMeshOptions::terrain_layers`], 4 `f32` per vertex: each
-    /// layer's weight, summing to 1, in layer order or, with a
-    /// [`Self::layer_palette`], its order. A reconstructed vertex blends the
-    /// layers of the voxels around it; a cube face takes its own slot's
-    /// layer. Empty otherwise.
-    pub layer_weights: Vec<f32>,
-    /// With a terrain layer set of more than four layers, the layer each of
-    /// the chunk's weights stands for: the one to four it draws, in layer
-    /// order. Empty otherwise.
+    /// With [`SurfaceMeshOptions::terrain_layers`],
+    /// [`CHUNK_TERRAIN_LAYERS`] unorm8 weights per vertex (0 to 255 for 0 to
+    /// 1, summing to about 255), in [`Self::layer_palette`]'s order. A
+    /// reconstructed vertex blends the layers of the voxels around it; a
+    /// cube face takes its own slot's layer. Empty otherwise.
+    pub layer_weights: Vec<u8>,
+    /// With [`Self::layer_weights`], the layer each of a vertex's weights
+    /// stands for: the 1 to [`CHUNK_TERRAIN_LAYERS`] layers the chunk draws,
+    /// in layer order. Empty otherwise.
     pub layer_palette: Vec<u8>,
+    /// While meshing, [`TerrainLayers::width`] `f32` weights per vertex in
+    /// layer order, which [`terrain_layers::narrow`] makes
+    /// [`Self::layer_weights`].
+    pub(crate) wide_weights: Vec<f32>,
     /// With [`SurfaceMeshOptions::vertex_occlusion`], 1 `f32` per vertex: how
     /// much ambient light reaches it (1 in the open, down toward 0 in a
     /// closed corner), baked with the strength. Empty otherwise.
@@ -827,6 +831,7 @@ pub fn mesh_scalar_samples(
         tile_coordinates: Vec::new(),
         layer_weights: Vec::new(),
         layer_palette: Vec::new(),
+        wide_weights: Vec::new(),
         occlusion: Vec::new(),
         indices,
         groups,
@@ -1296,7 +1301,7 @@ fn merge_payloads(
     first.positions.extend(second.positions);
     first.normals.extend(second.normals);
     first.tile_coordinates.extend(second.tile_coordinates);
-    first.layer_weights.extend(second.layer_weights);
+    first.wide_weights.extend(second.wide_weights);
     // A side without occlusion is open.
     if !first.occlusion.is_empty() || !second.occlusion.is_empty() {
         first.occlusion.resize(first_vertices, 1.0);
@@ -1375,6 +1380,7 @@ fn empty_payload(mode: SurfaceMode) -> MeshPayload {
         tile_coordinates: Vec::new(),
         layer_weights: Vec::new(),
         layer_palette: Vec::new(),
+        wide_weights: Vec::new(),
         occlusion: Vec::new(),
         indices: Vec::new(),
         groups: Vec::new(),
@@ -1457,12 +1463,12 @@ pub fn mesh_chunk_in_world_with_options(
     }))
 }
 
-/// Narrows a chunk's terrain layer weights to the four per vertex it draws
+/// Narrows a chunk's terrain layer weights to the palette it draws
 /// (`terrain_layers::narrow`).
 fn narrow_layer_weights(payload: &mut MeshPayload, options: &SurfaceMeshOptions) {
     if let Some(layers) = &options.terrain_layers {
         let (weights, palette) =
-            terrain_layers::narrow(layers, std::mem::take(&mut payload.layer_weights));
+            terrain_layers::narrow(layers, std::mem::take(&mut payload.wide_weights));
         payload.layer_weights = weights;
         payload.layer_palette = palette;
     }
@@ -1860,7 +1866,7 @@ fn cube_layer_weights(cubes: &mut MeshPayload, layers: &TerrainLayers) {
             weights[at..at + width].copy_from_slice(&one_hot[..width]);
         }
     }
-    cubes.layer_weights = weights;
+    cubes.wide_weights = weights;
 }
 
 /// Core mesher: `hides(slot, world_voxel, dir)` answers whether a voxel hides
@@ -2073,6 +2079,7 @@ fn emit_quads(
         tile_coordinates,
         layer_weights: Vec::new(),
         layer_palette: Vec::new(),
+        wide_weights: Vec::new(),
         occlusion: occlusions,
         indices,
         groups,

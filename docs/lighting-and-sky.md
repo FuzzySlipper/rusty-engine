@@ -441,7 +441,7 @@ GPU-only feature on a software adapter, the temporal stage among them,
 and `anisotropicFiltering`, which no setting asks for: material textures
 sample trilinear there),
 `TooFewTextureBindings` (screen reflections on a device that binds fewer
-than 21 sampled textures per shader stage), `NoRayQueries` (a ray-traced setting on a device made without ray
+than 17 sampled textures per shader stage), `NoRayQueries` (a ray-traced setting on a device made without ray
 queries, or not on Vulkan), `NeedsDlss` (global illumination without `Dlss`
 antialiasing), and for DLSS `NotBuilt`, `UnsupportedAdapter` and
 `InitializationFailed` ([DLSS](#dlss)). A refused
@@ -1101,13 +1101,12 @@ particles draw in a second pass after it; views without water draw no copy.
 The copy is timed as the `water-copy` pass. Blended materials cast no shadow unless
 `TranslucentShadow` is set, so a lake does not shadow its own bed.
 
-A device that binds fewer than 17 sampled textures per shader stage (WebGPU
-guarantees 16) has no colour copy: its water draws as water that does not
-read the scene, without absorption, refraction or
-[reflections](#screen-reflections). The renderer statistics say why under
-`gpu.water.refused` (`engine.renderer`, `Diagnostics.ReadRenderer`) whatever
-the settings, and the `ScreenReflections` readout says
-`TooFewTextureBindings`.
+The water pass with the colour copy binds 13 sampled textures per shader
+stage, within the 16 WebGPU guarantees, so every device reads the scene for
+absorption and refraction. A device that could not would draw water that
+does not read the scene, and the renderer statistics would say why under
+`gpu.water.refused` (`engine.renderer`, `Diagnostics.ReadRenderer`).
+[Reflections](#screen-reflections) need more.
 
 ```csharp
 Material lake = engine.Graphics.CreateMaterial(new MaterialRequest(new Color(1, 1, 1, 0.35f), default, 0.08f, white, Vector3.Zero, 0, true, MaterialAlphaMode.Blend, 0) with
@@ -1194,10 +1193,10 @@ What it misses:
   and no copy is taken for them.
 
 A software adapter draws without it (`SoftwareAdapter` in the readout), and
-so does a device that binds fewer than 21 sampled textures per shader stage
+so does a device that binds fewer than 17 sampled textures per shader stage
 (`TooFewTextureBindings`): a reflecting material's pass binds the copy
-beside the view's occlusion and the decals. Water on a device that binds 17
-or more still absorbs and refracts through the copy. Views
+beside the view's occlusion and the decals. Water still absorbs and refracts
+through the copy there. Views
 without water or reflecting materials pay nothing; the cost is part of the
 `world` pass:
 
@@ -1948,9 +1947,9 @@ DecalReadout decals = engine.CameraView.ReadDecals();
   none placed pays one read, and a decal that emits nothing skips the
   emission. A decal placed again rebuilds the grid like any change, so a
   product cooling its coals every update pays that rebuild each update.
-- They need 19 sampled textures per shader stage, three more than WebGPU
-  guarantees; the Vulkan adapters this renderer targets have them.
-  A device without them lays none, and `gpu.decals.refused` says why.
+- They need 15 sampled textures per shader stage, within the 16 WebGPU
+  guarantees. A device without them would lay none, and `gpu.decals.refused`
+  would say why.
 
 ## Precipitation
 

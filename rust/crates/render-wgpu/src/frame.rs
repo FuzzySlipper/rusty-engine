@@ -2005,6 +2005,9 @@ impl Renderer {
                 if let Some(previous) = mesh.previous_stream() {
                     pass.set_vertex_buffer(mesh.previous_slot(), previous);
                 }
+                if let Some(weights) = mesh.layer_weights_stream() {
+                    pass.set_vertex_buffer(crate::pipelines::LAYER_WEIGHTS_SLOT, weights);
+                }
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 pool_bound = false;
             }
@@ -2508,6 +2511,9 @@ impl Renderer {
             }
             if let Some(previous) = mesh.previous_stream() {
                 pass.set_vertex_buffer(mesh.previous_slot(), previous);
+            }
+            if let Some(weights) = mesh.layer_weights_stream() {
+                pass.set_vertex_buffer(crate::pipelines::LAYER_WEIGHTS_SLOT, weights);
             }
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pool_bound = false;

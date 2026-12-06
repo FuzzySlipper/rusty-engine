@@ -50,6 +50,7 @@ mod image_effect;
 mod impostor;
 mod inspection;
 mod labels;
+mod layers;
 mod light_clusters;
 mod mesh_pool;
 mod motion;
@@ -590,6 +591,9 @@ pub struct Renderer {
     pipelines: Vec<Pipelines>,
     tables: Tables,
     white: GpuTexture,
+    /// Makes layered materials' layer arrays; its defaults are what the
+    /// others bind (`layers.rs`).
+    layer_builder: layers::LayerBuilder,
     builtins: HashMap<Builtin, GpuMesh>,
     unlit_material: wgpu::BindGroup,
     lit_fallback_material: wgpu::BindGroup,
@@ -909,8 +913,9 @@ impl Renderer {
         );
         let white = white_texture(gpu);
         let decals = decals::Decals::new(gpu, layouts.decals.as_ref(), &white);
+        let layer_builder = layers::LayerBuilder::new(device, &gpu.queue);
         let (unlit_material, lit_fallback_material) =
-            apply::builtin_materials(device, &layouts.material, &white);
+            apply::builtin_materials(device, &layouts.material, &white, &layer_builder.defaults);
         let finish = finish::Finish::new(gpu, &mut layouts.shaders);
         let water = water::WaterScene::new(gpu, &mut layouts.shaders, gpu.scene_color_refusal());
         let effects = effects::Effects::new(
@@ -1010,6 +1015,7 @@ impl Renderer {
             pipelines: Vec::new(),
             tables: Tables::new(),
             white,
+            layer_builder,
             builtins: HashMap::new(),
             unlit_material,
             lit_fallback_material,

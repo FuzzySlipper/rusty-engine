@@ -721,6 +721,33 @@ fn shadow_requests_are_ignored_unless_the_host_enables_shadows() {
 }
 
 /// Give an inline payload one RGBA colour per vertex.
+/// `payload` with terrain layer weights: four per vertex from `weights`,
+/// for the first four layers of `palette` (layers 0 to 3 when empty).
+fn with_layer_weights(
+    mut payload: MeshPayloadDescriptor,
+    weights: impl Fn([f32; 3]) -> [f32; 4],
+    palette: &[u8],
+) -> MeshPayloadDescriptor {
+    let MeshPayloadSource::Inline { positions, .. } = &payload.source else {
+        unreachable!("fixture payloads are inline")
+    };
+    let stream: Vec<u8> = positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|p| {
+            let mut row = [0u8; LAYER_WEIGHTS_PER_VERTEX];
+            for (slot, weight) in weights([p[0], p[1], p[2]]).into_iter().enumerate() {
+                row[slot] = (weight.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            row
+        })
+        .collect();
+    payload.layer_weights = Some(stream.into());
+    payload.layer_palette = palette.to_vec();
+    payload
+}
+
 fn with_colors(
     mut payload: MeshPayloadDescriptor,
     color: impl Fn([f32; 3]) -> [f32; 4],
@@ -835,14 +862,26 @@ fn static_mesh_vertex_colours_multiply_the_material_and_payloads_ignore_them() {
 /// operations defining it as `id`, in a world of ambient π where a surface
 /// shows exactly its texture.
 fn six_layers(harness: &mut Harness, id: &str, colors: [[u8; 4]; 6]) -> Vec<RenderDiff> {
+    layered_material(harness, id, &colors, |_| 4)
+}
+
+/// A terrain layer material of a plain texture per colour, layer `index`'s
+/// `side(index)` texels square.
+fn layered_material(
+    harness: &mut Harness,
+    id: &str,
+    colors: &[[u8; 4]],
+    side: impl Fn(usize) -> u32,
+) -> Vec<RenderDiff> {
     let mut ops = Vec::new();
     let mut surfaces = Vec::new();
     for (index, color) in colors.iter().enumerate() {
+        let side = side(index);
         let texture = harness.resources.texture(
             &format!("texture/{id}-{index}"),
-            4,
-            4,
-            &image(4, 4, |_, _| *color),
+            side,
+            side,
+            &image(side, side, |_, _| *color),
             TextureWrap::Repeat,
         );
         let mapping = VoxelSurfaceMappingDescriptor::Repeat {
@@ -883,16 +922,14 @@ const SIX: [[u8; 4]; 6] = [
 /// A panel from `left` to `right` metres across at 2.9 m, its weights moving
 /// from all of the first toward all of the second, on `palette`.
 fn palette_panel(left: f32, right: f32, palette: &[u8]) -> MeshPayloadDescriptor {
-    let mut panel = with_colors(
+    with_layer_weights(
         box_mesh([left, -0.8, -3.0], [right, 0.8, -2.9], |_| 0),
         |p| {
             let along = (p[0] - left) / (right - left);
             [1.0 - along, along, 0.0, 0.0]
         },
-    );
-    panel.layer_weights = true;
-    panel.layer_palette = palette.to_vec();
-    panel
+        palette,
+    )
 }
 
 fn ambient_pi() -> RenderDiff {
@@ -929,7 +966,7 @@ fn near(a: [u8; 3], b: [u8; 4], what: &str) {
 
 /// Two adjacent product meshes on different palettes of one material each
 /// draw their own layers, and match along the shared edge, where both weigh
-/// the same layer; a mesh with no palette draws layers 0 to 3.
+/// the same layer; a mesh with no palette draws layers 0 to 15.
 #[test]
 fn product_meshes_draw_the_palettes_they_name_and_match_where_their_weights_agree() {
     let mut harness = Harness::new(RendererOptions {
@@ -989,9 +1026,9 @@ fn product_meshes_draw_the_palettes_they_name_and_match_where_their_weights_agre
     near(panel_pixel(&pixels, 0.98), SIX[1], "layer 1");
 }
 
-/// A palette follows the material: redefining it redraws the narrowed mesh
-/// with the new layers, and an instance overriding its slot with another
-/// terrain layer material draws that material by the same palette.
+/// A palette follows the material: redefining it redraws the mesh with the
+/// new layers, and an instance overriding its slot with another terrain
+/// layer material draws that material by the same palette.
 #[test]
 fn a_mesh_palette_follows_its_material_and_an_override() {
     let mut harness = Harness::new(RendererOptions {
@@ -1055,6 +1092,60 @@ fn a_mesh_palette_follows_its_material_and_an_override() {
     );
 }
 
+/// A material of 32 layers, their textures of two sizes: a mesh naming
+/// layers 20 and 31 draws them, each at its own colour though the arrays
+/// hold them at the larger size; one naming a layer a six-layer material
+/// lacks draws that material's layer 0 there.
+#[test]
+fn a_mesh_draws_the_highest_of_thirty_two_layers_and_a_missing_layer_as_layer_0() {
+    let colors: Vec<[u8; 4]> = (0..MAX_TERRAIN_LAYERS as u32)
+        .map(|layer| [layer * 8, 250 - layer * 7, (layer * 37) % 200 + 20, 255].map(|c| c as u8))
+        .collect();
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut ops = layered_material(&mut harness, "material/ground", &colors, |layer| {
+        if layer % 2 == 0 {
+            4
+        } else {
+            16
+        }
+    });
+    let mut six = SIX;
+    six[0] = [200, 200, 200, 255];
+    ops.extend(six_layers(&mut harness, "material/six", six));
+    ops.extend([
+        ambient_pi(),
+        static_mesh(
+            "mesh/high",
+            palette_panel(-1.0, 0.0, &[20, 31]),
+            "material/ground",
+        ),
+        static_mesh(
+            "mesh/missing",
+            palette_panel(0.0, 1.0, &[1, 31]),
+            "material/six",
+        ),
+        instance(1, None, "mesh/high", Transform::IDENTITY),
+        instance(2, None, "mesh/missing", Transform::IDENTITY),
+    ]);
+    harness.apply(ops);
+    let (_, pixels) = harness.render(&camera([0.0, 0.0, 0.0], 0.0, 0.0));
+    near(panel_pixel(&pixels, -0.98), colors[20], "layer 20");
+    near(panel_pixel(&pixels, -0.02), colors[31], "layer 31");
+    near(
+        panel_pixel(&pixels, 0.02),
+        six[1],
+        "the six-layer mesh's layer 1",
+    );
+    near(
+        panel_pixel(&pixels, 0.98),
+        six[0],
+        "a missing layer as layer 0",
+    );
+}
+
 #[test]
 fn static_mesh_layer_weights_blend_a_terrain_layer_material_across_the_mesh() {
     const SAND: [u8; 4] = [230, 200, 80, 255];
@@ -1087,11 +1178,14 @@ fn static_mesh_layer_weights_blend_a_terrain_layer_material_across_the_mesh() {
         contrast: 1.0,
     });
     // All sand at the panel's left edge, all rock at its right.
-    let mut panel = with_colors(box_mesh([-1.0, -0.8, -3.0], [1.0, 0.8, -2.9], |_| 0), |p| {
-        let rock = (p[0] + 1.0) / 2.0;
-        [1.0 - rock, rock, 0.0, 0.0]
-    });
-    panel.layer_weights = true;
+    let panel = with_layer_weights(
+        box_mesh([-1.0, -0.8, -3.0], [1.0, 0.8, -2.9], |_| 0),
+        |p| {
+            let rock = (p[0] + 1.0) / 2.0;
+            [1.0 - rock, rock, 0.0, 0.0]
+        },
+        &[],
+    );
     harness.apply(vec![
         RenderDiff::DefineTexture { texture: sand },
         RenderDiff::DefineTexture { texture: rock },
@@ -2654,8 +2748,8 @@ fn six_ground_materials_blend_on_one_dual_contoured_session() {
     let scene = six_grounds(
         engine_spatial::TerrainLayers::new(GROUNDS.map(|(slot, _, _)| slot).to_vec(), 2).unwrap(),
     );
-    // Each chunk draws at most four of the six; together they draw all six,
-    // in several palettes.
+    // Each chunk draws the layers it weighs; together they draw all six, in
+    // several palettes.
     let palettes: BTreeSet<Vec<u8>> = scene
         .mesh_chunks()
         .filter(|chunk| !chunk.layer_weights.is_empty())
@@ -2664,7 +2758,7 @@ fn six_ground_materials_blend_on_one_dual_contoured_session() {
     assert!(palettes.len() > 2, "{palettes:?}");
     assert!(palettes
         .iter()
-        .all(|palette| (1..=4).contains(&palette.len())));
+        .all(|palette| (1..=6).contains(&palette.len())));
     let drawn: BTreeSet<u8> = palettes.iter().flatten().copied().collect();
     assert_eq!(drawn, (0..6).collect(), "{palettes:?}");
 

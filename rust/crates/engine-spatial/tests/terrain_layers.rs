@@ -60,7 +60,7 @@ fn scene(voxels: Vec<MaterialVoxel>) -> VoxelCollisionScene {
         .unwrap()
 }
 
-fn weights(scene: &VoxelCollisionScene) -> Vec<([i64; 3], Vec<f32>)> {
+fn weights(scene: &VoxelCollisionScene) -> Vec<([i64; 3], Vec<u8>)> {
     scene
         .mesh_chunks()
         .map(|chunk| (chunk.chunk, chunk.layer_weights.to_vec()))

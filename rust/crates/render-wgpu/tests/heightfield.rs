@@ -4,7 +4,7 @@
 //! region boundary, where tiles join and leave the finer ring: the picture
 //! changes no more at that step than at an ordinary one, and no tile seam
 //! or ring join ever shows the background through the ground. Six terrain
-//! layers draw across tiles of at most four each by their palettes. Same
+//! layers draw across tiles by the palettes the services give them. Same
 //! harness as `tests/screenshots.rs`.
 
 mod support;
@@ -145,11 +145,6 @@ fn six_bands(x: f64, _z: f64) -> [f32; 6] {
     weights
 }
 
-/// Layers 0 to 3 alone, the same whether named or not.
-fn four_bands(x: f64, z: f64) -> [f32; 6] {
-    six_bands(x.min(-5.0), z)
-}
-
 /// Flat ground of a six-layer material, in a world of ambient π where a
 /// surface shows exactly its texture.
 fn layered_scene() -> Harness {
@@ -238,15 +233,9 @@ fn at_x(frame: &[u8], metres: f64) -> [u8; 3] {
 }
 
 #[test]
-fn six_layers_draw_across_tiles_of_four_with_no_seam_where_palettes_meet() {
+fn six_layers_draw_across_tiles_with_no_seam_where_palettes_meet() {
     let mut harness = layered_scene();
-    let mut terrain = Terrain::layered(
-        flat,
-        Some(Layers {
-            weights: six_bands,
-            palette: true,
-        }),
-    );
+    let mut terrain = Terrain::layered(flat, Some(Layers { weights: six_bands }));
     let ops = terrain.settle([0.0, 0.0]);
     harness.apply(ops);
     let frame = from_above(&mut harness);
@@ -283,13 +272,7 @@ fn six_layers_draw_across_tiles_of_four_with_no_seam_where_palettes_meet() {
 #[test]
 fn palettes_hold_through_a_ring_morph() {
     let mut harness = layered_scene();
-    let mut terrain = Terrain::layered(
-        flat,
-        Some(Layers {
-            weights: six_bands,
-            palette: true,
-        }),
-    );
+    let mut terrain = Terrain::layered(flat, Some(Layers { weights: six_bands }));
     // A band's edge at x = 30, and the fine ring's region crossing x = 32.
     let mut frames = Vec::new();
     for x in [31.5, 31.75, 31.95, 32.15, 32.35] {
@@ -317,23 +300,4 @@ fn palettes_hold_through_a_ring_morph() {
         })
         .max();
     assert!(largest < Some(40), "the morph shows: {largest:?}");
-}
-
-#[test]
-fn a_palette_of_the_first_layers_draws_as_none() {
-    let frame = |palette| {
-        let mut harness = layered_scene();
-        let mut terrain = Terrain::layered(
-            flat,
-            Some(Layers {
-                weights: four_bands,
-                palette,
-            }),
-        );
-        let ops = terrain.settle([0.0, 0.0]);
-        harness.apply(ops);
-        from_above(&mut harness)
-    };
-    let (named, plain) = (frame(true), frame(false));
-    assert!(mean_difference(&named, &plain) < 0.01);
 }

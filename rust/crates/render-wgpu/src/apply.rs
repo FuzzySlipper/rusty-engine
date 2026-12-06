@@ -51,7 +51,7 @@ pub struct ApplyIssue {
 /// product shader's eight parameter vectors; terrain layers 1 to 3's tilings, sample
 /// rects and normal scales, and the layer contrast; the wind; the water
 /// feature's six rows; whether the surface keeps dry.
-const MATERIAL_UNIFORM_BYTES: usize = 576;
+const MATERIAL_UNIFORM_BYTES: usize = 464;
 /// Anisotropic filtering of mipmapped material textures on a GPU. A software
 /// adapter samples them trilinear: the filter is a GPU look feature and
 /// costly there, and llvmpipe on Mesa 26.2 takes the footprint of a
@@ -60,9 +60,6 @@ const MATERIAL_UNIFORM_BYTES: usize = 576;
 const MATERIAL_ANISOTROPY: u16 = 16;
 /// Payload groups without a voxel material are fully rough.
 const FALLBACK_ROUGHNESS: f32 = 1.0;
-/// The terrain layers a material draws over its own (`material.wgsl`
-/// `layer_albedo_1` to `layer_albedo_3`).
-const DRAWN_TERRAIN_LAYERS: usize = 3;
 
 impl Renderer {
     /// A payload's distance field as the renderer keeps it: its bytes, and a
@@ -121,10 +118,8 @@ impl Renderer {
                 self.tables.shaders.remove(id);
             }
             RenderDiff::ReleaseMaterial { id } => {
-                // Its narrowed variants go with it; what drew any of them
-                // draws the lit fallback.
+                // What drew it draws the lit fallback.
                 let mut released = self.forget_impostors(id);
-                released.extend(self.release_layer_variants(id));
                 released.extend(
                     self.tables
                         .names
@@ -379,20 +374,6 @@ impl Renderer {
                         parameters: BTreeMap::new(),
                     },
                 );
-                // An override draws by the mesh's palette as a slot does.
-                let palette = crate::tables::named(
-                    &self.tables.names,
-                    &self.tables.static_meshes,
-                    &instance.asset,
-                )
-                .map(|(_, mesh)| mesh.layer_palette.clone())
-                .unwrap_or_default();
-                let overrides: Vec<String> = instance
-                    .material_overrides
-                    .iter()
-                    .map(|slot| slot.material.clone())
-                    .collect();
-                self.define_layer_variants(&palette, &overrides)?;
             }
             RenderDiff::CreateScatterPatch {
                 handle,
@@ -667,16 +648,12 @@ impl Renderer {
             }
             RenderDiff::ReplaceMeshPayload { handle, payload } => {
                 let mut streams = resources::mesh_streams(payload, resources)?;
-                // Uploaded payloads draw without vertex colours. A voxel
-                // chunk's are its terrain layer weights and its vertex
-                // occlusion (a chunk from before the flags carried weights).
+                // Uploaded payloads draw without vertex colours, but for a
+                // voxel chunk's vertex occlusion in their alpha.
                 let voxel_chunk = payload.provenance == render_model::MeshProvenance::VoxelChunk;
                 let vertex_occlusion =
                     voxel_chunk && streams.colors.is_some() && payload.vertex_occlusion;
-                let layer_weights = voxel_chunk
-                    && streams.colors.is_some()
-                    && (payload.layer_weights || !payload.vertex_occlusion);
-                if !layer_weights && !vertex_occlusion {
+                if !vertex_occlusion {
                     streams.colors = None;
                 }
                 let mut mesh = self.upload_mesh(
@@ -697,21 +674,17 @@ impl Renderer {
                     payload,
                     &format!("payload {}", handle.raw()),
                 )?;
-                mesh.layer_weights = layer_weights;
-                if layer_weights {
-                    mesh.layer_palette = payload.layer_palette.clone();
-                }
+                attach_layer_weights(
+                    &self.gpu,
+                    &mut mesh,
+                    payload,
+                    &format!("payload {}", handle.raw()),
+                )?;
                 mesh.vertex_occlusion = vertex_occlusion;
                 mesh.distance_field = payload
                     .distance_field
                     .as_ref()
                     .map(|field| self.mesh_field(field));
-                let slots: Vec<String> = mesh
-                    .groups
-                    .iter()
-                    .map(|(slot, _, _)| format!("{PAYLOAD_SLOT_MATERIAL_PREFIX}{slot}"))
-                    .collect();
-                self.define_layer_variants(&mesh.layer_palette, &slots)?;
                 let deformed = matches!(
                     self.tables.nodes.get(handle).map(|node| &node.kind),
                     Some(NodeKind::StaticMesh { .. })
@@ -1076,13 +1049,8 @@ impl Renderer {
                     if let Some(mesh) = self.tables.payload_meshes.get(&handle) {
                         for (slot, start, count) in &mesh.groups {
                             let slot_material = format!("{PAYLOAD_SLOT_MATERIAL_PREFIX}{slot}");
-                            // A chunk with a terrain layer palette draws its
-                            // material narrowed to it.
-                            let variant = (!mesh.layer_palette.is_empty())
-                                .then(|| layer_variant_id(&slot_material, &mesh.layer_palette))
-                                .and_then(|variant| wanted(names, materials, &mut used, &variant));
                             let slot_row = wanted(names, materials, &mut used, &slot_material);
-                            let (material_ref, color, emission) = match variant.or(slot_row) {
+                            let (material_ref, color, emission) = match slot_row {
                                 Some((id, row)) => (
                                     MaterialRef::Retained(id),
                                     mul(row.descriptor.color, row.descriptor.texture_tint),
@@ -1146,15 +1114,9 @@ impl Renderer {
                     };
                     for (slot, start, count) in groups {
                         let material_id = overrides.get(slot).or_else(|| mesh.slots.get(slot));
-                        // A mesh with a terrain layer palette draws its
-                        // material narrowed to it.
-                        let variant = material_id
-                            .filter(|_| !mesh.layer_palette.is_empty())
-                            .map(|id| layer_variant_id(id, &mesh.layer_palette))
-                            .and_then(|variant| wanted(names, materials, &mut used, &variant));
                         let row =
                             material_id.and_then(|id| wanted(names, materials, &mut used, id));
-                        let (material_ref, color, emission) = match variant.or(row) {
+                        let (material_ref, color, emission) = match row {
                             Some((id, row)) => {
                                 let (color, emission) =
                                     instance_colors(&row.descriptor, parameters.get(slot));
@@ -1463,6 +1425,7 @@ impl Renderer {
             if let Some(morph) = mesh.morph.as_ref() {
                 row.fade = self.morph_fade(handle, morph);
             }
+            row.palette = mesh.layer_palette;
             let bounds = match &scattered {
                 Some((copies, _)) => {
                     match scattered_bounds.iter().find(|(seen, _)| *seen == part.mesh) {
@@ -1516,6 +1479,19 @@ impl Renderer {
             if features.product() == 0 || impostor {
                 features = features.without(Features::PRODUCT_DATA);
             }
+            // Weights draw a layered material's layers, never another
+            // material's, a scattered copy's (which draws its first layer) or
+            // water's, and not through stochastic tiles.
+            let layered = features.contains(Features::TERRAIN_LAYERS | Features::LAYER_WEIGHTS)
+                && !features.contains(Features::SCATTER)
+                && !features.contains(Features::WATER);
+            features = if layered {
+                features.without(Features::STOCHASTIC_TILING)
+            } else if features.contains(Features::SCATTER) {
+                features.without(Features::LAYER_WEIGHTS | Features::TERRAIN_LAYERS)
+            } else {
+                features.without(Features::LAYER_WEIGHTS)
+            };
             let displacement = descriptor
                 .and_then(|descriptor| descriptor.shader.as_ref())
                 .map_or(0.0, |shader| shader.displacement_bound);
@@ -1776,12 +1752,6 @@ impl Renderer {
             .sampling(&texture.id)
             .map(|row| row.descriptor.clone())
             .collect();
-        // A narrowed variant samples its material's textures: the material
-        // makes it anew.
-        let dependents: Vec<_> = dependents
-            .into_iter()
-            .filter(|descriptor| !self.is_layer_variant(&descriptor.id))
-            .collect();
         for descriptor in dependents {
             // A product shader's error was reported when it was defined.
             let _ = self.define_material(descriptor);
@@ -1900,28 +1870,6 @@ impl Renderer {
     }
 
     fn define_material(&mut self, descriptor: RenderMaterialDescriptor) -> Result<(), String> {
-        // A terrain layer material's narrowed variants follow it: those the
-        // chunks drawing it need are made anew, the rest released. The
-        // chunks name the material as well as their variant, so defining it
-        // rebinds them to it, and each variant defined then to the variant.
-        self.release_layer_variants(&descriptor.id);
-        // Only a terrain layer material has variants, so only it looks for
-        // the meshes drawing it: the search walks every mesh and node.
-        if descriptor.terrain_layers.is_none() {
-            return self.define_material_alone(descriptor);
-        }
-        let palettes = self.palettes_drawing(&descriptor.id);
-        self.define_material_alone(descriptor.clone())?;
-        for palette in palettes {
-            self.define_layer_variant(&descriptor, &palette)?;
-        }
-        Ok(())
-    }
-
-    fn define_material_alone(
-        &mut self,
-        descriptor: RenderMaterialDescriptor,
-    ) -> Result<(), String> {
         self.tables.material_means.insert(
             descriptor.id.clone(),
             crate::probes::material_mean(&descriptor, &self.tables.texture_thumbs),
@@ -1991,10 +1939,6 @@ impl Renderer {
             })
             .map(|row| row.descriptor.clone())
             .collect();
-        let dependents: Vec<_> = dependents
-            .into_iter()
-            .filter(|descriptor| !self.is_layer_variant(&descriptor.id))
-            .collect();
         let mut errors: Vec<String> = Vec::new();
         for descriptor in dependents {
             if let Err(error) = self.define_material(descriptor) {
@@ -2012,128 +1956,6 @@ impl Renderer {
     /// Store a material row with `params` and re-derive the parts drawing it.
     /// A product shader that is not defined, or does not compose, is an
     /// error; the material is stored and draws with the standard shade stage.
-    /// Define `base` narrowed to the terrain layers of `palette`, for the
-    /// chunks whose weights stand for them.
-    fn define_layer_variant(
-        &mut self,
-        base: &RenderMaterialDescriptor,
-        palette: &[u8],
-    ) -> Result<(), String> {
-        let Some(variant) = narrowed_to_palette(base, palette) else {
-            return Ok(());
-        };
-        self.tables
-            .layer_variants
-            .entry(base.id.clone())
-            .or_default()
-            .insert(palette.to_vec());
-        self.define_material_alone(variant)
-    }
-
-    /// Define what `materials` draw as on a mesh of `palette`: those with
-    /// terrain layers, narrowed, unless they already are.
-    fn define_layer_variants(
-        &mut self,
-        palette: &[u8],
-        materials: &[String],
-    ) -> Result<(), String> {
-        if palette.is_empty() {
-            return Ok(());
-        }
-        for name in materials {
-            let Some((_, row)) =
-                crate::tables::named(&self.tables.names, &self.tables.materials, name)
-            else {
-                continue;
-            };
-            let defined = self
-                .tables
-                .layer_variants
-                .get(name)
-                .is_some_and(|palettes| palettes.iter().any(|known| known == palette));
-            if row.descriptor.terrain_layers.is_some() && !defined {
-                let base = row.descriptor.clone();
-                self.define_layer_variant(&base, palette)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether `id` is a narrowed variant: its material redefines it.
-    fn is_layer_variant(&self, id: &str) -> bool {
-        self.tables
-            .layer_variants
-            .iter()
-            .any(|(material, palettes)| {
-                palettes
-                    .iter()
-                    .any(|palette| layer_variant_id(material, palette) == id)
-            })
-    }
-
-    /// Release `id`'s narrowed variants, returning their ids. The chunks
-    /// drawing them name `id` too; the caller re-derives them.
-    fn release_layer_variants(&mut self, id: &str) -> Vec<u32> {
-        let mut released = Vec::new();
-        for palette in self.tables.layer_variants.remove(id).into_iter().flatten() {
-            if let Some(variant) = self.tables.names.get(&layer_variant_id(id, &palette)) {
-                if self.tables.materials.remove(variant).is_some() {
-                    released.push(variant);
-                }
-            }
-        }
-        released
-    }
-
-    /// The terrain layer palettes of the meshes drawing `id`: payload meshes
-    /// by a slot material, and product meshes by a slot or an instance's
-    /// override.
-    fn palettes_drawing(&self, id: &str) -> BTreeSet<Vec<u8>> {
-        if !id.starts_with(PAYLOAD_SLOT_MATERIAL_PREFIX) {
-            let mut palettes: BTreeSet<Vec<u8>> = self
-                .tables
-                .static_meshes
-                .values()
-                .filter(|mesh| {
-                    !mesh.layer_palette.is_empty()
-                        && mesh.slots.values().any(|material| material == id)
-                })
-                .map(|mesh| mesh.layer_palette.clone())
-                .collect();
-            for node in self.tables.nodes.values() {
-                if let NodeKind::StaticMesh {
-                    asset, overrides, ..
-                } = &node.kind
-                {
-                    if overrides.values().any(|material| material == id) {
-                        palettes.extend(
-                            crate::tables::named(
-                                &self.tables.names,
-                                &self.tables.static_meshes,
-                                asset,
-                            )
-                            .map(|(_, mesh)| mesh.layer_palette.clone())
-                            .filter(|palette| !palette.is_empty()),
-                        );
-                    }
-                }
-            }
-            return palettes;
-        }
-        let Some(id) = self.tables.names.get(id) else {
-            return BTreeSet::new();
-        };
-        self.tables
-            .users
-            .get(&id)
-            .into_iter()
-            .flatten()
-            .filter_map(|handle| self.tables.payload_meshes.get(handle))
-            .filter(|mesh| !mesh.layer_palette.is_empty())
-            .map(|mesh| mesh.layer_palette.clone())
-            .collect()
-    }
-
     pub(crate) fn insert_material(
         &mut self,
         descriptor: RenderMaterialDescriptor,
@@ -2317,10 +2139,6 @@ impl Renderer {
             .filter(|row| row.features == features)
             .map(|row| row.descriptor.clone())
             .collect();
-        let made: Vec<_> = made
-            .into_iter()
-            .filter(|descriptor| !self.is_layer_variant(&descriptor.id))
-            .collect();
         if failed {
             for descriptor in made {
                 // Its error was reported as the variant was taken in.
@@ -2374,6 +2192,39 @@ impl Renderer {
             map.and_then(|map| self.tables.textures.get(&map.texture))
                 .unwrap_or(&self.white)
         };
+        // A layered material's arrays: its own maps as layer 0, then its
+        // layers. Without room for them it draws its own maps alone.
+        let mut params = params;
+        let arrays = params
+            .terrain_layers
+            .as_ref()
+            .filter(|_| params.voxel_surface.is_some())
+            .and_then(|layers| {
+                let own = crate::layers::LayerSource {
+                    texture,
+                    normal: params
+                        .maps
+                        .normal
+                        .as_ref()
+                        .and_then(|(map, _)| self.tables.textures.get(&map.texture)),
+                };
+                let sources: Vec<_> = std::iter::once(own)
+                    .chain(layers.layers.iter().filter_map(|layer| {
+                        Some(crate::layers::LayerSource {
+                            texture: self.tables.textures.get(&layer.texture)?,
+                            normal: layer
+                                .normal
+                                .as_ref()
+                                .and_then(|(texture, _)| self.tables.textures.get(texture)),
+                        })
+                    }))
+                    .collect();
+                self.layer_builder
+                    .build(&self.gpu, label, &params, &sources)
+            });
+        if arrays.is_none() {
+            params.terrain_layers = None;
+        }
         let bind_group = material_bind_group(
             &self.gpu.device,
             &self.layouts.material,
@@ -2390,23 +2241,7 @@ impl Renderer {
                         .and_then(|id| self.tables.textures.get(id))
                         .unwrap_or(&self.white)
                 }),
-                layers: std::array::from_fn(|index| {
-                    params
-                        .terrain_layers
-                        .as_ref()
-                        .and_then(|layers| layers.layers.get(index))
-                        .and_then(|layer| self.tables.textures.get(&layer.texture))
-                        .unwrap_or(&self.white)
-                }),
-                layer_normals: std::array::from_fn(|index| {
-                    params
-                        .terrain_layers
-                        .as_ref()
-                        .and_then(|layers| layers.layers.get(index))
-                        .and_then(|layer| layer.normal.as_ref())
-                        .and_then(|(texture, _)| self.tables.textures.get(texture))
-                        .unwrap_or(&self.white)
-                }),
+                layers: arrays.as_ref().unwrap_or(&self.layer_builder.defaults),
             },
         );
         (bind_group, params.features())
@@ -2459,8 +2294,6 @@ impl Renderer {
         asset: &StaticMeshAsset,
         mesh: GpuMesh,
     ) -> Result<(), String> {
-        let slots: Vec<String> = mesh.slots.values().cloned().collect();
-        self.define_layer_variants(&mesh.layer_palette, &slots)?;
         let id = self.tables.names.id(&asset.asset);
         self.tables.static_meshes.insert(id, mesh);
         self.static_pool_pending.push(id);
@@ -2601,14 +2434,8 @@ fn upload_static_mesh(
             .map(|slot| (slot.slot, slot.material.clone()))
             .collect(),
     )?;
-    // A product mesh's colours can be terrain layer weights, as a voxel
-    // chunk's are: layers 0 to 3 of its slots' terrain layer materials, or
-    // the layers of its palette.
-    mesh.layer_weights = asset.payload.layer_weights && streams.colors.is_some();
     mesh.billboard = asset.payload.billboard;
-    if mesh.layer_weights {
-        mesh.layer_palette = asset.payload.layer_palette.clone();
-    }
+    attach_layer_weights(gpu, &mut mesh, &asset.payload, &asset.asset)?;
     mesh.texture_space = asset.payload.texture_space;
     attach_morph(gpu, &mut mesh, &asset.payload, &asset.asset)?;
     attach_product_data(gpu, &mut mesh, &asset.payload, &asset.asset)?;
@@ -2652,6 +2479,34 @@ fn attach_morph(
         start: morph.start,
         end: morph.end,
     });
+    Ok(())
+}
+
+/// Upload a payload's terrain layer weights (a voxel chunk's or heightfield
+/// tile's, or a product mesh's own) and take its palette.
+fn attach_layer_weights(
+    gpu: &crate::Gpu,
+    mesh: &mut GpuMesh,
+    payload: &render_model::MeshPayloadDescriptor,
+    label: &str,
+) -> Result<(), String> {
+    let Some(weights) = &payload.layer_weights else {
+        return Ok(());
+    };
+    let device = &gpu.device;
+    let buffer = crate::gpu::allocating(device, || {
+        crate::gpu::buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: &weights[..],
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        )
+    })
+    .map_err(|error| format!("{label}'s layer weights could not be uploaded: {error}"))?;
+    mesh.layer_weights = Some(buffer);
+    mesh.layer_palette = crate::tables::packed_palette(&payload.layer_palette);
     Ok(())
 }
 
@@ -2778,8 +2633,8 @@ pub(crate) fn upload_vertices(
         extra: None,
         texture_space: None,
         distance_field: None,
-        layer_weights: false,
-        layer_palette: Vec::new(),
+        layer_weights: None,
+        layer_palette: crate::tables::IDENTITY_PALETTE,
         billboard: false,
         vertex_occlusion: false,
         morph: None,
@@ -2917,50 +2772,12 @@ pub(crate) struct MaterialParams {
     /// A product shader's own textures (`product_map_a`, `product_map_b`).
     pub product_textures: [Option<String>; 2],
     pub maps: MaterialMaps,
-    /// Terrain layers 1 to 3 over the material's own (a voxel surface's).
+    /// Terrain layers 1 to 31 over the material's own (a voxel surface's),
+    /// drawn from its layer arrays (`layers.rs`).
     pub terrain_layers: Option<TerrainLayerParams>,
 }
 
-/// The id of `material` narrowed to the terrain layers of `palette`.
-fn layer_variant_id(material: &str, palette: &[u8]) -> String {
-    let layers: Vec<String> = palette.iter().map(u8::to_string).collect();
-    format!("{material}#layers-{}", layers.join("."))
-}
-
-/// `material` drawing the terrain layers of `palette` (one to four, in the
-/// order of a chunk's weights) as its layers 0 to 3: the first's texture,
-/// tiling and normal map as its own, the rest as its layers. A layer the
-/// material lacks draws as its layer 0. `None` without terrain layers.
-fn narrowed_to_palette(
-    material: &RenderMaterialDescriptor,
-    palette: &[u8],
-) -> Option<RenderMaterialDescriptor> {
-    let layers = material.terrain_layers.as_ref()?;
-    let own = render_model::MaterialTerrainLayerDescriptor {
-        voxel_surface: material.voxel_surface.clone()?,
-        normal_map: material.normal_map.clone(),
-    };
-    let mut drawn = palette.iter().map(|layer| {
-        usize::from(*layer)
-            .checked_sub(1)
-            .and_then(|index| layers.layers.get(index))
-            .unwrap_or(&own)
-            .clone()
-    });
-    let first = drawn.next()?;
-    let mut narrowed = material.clone();
-    narrowed.id = layer_variant_id(&material.id, palette);
-    narrowed.texture = Some(first.voxel_surface.texture().to_owned());
-    narrowed.voxel_surface = Some(first.voxel_surface);
-    narrowed.normal_map = first.normal_map;
-    narrowed.terrain_layers = Some(render_model::MaterialTerrainLayersDescriptor {
-        layers: drawn.collect(),
-        contrast: layers.contrast,
-    });
-    Some(narrowed)
-}
-
-/// A material's terrain layers 1 to 3 and their weight contrast.
+/// A material's terrain layers 1 to 31 and their weight contrast.
 #[derive(Clone)]
 pub(crate) struct TerrainLayerParams {
     pub layers: Vec<TerrainLayerSlot>,
@@ -2982,12 +2799,9 @@ impl TerrainLayerParams {
         texture_size: impl Fn(&str) -> Option<(u32, u32)>,
     ) -> Self {
         Self {
-            // A material of more layers draws its first four where a chunk
-            // has no palette; its variants draw the others.
             layers: layers
                 .layers
                 .iter()
-                .take(DRAWN_TERRAIN_LAYERS)
                 .map(|layer| TerrainLayerSlot {
                     texture: layer.voxel_surface.texture().to_owned(),
                     surface: VoxelSurfaceUniform::resolve(
@@ -3216,9 +3030,8 @@ pub(crate) struct MapTextures<'a> {
     pub normal: &'a GpuTexture,
     pub occlusion: &'a GpuTexture,
     pub product: [&'a GpuTexture; 2],
-    /// Terrain layers 1 to 3's base textures and normal maps.
-    pub layers: [&'a GpuTexture; 3],
-    pub layer_normals: [&'a GpuTexture; 3],
+    /// The terrain layer arrays (`layers.rs`).
+    pub layers: &'a crate::layers::LayerArrays,
 }
 
 pub(crate) fn material_bind_group(
@@ -3290,27 +3103,9 @@ pub(crate) fn material_bind_group(
     for (row, values) in params.parameters.iter().enumerate() {
         floats[52 + row * 4..56 + row * 4].copy_from_slice(values);
     }
-    // An unused layer keeps a unit tiling: its share is 0, but a zero scale
-    // would make its normal NaN, which no share can cancel.
-    for index in 0..3 {
-        floats[84 + index * 4..86 + index * 4].copy_from_slice(&[1.0, 1.0]);
-        floats[98 + index * 4..100 + index * 4].copy_from_slice(&[1.0, 1.0]);
-    }
-    if let Some(layers) = &params.terrain_layers {
-        for (index, layer) in layers.layers.iter().enumerate() {
-            let tile = 84 + index * 4;
-            floats[tile..tile + 2].copy_from_slice(&layer.surface.tile_scale);
-            floats[tile + 2..tile + 4].copy_from_slice(&layer.surface.tile_origin);
-            let rect = 96 + index * 4;
-            floats[rect..rect + 2].copy_from_slice(&layer.surface.uv_min);
-            floats[rect + 2..rect + 4].copy_from_slice(&layer.surface.uv_max);
-            floats[108 + index] = layer.normal.as_ref().map_or(0.0, |(_, scale)| *scale);
-        }
-        floats[111] = layers.contrast;
-    }
     if let Some(wind) = &params.wind {
-        floats[112] = wind.bend;
-        floats[113] = wind.flutter;
+        floats[84] = wind.bend;
+        floats[85] = wind.flutter;
     }
     if let Some(water) = &params.water {
         // Which maps the water reads: 1 foam (`product_map_a`), 2 a second
@@ -3319,24 +3114,24 @@ pub(crate) fn material_bind_group(
             | (u32::from(water.ripple_texture.is_some()) << 1)
             | (u32::from(params.maps.normal.is_some()) << 2);
         floats[47] = flags as f32;
-        floats[116..119].copy_from_slice(&water.shallow_color);
-        floats[119] = water.depth_scale;
-        floats[120..123].copy_from_slice(&water.deep_color);
-        floats[123] = water.shoreline_width;
-        floats[124..126].copy_from_slice(&water.foam_scroll);
-        floats[126..128].copy_from_slice(&water.normal_scroll_a);
-        floats[128..130].copy_from_slice(&water.normal_scroll_b);
-        floats[130] = water.foam_threshold;
-        floats[131] = water.wave_scale;
+        floats[88..91].copy_from_slice(&water.shallow_color);
+        floats[91] = water.depth_scale;
+        floats[92..95].copy_from_slice(&water.deep_color);
+        floats[95] = water.shoreline_width;
+        floats[96..98].copy_from_slice(&water.foam_scroll);
+        floats[98..100].copy_from_slice(&water.normal_scroll_a);
+        floats[100..102].copy_from_slice(&water.normal_scroll_b);
+        floats[102] = water.foam_threshold;
+        floats[103] = water.wave_scale;
         // The ripples' scale, with or without a normal map.
         floats[3] = water.ripple_scale;
-        floats[132..135].copy_from_slice(&water.absorption_color);
-        floats[135] = water.absorption_distance;
-        floats[136] = water.refraction;
+        floats[104..107].copy_from_slice(&water.absorption_color);
+        floats[107] = water.absorption_distance;
+        floats[108] = water.refraction;
     }
-    floats[140] = if params.keep_dry { 1.0 } else { 0.0 };
-    floats[141] = if params.sinks_under_snow { 1.0 } else { 0.0 };
-    floats[142] = params.screen_reflection;
+    floats[112] = if params.keep_dry { 1.0 } else { 0.0 };
+    floats[113] = if params.sinks_under_snow { 1.0 } else { 0.0 };
+    floats[114] = params.screen_reflection;
     let uniform: &[u8] = bytemuck::cast_slice(&floats);
     let buffer = crate::gpu::buffer_init(
         device,
@@ -3404,33 +3199,15 @@ pub(crate) fn material_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 13,
-                resource: wgpu::BindingResource::TextureView(maps.layers[0].material_binding().0),
+                resource: wgpu::BindingResource::TextureView(&maps.layers.albedo),
             },
             wgpu::BindGroupEntry {
                 binding: 14,
-                resource: wgpu::BindingResource::TextureView(maps.layers[1].material_binding().0),
+                resource: wgpu::BindingResource::TextureView(&maps.layers.normal),
             },
             wgpu::BindGroupEntry {
                 binding: 15,
-                resource: wgpu::BindingResource::TextureView(maps.layers[2].material_binding().0),
-            },
-            wgpu::BindGroupEntry {
-                binding: 16,
-                resource: wgpu::BindingResource::TextureView(
-                    maps.layer_normals[0].material_binding().0,
-                ),
-            },
-            wgpu::BindGroupEntry {
-                binding: 17,
-                resource: wgpu::BindingResource::TextureView(
-                    maps.layer_normals[1].material_binding().0,
-                ),
-            },
-            wgpu::BindGroupEntry {
-                binding: 18,
-                resource: wgpu::BindingResource::TextureView(
-                    maps.layer_normals[2].material_binding().0,
-                ),
+                resource: maps.layers.params.as_entire_binding(),
             },
         ],
     })
@@ -3441,6 +3218,7 @@ pub(crate) fn builtin_materials(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     white: &GpuTexture,
+    layers: &crate::layers::LayerArrays,
 ) -> (wgpu::BindGroup, wgpu::BindGroup) {
     (
         material_bind_group(
@@ -3472,8 +3250,7 @@ pub(crate) fn builtin_materials(
                 normal: white,
                 occlusion: white,
                 product: [white; 2],
-                layers: [white; 3],
-                layer_normals: [white; 3],
+                layers,
             },
         ),
         material_bind_group(
@@ -3505,8 +3282,7 @@ pub(crate) fn builtin_materials(
                 normal: white,
                 occlusion: white,
                 product: [white; 2],
-                layers: [white; 3],
-                layer_normals: [white; 3],
+                layers,
             },
         ),
     )

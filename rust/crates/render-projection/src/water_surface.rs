@@ -421,7 +421,7 @@ fn surface_asset(asset: &str, mesh: &WaterSurfaceMesh, material: &str) -> Static
                 indices: mesh.indices.clone().into(),
             },
             provenance: MeshProvenance::Generated,
-            layer_weights: false,
+            layer_weights: None,
             layer_palette: Vec::new(),
             billboard: false,
             vertex_occlusion: false,

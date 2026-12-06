@@ -43,7 +43,7 @@ public readonly partial record struct VoxelDensityTransaction
 
 public readonly partial record struct VoxelTerrainLayerRequest
 {
-    /// <summary>One to sixteen slots, drawn as layers 0 to 15 in order.</summary>
+    /// <summary>One to 32 slots, drawn as layers 0 to 31 in order.</summary>
     public VoxelTerrainLayerRequest(SpatialSession Session, ReadOnlyMemory<uint> Slots, uint TransitionCells)
         : this(Session, Slots, TransitionCells, default) { }
 }

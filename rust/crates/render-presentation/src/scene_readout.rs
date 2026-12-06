@@ -90,14 +90,16 @@ pub struct SceneMaterialBinding<'a> {
     /// The retained material; `None` while it is not defined.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub descriptor: Option<&'a RenderMaterialDescriptor>,
-    /// The standard shader features the material turns on, by keyword.
+    /// The standard shader features the material turns on, by keyword; a
+    /// scatter's leave out TERRAIN_LAYERS, as its copies draw a layered
+    /// material's first layer alone.
     pub features: Vec<&'static str>,
     /// The product shader that shades it in place of the standard one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader: Option<SceneShader<'a>>,
-    /// The terrain layers of the material a payload chunk draws, narrowed
-    /// to them in this order (the payload's `layer_palette`); empty for
-    /// the material's own layers.
+    /// The terrain layers a payload chunk's weights stand for, in their
+    /// order (the payload's `layer_palette`); empty for the material's
+    /// first sixteen.
     #[serde(skip_serializing_if = "<[u8]>::is_empty")]
     pub layer_palette: &'a [u8],
 }
@@ -407,10 +409,18 @@ impl PresentationWorld {
         for slot in overrides {
             slots.insert(slot.slot, (slot.material.as_str(), true));
         }
+        // A scattered copy draws a layered material's first layer alone.
+        let scattered = matches!(node.kind, NodeKind::Scatter(_));
         slots
             .into_iter()
             .map(|(slot, (material, overridden))| {
-                self.material_binding(slot, Cow::Borrowed(material), overridden)
+                let mut binding = self.material_binding(slot, Cow::Borrowed(material), overridden);
+                if scattered {
+                    binding
+                        .features
+                        .retain(|feature| *feature != "TERRAIN_LAYERS");
+                }
+                binding
             })
             .collect()
     }
@@ -1028,6 +1038,49 @@ mod tests {
         );
         let json = serde_json::to_value(&detail).unwrap();
         assert_eq!(json["materials"][1]["descriptor"]["unlit"], true);
+    }
+
+    #[test]
+    fn a_scatter_of_a_layered_material_lists_no_terrain_layers() {
+        let mut asset = super::super::tests::static_mesh("mesh/tuft");
+        asset.material_slots = vec![MeshMaterialSlot {
+            slot: 0,
+            material: "material/ground".to_owned(),
+        }];
+        let layered = material(
+            "material/ground",
+            serde_json::json!({ "terrainLayers": { "layers": [], "contrast": 1.0 } }),
+        );
+        assert_eq!(material_features(&layered), ["TERRAIN_LAYERS"]);
+        let mut world = PresentationWorld::default();
+        world
+            .apply(RenderFrameDiff::from_ops(vec![
+                RenderDiff::DefineMaterial { material: layered },
+                RenderDiff::DefineStaticMesh { asset },
+                RenderDiff::CreateScatterPatch {
+                    handle: RenderHandle::new(1),
+                    parent: None,
+                    patch: render_model::ScatterPatchDescriptor {
+                        asset: "mesh/tuft".to_owned(),
+                        material_overrides: Vec::new(),
+                        instances: Vec::new(),
+                        fade: Default::default(),
+                        shadow_casting: Default::default(),
+                        lods: Vec::new(),
+                        lod_band: 0.0,
+                        thinning: Default::default(),
+                    },
+                },
+            ]))
+            .unwrap();
+        let detail = world.scene_object_detail(RenderHandle::new(1)).unwrap();
+        let [ground] = detail.materials.as_slice() else {
+            panic!("{:?}", detail.materials)
+        };
+        assert_eq!(
+            (&*ground.material, ground.features.len()),
+            ("material/ground", 0)
+        );
     }
 
     #[test]

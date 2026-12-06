@@ -4105,7 +4105,7 @@ impl RuntimeAppearanceBridge {
             )
         }?;
         if !(1..=render_model::MAX_MATERIAL_TERRAIN_LAYERS).contains(&handles.len()) {
-            return Err(invalid("name 1 to 15 layer materials"));
+            return Err(invalid("name 1 to 31 layer materials"));
         }
         let layers = handles
             .iter()
@@ -4826,7 +4826,7 @@ impl RuntimeAppearanceBridge {
                     indices_byte_offset: request.indices_byte_offset,
                 },
                 provenance: MeshProvenance::StaticAsset,
-                layer_weights: false,
+                layer_weights: None,
                 layer_palette: Vec::new(),
                 billboard: false,
                 vertex_occlusion: false,
@@ -11839,7 +11839,7 @@ pub(super) mod tests {
                     indices: vec![0, 1, 2].into(),
                 },
                 provenance: render_model::MeshProvenance::StaticAsset,
-                layer_weights: false,
+                layer_weights: None,
                 layer_palette: Vec::new(),
                 billboard: false,
                 vertex_occlusion: false,
@@ -15729,7 +15729,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     indices: vec![0, 1, 2].into(),
                 },
                 provenance: MeshProvenance::StaticAsset,
-                layer_weights: false,
+                layer_weights: None,
                 layer_palette: Vec::new(),
                 billboard: false,
                 vertex_occlusion: false,

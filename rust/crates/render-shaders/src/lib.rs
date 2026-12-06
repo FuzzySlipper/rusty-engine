@@ -54,11 +54,15 @@ impl Features {
     /// feature, not a material one).
     pub const VERTEX_TANGENTS: Self = Self::bit(64);
     pub const TRIPLANAR: Self = Self::bit(128);
-    /// Blend up to three more base textures and normal maps over the
-    /// material's own by the mesh's layer weights.
+    /// The material has terrain layers: up to 32 base textures and normal
+    /// maps, its own the first, in its layer arrays (`rusty::material`).
+    /// Without LAYER_WEIGHTS it draws as its own maps alone.
     pub const TERRAIN_LAYERS: Self = Self::bit(256);
-    /// The mesh's vertex colours are terrain layer weights, not a tint (a
-    /// mesh feature, not a material one).
+    /// The mesh has terrain layer weights (a mesh feature, not a material
+    /// one): sixteen per vertex, for the layers of its part's palette, of
+    /// which each pixel draws the four heaviest. Only with TERRAIN_LAYERS,
+    /// and never with WATER, SCATTER or STOCHASTIC_TILING (render-wgpu
+    /// `apply.rs` drops it there).
     pub const LAYER_WEIGHTS: Self = Self::bit(512);
     /// Sample the base texture and normal map as blended, randomly offset
     /// and rotated hexagonal tiles (`rusty::surface::hex_tiles`).
@@ -81,8 +85,7 @@ impl Features {
     pub const WATER: Self = Self::bit(16384);
     /// The mesh's vertex colour alpha is ambient occlusion from the voxels
     /// around each vertex (a mesh feature, not a material one), scaling the
-    /// ambient, hemisphere and sky light; with LAYER_WEIGHTS the fourth
-    /// layer's weight is the remainder of the first three.
+    /// ambient, hemisphere and sky light.
     pub const VERTEX_OCCLUSION: Self = Self::bit(32768);
     /// The mesh morphs toward a target with distance from a focus (a mesh
     /// feature, not a material one; a heightfield tile's geomorph): its
@@ -241,7 +244,7 @@ impl Features {
 
     /// What the shadow caster pass compiles: only the alpha mask, the voxel
     /// uv remap, triplanar planes and hex tiles it samples through, whether
-    /// vertex colours are layer weights or occlusion rather than alpha, the
+    /// the vertex colours' alpha is occlusion rather than alpha, the
     /// wind that moves the vertices, and a product shader that defines a
     /// caster or a displace stage.
     pub fn caster(self) -> Self {
@@ -251,7 +254,6 @@ impl Features {
                     | Self::VOXEL_SURFACE.bits
                     | Self::TRIPLANAR.bits
                     | Self::STOCHASTIC_TILING.bits
-                    | Self::LAYER_WEIGHTS.bits
                     | Self::VERTEX_OCCLUSION.bits
                     | Self::WIND.bits
                     | Self::MORPH.bits
@@ -310,6 +312,10 @@ impl Features {
             excluded(Self::OCCLUSION_MAP, Self::ORM_MAP),
             excluded(Self::FLAT_SHADING, Self::NORMAL_MAP),
             layers_without_surface,
+            // Weights draw a layered material's layers, not water's or
+            // stochastic tiles.
+            self.contains(Self::LAYER_WEIGHTS) && !self.contains(Self::TERRAIN_LAYERS),
+            excluded(Self::LAYER_WEIGHTS, Self::WATER | Self::STOCHASTIC_TILING),
             excluded(Self::WATER, Self::MASK | Self::NORMAL_MAP),
             // A reflecting material is lit and opaque or masked.
             excluded(Self::SCREEN_REFLECTION, Self::UNLIT | Self::WATER),

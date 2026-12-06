@@ -1120,32 +1120,17 @@ fn voxel_mesh_payload_with_material_slots(
         components: 2,
         kind: MeshAttributeKind::F32,
     });
-    // Terrain layer weights and vertex occlusion travel as the chunk's
-    // vertex colours: the weights' first three layers (the fourth is the
-    // remainder) with the occlusion as alpha, or either alone.
+    // Vertex occlusion travels as the chunk's vertex colours' alpha; the
+    // terrain layer weights are their own stream, shared with the chunk.
     let layered = !chunk.layer_weights.is_empty();
     let occluded = !chunk.occlusion.is_empty();
-    let colors = match (layered, occluded) {
-        (true, true) => Some(
-            chunk
-                .layer_weights
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(chunk.occlusion.iter())
-                .flat_map(|(weights, occlusion)| [weights[0], weights[1], weights[2], *occlusion])
-                .collect(),
-        ),
-        (true, false) => Some(chunk.layer_weights.to_vec()),
-        (false, true) => Some(
-            chunk
-                .occlusion
-                .iter()
-                .flat_map(|occlusion| [1.0, 1.0, 1.0, *occlusion])
-                .collect(),
-        ),
-        (false, false) => None,
-    };
+    let colors: Option<Vec<f32>> = occluded.then(|| {
+        chunk
+            .occlusion
+            .iter()
+            .flat_map(|occlusion| [1.0, 1.0, 1.0, *occlusion])
+            .collect()
+    });
     if colors.is_some() {
         attributes.push(MeshAttribute {
             name: MeshAttributeName::Color,
@@ -1181,7 +1166,7 @@ fn voxel_mesh_payload_with_material_slots(
             indices: chunk.indices.clone().into(),
         },
         provenance: MeshProvenance::VoxelChunk,
-        layer_weights: layered,
+        layer_weights: layered.then(|| chunk.layer_weights.clone().into()),
         layer_palette: chunk.layer_palette.to_vec(),
         billboard: false,
         vertex_occlusion: occluded,
@@ -3086,7 +3071,7 @@ mod vertex_occlusion_tests {
             "one per vertex"
         );
         let payload = voxel_mesh_payload(chunk);
-        assert!(payload.vertex_occlusion && !payload.layer_weights);
+        assert!(payload.vertex_occlusion && payload.layer_weights.is_none());
         let MeshPayloadSource::Inline { colors, .. } = &payload.source else {
             unreachable!()
         };

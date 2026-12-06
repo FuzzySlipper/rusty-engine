@@ -72,7 +72,7 @@ fn payload(provenance: MeshProvenance) -> MeshPayloadDescriptor {
             indices: vec![0, 1, 2].into(),
         },
         provenance,
-        layer_weights: false,
+        layer_weights: None,
         layer_palette: Vec::new(),
         billboard: false,
         vertex_occlusion: false,

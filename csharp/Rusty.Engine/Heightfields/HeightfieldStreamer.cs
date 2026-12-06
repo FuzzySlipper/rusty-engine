@@ -45,11 +45,15 @@ public sealed class HeightfieldTileSamples
     /// <summary>Linear RGBA colours, <c>Side</c>² from vertex (0, 0), x fastest; null for none.</summary>
     public Color[]? Colors { get; private set; }
 
-    /// <summary>A terrain layer material's first four layers' weights, or its <see cref="LayerPalette"/>'s; null for none.</summary>
-    public Vector4[]? LayerWeights { get; private set; }
+    /// <summary>How many layers a terrain layer material has at most, and so how many weights each vertex has.</summary>
+    public const int MaxTerrainLayers = 32;
 
-    /// <summary>The one to four of the material's 16 layers the weights stand for, in their order; empty for layers 0 to 3.</summary>
-    public ReadOnlyMemory<uint> LayerPalette { get; set; }
+    /// <summary>
+    /// Terrain layer weights, 0 to 1, <see cref="MaxTerrainLayers"/> a vertex (one for each of a terrain layer
+    /// material's layers, in order), <c>Side</c>² vertices from (0, 0), x fastest; null for none. The Engine keeps the
+    /// 16 layers a tile weighs most and draws the four heaviest at each pixel.
+    /// </summary>
+    public float[]? LayerWeights { get; private set; }
 
     /// <summary>Material indices; null for index 0 everywhere.</summary>
     public uint[]? Materials { get; private set; }
@@ -62,9 +66,24 @@ public sealed class HeightfieldTileSamples
     /// <summary>The linear colour at vertex (i, j), 0 to <c>TileCells</c>.</summary>
     public void SetColor(int i, int j, Color color) => (Colors ??= new Color[side * side])[(j * side) + i] = color;
 
-    /// <summary>The layer weights at vertex (i, j), 0 to <c>TileCells</c>.</summary>
-    public void SetLayerWeights(int i, int j, Vector4 weights) =>
-        (LayerWeights ??= new Vector4[side * side])[(j * side) + i] = weights;
+    /// <summary>Layer <paramref name="layer"/>'s weight, 0 to 1, at vertex (i, j), 0 to <c>TileCells</c>.</summary>
+    public void SetLayerWeight(int i, int j, int layer, float weight)
+    {
+        if ((uint)layer >= MaxTerrainLayers)
+        {
+            throw new ArgumentOutOfRangeException(nameof(layer), layer, "a terrain layer is 0 to 31");
+        }
+        (LayerWeights ??= new float[side * side * MaxTerrainLayers])[((((j * side) + i) * MaxTerrainLayers)) + layer] = weight;
+    }
+
+    /// <summary>Layers 0 to 3's weights at vertex (i, j), 0 to <c>TileCells</c>.</summary>
+    public void SetLayerWeights(int i, int j, Vector4 weights)
+    {
+        SetLayerWeight(i, j, 0, weights.X);
+        SetLayerWeight(i, j, 1, weights.Y);
+        SetLayerWeight(i, j, 2, weights.Z);
+        SetLayerWeight(i, j, 3, weights.W);
+    }
 
     /// <summary>The material index at vertex (i, j), 0 to <c>TileCells</c>.</summary>
     public void SetMaterial(int i, int j, uint material) => (Materials ??= new uint[side * side])[(j * side) + i] = material;
@@ -98,8 +117,8 @@ public sealed class HeightfieldStreamer : TileStreamer
         HeightfieldTileRequest tile = samples.Tile;
         return engine.Heightfield.CommitTile(new HeightfieldTileCommit(heightfield, tile.Ring, tile.X,
             tile.Z, tile.Revision, samples.Heights, samples.Colors ?? ReadOnlyMemory<Color>.Empty,
-            samples.LayerWeights ?? ReadOnlyMemory<Vector4>.Empty, samples.Materials ?? ReadOnlyMemory<uint>.Empty,
-            samples.LayerPalette)).Accepted;
+            samples.LayerWeights ?? ReadOnlyMemory<float>.Empty, samples.Materials ?? ReadOnlyMemory<uint>.Empty))
+            .Accepted;
     }
 
     private protected override ReadOnlyMemory<HeightfieldTileRequest> Read(uint maxRequests) =>

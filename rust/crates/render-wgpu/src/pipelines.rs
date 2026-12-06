@@ -34,6 +34,16 @@ const MORPH_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![6 
 /// An inline mesh's product data instead (`GpuMesh::product_data`).
 const PRODUCT_DATA_ATTRIBUTES: [wgpu::VertexAttribute; 1] =
     wgpu::vertex_attr_array![8 => Float32x4];
+/// A layered mesh's terrain layer weights (`GpuMesh::layer_weights`):
+/// sixteen unorm8 per vertex.
+const LAYER_WEIGHT_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    9 => Unorm8x4, 10 => Unorm8x4, 11 => Unorm8x4, 12 => Unorm8x4
+];
+/// The vertex buffer slot of the layer weights: after the interleaved
+/// stream, the second and the previous vertices, which a layered mesh never
+/// has (`GpuMesh::previous_slot`), so slots the pipeline does not read are
+/// left empty rather than numbered by what the mesh binds.
+pub(crate) const LAYER_WEIGHTS_SLOT: u32 = 3;
 /// The previous frame's skinned vertices (`GpuMesh::previous_stream`):
 /// interleaved as the first stream, of which only the position is read.
 const PREVIOUS_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![7 => Float32x3];
@@ -41,8 +51,10 @@ const PREVIOUS_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array!
 /// The vertex streams a mesh with `features` binds: the interleaved one,
 /// then its tangents (VERTEX_TANGENTS), its morph targets (MORPH) or its
 /// product data (PRODUCT_DATA), then, writing motion (MOTION), a skinned
-/// mesh's previous vertices (SKINNED). The shadow and pre-pass pipelines
-/// take tangents never, nor product data, which casters drop.
+/// mesh's previous vertices (SKINNED), and a layered mesh's weights
+/// (LAYER_WEIGHTS) at `LAYER_WEIGHTS_SLOT`. The shadow and pre-pass
+/// pipelines take tangents never, nor product data or weights, which
+/// casters drop.
 pub(crate) fn mesh_buffers(
     features: Features,
     tangents: bool,
@@ -76,6 +88,14 @@ pub(crate) fn mesh_buffers(
             array_stride: (VERTEX_FLOATS * 4) as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &PREVIOUS_ATTRIBUTES,
+        }));
+    }
+    if features.contains(Features::LAYER_WEIGHTS) {
+        buffers.resize(LAYER_WEIGHTS_SLOT as usize, None);
+        buffers.push(Some(wgpu::VertexBufferLayout {
+            array_stride: render_model::LAYER_WEIGHTS_PER_VERTEX as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &LAYER_WEIGHT_ATTRIBUTES,
         }));
     }
     buffers
@@ -326,6 +346,19 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+fn texture_array_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
 fn probe_texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -459,8 +492,9 @@ impl Layouts {
         let material = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu material"),
             // Uniform, albedo; then emissive, normal and occlusion maps; then
-            // a product shader's two maps; then terrain layers 1 to 3's base
-            // textures and normal maps.
+            // a product shader's two maps; then the terrain layer arrays,
+            // base textures and normal maps, and their uniform
+            // (`layers.rs`).
             entries: &[
                 uniform_entry(0),
                 texture_entry(1),
@@ -475,12 +509,9 @@ impl Layouts {
                 sampler_entry(10),
                 texture_entry(11),
                 sampler_entry(12),
-                texture_entry(13),
-                texture_entry(14),
-                texture_entry(15),
-                texture_entry(16),
-                texture_entry(17),
-                texture_entry(18),
+                texture_array_entry(13),
+                texture_array_entry(14),
+                uniform_entry(15),
             ],
         });
         let sky = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

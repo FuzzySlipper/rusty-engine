@@ -69,6 +69,7 @@ pub fn partition_mesh_spatially(
         let mut out_colors = colors.as_ref().map(|_| Vec::new());
         let mut out_morph = mesh.morph.as_ref().map(|_| Vec::new());
         let mut out_data = mesh.product_data.as_ref().map(|_| Vec::new());
+        let mut out_weights = mesh.layer_weights.as_ref().map(|_| Vec::new());
         let mut out_indices = Vec::with_capacity(triangles.len() * 3);
         let mut groups: Vec<MeshGroupDescriptor> = Vec::new();
         let mut bounds = MeshBoundsDescriptor {
@@ -100,6 +101,10 @@ pub fn partition_mesh_spatially(
                     if let (Some(src), Some(dst)) = (&mesh.product_data, &mut out_data) {
                         dst.extend_from_slice(&src[old * 4..old * 4 + 4]);
                     }
+                    if let (Some(src), Some(dst)) = (&mesh.layer_weights, &mut out_weights) {
+                        const STRIDE: usize = crate::LAYER_WEIGHTS_PER_VERTEX;
+                        dst.extend_from_slice(&src[old * STRIDE..(old + 1) * STRIDE]);
+                    }
                     for (axis, &value) in point.iter().enumerate() {
                         bounds.min[axis] = bounds.min[axis].min(value);
                         bounds.max[axis] = bounds.max[axis].max(value);
@@ -125,7 +130,7 @@ pub fn partition_mesh_spatially(
             groups,
             bounds,
             provenance: mesh.provenance,
-            layer_weights: mesh.layer_weights,
+            layer_weights: out_weights.map(Into::into),
             layer_palette: mesh.layer_palette.clone(),
             billboard: mesh.billboard,
             vertex_occlusion: mesh.vertex_occlusion,

@@ -471,7 +471,7 @@ impl HeightfieldTiles {
                     + samples
                         .layer_weights
                         .as_ref()
-                        .map_or(0, |values| values.len() * 16)
+                        .map_or(0, |values| values.len() * 4)
                     + samples
                         .materials
                         .as_ref()
@@ -487,7 +487,8 @@ impl HeightfieldTiles {
                     + mesh.uvs.len()
                     + mesh.colors.as_ref().map_or(0, Vec::len)
                     + mesh.morph.as_ref().map_or(0, Vec::len);
-                footprint.mesh_bytes += (floats * 4 + mesh.indices.len() * 4) as u64;
+                footprint.mesh_bytes +=
+                    (floats * 4 + mesh.layer_weights.len() + mesh.indices.len() * 4) as u64;
             }
         }
         footprint

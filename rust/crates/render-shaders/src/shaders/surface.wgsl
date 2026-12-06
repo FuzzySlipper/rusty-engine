@@ -29,13 +29,6 @@ fn voxel_lod(uv: vec2<f32>, tile: vec4<f32>, sample_rect: vec4<f32>, size: vec2<
     return clamp(lod, 0.0, max(log2(min(texels.x, texels.y)) - 2.0, 0.0));
 }
 
-// A voxel surface texture at tile coordinates `uv`, through `tile` and
-// `sample_rect` as `voxel_uv` and `voxel_lod` place it.
-fn tiled_texture(map: texture_2d<f32>, map_sampler: sampler, uv: vec2<f32>, tile: vec4<f32>, sample_rect: vec4<f32>) -> vec4<f32> {
-    return textureSampleLevel(map, map_sampler, voxel_uv(uv, tile, sample_rect),
-        voxel_lod(uv, tile, sample_rect, vec2<f32>(textureDimensions(map, 0))));
-}
-
 // Terrain layer shares from a mesh's layer weights: each to the contrast
 // power, normalized; all on layer 0 without any weight. Dividing by the
 // largest weight first keeps the largest raised share 1, so a high contrast
@@ -62,6 +55,18 @@ fn mapped_normal(normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>, sa
 // viewers do for a mesh without tangents). The tangent follows +u; the
 // bitangent points up the image (-v), so a mirrored uv layout flips it.
 fn perturb_normal(normal: vec3<f32>, world_position: vec3<f32>, uv: vec2<f32>, sample: vec3<f32>, scale: f32) -> vec3<f32> {
+    return framed_normal(normal, uv_frame(normal, world_position, uv), sample, scale);
+}
+
+// `perturb_normal`'s tangent frame; not `valid` where the uv or the
+// position does not change across the pixel.
+struct UvFrame {
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    valid: bool,
+}
+
+fn uv_frame(normal: vec3<f32>, world_position: vec3<f32>, uv: vec2<f32>) -> UvFrame {
     let dp_dx = dpdx(world_position);
     let dp_dy = dpdy(world_position);
     let duv_dx = dpdx(uv);
@@ -70,13 +75,20 @@ fn perturb_normal(normal: vec3<f32>, world_position: vec3<f32>, uv: vec2<f32>, s
     let along_u = (duv_dy.y * dp_dx - duv_dx.y * dp_dy) * sign(determinant);
     let along_v = (duv_dx.x * dp_dy - duv_dy.x * dp_dx) * sign(determinant);
     let tangent_length = length(along_u - normal * dot(normal, along_u));
-    if abs(determinant) < 1e-12 || tangent_length < 1e-12 {
+    var frame: UvFrame;
+    frame.valid = abs(determinant) >= 1e-12 && tangent_length >= 1e-12;
+    frame.tangent = (along_u - normal * dot(normal, along_u)) / max(tangent_length, 1e-12);
+    let crossed = cross(normal, frame.tangent);
+    frame.bitangent = crossed * select(-1.0, 1.0, dot(crossed, along_v) <= 0.0);
+    return frame;
+}
+
+// A normal map sample in a `uv_frame`; the surface normal without one.
+fn framed_normal(normal: vec3<f32>, frame: UvFrame, sample: vec3<f32>, scale: f32) -> vec3<f32> {
+    if !frame.valid {
         return normal;
     }
-    let tangent = (along_u - normal * dot(normal, along_u)) / tangent_length;
-    let crossed = cross(normal, tangent);
-    let bitangent = crossed * select(-1.0, 1.0, dot(crossed, along_v) <= 0.0);
-    return mapped_normal(normal, tangent, bitangent, sample, scale);
+    return mapped_normal(normal, frame.tangent, frame.bitangent, sample, scale);
 }
 
 // The surface normal under a normal map sample in the mesh's own tangent

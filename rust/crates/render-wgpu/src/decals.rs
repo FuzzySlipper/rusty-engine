@@ -23,10 +23,10 @@ const HEADER_WORDS: usize = 4;
 const ANGLE_FALLOFF: u32 = 1;
 const ON_VEGETATION: u32 = 2;
 const ON_ANIMATED: u32 = 4;
-/// The sampled textures a world pass binds with decals: the material's 12,
-/// the frame's 3 and the view's occlusion (16, WebGPU's guarantee), then the
-/// decal atlas, its normals and its emission.
-pub(crate) const WORLD_SAMPLED_TEXTURES: u32 = 19;
+/// The sampled textures a world pass binds with decals: the material's 8,
+/// the frame's 3, the view's occlusion, then the decal atlas, its normals
+/// and its emission (15, within WebGPU's guaranteed 16).
+pub(crate) const WORLD_SAMPLED_TEXTURES: u32 = 15;
 /// `decals.wgsl` header flags.
 const NORMAL_ATLAS: u32 = 1;
 const EMISSION_ATLAS: u32 = 2;

@@ -17,6 +17,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::terrain_layers::MAX_TERRAIN_LAYERS;
+
 /// The most rings a heightfield has.
 pub const MAX_HEIGHTFIELD_RINGS: usize = 8;
 
@@ -250,16 +252,16 @@ impl HeightfieldLayout {
 /// What a product samples for one tile: heights at its vertices and the
 /// ring about them, `height_side()`² from sample (−1, −1), x fastest (NaN:
 /// no surface); and at its vertices alone, `side()`² from (0, 0), optional
-/// linear colours or terrain layer weights and material indices.
+/// linear colours (a tint), terrain layer weights and material indices.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TileSamples {
     pub heights: Vec<f32>,
     pub colors: Option<Vec<[f32; 4]>>,
-    pub layer_weights: Option<Vec<[f32; 4]>>,
-    /// The layers `layer_weights` stand for, as a mesh's
-    /// (`render_model::MeshPayloadDescriptor::layer_palette`); empty: layers
-    /// 0 to 3.
-    pub layer_palette: Vec<u8>,
+    /// [`MAX_TERRAIN_LAYERS`] weights per vertex, 0 to 1, for layers 0 to
+    /// 31 of a terrain layer material in order. The tile draws the
+    /// [`crate::CHUNK_TERRAIN_LAYERS`] it weighs most (its palette), each vertex's
+    /// weights normalized.
+    pub layer_weights: Option<Vec<f32>>,
     pub materials: Option<Vec<u32>>,
 }
 
@@ -273,8 +275,6 @@ pub enum TileSamplesError {
         expected: usize,
         actual: usize,
     },
-    ColorsAndWeights,
-    PaletteWithoutWeights,
     /// A colour or weight outside 0 to 1, or a height that is infinite.
     Value,
 }
@@ -291,28 +291,36 @@ impl TileSamples {
         if self.heights.iter().any(|height| height.is_infinite()) {
             return Err(TileSamplesError::Value);
         }
-        if self.colors.is_some() && self.layer_weights.is_some() {
-            return Err(TileSamplesError::ColorsAndWeights);
-        }
-        if !self.layer_palette.is_empty() && self.layer_weights.is_none() {
-            return Err(TileSamplesError::PaletteWithoutWeights);
-        }
         let expected = layout.side().pow(2);
         let lengths = [
             self.colors.as_ref().map(Vec::len),
-            self.layer_weights.as_ref().map(Vec::len),
+            self.layer_weights
+                .as_ref()
+                .map(|weights| weights.len() / MAX_TERRAIN_LAYERS),
             self.materials.as_ref().map(Vec::len),
         ];
         if let Some(actual) = lengths.into_iter().flatten().find(|len| *len != expected) {
             return Err(TileSamplesError::StreamCount { expected, actual });
         }
+        if let Some(weights) = &self.layer_weights {
+            if weights.len() % MAX_TERRAIN_LAYERS != 0 {
+                return Err(TileSamplesError::StreamCount {
+                    expected,
+                    actual: weights.len() / MAX_TERRAIN_LAYERS,
+                });
+            }
+        }
         let unit = |value: &f32| (0.0..=1.0).contains(value);
         if self
             .colors
             .iter()
-            .chain(&self.layer_weights)
             .flatten()
             .any(|rgba| !rgba.iter().all(unit))
+            || self
+                .layer_weights
+                .iter()
+                .flatten()
+                .any(|weight| !unit(weight))
         {
             return Err(TileSamplesError::Value);
         }
@@ -516,10 +524,13 @@ pub struct TileMesh {
     /// The heightfield's own x and z at each vertex: the layers' tile
     /// coordinates.
     pub uvs: Vec<f32>,
-    /// Linear RGBA colours, or terrain layer weights (`layer_weights`).
+    /// Linear RGBA colours, a tint.
     pub colors: Option<Vec<f32>>,
-    pub layer_weights: bool,
-    /// The layers the weights stand for (`TileSamples::layer_palette`).
+    /// [`crate::CHUNK_TERRAIN_LAYERS`] unorm8 terrain layer weights per vertex, in
+    /// [`Self::layer_palette`]'s order; empty without weights.
+    pub layer_weights: Vec<u8>,
+    /// The layers the weights stand for: the 1 to [`crate::CHUNK_TERRAIN_LAYERS`]
+    /// the tile weighs most, in layer order.
     pub layer_palette: Vec<u8>,
     pub indices: Vec<u32>,
     /// (material index, first index, index count), by material.
@@ -557,8 +568,12 @@ pub fn mesh_tile(
     let mut positions = Vec::with_capacity(side * side * 3);
     let mut normals = Vec::with_capacity(side * side * 3);
     let mut uvs = Vec::with_capacity(side * side * 2);
-    let streamed = samples.colors.as_ref().or(samples.layer_weights.as_ref());
+    let streamed = samples.colors.as_ref();
     let mut colors = streamed.map(|_| Vec::with_capacity(side * side * 4));
+    let mut wide = samples
+        .layer_weights
+        .as_ref()
+        .map(|_| Vec::with_capacity(side * side * MAX_TERRAIN_LAYERS));
     let mut materials = Vec::with_capacity(side * side);
     let mut morph = parent.map(|_| Vec::with_capacity(side * side * 3));
     for j in 0..side {
@@ -576,6 +591,9 @@ pub fn mesh_tile(
             uvs.extend_from_slice(&[(origin[0] + x) as f32, (origin[1] + z) as f32]);
             if let (Some(colors), Some(stream)) = (colors.as_mut(), streamed) {
                 colors.extend_from_slice(&stream[at]);
+            }
+            if let (Some(wide), Some(stream)) = (wide.as_mut(), &samples.layer_weights) {
+                wide.extend_from_slice(&stream[at * MAX_TERRAIN_LAYERS..][..MAX_TERRAIN_LAYERS]);
             }
             materials.push(samples.materials.as_ref().map_or(0, |values| values[at]));
             if let (Some(morph), Some((coarser, at))) = (morph.as_mut(), parent) {
@@ -684,13 +702,16 @@ pub fn mesh_tile(
         min[1] = min[1].min(point[1] + rise);
         max[1] = max[1].max(point[1] + rise);
     }
+    let (layer_weights, layer_palette) = wide.map_or_else(Default::default, |wide| {
+        crate::terrain_layers::narrow_wide(MAX_TERRAIN_LAYERS, &wide)
+    });
     Some(TileMesh {
         positions,
         normals,
         uvs,
         colors,
-        layer_weights: samples.layer_weights.is_some(),
-        layer_palette: samples.layer_palette.clone(),
+        layer_weights,
+        layer_palette,
         indices,
         groups,
         morph_range: ring.morph.filter(|_| morph.is_some()),

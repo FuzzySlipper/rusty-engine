@@ -1191,7 +1191,7 @@ mod tests {
                     indices: vec![0, 1, 2].into(),
                 },
                 provenance: MeshProvenance::StaticAsset,
-                layer_weights: false,
+                layer_weights: None,
                 layer_palette: Vec::new(),
                 billboard: false,
                 vertex_occlusion: false,

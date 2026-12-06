@@ -1890,12 +1890,6 @@ unsafe fn generated_mesh_payload(
     {
         return Err(invalid("mesh requires at least 3 vertices, matching normals/optional UV/color/layer weight/product data streams, complete triangle indices, and nonempty groups/bindings"));
     }
-    // Layer weights travel in the colour stream, as a voxel chunk's do.
-    if request.colors_len != 0 && request.layer_weights_len != 0 {
-        return Err(invalid(
-            "a mesh has vertex colours or layer weights, not both",
-        ));
-    }
     let palette = borrowed_slice(
         request.layer_palette,
         request.layer_palette_len,
@@ -1905,7 +1899,7 @@ unsafe fn generated_mesh_payload(
         .filter(|palette| palette.is_empty() || request.layer_weights_len != 0)
         .ok_or_else(|| {
             invalid(
-                "a mesh's layer palette needs layer weights, and names at most four layers, each 0 to 15",
+                "a mesh's layer palette needs layer weights, and names at most four layers, each 0 to 31",
             )
         })?;
     let positions = borrowed_slice(request.positions, request.positions_len, "mesh positions")?;
@@ -1973,7 +1967,7 @@ unsafe fn generated_mesh_payload(
             kind: MeshAttributeKind::F32,
         });
     }
-    if !colors.is_empty() || !weights.is_empty() {
+    if !colors.is_empty() {
         attributes.push(MeshAttribute {
             name: MeshAttributeName::Color,
             components: 4,
@@ -2002,25 +1996,31 @@ unsafe fn generated_mesh_payload(
                 .collect(),
             uvs: (!uvs.is_empty())
                 .then(|| uvs.iter().flat_map(|value| [value.x, value.y]).collect()),
-            colors: if !weights.is_empty() {
-                Some(
-                    weights
-                        .iter()
-                        .flat_map(|value| [value.x, value.y, value.z, value.w])
-                        .collect(),
-                )
-            } else {
-                (!colors.is_empty()).then(|| {
-                    colors
-                        .iter()
-                        .flat_map(|value| [value.r, value.g, value.b, value.a])
-                        .collect()
-                })
-            },
+            colors: (!colors.is_empty()).then(|| {
+                colors
+                    .iter()
+                    .flat_map(|value| [value.r, value.g, value.b, value.a])
+                    .collect()
+            }),
             indices: indices.to_vec().into(),
         },
         provenance: MeshProvenance::Generated,
-        layer_weights: !weights.is_empty(),
+        // The four weights lead each vertex's sixteen, as unorm8.
+        layer_weights: (!weights.is_empty()).then(|| {
+            weights
+                .iter()
+                .flat_map(|value| {
+                    let mut row = [0u8; render_model::LAYER_WEIGHTS_PER_VERTEX];
+                    for (slot, weight) in
+                        [value.x, value.y, value.z, value.w].into_iter().enumerate()
+                    {
+                        row[slot] = (weight.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                    row
+                })
+                .collect::<Vec<u8>>()
+                .into()
+        }),
         layer_palette: palette,
         billboard: request.billboard,
         vertex_occlusion: false,
@@ -2726,7 +2726,7 @@ pub(crate) mod tests {
                     indices: indices.into(),
                 },
                 provenance: MeshProvenance::StaticAsset,
-                layer_weights: false,
+                layer_weights: None,
                 layer_palette: Vec::new(),
                 billboard: false,
                 vertex_occlusion: false,
@@ -2855,7 +2855,7 @@ pub(crate) mod tests {
     }; 3];
 
     #[test]
-    fn generated_mesh_layer_weights_travel_as_flagged_colours() {
+    fn generated_mesh_layer_weights_travel_as_their_own_stream_beside_colours() {
         let mut meshes = GeneratedMeshes::default();
         let positions = triangle_positions();
         let normals = TRIANGLE_NORMALS;
@@ -2873,7 +2873,7 @@ pub(crate) mod tests {
             a: 1.0,
         }; 3];
         let indices = [0, 1, 2];
-        let palette = [2, 7, 15];
+        let palette = [2, 7, 31];
         let groups = [NativeMeshGroup {
             material_slot: 3,
             start: 0,
@@ -2909,18 +2909,21 @@ pub(crate) mod tests {
         };
         let resource = admit_generated(&mut meshes, &request).unwrap();
         let payload = &meshes.resources[&resource.value].definition.payload;
-        assert!(payload.layer_weights);
-        assert_eq!(payload.layer_palette, [2, 7, 15]);
-        let MeshPayloadSource::Inline { colors: stream, .. } = &payload.source else {
-            panic!("generated streams are retained inline");
-        };
-        assert_eq!(
-            stream.as_deref(),
-            Some(&[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0][..])
-        );
-        // A palette names at most four layers of a material's 16, for weights.
+        assert_eq!(payload.layer_palette, [2, 7, 31]);
+        let rows: Vec<&[u8]> = payload
+            .layer_weights
+            .as_deref()
+            .expect("weights")
+            .chunks(render_model::LAYER_WEIGHTS_PER_VERTEX)
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0][..4], [255, 0, 0, 0]);
+        assert_eq!(rows[1][..4], [0, 255, 0, 0]);
+        assert_eq!(rows[2][..4], [128, 128, 0, 0]);
+        assert!(rows.iter().all(|row| row[4..].iter().all(|w| *w == 0)));
+        // A palette names at most four layers of a material's 32, for weights.
         let five = [0, 1, 2, 3, 4];
-        let beyond = [16];
+        let beyond = [32];
         for refused in [
             NativeMeshResourceCreateRequest {
                 layer_palette: five.as_ptr(),
@@ -2945,17 +2948,20 @@ pub(crate) mod tests {
                 "CSHARP_MESH_ADMISSION"
             );
         }
-        // A mesh has colours or layer weights, not both.
+        // Colours tint beside the weights.
         let both = NativeMeshResourceCreateRequest {
             colors: colors.as_ptr(),
             colors_len: colors.len(),
             ..request
         };
-        assert_eq!(
-            admit_generated(&mut meshes, &both).unwrap_err().code(),
-            "CSHARP_MESH_ADMISSION"
-        );
-        assert_eq!(meshes.len(), 1);
+        let tinted = admit_generated(&mut meshes, &both).unwrap();
+        let payload = &meshes.resources[&tinted.value].definition.payload;
+        assert!(payload.layer_weights.is_some());
+        let MeshPayloadSource::Inline { colors: stream, .. } = &payload.source else {
+            panic!("generated streams are retained inline");
+        };
+        assert_eq!(stream.as_deref().map(<[f32]>::len), Some(12));
+        assert_eq!(meshes.len(), 2);
     }
 
     #[test]

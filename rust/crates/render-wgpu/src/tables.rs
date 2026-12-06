@@ -170,15 +170,15 @@ pub(crate) struct GpuMesh {
     /// The payload's distance field: its atlas brick and its box in mesh
     /// space (`distance_fields.rs`).
     pub distance_field: Option<MeshField>,
-    /// Its vertex colours are terrain layer weights, not a tint: a voxel
-    /// chunk meshed with terrain layers.
-    pub layer_weights: bool,
+    /// Its terrain layer weights (LAYER_WEIGHTS,
+    /// `pipelines::LAYER_WEIGHTS_SLOT`): sixteen unorm8 per vertex, for the
+    /// layers of `layer_palette`.
+    pub layer_weights: Option<wgpu::Buffer>,
     /// Scattered copies face the camera (`MeshPayloadDescriptor::billboard`).
     pub billboard: bool,
-    /// The terrain layers its weights stand for, when its session or the
-    /// product has more than four: its groups draw their materials narrowed
-    /// to them.
-    pub layer_palette: Vec<u8>,
+    /// The terrain layers its weights stand for, one per weight, packed
+    /// for its parts' rows (`PartRow::palette`): empty for layers 0 to 15.
+    pub layer_palette: [u32; 4],
     /// Its vertex colours' alpha is ambient occlusion: a voxel chunk meshed
     /// with vertex occlusion.
     pub vertex_occlusion: bool,
@@ -232,7 +232,10 @@ impl GpuMesh {
                 crate::shaders::Features::VERTEX_TANGENTS,
                 self.extra.is_some(),
             )
-            .with(crate::shaders::Features::LAYER_WEIGHTS, self.layer_weights)
+            .with(
+                crate::shaders::Features::LAYER_WEIGHTS,
+                self.layer_weights.is_some(),
+            )
             .with(
                 crate::shaders::Features::VERTEX_OCCLUSION,
                 self.vertex_occlusion,
@@ -260,6 +263,12 @@ impl GpuMesh {
     /// Its vertices in their buffer, for a vertex buffer binding.
     pub fn vertex_slice(&self) -> wgpu::BufferSlice<'_> {
         self.vertices.slice()
+    }
+
+    /// Its layer weights, for a vertex buffer binding at
+    /// `pipelines::LAYER_WEIGHTS_SLOT`.
+    pub fn layer_weights_stream(&self) -> Option<wgpu::BufferSlice<'_>> {
+        self.layer_weights.as_ref().map(|weights| weights.slice(..))
     }
 
     /// The previous vertices' slot: after the mesh's own streams.
@@ -698,8 +707,26 @@ pub(crate) struct PartState {
 /// GPU row per part: model matrix, normal matrix (3 columns), linear colour
 /// (rgb, alpha), emission (rgb pre-multiplied by intensity), the distance
 /// fade (start, end), or a morphing part's morph (start, end, focus x, z),
-/// and an animated instance's product shader value.
-pub(crate) const PART_ROW_FLOATS: usize = 16 + 12 + 4 + 4 + 4 + 4;
+/// an animated instance's product shader value, and a layered mesh's
+/// palette.
+pub(crate) const PART_ROW_FLOATS: usize = 16 + 12 + 4 + 4 + 4 + 4 + 4;
+
+/// The palette of a mesh without one: its sixteen weights are layers 0 to
+/// 15.
+pub(crate) const IDENTITY_PALETTE: [u32; 4] = [0x0302_0100, 0x0706_0504, 0x0b0a_0908, 0x0f0e_0d0c];
+
+/// `palette` packed four to a word, the first in the low byte; empty is
+/// the identity.
+pub(crate) fn packed_palette(palette: &[u8]) -> [u32; 4] {
+    if palette.is_empty() {
+        return IDENTITY_PALETTE;
+    }
+    let mut packed = [0u32; 4];
+    for (slot, layer) in palette.iter().enumerate().take(16) {
+        packed[slot / 4] |= u32::from(*layer) << ((slot % 4) * 8);
+    }
+    packed
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct PartRow {
@@ -717,6 +744,9 @@ pub(crate) struct PartRow {
     /// Its animated instance's product shader value
     /// (`Surface.instance_parameter`); zero for any other part.
     pub instance: [f32; 4],
+    /// Its layered mesh's palette (`GpuMesh::layer_palette`). Set from its
+    /// mesh.
+    pub palette: [u32; 4],
 }
 
 impl PartRow {
@@ -727,6 +757,7 @@ impl PartRow {
             texture_space: OBJECT_TEXTURE_SPACE,
             fade: [0.0; 4],
             instance: [0.0; 4],
+            palette: IDENTITY_PALETTE,
         }
     }
 }
@@ -894,6 +925,9 @@ impl Parts {
         out[35] = row.texture_space[3];
         out[36..40].copy_from_slice(&row.fade);
         out[40..44].copy_from_slice(&row.instance);
+        for (lane, word) in out[44..48].iter_mut().zip(row.palette) {
+            *lane = f32::from_bits(word);
+        }
         let state = &mut self.state[id as usize];
         let mirrored = world.determinant() < 0.0;
         if state.mirrored != mirrored
@@ -1012,10 +1046,6 @@ pub(crate) struct Tables {
     /// them take (`Shaders::product`).
     pub shaders: HashMap<String, (render_model::ShaderDescriptor, u32)>,
     pub materials: Materials,
-    /// The palettes each terrain layer material of more than four layers
-    /// has a narrowed variant for (`apply.rs` `define_layer_variant`), by
-    /// material id.
-    pub layer_variants: HashMap<String, BTreeSet<Vec<u8>>>,
     pub static_meshes: Slots<GpuMesh>,
     pub payload_meshes: HashMap<RenderHandle, GpuMesh>,
     pub nodes: HashMap<RenderHandle, NodeRow>,
@@ -1123,7 +1153,6 @@ impl Tables {
             materials: Materials::default(),
             static_meshes: Slots::default(),
             payload_meshes: HashMap::new(),
-            layer_variants: HashMap::new(),
             nodes: HashMap::new(),
             sprites: BTreeSet::new(),
             parts: Parts::default(),

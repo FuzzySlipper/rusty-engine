@@ -1,8 +1,7 @@
 //! Water on a device that binds only WebGPU's guaranteed 16 sampled textures
-//! per stage (R10183-1): no copy of the opaque scene's colour, so a water
-//! material that asks to absorb and refract draws as water that does not,
-//! and the GPU readout says why; the screen reflections it asks for by
-//! default are refused too.
+//! per stage: the water pass binds 13 with the opaque scene's colour, so a
+//! water material that absorbs and refracts reads the scene; the screen
+//! reflections it asks for by default bind 17 and are refused.
 //! Its own test binary: it makes a device of its own.
 
 mod common;
@@ -81,7 +80,7 @@ fn plain_water() -> MaterialWaterDescriptor {
 }
 
 #[test]
-fn absorbing_water_falls_back_and_reports_why_on_a_sixteen_texture_device() {
+fn absorbing_water_reads_the_scene_on_a_sixteen_texture_device() {
     let gpu = Gpu::headless_with_sampled_texture_limit(16).expect("a wgpu adapter");
     let absorbing = MaterialWaterDescriptor {
         absorption_color: [0.2, 0.6, 0.9],
@@ -91,12 +90,10 @@ fn absorbing_water_falls_back_and_reports_why_on_a_sixteen_texture_device() {
     };
     let eye = camera("eye", [0.0, 2.5, 0.5], 0.0, -40.0);
     let mut harness = scene(&gpu, absorbing);
-    let fallback = harness.single(&eye);
-    let readout = harness.renderer.gpu_readout();
-    let refused = readout.water.refused.expect("the readout says why");
-    assert!(refused.contains("16"), "{refused}");
-    // The default screen reflections need the colour copy: refused, and
-    // said so (a software adapter says that first).
+    let absorbed = harness.single(&eye);
+    assert_eq!(harness.renderer.gpu_readout().water.refused, None);
+    // The default screen reflections bind more: refused, and said so (a
+    // software adapter says that first).
     let settings = harness.renderer.settings_readout();
     assert_eq!(
         settings.requested.screen_reflections,
@@ -110,7 +107,7 @@ fn absorbing_water_falls_back_and_reports_why_on_a_sixteen_texture_device() {
             render_wgpu::SettingRefusal::TooFewTextureBindings
         })
     );
-    // It draws as water that does not read the scene.
+    // It draws as water that reads the scene.
     let plain = scene(&gpu, plain_water()).single(&eye);
-    assert_eq!(fallback, plain, "absorbing water draws as plain water");
+    assert_ne!(absorbed, plain, "absorbing water draws unlike plain water");
 }

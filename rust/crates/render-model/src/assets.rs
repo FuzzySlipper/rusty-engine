@@ -419,30 +419,33 @@ pub struct MaterialBillboardDescriptor {
     pub authored_facing: f32,
 }
 
+/// How many layers a terrain layer material has at most, its own first.
+pub const MAX_TERRAIN_LAYERS: usize = 32;
+
 /// How many layers a material blends over its own.
-pub const MAX_MATERIAL_TERRAIN_LAYERS: usize = 15;
+pub const MAX_MATERIAL_TERRAIN_LAYERS: usize = MAX_TERRAIN_LAYERS - 1;
 
-/// How many of a terrain layer material's layers one mesh's four weights
-/// stand for.
-pub const MAX_LAYER_PALETTE: usize = 4;
+/// How many layers a product mesh's four weights stand for.
+pub const MAX_PRODUCT_LAYER_PALETTE: usize = 4;
 
-/// A product's layer palette (`MeshPayloadDescriptor::layer_palette`) as a
-/// mesh and a heightfield tile take it, or None when it names more layers
-/// than four weights hold or a layer no material has.
+/// A product mesh's layer palette (`MeshPayloadDescriptor::layer_palette`),
+/// or None when it names more layers than its four weights hold or a layer
+/// no material has.
 pub fn layer_palette(layers: &[u32]) -> Option<Vec<u8>> {
-    (layers.len() <= MAX_LAYER_PALETTE
+    (layers.len() <= MAX_PRODUCT_LAYER_PALETTE
         && layers
             .iter()
-            .all(|&layer| layer as usize <= MAX_MATERIAL_TERRAIN_LAYERS))
+            .all(|&layer| (layer as usize) < MAX_TERRAIN_LAYERS))
     .then(|| layers.iter().map(|&layer| layer as u8).collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaterialTerrainLayersDescriptor {
-    /// Layers 1 to 15, in the order of the mesh's weights. A material of
-    /// more than three draws a chunk as the four its weights stand for
-    /// (`MeshPayloadDescriptor::layer_palette`), or else its first four.
+    /// Layers 1 to 31, in layer order. A mesh's weights name the layers
+    /// they stand for (`MeshPayloadDescriptor::layer_palette`), and each
+    /// pixel draws the four it weighs most. The layers' maps draw at the
+    /// size of the largest.
     pub layers: Vec<MaterialTerrainLayerDescriptor>,
     /// The weights are raised to this power (1 or more) before they are
     /// normalized: 1 blends them as they are, higher narrows each transition

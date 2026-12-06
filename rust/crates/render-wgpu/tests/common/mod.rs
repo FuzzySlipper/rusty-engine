@@ -241,7 +241,7 @@ pub fn payload(positions: Vec<f32>, normals: Vec<f32>, indices: Vec<u32>) -> Mes
             indices: indices.into(),
         },
         provenance: MeshProvenance::Generated,
-        layer_weights: false,
+        layer_weights: None,
         layer_palette: Vec::new(),
         billboard: false,
         vertex_occlusion: false,

@@ -6,7 +6,7 @@
 //! (`world.wgsl` `water_surface`). A view copies only when a water material
 //! is among its blended parts; other views draw as before.
 //!
-//! Where the device binds one more texture than the world pass
+//! Where the device binds the textures for it
 //! (`Gpu::scene_color_refusal`), the copy can take the opaque pass's colour
 //! too (`SCENE_COLOR`): a view copies it when one of its water materials
 //! reads the scene (`Features::WATER_SCENE`: absorption, refraction) or it
@@ -34,9 +34,9 @@ use crate::timing::{GpuPassTiming, PassTimer};
 /// The copy's pass in the GPU readout.
 const PASS: &str = "water-copy";
 /// The sampled textures a water pass binds with the scene's colour: the
-/// material's 12, the frame's 3, the depth copy (16, WebGPU's guarantee),
-/// then the colour copy.
-pub(crate) const SCENE_SAMPLED_TEXTURES: u32 = 17;
+/// material's 8, the frame's 3, the depth copy and the colour copy (13,
+/// within WebGPU's guaranteed 16).
+pub(crate) const SCENE_SAMPLED_TEXTURES: u32 = 13;
 /// The sampled textures a reflecting opaque material binds: a world pass's
 /// with decals (`decals::WORLD_SAMPLED_TEXTURES`), then the depth and colour
 /// copies.

@@ -266,15 +266,34 @@ fn materials_group_triangles_by_majority_and_samples_are_validated() {
         mesh.colors.as_ref().unwrap().len(),
         mesh.positions.len() / 3 * 4
     );
-    assert!(!mesh.layer_weights);
+    assert!(mesh.layer_weights.is_empty());
     assert_eq!(triangle_material([1, 3, 2]), 3);
     assert_eq!(triangle_material([1, 3, 3]), 3);
+    // Colours tint layer weights: a tile may carry both.
     let mut both = samples.clone();
-    both.layer_weights = Some(vec![[1.0, 0.0, 0.0, 0.0]; side * side]);
+    let mut weights = vec![0.0; side * side * crate::MAX_TERRAIN_LAYERS];
+    for vertex in weights.chunks_mut(crate::MAX_TERRAIN_LAYERS) {
+        vertex[20] = 1.0;
+    }
+    both.layer_weights = Some(weights);
+    assert_eq!(both.validate(&layout), Ok(()));
+    let surface = TileSurface::new(&layout, 0, both);
+    let mesh = mesh_tile(&layout, key, &surface, None).unwrap();
+    assert_eq!(mesh.layer_palette, [20]);
     assert_eq!(
-        both.validate(&layout),
-        Err(TileSamplesError::ColorsAndWeights)
+        mesh.colors.as_ref().unwrap().len(),
+        mesh.positions.len() / 3 * 4
     );
+    assert!(mesh
+        .layer_weights
+        .chunks(crate::CHUNK_TERRAIN_LAYERS)
+        .all(|weights| weights[0] == 255 && weights[1..].iter().all(|weight| *weight == 0)));
+    let mut short_weights = samples.clone();
+    short_weights.layer_weights = Some(vec![0.0; side * side * crate::MAX_TERRAIN_LAYERS - 1]);
+    assert!(matches!(
+        short_weights.validate(&layout),
+        Err(TileSamplesError::StreamCount { .. })
+    ));
     let mut short = samples;
     short.heights.pop();
     assert!(matches!(

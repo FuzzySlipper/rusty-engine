@@ -240,10 +240,11 @@ pub struct VoxelMeshChunk {
     /// From `origin_voxel`: each group's absolute tile coordinates add
     /// `svc_mesh::texture_mapping::voxel_tile_offset` of it.
     pub tile_coordinates: Arc<Vec<f32>>,
-    /// Four terrain layer weights per vertex when the session has terrain
-    /// layers (`svc_mesh::MeshPayload::layer_weights`); empty otherwise.
-    pub layer_weights: Arc<Vec<f32>>,
-    /// The layer each weight stands for when the session has more than four
+    /// Sixteen unorm8 terrain layer weights per vertex when the session has
+    /// terrain layers (`svc_mesh::MeshPayload::layer_weights`); empty
+    /// otherwise.
+    pub layer_weights: Arc<Vec<u8>>,
+    /// The layer each weight stands for when the session has terrain layers
     /// (`svc_mesh::MeshPayload::layer_palette`); empty otherwise.
     pub layer_palette: Arc<Vec<u8>>,
     /// One occlusion per vertex when the session has vertex occlusion
@@ -2429,12 +2430,13 @@ fn mesh_payload_hash(mesh: &svc_mesh::MeshPayload) -> u64 {
         &mesh.positions,
         &mesh.normals,
         &mesh.tile_coordinates,
-        &mesh.layer_weights,
         &mesh.occlusion,
     ] {
         hash.words([stream.len() as u32]);
         hash.words(stream.iter().map(|value| value.to_bits()));
     }
+    hash.words([mesh.layer_weights.len() as u32]);
+    hash.words(mesh.layer_weights.iter().copied().map(u32::from));
     hash.words([mesh.layer_palette.len() as u32]);
     hash.words(mesh.layer_palette.iter().copied().map(u32::from));
     hash.words([mesh.indices.len() as u32]);

@@ -22,10 +22,9 @@ pub struct NativeHeightfieldRing {
 }
 
 /// The material a tile sample's material index draws with. A terrain
-/// layer material (`create_terrain_layer_material`) blends its first four
-/// layers, or the tile's palette, by the samples' layer weights; any other
-/// draws its triangles whole, tinted by linear vertex colours if the samples
-/// have them.
+/// layer material (`create_terrain_layer_material`) blends its layers by the
+/// samples' layer weights; any other draws its triangles whole. Linear vertex
+/// colours, if the samples have them, tint either.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NativeHeightfieldMaterial {
@@ -120,12 +119,12 @@ pub struct NativeHeightfieldRequestsResult {
 }
 
 /// One tile's samples (`NativeHeightfieldTileRequest`). Heights are in
-/// heightfield units (NaN: no surface there). Colours are linear RGBA, drawn
-/// as given; layer weights are a terrain layer material's first four
-/// layers, or with `layer_palette` the one to four of its 16 layers they
-/// stand for, in their order, as a mesh's; a tile has one or the other or
-/// neither. Material indices default to 0. A commit whose revision is no longer the tile's (it was
-/// invalidated, or left every ring) is ignored.
+/// heightfield units (NaN: no surface there). Colours are linear RGBA, a
+/// tint. Layer weights are 32 per vertex, 0 to 1, one for each of a terrain
+/// layer material's layers in order (`MAX_TERRAIN_LAYERS`); the Engine
+/// keeps the 16 a tile weighs most and draws the four heaviest at each
+/// pixel. Material indices default to 0. A commit whose revision is no
+/// longer the tile's (it was invalidated, or left every ring) is ignored.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeHeightfieldTileCommit {
@@ -139,12 +138,11 @@ pub struct NativeHeightfieldTileCommit {
     /// Linear RGBA.
     pub colors: *const NativeColor,
     pub colors_len: usize,
-    pub layer_weights: *const NativeVec4,
+    /// 32 per vertex.
+    pub layer_weights: *const f32,
     pub layer_weights_len: usize,
     pub materials: *const u32,
     pub materials_len: usize,
-    pub layer_palette: *const u32,
-    pub layer_palette_len: usize,
 }
 
 #[repr(C)]

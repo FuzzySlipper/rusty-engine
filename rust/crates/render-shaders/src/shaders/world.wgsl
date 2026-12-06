@@ -4,7 +4,7 @@
 // (`lib.rs` `Features`): UNLIT, MASK, VOXEL_SURFACE, NORMAL_MAP,
 // EMISSIVE_MAP, OCCLUSION_MAP, TRIPLANAR, TERRAIN_LAYERS, STOCHASTIC_TILING,
 // FLAT_SHADING, WIND, WATER, WATER_SCENE; and the mesh's
-// streams: VERTEX_TANGENTS, LAYER_WEIGHTS, VERTEX_OCCLUSION, SKINNED,
+// streams: VERTEX_TANGENTS, LAYER_WEIGHTS (with TERRAIN_LAYERS), VERTEX_OCCLUSION, SKINNED,
 // PRODUCT_DATA. A
 // product shader (PRODUCT_SHADER) shades the surface in place of
 // `rusty::shade`, and may place its vertices (PRODUCT_DISPLACES) and give
@@ -41,20 +41,19 @@
     product_sampler_a,
     product_map_b,
     product_sampler_b,
-    layer_albedo_1,
-    layer_albedo_2,
-    layer_albedo_3,
-    layer_normal_1,
-    layer_normal_2,
-    layer_normal_3,
+    layer_albedo,
+    layer_normal,
+    layer_params,
 }
 #import rusty::surface::{
     transform_uv,
     voxel_uv,
     voxel_lod,
-    tiled_texture,
     layer_shares,
     perturb_normal,
+    uv_frame,
+    framed_normal,
+    UvFrame,
     tangent_normal,
     triplanar_uvs,
     triplanar_weights,
@@ -140,6 +139,15 @@ struct VsOut {
     // The clip position, for the pixel's place in the scene depth.
     @location(9) clip_position: vec4<f32>,
 #endif
+#ifdef LAYER_WEIGHTS
+    // The mesh's sixteen terrain layer weights, in its palette's order
+    // (`Part.palette`). Never with WATER or SCATTER, whose locations these
+    // share (render-wgpu `apply.rs` drops it there).
+    @location(9) layer_weights_0: vec4<f32>,
+    @location(10) layer_weights_1: vec4<f32>,
+    @location(11) layer_weights_2: vec4<f32>,
+    @location(12) layer_weights_3: vec4<f32>,
+#endif
 #ifdef SCATTER_SELECTED
     // The copy's share of the samples (`rusty::view::fade_mask`).
     @location(10) @interpolate(flat) fade: f32,
@@ -185,6 +193,12 @@ fn vs_world(
 #endif
 #ifdef PRODUCT_DATA
     @location(8) product_data: vec4<f32>,
+#endif
+#ifdef LAYER_WEIGHTS
+    @location(9) layer_weights_0: vec4<f32>,
+    @location(10) layer_weights_1: vec4<f32>,
+    @location(11) layer_weights_2: vec4<f32>,
+    @location(12) layer_weights_3: vec4<f32>,
 #endif
 #ifdef MOTION
 #ifdef SKINNED
@@ -253,14 +267,10 @@ fn vs_world(
     world_normal = quad.toward;
 #endif
 #ifdef WIND
-#ifdef LAYER_WEIGHTS
-    let wind_weight = 1.0;
-#else
 #ifdef VERTEX_OCCLUSION
     let wind_weight = 1.0;
 #else
     let wind_weight = color.a;
-#endif
 #endif
     let unswayed = world;
 #ifdef BILLBOARD
@@ -364,6 +374,12 @@ fn vs_world(
     out.clip_position = out.clip;
 #endif
     out.part = part;
+#ifdef LAYER_WEIGHTS
+    out.layer_weights_0 = layer_weights_0;
+    out.layer_weights_1 = layer_weights_1;
+    out.layer_weights_2 = layer_weights_2;
+    out.layer_weights_3 = layer_weights_3;
+#endif
 #ifdef SCATTER_SELECTED
     out.color = vec4<f32>(color.rgb * selected.tint, color.a);
     out.fade = selected.fade;
@@ -450,43 +466,145 @@ fn tiled_normal(tiled: Tiled) -> vec3<f32> {
     return hex_normal(normal_map, normal_sampler, tiled.tiles, tiled.base.shares);
 }
 
-// Terrain layer `layer` (1 to 3)'s base texture and normal map at a
-// surface uv, through its own tiling.
-fn layer_texture(layer: u32, uv: vec2<f32>) -> vec4<f32> {
-    let tile = material.layer_tile[layer - 1u];
-    let rect = material.layer_rect[layer - 1u];
-    switch layer {
-        case 1u: { return tiled_texture(layer_albedo_1, albedo_sampler, uv, tile, rect); }
-        case 2u: { return tiled_texture(layer_albedo_2, albedo_sampler, uv, tile, rect); }
-        default: { return tiled_texture(layer_albedo_3, albedo_sampler, uv, tile, rect); }
-    }
+// The four terrain layers drawn at a fragment of a layered mesh
+// (LAYER_WEIGHTS): the heaviest four of its sixteen interpolated weights,
+// each palette slot's layer read from the part's palette, and their shares
+// through the material's contrast.
+struct TerrainPick {
+    layers: vec4<u32>,
+    shares: vec4<f32>,
 }
 
-fn layer_normal(layer: u32, uv: vec2<f32>) -> vec3<f32> {
-    let tile = material.layer_tile[layer - 1u];
-    let rect = material.layer_rect[layer - 1u];
-    switch layer {
-        case 1u: { return tiled_texture(layer_normal_1, normal_sampler, uv, tile, rect).rgb; }
-        case 2u: { return tiled_texture(layer_normal_2, normal_sampler, uv, tile, rect).rgb; }
-        default: { return tiled_texture(layer_normal_3, normal_sampler, uv, tile, rect).rgb; }
-    }
-}
-
-// Each terrain layer's share of this fragment: the mesh's layer weights
-// through the material's contrast, or all layer 0 on a mesh without them.
-fn terrain_shares(in: VsOut) -> vec4<f32> {
 #ifdef LAYER_WEIGHTS
-#ifdef VERTEX_OCCLUSION
-    // The fourth layer's weight is what the first three leave; the alpha
-    // is occlusion.
-    let weights = vec4<f32>(in.color.rgb, max(1.0 - in.color.r - in.color.g - in.color.b, 0.0));
-#else
-    let weights = in.color;
+// The four heaviest so far (weights `v`, palette slots `k`, heaviest
+// first) with weight `x` of slot `i` inserted, without branches. Written out
+// on vectors, never as loops over arrays: drivers keep those in memory.
+struct TerrainTop {
+    v: vec4<f32>,
+    k: vec4<u32>,
+}
+
+fn terrain_insert(top: TerrainTop, x: f32, i: u32) -> TerrainTop {
+    let v = top.v;
+    let k = top.k;
+    let c = vec4<bool>(x > v.x, x > v.y, x > v.z, x > v.w);
+    var out: TerrainTop;
+    out.v = vec4<f32>(select(v.x, x, c.x), select(v.y, select(x, v.x, c.x), c.y),
+        select(v.z, select(x, v.y, c.y), c.z), select(v.w, select(x, v.z, c.z), c.w));
+    out.k = vec4<u32>(select(k.x, i, c.x), select(k.y, select(i, k.x, c.x), c.y),
+        select(k.z, select(i, k.y, c.y), c.z), select(k.w, select(i, k.z, c.z), c.w));
+    return out;
+}
+
+fn terrain_insert4(top: TerrainTop, w: vec4<f32>, base: u32) -> TerrainTop {
+    var t = terrain_insert(top, w.x, base);
+    t = terrain_insert(t, w.y, base + 1u);
+    t = terrain_insert(t, w.z, base + 2u);
+    return terrain_insert(t, w.w, base + 3u);
+}
+
+// Palette slot `k`'s layer; a layer the material lacks draws as its layer 0.
+fn palette_layer(palette: vec4<u32>, k: u32, count: u32) -> u32 {
+    let word = select(select(palette.x, palette.y, k >= 4u), select(palette.z, palette.w, k >= 12u),
+        k >= 8u);
+    let layer = (word >> ((k % 4u) * 8u)) & 255u;
+    return select(0u, layer, layer < count);
+}
+
+fn terrain_pick(in: VsOut, palette: vec4<u32>) -> TerrainPick {
+    var top = TerrainTop(vec4<f32>(-1.0), vec4<u32>(0u));
+    top = terrain_insert4(top, in.layer_weights_0, 0u);
+    top = terrain_insert4(top, in.layer_weights_1, 4u);
+    top = terrain_insert4(top, in.layer_weights_2, 8u);
+    top = terrain_insert4(top, in.layer_weights_3, 12u);
+    let count = u32(layer_params.settings.y);
+    var pick: TerrainPick;
+    pick.layers = vec4<u32>(palette_layer(palette, top.k.x, count), palette_layer(palette, top.k.y, count),
+        palette_layer(palette, top.k.z, count), palette_layer(palette, top.k.w, count));
+    pick.shares = layer_shares(top.v, layer_params.settings.x);
+    return pick;
+}
 #endif
-    return layer_shares(weights, material.layer_factors.w);
-#else
-    return vec4<f32>(1.0, 0.0, 0.0, 0.0);
-#endif
+
+// Where a terrain layer samples at a surface uv: its slice's uv and mip
+// level, the level from the uv's screen derivatives (`uv_dx`, `uv_dy`, taken
+// once in uniform control flow) through the layer's own tiling, as
+// `voxel_lod` takes it.
+struct LayerAt {
+    uv: vec2<f32>,
+    lod: f32,
+}
+
+fn layer_at(layer: u32, uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> LayerAt {
+    let tile = layer_params.tile[layer];
+    let rect = layer_params.rect[layer];
+    let texels = (rect.zw - rect.xy) * vec2<f32>(textureDimensions(layer_albedo, 0));
+    let dx = uv_dx / tile.xy * texels;
+    let dy = uv_dy / tile.xy * texels;
+    let lod = 0.5 * log2(max(dot(dx, dx), dot(dy, dy)));
+    var at: LayerAt;
+    at.uv = voxel_uv(uv, tile, rect);
+    at.lod = clamp(lod, 0.0, max(log2(min(texels.x, texels.y)) - 2.0, 0.0));
+    return at;
+}
+
+fn layer_texture(layer: u32, at: LayerAt) -> vec4<f32> {
+    return textureSampleLevel(layer_albedo, albedo_sampler, at.uv, layer, at.lod);
+}
+
+fn layer_normal_sample(layer: u32, at: LayerAt) -> vec3<f32> {
+    return textureSampleLevel(layer_normal, normal_sampler, at.uv, layer, at.lod).rgb;
+}
+
+fn layer_normal_scale(layer: u32) -> f32 {
+    return layer_params.normal_scale[layer / 4u][layer % 4u];
+}
+
+// A layer's sampling places on the three triplanar planes.
+struct LayerPlanes {
+    x: LayerAt,
+    y: LayerAt,
+    z: LayerAt,
+}
+
+fn layer_planes(layer: u32, planes: array<vec2<f32>, 3>, dx: array<vec2<f32>, 3>, dy: array<vec2<f32>, 3>)
+    -> LayerPlanes {
+    return LayerPlanes(layer_at(layer, planes[0], dx[0], dy[0]), layer_at(layer, planes[1], dx[1], dy[1]),
+        layer_at(layer, planes[2], dx[2], dy[2]));
+}
+
+// A layer's share of the colour: nothing sampled without a share.
+fn layer_color(layer: u32, at: LayerAt, share: f32) -> vec4<f32> {
+    if share <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return layer_texture(layer, at) * share;
+}
+
+fn layer_planes_color(layer: u32, at: LayerPlanes, weights: vec3<f32>, share: f32) -> vec4<f32> {
+    if share <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return (layer_texture(layer, at.x) * weights.x + layer_texture(layer, at.y) * weights.y
+        + layer_texture(layer, at.z) * weights.z) * share;
+}
+
+fn layer_planes_normal(n: vec3<f32>, layer: u32, at: LayerPlanes, weights: vec3<f32>, share: f32)
+    -> vec3<f32> {
+    if share <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let samples = array<vec3<f32>, 3>(layer_normal_sample(layer, at.x), layer_normal_sample(layer, at.y),
+        layer_normal_sample(layer, at.z));
+    return triplanar_normal(n, samples, weights, layer_normal_scale(layer)) * share;
+}
+
+fn layer_framed_normal(geometric: vec3<f32>, frame: UvFrame, layer: u32, at: LayerAt, share: f32)
+    -> vec3<f32> {
+    if share <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    return framed_normal(geometric, frame, layer_normal_sample(layer, at), layer_normal_scale(layer)) * share;
 }
 
 // The standard surface stages: what the material's maps, the part and the
@@ -494,12 +612,28 @@ fn terrain_shares(in: VsOut) -> vec4<f32> {
 // taken, here, before the shade stage may discard.
 fn standard_surface(in: VsOut, front: bool) -> Surface {
     let row = parts[in.part];
-#ifdef TERRAIN_LAYERS
-    let shares = terrain_shares(in);
+#ifdef LAYER_WEIGHTS
+    // A layered surface draws its four heaviest layers from the layer
+    // arrays, layer 0 the material's own maps, and reads no base texture;
+    // a layer without a share is not sampled. Each layer's sampling place
+    // is found once, for its normal map too.
+    let pick = terrain_pick(in, row.palette);
 #endif
 #ifdef TRIPLANAR
     let planes = triplanar_uvs(in.texture_position, in.texture_normal);
     let weights = triplanar_weights(in.texture_normal, material.factors.y);
+#ifdef LAYER_WEIGHTS
+    let plane_dx = array<vec2<f32>, 3>(dpdx(planes[0]), dpdx(planes[1]), dpdx(planes[2]));
+    let plane_dy = array<vec2<f32>, 3>(dpdy(planes[0]), dpdy(planes[1]), dpdy(planes[2]));
+    let at0 = layer_planes(pick.layers.x, planes, plane_dx, plane_dy);
+    let at1 = layer_planes(pick.layers.y, planes, plane_dx, plane_dy);
+    let at2 = layer_planes(pick.layers.z, planes, plane_dx, plane_dy);
+    let at3 = layer_planes(pick.layers.w, planes, plane_dx, plane_dy);
+    var texture_color = layer_planes_color(pick.layers.x, at0, weights, pick.shares.x)
+        + layer_planes_color(pick.layers.y, at1, weights, pick.shares.y)
+        + layer_planes_color(pick.layers.z, at2, weights, pick.shares.z)
+        + layer_planes_color(pick.layers.w, at3, weights, pick.shares.w);
+#else
 #ifdef STOCHASTIC_TILING
     let tiled = array<Tiled, 3>(base_tiled(planes[0]), base_tiled(planes[1]), base_tiled(planes[2]));
     var texture_color = tiled[0].base.color * weights.x + tiled[1].base.color * weights.y
@@ -508,20 +642,21 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
     var texture_color = base_texture(planes[0]) * weights.x + base_texture(planes[1]) * weights.y
         + base_texture(planes[2]) * weights.z;
 #endif
-#ifdef TERRAIN_LAYERS
-    texture_color = texture_color * shares.x;
-    for (var layer = 1u; layer <= 3u; layer++) {
-        texture_color += (layer_texture(layer, planes[0]) * weights.x
-            + layer_texture(layer, planes[1]) * weights.y
-            + layer_texture(layer, planes[2]) * weights.z) * shares[layer];
-    }
 #endif
 #else
 #ifdef VOXEL_SURFACE
+#ifdef LAYER_WEIGHTS
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
+    let at0 = layer_at(pick.layers.x, in.uv, uv_dx, uv_dy);
+    let at1 = layer_at(pick.layers.y, in.uv, uv_dx, uv_dy);
+    let at2 = layer_at(pick.layers.z, in.uv, uv_dx, uv_dy);
+    let at3 = layer_at(pick.layers.w, in.uv, uv_dx, uv_dy);
+    var texture_color = layer_color(pick.layers.x, at0, pick.shares.x)
+        + layer_color(pick.layers.y, at1, pick.shares.y) + layer_color(pick.layers.z, at2, pick.shares.z)
+        + layer_color(pick.layers.w, at3, pick.shares.w);
+#else
     var texture_color = base_texture(in.uv);
-#ifdef TERRAIN_LAYERS
-    texture_color = texture_color * shares.x + layer_texture(1u, in.uv) * shares.y
-        + layer_texture(2u, in.uv) * shares.z + layer_texture(3u, in.uv) * shares.w;
 #endif
 #else
 #ifdef STOCHASTIC_TILING
@@ -533,16 +668,11 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 #endif
 #endif
     var surface: Surface;
-#ifdef LAYER_WEIGHTS
-    // The vertex colour holds layer weights.
-    surface.tint = row.color;
-#else
 #ifdef VERTEX_OCCLUSION
     // The vertex colour's alpha holds occlusion.
     surface.tint = row.color * vec4<f32>(in.color.rgb, 1.0);
 #else
     surface.tint = row.color * in.color;
-#endif
 #endif
     surface.base = surface.tint * texture_color;
 #ifdef PRODUCT_DATA
@@ -616,6 +746,13 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 #ifdef NORMAL_MAP
 #ifdef TRIPLANAR
     // Blended in texture space, then into the world by the normal matrix.
+#ifdef LAYER_WEIGHTS
+    let texture_normal = normalize(in.texture_normal);
+    let mapped = normalize(layer_planes_normal(texture_normal, pick.layers.x, at0, weights, pick.shares.x)
+        + layer_planes_normal(texture_normal, pick.layers.y, at1, weights, pick.shares.y)
+        + layer_planes_normal(texture_normal, pick.layers.z, at2, weights, pick.shares.z)
+        + layer_planes_normal(texture_normal, pick.layers.w, at3, weights, pick.shares.w));
+#else
 #ifdef STOCHASTIC_TILING
     let samples = array<vec3<f32>, 3>(tiled_normal(tiled[0]), tiled_normal(tiled[1]),
         tiled_normal(tiled[2]));
@@ -623,16 +760,7 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
     let samples = array<vec3<f32>, 3>(normal_texture(planes[0]), normal_texture(planes[1]),
         normal_texture(planes[2]));
 #endif
-    var mapped = triplanar_normal(normalize(in.texture_normal), samples, weights, material.normal_scale);
-#ifdef TERRAIN_LAYERS
-    mapped = mapped * shares.x;
-    for (var layer = 1u; layer <= 3u; layer++) {
-        let layer_samples = array<vec3<f32>, 3>(layer_normal(layer, planes[0]),
-            layer_normal(layer, planes[1]), layer_normal(layer, planes[2]));
-        mapped += triplanar_normal(normalize(in.texture_normal), layer_samples, weights,
-            material.layer_factors[layer - 1u]) * shares[layer];
-    }
-    mapped = normalize(mapped);
+    let mapped = triplanar_normal(normalize(in.texture_normal), samples, weights, material.normal_scale);
 #endif
 #ifdef SCATTER
     var normal = normalize(mat3x3<f32>(in.turn_x, in.turn_y, in.turn_z) * mapped);
@@ -643,16 +771,17 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 #ifdef VOXEL_SURFACE
     // Through the same tiling as the base texture; the frame comes from the
     // continuous tile coordinate, which does not jump at tile seams.
+#ifdef LAYER_WEIGHTS
+    // A layer's tiling only scales and moves the tile coordinate, which
+    // leaves the frame as it is: one frame serves every layer.
+    let frame = uv_frame(geometric, in.world_position, in.uv);
+    var normal = normalize(layer_framed_normal(geometric, frame, pick.layers.x, at0, pick.shares.x)
+        + layer_framed_normal(geometric, frame, pick.layers.y, at1, pick.shares.y)
+        + layer_framed_normal(geometric, frame, pick.layers.z, at2, pick.shares.z)
+        + layer_framed_normal(geometric, frame, pick.layers.w, at3, pick.shares.w));
+#else
     var normal = perturb_normal(geometric, in.world_position, (in.uv - material.tile.zw) / material.tile.xy,
         normal_texture(in.uv), material.normal_scale);
-#ifdef TERRAIN_LAYERS
-    normal = normal * shares.x;
-    for (var layer = 1u; layer <= 3u; layer++) {
-        let tile = material.layer_tile[layer - 1u];
-        normal += perturb_normal(geometric, in.world_position, (in.uv - tile.zw) / tile.xy,
-            layer_normal(layer, in.uv), material.layer_factors[layer - 1u]) * shares[layer];
-    }
-    normal = normalize(normal);
 #endif
 #else
     let normal_uv = transform_uv(material.normal_uv_u, material.normal_uv_v, slot_uv(in, material.tex_coords.z));

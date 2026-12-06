@@ -1,6 +1,7 @@
-//! Screen reflections on a device that binds 20 sampled textures per stage
-//! (R11314-1): enough for water's copy of the scene (17) but not for a
-//! reflecting material's pass beside the occlusion and decals (21). The
+//! Screen reflections on a device that binds WebGPU's guaranteed 16 sampled
+//! textures per stage (R11314-1): enough for water's copy of the scene (13)
+//! but not for a reflecting material's pass beside the occlusion and decals
+//! (17). The
 //! settings readout refuses the setting, and a reflecting material draws as
 //! it does with the setting off. Its own test binary: it makes a device of
 //! its own.
@@ -53,9 +54,9 @@ fn scene(gpu: &Gpu, reflections: ScreenReflectionsQuality) -> Harness {
 }
 
 #[test]
-fn reflections_refuse_on_a_twenty_texture_device() {
-    let gpu = Gpu::headless_with_sampled_texture_limit(20)
-        .expect("a device limited to 20 sampled textures");
+fn reflections_refuse_on_a_sixteen_texture_device() {
+    let gpu = Gpu::headless_with_sampled_texture_limit(16)
+        .expect("a device limited to 16 sampled textures");
     let eye = camera("eye", [0.0, 1.0, 0.0], 0.0, -8.0);
     let mut harness = scene(&gpu, ScreenReflectionsQuality::Low);
     let on = harness.single(&eye);

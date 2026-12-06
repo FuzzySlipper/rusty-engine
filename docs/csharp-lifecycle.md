@@ -567,18 +567,20 @@ Rust. The mesh needs at least three vertices, matching normal and optional
 UV/color/layer weight streams, complete triangles, and nonempty groups and
 bindings.
 
-The eighth stream, `LayerWeights` (a `Vector4` per vertex), replaces the
-colours: it gives each vertex the weights of a terrain layer material's first
-four layers, or of the up to four its `LayerPalette` names of the material's
-16 (`uint`s in the order of the weights), so slots bound to a
+The eighth stream, `LayerWeights` (a `Vector4` per vertex, each weight 0 to
+1), gives each vertex the weights of a terrain layer material's first four
+layers, or of the up to four its `LayerPalette` names of the material's 32
+(`uint`s in the order of the weights), so slots bound to a
 [`CreateTerrainLayerMaterial`](smooth-voxel-surfaces.md#blending-terrain-layers)
 material blend their layers across the mesh as a voxel chunk does, by the
-material's `Contrast`. A mesh has colours or layer weights, not both. The uvs
+material's `Contrast`. Colours, if the mesh has them too, tint. The uvs
 are the layers' tile coordinates (the layer materials are voxel surface
 materials); a triplanar layer material projects the mesh's own positions, so
 tiles of one ground placed at different origins line up only where the origin
 is a whole number of texture repeats. A slot bound to an ordinary material
-ignores the weights and draws untinted. Vertex
+ignores the weights (its colours still tint), and a
+[scattered](smooth-voxel-surfaces.md#scatter) copy draws its layer material's
+base, layer 0, alone. Vertex
 and index counts are stored as `u32`; there is no other size cap.
 `GraphicsMeshLimits` describes only the managed span representation. Packed
 mesh resources use `u32` byte lengths and offsets.
@@ -969,8 +971,8 @@ shares an atlas material's region layout, so an atlas normal map matches its
 colour atlas texel for texel. `TriplanarSharpness` blends the material's
 texture from three planes on smooth surfaces
 ([textures on reconstructed surfaces](smooth-voxel-surfaces.md#textures-on-reconstructed-surfaces)).
-`Graphics.CreateTerrainLayerMaterial` blends up to sixteen such materials,
-four in any one chunk, by
+`Graphics.CreateTerrainLayerMaterial` blends up to 32 such materials, the
+four heaviest at each pixel, by
 `Voxel.ConfigureTerrainLayers` weights, which can map several slots to one
 layer
 ([blending terrain layers](smooth-voxel-surfaces.md#blending-terrain-layers)).

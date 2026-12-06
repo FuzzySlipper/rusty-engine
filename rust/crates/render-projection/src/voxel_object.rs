@@ -872,7 +872,7 @@ pub fn voxel_object_mesh_payload(
             indices: mesh.indices.clone().into(),
         },
         provenance: MeshProvenance::VoxelObject,
-        layer_weights: false,
+        layer_weights: None,
         layer_palette: Vec::new(),
         billboard: false,
         vertex_occlusion: false,

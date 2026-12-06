@@ -351,7 +351,8 @@ fn tile_asset(
                 indices: mesh.indices.clone().into(),
             },
             provenance: MeshProvenance::Generated,
-            layer_weights: mesh.layer_weights,
+            layer_weights: (!mesh.layer_weights.is_empty())
+                .then(|| mesh.layer_weights.clone().into()),
             layer_palette: mesh.layer_palette.clone(),
             billboard: false,
             vertex_occlusion: false,

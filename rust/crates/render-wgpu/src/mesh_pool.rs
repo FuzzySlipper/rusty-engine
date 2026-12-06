@@ -90,7 +90,8 @@ impl MeshPool {
 
     /// Where `mesh` (`at`) is in the pool, copying it in when it is not, or
     /// was defined anew: its base vertex and first index. None for a mesh
-    /// with a second vertex stream, or one the pool has no room for.
+    /// with a second vertex stream or layer weights, or one the pool has no
+    /// room for.
     pub fn place(
         &mut self,
         gpu: &Gpu,
@@ -98,7 +99,7 @@ impl MeshPool {
         at: &MeshRef,
         mesh: &GpuMesh,
     ) -> Option<(u32, u32)> {
-        if mesh.second_stream().is_some() {
+        if mesh.second_stream().is_some() || mesh.layer_weights.is_some() {
             return None;
         }
         if let Some(entry) = self.entries.get_mut(at) {
