@@ -198,6 +198,8 @@ distant ring's cell still draws where it runs.
   surface, but the cut and the depth read the rest heights. Keep
   displacement out of the variants a far channel draws: a distant ring's
   water is too coarse for waves, and a displaced surface slides over its cut.
+  Put a far channel's waves in the shade stage instead, as a slope per pixel
+  (a Gerstner wave's normal).
 - **Frozen water** stays a ground material or terrain layer, drawn and
   picked as ground.
 
