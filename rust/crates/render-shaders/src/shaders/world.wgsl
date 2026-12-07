@@ -407,11 +407,15 @@ fn vs_world(
     out.product_data = product_data;
 #endif
 #ifdef WATER_BED
+    // The bed is a height in the mesh's own units: drawn in the world's, as
+    // the depth copy measures water, times the part's vertical scale (a
+    // heightfield is never turned).
 #ifdef MORPH
-    out.water_bed = water_bed.x + water_bed.y * share;
+    let bed = water_bed.x + water_bed.y * share;
 #else
-    out.water_bed = water_bed.x;
+    let bed = water_bed.x;
 #endif
+    out.water_bed = bed * length(row.model[1].xyz);
 #endif
 #ifdef TRIPLANAR
     out.texture_position = texture_space_position(row, position);

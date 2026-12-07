@@ -186,7 +186,9 @@ distant ring's cell still draws where it runs.
 - **The look.** The depth tint, foam and absorption read the bed depth
   (through the water along the view, at the bed's depth straight down)
   rather than the opaque scene's depth, so a distant shallow pond keeps its
-  colour where the depth copy is too coarse to see it.
+  colour where the depth copy is too coarse to see it. It reads the depth in
+  the layer's units, as the depth copy would: a heightfield drawn at `Scale`
+  2 shades as one drawn at 1 with twice the depth.
 - **Level of detail.** The water meshes, morphs onto the coarser ring's
   water (or stays put where that has none), shows, hides and goes with its
   ground tile, with the ground's morph carried into the bed. It has no

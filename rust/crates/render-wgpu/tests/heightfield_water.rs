@@ -232,3 +232,65 @@ fn the_waterline_crosses_a_cell_where_the_ground_meets_the_level() {
         );
     }
 }
+
+/// A round pond 1.5 m deep at its middle, its shore 22 m out: past the fine
+/// ring's reach of 20 m, so part of it morphs.
+fn pond(x: f64, z: f64) -> f32 {
+    (0.003 * (x * x + z * z) - 1.5) as f32
+}
+
+/// The level over the pond and a coarse cell beyond its shore.
+fn pond_water(x: f64, z: f64) -> f32 {
+    if pond(x, z) < 1.0 {
+        LEVEL
+    } else {
+        f32::NAN
+    }
+}
+
+/// The same pond sampled at half size, for a heightfield drawn at twice
+/// the scale.
+fn half_pond(x: f64, z: f64) -> f32 {
+    pond(2.0 * x, 2.0 * z) / 2.0
+}
+
+fn half_pond_water(x: f64, z: f64) -> f32 {
+    pond_water(2.0 * x, 2.0 * z) / 2.0
+}
+
+#[test]
+fn the_water_reads_its_depth_in_the_worlds_units_at_any_scale() {
+    let render = |terrain: Terrain| {
+        let mut harness = scene();
+        let mut terrain = terrain;
+        harness.apply(terrain.settle([0.0, 0.0]));
+        harness.render(&camera([0.0, 45.0, 0.0], 0.0, -89.9)).1
+    };
+    // The same ground in metre cells drawn at 1:1, and in half-metre cells
+    // drawn at 2:1: the same triangles in the world.
+    let metres = || Terrain::rings(pond, 8, &[(1.0, 20.0), (4.0, 200.0)]);
+    let halves = || Terrain::new(half_pond).scaled(2.0);
+    let unscaled = render(metres().with_water(pond_water, "material/water"));
+    let scaled = render(halves().with_water(half_pond_water, "material/water"));
+    let dry = render(metres());
+    let pixels = (WIDTH * HEIGHT) as usize;
+    let water = water_mask(&unscaled, &dry)
+        .iter()
+        .filter(|wet| **wet)
+        .count();
+    assert!(
+        water > pixels / 4,
+        "the pond covers {water} of {pixels} pixels"
+    );
+    let differing = unscaled
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(scaled.as_chunks::<4>().0)
+        .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 12))
+        .count();
+    assert!(
+        differing * 200 < pixels,
+        "{differing} of {pixels} pixels differ between the pond at 1:1 and at 2:1"
+    );
+}

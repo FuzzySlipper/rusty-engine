@@ -74,6 +74,8 @@ pub struct Terrain {
     materials: BTreeMap<u32, String>,
     /// Where the heightfield's point (0, 0, 0) stands.
     origin: [f32; 3],
+    /// Layer units a heightfield unit spans.
+    scale: f32,
 }
 
 impl Terrain {
@@ -131,12 +133,18 @@ impl Terrain {
             projector: HeightfieldProjector::default(),
             materials: BTreeMap::from([(0, "material/ground".to_owned())]),
             origin: [0.0; 3],
+            scale: 1.0,
         }
     }
 
     /// The same, its point (0, 0, 0) standing at `origin`.
     pub fn placed(self, origin: [f32; 3]) -> Self {
         Self { origin, ..self }
+    }
+
+    /// The same, one of its units spanning `scale` layer units.
+    pub fn scaled(self, scale: f32) -> Self {
+        Self { scale, ..self }
     }
 
     /// The same with a water channel at `level` (NaN: dry), drawn with
@@ -172,7 +180,7 @@ impl Terrain {
                 1,
                 HeightfieldPlacement {
                     origin: self.origin,
-                    scale: 1.0,
+                    scale: self.scale,
                     layer: RenderLayer::Scene,
                     shadow_casting: ShadowCasting::Cast,
                     visible: true,
