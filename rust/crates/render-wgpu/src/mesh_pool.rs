@@ -99,7 +99,7 @@ impl MeshPool {
         at: &MeshRef,
         mesh: &GpuMesh,
     ) -> Option<(u32, u32)> {
-        if mesh.second_stream().is_some() || mesh.layer_weights.is_some() {
+        if mesh.has_further_streams() {
             return None;
         }
         if let Some(entry) = self.entries.get_mut(at) {

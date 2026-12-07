@@ -69,6 +69,7 @@ pub fn partition_mesh_spatially(
         let mut out_colors = colors.as_ref().map(|_| Vec::new());
         let mut out_morph = mesh.morph.as_ref().map(|_| Vec::new());
         let mut out_data = mesh.product_data.as_ref().map(|_| Vec::new());
+        let mut out_bed = mesh.water_bed.as_ref().map(|_| Vec::new());
         let mut out_weights = mesh.layer_weights.as_ref().map(|_| Vec::new());
         let mut out_indices = Vec::with_capacity(triangles.len() * 3);
         let mut groups: Vec<MeshGroupDescriptor> = Vec::new();
@@ -100,6 +101,9 @@ pub fn partition_mesh_spatially(
                     }
                     if let (Some(src), Some(dst)) = (&mesh.product_data, &mut out_data) {
                         dst.extend_from_slice(&src[old * 4..old * 4 + 4]);
+                    }
+                    if let (Some(src), Some(dst)) = (&mesh.water_bed, &mut out_bed) {
+                        dst.extend_from_slice(&src[old * 2..old * 2 + 2]);
                     }
                     if let (Some(src), Some(dst)) = (&mesh.layer_weights, &mut out_weights) {
                         const STRIDE: usize = crate::LAYER_WEIGHTS_PER_VERTEX;
@@ -144,6 +148,7 @@ pub fn partition_mesh_spatially(
                     end: morph.end,
                 }),
             product_data: out_data.map(Into::into),
+            water_bed: out_bed.map(Into::into),
             source: MeshPayloadSource::Inline {
                 positions: out_positions.into(),
                 normals: out_normals.into(),

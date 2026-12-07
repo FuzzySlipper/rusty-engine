@@ -1475,9 +1475,13 @@ impl Renderer {
                 .with(Features::SCATTER, scattered.is_some())
                 .with(Features::IMPOSTOR, impostor)
                 .with(Features::BILLBOARD, billboard);
-            // Only a product shader reads product data.
+            // Only a product shader reads product data, and only water reads
+            // a channel's bed.
             if features.product() == 0 || impostor {
                 features = features.without(Features::PRODUCT_DATA);
+            }
+            if !features.contains(Features::WATER) || scattered.is_some() {
+                features = features.without(Features::WATER_BED);
             }
             // Weights draw a layered material's layers, never another
             // material's, a scattered copy's (which draws its first layer) or
@@ -2439,6 +2443,7 @@ fn upload_static_mesh(
     mesh.texture_space = asset.payload.texture_space;
     attach_morph(gpu, &mut mesh, &asset.payload, &asset.asset)?;
     attach_product_data(gpu, &mut mesh, &asset.payload, &asset.asset)?;
+    attach_water_bed(gpu, &mut mesh, &asset.payload, &asset.asset)?;
     Ok(mesh)
 }
 
@@ -2510,7 +2515,33 @@ fn attach_layer_weights(
     Ok(())
 }
 
-/// Upload a payload's product data as the mesh's second stream.
+/// Upload a payload's water channel bed.
+fn attach_water_bed(
+    gpu: &crate::Gpu,
+    mesh: &mut GpuMesh,
+    payload: &render_model::MeshPayloadDescriptor,
+    label: &str,
+) -> Result<(), String> {
+    let Some(bed) = &payload.water_bed else {
+        return Ok(());
+    };
+    let device = &gpu.device;
+    let buffer = crate::gpu::allocating(device, || {
+        crate::gpu::buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(bed),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        )
+    })
+    .map_err(|error| format!("{label}'s water bed could not be uploaded: {error}"))?;
+    mesh.water_bed = Some(buffer);
+    Ok(())
+}
+
+/// Upload a payload's product data.
 fn attach_product_data(
     gpu: &crate::Gpu,
     mesh: &mut GpuMesh,
@@ -2639,6 +2670,7 @@ pub(crate) fn upload_vertices(
         vertex_occlusion: false,
         morph: None,
         product_data: None,
+        water_bed: None,
         skinned: None,
         revision: 0,
         vertices: crate::tables::VertexStream::own(vertex_buffer),

@@ -880,6 +880,7 @@ pub fn voxel_object_mesh_payload(
         distance_field: None,
         morph: None,
         product_data: None,
+        water_bed: None,
     }
 }
 

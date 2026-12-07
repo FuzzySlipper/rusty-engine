@@ -167,12 +167,21 @@ impl Features {
     /// ray across that copy (SCENE_COLOR). render-wgpu compiles it only
     /// while the view's screen reflections are on.
     pub const SCREEN_REFLECTION: Self = Self::bit(1073741824);
+    /// A heightfield's water channel (a mesh feature, not a material one;
+    /// render-model `MeshPayloadDescriptor::water_bed`): a further stream
+    /// gives each vertex its bed depth under the water and that depth's
+    /// change over the morph. The fragment is cut where the depth reaches 0,
+    /// the WATER look reads its depth and shoreline from it in place of the
+    /// scene's depth, and render-wgpu draws it a few depth steps toward the
+    /// eye. Only with WATER, on plane uvs; it may morph and carry product
+    /// data together.
+    pub const WATER_BED: Self = Self::bit(2147483648);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE and RAY_GI.
     #[cfg(test)]
     const ALL_BITS: u32 = 4194303;
 
-    const DEFS: [(Self, &'static str); 31] = [
+    const DEFS: [(Self, &'static str); 32] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -204,6 +213,7 @@ impl Features {
         (Self::PRODUCT_DATA, "PRODUCT_DATA"),
         (Self::PLANE_UVS, "PLANE_UVS"),
         (Self::SCREEN_REFLECTION, "SCREEN_REFLECTION"),
+        (Self::WATER_BED, "WATER_BED"),
     ];
 
     const fn bit(bits: u32) -> Self {
@@ -320,13 +330,15 @@ impl Features {
             excluded(Self::SCREEN_REFLECTION, Self::UNLIT | Self::WATER),
             self.contains(Self::WATER_SCENE) && !self.contains(Self::WATER),
             excluded(Self::MORPH, Self::VERTEX_TANGENTS | Self::VERTEX_OCCLUSION),
-            // Product data is an inline mesh's, for a product shader.
+            // Product data is an inline mesh's or a water channel's, for a
+            // product shader.
             self.contains(Self::PRODUCT_DATA)
                 && (self.product == 0
-                    || self.bits
-                        & (Self::VERTEX_TANGENTS | Self::MORPH | Self::SKINNED | Self::IMPOSTOR)
-                            .bits
-                        != 0),
+                    || self.bits & (Self::VERTEX_TANGENTS | Self::SKINNED | Self::IMPOSTOR).bits
+                        != 0
+                    || (self.contains(Self::MORPH) && !self.contains(Self::WATER_BED))),
+            // A water channel is a heightfield tile's water.
+            self.contains(Self::WATER_BED) && !self.contains(Self::WATER | Self::PLANE_UVS),
             // A scatter run copies a static mesh: never a heightfield tile,
             // a water surface or layered voxel ground.
             excluded(
@@ -361,9 +373,9 @@ impl Features {
                     | Self::IMPOSTOR
                     | Self::BILLBOARD
                     | Self::SKINNED
-                    | Self::VERTEX_TANGENTS
-                    | Self::PRODUCT_DATA,
+                    | Self::VERTEX_TANGENTS,
             ),
+            self.contains(Self::PLANE_UVS | Self::PRODUCT_DATA) && !self.contains(Self::WATER_BED),
             // A billboard is a scattered copy, and an impostor's card its own.
             self.contains(Self::BILLBOARD)
                 && (!self.contains(Self::SCATTER) || self.contains(Self::IMPOSTOR)),
@@ -1003,6 +1015,15 @@ mod tests {
                 }
             }
         }
+        // Water channels past the bits above: a heightfield tile's water,
+        // morphing or not, with the scene behind or without.
+        for material in [Features::WATER, Features::WATER | Features::WATER_SCENE] {
+            for morph in [Features::default(), Features::MORPH] {
+                let features = material | morph | Features::PLANE_UVS | Features::WATER_BED;
+                assert!(features.occurs(), "{features:?}");
+                cases.push(FeatureCase::Material(features));
+            }
+        }
         // Reflecting materials past the bits above: opaque and masked
         // surfaces of every kind that may gloss.
         for material in [
@@ -1080,6 +1101,11 @@ mod tests {
             Features::MASK | Features::WIND,
             Features::WATER,
             Features::SCREEN_REFLECTION | Features::NORMAL_MAP,
+            Features::WATER
+                | Features::WATER_SCENE
+                | Features::WATER_BED
+                | Features::PLANE_UVS
+                | Features::MORPH,
         ] {
             compose_case(&mut shaders, Entry::World, features);
             compose_case(&mut shaders, Entry::World, features | Features::MOTION);
@@ -1326,6 +1352,23 @@ fn shade(surface: Surface) -> vec4<f32> {
                     .caster(),
             );
         }
+        // A water channel's data, beside its morph and bed.
+        let channel = Features::WATER
+            | Features::WATER_SCENE
+            | Features::WATER_BED
+            | Features::PLANE_UVS
+            | Features::MORPH;
+        for features in product_data_cases(&[channel]) {
+            let features = (features | Features::PRODUCT_DATA).with_product(data);
+            assert!(features.occurs(), "{features:?}");
+            compose_case(&mut shaders, Entry::World, features);
+        }
+        assert!(
+            !(Features::PRODUCT_DATA | Features::MORPH | Features::PLANE_UVS)
+                .with_product(data)
+                .occurs(),
+            "a ground tile has none"
+        );
         assert!(
             !Features::PRODUCT_DATA.occurs(),
             "only with a product shader"

@@ -403,3 +403,179 @@ fn a_pick_keeps_the_drawn_diagonal_when_a_morph_would_prefer_the_other() {
         "no cell's preferred diagonal changes in the morph"
     );
 }
+
+/// `samples` with water at `level(x, z)` over each height sample.
+fn with_water(
+    layout: &HeightfieldLayout,
+    key: TileKey,
+    mut samples: TileSamples,
+    level: impl Fn(f64, f64) -> f32,
+) -> TileSamples {
+    let water = sample(layout, key, level).heights;
+    samples.water_heights = Some(water);
+    samples
+}
+
+/// Each triangle's corners as grid places, from a tile's vertex positions.
+fn grid_triangles(
+    positions: &[f32],
+    indices: &[u32],
+    cell: f64,
+) -> std::collections::BTreeSet<[(i64, i64); 3]> {
+    let place = |vertex: u32| {
+        let p = &positions[vertex as usize * 3..vertex as usize * 3 + 3];
+        (
+            (f64::from(p[0]) / cell).round() as i64,
+            (f64::from(p[2]) / cell).round() as i64,
+        )
+    };
+    indices
+        .chunks(3)
+        .map(|triangle| {
+            let mut corners = [place(triangle[0]), place(triangle[1]), place(triangle[2])];
+            corners.sort();
+            corners
+        })
+        .collect()
+}
+
+#[test]
+fn water_draws_only_cells_wet_at_every_corner_on_the_grounds_diagonals() {
+    let layout = two_rings();
+    let key = TileKey {
+        ring: 0,
+        x: 0,
+        z: 0,
+    };
+    let side = layout.side();
+    // Water at 5 m where x < 20 m: vertex columns 0 to 9 are wet, so the
+    // nine cells between them in every row draw water and the cells
+    // reaching column 10 do not.
+    let mut samples = with_water(&layout, key, sample(&layout, key, ground), |x, _| {
+        if x < 20.0 {
+            5.0
+        } else {
+            f32::NAN
+        }
+    });
+    samples.water_data = Some(
+        (0..side * side)
+            .map(|index| [(index % side) as f32, (index / side) as f32, 0.0, 1.0])
+            .collect(),
+    );
+    assert_eq!(samples.validate(&layout), Ok(()));
+    let surface = TileSurface::new(&layout, 0, samples.clone());
+    let mesh = mesh_tile(&layout, key, &surface, None).unwrap();
+    let water = mesh.water.as_ref().unwrap();
+    assert_eq!(water.indices.len(), 9 * 16 * 6);
+    assert_eq!(water.positions.len() / 3, 10 * 17);
+    assert!(water.morph.is_none());
+    // Every water triangle is a ground triangle: the same corners, so the
+    // bed depth is linear where the ground is.
+    let cell = layout.rings[0].cell_size;
+    let ground_triangles = grid_triangles(&mesh.positions, &mesh.indices, cell);
+    let water_triangles = grid_triangles(&water.positions, &water.indices, cell);
+    assert!(water_triangles.is_subset(&ground_triangles));
+    let data = water.data.as_ref().unwrap();
+    for vertex in 0..water.positions.len() / 3 {
+        let p = &water.positions[vertex * 3..vertex * 3 + 3];
+        let (i, j) = (
+            (f64::from(p[0]) / cell).round() as usize,
+            (f64::from(p[2]) / cell).round() as usize,
+        );
+        assert_eq!(p[1], 5.0);
+        assert_eq!(water.bed[vertex * 2], 5.0 - surface.height(i, j));
+        assert_eq!(water.bed[vertex * 2 + 1], 0.0);
+        assert_eq!(data[vertex * 4..vertex * 4 + 2], [i as f32, j as f32]);
+        assert_eq!(
+            water.uvs[vertex * 2..vertex * 2 + 2],
+            [p[0] + layout.origin(key)[0] as f32, p[2]]
+        );
+    }
+    // The drawn water answers where its cells are, and not past them.
+    assert_eq!(surface.water_surface(17.0, 3.0).map(|(h, _)| h), Some(5.0));
+    assert_eq!(surface.water_surface(19.0, 3.0), None);
+    // A dry tile, or one without water heights, meshes no water.
+    let dry = with_water(&layout, key, sample(&layout, key, ground), |_, _| f32::NAN);
+    assert!(
+        mesh_tile(&layout, key, &TileSurface::new(&layout, 0, dry), None)
+            .unwrap()
+            .water
+            .is_none()
+    );
+    // Lengths are checked, values are not.
+    let mut short = samples.clone();
+    short.water_heights.as_mut().unwrap().pop();
+    assert!(matches!(
+        short.validate(&layout),
+        Err(TileSamplesError::WaterHeightCount { .. })
+    ));
+    let mut short_data = samples.clone();
+    short_data.water_data.as_mut().unwrap().pop();
+    assert!(matches!(
+        short_data.validate(&layout),
+        Err(TileSamplesError::StreamCount { .. })
+    ));
+    let mut infinite = samples;
+    infinite.water_heights.as_mut().unwrap()[0] = f32::INFINITY;
+    assert_eq!(infinite.validate(&layout), Ok(()));
+}
+
+#[test]
+fn water_morphs_onto_the_coarser_water_and_its_bed_follows_both_surfaces() {
+    let layout = two_rings();
+    let fine = TileKey {
+        ring: 0,
+        x: 7,
+        z: -1,
+    };
+    let parent = layout.parent(fine).unwrap();
+    let level = |x: f64, z: f64| 12.0 + (0.002 * x + 0.003 * z) as f32;
+    let fine_surface = TileSurface::new(
+        &layout,
+        0,
+        with_water(&layout, fine, sample(&layout, fine, ground), level),
+    );
+    let at = layout.origin(parent);
+    let origin = layout.origin(fine);
+    let cell = layout.rings[0].cell_size;
+    for coarse_wet in [true, false] {
+        let coarse_samples = sample(&layout, parent, ground);
+        let coarse = TileSurface::new(
+            &layout,
+            1,
+            if coarse_wet {
+                with_water(&layout, parent, coarse_samples, level)
+            } else {
+                coarse_samples
+            },
+        );
+        let mesh = mesh_tile(&layout, fine, &fine_surface, Some((&coarse, at))).unwrap();
+        let water = mesh.water.as_ref().unwrap();
+        let morph = water.morph.as_ref().unwrap();
+        for vertex in 0..water.positions.len() / 3 {
+            let p = &water.positions[vertex * 3..vertex * 3 + 3];
+            let (x, z) = (origin[0] + f64::from(p[0]), origin[1] + f64::from(p[2]));
+            let (i, j) = (
+                (f64::from(p[0]) / cell).round() as usize,
+                (f64::from(p[2]) / cell).round() as usize,
+            );
+            let rise = morph[vertex * 3];
+            let morphed = p[1] + rise;
+            if coarse_wet {
+                let (target, _) = coarse.water_surface(x - at[0], z - at[1]).unwrap();
+                assert!((morphed - target).abs() < 1e-4);
+            } else {
+                // Without coarser water there, the water stays put.
+                assert_eq!(rise, 0.0);
+            }
+            // The bed at the morph's end is the morphed water over the
+            // coarser ground.
+            let (ground_target, _) = coarse.surface(x - at[0], z - at[1]).unwrap();
+            let bed = &water.bed[vertex * 2..vertex * 2 + 2];
+            assert!((bed[0] - (p[1] - fine_surface.height(i, j))).abs() < 1e-5);
+            assert!((bed[0] + bed[1] - (morphed - ground_target)).abs() < 1e-4);
+            assert!(water.min[1] <= p[1].min(morphed) && water.max[1] >= p[1].max(morphed));
+        }
+    }
+}

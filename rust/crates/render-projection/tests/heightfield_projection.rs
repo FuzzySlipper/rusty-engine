@@ -67,7 +67,15 @@ fn a_skirted_weighted_tile_packs() {
         let grid = side * side;
         assert!(mesh.positions.len() / 3 > grid, "the tile has a skirt");
         let ops = projector
-            .mesh(1, key, tiles.layout().origin(key), mesh, &materials, true)
+            .mesh(
+                1,
+                key,
+                tiles.layout().origin(key),
+                mesh,
+                &materials,
+                None,
+                true,
+            )
             .unwrap();
         for op in ops {
             if let RenderDiff::DefineStaticMesh { asset } = op {

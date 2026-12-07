@@ -291,6 +291,15 @@ impl Runs {
     }
 }
 
+/// What a draw list left bound in its pass: its pipeline, material and
+/// whether the static pool's buffers (`Renderer::draw_list_from`).
+#[derive(Clone, Copy, Default)]
+struct Bound<'a> {
+    pipeline: Option<&'a wgpu::RenderPipeline>,
+    material: Option<&'a wgpu::BindGroup>,
+    pool: bool,
+}
+
 /// What the shadow layers rendered this frame.
 #[derive(Clone, Copy, Default)]
 struct ShadowsEncoded {
@@ -1998,16 +2007,7 @@ impl Renderer {
                 } else {
                     &mesh.indices
                 };
-                pass.set_vertex_buffer(0, mesh.vertex_slice());
-                if let Some(second) = mesh.second_stream() {
-                    pass.set_vertex_buffer(1, second);
-                }
-                if let Some(previous) = mesh.previous_stream() {
-                    pass.set_vertex_buffer(mesh.previous_slot(), previous);
-                }
-                if let Some(weights) = mesh.layer_weights_stream() {
-                    pass.set_vertex_buffer(crate::pipelines::LAYER_WEIGHTS_SLOT, weights);
-                }
+                mesh.bind_streams(pass);
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 pool_bound = false;
             }
@@ -2370,10 +2370,7 @@ impl Renderer {
                     pool_bound = true;
                 }
             } else {
-                pass.set_vertex_buffer(0, mesh.vertex_slice());
-                if let Some(second) = mesh.second_stream() {
-                    pass.set_vertex_buffer(1, second);
-                }
+                mesh.bind_streams(pass);
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pool_bound = false;
             }
@@ -2420,15 +2417,17 @@ impl Renderer {
     }
 
     /// `draw_batches`, with `bind` called after each pipeline change to
-    /// bind what that feature set's pipeline layout takes.
+    /// bind what that feature set's pipeline layout takes, from what
+    /// `bound` says is bound and leaving it as bound after.
     fn draw_batches_bound<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[batch::Batch],
         pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
         bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
+        bound: &mut Bound<'a>,
     ) -> Encoded {
-        self.draw_list(pass, batches, false, pipeline, bind)
+        self.draw_list_from(pass, batches, false, pipeline, bind, bound)
     }
 
     /// Draw batches, binding only what changes between them: a batch of a
@@ -2445,9 +2444,32 @@ impl Renderer {
         pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
         bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
     ) -> Encoded {
-        let mut current: Option<&wgpu::RenderPipeline> = None;
-        let mut material_bound: Option<&wgpu::BindGroup> = None;
-        let mut pool_bound = false;
+        self.draw_list_from(
+            pass,
+            batches,
+            depth_only,
+            pipeline,
+            bind,
+            &mut Bound::default(),
+        )
+    }
+
+    /// `draw_list` from what `bound` says the pass has bound, leaving it
+    /// as the list left the pass.
+    fn draw_list_from<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[batch::Batch],
+        depth_only: bool,
+        pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
+        bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
+        bound: &mut Bound<'a>,
+    ) -> Encoded {
+        let Bound {
+            pipeline: mut current,
+            material: mut material_bound,
+            pool: mut pool_bound,
+        } = *bound;
         let mut encoded = Encoded::default();
         let mut runs = Runs::default();
         for draw in batches {
@@ -2505,16 +2527,7 @@ impl Renderer {
                 let (first, count) = (part.first_index, part.index_count);
                 (&mesh.indices, first..first + count)
             };
-            pass.set_vertex_buffer(0, mesh.vertex_slice());
-            if let Some(second) = mesh.second_stream() {
-                pass.set_vertex_buffer(1, second);
-            }
-            if let Some(previous) = mesh.previous_stream() {
-                pass.set_vertex_buffer(mesh.previous_slot(), previous);
-            }
-            if let Some(weights) = mesh.layer_weights_stream() {
-                pass.set_vertex_buffer(crate::pipelines::LAYER_WEIGHTS_SLOT, weights);
-            }
+            mesh.bind_streams(pass);
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pool_bound = false;
             pass.draw_indexed(
@@ -2526,13 +2539,20 @@ impl Renderer {
         }
         runs.end(self, pass, batches.len(), &mut encoded);
         runs.write(self);
+        *bound = Bound {
+            pipeline: current,
+            material: material_bound,
+            pool: pool_bound,
+        };
         encoded
     }
 
     /// Blended parts, blended sprites and splat runs in one order (`order`,
     /// [`Self::blended_order`]). A blended surface writes no depth, so
     /// drawing any family as a block would let whatever draws second cover
-    /// the others.
+    /// the others. Parts that follow each other keep the pipeline and
+    /// material bound between them: a heightfield's water draws a part per
+    /// tile with one of each.
     #[allow(clippy::too_many_arguments, reason = "one blended pass")]
     fn draw_blended<'a>(
         &'a self,
@@ -2545,19 +2565,27 @@ impl Renderer {
         bind: impl Fn(&mut wgpu::RenderPass<'_>, Features) + Copy,
     ) -> Encoded {
         let mut encoded = Encoded::default();
+        let mut bound = Bound::default();
         for item in order {
             match *item {
                 Blended::Part(part) => {
-                    encoded +=
-                        self.draw_batches_bound(pass, &parts[part..part + 1], pipeline, bind);
+                    encoded += self.draw_batches_bound(
+                        pass,
+                        &parts[part..part + 1],
+                        pipeline,
+                        bind,
+                        &mut bound,
+                    );
                 }
                 Blended::Sprite(sprite) => {
                     self.effects
                         .draw_blended_sprite(pass, format, effects, sprite);
+                    bound = Bound::default();
                 }
                 Blended::Splats(run) => {
                     self.splats.draw_composite(pass, format, run);
                     encoded.draws += 1;
+                    bound = Bound::default();
                 }
             }
         }

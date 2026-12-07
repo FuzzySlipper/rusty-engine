@@ -245,6 +245,7 @@ pub fn import_with_context(source: &SourceMesh, context: &ImportContext) -> Impo
             vertex_occlusion: false,
             morph: None,
             product_data: None,
+            water_bed: None,
         },
         material_slots: source
             .materials

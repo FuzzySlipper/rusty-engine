@@ -31,9 +31,13 @@ pub(crate) const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
 const EXTRA_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x2];
 const MORPH_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![6 => Float32x3];
-/// An inline mesh's product data instead (`GpuMesh::product_data`).
+/// An inline mesh's or a water channel's product data
+/// (`GpuMesh::product_data`), at `PRODUCT_DATA_SLOT`.
 const PRODUCT_DATA_ATTRIBUTES: [wgpu::VertexAttribute; 1] =
     wgpu::vertex_attr_array![8 => Float32x4];
+/// A water channel's bed depth and its morph change (`GpuMesh::water_bed`),
+/// at `WATER_BED_SLOT`.
+const WATER_BED_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![13 => Float32x2];
 /// A layered mesh's terrain layer weights (`GpuMesh::layer_weights`):
 /// sixteen unorm8 per vertex.
 const LAYER_WEIGHT_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
@@ -44,17 +48,23 @@ const LAYER_WEIGHT_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_ar
 /// has (`GpuMesh::previous_slot`), so slots the pipeline does not read are
 /// left empty rather than numbered by what the mesh binds.
 pub(crate) const LAYER_WEIGHTS_SLOT: u32 = 3;
+/// The vertex buffer slots of the product data and a water channel's bed,
+/// after the layer weights: a water channel morphs and may carry product
+/// data, so neither shares the second stream's slot.
+pub(crate) const PRODUCT_DATA_SLOT: u32 = 4;
+pub(crate) const WATER_BED_SLOT: u32 = 5;
 /// The previous frame's skinned vertices (`GpuMesh::previous_stream`):
 /// interleaved as the first stream, of which only the position is read.
 const PREVIOUS_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![7 => Float32x3];
 
 /// The vertex streams a mesh with `features` binds: the interleaved one,
-/// then its tangents (VERTEX_TANGENTS), its morph targets (MORPH) or its
-/// product data (PRODUCT_DATA), then, writing motion (MOTION), a skinned
-/// mesh's previous vertices (SKINNED), and a layered mesh's weights
-/// (LAYER_WEIGHTS) at `LAYER_WEIGHTS_SLOT`. The shadow and pre-pass
-/// pipelines take tangents never, nor product data or weights, which
-/// casters drop.
+/// then its tangents (VERTEX_TANGENTS) or its morph targets (MORPH), then,
+/// writing motion (MOTION), a skinned mesh's previous vertices (SKINNED), a
+/// layered mesh's weights (LAYER_WEIGHTS) at `LAYER_WEIGHTS_SLOT`, its
+/// product data (PRODUCT_DATA) at `PRODUCT_DATA_SLOT` and a water channel's
+/// bed (WATER_BED) at `WATER_BED_SLOT` (`GpuMesh::bind_streams`). The
+/// shadow and pre-pass pipelines take tangents never, nor product data,
+/// weights or a bed, which casters drop.
 pub(crate) fn mesh_buffers(
     features: Features,
     tangents: bool,
@@ -76,12 +86,6 @@ pub(crate) fn mesh_buffers(
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &MORPH_ATTRIBUTES,
         }));
-    } else if features.contains(Features::PRODUCT_DATA) {
-        buffers.push(Some(wgpu::VertexBufferLayout {
-            array_stride: 16,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &PRODUCT_DATA_ATTRIBUTES,
-        }));
     }
     if features.contains(Features::SKINNED | Features::MOTION) {
         buffers.push(Some(wgpu::VertexBufferLayout {
@@ -96,6 +100,22 @@ pub(crate) fn mesh_buffers(
             array_stride: render_model::LAYER_WEIGHTS_PER_VERTEX as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &LAYER_WEIGHT_ATTRIBUTES,
+        }));
+    }
+    if features.contains(Features::PRODUCT_DATA) {
+        buffers.resize(PRODUCT_DATA_SLOT as usize, None);
+        buffers.push(Some(wgpu::VertexBufferLayout {
+            array_stride: 16,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &PRODUCT_DATA_ATTRIBUTES,
+        }));
+    }
+    if features.contains(Features::WATER_BED) {
+        buffers.resize(WATER_BED_SLOT as usize, None);
+        buffers.push(Some(wgpu::VertexBufferLayout {
+            array_stride: 8,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &WATER_BED_ATTRIBUTES,
         }));
     }
     buffers
@@ -1355,7 +1375,18 @@ impl VariantLayouts {
                 depth_write_enabled: Some(!blend),
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: Default::default(),
-                bias: Default::default(),
+                // A water channel stands a few depth steps toward the eye,
+                // so the bed just under it never wins the depth test where
+                // a step spans more than the water's depth.
+                bias: if compiled.contains(Features::WATER_BED) {
+                    wgpu::DepthBiasState {
+                        constant: -WATER_BED_DEPTH_STEPS,
+                        slope_scale: 0.0,
+                        clamp: 0.0,
+                    }
+                } else {
+                    Default::default()
+                },
             }),
             multisample: target.multisample(),
             fragment: Some(wgpu::FragmentState {
@@ -1492,5 +1523,9 @@ impl VariantLayouts {
 
 const TRIANGLES: wgpu::PrimitiveTopology = wgpu::PrimitiveTopology::TriangleList;
 const BACK: Option<wgpu::Face> = Some(wgpu::Face::Back);
+/// How many depth steps a water channel is drawn toward the eye: fewer left
+/// its shallow bed covering it in patches at a kilometre on RADV and, more
+/// so, on an RTX 3080 (#11476).
+const WATER_BED_DEPTH_STEPS: i32 = 4;
 const CCW: wgpu::FrontFace = wgpu::FrontFace::Ccw;
 const CW: wgpu::FrontFace = wgpu::FrontFace::Cw;

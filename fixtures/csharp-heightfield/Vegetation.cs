@@ -296,7 +296,7 @@ internal sealed class Vegetation : IDisposable
         {
             for (int j = -1; j <= (int)tile.TileCells + 1; j++)
             for (int i = -1; i <= (int)tile.TileCells + 1; i++)
-                samples.SetHeight(i, j, (float)Math.Max(ground.Lift(tile.SampleX(i), tile.SampleZ(j)), Ground.SeaLevelMetres));
+                samples.SetHeight(i, j, (float)ground.Lift(tile.SampleX(i), tile.SampleZ(j)));
 
             for (int j = 0; j <= tile.TileCells; j++)
             for (int i = 0; i <= tile.TileCells; i++)
@@ -322,7 +322,7 @@ internal sealed class Vegetation : IDisposable
         {
             for (int j = -1; j <= (int)tile.TileCells + 1; j++)
             for (int i = -1; i <= (int)tile.TileCells + 1; i++)
-                samples.SetHeight(i, j, (float)Math.Max(Ground.Lift1(tile.SampleX(i), tile.SampleZ(j)), Ground.SeaLevelMetres));
+                samples.SetHeight(i, j, (float)Ground.Lift1(tile.SampleX(i), tile.SampleZ(j)));
 
             for (int j = 0; j <= tile.TileCells; j++)
             for (int i = 0; i <= tile.TileCells; i++)

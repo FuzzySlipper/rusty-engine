@@ -2031,6 +2031,7 @@ unsafe fn generated_mesh_payload(
                 .flat_map(|value| [value.x, value.y, value.z, value.w])
                 .collect()
         }),
+        water_bed: None,
     };
     Ok((payload, slots, bindings))
 }
@@ -2732,6 +2733,7 @@ pub(crate) mod tests {
                 vertex_occlusion: false,
                 morph: None,
                 product_data: None,
+                water_bed: None,
             },
             material_slots: vec![MeshMaterialSlot {
                 slot: 0,

@@ -1094,6 +1094,10 @@ through it itself:
   particles behind such water do not show through it. Where nothing opaque
   lies behind (the background), the water blends as water without these.
 
+On a [heightfield water channel](heightfield-terrain.md#water-channel) the
+depth tint, foam and absorption read the channel's own bed depth instead of
+the depth copy, and the surface is cut where the bed meets the ground.
+
 The water needs no vertex motion; a product that wants waves gives the
 material a [displace stage](#product-shaders) or a wind bend. A water view
 costs one depth copy per view that draws water, and the blended parts and

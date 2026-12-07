@@ -1,7 +1,10 @@
 use super::*;
 use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet};
 use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-use render_model::RenderDiff;
+use render_model::{
+    decode_mesh_resource_payload, pack_mesh_resources, MeshPayloadDescriptor, RenderDiff,
+    StaticMeshAsset, StaticMeshInstanceDescriptor,
+};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use runtime_ui::RuntimeUiRuntimeBinding;
@@ -29,6 +32,23 @@ fn ground(x: f64, z: f64) -> f32 {
 }
 
 fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
+    material_from(api, |_| {})
+}
+
+/// A blended water material, as a channel draws with.
+fn water_material(api: &NativeEngineApi) -> NativeMaterialHandle {
+    material_from(api, |request| {
+        request.alpha_mode = NativeMaterialAlphaMode::Blend;
+        request.water.depth_scale = 1.5;
+        request.water.shoreline_width = 0.3;
+        request.water.wave_scale = 3.0;
+    })
+}
+
+fn material_from(
+    api: &NativeEngineApi,
+    edit: impl FnOnce(&mut NativeMaterialRequest),
+) -> NativeMaterialHandle {
     let white = NativeColor {
         r: 1.0,
         g: 1.0,
@@ -36,7 +56,7 @@ fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
         a: 1.0,
     };
     let mut handle = NativeMaterialHandle::default();
-    let request = NativeMaterialRequest {
+    let mut request = NativeMaterialRequest {
         texture_scale: NativeVec2::default(),
         texture_offset: NativeVec2::default(),
         stochastic_tiling: 0.0,
@@ -69,6 +89,7 @@ fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
         translucent_shadow: false,
         screen_reflection: 0.0,
     };
+    edit(&mut request);
     let graphics = &api.graphics;
     assert_eq!(
         unsafe {
@@ -112,6 +133,7 @@ fn create_request(
         scale: 1.0,
         focus,
         shadow_casting: NativeShadowCasting::Cast,
+        water: NativeOptionalMaterial::default(),
     }
 }
 
@@ -188,6 +210,10 @@ fn commit(
                     layer_weights_len: 0,
                     materials: std::ptr::null(),
                     materials_len: 0,
+                    water_heights: std::ptr::null(),
+                    water_heights_len: 0,
+                    water_data: std::ptr::null(),
+                    water_data_len: 0,
                 },
                 &mut receipt,
                 std::ptr::null_mut(),
@@ -697,6 +723,10 @@ fn bad_layouts_unbound_materials_and_stale_samples_are_refused_or_ignored() {
         layer_weights_len: 0,
         materials: water.as_ptr(),
         materials_len: water.len(),
+        water_heights: std::ptr::null(),
+        water_heights_len: 0,
+        water_data: std::ptr::null(),
+        water_data_len: 0,
     };
     assert_eq!(
         unsafe { (terrain.commit_tile)(terrain.context, &unbound, &mut taken, &mut receipt) },
@@ -741,5 +771,238 @@ fn bad_layouts_unbound_materials_and_stale_samples_are_refused_or_ignored() {
     let renewed = requests(&api, heightfield)[0];
     assert_ne!(renewed.revision, first.revision);
     assert!(commit(&api, heightfield, &renewed));
+    services.finish_call().unwrap();
+}
+
+/// Commit a requested tile from `ground` with water at `level(x, z)` (NaN:
+/// dry) over each height sample and its place as water data: whether it
+/// was taken, or the refusal's codes.
+fn commit_water(
+    api: &NativeEngineApi,
+    heightfield: NativeHeightfieldHandle,
+    request: &NativeHeightfieldTileRequest,
+    level: impl Fn(f64, f64) -> f32,
+    water_side: usize,
+) -> Result<bool, Vec<String>> {
+    let side = 8 + 3;
+    let sample = |index: usize, side: usize, from: f64, height: &dyn Fn(f64, f64) -> f32| {
+        let (i, j) = ((index % side) as f64 + from, (index / side) as f64 + from);
+        height(
+            request.origin_x + i * request.cell_size,
+            request.origin_z + j * request.cell_size,
+        )
+    };
+    let heights: Vec<f32> = (0..side * side)
+        .map(|index| sample(index, side, -1.0, &ground))
+        .collect();
+    let water: Vec<f32> = (0..water_side * water_side)
+        .map(|index| sample(index, water_side, -1.0, &level))
+        .collect();
+    let data: Vec<NativeVec4> = (0..81)
+        .map(|index| NativeVec4 {
+            x: request.origin_x as f32,
+            y: request.origin_z as f32,
+            z: index as f32,
+            w: 1.0,
+        })
+        .collect();
+    let mut taken = NativeHeightfieldCommitReceipt::default();
+    let mut receipt = empty_receipt();
+    let terrain = &api.heightfield;
+    let status = unsafe {
+        (terrain.commit_tile)(
+            terrain.context,
+            &NativeHeightfieldTileCommit {
+                heightfield,
+                ring: request.ring,
+                x: request.x,
+                z: request.z,
+                revision: request.revision,
+                heights: heights.as_ptr(),
+                heights_len: heights.len(),
+                colors: std::ptr::null(),
+                colors_len: 0,
+                layer_weights: std::ptr::null(),
+                layer_weights_len: 0,
+                materials: std::ptr::null(),
+                materials_len: 0,
+                water_heights: water.as_ptr(),
+                water_heights_len: water.len(),
+                water_data: data.as_ptr(),
+                water_data_len: data.len(),
+            },
+            &mut taken,
+            &mut receipt,
+        )
+    };
+    if status == ABI_OK {
+        Ok(taken.accepted)
+    } else {
+        Err(receipt_codes(&receipt))
+    }
+}
+
+#[test]
+fn a_water_channel_draws_beside_its_tiles_unshadowed_and_survives_packing() {
+    let mut services = services();
+    services.begin_call(binding());
+    let api = services.api();
+    let ground_material = material(&api);
+    let water = water_material(&api);
+    let materials = [NativeHeightfieldMaterial {
+        index: 0,
+        material: ground_material,
+    }];
+    let mut heightfield = NativeHeightfieldHandle::default();
+    let terrain = &api.heightfield;
+    assert_eq!(
+        unsafe {
+            (terrain.create)(
+                terrain.context,
+                &NativeHeightfieldCreateRequest {
+                    water: NativeOptionalMaterial { material: water },
+                    ..create_request(&materials, point(3.0, -2.0))
+                },
+                &mut heightfield,
+                std::ptr::null_mut(),
+            )
+        },
+        ABI_OK
+    );
+    // A lake 1 m deep at most west of x = −20 m.
+    let lake = |x: f64, _: f64| if x < -20.0 { 1.0 } else { f32::NAN };
+    let waiting = requests(&api, heightfield);
+    for request in &waiting {
+        assert_eq!(commit_water(&api, heightfield, request, lake, 11), Ok(true));
+    }
+    let created = ops(&mut services);
+    let water_meshes: Vec<&StaticMeshAsset> = created
+        .iter()
+        .filter_map(|op| match op {
+            RenderDiff::DefineStaticMesh { asset } if asset.asset.contains("/water/") => {
+                Some(asset)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!water_meshes.is_empty());
+    for asset in &water_meshes {
+        let payload = &asset.payload;
+        let vertices = payload.layout.vertex_count as usize;
+        assert_eq!(payload.water_bed.as_ref().unwrap().len(), vertices * 2);
+        assert_eq!(payload.product_data.as_ref().unwrap().len(), vertices * 4);
+        // Fine tiles morph onto the coarse ring's water, coarse ones do not.
+        assert_eq!(
+            payload.morph.is_some(),
+            asset.asset.contains("/water/0/"),
+            "{}",
+            asset.asset
+        );
+    }
+    let water_instances: Vec<&StaticMeshInstanceDescriptor> = created
+        .iter()
+        .filter_map(|op| match op {
+            RenderDiff::CreateStaticMeshInstance { instance, .. }
+                if instance.asset.contains("/water/") =>
+            {
+                Some(instance)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(water_instances.len(), water_meshes.len());
+    assert!(water_instances
+        .iter()
+        .all(|instance| instance.shadow_casting == ShadowCasting::None));
+    let shown = water_instances
+        .iter()
+        .filter(|instance| instance.visible)
+        .count();
+
+    // Packed, as a snapshot carries it, the bed comes back.
+    let packed = pack_mesh_resources(&[water_meshes[0].payload.clone()], 1 << 24).unwrap();
+    let carried: MeshPayloadDescriptor =
+        serde_json::from_str(&serde_json::to_string(&packed.payloads[0]).unwrap()).unwrap();
+    let decoded = decode_mesh_resource_payload(&carried, &packed.resources[0].bytes).unwrap();
+    assert_eq!(decoded.water_bed, water_meshes[0].payload.water_bed);
+    assert_eq!(decoded.product_data, water_meshes[0].payload.product_data);
+
+    services.begin_call(binding());
+    let api = services.api();
+    let readout = read(&api, heightfield);
+    assert_eq!(readout.water_tiles as usize, shown);
+    // Water heights of the wrong count are refused.
+    let terrain = &api.heightfield;
+    let mut invalidated = NativeHeightfieldReadout::default();
+    assert_eq!(
+        unsafe {
+            (terrain.invalidate)(
+                terrain.context,
+                NativeHeightfieldInvalidateRequest {
+                    heightfield,
+                    min_x: -1000.0,
+                    min_z: -1000.0,
+                    max_x: 1000.0,
+                    max_z: 1000.0,
+                },
+                &mut invalidated,
+                std::ptr::null_mut(),
+            )
+        },
+        ABI_OK
+    );
+    let renewed = requests(&api, heightfield)[0];
+    assert_eq!(
+        commit_water(&api, heightfield, &renewed, lake, 9),
+        Err(vec!["CSHARP_HEIGHTFIELD".to_owned()])
+    );
+
+    // The water material is held while the heightfield lives, and its tiles
+    // go with it.
+    let graphics = &api.graphics;
+    let mut receipt = empty_receipt();
+    assert_eq!(
+        unsafe { (graphics.destroy_material)(graphics.context, water, &mut receipt) },
+        0
+    );
+    assert_eq!(receipt_codes(&receipt), ["CSHARP_MATERIAL_IN_USE"]);
+    assert_eq!(
+        unsafe { (terrain.destroy)(terrain.context, heightfield, std::ptr::null_mut()) },
+        ABI_OK
+    );
+    assert_eq!(
+        unsafe { (graphics.destroy_material)(graphics.context, water, std::ptr::null_mut()) },
+        ABI_OK
+    );
+    let destroyed = ops(&mut services);
+    let released = destroyed
+        .iter()
+        .filter(
+            |op| matches!(op, RenderDiff::ReleaseStaticMesh { asset } if asset.contains("/water/")),
+        )
+        .count();
+    assert_eq!(released, water_meshes.len());
+
+    // A heightfield made without water refuses water heights.
+    services.begin_call(binding());
+    let api = services.api();
+    let terrain = &api.heightfield;
+    let mut dry = NativeHeightfieldHandle::default();
+    assert_eq!(
+        unsafe {
+            (terrain.create)(
+                terrain.context,
+                &create_request(&materials, point(0.0, 0.0)),
+                &mut dry,
+                std::ptr::null_mut(),
+            )
+        },
+        ABI_OK
+    );
+    let first = requests(&api, dry)[0];
+    assert_eq!(
+        commit_water(&api, dry, &first, lake, 11),
+        Err(vec!["CSHARP_HEIGHTFIELD".to_owned()])
+    );
     services.finish_call().unwrap();
 }

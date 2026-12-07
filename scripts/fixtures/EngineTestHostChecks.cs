@@ -300,6 +300,7 @@ internal static class EngineTestHostChecks
         });
 
         QueuedPersistence(host);
+        HeightfieldWater(host);
         RagdollFall(host);
         DeferredResidency(host);
         DeferredCollisionResidency(host);
@@ -309,6 +310,59 @@ internal static class EngineTestHostChecks
         SurfaceNavigation(host);
         DeferredContentResidency(host);
         Bundles(library);
+    }
+
+    // A heightfield made with a water channel takes water heights and draws
+    // the wet tiles' water; one made without water refuses them, as water
+    // heights of the wrong count are refused (#11478).
+    private static void HeightfieldWater(EngineTestHost host)
+    {
+        Color one = new(1, 1, 1, 1);
+        HeightfieldRing[] rings = { new(1, 10), new(4, 100) };
+        Material ground = default!, water = default!;
+        Heightfield channel = default!;
+        host.Call(engine =>
+        {
+            ground = engine.Graphics.CreateMaterial(new MaterialRequest(one, default, 1, one, Vector3.Zero, 0, false));
+            water = engine.Graphics.CreateMaterial(new MaterialRequest(one, default, .1f, one, Vector3.Zero, 0, false,
+                MaterialAlphaMode.Blend, 0) with
+            {
+                Water = new MaterialWater(new(.2f, .5f, .5f, 1), new(0, .1f, .2f, 1), 1.5f, .3f, .5f,
+                    Vector2.Zero, Vector2.Zero, Vector2.Zero, 3, default, default),
+            });
+            HeightfieldCreateRequest request = new(8, rings, new HeightfieldMaterial[] { new(0, ground) },
+                RenderLayer.Scene, Vector3.Zero, 1, HeightfieldFocus.At(0, 0));
+            channel = engine.Heightfield.Create(request with { Water = water });
+            using Heightfield dry = engine.Heightfield.Create(request);
+            // A pond west of x = -20 m, its level over a floor sloping up
+            // to the east.
+            HeightfieldTileCommit Sampled(Heightfield heightfield, HeightfieldTileRequest tile, int waterSide)
+            {
+                var heights = new float[tile.HeightSide * tile.HeightSide];
+                var levels = new float[waterSide * waterSide];
+                for (int index = 0; index < heights.Length; index++)
+                    heights[index] = (float)(tile.SampleX((index % tile.HeightSide) - 1) * .05);
+                for (int index = 0; index < levels.Length; index++)
+                    levels[index] = tile.SampleX((index % waterSide) - 1) < -20 ? -.5f : float.NaN;
+                return new(heightfield, tile.Ring, tile.X, tile.Z, tile.Revision, heights, default, default, default,
+                    levels, default);
+            }
+            foreach (HeightfieldTileRequest tile in engine.Heightfield.ReadRequests(new(channel, 0)).ToArray())
+                Require(engine.Heightfield.CommitTile(Sampled(channel, tile, tile.HeightSide)).Accepted, $"Tile {tile} was not taken.");
+            HeightfieldTileRequest first = engine.Heightfield.ReadRequests(new(dry, 0)).Span[0];
+            ExpectRefusal(() => engine.Heightfield.CommitTile(Sampled(dry, first, first.HeightSide)), "CSHARP_HEIGHTFIELD");
+            ExpectRefusal(() => engine.Heightfield.CommitTile(Sampled(channel, first, first.HeightSide - 1)), "CSHARP_HEIGHTFIELD");
+        });
+        host.Call(engine =>
+        {
+            HeightfieldReadout readout = engine.Heightfield.Read(channel);
+            Require(readout.Settled && readout.WaterTiles > 0 && readout.WaterTiles < readout.DrawnTiles,
+                $"The pond's water drew over {readout.WaterTiles} of {readout.DrawnTiles} tiles.");
+            ExpectRefusal(water.Dispose, "CSHARP_MATERIAL_IN_USE");
+            channel.Dispose();
+            water.Dispose();
+            ground.Dispose();
+        });
     }
 
     // Deferred saves return queued with their revision and ticket; Load and

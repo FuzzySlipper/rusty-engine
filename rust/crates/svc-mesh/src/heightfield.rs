@@ -253,6 +253,11 @@ impl HeightfieldLayout {
 /// ring about them, `height_side()`² from sample (−1, −1), x fastest (NaN:
 /// no surface); and at its vertices alone, `side()`² from (0, 0), optional
 /// linear colours (a tint), terrain layer weights and material indices.
+///
+/// With a water channel: the water's level over each vertex, laid out as
+/// the heights (NaN or none: dry), and four values per vertex for a water
+/// material's product shader. A cell draws water where its ground draws and
+/// all four corners have a water height.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TileSamples {
     pub heights: Vec<f32>,
@@ -263,11 +268,20 @@ pub struct TileSamples {
     /// weights normalized.
     pub layer_weights: Option<Vec<f32>>,
     pub materials: Option<Vec<u32>>,
+    /// `height_side()`² water heights from sample (−1, −1).
+    pub water_heights: Option<Vec<f32>>,
+    /// `side()`² values, `Surface.product_data` of the water's shade stage.
+    pub water_data: Option<Vec<[f32; 4]>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileSamplesError {
     HeightCount {
+        expected: usize,
+        actual: usize,
+    },
+    /// Water heights other than one per height sample.
+    WaterHeightCount {
         expected: usize,
         actual: usize,
     },
@@ -291,9 +305,17 @@ impl TileSamples {
         if self.heights.iter().any(|height| height.is_infinite()) {
             return Err(TileSamplesError::Value);
         }
+        // Water heights are not scanned: an infinite one is the product's
+        // error and draws as such.
+        if let Some(actual) = self.water_heights.as_ref().map(Vec::len) {
+            if actual != expected {
+                return Err(TileSamplesError::WaterHeightCount { expected, actual });
+            }
+        }
         let expected = layout.side().pow(2);
         let lengths = [
             self.colors.as_ref().map(Vec::len),
+            self.water_data.as_ref().map(Vec::len),
             self.layer_weights
                 .as_ref()
                 .map(|weights| weights.len() / MAX_TERRAIN_LAYERS),
@@ -331,6 +353,46 @@ impl TileSamples {
     fn height(&self, side: usize, i: i64, j: i64) -> f32 {
         self.heights[(j + 1) as usize * side + (i + 1) as usize]
     }
+
+    /// The water's height at vertex (i, j), as [`Self::height`]; NaN when dry.
+    fn water_height(&self, side: usize, i: i64, j: i64) -> f32 {
+        self.water_heights.as_ref().map_or(f32::NAN, |water| {
+            water[(j + 1) as usize * side + (i + 1) as usize]
+        })
+    }
+}
+
+/// Each vertex's normal, `cells + 1` a side, x fastest, from heights at its
+/// vertices and the ring about them (`height(i, j)`, −1 to `cells + 1`):
+/// central differences, one-sided beside a NaN.
+fn vertex_normals(cells: usize, cell_size: f64, height: impl Fn(i64, i64) -> f32) -> Vec<[f32; 3]> {
+    let side = cells + 1;
+    let mut normals = Vec::with_capacity(side * side);
+    for j in 0..side as i64 {
+        for i in 0..side as i64 {
+            let h = |di: i64, dj: i64| height(i + di, j + dj);
+            let slope = |before: f32, here: f32, after: f32| -> f32 {
+                match (before.is_nan(), after.is_nan()) {
+                    (false, false) => (after - before) / 2.0,
+                    (true, false) => after - here,
+                    (false, true) => here - before,
+                    (true, true) => 0.0,
+                }
+            };
+            let here = h(0, 0);
+            let (sx, sz) = if here.is_nan() {
+                (0.0, 0.0)
+            } else {
+                (
+                    slope(h(-1, 0), here, h(1, 0)) / cell_size as f32,
+                    slope(h(0, -1), here, h(0, 1)) / cell_size as f32,
+                )
+            };
+            let length = (sx * sx + 1.0 + sz * sz).sqrt();
+            normals.push([-sx / length, 1.0 / length, -sz / length]);
+        }
+    }
+    normals
 }
 
 /// Whether a cell of corners a (i, j), b (i+1, j), c (i, j+1), d (i+1, j+1)
@@ -400,44 +462,26 @@ pub struct TileSurface {
     samples: TileSamples,
     /// Each vertex's normal, `side()`², x fastest.
     normals: Vec<[f32; 3]>,
+    /// The water's, where the samples have water heights.
+    water_normals: Option<Vec<[f32; 3]>>,
 }
 
 impl TileSurface {
     pub fn new(layout: &HeightfieldLayout, ring: usize, samples: TileSamples) -> Self {
         let cells = layout.tile_cells as usize;
         let cell_size = layout.rings[ring].cell_size;
-        let side = cells + 1;
         let heights = cells + 3;
-        let mut normals = Vec::with_capacity(side * side);
-        for j in 0..side as i64 {
-            for i in 0..side as i64 {
-                let h = |di: i64, dj: i64| samples.height(heights, i + di, j + dj);
-                let slope = |before: f32, here: f32, after: f32| -> f32 {
-                    match (before.is_nan(), after.is_nan()) {
-                        (false, false) => (after - before) / 2.0,
-                        (true, false) => after - here,
-                        (false, true) => here - before,
-                        (true, true) => 0.0,
-                    }
-                };
-                let here = h(0, 0);
-                let (sx, sz) = if here.is_nan() {
-                    (0.0, 0.0)
-                } else {
-                    (
-                        slope(h(-1, 0), here, h(1, 0)) / cell_size as f32,
-                        slope(h(0, -1), here, h(0, 1)) / cell_size as f32,
-                    )
-                };
-                let length = (sx * sx + 1.0 + sz * sz).sqrt();
-                normals.push([-sx / length, 1.0 / length, -sz / length]);
-            }
-        }
+        let normals = vertex_normals(cells, cell_size, |i, j| samples.height(heights, i, j));
+        let water_normals = samples
+            .water_heights
+            .is_some()
+            .then(|| vertex_normals(cells, cell_size, |i, j| samples.water_height(heights, i, j)));
         Self {
             cells,
             cell_size,
             samples,
             normals,
+            water_normals,
         }
     }
 
@@ -457,6 +501,17 @@ impl TileSurface {
         self.normals[j * self.side() + i]
     }
 
+    fn water_height(&self, i: usize, j: usize) -> f32 {
+        self.samples
+            .water_height(self.cells + 3, i as i64, j as i64)
+    }
+
+    fn water_normal(&self, i: usize, j: usize) -> [f32; 3] {
+        self.water_normals
+            .as_ref()
+            .map_or([0.0, 1.0, 0.0], |normals| normals[j * self.side() + i])
+    }
+
     /// Whether cell (i, j) is split along its (0, 0)–(1, 1) diagonal: the
     /// diagonal whose ends are nearer in height, so a ridge or a gully is
     /// not cut across.
@@ -469,10 +524,10 @@ impl TileSurface {
         )
     }
 
-    /// The drawn surface's height and (unnormalized) normal at tile-local
-    /// (x, z): the triangle of its cell it falls in, weighted as the GPU
-    /// interpolates. None in a hole or outside the tile.
-    pub fn surface(&self, x: f64, z: f64) -> Option<(f32, [f32; 3])> {
+    /// The corners of the cell holding tile-local (x, z) and their weights
+    /// in the triangle of it the point falls in, as the GPU interpolates.
+    /// None outside the tile or where the ground has a hole.
+    fn corner_weights(&self, x: f64, z: f64) -> Option<CornerWeights> {
         let limit = self.cells as f64;
         // A place on the tile's edge may round a hair past it.
         let slack = limit * 1e-9;
@@ -503,6 +558,14 @@ impl TileSurface {
         } else {
             [0.0, 1.0 - fv, 1.0 - fu, fu + fv - 1.0]
         };
+        Some((corners, weights))
+    }
+
+    /// The drawn surface's height and (unnormalized) normal at tile-local
+    /// (x, z): the triangle of its cell it falls in, weighted as the GPU
+    /// interpolates. None in a hole or outside the tile.
+    pub fn surface(&self, x: f64, z: f64) -> Option<(f32, [f32; 3])> {
+        let (corners, weights) = self.corner_weights(x, z)?;
         let mut height = 0.0;
         let mut normal = [0.0; 3];
         for ((a, b), weight) in corners.into_iter().zip(weights) {
@@ -514,7 +577,32 @@ impl TileSurface {
         }
         Some((height, normal))
     }
+
+    /// The drawn water's height and (unnormalized) normal at tile-local
+    /// (x, z), on the ground's triangles. None where its cell draws no water.
+    pub fn water_surface(&self, x: f64, z: f64) -> Option<(f32, [f32; 3])> {
+        let (corners, weights) = self.corner_weights(x, z)?;
+        if corners
+            .iter()
+            .any(|(a, b)| self.water_height(*a, *b).is_nan())
+        {
+            return None;
+        }
+        let mut height = 0.0;
+        let mut normal = [0.0; 3];
+        for ((a, b), weight) in corners.into_iter().zip(weights) {
+            height += self.water_height(a, b) * weight;
+            let n = self.water_normal(a, b);
+            for axis in 0..3 {
+                normal[axis] += n[axis] * weight;
+            }
+        }
+        Some((height, normal))
+    }
 }
+
+/// A cell's four corners (i, j) and their weights at a point in it.
+type CornerWeights = ([(usize, usize); 4], [f32; 4]);
 
 /// A meshed tile in its own coordinates (its first vertex at the origin).
 #[derive(Debug, Clone, PartialEq)]
@@ -543,10 +631,37 @@ pub struct TileMesh {
     /// Bounds of every vertex and its target.
     pub min: [f32; 3],
     pub max: [f32; 3],
+    /// The water channel's surface, where any cell draws water.
+    pub water: Option<TileWater>,
     /// Each grid vertex's index, `side()`², x fastest; −1 in a hole.
     grid: Vec<i32>,
     cells: usize,
     cell_size: f64,
+}
+
+/// A tile's water: the ground's grid over its wet cells, split by the
+/// ground's diagonals so water and ground are linear on the same triangles,
+/// without skirts. It morphs over the ground's range (`TileMesh::morph_range`)
+/// onto the coarser ring's water.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileWater {
+    pub positions: Vec<f32>,
+    /// From the water heights.
+    pub normals: Vec<f32>,
+    /// As the ground's: the heightfield's own x and z.
+    pub uvs: Vec<f32>,
+    /// Per vertex the bed depth (water over the drawn ground) and its change
+    /// by the morph's end, as the water and the ground both morph.
+    pub bed: Vec<f32>,
+    /// Four values per vertex for the material's shade stage.
+    pub data: Option<Vec<f32>>,
+    pub indices: Vec<u32>,
+    /// Each vertex's height change and target normal x and z, for a ring
+    /// with a coarser one.
+    pub morph: Option<Vec<f32>>,
+    /// Bounds of every vertex and its target.
+    pub min: [f32; 3],
+    pub max: [f32; 3],
 }
 
 /// Mesh `key` from its samples, with targets on the coarser ring's surface
@@ -576,6 +691,8 @@ pub fn mesh_tile(
         .map(|_| Vec::with_capacity(side * side * MAX_TERRAIN_LAYERS));
     let mut materials = Vec::with_capacity(side * side);
     let mut morph = parent.map(|_| Vec::with_capacity(side * side * 3));
+    // Each grid vertex's ground rise by the morph's end, for the water's bed.
+    let mut ground_rise = vec![0.0_f32; side * side];
     for j in 0..side {
         for i in 0..side {
             let height = surface.height(i, j);
@@ -599,13 +716,9 @@ pub fn mesh_tile(
             if let (Some(morph), Some((coarser, at))) = (morph.as_mut(), parent) {
                 // The coarser surface where this vertex stands.
                 let target = coarser.surface(origin[0] + x - at[0], origin[1] + z - at[1]);
-                morph.extend_from_slice(&match target {
-                    Some((target, n)) => {
-                        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-                        [target - height, n[0] / length, n[2] / length]
-                    }
-                    None => [0.0, normal[0], normal[2]],
-                });
+                let targeted = morph_target(target, height, normal);
+                ground_rise[j * side + i] = targeted[0];
+                morph.extend_from_slice(&targeted);
             }
         }
     }
@@ -710,6 +823,10 @@ pub fn mesh_tile(
     let (layer_weights, layer_palette) = wide.map_or_else(Default::default, |wide| {
         crate::terrain_layers::narrow_wide(MAX_TERRAIN_LAYERS, &wide)
     });
+    let water = samples
+        .water_heights
+        .as_ref()
+        .and_then(|_| mesh_water(layout, key, surface, parent, &grid, &ground_rise));
     Some(TileMesh {
         positions,
         normals,
@@ -723,9 +840,129 @@ pub fn mesh_tile(
         morph,
         min,
         max,
+        water,
         grid,
         cells,
         cell_size: cell,
+    })
+}
+
+/// A vertex's morph target from the coarser surface where it stands (its
+/// height there and unnormalized normal): its height change and target
+/// normal x and z; none, where the coarser surface has nothing there.
+fn morph_target(target: Option<(f32, [f32; 3])>, height: f32, normal: [f32; 3]) -> [f32; 3] {
+    match target {
+        Some((target, n)) => {
+            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            [target - height, n[0] / length, n[2] / length]
+        }
+        None => [0.0, normal[0], normal[2]],
+    }
+}
+
+/// The water over a tile's ground (`grid`: the ground mesh's vertex at each
+/// grid place, −1 in a hole; `ground_rise`: each place's ground rise by the
+/// morph's end). None where no cell draws water.
+fn mesh_water(
+    layout: &HeightfieldLayout,
+    key: TileKey,
+    surface: &TileSurface,
+    parent: Option<(&TileSurface, [f64; 2])>,
+    grid: &[i32],
+    ground_rise: &[f32],
+) -> Option<TileWater> {
+    let cell = layout.rings[key.ring as usize].cell_size;
+    let cells = layout.tile_cells as usize;
+    let side = cells + 1;
+    let origin = layout.origin(key);
+    let samples = surface.samples();
+    let wet = |i: usize, j: usize| grid[j * side + i] >= 0 && !surface.water_height(i, j).is_nan();
+    let mut indices = Vec::new();
+    let mut water_grid = vec![u32::MAX; side * side];
+    let mut count = 0_u32;
+    for j in 0..cells {
+        for i in 0..cells {
+            let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)];
+            if !corners.iter().all(|(a, b)| wet(*a, *b)) {
+                continue;
+            }
+            let [a, b, c, d] = corners.map(|(x, z)| {
+                let index = &mut water_grid[z * side + x];
+                if *index == u32::MAX {
+                    *index = count;
+                    count += 1;
+                }
+                *index
+            });
+            // The ground's diagonal, so the bed depth is linear on each
+            // triangle and its zero is where the drawn ground meets it.
+            if surface.falling_diagonal(i, j) {
+                indices.extend_from_slice(&[a, c, d, a, d, b]);
+            } else {
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+    }
+    if indices.is_empty() {
+        return None;
+    }
+    let vertices = count as usize;
+    let mut positions = vec![0.0; vertices * 3];
+    let mut normals = vec![0.0; vertices * 3];
+    let mut uvs = vec![0.0; vertices * 2];
+    let mut bed = vec![0.0; vertices * 2];
+    let mut data = samples.water_data.as_ref().map(|_| vec![0.0; vertices * 4]);
+    let mut morph = parent.map(|_| vec![0.0; vertices * 3]);
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for j in 0..side {
+        for i in 0..side {
+            let at = j * side + i;
+            let vertex = water_grid[at];
+            if vertex == u32::MAX {
+                continue;
+            }
+            let v = vertex as usize;
+            let (x, z) = (i as f64 * cell, j as f64 * cell);
+            let level = surface.water_height(i, j);
+            let normal = surface.water_normal(i, j);
+            positions[v * 3..v * 3 + 3].copy_from_slice(&[x as f32, level, z as f32]);
+            normals[v * 3..v * 3 + 3].copy_from_slice(&normal);
+            uvs[v * 2..v * 2 + 2]
+                .copy_from_slice(&[(origin[0] + x) as f32, (origin[1] + z) as f32]);
+            let mut rise = 0.0;
+            if let (Some(morph), Some((coarser, parent_at))) = (morph.as_mut(), parent) {
+                // The coarser water where this vertex stands, on the coarser
+                // ground's triangles; the water stays where it has none.
+                let target = coarser
+                    .water_surface(origin[0] + x - parent_at[0], origin[1] + z - parent_at[1]);
+                let targeted = morph_target(target, level, normal);
+                rise = targeted[0];
+                morph[v * 3..v * 3 + 3].copy_from_slice(&targeted);
+            }
+            bed[v * 2..v * 2 + 2]
+                .copy_from_slice(&[level - surface.height(i, j), rise - ground_rise[at]]);
+            if let (Some(data), Some(stream)) = (data.as_mut(), &samples.water_data) {
+                data[v * 4..v * 4 + 4].copy_from_slice(&stream[at]);
+            }
+            for (axis, value) in [x as f32, level, z as f32].into_iter().enumerate() {
+                min[axis] = min[axis].min(value);
+                max[axis] = max[axis].max(value);
+            }
+            min[1] = min[1].min(level + rise);
+            max[1] = max[1].max(level + rise);
+        }
+    }
+    Some(TileWater {
+        positions,
+        normals,
+        uvs,
+        bed,
+        data,
+        indices,
+        morph,
+        min,
+        max,
     })
 }
 

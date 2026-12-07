@@ -1,5 +1,5 @@
 //! Heightfield terrain for render tests (`tests/heightfield.rs`,
-//! `tests/snow.rs`): rings of tiles from `svc_mesh::heightfield_tiles`,
+//! `tests/heightfield_water.rs`, `tests/snow.rs`): rings of tiles from `svc_mesh::heightfield_tiles`,
 //! projected by `HeightfieldProjector` as the services settle a call.
 
 #![allow(dead_code, reason = "each test binary uses a subset")]
@@ -21,6 +21,7 @@ pub struct Layers {
 fn samples(
     ground: fn(f64, f64) -> f32,
     layers: Option<Layers>,
+    water: Option<fn(f64, f64) -> f32>,
     layout: &HeightfieldLayout,
     ring: u8,
     x: i64,
@@ -43,22 +44,31 @@ fn samples(
             })
             .collect()
     });
-    TileSamples {
-        layer_weights,
-        heights: (0..side * side)
+    let sampled = |height: fn(f64, f64) -> f32| {
+        (0..side * side)
             .map(|index| {
                 let (i, j) = (index % side - 1, index / side - 1);
-                ground(origin[0] + i as f64 * cell, origin[1] + j as f64 * cell)
+                height(origin[0] + i as f64 * cell, origin[1] + j as f64 * cell)
             })
-            .collect(),
+            .collect()
+    };
+    TileSamples {
+        layer_weights,
+        heights: sampled(ground),
+        water_heights: water.map(sampled),
         ..TileSamples::default()
     }
 }
+
+/// A height at a point of the heightfield.
+type Height = fn(f64, f64) -> f32;
 
 /// Heightfield terrain as the services draw it, sampled from `ground`.
 pub struct Terrain {
     ground: fn(f64, f64) -> f32,
     layers: Option<Layers>,
+    /// The water channel's level at a sample (NaN: dry) and its material.
+    water: Option<(Height, String)>,
     tiles: HeightfieldTiles,
     projector: HeightfieldProjector,
     materials: BTreeMap<u32, String>,
@@ -88,9 +98,35 @@ impl Terrain {
             ],
         )
         .unwrap();
+        Self::laid_out(ground, layers, layout)
+    }
+
+    /// `ground` in rings of `rings` (cell size, reach) of `tile_cells`-cell
+    /// tiles.
+    pub fn rings(ground: fn(f64, f64) -> f32, tile_cells: u32, rings: &[(f64, f64)]) -> Self {
+        let rings: Vec<HeightfieldRingSpec> = rings
+            .iter()
+            .map(|(cell_size, reach)| HeightfieldRingSpec {
+                cell_size: *cell_size,
+                reach: *reach,
+            })
+            .collect();
+        Self::laid_out(
+            ground,
+            None,
+            HeightfieldLayout::new(tile_cells, &rings).unwrap(),
+        )
+    }
+
+    fn laid_out(
+        ground: fn(f64, f64) -> f32,
+        layers: Option<Layers>,
+        layout: HeightfieldLayout,
+    ) -> Self {
         Self {
             ground,
             layers,
+            water: None,
             tiles: HeightfieldTiles::new(layout),
             projector: HeightfieldProjector::default(),
             materials: BTreeMap::from([(0, "material/ground".to_owned())]),
@@ -103,6 +139,15 @@ impl Terrain {
         Self { origin, ..self }
     }
 
+    /// The same with a water channel at `level` (NaN: dry), drawn with
+    /// `material`.
+    pub fn with_water(self, level: fn(f64, f64) -> f32, material: &str) -> Self {
+        Self {
+            water: Some((level, material.to_owned())),
+            ..self
+        }
+    }
+
     /// Focus on `focus`, sample every tile asked for, and project as the
     /// services settle a call.
     pub fn settle(&mut self, focus: [f64; 2]) -> Vec<RenderDiff> {
@@ -111,6 +156,7 @@ impl Terrain {
             let samples = samples(
                 self.ground,
                 self.layers,
+                self.water.as_ref().map(|(level, _)| *level),
                 self.tiles.layout(),
                 request.key.ring,
                 request.key.x,
@@ -149,6 +195,7 @@ impl Terrain {
                             origin,
                             mesh,
                             &self.materials,
+                            self.water.as_ref().map(|(_, material)| material.as_str()),
                             self.tiles.is_drawn(key),
                         )
                         .unwrap(),

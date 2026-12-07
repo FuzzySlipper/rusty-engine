@@ -14,15 +14,17 @@ using Rusty.Engine.Heightfields;
 HeightfieldRing[] rings = [new(1, 48), new(4, 400), new(32, 4000)];
 Heightfield ground = engine.Heightfield.Create(new HeightfieldCreateRequest(
     TileCells: 32, rings,
-    Materials: new HeightfieldMaterial[] { new(0, groundMaterial), new(1, waterMaterial) },
-    RenderLayer.Scene, Origin: Vector3.Zero, Scale: 1, HeightfieldFocus.Following(camera)));
+    Materials: new HeightfieldMaterial[] { new(0, groundMaterial) },
+    RenderLayer.Scene, Origin: Vector3.Zero, Scale: 1, HeightfieldFocus.Following(camera))
+    { Water = waterMaterial });
 var streamer = new HeightfieldStreamer(engine, ground, new MySampler());
 // Each update:
 streamer.Update();
 ```
 
-`fixtures/csharp-heightfield` flies a camera over hills, ranges and a lake in
-three rings, in either colour mode.
+`fixtures/csharp-heightfield` flies a camera over hills, ranges and a lake
+drawn as a [water channel](#water-channel) in three rings, in either colour
+mode.
 
 ## Rings
 
@@ -78,15 +80,17 @@ index, its first vertex's place (`OriginX`, `OriginZ`), `CellSize`,
   empty. Every index used must be bound when the heightfield is made. A
   triangle draws with the index most of its corners have, or the highest of
   three different ones, so the product decides which wins where three meet.
-  Each index draws whole with its own material: a lake, a road or a glacier
-  is a hard edge. Only terrain layer materials blend, and only their layers.
+  Each index draws whole with its own material: a road or a glacier is a
+  hard edge. Only terrain layer materials blend, and only their layers.
+- `WaterHeights` and `WaterData`, on a heightfield with a
+  [water channel](#water-channel).
 
 Samples whose revision is no longer the tile's are ignored and the receipt
 says `Accepted: false`: the tile was invalidated since, or it left the rings
 and came back (revisions are unique to the heightfield). `Invalidate` asks
 again for every held tile overlapping a rectangle; each keeps drawing until
-its new samples land. A wrong count, a value outside 0 to 1, or an unbound
-index is refused.
+its new samples land. A wrong count, a value outside 0 to 1, an unbound
+index, or water heights on a heightfield made without `Water` is refused.
 
 ### Layers across tiles
 
@@ -157,6 +161,45 @@ and `SampleMilliseconds` report its work.
   a camera focus holds where it was, so `SetVisible(new(heightfield, true))`
   draws it again at once. It is still picked. The readout's `Visible` says
   which.
+
+## Water channel
+
+A heightfield made with `Water` (a blended material with
+[`MaterialRequest.Water`](lighting-and-sky.md#water), which may carry a
+product shader) draws lakes, rivers and marsh pools as a second surface on
+each tile, cut at the bank by the ground itself, so a channel narrower than a
+distant ring's cell still draws where it runs.
+
+- **Samples.** `HeightfieldTileSamples.SetWaterHeight(i, j, level)` sets the
+  water's level over vertex (i, j), −1 to `TileCells + 1` as the heights
+  (`WaterHeights`, `(TileCells + 3)²`); NaN or unset is dry, and a tile with
+  none is dry. A cell draws water where all four of its corners have a level,
+  so carry the level one vertex over the bank: the ground rising through the
+  water cuts the waterline. `SetWaterData(i, j, Vector4)` (`WaterData`,
+  `(TileCells + 1)²`) gives each vertex four values a product shader reads
+  as `Surface.product_data` (a flow, a murk, a tide).
+- **The cut.** The water lies on the ground's grid and its diagonals, so
+  water and ground are linear on the same triangles. Each vertex carries its
+  bed depth, the water over the drawn ground, and each pixel with none is
+  discarded: the waterline follows the ground between vertices, not the
+  cells. Water heights are not checked: a level is the product's to give.
+- **The look.** The depth tint, foam and absorption read the bed depth
+  (through the water along the view, at the bed's depth straight down)
+  rather than the opaque scene's depth, so a distant shallow pond keeps its
+  colour where the depth copy is too coarse to see it.
+- **Level of detail.** The water meshes, morphs onto the coarser ring's
+  water (or stays put where that has none), shows, hides and goes with its
+  ground tile, with the ground's morph carried into the bed. It has no
+  skirts, casts no shadow and is not picked.
+- **Depth.** The water draws 4 depth steps toward the eye, so ground meeting
+  it at a shallow angle does not flicker through; the bed decides the
+  waterline, not the depth test.
+- **Displacement.** A product shader's displace stage moves the drawn
+  surface, but the cut and the depth read the rest heights. Keep
+  displacement out of the variants a far channel draws: a distant ring's
+  water is too coarse for waves, and a displaced surface slides over its cut.
+- **Frozen water** stays a ground material or terrain layer, drawn and
+  picked as ground.
 
 ## Focus
 
@@ -233,8 +276,8 @@ ground.Update();
 
 `Read` (and `SetFocus`, `Invalidate`) return the focus, the tiles held, drawn
 and waiting, whether every tile the rings want is drawn (`Settled`), the
-drawn geometry, the samples and meshes held in bytes, and the last call's
-meshing time and tiles.
+drawn geometry, the samples and meshes held in bytes, the last call's
+meshing time and tiles, and how many drawn tiles draw water (`WaterTiles`).
 
 - **Meshing.** Tiles mesh in parallel as a call finishes, and `Read`
   reports the last call's meshing time. Sampling is the product's own cost,
@@ -242,7 +285,9 @@ meshing time and tiles.
 - **Memory.** A vertex costs 48 bytes on the GPU plus 12 for its morph target
   (rings with a coarser one), an index 4. The Engine also keeps each tile's
   samples (4 bytes a height, 16 a colour or weight set) and its mesh on the
-  CPU, for remeshing finer tiles and for picking. A tile carries a skirt of
+  CPU, for remeshing finer tiles and for picking. A water vertex costs as a
+  ground vertex, plus 8 bytes for its bed and 16 with water data; its
+  samples 4 bytes a water height and 16 a water data value. A tile carries a skirt of
   `4 × TileCells` quads: small tiles pay proportionally more for it.
 - **Tile size.** Rings are counted in their coarser ring's tiles, so a ring
   holds more than its reach where the coarser tile is large. Larger tiles

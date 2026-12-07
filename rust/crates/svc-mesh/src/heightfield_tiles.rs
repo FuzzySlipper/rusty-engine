@@ -414,6 +414,14 @@ impl HeightfieldTiles {
         self.drawn.iter().copied()
     }
 
+    /// Drawn tiles that draw water.
+    pub fn drawn_water(&self) -> usize {
+        self.drawn
+            .iter()
+            .filter(|key| self.mesh_of(**key).is_some_and(|mesh| mesh.water.is_some()))
+            .count()
+    }
+
     /// Tiles holding samples.
     pub fn resident(&self) -> usize {
         self.tiles
@@ -457,7 +465,7 @@ impl HeightfieldTiles {
     }
 
     /// The samples and meshes held, in bytes, and the meshes' vertices and
-    /// indices.
+    /// indices, their water's included.
     pub fn footprint(&self) -> HeightfieldFootprint {
         let mut footprint = HeightfieldFootprint::default();
         for tile in self.tiles.values() {
@@ -475,7 +483,15 @@ impl HeightfieldTiles {
                     + samples
                         .materials
                         .as_ref()
-                        .map_or(0, |values| values.len() * 4))
+                        .map_or(0, |values| values.len() * 4)
+                    + samples
+                        .water_heights
+                        .as_ref()
+                        .map_or(0, |values| values.len() * 4)
+                    + samples
+                        .water_data
+                        .as_ref()
+                        .map_or(0, |values| values.len() * 16))
                     as u64;
             }
             if let Some(mesh) = &tile.mesh {
@@ -489,6 +505,17 @@ impl HeightfieldTiles {
                     + mesh.morph.as_ref().map_or(0, Vec::len);
                 footprint.mesh_bytes +=
                     (floats * 4 + mesh.layer_weights.len() + mesh.indices.len() * 4) as u64;
+                if let Some(water) = &mesh.water {
+                    footprint.vertices += (water.positions.len() / 3) as u64;
+                    footprint.indices += water.indices.len() as u64;
+                    let floats = water.positions.len()
+                        + water.normals.len()
+                        + water.uvs.len()
+                        + water.bed.len()
+                        + water.data.as_ref().map_or(0, Vec::len)
+                        + water.morph.as_ref().map_or(0, Vec::len);
+                    footprint.mesh_bytes += (floats * 4 + water.indices.len() * 4) as u64;
+                }
             }
         }
         footprint

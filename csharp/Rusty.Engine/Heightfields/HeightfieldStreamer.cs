@@ -22,7 +22,8 @@ public interface IHeightfieldSampler
 /// <summary>
 /// One tile's samples as an <see cref="IHeightfieldSampler"/> fills them: a height at every
 /// vertex and one more each side (NaN where there is no surface), and optionally at every vertex
-/// a linear colour or terrain layer weights, and a material index.
+/// a linear colour or terrain layer weights, and a material index. On a heightfield with a water
+/// channel, optionally a water height laid out as the heights, and water data at every vertex.
 /// </summary>
 public sealed class HeightfieldTileSamples
 {
@@ -58,6 +59,18 @@ public sealed class HeightfieldTileSamples
     /// <summary>Material indices; null for index 0 everywhere.</summary>
     public uint[]? Materials { get; private set; }
 
+    /// <summary>
+    /// Water heights, laid out as <see cref="Heights"/> (NaN where dry); null until one is set. A cell draws water where its
+    /// ground draws and all four corners have a water height, cut where the ground rises through it.
+    /// </summary>
+    public float[]? WaterHeights { get; private set; }
+
+    /// <summary>
+    /// Water data, <c>Side</c>² from vertex (0, 0), x fastest; null for none. The water material's shade stage reads it as
+    /// <c>Surface.product_data</c>.
+    /// </summary>
+    public Vector4[]? WaterData { get; private set; }
+
     /// <summary>The height at vertex (i, j), −1 to <c>TileCells + 1</c>.</summary>
     public void SetHeight(int i, int j, float height) => Heights[((j + 1) * heightSide) + i + 1] = height;
 
@@ -87,6 +100,26 @@ public sealed class HeightfieldTileSamples
 
     /// <summary>The material index at vertex (i, j), 0 to <c>TileCells</c>.</summary>
     public void SetMaterial(int i, int j, uint material) => (Materials ??= new uint[side * side])[(j * side) + i] = material;
+
+    /// <summary>
+    /// The water's level at vertex (i, j), −1 to <c>TileCells + 1</c>; NaN or unset: dry. Carry the level one vertex over
+    /// the bank, so the ground cuts the waterline.
+    /// </summary>
+    public void SetWaterHeight(int i, int j, float level)
+    {
+        if (WaterHeights is null)
+        {
+            WaterHeights = new float[heightSide * heightSide];
+            Array.Fill(WaterHeights, float.NaN);
+        }
+        WaterHeights[((j + 1) * heightSide) + i + 1] = level;
+    }
+
+    /// <summary>The water's level at vertex (i, j); NaN where dry.</summary>
+    public float WaterHeight(int i, int j) => WaterHeights is null ? float.NaN : WaterHeights[((j + 1) * heightSide) + i + 1];
+
+    /// <summary>The water data at vertex (i, j), 0 to <c>TileCells</c>: <c>Surface.product_data</c> in the water's shade stage.</summary>
+    public void SetWaterData(int i, int j, Vector4 data) => (WaterData ??= new Vector4[side * side])[(j * side) + i] = data;
 }
 
 /// <summary>
@@ -117,7 +150,8 @@ public sealed class HeightfieldStreamer : TileStreamer
         HeightfieldTileRequest tile = samples.Tile;
         return engine.Heightfield.CommitTile(new HeightfieldTileCommit(heightfield, tile.Ring, tile.X,
             tile.Z, tile.Revision, samples.Heights, samples.Colors ?? ReadOnlyMemory<Color>.Empty,
-            samples.LayerWeights ?? ReadOnlyMemory<float>.Empty, samples.Materials ?? ReadOnlyMemory<uint>.Empty))
+            samples.LayerWeights ?? ReadOnlyMemory<float>.Empty, samples.Materials ?? ReadOnlyMemory<uint>.Empty,
+            samples.WaterHeights ?? ReadOnlyMemory<float>.Empty, samples.WaterData ?? ReadOnlyMemory<Vector4>.Empty))
             .Accepted;
     }
 

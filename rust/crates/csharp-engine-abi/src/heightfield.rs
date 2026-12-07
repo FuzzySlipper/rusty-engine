@@ -49,6 +49,11 @@ pub struct NativeHeightfieldFocus {
 /// rebase; one heightfield unit is `scale` layer units, and it is never
 /// turned. The materials bind every material index its samples use, and
 /// are held while it lives.
+///
+/// With `water` (a blended material with water, which may carry a product
+/// shader) it has a water channel: tiles whose samples carry water heights
+/// draw that water over their ground, on the ground's triangles, cut where
+/// it meets the ground. None: no channel.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeHeightfieldCreateRequest {
@@ -65,6 +70,7 @@ pub struct NativeHeightfieldCreateRequest {
     pub scale: f32,
     pub focus: NativeHeightfieldFocus,
     pub shadow_casting: NativeShadowCasting,
+    pub water: NativeOptionalMaterial,
 }
 
 #[repr(C)]
@@ -125,6 +131,13 @@ pub struct NativeHeightfieldRequestsResult {
 /// keeps the 16 a tile weighs most and draws the four heaviest at each
 /// pixel. Material indices default to 0. A commit whose revision is no
 /// longer the tile's (it was invalidated, or left every ring) is ignored.
+///
+/// On a heightfield with a water channel: water heights laid out as the
+/// heights (NaN: dry), and optional water data, four values per vertex
+/// laid out as the colours, which the water material's shade stage reads as
+/// `Surface.product_data`. A cell draws water where its ground draws and
+/// all four corners have a water height; the ground cuts it per pixel where
+/// it rises through. Empty: no water.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeHeightfieldTileCommit {
@@ -143,6 +156,10 @@ pub struct NativeHeightfieldTileCommit {
     pub layer_weights_len: usize,
     pub materials: *const u32,
     pub materials_len: usize,
+    pub water_heights: *const f32,
+    pub water_heights_len: usize,
+    pub water_data: *const NativeVec4,
+    pub water_data_len: usize,
 }
 
 #[repr(C)]
@@ -208,15 +225,18 @@ pub struct NativeHeightfieldReadout {
     pub visible: bool,
     /// Every tile the rings call for is drawn or covered by finer ones.
     pub settled: bool,
+    /// The meshes' vertices and indices, their water's included.
     pub vertices: u64,
     pub indices: u64,
-    /// The samples and meshes held, in bytes.
+    /// The samples and meshes held, in bytes, water included.
     pub sample_bytes: u64,
     pub mesh_bytes: u64,
     /// Time the last call spent meshing, summed over tiles (they mesh in
     /// parallel), and the tiles it meshed.
     pub mesh_microseconds: u64,
     pub meshed_tiles: u32,
+    /// Drawn tiles that draw water.
+    pub water_tiles: u32,
 }
 
 /// A heightfield collider: the product's height function as static collision

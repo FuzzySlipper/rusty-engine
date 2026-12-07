@@ -247,6 +247,7 @@ pub fn payload(positions: Vec<f32>, normals: Vec<f32>, indices: Vec<u32>) -> Mes
         vertex_occlusion: false,
         morph: None,
         product_data: None,
+        water_bed: None,
     }
 }
 

@@ -4832,6 +4832,7 @@ impl RuntimeAppearanceBridge {
                 vertex_occlusion: false,
                 morph: None,
                 product_data: None,
+                water_bed: None,
             },
             material_slots: material_slots.clone(),
             collision: MeshCollisionPolicy::VisualOnly,
@@ -11845,6 +11846,7 @@ pub(super) mod tests {
                 vertex_occlusion: false,
                 morph: None,
                 product_data: None,
+                water_bed: None,
             },
             material_slots: vec![MeshMaterialSlot {
                 slot: 0,
@@ -15735,6 +15737,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 vertex_occlusion: false,
                 morph: None,
                 product_data: None,
+                water_bed: None,
             },
             material_slots: vec![MeshMaterialSlot {
                 slot: 0,

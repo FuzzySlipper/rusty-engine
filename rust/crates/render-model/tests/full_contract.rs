@@ -78,6 +78,7 @@ fn payload(provenance: MeshProvenance) -> MeshPayloadDescriptor {
         vertex_occlusion: false,
         morph: None,
         product_data: None,
+        water_bed: None,
     }
 }
 

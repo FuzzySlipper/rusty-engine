@@ -5,7 +5,7 @@
 // EMISSIVE_MAP, OCCLUSION_MAP, TRIPLANAR, TERRAIN_LAYERS, STOCHASTIC_TILING,
 // FLAT_SHADING, WIND, WATER, WATER_SCENE; and the mesh's
 // streams: VERTEX_TANGENTS, LAYER_WEIGHTS (with TERRAIN_LAYERS), VERTEX_OCCLUSION, SKINNED,
-// PRODUCT_DATA. A
+// PRODUCT_DATA, WATER_BED (with WATER). A
 // product shader (PRODUCT_SHADER) shades the surface in place of
 // `rusty::shade`, and may place its vertices (PRODUCT_DISPLACES) and give
 // their normals (PRODUCT_DISPLACES_NORMAL).
@@ -128,6 +128,11 @@ struct VsOut {
     // location: a mesh with it has no tangents.
     @location(5) product_data: vec4<f32>,
 #endif
+#ifdef WATER_BED
+    // A water channel's depth over the drawn ground here, at the second uv
+    // set's location: a channel has no tangents.
+    @location(6) water_bed: f32,
+#endif
 #ifdef TRIPLANAR
     // Texture-space position and normal, which the planes project.
     @location(7) texture_position: vec3<f32>,
@@ -191,6 +196,11 @@ fn vs_world(
 #endif
 #ifdef PRODUCT_DATA
     @location(8) product_data: vec4<f32>,
+#endif
+#ifdef WATER_BED
+    // The bed depth (the water over the drawn ground) and its change by the
+    // morph's end, as the water and the ground both morph.
+    @location(13) water_bed: vec2<f32>,
 #endif
 #ifdef LAYER_WEIGHTS
     @location(9) layer_weights_0: vec4<f32>,
@@ -395,6 +405,13 @@ fn vs_world(
 #endif
 #ifdef PRODUCT_DATA
     out.product_data = product_data;
+#endif
+#ifdef WATER_BED
+#ifdef MORPH
+    out.water_bed = water_bed.x + water_bed.y * share;
+#else
+    out.water_bed = water_bed.x;
+#endif
 #endif
 #ifdef TRIPLANAR
     out.texture_position = texture_space_position(row, position);
@@ -827,6 +844,11 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 const WATER_REFLECTION_ABOVE: f32 = 0.05;
 #endif
 
+#ifdef WATER_BED
+// The least share of the view ray's direction a channel's depth is spread
+// over along it: the ray through a metre of water at a grazing angle.
+const WATER_BED_GRAZING: f32 = 0.05;
+#endif
 #ifdef WATER_SCENE
 // The most the refraction shifts the scene, as a share of the viewport's
 // smaller side, and the deepest water whose depth adds to it, metres.
@@ -841,7 +863,9 @@ var<private> water_behind: vec4<f32>;
 
 // The water surface (WATER): the standard surface tinted by the depth of
 // the scene behind it along the view ray, foam where that scene lies within
-// the shoreline width below the surface, the normal rippled by two
+// the shoreline width below the surface (a water channel's, WATER_BED: by
+// its own depth over the ground, exact at any distance where the depth
+// buffer is not), the normal rippled by two
 // scrolling normal maps (or procedural ripples when the material has none),
 // and the alpha raised toward the Fresnel reflectance at grazing angles.
 // With the scene's colour (SCENE_COLOR) the view may reflect the opaque
@@ -876,8 +900,13 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     let scene_z = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
     let behind = frame.inv_view_proj * vec4<f32>(ndc, scene_z, 1.0);
     let scene_world = behind.xyz / behind.w;
+#ifdef WATER_BED
+    let vertical = max(in.water_bed, 0.0);
+    let through = vertical / max(normalize(frame.camera.xyz - in.world_position).y, WATER_BED_GRAZING);
+#else
     let through = distance(scene_world, in.world_position);
     let vertical = max(in.world_position.y - scene_world.y, 0.0);
+#endif
     let absorbed = 1.0 - exp(-through / max(material.water_shallow.w, 1e-3));
     let colour = mix(material.water_shallow.rgb, material.water_deep.rgb, absorbed);
     // Over the material's colour and texture (the standard base).
@@ -930,7 +959,11 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     var shown = textureSampleLevel(scene_color, scene_sampler, seen / vec2<f32>(textureDimensions(scene_color)), 0.0);
     // Each metre of water along the ray keeps its share of the light.
     if material.water_absorption.w > 0.0 {
+#ifdef WATER_BED
+        let depth = through;
+#else
         let depth = distance(seen_world, in.world_position);
+#endif
         shown = vec4<f32>(shown.rgb * pow(max(material.water_absorption.rgb, vec3<f32>(1e-4)),
             vec3<f32>(depth / material.water_absorption.w)), shown.a);
     }
@@ -1037,6 +1070,12 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #endif
 #ifdef WATER
     surface = water_surface(in, surface);
+#endif
+#ifdef WATER_BED
+    // The bank: the ground rises through the water here.
+    if in.water_bed <= 0.0 {
+        discard;
+    }
 #endif
 #ifdef MASK
     if masked && surface.base.a < material.alpha_cutoff {

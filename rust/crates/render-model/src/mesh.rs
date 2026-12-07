@@ -283,6 +283,12 @@ pub struct MeshPayloadDescriptor {
     /// `PRODUCT_DATA`): an inline product mesh's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product_data: Option<MeshStream<f32>>,
+    /// Two values per vertex: a heightfield's water's bed depth (the water
+    /// over the drawn ground) and its change by the morph's end
+    /// (render-wgpu `WATER_BED`). The water is cut where it reaches 0, and
+    /// its look reads its depth from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_bed: Option<MeshStream<f32>>,
 }
 
 /// A geomorph (a heightfield tile's, render-wgpu `MORPH`): each vertex's
@@ -406,6 +412,15 @@ impl MeshPayloadDescriptor {
                 return Err(MeshDescriptorError::ProductDataLengthMismatch {
                     expected,
                     actual: data.len(),
+                });
+            }
+        }
+        if let Some(bed) = &self.water_bed {
+            let expected = self.layout.vertex_count as usize * 2;
+            if bed.len() != expected {
+                return Err(MeshDescriptorError::WaterBedLengthMismatch {
+                    expected,
+                    actual: bed.len(),
                 });
             }
         }
@@ -806,6 +821,10 @@ pub enum MeshDescriptorError {
     /// [`crate::MAX_TERRAIN_LAYERS`] on.
     InvalidLayerPalette,
     ProductDataLengthMismatch {
+        expected: usize,
+        actual: usize,
+    },
+    WaterBedLengthMismatch {
         expected: usize,
         actual: usize,
     },
@@ -2325,6 +2344,7 @@ mod tests {
             vertex_occlusion: false,
             morph: None,
             product_data: None,
+            water_bed: None,
         }
     }
 

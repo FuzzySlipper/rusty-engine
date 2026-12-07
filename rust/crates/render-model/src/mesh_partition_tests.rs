@@ -94,6 +94,7 @@ fn attributed_mesh() -> MeshPayloadDescriptor {
                 .flat_map(|vertex| [vertex as f32 * 7.0, -(vertex as f32), 1e6, 0.5])
                 .collect(),
         ),
+        water_bed: None,
     }
 }
 

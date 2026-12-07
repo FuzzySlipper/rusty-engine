@@ -7,7 +7,11 @@ worker threads through `HeightfieldStreamer`; the Engine meshes them, draws
 them with each ring geomorphing onto the next, and picks the drawn ground,
 which the camera uses to hold its height as it flies a 1.5 km circle. The
 ground draws with linear vertex colours, or with a terrain layer material of
-grass and rock blended by slope; the lake is its own unblended material.
+grass and rock blended by slope. The lake is the heightfield's water channel
+(#11478): the sampler gives sea level as the water height over every vertex
+under the sea and the dry vertices beside them, and the Engine draws a blended
+water material over the sandy bed, cut where the ground rises through it and
+tinted by the water's depth over the bed.
 Grass and trees grow over the hills in two vegetation fields (#10016): a near
 field on the finest ring's 1 m lattice and a far one on the middle ring's 4 m
 lattice, so copies stand on the drawn triangles, with the grass handed from one
@@ -37,8 +41,8 @@ RustyEngineFixtureSdkVersion=<version> RestoreAdditionalProjectSources=<feed> \
 Live debug commands:
 
 - `heightfield.inspect`: the rings' focus, tiles held, drawn and waiting,
-  vertices, sample and mesh memory, the last meshing, and the streamer's
-  commits and sampling time.
+  vertices, sample and mesh memory, the last meshing, the tiles drawing
+  water, and the streamer's commits and sampling time.
 - `heightfield.fly <0|1>`: hold the camera or fly on.
 - `heightfield.angle <radians>`: jump along the circle.
 - `heightfield.layers <0|1>`: vertex colours, or the two-layer material.

@@ -186,9 +186,13 @@ pub(crate) struct GpuMesh {
     /// and the range, in the mesh's own units, over which it morphs.
     pub morph: Option<MorphStream>,
     /// Its product data (`render_model::MeshPayloadDescriptor::product_data`,
-    /// PRODUCT_DATA), the second stream: a vec4 per vertex for a product
-    /// shader.
+    /// PRODUCT_DATA, `pipelines::PRODUCT_DATA_SLOT`): a vec4 per vertex for
+    /// a product shader.
     pub product_data: Option<wgpu::Buffer>,
+    /// A water channel's bed depth and its morph change
+    /// (`render_model::MeshPayloadDescriptor::water_bed`, WATER_BED,
+    /// `pipelines::WATER_BED_SLOT`).
+    pub water_bed: Option<wgpu::Buffer>,
     /// An animated instance's CPU-skinned vertices (SKINNED,
     /// `animated.rs`), or a static mesh instance's deformed payload
     /// (`apply.rs` `deformed_history`): what a pass writing motion reads as
@@ -245,6 +249,10 @@ impl GpuMesh {
                 crate::shaders::Features::PRODUCT_DATA,
                 self.product_data.is_some(),
             )
+            .with(
+                crate::shaders::Features::WATER_BED,
+                self.water_bed.is_some(),
+            )
             .with(crate::shaders::Features::SKINNED, self.skinned.is_some())
             .with(
                 crate::shaders::Features::PLANE_UVS,
@@ -276,14 +284,42 @@ impl GpuMesh {
         1 + u32::from(self.second_stream().is_some())
     }
 
-    /// The vertex stream bound after the interleaved one: tangents, a
-    /// morph's targets, or product data.
+    /// The vertex stream bound after the interleaved one: tangents or a
+    /// morph's targets.
     pub fn second_stream(&self) -> Option<wgpu::BufferSlice<'_>> {
         self.extra
             .as_ref()
             .map(VertexStream::slice)
             .or(self.morph.as_ref().map(|morph| morph.targets.slice(..)))
-            .or(self.product_data.as_ref().map(|data| data.slice(..)))
+    }
+
+    /// Whether it binds a stream beside the interleaved one, which the
+    /// static pool (`mesh_pool.rs`) does not hold.
+    pub fn has_further_streams(&self) -> bool {
+        self.second_stream().is_some()
+            || self.layer_weights.is_some()
+            || self.product_data.is_some()
+            || self.water_bed.is_some()
+    }
+
+    /// Bind its vertex streams at their slots (`pipelines::mesh_buffers`).
+    pub fn bind_streams(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.vertex_slice());
+        if let Some(second) = self.second_stream() {
+            pass.set_vertex_buffer(1, second);
+        }
+        if let Some(previous) = self.previous_stream() {
+            pass.set_vertex_buffer(self.previous_slot(), previous);
+        }
+        if let Some(weights) = self.layer_weights_stream() {
+            pass.set_vertex_buffer(crate::pipelines::LAYER_WEIGHTS_SLOT, weights);
+        }
+        if let Some(data) = &self.product_data {
+            pass.set_vertex_buffer(crate::pipelines::PRODUCT_DATA_SLOT, data.slice(..));
+        }
+        if let Some(bed) = &self.water_bed {
+            pass.set_vertex_buffer(crate::pipelines::WATER_BED_SLOT, bed.slice(..));
+        }
     }
 }
 

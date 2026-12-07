@@ -248,6 +248,7 @@ fn with_source(
         distance_field,
         morph,
         product_data,
+        water_bed,
     } = payload;
     MeshPayloadDescriptor {
         layout: layout.clone(),
@@ -263,6 +264,7 @@ fn with_source(
         distance_field: distance_field.clone(),
         morph: morph.clone(),
         product_data: product_data.clone(),
+        water_bed: water_bed.clone(),
     }
 }
 
@@ -623,6 +625,7 @@ mod tests {
             vertex_occlusion: false,
             morph: None,
             product_data: None,
+            water_bed: None,
         }
     }
 

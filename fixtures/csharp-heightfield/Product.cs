@@ -12,19 +12,23 @@ namespace CsharpHeightfield;
 /// <see cref="HeightfieldStreamer"/>, meshed and geomorphed by the Engine. The camera flies a
 /// circle by itself, holding its height above the ground with <c>Heightfield.Pick</c>. The ground
 /// draws with linear vertex colours, or with a two-layer terrain material blended by slope; the
-/// lake is its own unblended material.
+/// lake is the heightfield's water channel (#11478), a blended water material over its sandy bed.
 /// </summary>
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
     private const uint TileCells = 32;
     // 1 m cells within 48 m, 4 m within 400 m, 32 m within 4 km: tiles of 32 m, 128 m and 1 km.
     private static readonly HeightfieldRing[] Rings = [new(1, 48), new(4, 400), new(32, 4000)];
-    private const uint GroundIndex = 0, WaterIndex = 1;
+    private const uint GroundIndex = 0;
     private const int CommitsPerUpdate = 12;
     private const double FlightRadius = 1500, FlightSpeed = 40, FlightHeight = 45, LookDown = 14, PickFrom = 5000;
     private const double FieldOfView = 60, NearClip = .5, FarClip = 6000;
     private const float FogDensity = 1f / 5000, ContinentFogDensity = 1f / 60_000;
-    private static readonly Color FogColor = new(.62f, .7f, .8f, 1), WaterColor = new(.05f, .16f, .24f, 1);
+    private static readonly Color FogColor = new(.62f, .7f, .8f, 1);
+    // The lake's water: tinted from shallow to deep over its depth above the bed, with foam along the shore.
+    private static readonly Color WaterTint = new(1, 1, 1, .35f), Shallow = new(.18f, .55f, .5f, 1), Deep = new(.01f, .08f, .2f, 1);
+    private const float WaterRoughness = .08f, DepthScale = 1.8f, ShorelineWidth = .35f, FoamThreshold = .55f, WaveScale = 3;
+    private static readonly Vector2 FoamScroll = new(.03f, .02f), RipplesA = new(.04f, .03f), RipplesB = new(-.02f, .035f);
     private const float LayerContrast = 2, LayerTileCells = 4;
     // The continent (#9842 cost): a 390 km map sampled in metres, drawn at 1:1000 in the backdrop,
     // in rings of 31.25 m, 250 m and 1 km cells as CraftSurvive's horizon tiers (8 km, 64 km, the
@@ -92,7 +96,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine = context.Engine;
         Color one = new(1, 1, 1, 1);
         white = engine.Graphics.CreateMaterial(new MaterialRequest(one, default, 1, one, Vector3.Zero, 0, false));
-        water = engine.Graphics.CreateMaterial(new MaterialRequest(WaterColor, default, .15f, one, Vector3.Zero, 0, false));
+        water = engine.Graphics.CreateMaterial(new MaterialRequest(WaterTint, default, WaterRoughness, one, Vector3.Zero, 0, false,
+            MaterialAlphaMode.Blend, 0) with
+        {
+            Water = new MaterialWater(Shallow, Deep, DepthScale, ShorelineWidth, FoamThreshold, FoamScroll, RipplesA, RipplesB,
+                WaveScale, default, default),
+        });
         grassTexture = engine.Graphics.OpenResource(new("grass.png", TextureFilter.Linear, TextureWrap.Repeat)).Handle;
         rockTexture = engine.Graphics.OpenResource(new("rock.png", TextureFilter.Linear, TextureWrap.Repeat)).Handle;
         catalog = engine.AuthoredContent.AdmitCatalogPayload(Catalog());
@@ -119,19 +128,20 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         streamer?.Dispose();
         heightfield?.Dispose();
-        HeightfieldMaterial[] materials = [new(GroundIndex, layers ? layered : white), new(WaterIndex, water)];
+        HeightfieldMaterial[] materials = [new(GroundIndex, layers ? layered : white)];
         engine.CameraView.SetFog(new(FogMode.ExponentialSquared, FogColor, 0, 0, continent == 0 ? FogDensity : ContinentFogDensity));
         if (continent == 0)
         {
             engine.CameraView.ClearBackdrop(new(default));
             heightfield = engine.Heightfield.Create(new HeightfieldCreateRequest(TileCells, Rings, materials, RenderLayer.Scene,
-                Vector3.Zero, 1, HeightfieldFocus.Following(camera)));
+                Vector3.Zero, 1, HeightfieldFocus.Following(camera)) { Water = water });
         }
         else
         {
             engine.CameraView.SetBackdrop(new(default, default, default, Vector3.Zero, (float)BackdropScale));
             heightfield = engine.Heightfield.Create(new HeightfieldCreateRequest(continentTileCells, continent == 1 ? Tiers : Halving,
-                materials, RenderLayer.Backdrop, Vector3.Zero, (float)(1 / BackdropScale), HeightfieldFocus.Following(camera)));
+                materials, RenderLayer.Backdrop, Vector3.Zero, (float)(1 / BackdropScale), HeightfieldFocus.Following(camera))
+            { Water = water });
         }
 
         streamer = new HeightfieldStreamer(engine, heightfield, new Ground(layers, continent == 0 ? 1 : 25), CommitsPerUpdate);
@@ -246,7 +256,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         HeightfieldReadout readout = engine.Heightfield.Read(heightfield!);
         return FormattableString.Invariant(
-            $"continent={continent} settleS={settleSeconds:F1} focus={readout.FocusX:F1},{readout.FocusZ:F1} resident={readout.ResidentTiles} drawn={readout.DrawnTiles} pending={readout.PendingTiles} settled={readout.Settled} vertices={readout.Vertices} indices={readout.Indices} sampleMB={readout.SampleBytes / 1e6:F1} meshMB={readout.MeshBytes / 1e6:F1} meshedLast={readout.MeshedTiles} meshMsLast={readout.MeshMicroseconds / 1e3:F2} committed={streamer!.Committed} ignored={streamer.Ignored} inFlight={streamer.InFlight} sampleMs={streamer.SampleMilliseconds:F0} eye={eye.X:F0},{eye.Y:F0},{eye.Z:F0} layers={layers}");
+            $"continent={continent} settleS={settleSeconds:F1} focus={readout.FocusX:F1},{readout.FocusZ:F1} resident={readout.ResidentTiles} drawn={readout.DrawnTiles} pending={readout.PendingTiles} settled={readout.Settled} vertices={readout.Vertices} indices={readout.Indices} sampleMB={readout.SampleBytes / 1e6:F1} meshMB={readout.MeshBytes / 1e6:F1} meshedLast={readout.MeshedTiles} meshMsLast={readout.MeshMicroseconds / 1e3:F2} waterTiles={readout.WaterTiles} committed={streamer!.Committed} ignored={streamer.Ignored} inFlight={streamer.InFlight} sampleMs={streamer.SampleMilliseconds:F0} eye={eye.X:F0},{eye.Y:F0},{eye.Z:F0} layers={layers}");
     }
 
     [DebugCommand("heightfield.fly", Description = "1 flies the circle; 0 holds the camera where it is, looking outward.")]
@@ -524,7 +534,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
 /// <summary>
 /// The ground: broad hills, ridged ranges and metre-scale roughness from value noise, flooded
-/// below sea level. Pure and thread-safe, so the streamer samples tiles in parallel.
+/// below sea level: the water stands at sea level over every vertex below it and over the dry
+/// vertices beside them, so the drawn ground cuts its shore. Pure and thread-safe, so the
+/// streamer samples tiles in parallel.
 /// </summary>
 /// <param name="spread">How much wider the land's features are than the hills' (25 for the continent); heights grow by
 /// a tenth as much again.</param>
@@ -540,18 +552,25 @@ internal sealed class Ground(bool layers, double spread) : IHeightfieldSampler
 
     public void Sample(HeightfieldTileRequest tile, HeightfieldTileSamples samples)
     {
-        for (int j = -1; j <= (int)tile.TileCells + 1; j++)
-        for (int i = -1; i <= (int)tile.TileCells + 1; i++)
+        int last = (int)tile.TileCells + 1;
+        for (int j = -1; j <= last; j++)
+        for (int i = -1; i <= last; i++)
         {
-            double height = Lift(tile.SampleX(i), tile.SampleZ(j));
-            samples.SetHeight(i, j, (float)Math.Max(height, SeaLevel));
+            samples.SetHeight(i, j, (float)Lift(tile.SampleX(i), tile.SampleZ(j)));
+        }
+
+        // A vertex under the sea, or beside one, carries the water's level. Every tile vertex has its
+        // neighbours among the samples, so tiles agree along their edges.
+        for (int j = -1; j <= last; j++)
+        for (int i = -1; i <= last; i++)
+        {
+            if (Flooded(samples, i, j, last)) samples.SetWaterHeight(i, j, (float)SeaLevel);
         }
 
         for (int j = 0; j <= tile.TileCells; j++)
         for (int i = 0; i <= tile.TileCells; i++)
         {
-            double x = tile.SampleX(i), z = tile.SampleZ(j), height = Lift(x, z);
-            if (height < SeaLevel) samples.SetMaterial(i, j, 1);
+            double x = tile.SampleX(i), z = tile.SampleZ(j), height = samples.Height(i, j);
             double slope = Slope(x / spread, z / spread, Math.Max(tile.CellSize / spread, 1));
             float rocky = (float)Math.Clamp((slope - RockSlopeFrom) / (RockSlopeFull - RockSlopeFrom), 0, 1);
             if (layers)
@@ -567,7 +586,18 @@ internal sealed class Ground(bool layers, double spread) : IHeightfieldSampler
         }
     }
 
-    internal const double SeaLevelMetres = SeaLevel;
+    /// <summary>Whether sample (i, j) or a sample beside it lies under the sea.</summary>
+    private static bool Flooded(HeightfieldTileSamples samples, int i, int j, int last)
+    {
+        for (int dj = -1; dj <= 1; dj++)
+        for (int di = -1; di <= 1; di++)
+        {
+            int x = i + di, z = j + dj;
+            if (x >= -1 && x <= last && z >= -1 && z <= last && samples.Height(x, z) < SeaLevel) return true;
+        }
+
+        return false;
+    }
 
     /// <summary>The hills' land at a place, in metres (spread 1).</summary>
     internal static double Lift1(double x, double z) => Height(x, z);

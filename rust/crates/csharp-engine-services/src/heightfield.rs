@@ -41,6 +41,8 @@ struct RetainedHeightfield {
     tiles: HeightfieldTiles,
     /// Material index → (material handle, catalog id).
     materials: BTreeMap<u32, (u64, String)>,
+    /// The water channel's material (handle, catalog id); none without one.
+    water: Option<(u64, String)>,
     layer: RenderLayer,
     shadow_casting: ShadowCasting,
     /// The spatial session the anchor resolves in (0: none, `origin` as given).
@@ -252,11 +254,20 @@ impl RuntimeHeightfieldBridge {
         }
         let appearance = self.appearance_mut()?;
         let mut materials = BTreeMap::new();
-        for binding in bindings {
-            match appearance.hold_for_engine_surface(binding.material.value, true) {
-                Ok(id) => {
-                    materials.insert(binding.index, (binding.material.value, id));
-                }
+        let water_material = request.water.material.value;
+        let held = bindings
+            .iter()
+            .map(|binding| (Some(binding.index), binding.material.value))
+            .chain((water_material != 0).then_some((None, water_material)));
+        let mut water = None;
+        for (index, material) in held {
+            match appearance.hold_for_engine_surface(material, true) {
+                Ok(id) => match index {
+                    Some(index) => {
+                        materials.insert(index, (material, id));
+                    }
+                    None => water = Some((material, id)),
+                },
                 Err(error) => {
                     for (handle, _) in materials.values() {
                         let _ = appearance.hold_for_engine_surface(*handle, false);
@@ -272,6 +283,7 @@ impl RuntimeHeightfieldBridge {
         let mut retained = RetainedHeightfield {
             tiles: HeightfieldTiles::new(layout),
             materials,
+            water,
             layer,
             shadow_casting,
             session: session.value,
@@ -311,7 +323,7 @@ impl RuntimeHeightfieldBridge {
         staged.early.extend(removals.early);
         push_frame(&mut staged.frames, removals.late)?;
         let appearance = self.appearance_mut()?;
-        for (material, _) in retained.materials.values() {
+        for (material, _) in retained.materials.values().chain(&retained.water) {
             appearance.hold_for_engine_surface(*material, false)?;
         }
         Ok(())
@@ -395,7 +407,26 @@ impl RuntimeHeightfieldBridge {
                 "heightfield materials",
             )?
         };
+        let water_heights = unsafe {
+            borrowed_slice(
+                request.water_heights,
+                request.water_heights_len,
+                "heightfield water heights",
+            )?
+        };
+        let water_data = unsafe {
+            borrowed_slice(
+                request.water_data,
+                request.water_data_len,
+                "heightfield water data",
+            )?
+        };
         let retained = self.retained(request.heightfield)?;
+        if !water_heights.is_empty() && retained.water.is_none() {
+            return Err(refused(
+                "the tile has water heights, but the heightfield was made without water",
+            ));
+        }
         let rings = retained.tiles.layout().rings.len();
         let ring = u8::try_from(request.ring)
             .ok()
@@ -415,6 +446,9 @@ impl RuntimeHeightfieldBridge {
                 .then(|| colors.iter().map(|c| [c.r, c.g, c.b, c.a]).collect()),
             layer_weights: (!weights.is_empty()).then(|| weights.to_vec()),
             materials: (!materials.is_empty()).then(|| materials.to_vec()),
+            water_heights: (!water_heights.is_empty()).then(|| water_heights.to_vec()),
+            water_data: (!water_data.is_empty())
+                .then(|| water_data.iter().map(|v| [v.x, v.y, v.z, v.w]).collect()),
         };
         samples
             .validate(retained.tiles.layout())
@@ -555,6 +589,7 @@ impl RuntimeHeightfieldBridge {
                 removals.extend(projector.remove_tile(*handle, key));
             }
             let materials = retained.materials();
+            let water = retained.water.as_ref().map(|(_, id)| id.as_str());
             for key in changes.meshed {
                 let origin = retained.tiles.layout().origin(key);
                 match retained.tiles.mesh_of(key) {
@@ -566,6 +601,7 @@ impl RuntimeHeightfieldBridge {
                                 origin,
                                 mesh,
                                 &materials,
+                                water,
                                 retained.tiles.is_drawn(key),
                             )
                             .map_err(failed)?,
@@ -625,6 +661,7 @@ fn readout(retained: &RetainedHeightfield) -> NativeHeightfieldReadout {
         mesh_bytes: footprint.mesh_bytes,
         mesh_microseconds: tiles.mesh_microseconds,
         meshed_tiles: tiles.meshed_tiles,
+        water_tiles: tiles.drawn_water() as u32,
     }
 }
 
@@ -662,8 +699,11 @@ fn samples_refusal(error: TileSamplesError) -> CsharpEngineServicesError {
         TileSamplesError::HeightCount { expected, actual } => {
             format!("a tile has {expected} heights (tile cells + 3, squared), not {actual}")
         }
+        TileSamplesError::WaterHeightCount { expected, actual } => format!(
+            "a tile has {expected} water heights (tile cells + 3, squared) or none, not {actual}"
+        ),
         TileSamplesError::StreamCount { expected, actual } => format!(
-            "a tile's colours, materials and 32-layer weight rows number {expected} (tile cells + 1, squared), not {actual}"
+            "a tile's colours, materials, water data and 32-layer weight rows number {expected} (tile cells + 1, squared), not {actual}"
         ),
         TileSamplesError::Value => {
             "heights are finite or NaN, colours and weights 0 to 1".to_owned()
