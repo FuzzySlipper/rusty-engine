@@ -227,7 +227,8 @@ impl SolverJoint {
     }
 
     /// Drive the joint with `motor`, or stop driving it. An unchanged motor
-    /// leaves the bodies asleep.
+    /// leaves the bodies asleep, and so does a new target alone for a motor
+    /// without stiffness, which pulls toward no target.
     pub(crate) fn set_motor(
         &mut self,
         motor: Option<DynamicsJointMotor>,
@@ -241,10 +242,16 @@ impl SolverJoint {
             });
         }
         match (motor, &mut self.motor) {
-            (Some(motor), Some((current, _))) if *current == motor => {}
             (Some(motor), Some((current, handle))) => {
-                if let Some(joint) = world.impulse_joints.get_mut(*handle, true) {
-                    motor.apply(&mut joint.data);
+                let target = if motor.stiffness == 0.0 {
+                    current.target
+                } else {
+                    motor.target
+                };
+                if (DynamicsJointMotor { target, ..motor }) != *current {
+                    if let Some(joint) = world.impulse_joints.get_mut(*handle, true) {
+                        motor.apply(&mut joint.data);
+                    }
                 }
                 *current = motor;
             }

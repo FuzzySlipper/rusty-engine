@@ -846,6 +846,72 @@ mod tests {
         assert!(hips < 0.5, "the hips are still {hips} m up");
     }
 
+    /// A fallen figure under damping-only drives sleeps while the pose it
+    /// is driven toward keeps moving, and a real drive change wakes it.
+    #[test]
+    fn a_damping_driven_figure_sleeps_on_the_floor_and_wakes_when_its_drive_changes() {
+        let (bones, links, rest) = figure();
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        solver.bind_environment(&floor());
+        let spawn = RagdollSpawn {
+            rest: rest.clone(),
+            current: rest.clone(),
+            previous: None,
+        };
+        solver
+            .insert_ragdoll(&bones, &links, material(), &spawn)
+            .unwrap();
+        let damping = vec![
+            RagdollDrive {
+                stiffness: 0.0,
+                damping: 5.0,
+                max_torque: 50.0,
+            };
+            links.len()
+        ];
+        let sleeping = |solver: &DynamicsSolver| {
+            bones
+                .iter()
+                .all(|bone| solver.body(bone.body).unwrap().sleeping)
+        };
+        let ticks = 60 * 8;
+        let mut resting_after = None;
+        for tick in 0..ticks {
+            // The pose still plays: every bone turns a little each step.
+            let turn = Rotation::from_rotation_z(0.01 * tick as f64);
+            let target = rest
+                .iter()
+                .map(|bone| DynamicsPlacement {
+                    rotation: (turn * Rotation::from_array(bone.rotation)).to_array(),
+                    ..*bone
+                })
+                .collect::<Vec<_>>();
+            solver
+                .drive_ragdoll(&bones, &links, &damping, &target, false)
+                .unwrap();
+            solver.step(TICK, 1, &[]).unwrap();
+            if sleeping(&solver) {
+                resting_after = Some(tick);
+                break;
+            }
+        }
+        resting_after.expect("the damped figure comes to rest");
+
+        let stiff = vec![
+            RagdollDrive {
+                stiffness: 400.0,
+                damping: 5.0,
+                max_torque: 50.0,
+            };
+            links.len()
+        ];
+        solver
+            .drive_ragdoll(&bones, &links, &stiff, &rest, false)
+            .unwrap();
+        solver.step(TICK, 1, &[]).unwrap();
+        assert!(!sleeping(&solver), "a changed drive left it asleep");
+    }
+
     #[test]
     fn spawned_bodies_carry_the_pose_velocity_and_the_joint_frames_meet() {
         let (bones, links, rest) = figure();
