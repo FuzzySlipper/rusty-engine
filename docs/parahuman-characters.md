@@ -85,8 +85,8 @@ always do. With 0 it draws in its skin tone alone.
 
 **Wardrobe.** A recipe's wardrobe (boots, pauldrons, bracers, a belt, a
 helmet or hair, from the bundle's wardrobe catalog) is fitted to the body
-and drawn as part of it: each piece is a further primitive of the body's
-mesh, skinned to the joint it rides, so the clips that move the body move
+and drawn as part of it: each piece is a primitive of the body's GLB,
+skinned to the joint it rides, so the clips that move the body move
 its pieces. The fit is Asset Studio's, on the body's own rest. Boots are
 scaled to their fit's height, width and length, stood on the ground, and
 moved so their ankle and cuff meet rings sampled on the leg; they ride the
@@ -120,6 +120,35 @@ to `SoftBodies`, and never bake it. No bundle carries one yet.
 own resource: bodies are not cached, and creating one is a step of
 product setup, not of an update.
 
+## Faces
+
+A `Medium` body carries the bundle's eight facial expressions as morph
+targets of its skin: `blink_L`, `blink_R`, `mouth_open`, `mouth_oh`,
+`mouth_smile`, `mouth_frown`, `brow_up` and `brow_furrow`, built on the
+body's own face and turned with it into the clip pack's rest. A dark
+mouth interior, skinned to the head, closes the throat behind the lips. A
+`Low` body has neither. `Animation.ReadMorphTargets(body.Mesh)` names the
+targets and `Animation.SetMorphWeights` sets them
+([skeleton poses](skeleton-poses.md#morph-targets)).
+
+`Characters.SetPortrait` lets the Engine play them on an animation
+instance of the body, on presentation time, as each call settles:
+
+```csharp
+engine.Characters.SetPortrait(new(instance, CharacterMood.Happy,
+    new CharacterExpression(BrowFurrow: .2f), speechLevel, AutoBlink: true));
+```
+
+The portrait holds its mood's expression (`Neutral`, `Happy`, `Stern`,
+`Surprised`, `Angry`, `Wink`) with `Expression`'s weights added, each up
+to 1. With `AutoBlink` it blinks every two to five seconds, sometimes
+twice. `SpeechLevel`, from 0 (silent) to 1, opens and rounds its mouth in
+syllables, as from a voice's level or a typewriter; the product sets it
+again as the level changes. Setting a portrait again keeps its blink
+timing. Its weights replace the instance's own for the eight expressions,
+and `ClearPortrait` hands them back. An instance whose mesh has none of
+the expressions is refused with `CSHARP_CHARACTERS_PORTRAIT`.
+
 ## Cost
 
 Measured on den-agents (CPU, one body, a full export), as the body is
@@ -132,7 +161,9 @@ built before admission:
 | 256² texture, composited and encoded | 2–5 ms | 2–5 ms |
 | GLB written | 0.1 ms, 152 KB | 0.3 ms, 976 KB |
 
-Fitting a wardrobe adds 5–25 ms to a body. A worn piece's texture is
+A `Medium` body's face adds 0.25 ms to assembly, 0.2 ms to the rest fit,
+and 0.2 ms and 120 KB to the GLB (about 7,000 moved vertex deltas over its
+eight targets). Fitting a wardrobe adds 5–25 ms to a body. A worn piece's texture is
 re-encoded as an RGBA PNG once per bundle, in 1–6 ms for 512² to 1024².
 
 Admission then imports the GLB as any animated mesh. In
@@ -143,9 +174,15 @@ with their textures kept). Drawn at 1080p on an RX 9070 XT (RADV),
 unshadowed, the twelve cost 0.18–0.23 ms of the world pass at `Low` and
 0.23–0.30 ms at `Medium`; bare, they cost 0.08 ms and 0.12 ms.
 
+A face's eight weights, all changed every frame on every body
+(`splat_crowd --morph` with a `Medium` body walking, 1080p, RX 9070 XT),
+add 0.003 ms to the skinning pass for one body, 0.004 ms for 12 and 0.01 ms
+for 48, and nothing measurable to the world pass. Sending and evaluating
+the weights adds 0.1 ms of CPU a frame for 12 bodies and 0.2 ms for 48.
+
 ## Not yet
 
-Bodies carry no facial blendshapes and no eyes; the portrait controller
-and gaze are not driven. The garment catalog's textures (tunics, trousers,
+Bodies have no eyes, so a portrait's gaze and eye darts are not played
+(Asset Studio #11511). The garment catalog's textures (tunics, trousers,
 cuirasses) are not drawn: a bundle carries no garment meshes to draw them
 on. A body is created on the calling lane, not deferred.

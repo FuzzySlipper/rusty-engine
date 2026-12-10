@@ -984,6 +984,7 @@ fn pose_controls_reach_a_world_target_and_read_as_drawn() {
             }],
             layers: Vec::new(),
             cuts: Vec::new(),
+            morph_weights: Default::default(),
         },
     };
 
@@ -1063,6 +1064,7 @@ fn an_evaluated_pose_carries_each_ik_chains_target_and_shortfall() {
             overrides: Vec::new(),
             layers: Vec::new(),
             cuts: Vec::new(),
+            morph_weights: Default::default(),
         },
     };
     let chains = |harness: &mut Harness| {
@@ -1124,6 +1126,7 @@ fn inspection_draws_the_joint_chain_and_ik_reach_of_an_instance() {
                 overrides: Vec::new(),
                 layers: Vec::new(),
                 cuts: Vec::new(),
+                morph_weights: Default::default(),
             },
         },
     ]);

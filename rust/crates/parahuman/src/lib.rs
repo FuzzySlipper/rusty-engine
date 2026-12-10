@@ -37,5 +37,5 @@ pub use glb::{worn_material_pieces, write_body_glb, BodySurface};
 pub use morph::{BodyMeshData, FaceLandmarks};
 pub use portrait::{PortraitAnimController, PortraitFrame, PortraitMood};
 pub use recipe::{generate_npc, CharacterRecipe, FaceLayerSelection, Gender, Lod, NpcArchetype};
-pub use rest::{fit_rest, FittedRig, TargetJoint};
+pub use rest::{fit_rest, Face, FacePart, FittedRig, TargetJoint};
 pub use wardrobe::{Side, WardrobePiece, Worn, WornPart};

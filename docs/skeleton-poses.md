@@ -168,6 +168,38 @@ overrides put them, so a twist joint between the lower arm and the hand
 leaves the hand on its target. The `AnimationPoseRequest` constructor without
 twists sends none.
 
+## Morph targets
+
+An animated GLB's skinned primitives may carry glTF morph targets
+(`targets[i].POSITION`). `ReadMorphTargets` names them in the order
+`SetMorphWeights` weighs them: each mesh's `extras.targetNames`, or a
+target's index in its mesh where it has none. Targets of different meshes
+with the same name share one weight.
+
+```csharp
+ReadOnlySpan<AnimationMorphTarget> targets = engine.Animation.ReadMorphTargets(bodyResource).Span;
+float[] weights = new float[targets.Length];
+for (int i = 0; i < targets.Length; i++)
+{
+    if (targets[i].Name == "mouth_open") weights[i] = .6f;
+}
+engine.Animation.SetMorphWeights(new(instance, weights));
+```
+
+Each weight runs from 0 (at rest) to 1 (the target's whole delta); a weight
+outside that range is clamped to it, NaN is 0, and a target past the end of
+the list stays at rest. The weights replace the instance's previous ones
+and are retained: like `SetPose`, they are sent only when they change, they
+are part of the pose the Engine evaluates, so snapshots and captures draw
+them, and a replaced instance starts at rest. The targets move each vertex
+before it is skinned, on the GPU skinning pass or the CPU fallback, and
+the joints' culling bounds grow by each vertex's reach so a moved vertex is
+never culled.
+
+Morph targets move positions only: normals keep their rest direction, which
+suits small expressions. A primitive without a skin draws at rest, and a
+clip's weight channels are not played.
+
 ## Writing and reading
 
 `SetPose` replaces the instance's whole set of controls. Write it every update

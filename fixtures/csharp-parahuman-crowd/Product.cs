@@ -10,7 +10,8 @@ namespace CsharpParahumanCrowd;
 /// <summary>
 /// Twelve seeded parahuman characters from one bundle, walking in a grid.
 /// Each body is created fitted to the clip pack's rest, associated by joint
-/// names, and its hips travel fitted to its own height.
+/// names, and its hips travel fitted to its own height. A portrait is one
+/// <c>Medium</c> body, close up, whose face the Engine plays.
 /// </summary>
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
@@ -24,6 +25,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const float FloorHalfSize = 12, FloorThickness = .2f;
     private const ulong FirstSeed = 1;
     private const uint DefaultTextureSize = 256;
+    /// <summary>A portrait's camera: in front of the face, how far below the top of the head it looks, and its field of view.</summary>
+    private const float PortraitDistance = .6f, PortraitEyeDrop = .12f, PortraitFieldOfView = 30;
+    private static readonly Vector3 CrowdEye = new(0, 1.7f, 6.5f), CrowdTarget = new(0, 1, 0);
     /// <summary>Each character walks a little faster or slower than the last, so their steps fall apart.</summary>
     private const float SpeedSpread = .08f;
     private static readonly NpcArchetype[] Archetypes = [NpcArchetype.Townsfolk, NpcArchetype.Guard, NpcArchetype.Adventurer, NpcArchetype.Noble];
@@ -36,6 +40,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly Light sun, sky;
     private readonly List<Walker> walkers = [];
     private string lastBuild = "none";
+    private CharacterPortraitRequest? portrait;
 
     private sealed record Walker(ulong Seed, CharacterBody Body, Appearance Appearance, Transform Placement)
     {
@@ -45,9 +50,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public Product(ProductCreateContext context)
     {
         engine = context.Engine;
-        CameraQueries.TryLookAtPose(new(0, 1.7f, 6.5f), new(0, 1, 0), 0, out CameraPose cameraPose);
-        camera = engine.CameraView.CreateCamera(new(cameraPose, CameraBasisMode.Derived, default,
-            new(CameraProjectionKind.Perspective, 50, 0, .05f, 100), CameraViewports.Full));
+        camera = engine.CameraView.CreateCamera(View(CrowdEye, CrowdTarget, 50));
         engine.CameraView.SetActiveCamera(camera);
         sun = engine.Graphics.CreateLight(new(SunId, false, 0, new(LightKind.Directional, new(1, .95f, .85f), 3, true, Vector3.Zero, Vector3.Normalize(new(.5f, -.8f, -.4f)), false, 0, 0, 0, 0, LightShadowIntent.Requested)));
         sky = engine.Graphics.CreateLight(new(SkyId, false, 0, LightDescriptor.Hemisphere(new(.55f, .7f, 1), new(.3f, .3f, .25f), .6f)));
@@ -59,10 +62,18 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Build(FirstSeed, DefaultTextureSize, false);
     }
 
+    private static CameraDescriptor View(Vector3 eye, Vector3 target, float fieldOfView)
+    {
+        CameraQueries.TryLookAtPose(eye, target, 0, out CameraPose pose);
+        return new(pose, CameraBasisMode.Derived, default,
+            new(CameraProjectionKind.Perspective, fieldOfView, 0, .05f, 100), CameraViewports.Full);
+    }
+
     [DebugCommand("crowd.build")]
     public string Build(ulong seed, uint textureSize, bool medium)
     {
         Clear();
+        engine.CameraView.UpdateCamera(new(camera, View(CrowdEye, CrowdTarget, 50)));
         var watch = Stopwatch.StartNew();
         for (int index = 0; index < Columns * Rows; index++)
         {
@@ -92,6 +103,45 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Inspect();
     }
 
+    /// <summary>
+    /// One <c>Medium</c> body standing in the clip pack's rest, close up, its face played as a
+    /// portrait in <paramref name="mood"/>, talking at <paramref name="speech"/>
+    /// (0 silent to 1).
+    /// </summary>
+    [DebugCommand("crowd.portrait")]
+    public string Portrait(ulong seed, uint textureSize, string mood, float speech)
+    {
+        Clear();
+        byte[] recipe = engine.Characters.GenerateRecipe(new(bundle, seed, NpcArchetype.Townsfolk, CharacterGender.Seeded)).ToArray();
+        var watch = Stopwatch.StartNew();
+        CharacterBody body = engine.Characters.CreateBody(new(bundle, recipe, CharacterLod.Medium, pack, textureSize, false));
+        double createMs = watch.Elapsed.TotalMilliseconds;
+        engine.Animation.AssociateAnimationClipPackByJointNames(new(body.Mesh, pack, Producer, License));
+        Appearance appearance = engine.Animation.CreateAnimatedMeshAppearance(new(body.Mesh));
+        walkers.Add(new(seed, body, appearance, new(Vector3.Zero, Quaternion.Identity, Vector3.One)));
+        Publish();
+        Walker walker = walkers[0];
+        walker.Instance = engine.Animation.CreateInstance(new(appearance, FirstCharacterId));
+        float eyeHeight = body.Height - PortraitEyeDrop;
+        engine.CameraView.UpdateCamera(new(camera, View(new(0, eyeHeight, PortraitDistance), new(0, eyeHeight, 0), PortraitFieldOfView)));
+        portrait = new(walker.Instance, Enum.Parse<CharacterMood>(mood, ignoreCase: true), default, speech, true);
+        engine.Characters.SetPortrait(portrait.Value);
+        string[] targets = [.. engine.Animation.ReadMorphTargets(body.Mesh).ToArray().Select(target => target.Name)];
+        lastBuild = string.Create(CultureInfo.InvariantCulture,
+            $"portrait seed {seed}, texture {textureSize}, {portrait.Value.Mood}, speech {speech:F2}: {createMs:F1} ms; targets {string.Join(' ', targets)}");
+        return Inspect();
+    }
+
+    /// <summary>The portrait's speech level, 0 silent to 1.</summary>
+    [DebugCommand("crowd.speech")]
+    public string Speech(float level)
+    {
+        if (portrait is not { } shown) return "no portrait";
+        portrait = shown with { SpeechLevel = level };
+        engine.Characters.SetPortrait(portrait.Value);
+        return string.Create(CultureInfo.InvariantCulture, $"speech {level:F2}");
+    }
+
     [DebugCommand("crowd.inspect")]
     public string Inspect()
     {
@@ -119,6 +169,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private void Clear()
     {
+        portrait = null;
         foreach (Walker walker in walkers) walker.Instance?.Dispose();
         List<Walker> gone = [.. walkers];
         walkers.Clear();

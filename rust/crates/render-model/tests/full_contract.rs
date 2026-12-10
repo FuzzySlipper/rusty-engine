@@ -322,6 +322,7 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
                     end: Some(1),
                     straightened: true,
                 }],
+                morph_weights: Default::default(),
             },
         },
         RenderDiff::CreateSprite {

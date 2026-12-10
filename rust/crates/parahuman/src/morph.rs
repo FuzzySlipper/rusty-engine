@@ -82,6 +82,19 @@ fn push_bipolar(out: &mut Vec<(String, f32)>, decr: &str, incr: &str, signed: f3
     }
 }
 
+/// The front-most (largest z) vertex within 1 cm of the midline whose
+/// height is between `low` and `high`.
+fn front_on_midline(positions: &[f32], low: f32, high: f32) -> Option<[f32; 3]> {
+    const MIDLINE: f32 = 0.01;
+    positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|p| p[0].abs() < MIDLINE && p[1] > low && p[1] < high)
+        .max_by(|a, b| a[2].total_cmp(&b[2]))
+        .copied()
+}
+
 fn centroid_of(pos: &[f32], indices: &[usize]) -> [f32; 3] {
     if indices.is_empty() {
         return [0.0; 3];
@@ -385,14 +398,19 @@ pub fn evaluate_morph(
         .get("jaw")
         .map(|ids| centroid_of(&skin_positions, ids))
         .unwrap_or([0.0, cur_max[1] - 0.21, 0.02]);
+    let eye_l = measure_eye(&skin_positions, &mesh.eye_l, scale_xyz[1]);
+    let eye_r = measure_eye(&skin_positions, &mesh.eye_r, scale_xyz[1]);
+    // Asset Studio's exports name no nose tip: it is the face's front-most
+    // point on the midline between the jaw and the eyes.
     let nose_tip = mesh
         .landmarks
         .get("noseTip")
         .map(|ids| centroid_of(&skin_positions, ids))
+        .or_else(|| {
+            let eyes_y = 0.5 * (eye_l.center[1] + eye_r.center[1]);
+            front_on_midline(&skin_positions, jaw[1], eyes_y)
+        })
         .unwrap_or([0.0, cur_max[1] - 0.13, 0.04]);
-
-    let eye_l = measure_eye(&skin_positions, &mesh.eye_l, scale_xyz[1]);
-    let eye_r = measure_eye(&skin_positions, &mesh.eye_r, scale_xyz[1]);
 
     // Measure head bounding dimensions above jaw for wardrobe hair/helmet fitting
     let mut hx = [f32::INFINITY, f32::NEG_INFINITY];
@@ -575,4 +593,22 @@ pub fn compute_smooth_normals(positions: &[f32], indices: &[u32]) -> Vec<f32> {
         }
     }
     normals
+}
+
+#[cfg(test)]
+mod nose_tests {
+    use super::front_on_midline;
+
+    #[test]
+    fn the_nose_tip_is_the_front_most_midline_point_between_jaw_and_eyes() {
+        let face = [
+            0.0, 1.60, 0.17, // nose tip
+            0.0, 1.57, 0.16, // lips
+            0.0, 1.68, 0.18, // a brow above the eyes
+            0.03, 1.60, 0.19, // a cheek off the midline
+            0.0, 1.50, 0.20, // a chin below the jaw
+        ];
+        assert_eq!(front_on_midline(&face, 1.53, 1.64), Some([0.0, 1.60, 0.17]));
+        assert_eq!(front_on_midline(&face, 1.70, 1.80), None);
+    }
 }

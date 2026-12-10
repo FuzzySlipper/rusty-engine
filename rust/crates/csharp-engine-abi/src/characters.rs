@@ -6,12 +6,17 @@
 //! keeps its own, and creates each body as an animated mesh resource fitted
 //! to the rest of a clip pack, which the product then associates by joint
 //! names and places as any animated mesh.
+//!
+//! A `Medium` body carries the bundle's eight facial expressions as morph
+//! targets. A portrait lets the Engine play them on an animation instance
+//! of the body: it blinks on its own and moves its mouth to a speech level,
+//! over a mood and base expression the product sets.
 
 use std::ffi::c_void;
 
 use crate::{
-    NativeByteResult, NativeByteSlice, NativeOperationErrorReceipt, NativeRenderResourceHandle,
-    NativeUtf8Slice,
+    NativeAnimationInstanceHandle, NativeByteResult, NativeByteSlice, NativeOperationErrorReceipt,
+    NativeRenderResourceHandle, NativeUtf8Slice,
 };
 
 /// A bundle the Engine read from product content.
@@ -132,6 +137,65 @@ pub type NativeCreateCharacterBody = unsafe extern "C" fn(
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+/// A portrait's mood: a base expression it holds while it blinks and
+/// talks.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeCharacterMood {
+    #[default]
+    Neutral = 0,
+    Happy = 1,
+    Stern = 2,
+    Surprised = 3,
+    Angry = 4,
+    Wink = 5,
+}
+
+/// The weight of each of a body's facial expressions, from 0 to 1: its
+/// morph targets `blink_L`, `blink_R`, `mouth_open`, `mouth_oh`,
+/// `mouth_smile`, `mouth_frown`, `brow_up` and `brow_furrow`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeCharacterExpression {
+    pub blink_left: f32,
+    pub blink_right: f32,
+    pub mouth_open: f32,
+    pub mouth_oh: f32,
+    pub mouth_smile: f32,
+    pub mouth_frown: f32,
+    pub brow_up: f32,
+    pub brow_furrow: f32,
+}
+
+/// A portrait the Engine plays on an animation instance of a `Medium`
+/// body, on presentation time: its mood's expression with `expression`
+/// added (each weight up to 1), blinks when `auto_blink`, and its mouth
+/// moving with `speech_level` (0 silent to 1 loud, as from a voice's level
+/// or a typewriter). Setting it again changes these and keeps its blink
+/// timing; its weights replace the instance's own for those eight targets.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCharacterPortraitRequest {
+    pub instance: NativeAnimationInstanceHandle,
+    pub mood: NativeCharacterMood,
+    pub expression: NativeCharacterExpression,
+    pub speech_level: f32,
+    pub auto_blink: bool,
+}
+
+pub type NativeSetCharacterPortrait = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCharacterPortraitRequest,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+/// Stops an instance's portrait; its expressions return to its own morph
+/// weights.
+pub type NativeClearCharacterPortrait = unsafe extern "C" fn(
+    *mut c_void,
+    NativeAnimationInstanceHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+
 /// The `Characters` service family.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -141,4 +205,6 @@ pub struct NativeCharactersApi {
     pub close_bundle: NativeCloseCharacterBundle,
     pub generate_recipe: NativeGenerateCharacterRecipe,
     pub create_body: NativeCreateCharacterBody,
+    pub set_portrait: NativeSetCharacterPortrait,
+    pub clear_portrait: NativeClearCharacterPortrait,
 }

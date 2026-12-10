@@ -6,7 +6,8 @@
 // same rest data into the same arena buffers, each a job of whole
 // workgroups. A cut's
 // piece draws copies of its triangles' vertices after the primitive's own,
-// each skinned by the piece's palette set.
+// each skinned by the piece's palette set. A primitive with morph targets
+// moves each vertex by its targets' weighted deltas first.
 
 struct SkinParams {
     // x: the dispatch's first workgroup in the frame's table; y: threads per
@@ -19,13 +20,16 @@ struct SkinParams {
 
 // A job (`JOB_WORDS` words in `table`): its output vertices; the
 // primitive's own vertices, after which the copies come; its first palette
-// joint; joints per palette set; its first vertex in `output`; its first
-// in `output_extra` (when it writes the extra stream); its first copy in
-// `table`; flags (1: write the extra stream, 2: skin its tangents); its
-// first workgroup in the frame.
-const JOB_WORDS: u32 = 9u;
+// row in `palettes`; joints per palette set; its first vertex in `output`;
+// its first in `output_extra` (when it writes the extra stream); its first
+// copy in `table`; flags (1: write the extra stream, 2: skin its tangents,
+// 4: move by morph targets); its first workgroup in the frame; where its
+// vertices' morph ranges start in `skin`; its first weight row in
+// `palettes`.
+const JOB_WORDS: u32 = 11u;
 
-// Each joint's matrix, rows 0 to 2 (the fourth is 0, 0, 0, 1).
+// Each joint's matrix, rows 0 to 2 (the fourth is 0, 0, 0, 1); a job's
+// morph target weights, four to a row.
 @group(0) @binding(0) var<storage, read> palettes: array<vec4<f32>>;
 // The jobs, then each workgroup's job, then each copy's source vertex and
 // palette set.
@@ -36,6 +40,8 @@ const JOB_WORDS: u32 = 9u;
 // position, normal, uv, colour).
 @group(1) @binding(0) var<storage, read> source: array<f32>;
 // Per vertex: joints 0 and 1, 2 and 3 (16 bits each), then four weights.
+// With morph targets, after them: per vertex and one more, where its
+// deltas start, each delta four words (its target, then x, y and z).
 @group(1) @binding(1) var<storage, read> skin: array<u32>;
 // The extra stream at rest (6 floats: tangent xyz and handedness, uv1).
 @group(1) @binding(2) var<storage, read> source_extra: array<f32>;
@@ -93,14 +99,14 @@ fn cs_skin(
         vertex = table[copy];
         palette_set = table[copy + 1u];
     }
-    let first = table[job + 2u] + palette_set * joints;
+    let first = table[job + 2u] + palette_set * joints * 3u;
     var rows = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     for (var influence = 0u; influence < 4u; influence += 1u) {
         let weight = bitcast<f32>(skin[vertex * SKIN_WORDS + 2u + influence]);
         let packed = skin[vertex * SKIN_WORDS + influence / 2u];
         let joint = (packed >> (16u * (influence % 2u))) & 0xffffu;
         if weight > 0.0 && joint < joints {
-            let at = (first + joint) * 3u;
+            let at = first + joint * 3u;
             rows[0] += palettes[at] * weight;
             rows[1] += palettes[at + 1u] * weight;
             rows[2] += palettes[at + 2u] * weight;
@@ -108,7 +114,20 @@ fn cs_skin(
     }
     let read_at = vertex * VERTEX_FLOATS;
     let write_at = (table[job + 4u] + index) * VERTEX_FLOATS;
-    let position = vec3<f32>(source[read_at], source[read_at + 1u], source[read_at + 2u]);
+    var position = vec3<f32>(source[read_at], source[read_at + 1u], source[read_at + 2u]);
+    if (flags & 4u) != 0u {
+        let range = table[job + 9u] + vertex;
+        let weights = table[job + 10u];
+        for (var at = skin[range]; at < skin[range + 1u]; at += 4u) {
+            let morph = skin[at];
+            let weight = palettes[weights + morph / 4u][morph % 4u];
+            position += weight * vec3<f32>(
+                bitcast<f32>(skin[at + 1u]),
+                bitcast<f32>(skin[at + 2u]),
+                bitcast<f32>(skin[at + 3u]),
+            );
+        }
+    }
     let placed = rotate(rows, position) + vec3<f32>(rows[0].w, rows[1].w, rows[2].w);
     let normal = normalize_or(
         rotate(rows, vec3<f32>(source[read_at + 3u], source[read_at + 4u], source[read_at + 5u])),

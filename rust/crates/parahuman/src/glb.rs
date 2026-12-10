@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::bone_map::QuantizedSkinning;
 use crate::morph::BodyMeshData;
-use crate::rest::FittedRig;
+use crate::rest::{Face, FittedRig};
 use crate::wardrobe::{WardrobePiece, Worn};
 
 const ARRAY_BUFFER: u32 = 34962;
@@ -16,6 +16,8 @@ const UNSIGNED_INT: u32 = 5125;
 const NEAREST: u32 = 9728;
 const LINEAR: u32 = 9729;
 const CLAMP_TO_EDGE: u32 = 33071;
+/// The mouth interior's matte dark red, linear.
+const MOUTH_COLOR: [f32; 4] = [0.035, 0.008, 0.008, 1.0];
 
 /// The body's surface: a PNG drawn on its canonical UVs, or one colour.
 pub enum BodySurface<'a> {
@@ -37,11 +39,15 @@ pub fn worn_material_pieces(worn: &Worn) -> Vec<usize> {
 
 /// Writes `body` and its `worn` wardrobe (re-posed into `rig`'s rest),
 /// skinned by `skinning` to `rig`, as GLB bytes: the joints as nodes under
-/// their parents with the root at the scene's top, then one `body` node
-/// holding the skinned mesh, the body's primitive first and then one per
-/// worn part. Pieces' textures are written into the GLB when
+/// their parents with the root at the scene's top, then a `body` node
+/// holding the body's skinned mesh and, when it wears anything or has a
+/// face, a `worn` node holding one primitive per worn part and then the
+/// mouth interior, skinned the same way. A `face` puts its expressions on
+/// the body's mesh as morph targets named in the mesh's
+/// `extras.targetNames`. Pieces' textures are written into the GLB when
 /// `piece_textures` is set; otherwise their materials keep only their
 /// factors. The same inputs write the same bytes.
+#[allow(clippy::too_many_arguments)]
 pub fn write_body_glb(
     body: &BodyMeshData,
     skinning: &QuantizedSkinning,
@@ -50,9 +56,10 @@ pub fn write_body_glb(
     worn: &Worn,
     pieces: &[WardrobePiece],
     piece_textures: bool,
+    face: Option<&Face>,
 ) -> Vec<u8> {
     let mut bin = Binary::default();
-    let mut primitives = vec![bin.primitive(
+    let mut body_primitive = bin.primitive(
         &body.positions,
         &body.normals,
         &body.uvs,
@@ -60,7 +67,22 @@ pub fn write_body_glb(
         &skinning.weights_4,
         &body.indices,
         0,
-    )];
+    );
+    let mut body_mesh = json!({ "name": "body" });
+    if let Some(face) = face {
+        let targets: Vec<Value> = face
+            .targets
+            .iter()
+            .map(|target| json!({ "POSITION": bin.sparse_vec3(&target.deltas) }))
+            .collect();
+        body_primitive["targets"] = Value::Array(targets);
+        body_mesh["weights"] = json!(vec![0.0f32; face.targets.len()]);
+        body_mesh["extras"] = json!({
+            "targetNames": face.targets.iter().map(|target| target.name).collect::<Vec<_>>(),
+        });
+    }
+    body_mesh["primitives"] = json!([body_primitive]);
+    let mut primitives = Vec::new();
     let material_pieces = worn_material_pieces(worn);
     for part in &worn.parts {
         let slot = 1 + material_pieces
@@ -75,6 +97,19 @@ pub fn write_body_glb(
             &part.weights_4,
             &part.indices,
             slot,
+        ));
+    }
+    let mouth_slot = 1 + material_pieces.len();
+    if let Some(face) = face {
+        let mouth = &face.mouth;
+        primitives.push(bin.primitive(
+            &mouth.positions,
+            &mouth.normals,
+            &vec![0.0; mouth.positions.len() / 3 * 2],
+            &mouth.joints_4,
+            &mouth.weights_4,
+            &mouth.indices,
+            mouth_slot,
         ));
     }
     let inverse_binds: Vec<f32> = rig.inverse_binds.iter().flatten().copied().collect();
@@ -105,9 +140,14 @@ pub fn write_body_glb(
         })
         .collect();
     nodes.push(json!({ "name": "body", "mesh": 0, "skin": 0 }));
+    let mut meshes = vec![body_mesh];
+    if !primitives.is_empty() {
+        nodes.push(json!({ "name": "worn", "mesh": 1, "skin": 0 }));
+        meshes.push(json!({ "name": "worn", "primitives": primitives }));
+    }
     let roots: Vec<usize> = (0..joint_count)
         .filter(|&j| rig.joint_parents[j].is_none())
-        .chain([joint_count])
+        .chain(joint_count..nodes.len())
         .collect();
 
     let mut document = json!({
@@ -119,7 +159,7 @@ pub fn write_body_glb(
             "joints": (0..joint_count).collect::<Vec<_>>(),
             "inverseBindMatrices": inverse_binds,
         }],
-        "meshes": [{ "name": "body", "primitives": primitives }],
+        "meshes": meshes,
     });
     let mut images = Vec::new();
     let mut samplers = Vec::new();
@@ -185,6 +225,16 @@ pub fn write_body_glb(
             "name": format!("{}/{}", piece.slot, piece.id),
             "pbrMetallicRoughness": pbr,
             "doubleSided": surface.double_sided,
+        }));
+    }
+    if face.is_some() {
+        materials.push(json!({
+            "name": "mouth",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": MOUTH_COLOR,
+                "metallicFactor": 0.0,
+                "roughnessFactor": 1.0,
+            },
         }));
     }
     document["materials"] = Value::Array(materials);
@@ -317,6 +367,43 @@ impl Binary {
             "indices": indices,
             "material": material,
         })
+    }
+
+    /// Writes a float VEC3 accessor of `values` (three per vertex) holding
+    /// only its nonzero vertices, as a sparse accessor over zeros.
+    fn sparse_vec3(&mut self, values: &[f32]) -> usize {
+        let vertices = values.as_chunks::<3>().0;
+        let (mut min, mut max) = ([0.0f32; 3], [0.0f32; 3]);
+        let mut moved: Vec<u32> = Vec::new();
+        for (v, value) in vertices.iter().enumerate() {
+            if *value != [0.0; 3] {
+                moved.push(v as u32);
+                for a in 0..3 {
+                    min[a] = min[a].min(value[a]);
+                    max[a] = max[a].max(value[a]);
+                }
+            }
+        }
+        // A sparse accessor names at least one element.
+        if moved.is_empty() {
+            moved.push(0);
+        }
+        let indices = self.view(moved.iter().flat_map(|i| i.to_le_bytes()).collect(), 0);
+        let moved_values: Vec<f32> = moved.iter().flat_map(|&v| vertices[v as usize]).collect();
+        let values = self.view(f32_bytes(&moved_values), 0);
+        self.accessors.push(json!({
+            "componentType": FLOAT,
+            "count": vertices.len(),
+            "type": "VEC3",
+            "min": min,
+            "max": max,
+            "sparse": {
+                "count": moved.len(),
+                "indices": { "bufferView": indices, "componentType": UNSIGNED_INT },
+                "values": { "bufferView": values },
+            },
+        }));
+        self.accessors.len() - 1
     }
 
     /// Appends a 4-byte aligned buffer view; `target` 0 leaves it untargeted.

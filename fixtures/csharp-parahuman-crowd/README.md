@@ -24,3 +24,10 @@ Live debug commands:
 - `crowd.build <seed> <textureSize> <medium>` rebuilds the crowd from
   seeds `seed` to `seed + 11`, with a composited skin texture of that side
   (0 for the skin tone alone) and at `Medium` detail when `medium` is true.
+- `crowd.portrait <seed> <textureSize> <mood> <speech>` replaces the crowd
+  with one `Medium` body standing in the pack's rest, the camera close on
+  its face, and
+  plays its face as a portrait (`Characters.SetPortrait`) in `mood`
+  (`neutral`, `happy`, `stern`, `surprised`, `angry` or `wink`), blinking,
+  and talking at `speech` (0 silent to 1).
+- `crowd.speech <level>` sets the portrait's speech level.

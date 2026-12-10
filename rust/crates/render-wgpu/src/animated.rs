@@ -1170,6 +1170,10 @@ impl Renderer {
         }
         let instance = &self.tables.animated[&handle];
         let core_lit = core_look(&self.tables, handle) == Some(true);
+        let morph_weights: std::sync::Arc<[f32]> = instance
+            .pose
+            .as_ref()
+            .map_or_else(Default::default, |pose| pose.morph_weights.clone());
         let mut updates = Vec::new();
         for &node_index in &asset.model.order {
             let node = &asset.model.nodes[node_index];
@@ -1208,6 +1212,7 @@ impl Renderer {
                                     .copied()
                                     .collect(),
                                 joints: palette.len(),
+                                morph_weights: morph_weights.clone(),
                             })
                         })
                         .clone();
@@ -1245,6 +1250,7 @@ impl Renderer {
                     &palette,
                     &piece_palettes,
                     copies,
+                    &morph_weights,
                 );
                 updates.push((key, Skinned::Cpu { vertices, extra }));
             }
@@ -2517,14 +2523,19 @@ impl Renderer {
             .and_then(|split| split.primitives.get(&(*node, *primitive)))
             .map_or(&[][..], |split| split.copies.as_slice());
         let own = glb_primitive.positions.len();
+        let morph_weights = instance
+            .pose
+            .as_ref()
+            .map_or(&[][..], |pose| &pose.morph_weights[..]);
         let positions = (0..own + copies.len())
             .map(|output| {
                 let (vertex, palette) = match output.checked_sub(own) {
                     None => (output, palette.as_slice()),
                     Some(copy) => (copies[copy].0 as usize, pieces[copies[copy].1].as_slice()),
                 };
-                blended(palette, &joints[vertex], &weights[vertex])
-                    .transform_point3(crate::convert::vec3(glb_primitive.positions[vertex]))
+                blended(palette, &joints[vertex], &weights[vertex]).transform_point3(
+                    crate::convert::vec3(morphed(glb_primitive, vertex, morph_weights)),
+                )
             })
             .collect();
         Some(std::sync::Arc::new(crate::tables::CpuGeometry {
@@ -2640,6 +2651,7 @@ fn blended(palette: &[Mat4], joints: &[u16; 4], weights: &[f32; 4]) -> Mat4 {
 /// Skin a primitive on the CPU, its own vertices by `palette` and each copy
 /// by its cut's piece palette: its vertices in the renderer's layout, with
 /// `colors`, and its extra stream.
+#[allow(clippy::too_many_arguments)]
 fn skin_on_cpu(
     model: &GlbModel,
     primitive: &glb::GlbPrimitive,
@@ -2647,6 +2659,7 @@ fn skin_on_cpu(
     palette: &[Mat4],
     pieces: &[Vec<Mat4>],
     copies: &[(u32, usize)],
+    morph_weights: &[f32],
 ) -> (Vec<f32>, Option<Vec<f32>>) {
     let (Some(joints), Some(weights)) = (&primitive.joints, &primitive.weights) else {
         return (Vec::new(), None);
@@ -2667,7 +2680,11 @@ fn skin_on_cpu(
         let matrix = blended(palette, &joints[vertex], &weights[vertex]);
         positions.push(
             matrix
-                .transform_point3(crate::convert::vec3(primitive.positions[vertex]))
+                .transform_point3(crate::convert::vec3(morphed(
+                    primitive,
+                    vertex,
+                    morph_weights,
+                )))
                 .to_array(),
         );
         let normal = matrix
@@ -2695,6 +2712,15 @@ fn skin_on_cpu(
         (!tangents.is_empty()).then_some(tangents.as_slice()),
     );
     (vertices, extra)
+}
+
+/// A vertex at rest, moved by its morph targets' `weights`.
+fn morphed(primitive: &glb::GlbPrimitive, vertex: usize, weights: &[f32]) -> [f32; 3] {
+    let position = primitive.positions[vertex];
+    match &primitive.morphs {
+        Some(morphs) if !weights.is_empty() => morphs.moved(vertex, position, weights),
+        _ => position,
+    }
 }
 
 /// The rest data a skinned primitive of `asset`, by (node, primitive), is

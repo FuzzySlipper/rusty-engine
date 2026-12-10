@@ -69,12 +69,13 @@ The root [README](../README.md) is the repository landing page and
   motion played as tweens, sway and head bob, and arms that reach and hold
   by rig profile, or play baked arm clips with the look riding the hand.
 - [Parahuman characters](parahuman-characters.md): bodies built from
-  Asset Studio parahuman bundles and recipes, fitted to a clip pack's rest.
+  Asset Studio parahuman bundles and recipes, fitted to a clip pack's rest,
+  with faces the Engine animates as portraits.
 - [Gaussian splat characters](splat-characters.md): GLBs whose mesh is a
   cloud of Gaussians, sorted on the GPU and blended in display space.
-- [Skeleton poses](skeleton-poses.md): two-bone IK and joint overrides over
-  animated meshes, evaluated once by the Engine, and reading the evaluated
-  joints.
+- [Skeleton poses](skeleton-poses.md): two-bone IK, joint overrides and
+  morph target weights over animated meshes, evaluated once by the Engine,
+  and reading the evaluated joints.
 - [Recorded audio](recorded-audio.md): clip containers and device playback.
 - [HTTP downloads](http-downloads.md): outbound HTTPS fetches, POST and PUT
   requests (JSON to a local agent or model server), library downloads and

@@ -956,6 +956,50 @@ pub type NativeSampleAnimationModelJointPose = unsafe extern "C" fn(
     *mut NativeAnimationPoseSampleResult,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
+/// One morph target of an animated mesh: its name (the mesh's
+/// `extras.targetNames`, or its position in its mesh). Its position in
+/// `ReadMorphTargets` is its place in `SetMorphWeights`'s weights; targets
+/// of several meshes with one name share a weight. The name borrows the
+/// morph-target result; the safe SDK copies it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeAnimationMorphTarget {
+    pub name: NativeUtf8Slice,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeAnimationMorphTargetsResult {
+    pub targets: *const NativeAnimationMorphTarget,
+    pub targets_len: usize,
+}
+
+pub type NativeReadAnimationMorphTargets = unsafe extern "C" fn(
+    *mut std::ffi::c_void,
+    NativeRenderResourceHandle,
+    *mut NativeAnimationMorphTargetsResult,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
+
+/// An instance's morph target weights, in `ReadMorphTargets` order, each
+/// from 0 (at rest) to 1 (the target's whole delta); a weight outside that
+/// range is clamped into it, and a target past the end stays at rest. They
+/// replace the instance's last weights and move its skinned vertices before
+/// they are skinned. `weights` is borrowed for the call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeAnimationMorphWeightsRequest {
+    pub instance: NativeAnimationInstanceHandle,
+    pub weights: *const f32,
+    pub weights_len: usize,
+}
+
+pub type NativeSetAnimationMorphWeights = unsafe extern "C" fn(
+    *mut std::ffi::c_void,
+    *const NativeAnimationMorphWeightsRequest,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeSetAnimationLayers = unsafe extern "C" fn(
     *mut std::ffi::c_void,
     *const NativeAnimationLayersRequest,

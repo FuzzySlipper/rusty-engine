@@ -10,7 +10,30 @@
 
 use crate::bone_map::QuantizedSkinning;
 use crate::error::{Error, Result};
+use crate::expressions::{ExpressionRigData, MorphTargetDeltas};
 use crate::morph::BodyMeshData;
+
+/// The joint a body's mouth interior is skinned to.
+const HEAD_JOINT: &str = "mixamorig:Head";
+
+/// A body's face in a fitted rest: its facial expressions as morph targets
+/// of the body's vertices, and the closed mouth interior behind its lips,
+/// skinned to the head.
+#[derive(Debug, Clone)]
+pub struct Face {
+    pub targets: Vec<MorphTargetDeltas>,
+    pub mouth: FacePart,
+}
+
+/// A skinned triangle list without texture coordinates.
+#[derive(Debug, Clone)]
+pub struct FacePart {
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+    pub indices: Vec<u32>,
+    pub joints_4: Vec<[u16; 4]>,
+    pub weights_4: Vec<[f32; 4]>,
+}
 
 /// One joint of the rig a body is fitted to, at rest, in the rig's model
 /// space: the rig's own unit-scale frames above its root joint.
@@ -59,6 +82,57 @@ impl FittedRig {
                 &part.weights_4,
             );
         }
+    }
+
+    /// The body's face in this rest: `expressions` (built on the body in its
+    /// own rest) with each vertex's deltas turned as its bones turned, and
+    /// the mouth interior re-posed with the head.
+    pub fn fit_face(
+        &self,
+        expressions: ExpressionRigData,
+        skinning: &QuantizedSkinning,
+    ) -> Result<Face> {
+        let mut targets = expressions.targets;
+        for target in &mut targets {
+            let deltas = target.deltas.as_chunks_mut::<3>().0;
+            for (v, delta) in deltas.iter_mut().enumerate() {
+                if *delta == [0.0; 3] {
+                    continue;
+                }
+                let (joints, weights) = (skinning.joints_4[v], skinning.weights_4[v]);
+                let mut turned = [0.0f32; 3];
+                for k in 0..4 {
+                    if weights[k] > 0.0 {
+                        let q = rotate(self.turns[usize::from(joints[k])], *delta);
+                        for a in 0..3 {
+                            turned[a] += weights[k] * q[a];
+                        }
+                    }
+                }
+                *delta = turned;
+            }
+        }
+        let head = skinning
+            .joint_ids
+            .iter()
+            .position(|id| id == HEAD_JOINT)
+            .ok_or_else(|| Error::Rest(format!("the body has no joint `{HEAD_JOINT}`")))?;
+        let head = u16::try_from(head).expect("a rig has few joints");
+        let (mut positions, mut normals, indices) = expressions.mouth_interior.ellipsoid();
+        let vertices = positions.len() / 3;
+        let joints_4 = vec![[head, 0, 0, 0]; vertices];
+        let weights_4 = vec![[1.0, 0.0, 0.0, 0.0]; vertices];
+        self.repose(&mut positions, &mut normals, &joints_4, &weights_4);
+        Ok(Face {
+            targets,
+            mouth: FacePart {
+                positions,
+                normals,
+                indices,
+                joints_4,
+                weights_4,
+            },
+        })
     }
 
     /// Re-poses a surface skinned to the same joints, in the body's own

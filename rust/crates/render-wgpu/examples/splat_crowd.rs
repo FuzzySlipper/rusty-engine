@@ -16,7 +16,7 @@
 //!     [--occlusion] [--wall] [--cpu-skinning] [--samples N]
 //!     [--pixel N] [--coverage C] [--bias METRES] [--material] [--wrap W]
 //!     [--close NEAR,FAR] [--close-bias METRES] [--spacing METRES]
-//!     [--transparency T]
+//!     [--transparency T] [--morph]
 //! ```
 //!
 //! - `--fit JOINT:K,A`: the clip's translation of `JOINT` becomes
@@ -57,6 +57,9 @@
 //!   by default, as the web page's).
 //! - `--transparency T`: the figures see-through (`SplatAppearance`), 0 to
 //!   1.
+//! - `--morph`: every figure's morph target weights set anew every frame,
+//!   each target's weight a sine of its own phase, for timing morph
+//!   targets in the skinning pass (`docs/skeleton-poses.md#morph-targets`).
 //!
 //! Writes `crowd.json`: per count, each timed pass's median GPU time (over
 //! the last 120 frames; `world` spans the splats' passes, which run inside
@@ -120,6 +123,7 @@ struct Arguments {
     close_bias: f32,
     spacing: f64,
     transparency: f32,
+    morph: bool,
 }
 
 fn arguments() -> Result<Arguments, String> {
@@ -128,7 +132,7 @@ fn arguments() -> Result<Arguments, String> {
     let (mut size, mut warm, mut frames) = ((1920, 1080), 2.0, 240);
     let (mut lights, mut lit, mut caster) = (false, None, SplatShadowCaster::None);
     let mut least_distance = 0.0;
-    let (mut occlusion, mut wall, mut cpu_skinning) = (false, false, false);
+    let (mut occlusion, mut wall, mut cpu_skinning, mut morph) = (false, false, false, false);
     let (mut tint, mut tinted) = (None, 1);
     let (mut samples, mut pixel, mut coverage, mut bias) = (1, 0, 0.5, 0.0);
     let (mut material, mut wrap, mut close, mut close_bias) = (false, 0.0, [0.0; 2], 0.0);
@@ -201,6 +205,7 @@ fn arguments() -> Result<Arguments, String> {
             "--occlusion" => occlusion = true,
             "--wall" => wall = true,
             "--cpu-skinning" => cpu_skinning = true,
+            "--morph" => morph = true,
             "--samples" => samples = value()?.parse().map_err(|_| "--samples")?,
             "--pixel" => pixel = value()?.parse().map_err(|_| "--pixel")?,
             "--coverage" => coverage = value()?.parse().map_err(|_| "--coverage")?,
@@ -254,6 +259,7 @@ fn arguments() -> Result<Arguments, String> {
         close_bias,
         spacing,
         transparency,
+        morph,
     })
 }
 
@@ -388,6 +394,12 @@ fn main() {
     });
     std::fs::create_dir_all(&arguments.out).expect("create the output directory");
     let (asset, bytes, pack_hash, pack_bytes) = figure(&arguments);
+    let targets = if arguments.morph {
+        let glb = gltf::Gltf::from_slice(&bytes).expect("the figure is a GLB");
+        animation_pose::morph_targets(&glb.document).0.len()
+    } else {
+        0
+    };
     let (width, height) = arguments.size;
     let mut rows = Vec::new();
     for &count in &arguments.counts {
@@ -554,6 +566,27 @@ fn main() {
                 })
                 .collect()
         };
+        // Every figure's morph weights at `frame`: each target a sine of
+        // its own phase.
+        let morph = |frame: usize| -> Vec<RenderDiff> {
+            if targets == 0 {
+                return Vec::new();
+            }
+            let seconds = frame as f32 / FRAME_RATE as f32;
+            (0..count)
+                .map(|index| RenderDiff::SetAnimatedMeshPose {
+                    handle: RenderHandle::new(100 + index as u64),
+                    pose: AnimatedMeshPose {
+                        morph_weights: (0..targets)
+                            .map(|target| {
+                                0.5 + 0.5 * (seconds * 3.0 + (target + index) as f32).sin()
+                            })
+                            .collect(),
+                        ..AnimatedMeshPose::default()
+                    },
+                })
+                .collect()
+        };
         let warm = (arguments.warm * FRAME_RATE).round() as usize;
         let mut frame = 0usize;
         let mut cpu = Vec::with_capacity(arguments.frames);
@@ -561,6 +594,9 @@ fn main() {
             frame += 1;
             if arguments.tint.is_some() {
                 harness.apply(blink(frame));
+            }
+            if targets > 0 {
+                harness.apply(morph(frame));
             }
             harness.at(frame as f64 / FRAME_RATE);
             harness.renderer.render_offscreen(&view, &harness.target);
@@ -573,6 +609,9 @@ fn main() {
             frame += 1;
             if arguments.tint.is_some() {
                 harness.apply(blink(frame));
+            }
+            if targets > 0 {
+                harness.apply(morph(frame));
             }
             harness.at(frame as f64 / FRAME_RATE);
             harness.renderer.render_offscreen(&view, &harness.target);

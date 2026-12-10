@@ -302,6 +302,7 @@ internal static class EngineTestHostChecks
         QueuedPersistence(host);
         HeightfieldWater(host);
         SplatTransparency(host);
+        MorphWeights(host);
         RagdollFall(host);
         DeferredResidency(host);
         DeferredCollisionResidency(host);
@@ -999,6 +1000,25 @@ internal static class EngineTestHostChecks
         ExpectRefusal(() => engine.Animation.SetSplatAppearance(ghost with { Transparency = 1.5f }), "CSHARP_SPLAT_APPEARANCE");
         ExpectRefusal(() => engine.Animation.SetSplatAppearance(ghost with { Transparency = -.1f }), "CSHARP_SPLAT_APPEARANCE");
         ExpectRefusal(() => engine.Animation.SetSplatAppearance(ghost with { Transparency = float.NaN }), "CSHARP_SPLAT_APPEARANCE");
+        body.Dispose();
+        resource.Dispose();
+    });
+
+    // A mesh without morph targets names none and takes weights it leaves at
+    // rest; a portrait needs a body with facial expressions, and clearing
+    // one where none plays changes nothing.
+    private static void MorphWeights(EngineTestHost host) => host.Call(engine =>
+    {
+        const ulong ObjectId = 11510;
+        RenderResource resource = engine.Animation.OpenAnimatedMesh(new("models/body.glb"));
+        Require(engine.Animation.ReadMorphTargets(resource).IsEmpty, "The body has no morph targets.");
+        Appearance body = engine.Animation.CreateAnimatedMeshAppearance(new(resource));
+        AnimationInstance instance = engine.Animation.CreateInstance(new(body, ObjectId));
+        engine.Animation.SetMorphWeights(new(instance, new[] { .5f, 2f }));
+        ExpectRefusal(() => engine.Characters.SetPortrait(new(instance, CharacterMood.Happy, default, .5f, true)),
+            "CSHARP_CHARACTERS_PORTRAIT");
+        engine.Characters.ClearPortrait(instance);
+        instance.Dispose();
         body.Dispose();
         resource.Dispose();
     });

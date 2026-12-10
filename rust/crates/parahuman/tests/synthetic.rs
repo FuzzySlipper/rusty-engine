@@ -3,7 +3,7 @@
 use parahuman::synthetic::{bundle_files, t_pose};
 use parahuman::{
     fit_rest, write_body_glb, AssembleOptions, BodySurface, CharacterRecipe, Lod, NpcArchetype,
-    ParahumanBundle, Side,
+    ParahumanBundle, Side, EXPRESSION_NAMES,
 };
 
 fn load() -> ParahumanBundle {
@@ -117,6 +117,7 @@ fn a_seeded_body_writes_the_same_glb_bytes_every_time() {
             &body.wardrobe,
             &bundle.wardrobe_pieces,
             true,
+            None,
         )
     };
     let glb = write();
@@ -219,17 +220,23 @@ fn worn_pieces_write_their_own_primitives_and_materials() {
             &body.wardrobe,
             &bundle.wardrobe_pieces,
             piece_textures,
+            None,
         );
         let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         serde_json::from_slice::<serde_json::Value>(&glb[20..20 + json_len]).unwrap()
     };
     let textured = document(true);
-    let primitives = textured["meshes"][0]["primitives"].as_array().unwrap();
-    let materials: Vec<u64> = primitives
-        .iter()
-        .map(|p| p["material"].as_u64().unwrap())
-        .collect();
-    assert_eq!(materials, [0, 1, 1, 2]);
+    let materials = |mesh: usize| -> Vec<u64> {
+        textured["meshes"][mesh]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["material"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(materials(0), [0]);
+    assert_eq!(materials(1), [1, 1, 2]);
+    assert_eq!(textured["nodes"][23]["skin"], 0);
     assert_eq!(textured["materials"][1]["name"], "boots/box");
     assert_eq!(textured["images"].as_array().unwrap().len(), 2);
     let plain = document(false);
@@ -237,4 +244,109 @@ fn worn_pieces_write_their_own_primitives_and_materials() {
     assert!(plain["materials"][1]["pbrMetallicRoughness"]
         .get("baseColorTexture")
         .is_none());
+}
+
+#[test]
+fn a_face_turns_its_expressions_with_the_body_and_writes_them_as_named_targets() {
+    let bundle = load();
+    let mut body = bundle
+        .assemble(
+            &CharacterRecipe::default(),
+            AssembleOptions {
+                build_expressions: true,
+                ..options()
+            },
+        )
+        .unwrap();
+    let expressions = body.expressions.take().unwrap();
+    let own_rest = body.body.positions.clone();
+    let rig = fit_rest(&mut body.body, &body.skinning, &t_pose()).unwrap();
+    let face = rig.fit_face(expressions.clone(), &body.skinning).unwrap();
+    let moved: usize = face
+        .targets
+        .iter()
+        .map(|t| t.deltas.chunks(3).filter(|d| d != &[0.0; 3]).count())
+        .sum();
+    assert!(moved > 0, "the synthetic face moves");
+    // Re-posing is linear in the position for fixed skinning, so a delta
+    // fitted on its own lands where the re-posed moved vertex does.
+    for (own, fitted) in expressions.targets.iter().zip(&face.targets) {
+        let mut lifted: Vec<f32> = own_rest
+            .iter()
+            .zip(&own.deltas)
+            .map(|(p, d)| p + d)
+            .collect();
+        let mut normals = body.body.normals.clone();
+        rig.repose(
+            &mut lifted,
+            &mut normals,
+            &body.skinning.joints_4,
+            &body.skinning.weights_4,
+        );
+        for (v, delta) in fitted.deltas.chunks(3).enumerate() {
+            for a in 0..3 {
+                let expected = lifted[v * 3 + a] - body.body.positions[v * 3 + a];
+                assert!(
+                    (expected - delta[a]).abs() < 1e-4,
+                    "{} vertex {v}: {expected} vs {}",
+                    fitted.name,
+                    delta[a]
+                );
+            }
+        }
+    }
+    // The mouth interior is a closed surface facing out.
+    let mouth = &face.mouth;
+    let p = |i: u32| -> [f32; 3] {
+        let i = i as usize * 3;
+        [
+            mouth.positions[i],
+            mouth.positions[i + 1],
+            mouth.positions[i + 2],
+        ]
+    };
+    let count = mouth.positions.len() as f32 / 3.0;
+    let centre: [f32; 3] =
+        std::array::from_fn(|a| mouth.positions.iter().skip(a).step_by(3).sum::<f32>() / count);
+    for triangle in mouth.indices.chunks(3) {
+        let [a, b, c] = [p(triangle[0]), p(triangle[1]), p(triangle[2])];
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        let out = [a[0] - centre[0], a[1] - centre[1], a[2] - centre[2]];
+        let facing = n[0] * out[0] + n[1] * out[1] + n[2] * out[2];
+        assert!(facing > 0.0, "{triangle:?} faces in");
+    }
+
+    let glb = write_body_glb(
+        &body.body,
+        &body.skinning,
+        &rig,
+        BodySurface::Color([0.8, 0.6, 0.5, 1.0]),
+        &body.wardrobe,
+        &bundle.wardrobe_pieces,
+        false,
+        Some(&face),
+    );
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let document: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    let body_mesh = &document["meshes"][0];
+    assert_eq!(
+        body_mesh["extras"]["targetNames"],
+        serde_json::json!(EXPRESSION_NAMES)
+    );
+    assert_eq!(
+        body_mesh["primitives"][0]["targets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    let worn = document["meshes"][1]["primitives"].as_array().unwrap();
+    let mouth_material = worn.last().unwrap()["material"].as_u64().unwrap() as usize;
+    assert_eq!(document["materials"][mouth_material]["name"], "mouth");
 }

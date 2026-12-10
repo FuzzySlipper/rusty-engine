@@ -111,7 +111,8 @@ pub fn decode_clips<'a>(
     clips
 }
 
-/// A GLB's hierarchy, skin joints and clips, without its meshes.
+/// A GLB's hierarchy, skin joints, clips and morph target names, without
+/// its meshes.
 #[derive(Clone, Debug)]
 pub struct Rig {
     pub nodes: Vec<RigNode>,
@@ -119,6 +120,59 @@ pub struct Rig {
     /// Each skin's joint nodes.
     pub skins: Vec<Vec<usize>>,
     pub clips: Vec<Clip>,
+    /// The morph targets an instance's weights name ([`morph_targets`]).
+    pub morph_targets: Vec<String>,
+}
+
+/// A document's morph targets as an instance's weights name them, and
+/// each mesh's targets' places among them. A target is named by its mesh's
+/// `extras.targetNames`, or by its position in the mesh (`"0"`, `"1"`, …);
+/// targets of several meshes with one name take one weight. Names come in
+/// the order meshes first give them.
+pub fn morph_targets(document: &gltf::Document) -> (Vec<String>, Vec<Vec<u32>>) {
+    let mut names: Vec<String> = Vec::new();
+    let meshes = document
+        .meshes()
+        .map(|mesh| {
+            let count = mesh
+                .primitives()
+                .next()
+                .map_or(0, |primitive| primitive.morph_targets().count());
+            let given: Vec<String> = mesh
+                .extras()
+                .as_ref()
+                .and_then(|extras| {
+                    gltf::json::deserialize::from_str::<gltf::json::Value>(extras.get()).ok()
+                })
+                .and_then(|extras| {
+                    let names = extras.get("targetNames")?.as_array()?;
+                    Some(
+                        names
+                            .iter()
+                            .map(|name| name.as_str().unwrap_or_default().to_owned())
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default();
+            (0..count)
+                .map(|target| {
+                    let name = given
+                        .get(target)
+                        .filter(|name| !name.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| target.to_string());
+                    match names.iter().position(|known| *known == name) {
+                        Some(place) => place as u32,
+                        None => {
+                            names.push(name);
+                            (names.len() - 1) as u32
+                        }
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    (names, meshes)
 }
 
 impl Rig {
@@ -136,11 +190,13 @@ impl Rig {
             .map(|skin| skin.joints().map(|joint| joint.index()).collect())
             .collect();
         let clips = decode_clips(document, data);
+        let (morph_targets, _) = morph_targets(document);
         Ok(Self {
             nodes,
             order,
             skins,
             clips,
+            morph_targets,
         })
     }
 }
@@ -518,6 +574,7 @@ mod tests {
             order: vec![0, 1, 2],
             skins: vec![vec![0, 2]],
             clips: Vec::new(),
+            morph_targets: Vec::new(),
         };
         let targets = channel_targets(&model);
         assert_eq!(targets["RightHand"], 0);

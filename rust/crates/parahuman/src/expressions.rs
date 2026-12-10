@@ -47,6 +47,50 @@ pub struct MouthInteriorSpec {
     pub radius: [f32; 3],
 }
 
+impl MouthInteriorSpec {
+    /// The ellipsoid as a closed triangle list: positions, outward normals
+    /// and indices.
+    pub fn ellipsoid(&self) -> (Vec<f32>, Vec<f32>, Vec<u32>) {
+        const RINGS: u32 = 8;
+        const SEGMENTS: u32 = 12;
+        let (c, r) = (self.center_world, self.radius);
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        for ring in 0..=RINGS {
+            let polar = std::f32::consts::PI * ring as f32 / RINGS as f32;
+            for segment in 0..=SEGMENTS {
+                let azimuth = std::f32::consts::TAU * segment as f32 / SEGMENTS as f32;
+                let unit = [
+                    polar.sin() * azimuth.cos(),
+                    polar.cos(),
+                    polar.sin() * azimuth.sin(),
+                ];
+                positions.extend((0..3).map(|a| c[a] + r[a] * unit[a]));
+                // An ellipsoid's normal is the unit sphere's scaled by 1/r.
+                let n = [unit[0] / r[0], unit[1] / r[1], unit[2] / r[2]];
+                let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-12);
+                normals.extend(n.map(|v| v / length));
+            }
+        }
+        let row = SEGMENTS + 1;
+        let mut indices = Vec::new();
+        for ring in 0..RINGS {
+            for segment in 0..SEGMENTS {
+                let a = ring * row + segment;
+                let b = a + row;
+                // Each pole's ring of triangles is a fan, one per segment.
+                if ring > 0 {
+                    indices.extend([a, a + 1, b]);
+                }
+                if ring + 1 < RINGS {
+                    indices.extend([a + 1, b + 1, b]);
+                }
+            }
+        }
+        (positions, normals, indices)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ExpressionRigData {
     pub targets: Vec<MorphTargetDeltas>,

@@ -38,6 +38,45 @@ pub struct GlbPrimitive {
     /// A hybrid splat figure's base mesh (`extras.splatBaseMesh`): it takes
     /// the figure's splat colour multiplier.
     pub base: bool,
+    /// Its morph targets' position deltas, when it has any.
+    pub morphs: Option<GlbMorphs>,
+}
+
+/// A primitive's morph targets as the vertices they move: each vertex's
+/// nonzero deltas, by the target's place in the model's weights
+/// ([`GlbModel::morph_targets`]).
+pub struct GlbMorphs {
+    /// Vertex `v`'s deltas are `deltas[starts[v]..starts[v + 1]]`.
+    pub starts: Vec<u32>,
+    pub deltas: Vec<(u32, [f32; 3])>,
+}
+
+impl GlbMorphs {
+    /// Vertex `vertex` moved by `weights`.
+    pub fn moved(&self, vertex: usize, position: [f32; 3], weights: &[f32]) -> [f32; 3] {
+        let mut moved = position;
+        let range = self.starts[vertex] as usize..self.starts[vertex + 1] as usize;
+        for (target, delta) in &self.deltas[range] {
+            let weight = weights.get(*target as usize).copied().unwrap_or(0.0);
+            for axis in 0..3 {
+                moved[axis] += weight * delta[axis];
+            }
+        }
+        moved
+    }
+
+    /// How far any blend of weights from 0 to 1 can move vertex `vertex`,
+    /// per axis.
+    pub fn reach(&self, vertex: usize) -> [f32; 3] {
+        let mut reach = [0.0; 3];
+        let range = self.starts[vertex] as usize..self.starts[vertex + 1] as usize;
+        for (_, delta) in &self.deltas[range] {
+            for axis in 0..3 {
+                reach[axis] += delta[axis].abs();
+            }
+        }
+        reach
+    }
 }
 
 /// A splat figure's core as a lit figure draws it: `_ALBEDO`, decoded to
@@ -211,6 +250,9 @@ pub struct GlbModel {
     pub clips: Vec<GlbClip>,
     pub materials: Vec<GlbMaterial>,
     pub textures: Vec<GlbTexture>,
+    /// The morph targets an instance's weights name, in weight order
+    /// (`animation_pose::morph_targets`).
+    pub morph_targets: Vec<String>,
 }
 
 impl animation_pose::Hierarchy for GlbModel {
@@ -264,9 +306,11 @@ pub(crate) fn decode(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String>
         })
         .collect();
 
+    let (morph_targets, mesh_targets) = animation_pose::morph_targets(document);
     let mut meshes = Vec::new();
     let mut splats = Vec::new();
     for mesh in document.meshes() {
+        let targets = &mesh_targets[mesh.index()];
         let mut primitives = Vec::new();
         let mut mesh_splats = Vec::new();
         for primitive in mesh.primitives() {
@@ -282,6 +326,7 @@ pub(crate) fn decode(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String>
                 .read_positions()
                 .ok_or("glb: primitive without positions")?
                 .collect();
+            let positions_len = positions.len();
             let normals = reader
                 .read_normals()
                 .map(Iterator::collect)
@@ -326,6 +371,7 @@ pub(crate) fn decode(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String>
                 base: extras(&primitive).is_some_and(|extras| {
                     extras.get("splatBaseMesh").and_then(|base| base.as_bool()) == Some(true)
                 }),
+                morphs: decode_morphs(&reader, targets, positions_len),
             });
         }
         meshes.push(primitives);
@@ -487,6 +533,7 @@ pub(crate) fn decode(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String>
         clips,
         materials,
         textures,
+        morph_targets,
     })
 }
 
@@ -701,6 +748,38 @@ fn decode_core<'a, 's>(
     Ok(Some(GlbCore { albedo }))
 }
 
+/// A primitive's morph targets' nonzero position deltas, each by its
+/// place in the model's weights (`targets`, by the mesh's target order);
+/// `None` without targets or deltas.
+fn decode_morphs<'a, 's, F>(
+    reader: &gltf::mesh::Reader<'a, 's, F>,
+    targets: &[u32],
+    vertices: usize,
+) -> Option<GlbMorphs>
+where
+    F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+{
+    let mut per_vertex: Vec<Vec<(u32, [f32; 3])>> = vec![Vec::new(); vertices];
+    for ((positions, _, _), &target) in reader.read_morph_targets().zip(targets) {
+        for (vertex, delta) in positions.into_iter().flatten().enumerate().take(vertices) {
+            if delta != [0.0; 3] {
+                per_vertex[vertex].push((target, delta));
+            }
+        }
+    }
+    if per_vertex.iter().all(Vec::is_empty) {
+        return None;
+    }
+    let mut starts = Vec::with_capacity(vertices + 1);
+    let mut deltas = Vec::new();
+    for vertex in per_vertex {
+        starts.push(deltas.len() as u32);
+        deltas.extend(vertex);
+    }
+    starts.push(deltas.len() as u32);
+    Some(GlbMorphs { starts, deltas })
+}
+
 /// A primitive's `extras`, read as glTF reads its JSON.
 fn extras(primitive: &gltf::Primitive<'_>) -> Option<gltf::json::Value> {
     gltf::json::deserialize::from_str(primitive.extras().as_ref()?.get()).ok()
@@ -839,6 +918,7 @@ mod tests {
             material: None,
             core: None,
             base: false,
+            morphs: None,
         };
         for tangent in generated_tangents(&quad([0.0, 1.0, 1.0, 0.0]), 0).unwrap() {
             assert!(

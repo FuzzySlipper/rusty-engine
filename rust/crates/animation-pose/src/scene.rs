@@ -411,6 +411,7 @@ impl AnimatedScene {
             nodes: nodes.into(),
             pieces,
             ik,
+            morph_weights: instance.controls.morph_weights.as_slice().into(),
         })
     }
 
@@ -703,7 +704,10 @@ impl Instance {
             }
         }
         let unchanged = self.latest.as_ref().is_some_and(|latest| {
-            *latest.pose.nodes == *nodes && latest.pose.pieces == pieces && latest.pose.ik == ik
+            *latest.pose.nodes == *nodes
+                && latest.pose.pieces == pieces
+                && latest.pose.ik == ik
+                && *latest.pose.morph_weights == *self.controls.morph_weights
         });
         let pose = match (&self.latest, unchanged) {
             // An unchanged pose keeps its first evaluation's time and
@@ -714,6 +718,7 @@ impl Instance {
                 nodes: nodes.into(),
                 pieces,
                 ik,
+                morph_weights: self.controls.morph_weights.as_slice().into(),
             },
         };
         self.record(Evaluation {

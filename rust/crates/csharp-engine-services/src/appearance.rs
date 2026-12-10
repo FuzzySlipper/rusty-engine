@@ -1668,6 +1668,10 @@ struct AnimationInstance {
     instance_parameter: [f32; 4],
     /// The target and value last sent to the renderer.
     instance_parameter_sent: Option<(RenderHandle, [f32; 4])>,
+    /// Its morph target weights (`SetMorphWeights`), each from 0 to 1.
+    morph_weights: Vec<f32>,
+    /// The portrait the Engine plays on it (`Characters.SetPortrait`).
+    portrait: Option<Box<characters::Portrait>>,
 }
 
 #[derive(Clone)]
@@ -6618,6 +6622,8 @@ impl RuntimeAppearanceBridge {
                 splat_groups_sent: None,
                 instance_parameter: [0.0; 4],
                 instance_parameter_sent: None,
+                morph_weights: Vec::new(),
+                portrait: None,
             },
         );
         Ok(NativeAnimationInstanceHandle { value: handle })
@@ -10154,6 +10160,8 @@ pub(crate) fn animation_api(bridge: &mut RuntimeAppearanceBridge) -> NativeAnima
         sample_model_joint_pose: animation_pose::sample_animation_model_joint_pose,
         query_model_surface: model_surface::query_model_surface,
         cast_model_rays: model_surface::cast_model_rays,
+        read_morph_targets: animation_pose::read_animation_morph_targets,
+        set_morph_weights: animation_pose::set_animation_morph_weights,
     }
 }
 

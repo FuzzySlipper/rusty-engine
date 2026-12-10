@@ -229,6 +229,7 @@ impl RuntimeAppearanceBridge {
                 .collect(),
             layers: Vec::new(),
             cuts: Vec::new(),
+            morph_weights: Default::default(),
         };
         pose.validate()
             .map_err(|error| pose_error(format!("invalid pose: {error:?}")))?;
@@ -366,6 +367,61 @@ impl RuntimeAppearanceBridge {
         Ok(())
     }
 
+    /// The morph targets an animated mesh's weights name, in weight order.
+    pub(crate) fn read_animation_morph_targets(
+        &mut self,
+        resource: NativeRenderResourceHandle,
+    ) -> Result<NativeAnimationMorphTargetsResult, CsharpEngineServicesError> {
+        let model = self.pose_model(resource.value)?;
+        let readout = model
+            .morph_targets()
+            .iter()
+            .map(|name| NativeAnimationMorphTarget {
+                name: NativeUtf8Slice {
+                    bytes: name.as_ptr(),
+                    len: name.len(),
+                },
+            })
+            .collect::<Box<[_]>>();
+        let result = NativeAnimationMorphTargetsResult {
+            targets: readout.as_ptr(),
+            targets_len: readout.len(),
+        };
+        self.borrowed.hold((model, readout));
+        Ok(result)
+    }
+
+    /// Replaces an instance's morph target weights, each clamped to 0..1
+    /// (a NaN is 0).
+    pub(super) fn set_animation_morph_weights(
+        &mut self,
+        request: &NativeAnimationMorphWeightsRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let weights =
+            unsafe { borrowed_slice(request.weights, request.weights_len, "morph weights")? };
+        let state = &mut *self.staged_mut()?.state;
+        let instance = state
+            .animation_instances
+            .get_mut(&request.instance.value)
+            .ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_ANIMATION_INSTANCE",
+                    "animation instance is not live",
+                )
+            })?;
+        instance.morph_weights = weights
+            .iter()
+            .map(|weight| {
+                if weight.is_nan() {
+                    0.0
+                } else {
+                    weight.clamp(0.0, 1.0)
+                }
+            })
+            .collect();
+        Ok(())
+    }
+
     pub(crate) fn read_animation_joints(
         &mut self,
         resource: NativeRenderResourceHandle,
@@ -475,7 +531,7 @@ impl RuntimeAppearanceBridge {
 
     /// The decoded pose model of an animated mesh resource, kept with the
     /// resource.
-    fn pose_model(
+    pub(super) fn pose_model(
         &self,
         resource: u64,
     ) -> Result<Arc<::animation_pose::PoseModel>, CsharpEngineServicesError> {
@@ -723,12 +779,19 @@ impl RuntimeAppearanceBridge {
 
 /// Send each instance's pose, its splat group tints and its product shader
 /// value to its current target when one changed. Runs as the call settles, after every other
-/// write of the call.
+/// write of the call. Portraits play to the time the call's poses are
+/// evaluated at.
 pub(super) fn settle_poses(
     staged: &mut RuntimeAppearanceCall,
 ) -> Result<(), CsharpEngineServicesError> {
     let mut ops = Vec::new();
+    let now = staged.clock.1;
     let state = &mut *staged.state;
+    for instance in state.animation_instances.values_mut() {
+        if let Some(portrait) = &mut instance.portrait {
+            portrait.play(now);
+        }
+    }
     let handles: Vec<u64> = state.animation_instances.keys().copied().collect();
     for handle in handles {
         let instance = &state.animation_instances[&handle];
@@ -773,6 +836,10 @@ pub(super) fn settle_poses(
         pose.clip_layers.clone_from(&instance.clip_layers);
         pose.layers.extend(instance.ragdoll.iter().cloned());
         pose.cuts.extend(instance.cuts.values().cloned());
+        pose.morph_weights.clone_from(&instance.morph_weights);
+        if let Some(portrait) = &instance.portrait {
+            portrait.weigh(&mut pose.morph_weights);
+        }
         let changed = match &instance.pose_sent {
             Some((sent, sent_pose)) if *sent == target => *sent_pose != pose,
             // A new target starts without controls.
@@ -838,6 +905,34 @@ pub(crate) unsafe extern "C" fn read_animation_joints(
     appearance_operation(context, operation_error, || {
         animation_result(context, result, |bridge| {
             bridge.read_animation_joints(resource)
+        })
+    })
+}
+
+pub(crate) unsafe extern "C" fn read_animation_morph_targets(
+    context: *mut c_void,
+    resource: NativeRenderResourceHandle,
+    result: *mut NativeAnimationMorphTargetsResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        animation_result(context, result, |bridge| {
+            bridge.read_animation_morph_targets(resource)
+        })
+    })
+}
+
+pub(crate) unsafe extern "C" fn set_animation_morph_weights(
+    context: *mut c_void,
+    request: *const NativeAnimationMorphWeightsRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if request.is_null() {
+            return 0;
+        }
+        animation_void(context, |bridge| {
+            bridge.set_animation_morph_weights(unsafe { &*request })
         })
     })
 }

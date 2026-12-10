@@ -2093,6 +2093,8 @@ pub struct NativeAnimationApi {
     pub sample_model_joint_pose: NativeSampleAnimationModelJointPose,
     pub query_model_surface: NativeQueryModelSurface,
     pub cast_model_rays: NativeCastModelRays,
+    pub read_morph_targets: NativeReadAnimationMorphTargets,
+    pub set_morph_weights: NativeSetAnimationMorphWeights,
 }
 
 #[repr(C)]

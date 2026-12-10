@@ -31,6 +31,10 @@ pub struct AnimatedMeshPose {
     /// severed piece. The skeleton is evaluated as without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cuts: Vec<JointCut>,
+    /// Each morph target's weight, in the mesh's target order, from 0 to 1;
+    /// a target past the end is at rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morph_weights: Vec<f32>,
 }
 
 /// A joint's subtree cut off its instance: the triangles weighted to the
@@ -183,6 +187,10 @@ pub struct EvaluatedPose {
     /// Each two-bone IK chain as its solve saw it, in the controls' order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ik: Vec<EvaluatedIkChain>,
+    /// The controls' morph target weights, in the mesh's target order: its
+    /// skinned vertices are moved by them before they are skinned.
+    #[serde(default, skip_serializing_if = "<[f32]>::is_empty")]
+    pub morph_weights: std::sync::Arc<[f32]>,
 }
 
 /// A severed piece of an [`EvaluatedPose`]: the cut joint, and every node of
@@ -402,6 +410,7 @@ mod tests {
             overrides,
             layers: Vec::new(),
             cuts: Vec::new(),
+            morph_weights: Default::default(),
         };
         assert_eq!(
             pose(vec![joint(PoseSpace::Local, true)], vec![]).validate(),

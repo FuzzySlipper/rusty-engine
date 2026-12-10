@@ -557,6 +557,7 @@ mod tests {
             order: vec![0, 1, 2],
             skins: Vec::new(),
             clips: Vec::new(),
+            morph_targets: Vec::new(),
         }
     }
 
@@ -580,6 +581,7 @@ mod tests {
             overrides: Vec::new(),
             layers: Vec::new(),
             cuts: Vec::new(),
+            morph_weights: Vec::new(),
         }
     }
 
@@ -1067,6 +1069,7 @@ mod tests {
             order: vec![0, 1, 3, 2, 4, 5],
             skins: Vec::new(),
             clips: Vec::new(),
+            morph_targets: Vec::new(),
         }
     }
 
@@ -1143,6 +1146,7 @@ mod tests {
             order: vec![0, 1, 2, 3, 4],
             skins: Vec::new(),
             clips: Vec::new(),
+            morph_targets: Vec::new(),
         };
         let rig = [0, 1, 2, 3, 4].map(Some);
         let degrees_off =

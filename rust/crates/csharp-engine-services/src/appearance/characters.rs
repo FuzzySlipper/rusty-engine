@@ -18,7 +18,8 @@ use std::sync::Arc;
 use parahuman::{
     face_compose::encode_png_rgba, fit_rest, skin_texture_key, worn_material_pieces,
     write_body_glb, AssembleOptions, BodySurface, CharacterRecipe, Gender, Lod, NpcArchetype,
-    ParahumanBundle, TargetJoint, WardrobePiece,
+    ParahumanBundle, PortraitAnimController, PortraitMood, TargetJoint, WardrobePiece,
+    EXPRESSION_NAMES,
 };
 
 use super::*;
@@ -413,7 +414,9 @@ impl RuntimeAppearanceBridge {
                 &recipe,
                 AssembleOptions {
                     lod,
-                    build_expressions: false,
+                    // Faces draw close up; a Low body's face is a few
+                    // triangles.
+                    build_expressions: lod == Lod::Medium,
                     compose_skin_size: None,
                 },
             )
@@ -421,6 +424,12 @@ impl RuntimeAppearanceBridge {
         let rig = fit_rest(&mut character.body, &character.skinning, &target)
             .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error.to_string()))?;
         rig.repose_worn(&mut character.wardrobe);
+        let face = character
+            .expressions
+            .take()
+            .map(|expressions| rig.fit_face(expressions, &character.skinning))
+            .transpose()
+            .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error.to_string()))?;
         let surface = match &skin {
             Some(png) => BodySurface::Texture {
                 png,
@@ -436,6 +445,7 @@ impl RuntimeAppearanceBridge {
             &character.wardrobe,
             &bundle.wardrobe_pieces,
             false,
+            face.as_ref(),
         );
         let path = format!(
             "parahuman/bodies/{:016x}-{}.glb",
@@ -577,6 +587,164 @@ unsafe extern "C" fn create_body(
     })
 }
 
+/// A portrait the Engine plays on an animation instance: parahuman's
+/// portrait controller, played on presentation time, and where its eight
+/// expressions fall among the instance's morph weights.
+#[derive(Clone)]
+pub(crate) struct Portrait {
+    controller: PortraitAnimController,
+    /// Each expression's place among the mesh's morph targets.
+    places: [Option<usize>; 8],
+    /// The presentation time it last played to.
+    played_at: Option<f64>,
+    /// Its expressions' weights there.
+    weights: [f32; 8],
+}
+
+impl Portrait {
+    /// Plays to presentation time `now`.
+    pub(crate) fn play(&mut self, now: f64) {
+        let elapsed = self.played_at.map_or(0.0, |at| (now - at).max(0.0));
+        self.played_at = Some(now);
+        self.weights = self.controller.tick(elapsed as f32).weights;
+    }
+
+    /// Its expressions' weights in place of `weights`' own.
+    pub(crate) fn weigh(&self, weights: &mut Vec<f32>) {
+        for (place, weight) in self.places.iter().zip(self.weights) {
+            if let Some(place) = *place {
+                if weights.len() <= place {
+                    weights.resize(place + 1, 0.0);
+                }
+                weights[place] = weight;
+            }
+        }
+    }
+}
+
+impl RuntimeAppearanceBridge {
+    fn set_character_portrait(
+        &mut self,
+        request: &NativeCharacterPortraitRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let handle = request.instance.value;
+        let state = &self.staged_ref()?.state;
+        let instance = state.animation_instances.get(&handle).ok_or_else(|| {
+            CsharpEngineServicesError::new(
+                "CSHARP_ANIMATION_INSTANCE",
+                "animation instance is not live",
+            )
+        })?;
+        let fresh = match &instance.portrait {
+            Some(_) => None,
+            None => {
+                let resource = state
+                    .animated_appearances
+                    .get(&instance.appearance)
+                    .copied()
+                    .unwrap_or_default();
+                let model = self.pose_model(resource)?;
+                let targets = model.morph_targets();
+                let places =
+                    EXPRESSION_NAMES.map(|name| targets.iter().position(|target| target == name));
+                if places.iter().all(Option::is_none) {
+                    return Err(character_error(
+                        "CSHARP_CHARACTERS_PORTRAIT",
+                        "the instance's mesh has no facial expressions: a Medium body carries them",
+                    ));
+                }
+                let mut controller = PortraitAnimController::new(handle);
+                // Gaze waits on eyes in the bundle.
+                controller.eye_dart = false;
+                Some(Box::new(Portrait {
+                    controller,
+                    places,
+                    played_at: None,
+                    weights: [0.0; 8],
+                }))
+            }
+        };
+        let state = &mut *self.staged_mut()?.state;
+        let instance = state
+            .animation_instances
+            .get_mut(&handle)
+            .expect("checked above");
+        if let Some(fresh) = fresh {
+            instance.portrait = Some(fresh);
+        }
+        let portrait = instance.portrait.as_mut().expect("set above");
+        let controller = &mut portrait.controller;
+        controller.set_mood(match request.mood {
+            NativeCharacterMood::Neutral => PortraitMood::Neutral,
+            NativeCharacterMood::Happy => PortraitMood::Happy,
+            NativeCharacterMood::Stern => PortraitMood::Stern,
+            NativeCharacterMood::Surprised => PortraitMood::Surprised,
+            NativeCharacterMood::Angry => PortraitMood::Angry,
+            NativeCharacterMood::Wink => PortraitMood::Wink,
+        });
+        let e = &request.expression;
+        let added = [
+            e.blink_left,
+            e.blink_right,
+            e.mouth_open,
+            e.mouth_oh,
+            e.mouth_smile,
+            e.mouth_frown,
+            e.brow_up,
+            e.brow_furrow,
+        ];
+        for (base, added) in controller.base_weights.iter_mut().zip(added) {
+            *base = (*base + added).clamp(0.0, 1.0);
+        }
+        controller.speech_level = request.speech_level.clamp(0.0, 1.0);
+        controller.auto_blink = request.auto_blink;
+        Ok(())
+    }
+
+    fn clear_character_portrait(
+        &mut self,
+        instance: NativeAnimationInstanceHandle,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let state = &mut *self.staged_mut()?.state;
+        let instance = state
+            .animation_instances
+            .get_mut(&instance.value)
+            .ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_ANIMATION_INSTANCE",
+                    "animation instance is not live",
+                )
+            })?;
+        instance.portrait = None;
+        Ok(())
+    }
+}
+
+unsafe extern "C" fn set_portrait(
+    context: *mut c_void,
+    request: *const NativeCharacterPortraitRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if request.is_null() {
+            return 0;
+        }
+        animation_void(context, |bridge| {
+            bridge.set_character_portrait(unsafe { &*request })
+        })
+    })
+}
+
+unsafe extern "C" fn clear_portrait(
+    context: *mut c_void,
+    instance: NativeAnimationInstanceHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        animation_void(context, |bridge| bridge.clear_character_portrait(instance))
+    })
+}
+
 pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeCharactersApi {
     NativeCharactersApi {
         context: (bridge as *mut RuntimeAppearanceBridge).cast(),
@@ -584,6 +752,8 @@ pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeCharactersApi {
         close_bundle,
         generate_recipe,
         create_body,
+        set_portrait,
+        clear_portrait,
     }
 }
 
@@ -832,5 +1002,149 @@ mod tests {
         // A body outliving its bundle draws its pieces in their factors.
         let late = appearance(&mut bridge, first.mesh);
         assert!(bound(&bridge, late).is_empty());
+    }
+
+    /// The morph weights each call sends for `instance`, if any.
+    fn sent_weights(call: &RuntimeAppearanceCall) -> Option<Vec<f32>> {
+        call.render_ops().into_iter().find_map(|op| match op {
+            render_model::RenderDiff::SetAnimatedMeshPose { pose, .. } => Some(pose.morph_weights),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_medium_body_names_its_expressions_and_a_portrait_blinks_and_talks_on_presentation_time() {
+        let mut bridge = bridge("");
+        let mut world = render_presentation::PresentationWorld::default();
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let recipe = recipe(&mut bridge, bundle);
+        let created = bridge
+            .create_character_body(body(bundle, &recipe, pack))
+            .unwrap();
+        let targets = bridge.read_animation_morph_targets(created.mesh).unwrap();
+        // SAFETY: the result borrows bridge storage until the next call.
+        let names: Vec<String> =
+            unsafe { std::slice::from_raw_parts(targets.targets, targets.targets_len) }
+                .iter()
+                .map(|target| {
+                    let name =
+                        unsafe { std::slice::from_raw_parts(target.name.bytes, target.name.len) };
+                    String::from_utf8(name.to_vec()).unwrap()
+                })
+                .collect();
+        assert_eq!(names, EXPRESSION_NAMES);
+
+        let shown = appearance(&mut bridge, created.mesh);
+        let instance = bridge
+            .create_animation_instance(NativeAnimationInstanceRequest {
+                appearance: shown,
+                object_id: 7,
+            })
+            .unwrap();
+        let fact = super::super::tests::appearance_fact(shown);
+        unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
+        let own = [0.5, 2.0, -1.0, f32::NAN];
+        bridge
+            .set_animation_morph_weights(&NativeAnimationMorphWeightsRequest {
+                instance,
+                weights: own.as_ptr(),
+                weights_len: own.len(),
+            })
+            .unwrap();
+        let call = bridge.take_staged_call();
+        assert_eq!(sent_weights(&call), Some(vec![0.5, 1.0, 0.0, 0.0]));
+        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
+
+        let portrait = |speech_level| NativeCharacterPortraitRequest {
+            instance,
+            mood: NativeCharacterMood::Happy,
+            expression: NativeCharacterExpression {
+                brow_furrow: 0.25,
+                ..Default::default()
+            },
+            speech_level,
+            auto_blink: true,
+        };
+        bridge.begin_call();
+        bridge.set_character_portrait(&portrait(1.0)).unwrap();
+        let (smile, furrow, blink, open) = (4, 7, 0, 2);
+        let mut blinked = false;
+        let mut mouth = Vec::new();
+        let mut time = 0.0;
+        loop {
+            let call = bridge.take_staged_call();
+            // A call that changes nothing sends nothing.
+            if let Some(weights) = sent_weights(&call) {
+                assert_eq!(weights.len(), 8);
+                assert_eq!((weights[smile], weights[furrow]), (0.85, 0.25));
+                blinked |= weights[blink] > 0.9;
+                mouth.push(weights[open]);
+            }
+            super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.05);
+            if time > 2.0 {
+                break;
+            }
+            bridge.set_presentation_clock(time, 0.05);
+            time += 0.05;
+            bridge.begin_call();
+        }
+        assert!(blinked, "it blinks within two seconds");
+        assert!(mouth.len() > 30, "sent {} times", mouth.len());
+        let (low, high) = mouth
+            .iter()
+            .fold((1.0f32, 0.0f32), |(l, h), &m| (l.min(m), h.max(m)));
+        assert!(
+            high - low > 0.3,
+            "its mouth moves as it talks: {low}..{high}"
+        );
+
+        // Silent and without blinks, it holds its mood and is not sent again.
+        bridge.begin_call();
+        bridge
+            .set_character_portrait(&NativeCharacterPortraitRequest {
+                auto_blink: false,
+                ..portrait(0.0)
+            })
+            .unwrap();
+        let call = bridge.take_staged_call();
+        let held = sent_weights(&call).unwrap();
+        assert_eq!((held[blink], held[open]), (0.0, 0.0));
+        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.05);
+        bridge.set_presentation_clock(time, 0.05);
+        bridge.begin_call();
+        let call = bridge.take_staged_call();
+        assert_eq!(sent_weights(&call), None);
+        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.05);
+
+        // Cleared, the instance's own weights return.
+        bridge.begin_call();
+        bridge.clear_character_portrait(instance).unwrap();
+        let call = bridge.take_staged_call();
+        assert_eq!(sent_weights(&call), Some(vec![0.5, 1.0, 0.0, 0.0]));
+        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
+
+        // A Low body has no face for a portrait.
+        bridge.begin_call();
+        let low = bridge
+            .create_character_body(NativeCharacterBodyRequest {
+                lod: NativeCharacterLod::Low,
+                ..body(bundle, &recipe, pack)
+            })
+            .unwrap();
+        let faceless = appearance(&mut bridge, low.mesh);
+        let faceless = bridge
+            .create_animation_instance(NativeAnimationInstanceRequest {
+                appearance: faceless,
+                object_id: 8,
+            })
+            .unwrap();
+        let refused = bridge
+            .set_character_portrait(&NativeCharacterPortraitRequest {
+                instance: faceless,
+                ..portrait(0.0)
+            })
+            .unwrap_err();
+        assert_eq!(refused.code(), "CSHARP_CHARACTERS_PORTRAIT");
     }
 }

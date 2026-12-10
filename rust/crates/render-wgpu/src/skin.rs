@@ -17,6 +17,11 @@
 //! each on RADV and 7 µs on an RTX 3080 however small, and copying a staging
 //! buffer into each mesh's own cost about 2 µs a mesh on the 3080.
 //!
+//! **Morph targets.** A primitive's nonzero morph deltas follow its skin
+//! words in the skin buffer, by vertex; a pose's weights follow its
+//! palettes, and move each vertex before it is skinned. Weights all zero
+//! skip them.
+//!
 //! **What stays on the CPU.** Per pose: each joint's palette matrix, the
 //! posed bounds from each joint's box at rest (`SkinSource::joints`), and
 //! a job in the table. Posed positions on the CPU are made only when a reading
@@ -41,7 +46,7 @@ const ROW_GROUPS: u32 = 65_535;
 /// Words per vertex in the skin stream: two of packed joints, four weights.
 const SKIN_WORDS: usize = 6;
 /// Words per job in the frame's table (`skin.wgsl` `JOB_WORDS`).
-const JOB_WORDS: usize = 9;
+const JOB_WORDS: usize = 11;
 const VERTEX_BYTES: u64 = (VERTEX_FLOATS * 4) as u64;
 const EXTRA_BYTES: u64 = (EXTRA_VERTEX_FLOATS * 4) as u64;
 /// `skin.wgsl` `SkinParams`.
@@ -64,10 +69,14 @@ pub(crate) struct SkinSource {
     /// Whether the extra stream's tangents are skinned (the primitive has
     /// tangents) rather than the constant +X.
     pub tangents: bool,
-    /// Each skin joint's box over the vertices it weights, at rest: a
-    /// skinned vertex is a weighted mean of its joints' placements of it, so
-    /// it lies within the union of these boxes as the palette places them.
+    /// Each skin joint's box over the vertices it weights, at rest and as
+    /// far as their morph targets can move them: a skinned vertex is a
+    /// weighted mean of its joints' placements of it, so it lies within the
+    /// union of these boxes as the palette places them.
     pub joints: Vec<Aabb>,
+    /// Where its vertices' morph ranges start in `skin`, and how many morph
+    /// targets its deltas name; none without morph targets.
+    pub morphs: Option<(u32, u32)>,
 }
 
 impl SkinSource {
@@ -97,10 +106,12 @@ pub(crate) struct SkinTarget {
 }
 
 /// The palette sets a skinned primitive was posed with: the instance's,
-/// then each severed piece's, `joints` matrices each.
+/// then each severed piece's, `joints` matrices each; and the morph target
+/// weights its vertices were moved by.
 pub(crate) struct SkinPose {
     pub palettes: Vec<Mat4>,
     pub joints: usize,
+    pub morph_weights: Arc<[f32]>,
 }
 
 /// A range of an arena buffer, held by the streams in it and returned to
@@ -260,6 +271,9 @@ struct Job {
     tangents: bool,
     output: VertexStream,
     output_extra: Option<VertexStream>,
+    /// Where its morph ranges start in `skin`, and its first weight row in
+    /// the frame's palettes; none when it moves by no morph target.
+    morphs: Option<(u32, u32)>,
 }
 
 impl Job {
@@ -290,7 +304,8 @@ pub(crate) struct Skinning {
     /// None on a device without compute shaders, which skins on the CPU.
     kernel: Option<Kernel>,
     jobs: Vec<Job>,
-    /// The queued primitives' palettes, three rows per joint.
+    /// The queued primitives' palettes, three rows per joint, and their
+    /// morph weights, four to a row.
     palettes: Vec<[f32; 4]>,
     frame: FrameBuffers,
     vertices: Arena,
@@ -434,6 +449,18 @@ impl Skinning {
             skin.push(u32::from(joints[2]) | u32::from(joints[3]) << 16);
             skin.extend(weights.map(f32::to_bits));
         }
+        let morphs = primitive.morphs.as_ref().map(|morphs| {
+            let ranges = skin.len() as u32;
+            let deltas = ranges + morphs.starts.len() as u32;
+            skin.extend(morphs.starts.iter().map(|start| deltas + start * 4));
+            let mut targets = 0;
+            for (target, delta) in &morphs.deltas {
+                targets = targets.max(target + 1);
+                skin.push(*target);
+                skin.extend(delta.map(f32::to_bits));
+            }
+            (ranges, targets)
+        });
         let boxes = joint_boxes(primitive);
         let device = &gpu.device;
         let upload = |data: &[u8]| {
@@ -453,6 +480,7 @@ impl Skinning {
             extra: extra.map(|extra| upload(bytemuck::cast_slice(extra))),
             tangents: primitive.tangents.is_some(),
             joints: boxes,
+            morphs,
         })
         .ok()
     }
@@ -475,11 +503,29 @@ impl Skinning {
         if self.kernel.is_none() {
             return;
         }
-        let palette_first = (self.palettes.len() / 3) as u32;
+        let palette_first = self.palettes.len() as u32;
         for matrix in &pose.palettes {
             self.palettes
                 .extend([matrix.row(0), matrix.row(1), matrix.row(2)].map(|row| row.to_array()));
         }
+        // Weights for every target the deltas name, the missing ones zero.
+        let morphs = source
+            .morphs
+            .filter(|_| pose.morph_weights.iter().any(|weight| *weight != 0.0))
+            .map(|(ranges, targets)| {
+                let first = self.palettes.len() as u32;
+                let weights = |target: u32| {
+                    pose.morph_weights
+                        .get(target as usize)
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                for row in 0..targets.div_ceil(4) {
+                    self.palettes
+                        .push([0, 1, 2, 3].map(|lane| weights(row * 4 + lane)));
+                }
+                (ranges, first)
+            });
         let output_extra = extra.filter(|_| source.extra.is_some());
         // A newer pose for the same vertices replaces one queued before it.
         self.jobs.retain(|job| !job.output.same(vertices));
@@ -497,6 +543,7 @@ impl Skinning {
             tangents: source.tangents,
             output: vertices.clone(),
             output_extra: output_extra.cloned(),
+            morphs,
         });
     }
 
@@ -537,7 +584,10 @@ impl Skinning {
             if let Some(job_copies) = &job.copies {
                 copies.extend_from_slice(job_copies);
             }
-            let flags = u32::from(job.output_extra.is_some()) | u32::from(job.tangents) << 1;
+            let flags = u32::from(job.output_extra.is_some())
+                | u32::from(job.tangents) << 1
+                | u32::from(job.morphs.is_some()) << 2;
+            let (ranges, weights) = job.morphs.unwrap_or_default();
             records.extend([
                 job.outputs(),
                 job.own,
@@ -550,6 +600,8 @@ impl Skinning {
                 0,
                 flags,
                 first_workgroup,
+                ranges,
+                weights,
             ]);
         }
         // Each job's first copy, after the jobs and the workgroups' jobs.
@@ -686,10 +738,24 @@ fn joint_boxes(primitive: &GlbPrimitive) -> Vec<Aabb> {
         .max()
         .unwrap_or(0);
     let mut boxes = vec![Aabb::EMPTY; count];
-    for ((joints, weights), position) in joints.iter().zip(weights).zip(&primitive.positions) {
+    for (vertex, ((joints, weights), position)) in joints
+        .iter()
+        .zip(weights)
+        .zip(&primitive.positions)
+        .enumerate()
+    {
+        let position = crate::convert::vec3(*position);
+        let reach = primitive
+            .morphs
+            .as_ref()
+            .map_or(glam::Vec3::ZERO, |morphs| {
+                glam::Vec3::from(morphs.reach(vertex))
+            });
         for (joint, weight) in joints.iter().zip(weights) {
             if *weight > 0.0 {
-                boxes[usize::from(*joint)].include(crate::convert::vec3(*position));
+                let joint = &mut boxes[usize::from(*joint)];
+                joint.include(position - reach);
+                joint.include(position + reach);
             }
         }
     }
@@ -754,6 +820,7 @@ mod tests {
             material: None,
             core: None,
             base: false,
+            morphs: None,
         };
         for _ in 0..count {
             primitive
