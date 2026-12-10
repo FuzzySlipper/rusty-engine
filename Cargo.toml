@@ -12,6 +12,7 @@ members = [
     "rust/crates/csharp-product-runtime",
     "rust/crates/csharp-engine-test-host",
     "rust/crates/svc-http",
+    "rust/crates/parahuman",
     "rust/crates/svc-host",
     "rust/crates/svc-session",
     "rust/crates/product-container",
@@ -110,6 +111,7 @@ svc-water = { path = "rust/crates/svc-water" }
 svc-http = { path = "rust/crates/svc-http" }
 svc-host = { path = "rust/crates/svc-host" }
 svc-session = { path = "rust/crates/svc-session" }
+parahuman = { path = "rust/crates/parahuman" }
 ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
@@ -129,6 +131,8 @@ bytemuck = "1"
 # Private to render-wgpu (scripts/dependency_boundary_check.py, #8846).
 glam = "0.33"
 png = "0.18"
+# Parahuman `.aspack` packs are zlib streams (#11510).
+flate2 = "1"
 pollster = "1"
 
 [workspace.lints.rust]

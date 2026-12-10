@@ -171,6 +171,57 @@ impl Hierarchy for Rig {
     }
 }
 
+/// One named skin joint of a GLB at rest, in model space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestJoint {
+    pub name: String,
+    pub translation: [f32; 3],
+    /// `[x, y, z, w]`.
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+}
+
+impl Rig {
+    /// Each uniquely named skin joint at rest in model space, and the model
+    /// space transform the skin's root joints hang from: the frames of the
+    /// nodes above them, identity when they are at the scene's top.
+    pub fn rest_joints(&self) -> (Vec<RestJoint>, Transform) {
+        let mut world = vec![Mat4::IDENTITY; self.nodes.len()];
+        for &node in &self.order {
+            let local = self.nodes[node].rest.matrix();
+            world[node] = match self.nodes[node].parent {
+                Some(parent) => world[parent] * local,
+                None => local,
+            };
+        }
+        let mut joints: Vec<(String, usize)> = joint_nodes(self).into_iter().collect();
+        joints.sort();
+        let above = joints
+            .iter()
+            .map(|(_, node)| *node)
+            .find(|&node| {
+                self.nodes[node]
+                    .parent
+                    .is_none_or(|parent| !self.skin_joints().contains(&parent))
+            })
+            .and_then(|root| self.nodes[root].parent)
+            .map_or(Mat4::IDENTITY, |parent| world[parent]);
+        let rest = joints
+            .into_iter()
+            .map(|(name, node)| {
+                let (scale, rotation, translation) = world[node].to_scale_rotation_translation();
+                RestJoint {
+                    name,
+                    translation: translation.to_array(),
+                    rotation: rotation.to_array(),
+                    scale: scale.to_array(),
+                }
+            })
+            .collect();
+        (rest, transform_of(above))
+    }
+}
+
 /// The skin joints retained children attach to, by name: a name shared by
 /// two different joints names neither. Nodes that are not skin joints never
 /// take a joint's name. Rendering and GLB export attach by this rule.

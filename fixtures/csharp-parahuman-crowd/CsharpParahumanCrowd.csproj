@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpParahumanCrowd.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-parahuman-crowd</RustyEngineProductId>
+    <RustyEngineProductTitle>Parahuman crowd</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>4</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)" />
+  </ItemGroup>
+
+  <!-- content/ is not committed: the clips come from the cloak comparison,
+       and the parahuman-data/1 bundle is copied into content/parahuman. -->
+  <Target Name="CopyParahumanCrowdClips" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/../csharp-cloak-comparison/content/mage.clips.glb"
+          DestinationFolder="$(MSBuildProjectDirectory)/content"
+          SkipUnchangedFiles="true" />
+  </Target>
+</Project>

@@ -299,6 +299,7 @@ sealed class ExampleEngineContext : IEngineContext
     public ITweenService Tween => throw new NotSupportedException();
     public IPartsRigsService PartsRigs => throw new NotSupportedException();
     public IAnimationService Animation => throw new NotSupportedException();
+    public ICharactersService Characters => throw new NotSupportedException();
     public IRandomService Random => throw new NotSupportedException();
     public ICameraViewService CameraView => throw new NotSupportedException();
     public IRendererSettingsService RendererSettings => throw new NotSupportedException();

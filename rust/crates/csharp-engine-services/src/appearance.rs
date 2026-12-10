@@ -1,8 +1,10 @@
 use crate::composition::{borrowed_slice, borrowed_utf8, CsharpEngineServicesError, ABI_OK};
 
 mod animation_pose;
+mod characters;
 mod deformed;
 mod parts_rigs;
+pub(crate) use characters::api as characters_api;
 pub(crate) use deformed::DeformedShape;
 #[cfg(test)]
 pub(crate) use deformed::{material_for_test, show_for_test};
@@ -1916,6 +1918,8 @@ pub(crate) struct RuntimeAppearanceBridge {
     idle_state: RuntimeAppearanceState,
     content_resources: BTreeMap<String, crate::ContentBytes>,
     imports: RenderResourceImports,
+    /// Parahuman character bundles the product opened (`Characters`).
+    characters: characters::CharacterLibrary,
     operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     /// Backing of the latest borrowed appearance result.
     pub(crate) borrowed: crate::operation_diagnostics::BorrowedResult,
@@ -2019,6 +2023,7 @@ impl RuntimeAppearanceBridge {
             state,
             content_resources,
             imports: RenderResourceImports::default(),
+            characters: Default::default(),
             operation_diagnostics: Default::default(),
             borrowed: Default::default(),
             content: None,

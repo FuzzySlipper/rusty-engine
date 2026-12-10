@@ -28,7 +28,7 @@ pub use pose::{compose, controlled, IkSolve};
 pub use render_model::{wrap, ClipAction, DirectPlayback, PlaybackFade, PlaybackState};
 pub use rig::{
     asset_clips, decode_clips, decode_nodes, joint_nodes, posed_joints, resource_identity,
-    rig_nodes, transform_matrix, transform_of, Rig, RigNode,
+    rig_nodes, transform_matrix, transform_of, RestJoint, Rig, RigNode,
 };
 pub use scene::{node_cuts, AnimatedScene, Completion, JointReading, PosedJoints, Settled};
 

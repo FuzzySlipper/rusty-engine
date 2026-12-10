@@ -2300,6 +2300,7 @@ pub struct NativeEngineApi {
     pub tween: NativeTweenApi,
     pub parts_rigs: NativePartsRigsApi,
     pub animation: NativeAnimationApi,
+    pub characters: NativeCharactersApi,
     pub audio: NativeAudioApi,
     pub video: NativeVideoApi,
     pub render_output: NativeRenderOutputApi,

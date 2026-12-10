@@ -1,0 +1,326 @@
+//! Fitting an assembled body to the rest pose of the clips it plays.
+//!
+//! A clip bound by joint name sets each joint's local rotation as authored, so
+//! it plays correctly only on a rig whose joints rest in the clip rig's frames
+//! and whose bones point the clip rig's way at rest. A parahuman body rests in
+//! MPFB2's A-pose with unrotated joints. [`fit_rest`] turns each bone of the
+//! body onto the direction the clip rig's bone has at rest, re-poses the mesh
+//! into that pose once (linear blend skinning), and binds it there with the
+//! clip rig's joint rotations and the body's own bone lengths.
+
+use crate::bone_map::QuantizedSkinning;
+use crate::error::{Error, Result};
+use crate::morph::BodyMeshData;
+
+/// One joint of the rig a body is fitted to, at rest, in the rig's model
+/// space: the rig's own unit-scale frames above its root joint.
+#[derive(Debug, Clone)]
+pub struct TargetJoint {
+    pub name: String,
+    pub translation: [f32; 3],
+    /// Unit quaternion, `[x, y, z, w]`.
+    pub rotation: [f32; 4],
+}
+
+/// A body's joints fitted to a target rest, in joint index order.
+#[derive(Debug, Clone)]
+pub struct FittedRig {
+    pub joint_ids: Vec<String>,
+    pub joint_parents: Vec<Option<u16>>,
+    /// Each joint's rest translation in its parent's frame (the root's in
+    /// model space).
+    pub local_translations: Vec<[f32; 3]>,
+    /// Each joint's rest rotation in its parent's frame, `[x, y, z, w]`: the
+    /// target rig's own.
+    pub local_rotations: Vec<[f32; 4]>,
+    /// Column-major inverse bind matrices.
+    pub inverse_binds: Vec<[f32; 16]>,
+    /// Each joint's rest position in model space.
+    pub world_translations: Vec<[f32; 3]>,
+}
+
+impl FittedRig {
+    /// The rest height of the root joint (`mixamorig:Hips`).
+    pub fn root_height(&self) -> f32 {
+        self.world_translations.first().map_or(0.0, |t| t[1])
+    }
+}
+
+/// Re-poses `body` (and its skinning) into `target`'s rest and returns the
+/// rig it is bound to there. Every joint of `skinning` must be in `target`.
+pub fn fit_rest(
+    body: &mut BodyMeshData,
+    skinning: &QuantizedSkinning,
+    target: &[TargetJoint],
+) -> Result<FittedRig> {
+    let n = skinning.joint_ids.len();
+    let mut target_rows = Vec::with_capacity(n);
+    for id in &skinning.joint_ids {
+        let row = target
+            .iter()
+            .find(|joint| &joint.name == id)
+            .ok_or_else(|| Error::Rest(format!("the target rig has no joint `{id}`")))?;
+        target_rows.push(row);
+    }
+    let rest = &skinning.joint_rest_positions;
+    let parents = &skinning.joint_parents;
+    for (j, parent) in parents.iter().enumerate() {
+        if parent.is_some_and(|p| usize::from(p) >= j) {
+            return Err(Error::Rest(
+                "joints must follow their parents in index order".to_owned(),
+            ));
+        }
+    }
+    // The first child of each joint carries its bone's direction.
+    let mut primary_child = vec![None; n];
+    for (j, parent) in parents.iter().enumerate() {
+        if let Some(p) = parent {
+            primary_child[usize::from(*p)].get_or_insert(j);
+        }
+    }
+
+    // `turn[j]` turns joint j's bone from the body's rest onto the target's
+    // direction; `posed[j]` is where joint j rests once turned. The root keeps
+    // its facing.
+    let mut turn = vec![IDENTITY; n];
+    let mut posed = vec![[0.0f32; 3]; n];
+    for j in 0..n {
+        let parent_turn = match parents[j] {
+            Some(p) => {
+                let p = usize::from(p);
+                posed[j] = add(posed[p], rotate(turn[p], sub(rest[j], rest[p])));
+                turn[p]
+            }
+            None => {
+                posed[j] = rest[j];
+                turn[j] = IDENTITY;
+                continue;
+            }
+        };
+        turn[j] = match primary_child[j] {
+            Some(c) => {
+                let from = rotate(parent_turn, sub(rest[c], rest[j]));
+                let to = sub(target_rows[c].translation, target_rows[j].translation);
+                mul(swing(from, to), parent_turn)
+            }
+            None => parent_turn,
+        };
+    }
+
+    repose(body, skinning, rest, &turn, &posed);
+
+    let world_rotations: Vec<[f32; 4]> = target_rows
+        .iter()
+        .map(|row| normalize(row.rotation))
+        .collect();
+    let mut local_translations = Vec::with_capacity(n);
+    let mut local_rotations = Vec::with_capacity(n);
+    let mut inverse_binds = Vec::with_capacity(n);
+    for j in 0..n {
+        let (translation, rotation) = match parents[j] {
+            Some(p) => {
+                let p = usize::from(p);
+                let inverse_parent = conjugate(world_rotations[p]);
+                (
+                    rotate(inverse_parent, sub(posed[j], posed[p])),
+                    normalize(mul(inverse_parent, world_rotations[j])),
+                )
+            }
+            None => (posed[j], world_rotations[j]),
+        };
+        local_translations.push(translation);
+        local_rotations.push(rotation);
+        inverse_binds.push(inverse_rigid(world_rotations[j], posed[j]));
+    }
+    Ok(FittedRig {
+        joint_ids: skinning.joint_ids.clone(),
+        joint_parents: parents.clone(),
+        local_translations,
+        local_rotations,
+        inverse_binds,
+        world_translations: posed,
+    })
+}
+
+/// Moves each vertex and normal by its joints' turns (linear blend skinning
+/// from the body's rest into the fitted rest).
+fn repose(
+    body: &mut BodyMeshData,
+    skinning: &QuantizedSkinning,
+    rest: &[[f32; 3]],
+    turn: &[[f32; 4]],
+    posed: &[[f32; 3]],
+) {
+    let vertices = body.positions.len() / 3;
+    for v in 0..vertices {
+        let (joints, weights) = (skinning.joints_4[v], skinning.weights_4[v]);
+        let position = [
+            body.positions[v * 3],
+            body.positions[v * 3 + 1],
+            body.positions[v * 3 + 2],
+        ];
+        let normal = [
+            body.normals[v * 3],
+            body.normals[v * 3 + 1],
+            body.normals[v * 3 + 2],
+        ];
+        let mut moved = [0.0f32; 3];
+        let mut turned = [0.0f32; 3];
+        for k in 0..4 {
+            let w = weights[k];
+            if w <= 0.0 {
+                continue;
+            }
+            let j = usize::from(joints[k]);
+            let p = add(rotate(turn[j], sub(position, rest[j])), posed[j]);
+            let q = rotate(turn[j], normal);
+            for a in 0..3 {
+                moved[a] += w * p[a];
+                turned[a] += w * q[a];
+            }
+        }
+        let length = dot(turned, turned).sqrt();
+        if length > 1e-8 {
+            turned = [turned[0] / length, turned[1] / length, turned[2] / length];
+        } else {
+            turned = normal;
+        }
+        body.positions[v * 3..v * 3 + 3].copy_from_slice(&moved);
+        body.normals[v * 3..v * 3 + 3].copy_from_slice(&turned);
+    }
+}
+
+const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize(q: [f32; 4]) -> [f32; 4] {
+    let length = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if length < 1e-12 {
+        return IDENTITY;
+    }
+    [q[0] / length, q[1] / length, q[2] / length, q[3] / length]
+}
+
+fn conjugate(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+/// `a * b`: `b` applied first.
+fn mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let u = [q[0], q[1], q[2]];
+    let t = cross(u, v);
+    let t = [2.0 * t[0], 2.0 * t[1], 2.0 * t[2]];
+    let c = cross(u, t);
+    [
+        v[0] + q[3] * t[0] + c[0],
+        v[1] + q[3] * t[1] + c[1],
+        v[2] + q[3] * t[2] + c[2],
+    ]
+}
+
+/// The smallest rotation turning direction `from` onto direction `to`.
+fn swing(from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
+    let (lf, lt) = (dot(from, from).sqrt(), dot(to, to).sqrt());
+    if lf < 1e-8 || lt < 1e-8 {
+        return IDENTITY;
+    }
+    let (f, t) = (
+        [from[0] / lf, from[1] / lf, from[2] / lf],
+        [to[0] / lt, to[1] / lt, to[2] / lt],
+    );
+    let d = dot(f, t);
+    if d < -0.999_999 {
+        // Opposite: half a turn about any axis across `from`.
+        let axis = if f[0].abs() < 0.9 {
+            cross(f, [1.0, 0.0, 0.0])
+        } else {
+            cross(f, [0.0, 1.0, 0.0])
+        };
+        return normalize([axis[0], axis[1], axis[2], 0.0]);
+    }
+    let c = cross(f, t);
+    normalize([c[0], c[1], c[2], 1.0 + d])
+}
+
+/// The inverse of the rigid transform rotating by `q` then moving to `t`,
+/// column-major.
+fn inverse_rigid(q: [f32; 4], t: [f32; 3]) -> [f32; 16] {
+    let inverse = conjugate(q);
+    let x = rotate(inverse, [1.0, 0.0, 0.0]);
+    let y = rotate(inverse, [0.0, 1.0, 0.0]);
+    let z = rotate(inverse, [0.0, 0.0, 1.0]);
+    let moved = rotate(inverse, t);
+    [
+        x[0], x[1], x[2], 0.0, //
+        y[0], y[1], y[2], 0.0, //
+        z[0], z[1], z[2], 0.0, //
+        -moved[0], -moved[1], -moved[2], 1.0,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swing_turns_from_onto_to() {
+        for (from, to) in [
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.3, -0.8, 0.1], [1.0, -0.1, 0.0]),
+            ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]),
+        ] {
+            let turned = rotate(swing(from, to), from);
+            let length = dot(to, to).sqrt() / dot(from, from).sqrt();
+            for a in 0..3 {
+                assert!(
+                    (turned[a] * length - to[a]).abs() < 1e-5,
+                    "{turned:?} {to:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_rigid_undoes_the_bind() {
+        let q = normalize([0.2, -0.4, 0.1, 0.9]);
+        let t = [0.3, 1.2, -0.5];
+        let m = inverse_rigid(q, t);
+        let p = add(rotate(q, [0.1, 0.2, 0.3]), t);
+        let back = [
+            m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+            m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+            m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+        ];
+        for (a, b) in back.iter().zip([0.1, 0.2, 0.3]) {
+            assert!((a - b).abs() < 1e-5);
+        }
+    }
+}

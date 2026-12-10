@@ -940,6 +940,7 @@ sealed class PersistenceEngineContext(IPersistenceService persistence) : IEngine
     public ITweenService Tween => throw new NotSupportedException();
     public IPartsRigsService PartsRigs => throw new NotSupportedException();
     public IAnimationService Animation => throw new NotSupportedException();
+    public ICharactersService Characters => throw new NotSupportedException();
     public IAudioService Audio => throw new NotSupportedException();
     public IVideoService Video => throw new NotSupportedException();
     public IRenderOutputService RenderOutput => throw new NotSupportedException();

@@ -38,6 +38,7 @@ internal sealed class EngineContext : IEngineContext
         Tween = new TweenServiceImplementation(native.tween);
         PartsRigs = new PartsRigsServiceImplementation(native.parts_rigs);
         Animation = new AnimationServiceImplementation(native.animation, native.graphics);
+        Characters = new CharactersServiceImplementation(native.characters, native.graphics);
         CameraView = new CameraViewServiceImplementation(native.camera_view);
         RendererSettings = new RendererSettingsServiceImplementation(native.renderer_settings);
         Random = new RngServiceImplementation(native.rng);
@@ -75,6 +76,7 @@ internal sealed class EngineContext : IEngineContext
     public ITweenService Tween { get; }
     public IPartsRigsService PartsRigs { get; }
     public IAnimationService Animation { get; }
+    public ICharactersService Characters { get; }
     public ICameraViewService CameraView { get; }
     public IRendererSettingsService RendererSettings { get; }
     public IRandomService Random { get; }

@@ -1,0 +1,300 @@
+//! Pure-Rust canonical-UV skin and modular face-layer RGBA8 texture compositor.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, RwLock};
+
+use crate::catalogs::{FaceLayerEntry, FacesIndex};
+use crate::error::{Error, Result};
+use crate::recipe::CharacterRecipe;
+
+/// A decoded layer's file, size and whether it was sampled nearest.
+type LayerKey = (String, u32, bool);
+
+/// Thread-safe decoded RGBA8 pixel cache for canonical face layer PNGs.
+#[derive(Default)]
+pub struct FaceLayerCache {
+    entries: RwLock<HashMap<LayerKey, Arc<Vec<u8>>>>,
+}
+
+impl FaceLayerCache {
+    pub fn get_or_decode(
+        &self,
+        file: &str,
+        png: &[u8],
+        size: u32,
+        nearest: bool,
+    ) -> Result<Arc<Vec<u8>>> {
+        let key = (file.to_owned(), size, nearest);
+        if let Ok(guard) = self.entries.read() {
+            if let Some(hit) = guard.get(&key) {
+                return Ok(Arc::clone(hit));
+            }
+        }
+        let decoded = Arc::new(decode_layer_rgba(file, png, size, nearest)?);
+        if let Ok(mut guard) = self.entries.write() {
+            guard.insert(key, Arc::clone(&decoded));
+        }
+        Ok(decoded)
+    }
+}
+
+/// Ready-to-upload RGBA8 texture buffer (`width * height * 4` bytes).
+#[derive(Debug, Clone)]
+pub struct RgbaTexture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub nearest: bool,
+}
+
+const BAYER_4X4: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+fn parse_hex_rgb(hex: &str, fallback: [u8; 3]) -> [u8; 3] {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&s[0..2], 16),
+            u8::from_str_radix(&s[2..4], 16),
+            u8::from_str_radix(&s[4..6], 16),
+        ) {
+            return [r, g, b];
+        }
+    }
+    fallback
+}
+
+/// Decodes a PNG to RGBA8 rows.
+pub fn decode_png_rgba(file: &str, png: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    let error = |message: String| Error::ImageDecode {
+        path: file.to_owned(),
+        message,
+    };
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|e| error(e.to_string()))?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| error("png is too large".to_owned()))?;
+    let mut pixels = vec![0; size];
+    let info = reader
+        .next_frame(&mut pixels)
+        .map_err(|e| error(e.to_string()))?;
+    pixels.truncate(info.buffer_size());
+    let expand = |stride: usize, to_rgba: fn(&[u8]) -> [u8; 4]| -> Vec<u8> {
+        pixels.chunks_exact(stride).flat_map(to_rgba).collect()
+    };
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => pixels.clone(),
+        png::ColorType::Rgb => expand(3, |p| [p[0], p[1], p[2], 255]),
+        png::ColorType::GrayscaleAlpha => expand(2, |p| [p[0], p[0], p[0], p[1]]),
+        png::ColorType::Grayscale => expand(1, |p| [p[0], p[0], p[0], 255]),
+        png::ColorType::Indexed => return Err(error("indexed png was not expanded".to_owned())),
+    };
+    Ok((info.width, info.height, rgba))
+}
+
+/// Encodes RGBA8 rows as an sRGB PNG.
+pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        // Writing whole rows of the stated size into memory cannot fail.
+        let mut writer = encoder.write_header().expect("png header");
+        writer.write_image_data(rgba).expect("png rows");
+    }
+    bytes
+}
+
+fn decode_layer_rgba(file: &str, png: &[u8], size: u32, nearest: bool) -> Result<Vec<u8>> {
+    let (width, height, rgba) = decode_png_rgba(file, png)?;
+    if width == size && height == size {
+        return Ok(rgba);
+    }
+    Ok(resize_rgba(&rgba, width, height, size, nearest))
+}
+
+/// Resamples to `size x size`: the nearest texel, or the mean of the texels
+/// each output texel covers.
+fn resize_rgba(src: &[u8], width: u32, height: u32, size: u32, nearest: bool) -> Vec<u8> {
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    let (w, h, n) = (u64::from(width), u64::from(height), u64::from(size));
+    for y in 0..n {
+        let (y0, y1) = ((y * h) / n, (((y + 1) * h) / n).max((y * h) / n + 1));
+        for x in 0..n {
+            let (x0, x1) = ((x * w) / n, (((x + 1) * w) / n).max((x * w) / n + 1));
+            let o = ((y * n + x) * 4) as usize;
+            if nearest {
+                let (sx, sy) = (((2 * x + 1) * w) / (2 * n), ((2 * y + 1) * h) / (2 * n));
+                let i = ((sy * w + sx) * 4) as usize;
+                out[o..o + 4].copy_from_slice(&src[i..i + 4]);
+                continue;
+            }
+            let mut sum = [0u64; 4];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = ((sy * w + sx) * 4) as usize;
+                    for c in 0..4 {
+                        sum[c] += u64::from(src[i + c]);
+                    }
+                }
+            }
+            let count = (y1 - y0) * (x1 - x0);
+            for c in 0..4 {
+                out[o + c] = ((sum[c] + count / 2) / count) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn blend_layer(dst: &mut [u8], layer: &[u8], entry: &FaceLayerEntry, tint_hex: &str) {
+    let tint = parse_hex_rgb(
+        if tint_hex.is_empty() {
+            entry.default_tint.as_deref().unwrap_or("#ffffff")
+        } else {
+            tint_hex
+        },
+        [255, 255, 255],
+    );
+    let has_custom = !tint_hex.is_empty() && !tint_hex.eq_ignore_ascii_case("#ffffff");
+
+    for (d, l) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(layer.as_chunks::<4>().0)
+    {
+        let la = f32::from(l[3]) / 255.0;
+        if la <= 0.002 {
+            continue;
+        }
+        let inv = 1.0 - la;
+        let (br, bg, bb) = (f32::from(d[0]), f32::from(d[1]), f32::from(d[2]));
+        let (lr, lg, lb) = (f32::from(l[0]), f32::from(l[1]), f32::from(l[2]));
+
+        let (sr, sg, sb) = match entry.blend_mode.as_str() {
+            "shade-ratio" => (
+                (br * lr / 128.0).clamp(0.0, 255.0),
+                (bg * lg / 128.0).clamp(0.0, 255.0),
+                (bb * lb / 128.0).clamp(0.0, 255.0),
+            ),
+            "tint-alpha" => (
+                (f32::from(tint[0]) * lr / 255.0).clamp(0.0, 255.0),
+                (f32::from(tint[1]) * lg / 255.0).clamp(0.0, 255.0),
+                (f32::from(tint[2]) * lb / 255.0).clamp(0.0, 255.0),
+            ),
+            "lip-blend" if has_custom => (
+                (0.55 * f32::from(tint[0]) + 0.45 * lr).clamp(0.0, 255.0),
+                (0.55 * f32::from(tint[1]) + 0.45 * lg).clamp(0.0, 255.0),
+                (0.55 * f32::from(tint[2]) + 0.45 * lb).clamp(0.0, 255.0),
+            ),
+            _ => (lr, lg, lb),
+        };
+
+        d[0] = (br * inv + sr * la).round().clamp(0.0, 255.0) as u8;
+        d[1] = (bg * inv + sg * la).round().clamp(0.0, 255.0) as u8;
+        d[2] = (bb * inv + sb * la).round().clamp(0.0, 255.0) as u8;
+        d[3] = 255;
+    }
+}
+
+/// The compositor's inputs for `recipe` at `size`: two recipes with equal
+/// keys composite the same texture.
+pub fn skin_texture_key(recipe: &CharacterRecipe, size: u32) -> u64 {
+    let inputs = serde_json::json!({
+        "size": size,
+        "skinTone": recipe.param_str("style.skinTone", ""),
+        "hairColor": recipe.param_str("style.hairColor", ""),
+        "faceLayers": recipe.face_layers,
+    });
+    crate::recipe::fnv1a(inputs.to_string().as_bytes())
+}
+
+/// Composite a canonical MPFB2 skin + modular face texture (`size x size`
+/// RGBA8) for `recipe`. `layers` holds the face layer PNGs by their index
+/// `file`; `cache` keeps decoded layers for later characters.
+pub fn compose_skin_texture(
+    layers: &BTreeMap<String, Vec<u8>>,
+    faces: &FacesIndex,
+    recipe: &CharacterRecipe,
+    size: u32,
+    cache: Option<&FaceLayerCache>,
+) -> Result<RgbaTexture> {
+    let base_rgb = parse_hex_rgb(
+        recipe.param_str("style.skinTone", "#d8a584"),
+        [216, 165, 132],
+    );
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let amiga_step = recipe.face_layers.skin_mode == "amiga-pixel";
+
+    for y in 0..size {
+        for x in 0..size {
+            let idx = ((y * size + x) * 4) as usize;
+            let mut r = f32::from(base_rgb[0]);
+            let mut g = f32::from(base_rgb[1]);
+            let mut b = f32::from(base_rgb[2]);
+            if amiga_step {
+                let dither =
+                    (f32::from(BAYER_4X4[((y & 3) * 4 + (x & 3)) as usize]) / 16.0 - 0.5) * 6.0;
+                r = ((r + dither) / 6.0).round() * 6.0;
+                g = ((g + dither) / 6.0).round() * 6.0;
+                b = ((b + dither) / 6.0).round() * 6.0;
+            }
+            rgba[idx] = r.clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+
+    let hair_hex = recipe.param_str("style.hairColor", "#5a3d28");
+    let brow_tint = if recipe.face_layers.brow_color.is_empty() {
+        hair_hex
+    } else {
+        recipe.face_layers.brow_color.as_str()
+    };
+
+    let ordered_slots: [(&str, &str, &str); 5] = [
+        (
+            "complexion",
+            &recipe.face_layers.complexion,
+            &recipe.face_layers.complexion_color,
+        ),
+        ("nose", &recipe.face_layers.nose, ""),
+        ("eyes", &recipe.face_layers.eyes, ""),
+        ("brows", &recipe.face_layers.brows, brow_tint),
+        (
+            "lips",
+            &recipe.face_layers.lips,
+            &recipe.face_layers.lip_color,
+        ),
+    ];
+
+    for (slot, id, tint) in ordered_slots {
+        if id.is_empty() {
+            continue;
+        }
+        let Some(entry) = faces.find(slot, id) else {
+            continue;
+        };
+        let Some(png) = layers.get(&entry.file) else {
+            continue;
+        };
+        let nearest = recipe.face_layers.nearest;
+        let layer_px = match cache {
+            Some(cache) => cache.get_or_decode(&entry.file, png, size, nearest)?,
+            None => Arc::new(decode_layer_rgba(&entry.file, png, size, nearest)?),
+        };
+        blend_layer(&mut rgba, &layer_px, entry, tint);
+    }
+
+    Ok(RgbaTexture {
+        width: size,
+        height: size,
+        rgba,
+        nearest: recipe.face_layers.nearest,
+    })
+}

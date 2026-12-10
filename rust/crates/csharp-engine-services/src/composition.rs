@@ -194,6 +194,7 @@ fn engine_api(
         },
         tween: crate::tween::api(appearance_bridge),
         parts_rigs: crate::appearance::parts_rigs_api(appearance_bridge),
+        characters: crate::appearance::characters_api(appearance_bridge),
         animation: crate::appearance::animation_api(appearance_bridge),
         audio: crate::audio::api(audio_bridge),
         video: crate::video::api(video_bridge),
