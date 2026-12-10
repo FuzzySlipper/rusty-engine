@@ -31,8 +31,8 @@ pub struct AnimatedMeshPose {
     /// severed piece. The skeleton is evaluated as without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cuts: Vec<JointCut>,
-    /// Each morph target's weight, in the mesh's target order, from 0 to 1;
-    /// a target past the end is at rest.
+    /// Each morph target's weight, in the mesh's target order, any finite
+    /// value; a target past the end is at rest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub morph_weights: Vec<f32>,
 }

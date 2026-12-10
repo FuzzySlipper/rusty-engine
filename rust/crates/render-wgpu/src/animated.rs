@@ -1174,6 +1174,12 @@ impl Renderer {
             .pose
             .as_ref()
             .map_or_else(Default::default, |pose| pose.morph_weights.clone());
+        // How far the weights can move a vertex, in deltas. A non-finite
+        // weight moves its vertices to no place, and they are not drawn.
+        let morph_reach = morph_weights
+            .iter()
+            .filter(|weight| weight.is_finite())
+            .fold(0.0f32, |reach, weight| reach.max(weight.abs()));
         let mut updates = Vec::new();
         for &node_index in &asset.model.order {
             let node = &asset.model.nodes[node_index];
@@ -1218,10 +1224,10 @@ impl Renderer {
                         .clone();
                     // Each piece that draws copies of this primitive's
                     // vertices bounds them where it is.
-                    let mut bounds = source.bounds(&palette);
+                    let mut bounds = source.bounds(&palette, morph_reach);
                     for (cut, piece) in piece_palettes.iter().enumerate() {
                         if copies.iter().any(|(_, copy_cut)| *copy_cut == cut) {
-                            bounds = bounds.union(&source.bounds(piece));
+                            bounds = bounds.union(&source.bounds(piece, morph_reach));
                         }
                     }
                     updates.push((

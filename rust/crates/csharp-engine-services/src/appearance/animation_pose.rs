@@ -391,8 +391,9 @@ impl RuntimeAppearanceBridge {
         Ok(result)
     }
 
-    /// Replaces an instance's morph target weights, each clamped to 0..1
-    /// (a NaN is 0).
+    /// Replaces an instance's morph target weights as given, at any finite
+    /// value (glTF weights may be negative or past 1). A NaN or infinite
+    /// weight is refused: a snapshot cannot carry it.
     pub(super) fn set_animation_morph_weights(
         &mut self,
         request: &NativeAnimationMorphWeightsRequest,
@@ -409,16 +410,13 @@ impl RuntimeAppearanceBridge {
                     "animation instance is not live",
                 )
             })?;
-        instance.morph_weights = weights
-            .iter()
-            .map(|weight| {
-                if weight.is_nan() {
-                    0.0
-                } else {
-                    weight.clamp(0.0, 1.0)
-                }
-            })
-            .collect();
+        if let Some(index) = weights.iter().position(|weight| !weight.is_finite()) {
+            return Err(pose_error(format!(
+                "morph weight {index} is {}: a weight must be finite",
+                weights[index]
+            )));
+        }
+        instance.morph_weights = weights.to_vec();
         Ok(())
     }
 

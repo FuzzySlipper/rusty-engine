@@ -1014,7 +1014,8 @@ internal static class EngineTestHostChecks
         Require(engine.Animation.ReadMorphTargets(resource).IsEmpty, "The body has no morph targets.");
         Appearance body = engine.Animation.CreateAnimatedMeshAppearance(new(resource));
         AnimationInstance instance = engine.Animation.CreateInstance(new(body, ObjectId));
-        engine.Animation.SetMorphWeights(new(instance, new[] { .5f, 2f }));
+        engine.Animation.SetMorphWeights(new(instance, new[] { .5f, 2f, -1f }));
+        ExpectRefusal(() => engine.Animation.SetMorphWeights(new(instance, new[] { float.NaN })), "CSHARP_ANIMATION_POSE");
         ExpectRefusal(() => engine.Characters.SetPortrait(new(instance, CharacterMood.Happy, default, .5f, true)),
             "CSHARP_CHARACTERS_PORTRAIT");
         engine.Characters.ClearPortrait(instance);

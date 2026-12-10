@@ -31,7 +31,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 
 use crate::glb::GlbPrimitive;
 use crate::pipelines::{EXTRA_VERTEX_FLOATS, VERTEX_FLOATS};
@@ -69,22 +69,29 @@ pub(crate) struct SkinSource {
     /// Whether the extra stream's tangents are skinned (the primitive has
     /// tangents) rather than the constant +X.
     pub tangents: bool,
-    /// Each skin joint's box over the vertices it weights, at rest and as
-    /// far as their morph targets can move them: a skinned vertex is a
-    /// weighted mean of its joints' placements of it, so it lies within the
-    /// union of these boxes as the palette places them.
-    pub joints: Vec<Aabb>,
+    /// Each skin joint's box over the vertices it weights at rest, and the
+    /// largest summed morph delta of those vertices on each axis. A morphed
+    /// vertex moves at most that reach times the largest weight, so it lies
+    /// in the joint's box grown by it; a skinned vertex is a weighted mean
+    /// of its joints' placements of it, so it lies within the union of the
+    /// grown boxes as the palette places them.
+    pub joints: Vec<(Aabb, Vec3)>,
     /// Where its vertices' morph ranges start in `skin`, and how many morph
     /// targets its deltas name; none without morph targets.
     pub morphs: Option<(u32, u32)>,
 }
 
 impl SkinSource {
-    /// `primitive`'s posed bounds under `palette`.
-    pub fn bounds(&self, palette: &[Mat4]) -> Aabb {
+    /// `primitive`'s posed bounds under `palette`, its morph targets
+    /// weighed by at most `weight` (the largest finite weight's magnitude).
+    pub fn bounds(&self, palette: &[Mat4], weight: f32) -> Aabb {
         let mut bounds = Aabb::EMPTY;
-        for (joint, matrix) in self.joints.iter().zip(palette) {
-            bounds = bounds.union(&joint.transformed(matrix));
+        for ((joint, reach), matrix) in self.joints.iter().zip(palette) {
+            let grown = Aabb {
+                min: joint.min - *reach * weight,
+                max: joint.max + *reach * weight,
+            };
+            bounds = bounds.union(&grown.transformed(matrix));
         }
         bounds
     }
@@ -726,8 +733,9 @@ impl Skinning {
 }
 
 /// Each joint's box over the rest positions of the vertices it weights,
-/// by skin joint index (`SkinSource::joints`).
-fn joint_boxes(primitive: &GlbPrimitive) -> Vec<Aabb> {
+/// and their largest morph reach, by skin joint index
+/// (`SkinSource::joints`).
+fn joint_boxes(primitive: &GlbPrimitive) -> Vec<(Aabb, Vec3)> {
     let (Some(joints), Some(weights)) = (&primitive.joints, &primitive.weights) else {
         return Vec::new();
     };
@@ -737,7 +745,7 @@ fn joint_boxes(primitive: &GlbPrimitive) -> Vec<Aabb> {
         .map(|joint| usize::from(*joint) + 1)
         .max()
         .unwrap_or(0);
-    let mut boxes = vec![Aabb::EMPTY; count];
+    let mut boxes = vec![(Aabb::EMPTY, Vec3::ZERO); count];
     for (vertex, ((joints, weights), position)) in joints
         .iter()
         .zip(weights)
@@ -753,9 +761,9 @@ fn joint_boxes(primitive: &GlbPrimitive) -> Vec<Aabb> {
             });
         for (joint, weight) in joints.iter().zip(weights) {
             if *weight > 0.0 {
-                let joint = &mut boxes[usize::from(*joint)];
-                joint.include(position - reach);
-                joint.include(position + reach);
+                let (joint, joint_reach) = &mut boxes[usize::from(*joint)];
+                joint.include(position);
+                *joint_reach = joint_reach.max(reach);
             }
         }
     }
@@ -789,7 +797,7 @@ fn uniform_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
 
 #[cfg(test)]
 mod tests {
-    use glam::{Quat, Vec3};
+    use glam::Quat;
 
     use super::*;
 
@@ -854,7 +862,7 @@ mod tests {
                 })
                 .collect();
             let mut bounds = Aabb::EMPTY;
-            for (joint, matrix) in boxes.iter().zip(&palette) {
+            for ((joint, _), matrix) in boxes.iter().zip(&palette) {
                 bounds = bounds.union(&joint.transformed(matrix));
             }
             let slack = Vec3::splat(1e-4);

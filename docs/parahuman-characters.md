@@ -132,7 +132,9 @@ targets and `Animation.SetMorphWeights` sets them
 ([skeleton poses](skeleton-poses.md#morph-targets)).
 
 `Characters.SetPortrait` lets the Engine play them on an animation
-instance of the body, on presentation time, as each call settles:
+instance of the body, on presentation time, as each call settles.
+Presentation time runs while gameplay time is paused, so a face keeps
+blinking and talking through paused dialogue:
 
 ```csharp
 engine.Characters.SetPortrait(new(instance, CharacterMood.Happy,

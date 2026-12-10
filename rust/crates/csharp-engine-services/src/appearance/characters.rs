@@ -1044,16 +1044,24 @@ mod tests {
             .unwrap();
         let fact = super::super::tests::appearance_fact(shown);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let own = [0.5, 2.0, -1.0, f32::NAN];
-        bridge
-            .set_animation_morph_weights(&NativeAnimationMorphWeightsRequest {
+        let weigh = |bridge: &mut RuntimeAppearanceBridge, weights: &[f32]| {
+            bridge.set_animation_morph_weights(&NativeAnimationMorphWeightsRequest {
                 instance,
-                weights: own.as_ptr(),
-                weights_len: own.len(),
+                weights: weights.as_ptr(),
+                weights_len: weights.len(),
             })
-            .unwrap();
+        };
+        // glTF weights may be negative or past 1: they pass as given.
+        let own = [0.5, 2.0, -1.0, 0.0];
+        weigh(&mut bridge, &own).unwrap();
+        // A snapshot cannot carry a NaN, so it is refused and the last
+        // weights stand.
+        for refused in [f32::NAN, f32::INFINITY] {
+            let error = weigh(&mut bridge, &[0.5, refused]).unwrap_err();
+            assert_eq!(error.code(), "CSHARP_ANIMATION_POSE");
+        }
         let call = bridge.take_staged_call();
-        assert_eq!(sent_weights(&call), Some(vec![0.5, 1.0, 0.0, 0.0]));
+        assert_eq!(sent_weights(&call), Some(own.to_vec()));
         super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
         let portrait = |speech_level| NativeCharacterPortraitRequest {
@@ -1121,7 +1129,7 @@ mod tests {
         bridge.begin_call();
         bridge.clear_character_portrait(instance).unwrap();
         let call = bridge.take_staged_call();
-        assert_eq!(sent_weights(&call), Some(vec![0.5, 1.0, 0.0, 0.0]));
+        assert_eq!(sent_weights(&call), Some(own.to_vec()));
         super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
         // A Low body has no face for a portrait.

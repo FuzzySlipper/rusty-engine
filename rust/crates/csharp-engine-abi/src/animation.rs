@@ -981,11 +981,12 @@ pub type NativeReadAnimationMorphTargets = unsafe extern "C" fn(
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 
-/// An instance's morph target weights, in `ReadMorphTargets` order, each
-/// from 0 (at rest) to 1 (the target's whole delta); a weight outside that
-/// range is clamped into it, and a target past the end stays at rest. They
-/// replace the instance's last weights and move its skinned vertices before
-/// they are skinned. `weights` is borrowed for the call.
+/// An instance's morph target weights, in `ReadMorphTargets` order: 0 is
+/// at rest and 1 the target's whole delta, and any finite weight is taken
+/// as given, negative or past 1 as glTF allows; a NaN or infinite weight is
+/// refused. A target past the end stays at rest. They replace the
+/// instance's last weights and move its skinned vertices before they are
+/// skinned. `weights` is borrowed for the call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAnimationMorphWeightsRequest {

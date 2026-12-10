@@ -259,3 +259,23 @@ fn a_vertex_lifted_past_the_rest_bounds_still_draws() {
         );
     }
 }
+
+/// A weight past 1 moves a vertex past its target's whole delta, as glTF
+/// allows, and the culling bounds grow with the weight to hold it.
+#[test]
+fn a_weight_past_one_lifts_past_the_whole_delta_and_still_draws() {
+    for cpu_skinning in [false, true] {
+        let mut harness = harness(cpu_skinning);
+        // Looking level at heights only a weight of 2 reaches.
+        let view = camera([0.0, 5.0, 1.2], 0.0, 0.0);
+        controls(&mut harness, 0.0, &[1.0]);
+        let (_, whole) = harness.render(&view);
+        controls(&mut harness, 0.0, &[2.0]);
+        let (_, past) = harness.render(&view);
+        assert!(
+            differing(&whole, &past) > 1_000,
+            "the doubly lifted card draws (cpu skinning {cpu_skinning}): {} pixels",
+            differing(&whole, &past)
+        );
+    }
+}
