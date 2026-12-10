@@ -777,17 +777,17 @@ impl RuntimeAppearanceBridge {
 
 /// Send each instance's pose, its splat group tints and its product shader
 /// value to its current target when one changed. Runs as the call settles, after every other
-/// write of the call. Portraits play to the time the call's poses are
-/// evaluated at.
+/// write of the call. Portraits play on by the call's host seconds, so they
+/// keep moving while gameplay time is held.
 pub(super) fn settle_poses(
     staged: &mut RuntimeAppearanceCall,
 ) -> Result<(), CsharpEngineServicesError> {
     let mut ops = Vec::new();
-    let now = staged.clock.1;
+    let host_seconds = staged.host_seconds;
     let state = &mut *staged.state;
     for instance in state.animation_instances.values_mut() {
         if let Some(portrait) = &mut instance.portrait {
-            portrait.play(now);
+            portrait.play(host_seconds);
         }
     }
     let handles: Vec<u64> = state.animation_instances.keys().copied().collect();

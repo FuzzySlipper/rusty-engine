@@ -588,24 +588,20 @@ unsafe extern "C" fn create_body(
 }
 
 /// A portrait the Engine plays on an animation instance: parahuman's
-/// portrait controller, played on presentation time, and where its eight
+/// portrait controller, played on unscaled host time, and where its eight
 /// expressions fall among the instance's morph weights.
 #[derive(Clone)]
 pub(crate) struct Portrait {
     controller: PortraitAnimController,
     /// Each expression's place among the mesh's morph targets.
     places: [Option<usize>; 8],
-    /// The presentation time it last played to.
-    played_at: Option<f64>,
     /// Its expressions' weights there.
     weights: [f32; 8],
 }
 
 impl Portrait {
-    /// Plays to presentation time `now`.
-    pub(crate) fn play(&mut self, now: f64) {
-        let elapsed = self.played_at.map_or(0.0, |at| (now - at).max(0.0));
-        self.played_at = Some(now);
+    /// Plays on by `elapsed` host seconds.
+    pub(crate) fn play(&mut self, elapsed: f64) {
         self.weights = self.controller.tick(elapsed as f32).weights;
     }
 
@@ -659,7 +655,6 @@ impl RuntimeAppearanceBridge {
                 Some(Box::new(Portrait {
                     controller,
                     places,
-                    played_at: None,
                     weights: [0.0; 8],
                 }))
             }
@@ -758,7 +753,7 @@ pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeCharactersApi {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// A Mixamo clip pack resting with its arms near horizontal, unlike the
@@ -774,7 +769,8 @@ mod tests {
         }
     }
 
-    fn bridge(skip: &str) -> RuntimeAppearanceBridge {
+    /// The synthetic parahuman bundle without `skip`, and the clip pack.
+    fn content(skip: &str) -> BTreeMap<String, crate::ContentBytes> {
         let mut content: BTreeMap<String, crate::ContentBytes> =
             parahuman::synthetic::bundle_files()
                 .into_iter()
@@ -782,7 +778,50 @@ mod tests {
                 .map(|(path, bytes)| (format!("people/parahuman/{path}"), bytes.into()))
                 .collect();
         content.insert("mage.clips.glb".to_owned(), crate::ContentBytes::from(PACK));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        content
+    }
+
+    /// The synthetic parahuman bundle and the clip pack, as content.
+    pub(crate) fn characters_content_for_test() -> BTreeMap<String, crate::ContentBytes> {
+        content("")
+    }
+
+    /// A `Medium` synthetic body as object 7, published in the open call,
+    /// with a talking, blinking `Happy` portrait; its morph weights are in
+    /// `EXPRESSION_NAMES` order.
+    pub(crate) fn portrait_for_test(
+        bridge: &mut RuntimeAppearanceBridge,
+    ) -> NativeAnimationInstanceHandle {
+        let bundle = open(bridge);
+        let pack = pack(bridge);
+        let recipe = recipe(bridge, bundle);
+        let created = bridge
+            .create_character_body(body(bundle, &recipe, pack))
+            .unwrap();
+        let shown = appearance(bridge, created.mesh);
+        let instance = bridge
+            .create_animation_instance(NativeAnimationInstanceRequest {
+                appearance: shown,
+                object_id: 7,
+            })
+            .unwrap();
+        let fact = super::super::tests::appearance_fact(shown);
+        unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
+        bridge
+            .set_character_portrait(&NativeCharacterPortraitRequest {
+                instance,
+                mood: NativeCharacterMood::Happy,
+                expression: NativeCharacterExpression::default(),
+                speech_level: 1.0,
+                auto_blink: true,
+            })
+            .unwrap();
+        instance
+    }
+
+    fn bridge(skip: &str) -> RuntimeAppearanceBridge {
+        let mut bridge =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content(skip));
         bridge.begin_call();
         bridge
     }
@@ -1013,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn a_medium_body_names_its_expressions_and_a_portrait_blinks_and_talks_on_presentation_time() {
+    fn a_medium_body_names_its_expressions_and_a_portrait_blinks_and_talks_on_host_time() {
         let mut bridge = bridge("");
         let mut world = render_presentation::PresentationWorld::default();
         let bundle = open(&mut bridge);
@@ -1074,7 +1113,18 @@ mod tests {
             speech_level,
             auto_blink: true,
         };
-        bridge.begin_call();
+        // Calls that advance host time but no world time, as while gameplay
+        // time is held.
+        let host = |bridge: &mut RuntimeAppearanceBridge| {
+            bridge.begin_call_with_update(
+                None,
+                Some(crate::tween::TweenTime {
+                    owed_world_seconds: None,
+                    host_seconds: 0.05,
+                }),
+            );
+        };
+        host(&mut bridge);
         bridge.set_character_portrait(&portrait(1.0)).unwrap();
         let (smile, furrow, blink, open) = (4, 7, 0, 2);
         let mut blinked = false;
@@ -1089,13 +1139,12 @@ mod tests {
                 blinked |= weights[blink] > 0.9;
                 mouth.push(weights[open]);
             }
-            super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.05);
+            super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
             if time > 2.0 {
                 break;
             }
-            bridge.set_presentation_clock(time, 0.05);
             time += 0.05;
-            bridge.begin_call();
+            host(&mut bridge);
         }
         assert!(blinked, "it blinks within two seconds");
         assert!(mouth.len() > 30, "sent {} times", mouth.len());
@@ -1118,12 +1167,11 @@ mod tests {
         let call = bridge.take_staged_call();
         let held = sent_weights(&call).unwrap();
         assert_eq!((held[blink], held[open]), (0.0, 0.0));
-        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.05);
-        bridge.set_presentation_clock(time, 0.05);
-        bridge.begin_call();
+        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        host(&mut bridge);
         let call = bridge.take_staged_call();
         assert_eq!(sent_weights(&call), None);
-        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.05);
+        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
         // Cleared, the instance's own weights return.
         bridge.begin_call();

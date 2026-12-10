@@ -17,6 +17,8 @@ pub(crate) use animation_pose::{
     character_for_test, cuts_for_test, end_call_posed, place_character_for_test,
     ragdoll_layer_for_test,
 };
+#[cfg(test)]
+pub(crate) use characters::tests::{characters_content_for_test, portrait_for_test};
 
 use crate::render_resources::{
     CsharpRenderResource, CsharpRenderResourceKind, GeneratedMeshes, RenderResourceImports,
@@ -1601,6 +1603,11 @@ pub(crate) struct RuntimeAppearanceCall {
     /// The presentation timeline at the call's start, which its outputs
     /// take effect at, and at its end, which its poses are evaluated at.
     clock: (f64, f64),
+    /// Unscaled host seconds the call advances presentation by, whatever
+    /// the gameplay rate and while gameplay time is held: an update's or
+    /// the Engine's tween call's `TweenTime::host_seconds`, none otherwise.
+    /// Portraits play by it.
+    host_seconds: f64,
     /// This call opened a deferred resource: `state.preparation_batch` is its.
     preparation_batched: bool,
 }
@@ -2155,6 +2162,7 @@ impl RuntimeAppearanceBridge {
         // Move the state into the call and leave the idle placeholder behind,
         // so the call's first write does not copy the whole graphics state.
         let mut state = std::mem::replace(&mut self.state, self.idle_state.clone());
+        let host_seconds = clock.map_or(0.0, |clock| clock.host_seconds);
         // Checked first so that a call with nothing released does not write.
         if state.render_resources.recently_released().next().is_some() {
             state.render_resources.begin_call();
@@ -2182,6 +2190,7 @@ impl RuntimeAppearanceBridge {
             outputs: Vec::new(),
             presentation_frames: 0,
             clock: self.presentation_clock,
+            host_seconds,
             preparation_batched: false,
         });
         self.operation_error = None;

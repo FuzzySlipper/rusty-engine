@@ -168,7 +168,8 @@ pub struct NativeCharacterExpression {
 }
 
 /// A portrait the Engine plays on an animation instance of a `Medium`
-/// body, on presentation time: its mood's expression with `expression`
+/// body, on unscaled host time (it keeps moving while gameplay time is
+/// held): its mood's expression with `expression`
 /// added (each weight up to 1), blinks when `auto_blink`, and its mouth
 /// moving with `speech_level` (0 silent to 1 loud, as from a voice's level
 /// or a typewriter). Setting it again changes these and keeps its blink

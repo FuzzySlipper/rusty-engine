@@ -132,9 +132,10 @@ targets and `Animation.SetMorphWeights` sets them
 ([skeleton poses](skeleton-poses.md#morph-targets)).
 
 `Characters.SetPortrait` lets the Engine play them on an animation
-instance of the body, on presentation time, as each call settles.
-Presentation time runs while gameplay time is paused, so a face keeps
-blinking and talking through paused dialogue:
+instance of the body, as each call settles. It plays on unscaled host
+time, as a `Realtime` tween does ([appearance tweens](appearance-tweens.md)),
+not on world time: a face keeps blinking and talking while gameplay time
+is held or slowed, as in paused dialogue:
 
 ```csharp
 engine.Characters.SetPortrait(new(instance, CharacterMood.Happy,

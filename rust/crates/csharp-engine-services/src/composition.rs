@@ -1622,6 +1622,56 @@ mod tests {
         assert!((services.presentation_elapsed_seconds() - 2.0).abs() < 1e-9);
     }
 
+    /// A portrait plays on unscaled host time: with gameplay time held, so
+    /// that updates admit no steps and world time stands still, it still
+    /// blinks and talks, as in paused dialogue.
+    #[test]
+    fn a_portrait_blinks_and_talks_while_gameplay_time_is_held() {
+        let mut services = EngineServiceSet::new(
+            parse_runtime_appearance_catalog(None).unwrap(),
+            crate::appearance::characters_content_for_test(),
+            None,
+            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
+        )
+        .unwrap();
+        let held = NativeProductUpdateFacts {
+            lifecycle_state: NativeProductLifecycleState::Running,
+            generation: 1,
+            control_revision: 1,
+            observed_host_time_nanoseconds: 0,
+            simulation_step: 0,
+            fixed_step_hz: 60,
+            admitted_step_count: 0,
+            dropped_step_count: 0,
+            fixed_delta_seconds: 1.0 / 60.0,
+            gameplay_time_selected: true,
+            gameplay_rate: 0.0,
+            gameplay_advance_remaining_steps: 0,
+            host_elapsed_seconds: 0.05,
+        };
+        services.begin_update_call(binding(), held);
+        crate::appearance::portrait_for_test(&mut services.appearance);
+        services.finish_call().unwrap();
+        let (blink, open) = (0, 2);
+        let mut blinked = false;
+        let (mut low, mut high) = (1.0f32, 0.0f32);
+        for _ in 0..60 {
+            services.begin_update_call(binding(), held);
+            let mut call = services.finish_call().unwrap();
+            let output = call.take_output();
+            for op in output.frames.iter().flat_map(|frame| &frame.ops) {
+                if let render_model::RenderDiff::SetEvaluatedPose { pose, .. } = op {
+                    blinked |= pose.morph_weights[blink] > 0.9;
+                    low = low.min(pose.morph_weights[open]);
+                    high = high.max(pose.morph_weights[open]);
+                }
+            }
+        }
+        assert_eq!(services.presentation_elapsed_seconds(), 0.0);
+        assert!(blinked, "it blinks within three seconds held");
+        assert!(high - low > 0.3, "its mouth moves held: {low}..{high}");
+    }
+
     /// A ghost plate created in the call that publishes its animated source
     /// captures the source in the pose that call evaluated, as the live
     /// source draws it after the call, not at rest (R10222-2).
