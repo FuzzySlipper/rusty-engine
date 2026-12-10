@@ -263,6 +263,12 @@ pub struct NativeSplatAppearanceRequest {
     /// 1, falling off smoothly as light reaches into skin and cloth; 0 is
     /// the plain cosine.
     pub diffuse_wrap: f32,
+    /// How see-through the finished figure is, 0 to 1: 0 draws it as it is,
+    /// 1 not at all. Above 0 the figure draws as it would opaque, its base
+    /// mesh in its layer (lit as its splats are) and without its core, then
+    /// is blended over the world at `1 - transparency`, writing no depth or
+    /// motion.
+    pub transparency: f32,
 }
 
 /// Tints one Gaussian group of an animation instance's splats

@@ -94,7 +94,8 @@ impl Renderer {
         let depth = texture(
             "render-wgpu capture depth",
             DEPTH_FORMAT,
-            wgpu::TextureUsages::empty(),
+            // A see-through splat figure's base meshes draw over a copy.
+            wgpu::TextureUsages::COPY_SRC,
         );
         let color_view = color.create_view(&Default::default());
         let depth_view = depth.create_view(&Default::default());

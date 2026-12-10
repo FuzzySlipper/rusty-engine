@@ -592,17 +592,23 @@ pub struct Core {
 /// [`splat_glb`]'s figure with `core` as a second primitive of its mesh
 /// (`extras.splatCore`).
 pub fn splat_glb_with_core(gaussians: &[Gaussian], core: Core) -> Vec<u8> {
-    splat_glb_with_square(gaussians, core, false)
+    splat_glb_with_square(gaussians, core, false, false)
 }
 
 /// [`splat_glb`]'s figure with `base` as a hybrid's base mesh, a second
 /// primitive of its mesh (`extras.splatBaseMesh`) with a material of its own
 /// whose base colour is `base.color`.
 pub fn splat_glb_with_base(gaussians: &[Gaussian], base: Core) -> Vec<u8> {
-    splat_glb_with_square(gaussians, base, true)
+    splat_glb_with_square(gaussians, base, true, false)
 }
 
-fn splat_glb_with_square(gaussians: &[Gaussian], core: Core, base: bool) -> Vec<u8> {
+/// [`splat_glb_with_base`] with an unlit material (`KHR_materials_unlit`):
+/// the mesh draws its colour as it is, as an unlit figure's splats do.
+pub fn splat_glb_with_unlit_base(gaussians: &[Gaussian], base: Core) -> Vec<u8> {
+    splat_glb_with_square(gaussians, base, true, true)
+}
+
+fn splat_glb_with_square(gaussians: &[Gaussian], core: Core, base: bool, unlit: bool) -> Vec<u8> {
     let bytes = splat_glb(gaussians, [0.0; 3]);
     let json_length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     let mut document: serde_json::Value =
@@ -672,6 +678,10 @@ fn splat_glb_with_square(gaussians: &[Gaussian], core: Core, base: bool) -> Vec<
             .remove("COLOR_0");
         document["materials"] = json!([{"pbrMetallicRoughness": {"baseColorFactor": core.color,
             "metallicFactor": 0.0, "roughnessFactor": 1.0}}]);
+        if unlit {
+            document["materials"][0]["extensions"] = json!({"KHR_materials_unlit": {}});
+            document["extensionsUsed"] = json!(["KHR_materials_unlit"]);
+        }
         json!({"mode": 4, "attributes": attributes, "indices": index, "material": 0,
             "extras": {"splatBaseMesh": true}})
     } else {

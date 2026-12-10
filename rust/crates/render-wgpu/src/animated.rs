@@ -952,15 +952,15 @@ impl Renderer {
         let now = &descriptor.splat;
         let looked = |appearance: &render_model::SplatAppearance| {
             (
-                appearance.pixel_grid > 0,
+                layered(appearance),
                 appearance.lighting == render_model::SplatLighting::Lit,
                 appearance.shadow_caster == render_model::SplatShadowCaster::Core,
             )
         };
         let recoloured = before.multiplier != now.multiplier;
-        // A base mesh is a part unless the figure is on a pixel grid, which
-        // draws it in its layer (`splats.rs`).
-        let regridded = (before.pixel_grid > 0) != (now.pixel_grid > 0);
+        // A base mesh is a part unless the figure is on a pixel grid or
+        // see-through, which draws it in its layer (`splats.rs`).
+        let regridded = layered(before) != layered(now);
         if !(cored && (looked(before) != looked(now) || recoloured)
             || based && (recoloured || regridded))
         {
@@ -1778,6 +1778,12 @@ impl Renderer {
                 NodeKind::AnimatedMesh(descriptor) => Some(&descriptor.splat),
                 _ => None,
             };
+            // A view (the one caller applying the fade) draws nothing of a
+            // wholly transparent figure; it still casts.
+            let opacity = 1.0 - appearance.map_or(0.0, |appearance| appearance.transparency);
+            if apply_fade && opacity <= 0.0 {
+                continue;
+            }
             let multiplier = appearance.map_or([1.0; 3], |appearance| appearance.multiplier);
             let surface_bias = appearance.map_or(0.0, |appearance| appearance.surface_bias);
             let material = appearance.is_some_and(|appearance| appearance.material);
@@ -1806,10 +1812,10 @@ impl Renderer {
                 bounds = bounds.union(&posed_splat_bounds(splat_set, &draw));
                 sets.push(draw);
             }
-            // On a pixel grid its base meshes draw in its layer, inside its
-            // bounds.
+            // On a pixel grid or see-through its base meshes draw in its
+            // layer, inside its bounds.
             let base = match (&node.kind, appearance) {
-                (NodeKind::AnimatedMesh(descriptor), Some(a)) if a.pixel_grid > 0 => {
+                (NodeKind::AnimatedMesh(descriptor), Some(a)) if layered(a) => {
                     base_meshes(instance, asset, descriptor, multiplier, node.world)
                 }
                 _ => Vec::new(),
@@ -1898,6 +1904,7 @@ impl Renderer {
                 cards,
                 base,
                 casts,
+                opacity,
             });
         }
         instances.sort_by(|a, b| {
@@ -1922,11 +1929,12 @@ impl Renderer {
                 .nodes
                 .get(handle)
                 .is_some_and(|node| match &node.kind {
-                    // A gridded figure's base meshes cast here too.
+                    // A gridded or see-through figure's base meshes cast
+                    // here too.
                     NodeKind::AnimatedMesh(descriptor) => {
                         descriptor.shadow_casting.is_cast()
                             && (!descriptor.splat.shadow_caster.is_none()
-                                || descriptor.splat.pixel_grid > 0)
+                                || layered(&descriptor.splat))
                     }
                     _ => false,
                 })
@@ -1960,7 +1968,8 @@ impl Renderer {
                 )
                 .into_iter()
                 // A core casts through the opaque meshes' shadow pass; a
-                // gridded hybrid figure's base meshes through this one.
+                // gridded or see-through hybrid figure's base meshes through
+                // this one.
                 .filter(|instance| {
                     gaussian_caster(instance).is_some()
                         || instance.casts && !instance.base.is_empty()
@@ -2183,7 +2192,8 @@ impl Renderer {
         };
         let matte = instance.inspection.matte;
         let core_lit = core_look(&self.tables, handle);
-        // On a pixel grid a base mesh draws in the figure's layer.
+        // On a pixel grid or see-through a base mesh draws in the figure's
+        // layer.
         let gridded = core_lit.is_none();
         // The core's colour multiplier, and whether it casts.
         let (multiplier, core_casts) = match self.tables.nodes.get(&handle).map(|node| &node.kind) {
@@ -2919,16 +2929,22 @@ pub(crate) fn base_draws<'a>(
         .collect()
 }
 
+/// Whether a figure draws its base meshes in its layer, and no core: on a
+/// pixel grid or see-through.
+fn layered(appearance: &render_model::SplatAppearance) -> bool {
+    appearance.pixel_grid > 0 || appearance.see_through()
+}
+
 /// How an instance draws its splat core: lit (`true`) when its appearance
 /// is lit, unlit (`false`) otherwise, and not at all (`None`) on a pixel
 /// grid, whose blocks test every pixel against the world's depth and would
-/// be cut by it.
+/// be cut by it, or see-through, where the opaque core would show.
 fn core_look(tables: &crate::tables::Tables, handle: RenderHandle) -> Option<bool> {
     let appearance = match tables.nodes.get(&handle).map(|node| &node.kind) {
         Some(NodeKind::AnimatedMesh(descriptor)) => Some(&descriptor.splat),
         _ => None,
     };
-    if appearance.is_some_and(|appearance| appearance.pixel_grid > 0) {
+    if appearance.is_some_and(layered) {
         return None;
     }
     Some(

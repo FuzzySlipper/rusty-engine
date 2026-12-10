@@ -301,6 +301,7 @@ internal static class EngineTestHostChecks
 
         QueuedPersistence(host);
         HeightfieldWater(host);
+        SplatTransparency(host);
         RagdollFall(host);
         DeferredResidency(host);
         DeferredCollisionResidency(host);
@@ -983,6 +984,25 @@ internal static class EngineTestHostChecks
     // Nothing is drawn, yet a character published in one call has a pose in
     // the next: the csharp-ragdoll fixture's fall (its bones, links and hit)
     // runs headless, falls, rests on the floor and reads back (#10223).
+    // A splat appearance's Transparency: 0 draws the figure as it is, above 0
+    // see-through and 1 not at all; NaN or outside 0 to 1 is refused.
+    private static void SplatTransparency(EngineTestHost host) => host.Call(engine =>
+    {
+        const float Ghost = .5f;
+        RenderResource resource = engine.Animation.OpenAnimatedMesh(new("models/body.glb"));
+        Appearance body = engine.Animation.CreateAnimatedMeshAppearance(new(resource));
+        SplatAppearanceRequest ghost = new(body, Vector3.One, 0, .5f, default, 0, SplatLighting.Lit, .15f,
+            SplatShadowCaster.None, 0, 0, 0, 0, 0, 0, false, 0, Ghost);
+        engine.Animation.SetSplatAppearance(ghost);
+        engine.Animation.SetSplatAppearance(ghost with { Transparency = 0 });
+        engine.Animation.SetSplatAppearance(ghost with { Transparency = 1 });
+        ExpectRefusal(() => engine.Animation.SetSplatAppearance(ghost with { Transparency = 1.5f }), "CSHARP_SPLAT_APPEARANCE");
+        ExpectRefusal(() => engine.Animation.SetSplatAppearance(ghost with { Transparency = -.1f }), "CSHARP_SPLAT_APPEARANCE");
+        ExpectRefusal(() => engine.Animation.SetSplatAppearance(ghost with { Transparency = float.NaN }), "CSHARP_SPLAT_APPEARANCE");
+        body.Dispose();
+        resource.Dispose();
+    });
+
     private static void RagdollFall(EngineTestHost host)
     {
         const float FloorHalfSize = 10, TickSeconds = 1f / 60;

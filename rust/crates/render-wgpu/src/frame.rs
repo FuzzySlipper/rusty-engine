@@ -2624,6 +2624,7 @@ impl Renderer {
         let mut run_gridded = false;
         let mut run_light: Option<(f32, f32)> = None;
         let mut run_cards: Option<u32> = None;
+        let mut run_opacity = 1.0f32;
         let mut refused = 0u32;
         let (mut part, mut sprite, mut splat) = (0, 0, 0);
         loop {
@@ -2656,19 +2657,24 @@ impl Renderer {
                     // its composite averages its layer by blocks. Lit and
                     // unlit instances, and lit ones of different floors,
                     // draw in runs apart: a run's composite is lit or not.
-                    // Cards draw in runs of their asset's instances, which
-                    // share its atlas, apart from Gaussians.
+                    // So do see-through instances of different opacities: a
+                    // run's layer is composited at one. Cards draw in runs
+                    // of their asset's instances, which share its atlas,
+                    // apart from Gaussians.
                     let gridded = splats[splat].grid.is_some();
                     let light = splats[splat].light;
                     let cards = splats[splat].cards;
+                    let opacity = splats[splat].opacity;
                     let continues = matches!(order.last(), Some(Blended::Splats(_)))
                         && !run_gridded
                         && !gridded
                         && run_light == light
-                        && run_cards == cards;
+                        && run_cards == cards
+                        && run_opacity == opacity;
                     run_gridded = gridded;
                     run_light = light;
                     run_cards = cards;
+                    run_opacity = opacity;
                     if continues
                         && run_gaussians.saturating_add(gaussians)
                             <= crate::splats::MAX_RUN_GAUSSIANS
@@ -4711,7 +4717,10 @@ impl Renderer {
                                     })
                                 })
                                 .collect();
-                            // A gridded instance is alone in its run.
+                            // A gridded instance is alone in its run; the
+                            // instances of a run share its lighting and
+                            // opacity, and those see-through draw their base
+                            // meshes in its layer.
                             let first = &splat_instances[run[0]];
                             crate::splats::SplatRun {
                                 sets,
@@ -4723,7 +4732,16 @@ impl Renderer {
                                 read_after: read_after || followed,
                                 grid: first.grid.as_ref().map(|grid| (grid, first.bounds)),
                                 light: first.light,
-                                base: crate::animated::base_draws(&self.tables, first),
+                                base: run
+                                    .iter()
+                                    .flat_map(|&instance| {
+                                        crate::animated::base_draws(
+                                            &self.tables,
+                                            &splat_instances[instance],
+                                        )
+                                    })
+                                    .collect(),
+                                opacity: first.opacity,
                             }
                         })
                         .collect();

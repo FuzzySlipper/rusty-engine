@@ -1658,6 +1658,13 @@ pub struct SplatAppearance {
     /// 0 is the plain cosine.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub diffuse_wrap: f32,
+    /// How see-through the finished figure is, 0 to 1: 0 draws it as it
+    /// is, 1 not at all. Above 0 the figure, its base mesh drawn in its
+    /// layer before its splats and without its core, draws as it would
+    /// opaque, then is blended over the world at `1 - transparency`,
+    /// writing no depth or motion.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub transparency: f32,
 }
 
 /// The most a splat surface bias or close bias pulls the splats toward the
@@ -1781,6 +1788,7 @@ impl Default for SplatAppearance {
             close_far: 0.0,
             close_bias: 0.0,
             diffuse_wrap: 0.0,
+            transparency: 0.0,
         }
     }
 }
@@ -1790,11 +1798,17 @@ impl SplatAppearance {
         *self == Self::default()
     }
 
+    /// Whether it draws see-through: `transparency` above 0.
+    pub fn see_through(&self) -> bool {
+        self.transparency > 0.0
+    }
+
     /// Why it is refused: a multiplier that is not finite or is negative, a
     /// pixel grid past its most or with a coverage outside (0, 1], or a
     /// palette past its most, without a grid, or with a colour that is not
     /// finite or is negative, a pose rate that is not finite or is
-    /// negative, or a light floor outside 0 to 1.
+    /// negative, or a light floor, diffuse wrap or transparency outside 0
+    /// to 1.
     pub fn refusal(&self) -> Option<&'static str> {
         if !self
             .multiplier
@@ -1830,6 +1844,9 @@ impl SplatAppearance {
         }
         if !(0.0..=1.0).contains(&self.diffuse_wrap) {
             return Some("a splat diffuse wrap is from 0 to 1");
+        }
+        if !(0.0..=1.0).contains(&self.transparency) {
+            return Some("a splat transparency is from 0 to 1");
         }
         if !(self.fade_near.is_finite()
             && self.fade_near >= 0.0

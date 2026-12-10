@@ -27,7 +27,7 @@
 // and a temporal stage follows it; elsewhere under the layer it marks the
 // reactive mask.
 
-#import rusty::splat_layer::{layer, surface_layer, grid, srgb_to_linear, linear_to_srgb, block_sums, snapped}
+#import rusty::splat_layer::{layer, surface_layer, grid, srgb_to_linear, linear_to_srgb, block_sums, snapped, layer_opacity}
 #import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, moved, cull, octahedral, group_tint, keep, hidden}
 
 // One Gaussian of a splat resource, two words of four:
@@ -721,14 +721,14 @@ fn vs_composite(@builtin(vertex_index) vertex: u32) -> CompositeVarying {
 }
 
 // The layer's premultiplied display colour at the fragment, decoded to
-// premultiplied linear light.
+// premultiplied linear light, at the run's opacity.
 fn composited(position: vec4<f32>) -> vec4<f32> {
     let layered = textureLoad(layer, vec2<i32>(position.xy), 0);
     if layered.a <= 0.0 {
         discard;
     }
     let display = clamp(layered.rgb / layered.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(srgb_to_linear(display) * layered.a, layered.a);
+    return vec4<f32>(srgb_to_linear(display) * layered.a, layered.a) * layer_opacity();
 }
 
 @fragment
@@ -809,10 +809,12 @@ fn grid_block(position: vec4<f32>) -> Block {
     return Block(snapped(display, srgb_to_linear(display)), 1.0 - sums.depth / sums.color.a);
 }
 
+// A block's colour at the run's opacity, premultiplied: opaque but for a
+// see-through figure's, whose pipeline blends it.
 @fragment
 fn fs_composite_grid(in: CompositeVarying) -> DepthComposite {
     let block = grid_block(in.position);
-    return DepthComposite(block.depth, vec4<f32>(block.color, 1.0));
+    return DepthComposite(block.depth, vec4<f32>(block.color, 1.0) * layer_opacity());
 }
 
 // Beside a temporal stage's motion target its blocks mark the reactive
@@ -822,7 +824,7 @@ fn fs_composite_grid_motion(in: CompositeVarying) -> MotionComposite {
     let block = grid_block(in.position);
     return MotionComposite(
         block.depth,
-        vec4<f32>(block.color, 1.0),
+        vec4<f32>(block.color, 1.0) * layer_opacity(),
         vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, 1.0),
     );
 }

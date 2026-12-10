@@ -53,6 +53,13 @@
 //! smooth (`splat_base.wgsl`): its blocks average mesh and Gaussians alike,
 //! and it casts through the splat casters' pass.
 //!
+//! **See-through.** A see-through instance (`SplatAppearance::transparency`)
+//! draws in runs of instances at its opacity. Its layer is drawn as an
+//! opaque one's, its base meshes first, over a copy of the view's depth
+//! when it is smooth. Its composite scales the layer by the opacity
+//! (`splat_layer.wgsl` `layer_opacity`), writes no depth or motion, and
+//! marks the reactive mask; a grid's blocks blend instead of covering.
+//!
 //! **Lighting.** A lit instance (`SplatAppearance::lighting`) draws in runs
 //! of lit instances. Its projection turns each Gaussian's normal (the
 //! asset's `_NORMAL`, or its shortest axis pointing away from the centre of
@@ -328,17 +335,22 @@ pub(crate) struct SplatInstance {
     /// For cards, its asset's slot: it draws in runs of that asset's
     /// instances, which share an atlas.
     pub cards: Option<u32>,
-    /// On a pixel grid, its base meshes: they draw in its layer, and cast
-    /// while it casts.
+    /// On a pixel grid or see-through, its base meshes: they draw in its
+    /// layer, and cast while it casts.
     pub base: Vec<BaseMesh>,
     /// Whether it casts into shadow layers (`ShadowCasting`).
     pub casts: bool,
+    /// How opaque its finished layer is composited, `1 - transparency`
+    /// (`SplatAppearance::transparency`): it draws in runs of instances at
+    /// the same opacity, below 1 its base meshes in their layer.
+    pub opacity: f32,
 }
 
-/// A gridded hybrid figure's base mesh (`glb::GlbPrimitive::base`): its
-/// primitive, skinned in its instance by GLB node and primitive index or
-/// rigid in its asset by GLB mesh and primitive index, the material it
-/// names, the figure's colour multiplier and its placing.
+/// A gridded or see-through hybrid figure's base mesh
+/// (`glb::GlbPrimitive::base`): its primitive, skinned in its instance by
+/// GLB node and primitive index or rigid in its asset by GLB mesh and
+/// primitive index, the material it names, the figure's colour multiplier
+/// and its placing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BaseMesh {
     pub skinned: bool,
@@ -395,22 +407,37 @@ pub(crate) struct SplatRun<'a> {
     pub grid: Option<(&'a SplatGrid, Aabb)>,
     /// Lit, with its instances' light floor and diffuse wrap.
     pub light: Option<(f32, f32)>,
-    /// Its one gridded instance's base meshes.
+    /// Its one gridded instance's base meshes, or its see-through
+    /// instances'.
     pub base: Vec<BaseDraw<'a>>,
+    /// How opaque its layer is composited: below 1 for see-through
+    /// instances.
+    pub opacity: f32,
 }
 
 /// How a run's layer is composited.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Finish {
-    /// Smooth, writing the depth and motion its surface kept, if it kept them.
-    Smooth { surface: bool, lit: bool },
+    /// Smooth, writing the depth and motion its surface kept, if it kept
+    /// them. See-through, it keeps them only for its light and writes none:
+    /// its layer blends over the world at its opacity. `based` when a
+    /// see-through figure's base meshes draw in its layer, over a copy of
+    /// the view's depth.
+    Smooth {
+        surface: bool,
+        lit: bool,
+        based: bool,
+        see_through: bool,
+    },
     /// On a pixel grid: its blocks, inside the scissor rectangle
     /// (x, y, width, height in target pixels); `based` when base meshes
-    /// draw in its layer.
+    /// draw in its layer. See-through, its blocks blend over the world at
+    /// its opacity, writing no depth.
     Grid {
         scissor: [u32; 4],
         lit: bool,
         based: bool,
+        see_through: bool,
     },
     /// On a pixel grid wholly outside the viewport: nothing.
     Off,
@@ -421,7 +448,7 @@ impl Finish {
     /// run's light take their depth from it.
     fn keeps_surface(&self) -> bool {
         match self {
-            Self::Smooth { surface, lit } => *surface || *lit,
+            Self::Smooth { surface, lit, .. } => *surface || *lit,
             Self::Grid { .. } | Self::Off => true,
         }
     }
@@ -430,6 +457,19 @@ impl Finish {
         matches!(
             self,
             Self::Smooth { lit: true, .. } | Self::Grid { lit: true, .. }
+        )
+    }
+
+    fn see_through(&self) -> bool {
+        matches!(
+            self,
+            Self::Smooth {
+                see_through: true,
+                ..
+            } | Self::Grid {
+                see_through: true,
+                ..
+            }
         )
     }
 
@@ -567,6 +607,7 @@ fn pages(finishes: &[Finish], atlases: &[Option<&CardAtlas>], totals: &[u32]) ->
                 scissor,
                 lit,
                 based,
+                ..
             } if atlases[run].is_none() => {
                 let key = Some((lit, based));
                 let page = shared.iter().position(|page| {
@@ -956,12 +997,12 @@ pub(crate) struct Splats {
     /// The viewport the view's runs were drawn for, which a grid's scissor
     /// is put back to.
     viewport: crate::frame::PixelRect,
-    /// By target: the colour composite, the depth and motion one, and a
-    /// pixel grid's.
-    composites: HashMap<ColorTarget, [wgpu::RenderPipeline; 3]>,
-    /// By target: a lit run's colour composite and its pixel grid's
-    /// (`splat_light.wgsl`).
-    lit_composites: HashMap<ColorTarget, [wgpu::RenderPipeline; 2]>,
+    /// By target: the colour composite, the depth and motion one, a pixel
+    /// grid's, and a see-through pixel grid's.
+    composites: HashMap<ColorTarget, [wgpu::RenderPipeline; 4]>,
+    /// By target: a lit run's colour composite, its pixel grid's and its
+    /// see-through pixel grid's (`splat_light.wgsl`).
+    lit_composites: HashMap<ColorTarget, [wgpu::RenderPipeline; 3]>,
     /// Each drawn set's placing, while frames draw motion.
     history: HashMap<(render_model::RenderHandle, usize), History>,
     /// Counts the run buffers made: the casters' bind groups name one.
@@ -1632,7 +1673,7 @@ impl Splats {
                 format,
                 ("render-wgpu splat depth", &pipelines.module),
                 pick("fs_composite_depth_motion", "fs_composite_depth"),
-                Some(wgpu::CompareFunction::Always),
+                Some((wgpu::CompareFunction::Always, true)),
                 wgpu::ColorTargetState {
                     write_mask: wgpu::ColorWrites::empty(),
                     ..opaque.clone()
@@ -1646,11 +1687,23 @@ impl Splats {
                 format,
                 ("render-wgpu splat grid", &pipelines.module),
                 pick("fs_composite_grid_motion", "fs_composite_grid"),
-                Some(wgpu::CompareFunction::LessEqual),
+                Some((wgpu::CompareFunction::LessEqual, true)),
                 opaque.clone(),
                 either(MotionWrite::Cover),
             );
-            [colour, surface, grid]
+            // A see-through figure's blocks, blended at its opacity, tested
+            // against the world but writing no depth.
+            let grid_through = composite_pipeline(
+                device,
+                pipelines,
+                format,
+                ("render-wgpu splat grid see-through", &pipelines.module),
+                pick("fs_composite_grid_motion", "fs_composite_grid"),
+                Some((wgpu::CompareFunction::LessEqual, false)),
+                blended.clone(),
+                either(MotionWrite::Reactive),
+            );
+            [colour, surface, grid, grid_through]
         });
         if lit {
             self.lit_composites.entry(format).or_insert_with(|| {
@@ -1670,11 +1723,24 @@ impl Splats {
                     format,
                     ("render-wgpu splat lit grid", &pipelines.light_module),
                     pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
-                    Some(wgpu::CompareFunction::LessEqual),
+                    Some((wgpu::CompareFunction::LessEqual, true)),
                     opaque.clone(),
                     either(MotionWrite::Cover),
                 );
-                [colour, grid]
+                let grid_through = composite_pipeline(
+                    device,
+                    pipelines,
+                    format,
+                    (
+                        "render-wgpu splat lit grid see-through",
+                        &pipelines.light_module,
+                    ),
+                    pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
+                    Some((wgpu::CompareFunction::LessEqual, false)),
+                    blended.clone(),
+                    either(MotionWrite::Reactive),
+                );
+                [colour, grid, grid_through]
             });
         }
     }
@@ -1776,11 +1842,14 @@ impl Splats {
                             ],
                             lit: run.light.is_some(),
                             based: !run.base.is_empty(),
+                            see_through: run.opacity < 1.0,
                         },
                         Some(GridPlacement::Off) => Finish::Off,
                         Some(GridPlacement::Smooth) | None => Finish::Smooth {
-                            surface: motion || run.read_after,
+                            surface: (motion || run.read_after) && run.opacity >= 1.0,
                             lit: run.light.is_some(),
+                            based: run.opacity < 1.0 && !run.base.is_empty(),
+                            see_through: run.opacity < 1.0,
                         },
                     }),
             );
@@ -1901,13 +1970,12 @@ impl Splats {
             let pipelines = self.pipelines.as_ref().expect("checked above");
             let binding = &mut self.bindings[index];
             binding.bind(&gpu.device, pipelines, layer);
+            // Every run's composite reads its opacity here, a grid's its
+            // blocks and a lit run's its light.
             let gridded = run.grid.zip(match placement {
                 Some(GridPlacement::Grid { side, anchor, rect }) => Some((side, anchor, rect)),
                 _ => None,
             });
-            if gridded.is_none() && run.light.is_none() {
-                continue;
-            }
             let ((side, anchor, rect), (cutoff, palette)) = match gridded {
                 Some(((grid, _), placed)) => (placed, (grid.cutoff, &grid.palette[..])),
                 None => ((&0, &[0, 0], &[0; 4]), (0.0, &[][..])),
@@ -1920,7 +1988,8 @@ impl Splats {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
             let origin = extents[page];
-            for value in [origin[0] as i32, origin[1] as i32, 0, 0] {
+            let opacity = run.opacity.to_bits() as i32;
+            for value in [origin[0] as i32, origin[1] as i32, opacity, 0] {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
             let normal_target = if finish.lit() { 1.0 } else { 0.0 };
@@ -2228,6 +2297,21 @@ impl Splats {
             ];
             // A lit run's normal and material targets.
             let targets = 1 + usize::from(kept) + 2 * usize::from(kept && finish.lit());
+            // A smooth see-through figure's base meshes write their depth
+            // into a copy of the view's, which its Gaussians are tested
+            // against, so the view's depth stays as the world left it.
+            let copied = match (finish, &layer.base_depth) {
+                (Finish::Smooth { based: true, .. }, Some(depth)) => {
+                    let source = target.depth.texture();
+                    encoder.copy_texture_to_texture(
+                        source.as_image_copy(),
+                        depth.texture().as_image_copy(),
+                        source.size(),
+                    );
+                    Some(depth)
+                }
+                _ => None,
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("render-wgpu splat layer"),
                 color_attachments: &attachments[..targets],
@@ -2246,6 +2330,16 @@ impl Splats {
                             stencil_ops: None,
                         }
                     }),
+                    _ if copied.is_some() => {
+                        copied.map(|depth| wgpu::RenderPassDepthStencilAttachment {
+                            view: depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        })
+                    }
                     _ => Some(wgpu::RenderPassDepthStencilAttachment {
                         view: target.depth,
                         depth_ops: Some(wgpu::Operations {
@@ -2347,16 +2441,23 @@ impl Splats {
         if finish.lit() && lit.is_none() {
             return;
         }
-        let (colour, grid) = match lit {
-            Some([colour, grid]) => (colour, grid),
-            None => (&pipelines[0], &pipelines[2]),
+        let (colour, grid, grid_through) = match lit {
+            Some([colour, grid, grid_through]) => (colour, grid, grid_through),
+            None => (&pipelines[0], &pipelines[2], &pipelines[3]),
+        };
+        let grid = if finish.see_through() {
+            grid_through
+        } else {
+            grid
         };
         pass.set_bind_group(1, group, &[]);
         match *finish {
             Finish::Smooth { .. } => {
                 pass.set_pipeline(colour);
                 pass.draw(0..3, 0..1);
-                if finish.keeps_surface() {
+                // A see-through layer leaves the view's depth and motion as
+                // the world left them.
+                if finish.keeps_surface() && !finish.see_through() {
                     pass.set_pipeline(&pipelines[1]);
                     pass.draw(0..3, 0..1);
                 }
@@ -2612,7 +2713,11 @@ impl Splats {
                 continue;
             };
             let layer = &mut self.layers[page];
-            if matches!(finish, Finish::Grid { .. }) && layer.base_depth.is_none() {
+            let own_depth = matches!(
+                finish,
+                Finish::Grid { .. } | Finish::Smooth { based: true, .. }
+            );
+            if own_depth && layer.base_depth.is_none() {
                 let (width, height, samples, ..) = layer.size;
                 layer.bytes += u64::from(width) * u64::from(height) * u64::from(samples) * 4;
                 layer.base_depth = Some(
@@ -2628,7 +2733,9 @@ impl Splats {
                             sample_count: samples,
                             dimension: wgpu::TextureDimension::D2,
                             format: DEPTH_FORMAT,
-                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            // A smooth layer's is a copy of the view's.
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                | wgpu::TextureUsages::COPY_DST,
                             view_formats: &[],
                         })
                         .create_view(&Default::default()),
@@ -2999,7 +3106,8 @@ impl Splats {
 
 /// A composite pipeline into `format`: `vs_composite` and the fragment
 /// `entry` of `module` (labelled), inside the blended pass, testing its
-/// depth with `depth_compare` and writing it, or neither without one.
+/// depth with `depth`'s compare and writing it if `depth` says so, or
+/// neither without one.
 #[allow(clippy::too_many_arguments, reason = "one pipeline's states")]
 fn composite_pipeline(
     device: &wgpu::Device,
@@ -3007,7 +3115,7 @@ fn composite_pipeline(
     format: ColorTarget,
     (label, module): (&str, &wgpu::ShaderModule),
     entry: &str,
-    depth_compare: Option<wgpu::CompareFunction>,
+    depth: Option<(wgpu::CompareFunction, bool)>,
     color: wgpu::ColorTargetState,
     motion_write: MotionWrite,
 ) -> wgpu::RenderPipeline {
@@ -3026,8 +3134,10 @@ fn composite_pipeline(
         // tested against it.
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(depth_compare.is_some()),
-            depth_compare: Some(depth_compare.unwrap_or(wgpu::CompareFunction::Always)),
+            depth_write_enabled: Some(depth.is_some_and(|(_, write)| write)),
+            depth_compare: Some(
+                depth.map_or(wgpu::CompareFunction::Always, |(compare, _)| compare),
+            ),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -4116,6 +4226,7 @@ mod tests {
             scissor: [x, y, 10, 10],
             lit,
             based,
+            see_through: false,
         };
         let finishes = [
             grid(0, 0, true, true),
@@ -4126,6 +4237,8 @@ mod tests {
             Finish::Smooth {
                 surface: false,
                 lit: true,
+                based: false,
+                see_through: false,
             },
             // Unlit, and without base meshes: layers of their own.
             grid(30, 0, false, true),
@@ -4341,6 +4454,7 @@ mod tests {
                 grid: None,
                 light: None,
                 base: Vec::new(),
+                opacity: 1.0,
             }],
             &SplatTarget {
                 depth: &depth,

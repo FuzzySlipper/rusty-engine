@@ -10,6 +10,7 @@
 //!     [--lit FLOOR] [--caster none|splats|ellipsoids|core]
 //!     [--mesh-casts on|off] [--fade NEAR,FAR] [--bias METRES] [--pixel N] [--fov DEG] [--material]
 //!     [--close NEAR,FAR] [--close-bias METRES] [--wrap W] [--tint R,G,B] [--dolly DIST0,DIST1,AIM0,AIM1]
+//!     [--transparency T]
 //! ```
 //!
 //! - Views look at the pelvis (plus AIM metres up) from DIST metres,
@@ -60,6 +61,7 @@ struct Arguments {
     wrap: f32,
     tint: [f32; 3],
     dolly: Option<[f64; 4]>,
+    transparency: f32,
 }
 
 fn parse_views(text: &str) -> Result<Vec<View>, String> {
@@ -107,6 +109,7 @@ fn arguments() -> Result<Arguments, String> {
         wrap: 0.0,
         tint: [1.0; 3],
         dolly: None,
+        transparency: 0.0,
     };
     let (mut frames, mut fps, mut from) = (None::<u32>, 30.0, 0.0);
     let mut args = std::env::args().skip(1);
@@ -171,6 +174,9 @@ fn arguments() -> Result<Arguments, String> {
             "--material" => a.material = true,
             "--close-bias" => a.close_bias = value()?.parse().map_err(|_| "--close-bias")?,
             "--wrap" => a.wrap = value()?.parse().map_err(|_| "--wrap")?,
+            "--transparency" => {
+                a.transparency = value()?.parse().map_err(|_| "--transparency")?;
+            }
             "--tint" => {
                 let v: Vec<f32> = value()?
                     .split(',')
@@ -438,6 +444,7 @@ fn main() {
                     close_bias: a.close_bias,
                     diffuse_wrap: a.wrap,
                     multiplier: a.tint,
+                    transparency: a.transparency,
                     ..SplatAppearance::default()
                 },
                 splat_groups: Vec::new(),

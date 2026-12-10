@@ -16,6 +16,7 @@
 //!     [--occlusion] [--wall] [--cpu-skinning] [--samples N]
 //!     [--pixel N] [--coverage C] [--bias METRES] [--material] [--wrap W]
 //!     [--close NEAR,FAR] [--close-bias METRES] [--spacing METRES]
+//!     [--transparency T]
 //! ```
 //!
 //! - `--fit JOINT:K,A`: the clip's translation of `JOINT` becomes
@@ -54,6 +55,8 @@
 //!   them.
 //! - `--spacing METRES`: the distance between neighbouring figures (1.4 m
 //!   by default, as the web page's).
+//! - `--transparency T`: the figures see-through (`SplatAppearance`), 0 to
+//!   1.
 //!
 //! Writes `crowd.json`: per count, each timed pass's median GPU time (over
 //! the last 120 frames; `world` spans the splats' passes, which run inside
@@ -116,6 +119,7 @@ struct Arguments {
     close: [f32; 2],
     close_bias: f32,
     spacing: f64,
+    transparency: f32,
 }
 
 fn arguments() -> Result<Arguments, String> {
@@ -129,6 +133,7 @@ fn arguments() -> Result<Arguments, String> {
     let (mut samples, mut pixel, mut coverage, mut bias) = (1, 0, 0.5, 0.0);
     let (mut material, mut wrap, mut close, mut close_bias) = (false, 0.0, [0.0; 2], 0.0);
     let mut spacing = SPACING;
+    let mut transparency = 0.0;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} takes a value"));
@@ -204,6 +209,9 @@ fn arguments() -> Result<Arguments, String> {
             "--wrap" => wrap = value()?.parse().map_err(|_| "--wrap")?,
             "--close-bias" => close_bias = value()?.parse().map_err(|_| "--close-bias")?,
             "--spacing" => spacing = value()?.parse().map_err(|_| "--spacing")?,
+            "--transparency" => {
+                transparency = value()?.parse().map_err(|_| "--transparency")?;
+            }
             "--close" => {
                 let text = value()?;
                 let (near, far) = text.split_once(',').ok_or("--close is NEAR,FAR")?;
@@ -245,6 +253,7 @@ fn arguments() -> Result<Arguments, String> {
         close,
         close_bias,
         spacing,
+        transparency,
     })
 }
 
@@ -449,6 +458,7 @@ fn main() {
                         close_near: arguments.close[0],
                         close_far: arguments.close[1],
                         close_bias: arguments.close_bias,
+                        transparency: arguments.transparency,
                         ..SplatAppearance::default()
                     },
                     splat_groups: Vec::new(),

@@ -10,7 +10,8 @@ use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::splat_glb::{
-    cards_glb, splat_glb, splat_glb_with_base, splat_glb_with_core, Card, Core, Gaussian,
+    cards_glb, splat_glb, splat_glb_with_base, splat_glb_with_core, splat_glb_with_unlit_base,
+    Card, Core, Gaussian,
 };
 use support::*;
 
@@ -2106,6 +2107,150 @@ fn a_gridded_base_mesh_draws_in_the_figures_blocks() {
     // The box where it stands, the mesh's block beside it.
     assert_eq!(at(&rgba, (cx - 12, cy)), [255, 255, 255], "the box");
     assert_eq!(at(&rgba, (cx - 10, cy)), inside, "the block beside it");
+}
+
+/// A see-through hybrid figure, three metres before an unlit green wall
+/// with white bars behind it: its blue base mesh (unlit, so it draws the
+/// same in the world and in the figure's layer), an orange Gaussian aside
+/// over one bar, and a red one hidden behind the mesh. Returns the frame.
+fn see_through_figure(harness: &mut Harness, appearance: SplatAppearance) -> Vec<u8> {
+    let figure = [
+        Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255]),
+        Gaussian::round([0.0, 0.0, -0.3], 0.15, [255, 0, 0, 255]),
+    ];
+    let asset = admit(
+        harness,
+        "see-through",
+        splat_glb_with_unlit_base(&figure, blue_core()),
+    );
+    let unlit = |id: &str, color: [f32; 4]| RenderDiff::DefineMaterial {
+        material: RenderMaterialDescriptor {
+            unlit: true,
+            ..material(id, color, None)
+        },
+    };
+    harness.apply(vec![
+        unlit("material/wall", [0.05, 0.4, 0.1, 1.0]),
+        unlit("material/bar", [1.0; 4]),
+        static_mesh(
+            "mesh/wall",
+            box_mesh([-4.0, -3.0, -6.1], [4.0, 3.0, -6.0], |_| 0),
+            "material/wall",
+        ),
+        // Behind the mesh's right half and behind the orange Gaussian.
+        static_mesh(
+            "mesh/bars",
+            box_mesh([0.1, -3.0, -5.99], [0.2, 3.0, -5.98], |_| 0),
+            "material/bar",
+        ),
+        instance(10, None, "mesh/wall", transform([0.0; 3], 0.0, [1.0; 3])),
+        instance(11, None, "mesh/bars", transform([0.0; 3], 0.0, [1.0; 3])),
+        instance(
+            12,
+            None,
+            "mesh/bars",
+            transform([1.45, 0.0, 0.0], 0.0, [1.0; 3]),
+        ),
+        RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        },
+        splat_instance(1, &asset, [0.0, 0.0, -3.0]),
+        RenderDiff::SetSplatAppearance {
+            handle: RenderHandle::new(1),
+            appearance,
+        },
+    ]);
+    harness.render(&front()).1
+}
+
+/// A see-through figure draws as it would opaque, then blends over the world
+/// at its opacity: at transparency t each pixel is (1 − t) of the opaque
+/// figure's and t of the world's, in linear light, through its splats and its
+/// base mesh alike, and the Gaussian the mesh hides stays hidden. At 1 it
+/// draws nothing. Unlit and lit (lit, where its splats alone draw: an opaque
+/// figure's mesh is lit as a world part).
+#[test]
+fn a_see_through_hybrid_figure_shows_the_world_through_its_splats_and_base_mesh() {
+    // The mesh's centre (wall behind it), the mesh over the bar, and the
+    // orange Gaussian's centre over the other bar.
+    let mesh = ahead(-0.1, 0.1, -3.0);
+    let mesh_bar = ahead(0.075, 0.1, -3.0);
+    let splat = ahead(0.8, 0.0, -3.0);
+    for lighting in [SplatLighting::Unlit, SplatLighting::Lit] {
+        let render = |transparency: f32| {
+            let mut harness = Harness::new(RendererOptions::default());
+            see_through_figure(
+                &mut harness,
+                SplatAppearance {
+                    lighting,
+                    transparency,
+                    ..SplatAppearance::default()
+                },
+            )
+        };
+        let (opaque, half, gone) = (render(0.0), render(0.5), render(1.0));
+        if lighting == SplatLighting::Unlit {
+            assert_screenshot("splat-see-through", &half);
+            // The bars and the wall are the world's alone at 1.
+            assert_eq!(at(&gone, mesh_bar), [255; 3], "a bar behind the mesh");
+            assert_eq!(at(&gone, splat), [255; 3], "a bar behind the Gaussian");
+        }
+        let points: &[(u32, u32)] = match lighting {
+            SplatLighting::Unlit => &[mesh, mesh_bar, splat],
+            SplatLighting::Lit => &[splat],
+        };
+        for &point in points {
+            let (figure, world) = (at(&opaque, point), at(&gone, point));
+            assert!(
+                (0..3).any(|c| (figure[c] - world[c]).abs() > 60),
+                "{lighting:?} at {point:?}: the figure {figure:?} over the world {world:?}"
+            );
+            let blended = [0, 1, 2]
+                .map(|c| encode(0.5 * decode(figure[c] as u8) + 0.5 * decode(world[c] as u8)));
+            assert_near(at(&half, point), blended, 3);
+        }
+        if lighting == SplatLighting::Unlit {
+            let blue = at(&opaque, mesh);
+            assert!(
+                blue[2] > blue[0] + 40,
+                "the mesh hides the red Gaussian: {blue:?}"
+            );
+        }
+    }
+}
+
+/// A see-through figure on a pixel grid blends its blocks over the world at
+/// its opacity, base mesh and all, lit or not.
+#[test]
+fn a_see_through_gridded_figure_blends_its_blocks() {
+    // Whole blocks inside the mesh, over the wall and over the bar.
+    let mesh = ahead(-0.15, 0.15, -3.0);
+    let mesh_bar = ahead(0.075, 0.15, -3.0);
+    for lighting in [SplatLighting::Unlit, SplatLighting::Lit] {
+        let render = |transparency: f32| {
+            let mut harness = Harness::new(RendererOptions::default());
+            see_through_figure(
+                &mut harness,
+                SplatAppearance {
+                    lighting,
+                    transparency,
+                    pixel_grid: 2,
+                    ..SplatAppearance::default()
+                },
+            )
+        };
+        let (opaque, half, gone) = (render(0.0), render(0.5), render(1.0));
+        for point in [mesh, mesh_bar] {
+            let (figure, world) = (at(&opaque, point), at(&gone, point));
+            assert!(
+                (0..3).any(|c| (figure[c] - world[c]).abs() > 60),
+                "{lighting:?} at {point:?}: the blocks {figure:?} over the world {world:?}"
+            );
+            let blended = [0, 1, 2]
+                .map(|c| encode(0.5 * decode(figure[c] as u8) + 0.5 * decode(world[c] as u8)));
+            assert_near(at(&half, point), blended, 3);
+        }
+    }
 }
 
 /// Gridded figures whose blocks overlap none share a layer, and each

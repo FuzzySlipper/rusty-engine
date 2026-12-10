@@ -274,6 +274,8 @@ the figure's bounds.
   rough and not metallic.
 - **Pixel grid.** A figure on a pixel grid draws no core: its blocks test
   each pixel against the world's depth, and its core would cut them.
+- **See-through.** A [see-through](#see-through) figure draws no core: it
+  is opaque.
 - **Shadows.** A core casts only for `SplatShadowCaster.Core`
   ([casting](#lighting)): the figure's own shape, at a mesh's cost.
 - A figure without a core draws as it did.
@@ -527,7 +529,9 @@ skin: a `TRIANGLES` primitive marked `extras.splatBaseMesh = true`, with a
 material of its own. Unlike a [core](#the-core) it is a full surface,
 textured and lit as any mesh, and it widens the figure's bounds. It draws
 as part of the opaque world, casts as any mesh does (so leave the figure's
-`ShadowCaster` at `None`), and takes the figure's colour multiplier.
+`ShadowCaster` at `None`), and takes the figure's colour multiplier. On a
+pixel grid (below) or [see-through](#see-through) it draws in the figure's
+layer instead.
 
 The splats draw over it. Rusty Dagger's characters use it as a backdrop:
 the splats lead at every distance, and the mesh, trimmed inside them,
@@ -552,6 +556,65 @@ high view) and gives the figure a solid shadow.
   is, as the splats do). It then casts through the splat casters' pass,
   whatever the figure's `ShadowCaster`, while the figure casts. It is
   not one of the world's parts there, so ray-traced light does not see it.
+
+## See-through
+
+`SetSplatAppearance`'s `Transparency` (0 to 1) draws a figure see-through,
+as a ghost: 0 draws it as it is, 1 draws nothing.
+
+```csharp
+// `look` is the figure's usual SplatAppearanceRequest.
+engine.Animation.SetSplatAppearance(look with { Transparency = 0.5f });
+```
+
+- **The finished figure fades.** The figure draws into its layer as it
+  would opaque: its splats, its [base mesh](#hybrid-base-mesh) under them,
+  and the depth between them, so only its nearest surface shows. The layer
+  is then blended over the world at `1 − Transparency`. At 0.5 the world
+  shows through by half wherever the figure covers fully, through splats
+  and mesh alike.
+
+  Scaling each Gaussian's opacity instead would not do this. A figure's
+  middle stacks many nearly opaque Gaussians, so it would stay nearly
+  solid, and its hidden back would show through its front.
+- **Base mesh in its layer.** The base mesh draws in the figure's layer,
+  not in the opaque world. It draws over a copy of the view's depth and
+  writes its own depth, which the splats are tested against as they are
+  against the world's.
+  - It is lit as a gridded figure's mesh is. A lit figure's mesh is lit
+    per pixel with its splats, from its colour, colour texture, occlusion
+    map, roughness and metalness. An unlit figure's mesh draws its colour
+    as it is.
+  - Its normal map, emission and product shader are not drawn.
+  - It casts through the splat casters' pass while the figure casts.
+- **No core.** It draws no [core](#the-core).
+- **No depth or motion.** It leaves the view's depth and motion as the
+  world left them, and marks the reactive mask over its layer, as
+  translucent draws do. Particles behind it show through it, and fog
+  takes the depth behind it.
+- **Runs.** See-through figures draw in [runs](#how-it-draws) of figures
+  at the same transparency, apart from opaque ones: a run's layer is
+  blended over the world at one opacity. Ghosts side by side at one
+  transparency still interleave Gaussian by Gaussian, while a ghost beside
+  an opaque figure is ordered against it by distance.
+- **Pixel grid.** On a pixel grid its blocks blend over the world at its
+  opacity, tested against the world's depth and writing none.
+- **Shadows** are as without it: a figure casts as its `ShadowCaster` and
+  its instance say. Turn the instance's casting off for no shadow.
+- **At 1** a view draws nothing of it; it still casts.
+- **Cost.** A smooth see-through hybrid's base mesh moves from the opaque
+  world into its layer, and the layer keeps a copy of the view's depth
+  (33 MB at 1920 × 1080 with 4× MSAA). A gridded figure's mesh is in its
+  layer already. Rusty Dagger's npc-470 hybrid (25,417 Gaussians), lit,
+  at 1920 × 1080 with 4× MSAA under a sun casting through its cascades,
+  on an RX 9070 XT, ms, median of three rounds:
+
+  | Figures | Look | Frame, opaque / at 0.5 | `world`, opaque / at 0.5 |
+  | --- | --- | --- | --- |
+  | 1 | smooth | 1.14 / 1.20 | 0.94 / 0.96 |
+  | 3 | smooth | 2.14 / 2.17 | 1.86 / 1.83 |
+  | 1 | 2-pixel grid | 1.10 / 1.10 | 0.88 / 0.88 |
+  | 3 | 2-pixel grid | 2.23 / 2.24 | 1.90 / 1.90 |
 
 ## How it draws
 
@@ -631,7 +694,8 @@ high view) and gives the figure a solid shadow.
   (analytic or volumetric), motion (temporal upscaling, Ray
   Reconstruction), an image effect, particles, soft sprites, overlay
   lines, rain or snow, or any blended draw after the run. Otherwise the
-  view's depth stays as the opaque world left it.
+  view's depth stays as the opaque world left it. A
+  [see-through](#see-through) figure's run never writes them.
 
 Measured against a CPU reference of the web kernel, townsman 385
 (48,000 Gaussians, 1920 × 1080, five views), at rest and walking with his

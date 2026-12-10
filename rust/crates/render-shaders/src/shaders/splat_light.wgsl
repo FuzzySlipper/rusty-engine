@@ -11,7 +11,7 @@
 #import rusty::view::frame
 #import rusty::lighting::{standard_radiance, diffuse_wrap}
 #import rusty::types::REACTIVE_OVERLAY
-#import rusty::splat_layer::{layer, surface_layer, grid, srgb_to_linear, linear_to_srgb, normal_at, material_at, facing_normal, block_sums, snapped}
+#import rusty::splat_layer::{layer, surface_layer, grid, srgb_to_linear, linear_to_srgb, normal_at, material_at, facing_normal, block_sums, snapped, layer_opacity}
 
 struct CompositeVarying {
     @builtin(position) position: vec4<f32>,
@@ -41,7 +41,8 @@ fn lit(color: vec3<f32>, normal: vec3<f32>, position: vec3<f32>, material: vec3<
     return max(radiance, color * grid.cutoff.y);
 }
 
-// The layer at the fragment lit, premultiplied by its coverage.
+// The layer at the fragment lit, premultiplied by its coverage, at the run's
+// opacity.
 fn lit_composite(position: vec4<f32>) -> vec4<f32> {
     let pixel = vec2<i32>(position.xy);
     let layered = textureLoad(layer, pixel, 0);
@@ -53,7 +54,7 @@ fn lit_composite(position: vec4<f32>) -> vec4<f32> {
     let normal = world_normal(facing_normal(normal_at(pixel) / layered.a));
     let material = clamp(material_at(pixel) / layered.a, vec3<f32>(0.0), vec3<f32>(1.0));
     let color = lit(srgb_to_linear(display), normal, world_at(position.xy, depth), material);
-    return vec4<f32>(color * layered.a, layered.a);
+    return vec4<f32>(color * layered.a, layered.a) * layer_opacity();
 }
 
 @fragment
@@ -102,7 +103,7 @@ struct DepthComposite {
 @fragment
 fn fs_composite_grid_lit(in: CompositeVarying) -> DepthComposite {
     let block = lit_block(in.position);
-    return DepthComposite(block.depth, vec4<f32>(block.color, 1.0));
+    return DepthComposite(block.depth, vec4<f32>(block.color, 1.0) * layer_opacity());
 }
 
 struct MotionComposite {
@@ -116,7 +117,7 @@ fn fs_composite_grid_lit_motion(in: CompositeVarying) -> MotionComposite {
     let block = lit_block(in.position);
     return MotionComposite(
         block.depth,
-        vec4<f32>(block.color, 1.0),
+        vec4<f32>(block.color, 1.0) * layer_opacity(),
         vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, 1.0),
     );
 }
