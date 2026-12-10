@@ -2588,7 +2588,8 @@ fn a_gridded_figure_draws_as_without_its_core() {
 
 /// A core casts only when its figure casts as its core: a horizontal core a
 /// metre over the floor, the sun slanting past it, darkens the floor with
-/// `SplatShadowCaster::Core` and leaves it lit otherwise.
+/// `SplatShadowCaster::Core` and leaves it lit otherwise. It casts as well
+/// see-through, invisible or on a pixel grid, where it draws nowhere.
 #[test]
 fn a_core_casts_only_as_the_cores_caster() {
     let options = RendererOptions {
@@ -2599,7 +2600,7 @@ fn a_core_casts_only_as_the_cores_caster() {
     // A faint, tiny Gaussian: the shadow is the core's.
     let figure = [Gaussian::round([0.0; 3], 0.005, [200, 200, 200, 8])];
     let view = camera([1.0, 4.0, 0.0], 0.0, -89.9);
-    let floor_at = |caster: SplatShadowCaster| {
+    let floor_at = |caster: SplatShadowCaster, transparency: f32, pixel_grid: u32| {
         let mut harness = Harness::new(options);
         let asset = admit(
             &mut harness,
@@ -2613,6 +2614,8 @@ fn a_core_casts_only_as_the_cores_caster() {
         if let RenderDiff::CreateAnimatedMeshInstance { instance, .. } = &mut create {
             instance.transform.rotation = [turn.sin(), 0.0, 0.0, turn.cos()];
             instance.splat.shadow_caster = caster;
+            instance.splat.transparency = transparency;
+            instance.splat.pixel_grid = pixel_grid;
         }
         harness.apply(vec![
             RenderDiff::DefineAnimatedMesh { asset },
@@ -2642,10 +2645,22 @@ fn a_core_casts_only_as_the_cores_caster() {
         ]);
         luminance(at(&harness.render(&view).1, CENTRE))
     };
-    let open = floor_at(SplatShadowCaster::None);
-    let ellipsoids = floor_at(SplatShadowCaster::Ellipsoids);
-    let core = floor_at(SplatShadowCaster::Core);
+    let open = floor_at(SplatShadowCaster::None, 0.0, 0);
+    let ellipsoids = floor_at(SplatShadowCaster::Ellipsoids, 0.0, 0);
+    let core = floor_at(SplatShadowCaster::Core, 0.0, 0);
     assert!(open > core + 100, "open {open}, under its core {core}");
+    for (transparency, pixel_grid) in [(0.5, 0), (1.0, 0), (0.0, 4)] {
+        let layered = floor_at(SplatShadowCaster::Core, transparency, pixel_grid);
+        assert!(
+            (layered - core).abs() < 8,
+            "transparency {transparency}, grid {pixel_grid}: under its core {core}, {layered}"
+        );
+        let uncast = floor_at(SplatShadowCaster::None, transparency, pixel_grid);
+        assert!(
+            (uncast - open).abs() < 8,
+            "transparency {transparency}, grid {pixel_grid}: open {open}, {uncast}"
+        );
+    }
     assert!(
         (ellipsoids - open).abs() < 30,
         "a faint Gaussian's ellipsoid, not its core: open {open}, {ellipsoids}"

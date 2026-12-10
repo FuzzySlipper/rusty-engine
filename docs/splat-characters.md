@@ -277,7 +277,9 @@ the figure's bounds.
 - **See-through.** A [see-through](#see-through) figure draws no core: it
   is opaque.
 - **Shadows.** A core casts only for `SplatShadowCaster.Core`
-  ([casting](#lighting)): the figure's own shape, at a mesh's cost.
+  ([casting](#lighting)): the figure's own shape, at a mesh's cost. On a
+  pixel grid or see-through, where it draws nowhere, it casts through the
+  splat casters' pass, both faces, as the figure's base mesh does there.
 - A figure without a core draws as it did.
 
 **Seal.** The share of a figure's interior (8 pixels in from its outline,
@@ -587,7 +589,8 @@ engine.Animation.SetSplatAppearance(look with { Transparency = 0.5f });
     as it is.
   - Its normal map, emission and product shader are not drawn.
   - It casts through the splat casters' pass while the figure casts.
-- **No core.** It draws no [core](#the-core).
+- **No core.** It draws no [core](#the-core). Cast as `Core`, the core
+  still casts, through the splat casters' pass.
 - **No depth or motion.** It leaves the view's depth and motion as the
   world left them, and marks the reactive mask over its layer, as
   translucent draws do. Particles behind it show through it, and fog

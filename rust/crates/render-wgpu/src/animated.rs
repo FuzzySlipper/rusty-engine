@@ -1816,11 +1816,22 @@ impl Renderer {
             // layer, inside its bounds.
             let base = match (&node.kind, appearance) {
                 (NodeKind::AnimatedMesh(descriptor), Some(a)) if layered(a) => {
-                    base_meshes(instance, asset, descriptor, multiplier, node.world)
+                    layer_meshes(instance, asset, descriptor, multiplier, node.world, false)
                 }
                 _ => Vec::new(),
             };
-            for base in &base {
+            // There it draws no core, which still casts as its core.
+            let cores = match (&node.kind, appearance) {
+                (NodeKind::AnimatedMesh(descriptor), Some(a))
+                    if layered(a)
+                        && a.shadow_caster == render_model::SplatShadowCaster::Core
+                        && descriptor.shadow_casting.is_cast() =>
+                {
+                    layer_meshes(instance, asset, descriptor, multiplier, node.world, true)
+                }
+                _ => Vec::new(),
+            };
+            for base in base.iter().chain(&cores) {
                 let mesh = if base.skinned {
                     instance.skinned.get(&base.key)
                 } else {
@@ -1903,6 +1914,7 @@ impl Renderer {
                 caster,
                 cards,
                 base,
+                cores,
                 casts,
                 opacity,
             });
@@ -1929,8 +1941,8 @@ impl Renderer {
                 .nodes
                 .get(handle)
                 .is_some_and(|node| match &node.kind {
-                    // A gridded or see-through figure's base meshes cast
-                    // here too.
+                    // A gridded or see-through figure's base meshes and
+                    // core cast here too.
                     NodeKind::AnimatedMesh(descriptor) => {
                         descriptor.shadow_casting.is_cast()
                             && (!descriptor.splat.shadow_caster.is_none()
@@ -1968,11 +1980,12 @@ impl Renderer {
                 )
                 .into_iter()
                 // A core casts through the opaque meshes' shadow pass; a
-                // gridded or see-through hybrid figure's base meshes through
-                // this one.
+                // gridded or see-through figure's base meshes and core
+                // through this one.
                 .filter(|instance| {
                     gaussian_caster(instance).is_some()
                         || instance.casts && !instance.base.is_empty()
+                        || !instance.cores.is_empty()
                 })
                 .filter(|instance| {
                     reach.is_none_or(|(at, range)| {
@@ -2001,8 +2014,9 @@ impl Renderer {
                         value.to_bits().hash(&mut hasher);
                     }
                 }
-                // Its skinned base meshes pose with its sets' palettes.
-                for base in &instance.base {
+                // Its skinned base meshes and core pose with its sets'
+                // palettes.
+                for base in instance.base.iter().chain(&instance.cores) {
                     base.key.hash(&mut hasher);
                     for value in base.model.to_cols_array() {
                         value.to_bits().hash(&mut hasher);
@@ -2032,8 +2046,9 @@ impl Renderer {
                 let (mut splats, mut ellipsoids, mut meshes) = (Vec::new(), Vec::new(), Vec::new());
                 for instance in instances {
                     if instance.casts {
-                        meshes.extend(base_draws(&self.tables, instance));
+                        meshes.extend(base_draws(&self.tables, instance.handle, &instance.base));
                     }
+                    meshes.extend(base_draws(&self.tables, instance.handle, &instance.cores));
                     if gaussian_caster(instance).is_none() {
                         continue;
                     }
@@ -2791,15 +2806,17 @@ fn gaussian_caster(
         .filter(|caster| *caster != render_model::SplatShadowCaster::Core)
 }
 
-/// An asset's base meshes (`glb::GlbPrimitive::base`) as an instance with
-/// `descriptor`, placed at `world`, draws them on a pixel grid: skinned, or
-/// rigid in their node's place, as its parts would be.
-fn base_meshes(
+/// An asset's base meshes (`glb::GlbPrimitive::base`), or with `cores` its
+/// splat cores, as an instance with `descriptor`, placed at `world`, draws
+/// or casts them in its layer: skinned, or rigid in their node's place, as
+/// its parts would be. A core casts as itself, without a material.
+fn layer_meshes(
     instance: &AnimatedInstance,
     asset: &AnimatedAssetRow,
     descriptor: &render_model::AnimatedMeshInstanceDescriptor,
     multiplier: [f32; 3],
     world: Mat4,
+    cores: bool,
 ) -> Vec<crate::splats::BaseMesh> {
     let overrides = material_overrides(descriptor);
     let mut meshes = Vec::new();
@@ -2807,7 +2824,11 @@ fn base_meshes(
         let node = &asset.model.nodes[node_index];
         let Some(mesh) = node.mesh else { continue };
         for (primitive_index, primitive) in asset.model.meshes[mesh].iter().enumerate() {
-            if !primitive.base {
+            if if cores {
+                primitive.core.is_none()
+            } else {
+                !primitive.base
+            } {
                 continue;
             }
             let skinned = primitive.joints.is_some() && node.skin.is_some();
@@ -2820,6 +2841,7 @@ fn base_meshes(
                 },
                 material: primitive
                     .material
+                    .filter(|_| !cores)
                     .map(|glb_material| material_of(asset, &overrides, glb_material)),
                 multiplier,
                 model: if skinned {
@@ -2866,17 +2888,19 @@ fn material_of(
         .unwrap_or_else(|| asset.materials[glb_material].clone())
 }
 
-/// A gridded hybrid figure's base meshes as its layer and shadow layers
-/// draw them (`splats::BaseDraw`): each skinned in its instance, with its
+/// A layered figure's base meshes or cores (`meshes`, of the instance
+/// `handle`) as its layer and shadow layers draw them (`splats::BaseDraw`):
+/// each skinned in its instance, with its
 /// material's colour, texture tint, colour texture, roughness, metalness
 /// and occlusion map, the figure's colour multiplier on its colour. A base
 /// mesh not yet skinned draws nothing; one whose material is not defined
 /// draws white, rough and dull, as a part does.
 pub(crate) fn base_draws<'a>(
     tables: &'a crate::tables::Tables,
-    instance: &crate::splats::SplatInstance,
+    handle: RenderHandle,
+    meshes: &[crate::splats::BaseMesh],
 ) -> Vec<crate::splats::BaseDraw<'a>> {
-    let Some(animated) = tables.animated.get(&instance.handle) else {
+    let Some(animated) = tables.animated.get(&handle) else {
         return Vec::new();
     };
     let texture = |name: &str| {
@@ -2885,8 +2909,7 @@ pub(crate) fn base_draws<'a>(
             .get(name)
             .map(|texture| texture.material_binding())
     };
-    instance
-        .base
+    meshes
         .iter()
         .filter_map(|base| {
             let mesh = if base.skinned {

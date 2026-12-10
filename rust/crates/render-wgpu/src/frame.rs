@@ -4735,9 +4735,11 @@ impl Renderer {
                                 base: run
                                     .iter()
                                     .flat_map(|&instance| {
+                                        let instance = &splat_instances[instance];
                                         crate::animated::base_draws(
                                             &self.tables,
-                                            &splat_instances[instance],
+                                            instance.handle,
+                                            &instance.base,
                                         )
                                     })
                                     .collect(),

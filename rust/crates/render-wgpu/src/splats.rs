@@ -338,6 +338,9 @@ pub(crate) struct SplatInstance {
     /// On a pixel grid or see-through, its base meshes: they draw in its
     /// layer, and cast while it casts.
     pub base: Vec<BaseMesh>,
+    /// On a pixel grid or see-through, casting as `SplatShadowCaster::Core`,
+    /// its cores: they cast, and draw nowhere else.
+    pub cores: Vec<BaseMesh>,
     /// Whether it casts into shadow layers (`ShadowCasting`).
     pub casts: bool,
     /// How opaque its finished layer is composited, `1 - transparency`
