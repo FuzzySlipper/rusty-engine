@@ -6,14 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::aspack::{LowProxyPack, MeshPack, SkeletonPack, TargetBank};
 use crate::bone_map::{BoneMap, JointRegions, QuantizedSkinning};
-use crate::catalogs::{
-    resolve_wardrobe_mounts, FacesIndex, GarmentsIndex, WardrobeIndex, WardrobeMount,
-};
+use crate::catalogs::{FacesIndex, GarmentsIndex, WardrobeIndex};
 use crate::error::{Error, Result};
 use crate::expressions::{build_expression_rig, ExpressionRigData};
 use crate::face_compose::{compose_skin_texture, FaceLayerCache, RgbaTexture};
 use crate::morph::{build_body_mesh, evaluate_morph, BodyMeshData, FaceLandmarks};
 use crate::recipe::{generate_npc, CharacterRecipe, Gender, Lod, NpcArchetype};
+use crate::wardrobe::{cut_below, fit_wardrobe, BodyRest, WardrobePiece, Worn};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ManifestFileEntry {
@@ -56,8 +55,9 @@ pub struct AssembledCharacter {
     pub expressions: Option<ExpressionRigData>,
     /// The composited skin and face texture, when requested.
     pub skin_texture: Option<RgbaTexture>,
-    /// Fitted Mixamo-22 wardrobe mount descriptors.
-    pub wardrobe_mounts: Vec<WardrobeMount>,
+    /// The recipe's wardrobe, fitted to the body and skinned to its joints.
+    /// The body's triangles under boots are already cut.
+    pub wardrobe: Worn,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -90,6 +90,8 @@ pub struct ParahumanBundle {
     pub faces: FacesIndex,
     pub garments: GarmentsIndex,
     pub wardrobe: WardrobeIndex,
+    /// The wardrobe's pieces, in `wardrobe.pieces` order.
+    pub wardrobe_pieces: Vec<WardrobePiece>,
     joint_regions: JointRegions,
     /// Face layer PNGs by their faces-index `file`.
     face_layers: BTreeMap<String, Vec<u8>>,
@@ -138,13 +140,22 @@ impl ParahumanBundle {
             Some(index) => GarmentsIndex::from_bytes(file(index)?.as_ref())?,
             None => GarmentsIndex::default(),
         };
-        let wardrobe = match &manifest.wardrobe_index {
+        let (wardrobe, wardrobe_pieces) = match &manifest.wardrobe_index {
             Some(index) => {
                 let raw = file(index)?.as_ref().to_vec();
                 let dir = parent(index).to_owned();
-                WardrobeIndex::from_bytes(&raw, |meta| file(&join(&dir, meta)).ok())?
+                let wardrobe =
+                    WardrobeIndex::from_bytes(&raw, |meta| file(&join(&dir, meta)).ok())?;
+                let pieces = wardrobe
+                    .pieces
+                    .iter()
+                    .map(|entry| {
+                        WardrobePiece::read(entry, file(&join(&dir, &entry.file))?.as_ref())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                (wardrobe, pieces)
             }
-            None => WardrobeIndex::default(),
+            None => (WardrobeIndex::default(), Vec::new()),
         };
         let joint_regions = JointRegions::new(&bone_map, &skeleton);
 
@@ -159,6 +170,7 @@ impl ParahumanBundle {
             faces,
             garments,
             wardrobe,
+            wardrobe_pieces,
             joint_regions,
             face_layers,
             face_layer_cache: FaceLayerCache::default(),
@@ -205,7 +217,7 @@ impl ParahumanBundle {
             &self.targets_detail,
             recipe,
         );
-        let body = build_body_mesh(&self.mesh, self.low_proxy.as_ref(), &morph, opts.lod);
+        let mut body = build_body_mesh(&self.mesh, self.low_proxy.as_ref(), &morph, opts.lod);
         let joints = self
             .joint_regions
             .refit(&morph.skin_positions, &self.skeleton.points);
@@ -220,11 +232,29 @@ impl ParahumanBundle {
             Some(size) if size > 0 => Some(self.compose_skin(recipe, size)?),
             _ => None,
         };
-        let wardrobe_mounts = resolve_wardrobe_mounts(
-            &recipe.wardrobe,
-            &self.wardrobe,
-            morph.landmarks.head_size_m,
+        let equipped: Vec<usize> = recipe
+            .wardrobe
+            .iter()
+            .filter_map(|(slot, id)| {
+                self.wardrobe
+                    .pieces
+                    .iter()
+                    .position(|piece| &piece.slot == slot && &piece.id == id)
+            })
+            .collect();
+        let wardrobe = fit_wardrobe(
+            &BodyRest {
+                skin: &morph.skin_positions,
+                joint_ids: &skinning.joint_ids,
+                joint_rest: &skinning.joint_rest_positions,
+                height: morph.landmarks.bounds_max[1] - morph.landmarks.bounds_min[1],
+            },
+            &self.wardrobe_pieces,
+            &equipped,
         );
+        if let Some(y) = wardrobe.skin_cut_y {
+            cut_below(&mut body.indices, &body.positions, y);
+        }
 
         Ok(AssembledCharacter {
             recipe_hash: recipe.cache_key(),
@@ -233,7 +263,7 @@ impl ParahumanBundle {
             landmarks: morph.landmarks,
             expressions,
             skin_texture,
-            wardrobe_mounts,
+            wardrobe,
         })
     }
 }

@@ -3,7 +3,7 @@
 use parahuman::synthetic::{bundle_files, t_pose};
 use parahuman::{
     fit_rest, write_body_glb, AssembleOptions, BodySurface, CharacterRecipe, Lod, NpcArchetype,
-    ParahumanBundle,
+    ParahumanBundle, Side,
 };
 
 fn load() -> ParahumanBundle {
@@ -108,11 +108,15 @@ fn a_seeded_body_writes_the_same_glb_bytes_every_time() {
         let recipe = bundle.generate_npc(42, NpcArchetype::Guard, None);
         let mut body = bundle.assemble(&recipe, options()).unwrap();
         let rig = fit_rest(&mut body.body, &body.skinning, &t_pose()).unwrap();
+        rig.repose_worn(&mut body.wardrobe);
         write_body_glb(
             &body.body,
             &body.skinning,
             &rig,
             BodySurface::Color([0.8, 0.6, 0.5, 1.0]),
+            &body.wardrobe,
+            &bundle.wardrobe_pieces,
+            true,
         )
     };
     let glb = write();
@@ -126,4 +130,111 @@ fn a_seeded_body_writes_the_same_glb_bytes_every_time() {
     let document: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
     assert_eq!(document["skins"][0]["joints"].as_array().unwrap().len(), 22);
     assert_eq!(document["nodes"][0]["name"], "mixamorig:Hips");
+}
+
+fn wearing(pieces: &[(&str, &str)]) -> CharacterRecipe {
+    CharacterRecipe {
+        wardrobe: pieces
+            .iter()
+            .map(|(slot, id)| ((*slot).to_owned(), (*id).to_owned()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn joint(bundle: &ParahumanBundle, name: &str) -> u16 {
+    let body = bundle
+        .assemble(&CharacterRecipe::default(), options())
+        .unwrap();
+    body.skinning
+        .joint_ids
+        .iter()
+        .position(|id| id == &format!("mixamorig:{name}"))
+        .unwrap() as u16
+}
+
+#[test]
+fn boots_stand_on_the_ground_ride_foot_and_shin_and_hide_the_skin_under_them() {
+    let bundle = load();
+    let bare = bundle
+        .assemble(&CharacterRecipe::default(), options())
+        .unwrap();
+    let shod = bundle
+        .assemble(&wearing(&[("boots", "box")]), options())
+        .unwrap();
+    let parts = &shod.wardrobe.parts;
+    assert_eq!(parts.len(), 2);
+    let (foot, shin) = (joint(&bundle, "LeftFoot"), joint(&bundle, "LeftLeg"));
+    for part in parts {
+        let ys = part.positions.chunks(3).map(|p| p[1]);
+        let low = ys.clone().fold(f32::INFINITY, f32::min);
+        assert!((low - 0.0005).abs() < 1e-4, "sole at {low}");
+        let xs = part.positions.chunks(3).map(|p| p[0]);
+        let centre = xs.clone().sum::<f32>() / xs.count() as f32;
+        assert_eq!(centre > 0.0, part.side == Some(Side::Left), "{centre}");
+    }
+    let left = parts.iter().find(|p| p.side == Some(Side::Left)).unwrap();
+    for (v, p) in left.positions.chunks(3).enumerate() {
+        let [j0, j1, ..] = left.joints_4[v];
+        assert_eq!((j0, j1), (foot, shin));
+        let weights = left.weights_4[v];
+        assert!((weights[0] + weights[1] - 1.0).abs() < 1e-6);
+        if p[1] < 0.05 {
+            assert_eq!(weights[0], 1.0, "a sole vertex rides the foot");
+        }
+    }
+    let cut = shod.wardrobe.skin_cut_y.unwrap();
+    assert!(cut > 0.2 && cut < 0.4, "{cut}");
+    assert!(shod.body.indices.len() < bare.body.indices.len());
+}
+
+#[test]
+fn a_helmet_leaves_hair_off_and_rides_the_head() {
+    let bundle = load();
+    let body = bundle
+        .assemble(&wearing(&[("helmet", "box"), ("hair", "box")]), options())
+        .unwrap();
+    let parts = &body.wardrobe.parts;
+    assert_eq!(parts.len(), 1);
+    assert_eq!(bundle.wardrobe_pieces[parts[0].piece].slot, "helmet");
+    let head = joint(&bundle, "Head");
+    assert!(parts[0].joints_4.iter().all(|j| j[0] == head));
+    assert_eq!(body.wardrobe.skin_cut_y, None);
+}
+
+#[test]
+fn worn_pieces_write_their_own_primitives_and_materials() {
+    let bundle = load();
+    let mut body = bundle
+        .assemble(&wearing(&[("boots", "box"), ("hair", "box")]), options())
+        .unwrap();
+    let rig = fit_rest(&mut body.body, &body.skinning, &t_pose()).unwrap();
+    rig.repose_worn(&mut body.wardrobe);
+    let document = |piece_textures| {
+        let glb = write_body_glb(
+            &body.body,
+            &body.skinning,
+            &rig,
+            BodySurface::Color([0.8, 0.6, 0.5, 1.0]),
+            &body.wardrobe,
+            &bundle.wardrobe_pieces,
+            piece_textures,
+        );
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        serde_json::from_slice::<serde_json::Value>(&glb[20..20 + json_len]).unwrap()
+    };
+    let textured = document(true);
+    let primitives = textured["meshes"][0]["primitives"].as_array().unwrap();
+    let materials: Vec<u64> = primitives
+        .iter()
+        .map(|p| p["material"].as_u64().unwrap())
+        .collect();
+    assert_eq!(materials, [0, 1, 1, 2]);
+    assert_eq!(textured["materials"][1]["name"], "boots/box");
+    assert_eq!(textured["images"].as_array().unwrap().len(), 2);
+    let plain = document(false);
+    assert!(plain.get("images").is_none());
+    assert!(plain["materials"][1]["pbrMetallicRoughness"]
+        .get("baseColorTexture")
+        .is_none());
 }

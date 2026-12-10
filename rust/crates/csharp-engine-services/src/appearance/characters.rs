@@ -6,13 +6,19 @@
 //! mesh, the one form every reading of the scene decodes. Composited skin
 //! textures are kept by their compositor inputs, so a crowd drawn from a
 //! small catalog composites each texture once.
+//!
+//! A body's wardrobe is part of its GLB, each piece's material carrying its
+//! factors alone. The bundle owns one Engine material per worn piece, with
+//! the piece's texture, which the body's appearances take in those slots: a
+//! crowd shares each piece's texture rather than carrying a copy per body.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use parahuman::{
-    face_compose::encode_png_rgba, fit_rest, skin_texture_key, write_body_glb, AssembleOptions,
-    BodySurface, CharacterRecipe, Gender, Lod, NpcArchetype, ParahumanBundle, TargetJoint,
+    face_compose::encode_png_rgba, fit_rest, skin_texture_key, worn_material_pieces,
+    write_body_glb, AssembleOptions, BodySurface, CharacterRecipe, Gender, Lod, NpcArchetype,
+    ParahumanBundle, TargetJoint, WardrobePiece,
 };
 
 use super::*;
@@ -58,6 +64,17 @@ impl OpenBundle {
         self.skin_textures.push_back((key, Arc::clone(&png)));
         Ok(png)
     }
+}
+
+/// `png` as an 8-bit RGBA PNG: as it is when it is one, else decoded and
+/// encoded again. `None` when it is not a PNG the bundle decodes.
+fn rgba_png(png: &[u8]) -> Option<Vec<u8>> {
+    // IHDR's bit depth, colour type, compression, filter and interlace.
+    if png.get(24..29) == Some(&[8, 6, 0, 0, 0]) {
+        return Some(png.to_vec());
+    }
+    let (width, height, rgba) = parahuman::face_compose::decode_png_rgba("piece", png).ok()?;
+    Some(encode_png_rgba(width, height, &rgba))
 }
 
 fn character_error(code: &'static str, detail: impl Into<String>) -> CsharpEngineServicesError {
@@ -132,15 +149,146 @@ impl RuntimeAppearanceBridge {
         Ok(NativeCharacterBundleHandle { value: handle })
     }
 
+    /// Closes a bundle and disposes its piece materials, once no appearance
+    /// wears them. Bodies built from it stay; appearances created after it
+    /// closes draw their pieces in their GLB materials' factors alone.
     fn close_character_bundle(
         &mut self,
         bundle: NativeCharacterBundleHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        self.characters
-            .bundles
-            .remove(&bundle.value)
-            .map(|_| ())
-            .ok_or_else(|| character_error("CSHARP_CHARACTERS_BUNDLE", "the bundle is not open"))
+        self.character_bundle(bundle)?;
+        let pieces = (bundle.value, 0)..=(bundle.value, usize::MAX);
+        let materials: Vec<u64> = {
+            let state = &self.staged_ref()?.state;
+            let materials: Vec<u64> = state
+                .character_piece_materials
+                .range(pieces.clone())
+                .map(|(_, &material)| material)
+                .collect();
+            if materials
+                .iter()
+                .any(|material| state.material_appearances.contains_key(material))
+            {
+                return Err(character_error(
+                    "CSHARP_CHARACTERS_BUNDLE_IN_USE",
+                    "dispose the appearances wearing this bundle's wardrobe pieces before closing it",
+                ));
+            }
+            materials
+        };
+        for material in materials {
+            self.destroy_material(NativeMaterialHandle { value: material })?;
+        }
+        let staged = self.staged_mut()?;
+        let state = &mut staged.state;
+        state
+            .character_piece_materials
+            .retain(|key, _| !pieces.contains(key));
+        release_unowned_internal_resources(state);
+        staged.reconcile_resources = true;
+        self.characters.bundles.remove(&bundle.value);
+        Ok(())
+    }
+
+    /// The Engine material `bundle` draws its wardrobe piece `index` with,
+    /// made on first use: the piece's texture, staged as an internal
+    /// resource the material holds, and its factors.
+    fn piece_material(
+        &mut self,
+        bundle: u64,
+        index: usize,
+        piece: &WardrobePiece,
+    ) -> Result<u64, CsharpEngineServicesError> {
+        if let Some(&material) = self
+            .staged_ref()?
+            .state
+            .character_piece_materials
+            .get(&(bundle, index))
+        {
+            return Ok(material);
+        }
+        let surface = &piece.material;
+        // Engine textures are 8-bit RGBA PNGs; a piece's image is turned into
+        // one once per bundle.
+        let texture = match surface.texture.as_ref().and_then(|image| {
+            let png = rgba_png(&image.bytes)?;
+            Some((image, png))
+        }) {
+            Some((image, png)) => {
+                let path = format!(
+                    "parahuman/bundle-{bundle}/wardrobe/{}/{}.png",
+                    piece.slot, piece.id
+                );
+                let bytes = crate::ContentBytes::from(png);
+                let content = crate::content::RetainedContent {
+                    path: path.clone(),
+                    identity: Default::default(),
+                    bytes: bytes.clone(),
+                    transient: true,
+                    files: crate::content::ContentFiles::snapshot(BTreeMap::from([(path, bytes)])),
+                };
+                let filter = if image.nearest {
+                    NativeTextureFilter::NearestMipmapped
+                } else {
+                    NativeTextureFilter::Linear
+                };
+                let resource = self.imports.file(
+                    content,
+                    filter,
+                    NativeTextureWrap::Repeat,
+                    NativeTextureColorSpace::Srgb,
+                    &[],
+                )?;
+                self.staged_mut()?.state.render_resources.stage(resource)?
+            }
+            None => 0,
+        };
+        let [r, g, b, a] = surface.base_color;
+        let white = NativeColor {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        let built = self.build_material(NativeMaterialRequest {
+            color: NativeColor { r, g, b, a },
+            texture: NativeRenderResourceReference { value: texture },
+            roughness: surface.roughness,
+            texture_tint: white,
+            emission_color: NativeVec3::default(),
+            emission_intensity: 0.0,
+            double_sided: surface.double_sided,
+            alpha_mode: NativeMaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            metalness: surface.metallic,
+            normal_map: NativeRenderResourceReference::default(),
+            normal_scale: 1.0,
+            triplanar_sharpness: 0.0,
+            shader: Default::default(),
+            texture_scale: NativeVec2::default(),
+            texture_offset: NativeVec2::default(),
+            stochastic_tiling: 0.0,
+            unlit: false,
+            emission_map: NativeRenderResourceReference::default(),
+            occlusion_map: NativeRenderResourceReference::default(),
+            orm_map: Default::default(),
+            occlusion_strength: 0.0,
+            flat_shading: false,
+            keep_dry: false,
+            wind_bend: 0.0,
+            wind_flutter: 0.0,
+            water: Default::default(),
+            translucent_shadow: false,
+            sinks_under_snow: false,
+            billboard: Default::default(),
+            screen_reflection: 0.0,
+        })?;
+        let material = self.install_material(built).value;
+        self.staged_mut()?
+            .state
+            .character_piece_materials
+            .insert((bundle, index), material);
+        Ok(material)
     }
 
     fn character_bundle(
@@ -272,6 +420,7 @@ impl RuntimeAppearanceBridge {
             .map_err(|error| character_error("CSHARP_CHARACTERS_BODY", error.to_string()))?;
         let rig = fit_rest(&mut character.body, &character.skinning, &target)
             .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error.to_string()))?;
+        rig.repose_worn(&mut character.wardrobe);
         let surface = match &skin {
             Some(png) => BodySurface::Texture {
                 png,
@@ -279,7 +428,15 @@ impl RuntimeAppearanceBridge {
             },
             None => BodySurface::Color(linear_color(recipe.param_str("style.skinTone", "#d8a584"))),
         };
-        let glb = write_body_glb(&character.body, &character.skinning, &rig, surface);
+        let glb = write_body_glb(
+            &character.body,
+            &character.skinning,
+            &rig,
+            surface,
+            &character.wardrobe,
+            &bundle.wardrobe_pieces,
+            false,
+        );
         let path = format!(
             "parahuman/bodies/{:016x}-{}.glb",
             character.recipe_hash,
@@ -297,6 +454,34 @@ impl RuntimeAppearanceBridge {
             files: crate::content::ContentFiles::snapshot(BTreeMap::from([(path, bytes)])),
         };
         let mesh = self.admit_animated_mesh(content)?;
+        // The GLB's material `1 + i` is piece `pieces[i]`; the admitted
+        // asset says which embedded slot each GLB material became.
+        let pieces = worn_material_pieces(&character.wardrobe);
+        let mut defaults = Vec::with_capacity(pieces.len());
+        for (i, &piece) in pieces.iter().enumerate() {
+            let material =
+                self.piece_material(request.bundle.value, piece, &bundle.wardrobe_pieces[piece])?;
+            let source = u16::try_from(1 + i).expect("a body wears few pieces");
+            let slot = self
+                .resource(mesh.value)?
+                .animated_mesh()
+                .and_then(|asset| {
+                    asset
+                        .embedded_material_slots
+                        .iter()
+                        .find(|slot| slot.source_material_slot == source)
+                })
+                .map(|slot| slot.slot);
+            if let Some(slot) = slot {
+                defaults.push((slot, material));
+            }
+        }
+        if !defaults.is_empty() {
+            self.staged_mut()?
+                .state
+                .animated_default_materials
+                .insert(mesh.value, defaults);
+        }
         let landmarks = &character.landmarks;
         Ok(NativeCharacterBody {
             mesh,
@@ -546,5 +731,106 @@ mod tests {
             .create_character_body(body(bundle, &recipe, pack))
             .unwrap_err();
         assert_eq!(closed.code(), "CSHARP_CHARACTERS_BUNDLE");
+    }
+
+    /// The generated recipe wearing the synthetic boots and hair.
+    fn shod(bridge: &mut RuntimeAppearanceBridge, bundle: NativeCharacterBundleHandle) -> Vec<u8> {
+        let mut recipe = CharacterRecipe::from_bytes(&recipe(bridge, bundle)).unwrap();
+        recipe.wardrobe = BTreeMap::from([
+            ("boots".to_owned(), "box".to_owned()),
+            ("hair".to_owned(), "box".to_owned()),
+        ]);
+        serde_json::to_vec(&recipe).unwrap()
+    }
+
+    fn appearance(
+        bridge: &mut RuntimeAppearanceBridge,
+        mesh: NativeRenderResourceHandle,
+    ) -> NativeAppearanceHandle {
+        bridge
+            .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest { resource: mesh })
+            .unwrap()
+    }
+
+    fn bound(bridge: &RuntimeAppearanceBridge, appearance: NativeAppearanceHandle) -> Vec<u64> {
+        let state = &bridge.staged_ref().unwrap().state;
+        state
+            .appearance_materials
+            .get(&appearance.value)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    #[test]
+    fn bodies_share_their_bundles_piece_materials_until_it_closes() {
+        let mut bridge = bridge("");
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let recipe = shod(&mut bridge, bundle);
+        let first = bridge
+            .create_character_body(body(bundle, &recipe, pack))
+            .unwrap();
+        // Another body: the same wardrobe on a darker skin.
+        let mut darker = CharacterRecipe::from_bytes(&recipe).unwrap();
+        darker
+            .params
+            .insert("style.skinTone".to_owned(), serde_json::json!("#5a3824"));
+        let second = bridge
+            .create_character_body(body(bundle, &serde_json::to_vec(&darker).unwrap(), pack))
+            .unwrap();
+        assert_ne!(first.mesh, second.mesh);
+
+        let shown = appearance(&mut bridge, first.mesh);
+        let also = appearance(&mut bridge, second.mesh);
+        let pieces = bound(&bridge, shown);
+        assert_eq!(pieces.len(), 2, "boots and hair");
+        assert_eq!(pieces, bound(&bridge, also));
+        let state = &bridge.staged_ref().unwrap().state;
+        let textures: Vec<u64> = pieces
+            .iter()
+            .flat_map(|material| state.material_resources.get(*material).unwrap().clone())
+            .collect();
+        assert_eq!(
+            textures.len(),
+            2,
+            "one texture per piece, shared by the bodies"
+        );
+
+        // A product binding in the skin slot leaves the pieces' defaults.
+        let skin = crate::appearance::deformed::material_for_test(&mut bridge);
+        let bindings = [NativeMeshMaterialBinding {
+            material_slot: 0,
+            material: skin,
+        }];
+        unsafe {
+            bridge.update_animated_mesh_materials(&NativeAnimatedMeshMaterialUpdateRequest {
+                appearance: shown,
+                bindings: bindings.as_ptr(),
+                bindings_len: bindings.len(),
+            })
+        }
+        .unwrap();
+        let mut with_skin = pieces.clone();
+        with_skin.push(skin.value);
+        with_skin.sort_unstable();
+        assert_eq!(bound(&bridge, shown), with_skin);
+
+        let refused = bridge.close_character_bundle(bundle).unwrap_err();
+        assert_eq!(refused.code(), "CSHARP_CHARACTERS_BUNDLE_IN_USE");
+        bridge.destroy_appearance(shown).unwrap();
+        bridge.destroy_appearance(also).unwrap();
+        bridge.close_character_bundle(bundle).unwrap();
+        let state = &bridge.staged_ref().unwrap().state;
+        assert!(pieces.iter().all(|m| !state.materials.contains_key(m)));
+        assert!(textures
+            .iter()
+            .all(|texture| state.render_resources.get(*texture).is_none()));
+        assert!(state.character_piece_materials.is_empty());
+
+        // A body outliving its bundle draws its pieces in their factors.
+        let late = appearance(&mut bridge, first.mesh);
+        assert!(bound(&bridge, late).is_empty());
     }
 }

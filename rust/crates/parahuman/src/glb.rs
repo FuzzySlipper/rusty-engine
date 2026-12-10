@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use crate::bone_map::QuantizedSkinning;
 use crate::morph::BodyMeshData;
 use crate::rest::FittedRig;
+use crate::wardrobe::{WardrobePiece, Worn};
 
 const ARRAY_BUFFER: u32 = 34962;
 const ELEMENT_ARRAY_BUFFER: u32 = 34963;
@@ -22,91 +23,60 @@ pub enum BodySurface<'a> {
     Color([f32; 4]),
 }
 
-/// Writes `body`, skinned by `skinning` to `rig`, as GLB bytes: the joints
-/// as nodes under their parents with the root at the scene's top, then one
-/// `body` node holding the skinned mesh. The same inputs write the same
-/// bytes.
+/// The pieces of `worn` in the order their materials follow the body's:
+/// material slot 0 is the skin, slot `1 + i` is piece `pieces[i]`.
+pub fn worn_material_pieces(worn: &Worn) -> Vec<usize> {
+    let mut pieces: Vec<usize> = Vec::new();
+    for part in &worn.parts {
+        if !pieces.contains(&part.piece) {
+            pieces.push(part.piece);
+        }
+    }
+    pieces
+}
+
+/// Writes `body` and its `worn` wardrobe (re-posed into `rig`'s rest),
+/// skinned by `skinning` to `rig`, as GLB bytes: the joints as nodes under
+/// their parents with the root at the scene's top, then one `body` node
+/// holding the skinned mesh, the body's primitive first and then one per
+/// worn part. Pieces' textures are written into the GLB when
+/// `piece_textures` is set; otherwise their materials keep only their
+/// factors. The same inputs write the same bytes.
 pub fn write_body_glb(
     body: &BodyMeshData,
     skinning: &QuantizedSkinning,
     rig: &FittedRig,
     surface: BodySurface<'_>,
+    worn: &Worn,
+    pieces: &[WardrobePiece],
+    piece_textures: bool,
 ) -> Vec<u8> {
     let mut bin = Binary::default();
-    let vertices = body.positions.len() / 3;
-
-    let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-    for p in body.positions.as_chunks::<3>().0 {
-        for a in 0..3 {
-            min[a] = min[a].min(p[a]);
-            max[a] = max[a].max(p[a]);
-        }
-    }
-    let position = bin.accessor(
-        f32_bytes(&body.positions),
-        ARRAY_BUFFER,
-        FLOAT,
-        vertices,
-        "VEC3",
-        Some((min.to_vec(), max.to_vec())),
-    );
-    let normal = bin.accessor(
-        f32_bytes(&body.normals),
-        ARRAY_BUFFER,
-        FLOAT,
-        vertices,
-        "VEC3",
-        None,
-    );
-    let uv = bin.accessor(
-        f32_bytes(&body.uvs),
-        ARRAY_BUFFER,
-        FLOAT,
-        vertices,
-        "VEC2",
-        None,
-    );
-    let joints: Vec<u8> = skinning
-        .joints_4
-        .iter()
-        .flatten()
-        .flat_map(|j| j.to_le_bytes())
-        .collect();
-    let joints = bin.accessor(joints, ARRAY_BUFFER, UNSIGNED_SHORT, vertices, "VEC4", None);
-    let weights: Vec<f32> = skinning.weights_4.iter().flatten().copied().collect();
-    let weights = bin.accessor(
-        f32_bytes(&weights),
-        ARRAY_BUFFER,
-        FLOAT,
-        vertices,
-        "VEC4",
-        None,
-    );
-    let indices = if vertices <= usize::from(u16::MAX) {
-        let bytes = body
-            .indices
+    let mut primitives = vec![bin.primitive(
+        &body.positions,
+        &body.normals,
+        &body.uvs,
+        &skinning.joints_4,
+        &skinning.weights_4,
+        &body.indices,
+        0,
+    )];
+    let material_pieces = worn_material_pieces(worn);
+    for part in &worn.parts {
+        let slot = 1 + material_pieces
             .iter()
-            .flat_map(|&i| (i as u16).to_le_bytes())
-            .collect();
-        bin.accessor(
-            bytes,
-            ELEMENT_ARRAY_BUFFER,
-            UNSIGNED_SHORT,
-            body.indices.len(),
-            "SCALAR",
-            None,
-        )
-    } else {
-        let bytes = body.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        bin.accessor(
-            bytes,
-            ELEMENT_ARRAY_BUFFER,
-            UNSIGNED_INT,
-            body.indices.len(),
-            "SCALAR",
-            None,
-        )
-    };
+            .position(|&piece| piece == part.piece)
+            .expect("every worn piece has a material");
+        primitives.push(bin.primitive(
+            &part.positions,
+            &part.normals,
+            &part.uvs,
+            &part.joints_4,
+            &part.weights_4,
+            &part.indices,
+            slot,
+        ));
+    }
     let inverse_binds: Vec<f32> = rig.inverse_binds.iter().flatten().copied().collect();
     let inverse_binds = bin.accessor(
         f32_bytes(&inverse_binds),
@@ -149,37 +119,36 @@ pub fn write_body_glb(
             "joints": (0..joint_count).collect::<Vec<_>>(),
             "inverseBindMatrices": inverse_binds,
         }],
-        "meshes": [{
-            "name": "body",
-            "primitives": [{
-                "attributes": {
-                    "POSITION": position,
-                    "NORMAL": normal,
-                    "TEXCOORD_0": uv,
-                    "JOINTS_0": joints,
-                    "WEIGHTS_0": weights,
-                },
-                "indices": indices,
-                "material": 0,
-            }],
-        }],
+        "meshes": [{ "name": "body", "primitives": primitives }],
     });
-    let material = match surface {
+    let mut images = Vec::new();
+    let mut samplers = Vec::new();
+    let mut textures = Vec::new();
+    let mut texture = |bin: &mut Binary, bytes: &[u8], mime: &str, sampler: Value| {
+        let view = bin.view(bytes.to_vec(), 0);
+        images.push(json!({ "bufferView": view, "mimeType": mime }));
+        samplers.push(sampler);
+        textures.push(json!({ "sampler": samplers.len() - 1, "source": images.len() - 1 }));
+        textures.len() - 1
+    };
+    let mut materials = vec![match surface {
         BodySurface::Texture { png, nearest } => {
-            let image = bin.view(png.to_vec(), 0);
             let filter = if nearest { NEAREST } else { LINEAR };
-            document["images"] = json!([{ "bufferView": image, "mimeType": "image/png" }]);
-            document["samplers"] = json!([{
-                "magFilter": filter,
-                "minFilter": filter,
-                "wrapS": CLAMP_TO_EDGE,
-                "wrapT": CLAMP_TO_EDGE,
-            }]);
-            document["textures"] = json!([{ "sampler": 0, "source": 0 }]);
+            let index = texture(
+                &mut bin,
+                png,
+                "image/png",
+                json!({
+                    "magFilter": filter,
+                    "minFilter": filter,
+                    "wrapS": CLAMP_TO_EDGE,
+                    "wrapT": CLAMP_TO_EDGE,
+                }),
+            );
             json!({
                 "name": "skin",
                 "pbrMetallicRoughness": {
-                    "baseColorTexture": { "index": 0 },
+                    "baseColorTexture": { "index": index },
                     "metallicFactor": 0.0,
                     "roughnessFactor": 0.8,
                 },
@@ -193,8 +162,37 @@ pub fn write_body_glb(
                 "roughnessFactor": 0.8,
             },
         }),
-    };
-    document["materials"] = json!([material]);
+    }];
+    for &index in &material_pieces {
+        let piece = &pieces[index];
+        let surface = &piece.material;
+        let mut pbr = json!({
+            "baseColorFactor": surface.base_color,
+            "metallicFactor": surface.metallic,
+            "roughnessFactor": surface.roughness,
+        });
+        if let Some(image) = surface.texture.as_ref().filter(|_| piece_textures) {
+            let filter = if image.nearest { NEAREST } else { LINEAR };
+            let index = texture(
+                &mut bin,
+                &image.bytes,
+                &image.mime_type,
+                json!({ "magFilter": filter, "minFilter": filter }),
+            );
+            pbr["baseColorTexture"] = json!({ "index": index });
+        }
+        materials.push(json!({
+            "name": format!("{}/{}", piece.slot, piece.id),
+            "pbrMetallicRoughness": pbr,
+            "doubleSided": surface.double_sided,
+        }));
+    }
+    document["materials"] = Value::Array(materials);
+    if !images.is_empty() {
+        document["images"] = Value::Array(images);
+        document["samplers"] = Value::Array(samplers);
+        document["textures"] = Value::Array(textures);
+    }
     document["accessors"] = Value::Array(bin.accessors);
     document["bufferViews"] = Value::Array(bin.views);
     document["buffers"] = json!([{ "byteLength": bin.bytes.len() }]);
@@ -225,6 +223,102 @@ struct Binary {
 }
 
 impl Binary {
+    /// Writes one skinned triangle list and returns its primitive.
+    #[allow(clippy::too_many_arguments)]
+    fn primitive(
+        &mut self,
+        positions: &[f32],
+        normals: &[f32],
+        uvs: &[f32],
+        joints: &[[u16; 4]],
+        weights: &[[f32; 4]],
+        indices: &[u32],
+        material: usize,
+    ) -> Value {
+        let vertices = positions.len() / 3;
+        let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for p in positions.as_chunks::<3>().0 {
+            for a in 0..3 {
+                min[a] = min[a].min(p[a]);
+                max[a] = max[a].max(p[a]);
+            }
+        }
+        let position = self.accessor(
+            f32_bytes(positions),
+            ARRAY_BUFFER,
+            FLOAT,
+            vertices,
+            "VEC3",
+            Some((min.to_vec(), max.to_vec())),
+        );
+        let normal = self.accessor(
+            f32_bytes(normals),
+            ARRAY_BUFFER,
+            FLOAT,
+            vertices,
+            "VEC3",
+            None,
+        );
+        let uv = self.accessor(f32_bytes(uvs), ARRAY_BUFFER, FLOAT, vertices, "VEC2", None);
+        let joint_bytes = joints
+            .iter()
+            .flatten()
+            .flat_map(|j| j.to_le_bytes())
+            .collect();
+        let joints = self.accessor(
+            joint_bytes,
+            ARRAY_BUFFER,
+            UNSIGNED_SHORT,
+            vertices,
+            "VEC4",
+            None,
+        );
+        let weights: Vec<f32> = weights.iter().flatten().copied().collect();
+        let weights = self.accessor(
+            f32_bytes(&weights),
+            ARRAY_BUFFER,
+            FLOAT,
+            vertices,
+            "VEC4",
+            None,
+        );
+        let indices = if vertices <= usize::from(u16::MAX) {
+            let bytes = indices
+                .iter()
+                .flat_map(|&i| (i as u16).to_le_bytes())
+                .collect();
+            self.accessor(
+                bytes,
+                ELEMENT_ARRAY_BUFFER,
+                UNSIGNED_SHORT,
+                indices.len(),
+                "SCALAR",
+                None,
+            )
+        } else {
+            let bytes = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+            self.accessor(
+                bytes,
+                ELEMENT_ARRAY_BUFFER,
+                UNSIGNED_INT,
+                indices.len(),
+                "SCALAR",
+                None,
+            )
+        };
+        json!({
+            "attributes": {
+                "POSITION": position,
+                "NORMAL": normal,
+                "TEXCOORD_0": uv,
+                "JOINTS_0": joints,
+                "WEIGHTS_0": weights,
+            },
+            "indices": indices,
+            "material": material,
+        })
+    }
+
     /// Appends a 4-byte aligned buffer view; `target` 0 leaves it untargeted.
     fn view(&mut self, data: Vec<u8>, target: u32) -> usize {
         let offset = self.bytes.len();

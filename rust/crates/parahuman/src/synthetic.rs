@@ -1,6 +1,7 @@
 //! A tiny synthetic `parahuman-data/1` bundle built in code, for tests here
 //! and in the crates that admit its bodies: a 22-joint stick figure in an
-//! A-pose with one skin vertex per joint. No character data is committed.
+//! A-pose with one skin vertex per joint, and a wardrobe of boxes (boots, a
+//! helmet and hair) with a 2x2 texture. No character data is committed.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -149,16 +150,29 @@ pub fn bundle_files() -> BTreeMap<String, Vec<u8>> {
         "expressions": [],
         "eyeLookLimitsDeg": { "yawMin": -26.0, "yawMax": 26.0, "pitchMin": -16.0, "pitchMax": 16.0 },
     });
+    let wardrobe = json!({
+        "schema": "parahuman-wardrobe-index/1",
+        "pieces": WARDROBE.iter().map(|(slot, id)| json!({
+            "id": id,
+            "slot": slot,
+            "label": id,
+            "file": format!("{slot}/{id}.glb"),
+            "meta": null,
+            "mirror": *slot == "boots",
+            "fit": if *slot == "boots" { json!({ "sourceSide": "R" }) } else { json!({}) },
+        })).collect::<Vec<_>>(),
+    });
     let manifest = json!({
         "schema": "parahuman-data/1",
         "exportedAt": "2026-12-10T00:00:00Z",
         "boneMap": "bone-map.json",
         "packsDir": "packs",
+        "wardrobeIndex": "wardrobe/index.json",
         "totalBytes": 0,
         "fileCount": 0,
         "files": [],
     });
-    BTreeMap::from([
+    [
         (
             "manifest.json".to_owned(),
             serde_json::to_vec(&manifest).unwrap(),
@@ -174,7 +188,98 @@ pub fn bundle_files() -> BTreeMap<String, Vec<u8>> {
             empty_targets.clone(),
         ),
         ("packs/targets-detail.aspack".to_owned(), empty_targets),
-    ])
+        (
+            "wardrobe/index.json".to_owned(),
+            serde_json::to_vec(&wardrobe).unwrap(),
+        ),
+    ]
+    .into_iter()
+    .chain(
+        WARDROBE
+            .iter()
+            .map(|(slot, id)| (format!("wardrobe/{slot}/{id}.glb"), box_glb())),
+    )
+    .collect()
+}
+
+/// The synthetic wardrobe: slot and piece id.
+pub const WARDROBE: [(&str, &str); 3] = [("boots", "box"), ("helmet", "box"), ("hair", "box")];
+
+/// A unit cube centred on the origin, as a piece GLB with a 2x2 nearest RGB
+/// texture (as Asset Studio's pieces carry).
+fn box_glb() -> Vec<u8> {
+    let mut positions = Vec::new();
+    let mut uvs = Vec::new();
+    for corner in 0..8u32 {
+        let bit = |b: u32| if corner >> b & 1 == 1 { 0.5f32 } else { -0.5 };
+        positions.extend([bit(0), bit(1), bit(2)]);
+        uvs.extend([bit(0) + 0.5, bit(1) + 0.5]);
+    }
+    let indices: [u16; 36] = [
+        0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6,
+        1, 3, 5, 3, 7, 5,
+    ];
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 2, 2);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[90u8; 12]).unwrap();
+    }
+    let mut bin = f32s(positions.iter().copied());
+    let uv_at = bin.len();
+    bin.extend(f32s(uvs.iter().copied()));
+    let index_at = bin.len();
+    bin.extend(u16s(indices));
+    let png_at = bin.len();
+    bin.extend(&png);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{
+            "attributes": { "POSITION": 0, "TEXCOORD_0": 1 },
+            "indices": 2,
+            "material": 0,
+        }] }],
+        "materials": [{
+            "doubleSided": true,
+            "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 }, "metallicFactor": 0.0 },
+        }],
+        "textures": [{ "source": 0, "sampler": 0 }],
+        "samplers": [{ "magFilter": 9728 }],
+        "images": [{ "bufferView": 3, "mimeType": "image/png" }],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 8, "type": "VEC3" },
+            { "bufferView": 1, "componentType": 5126, "count": 8, "type": "VEC2" },
+            { "bufferView": 2, "componentType": 5123, "count": 36, "type": "SCALAR" },
+        ],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": uv_at },
+            { "buffer": 0, "byteOffset": uv_at, "byteLength": index_at - uv_at },
+            { "buffer": 0, "byteOffset": index_at, "byteLength": png_at - index_at },
+            { "buffer": 0, "byteOffset": png_at, "byteLength": png.len() },
+        ],
+        "buffers": [{ "byteLength": bin.len() }],
+    });
+    let mut text = serde_json::to_vec(&document).unwrap();
+    while !text.len().is_multiple_of(4) {
+        text.push(b' ');
+    }
+    let mut glb = Vec::new();
+    glb.extend(b"glTF");
+    glb.extend(2u32.to_le_bytes());
+    glb.extend(((12 + 8 + text.len() + 8 + bin.len()) as u32).to_le_bytes());
+    glb.extend((text.len() as u32).to_le_bytes());
+    glb.extend(b"JSON");
+    glb.extend(text);
+    glb.extend((bin.len() as u32).to_le_bytes());
+    glb.extend(b"BIN\0");
+    glb.extend(bin);
+    glb
 }
 
 /// A rig resting in a T-pose: the arms straight out along ±X, every joint

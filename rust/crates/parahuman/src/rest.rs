@@ -37,12 +37,48 @@ pub struct FittedRig {
     pub inverse_binds: Vec<[f32; 16]>,
     /// Each joint's rest position in model space.
     pub world_translations: Vec<[f32; 3]>,
+    /// Each joint's rest in the body's own (MPFB2) rest, and the turn that
+    /// carried its bone from there into this rest.
+    body_rest: Vec<[f32; 3]>,
+    turns: Vec<[f32; 4]>,
 }
 
 impl FittedRig {
     /// The rest height of the root joint (`mixamorig:Hips`).
     pub fn root_height(&self) -> f32 {
         self.world_translations.first().map_or(0.0, |t| t[1])
+    }
+
+    /// Re-poses every part of `worn` into this rest.
+    pub fn repose_worn(&self, worn: &mut crate::wardrobe::Worn) {
+        for part in &mut worn.parts {
+            self.repose(
+                &mut part.positions,
+                &mut part.normals,
+                &part.joints_4,
+                &part.weights_4,
+            );
+        }
+    }
+
+    /// Re-poses a surface skinned to the same joints, in the body's own
+    /// rest, into this rest, as [`fit_rest`] re-posed the body.
+    pub fn repose(
+        &self,
+        positions: &mut [f32],
+        normals: &mut [f32],
+        joints: &[[u16; 4]],
+        weights: &[[f32; 4]],
+    ) {
+        repose(
+            positions,
+            normals,
+            joints,
+            weights,
+            &self.body_rest,
+            &self.turns,
+            &self.world_translations,
+        );
     }
 }
 
@@ -107,7 +143,15 @@ pub fn fit_rest(
         };
     }
 
-    repose(body, skinning, rest, &turn, &posed);
+    repose(
+        &mut body.positions,
+        &mut body.normals,
+        &skinning.joints_4,
+        &skinning.weights_4,
+        rest,
+        &turn,
+        &posed,
+    );
 
     let world_rotations: Vec<[f32; 4]> = target_rows
         .iter()
@@ -139,31 +183,27 @@ pub fn fit_rest(
         local_rotations,
         inverse_binds,
         world_translations: posed,
+        body_rest: rest.clone(),
+        turns: turn,
     })
 }
 
 /// Moves each vertex and normal by its joints' turns (linear blend skinning
 /// from the body's rest into the fitted rest).
 fn repose(
-    body: &mut BodyMeshData,
-    skinning: &QuantizedSkinning,
+    positions: &mut [f32],
+    normals: &mut [f32],
+    vertex_joints: &[[u16; 4]],
+    vertex_weights: &[[f32; 4]],
     rest: &[[f32; 3]],
     turn: &[[f32; 4]],
     posed: &[[f32; 3]],
 ) {
-    let vertices = body.positions.len() / 3;
+    let vertices = positions.len() / 3;
     for v in 0..vertices {
-        let (joints, weights) = (skinning.joints_4[v], skinning.weights_4[v]);
-        let position = [
-            body.positions[v * 3],
-            body.positions[v * 3 + 1],
-            body.positions[v * 3 + 2],
-        ];
-        let normal = [
-            body.normals[v * 3],
-            body.normals[v * 3 + 1],
-            body.normals[v * 3 + 2],
-        ];
+        let (joints, weights) = (vertex_joints[v], vertex_weights[v]);
+        let position = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
+        let normal = [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]];
         let mut moved = [0.0f32; 3];
         let mut turned = [0.0f32; 3];
         for k in 0..4 {
@@ -185,8 +225,8 @@ fn repose(
         } else {
             turned = normal;
         }
-        body.positions[v * 3..v * 3 + 3].copy_from_slice(&moved);
-        body.normals[v * 3..v * 3 + 3].copy_from_slice(&turned);
+        positions[v * 3..v * 3 + 3].copy_from_slice(&moved);
+        normals[v * 3..v * 3 + 3].copy_from_slice(&turned);
     }
 }
 

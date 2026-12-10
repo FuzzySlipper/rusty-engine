@@ -15,6 +15,11 @@ pub enum Error {
         path: String,
         message: String,
     },
+    /// A wardrobe piece's GLB cannot be read.
+    Glb {
+        path: String,
+        message: String,
+    },
     /// The rig a body is fitted to cannot hold it.
     Rest(String),
 }
@@ -30,6 +35,7 @@ impl fmt::Display for Error {
             Self::ImageDecode { path, message } => {
                 write!(f, "image decode error for `{path}`: {message}")
             }
+            Self::Glb { path, message } => write!(f, "wardrobe piece `{path}`: {message}"),
             Self::Rest(message) => write!(f, "rest fit: {message}"),
         }
     }

@@ -1482,6 +1482,12 @@ pub(crate) struct RuntimeAppearanceData {
     engine_surface_materials: BTreeMap<u64, u32>,
     next_sprite_playback: u64,
     animated_appearances: BTreeMap<u64, u64>,
+    /// Materials an animated mesh's embedded slots take when an appearance
+    /// of it is created, by resource handle: a parahuman body's wardrobe
+    /// slots take its bundle's piece materials.
+    animated_default_materials: BTreeMap<u64, Vec<(u16, u64)>>,
+    /// Each open character bundle's piece materials, by bundle and piece.
+    character_piece_materials: BTreeMap<(u64, usize), u64>,
     animation_instances: BTreeMap<u64, AnimationInstance>,
     /// What each animated render node plays, and its pose as the Engine
     /// last evaluated it for every realizer.
@@ -1995,6 +2001,8 @@ impl RuntimeAppearanceBridge {
             engine_surface_materials: BTreeMap::new(),
             next_sprite_playback: 1,
             animated_appearances: BTreeMap::new(),
+            animated_default_materials: BTreeMap::new(),
+            character_piece_materials: BTreeMap::new(),
             animation_instances: BTreeMap::new(),
             poses: Default::default(),
             parts_rigs: Default::default(),
@@ -4538,8 +4546,18 @@ impl RuntimeAppearanceBridge {
         let staged = self.staged_mut()?;
         let (identity, embedded_slots) =
             animated_appearance_slots(staged, request.appearance, "material bindings")?;
-        // A repeated slot takes its last binding.
-        let mut by_slot = BTreeMap::new();
+        // The resource's default slot materials stand under the bindings; a
+        // repeated slot takes its last binding.
+        let mut by_slot: BTreeMap<u16, NativeMaterialHandle> = staged
+            .state
+            .animated_appearances
+            .get(&request.appearance.value)
+            .and_then(|resource| staged.state.animated_default_materials.get(resource))
+            .into_iter()
+            .flatten()
+            .filter(|(_, handle)| staged.state.materials.contains_key(handle))
+            .map(|&(slot, value)| (slot, NativeMaterialHandle { value }))
+            .collect();
         for binding in bindings {
             let slot = u16::try_from(binding.material_slot).map_err(|_| {
                 CsharpEngineServicesError::new(
@@ -6510,18 +6528,44 @@ impl RuntimeAppearanceBridge {
             }
             mesh.asset.clone()
         };
+        // Default slot materials still live; a disposed one leaves its slot
+        // drawing as its GLB material does.
+        let defaults: Vec<(u16, u64, String)> = {
+            let state = &self.staged_ref()?.state;
+            state
+                .animated_default_materials
+                .get(&request.resource.value)
+                .into_iter()
+                .flatten()
+                .filter_map(|&(slot, handle)| {
+                    Some((slot, handle, state.materials.get(&handle)?.clone()))
+                })
+                .collect()
+        };
         let appearance = self.allocate_appearance(Appearance::AnimatedMesh {
             splat: Default::default(),
             inspection: Default::default(),
             asset,
-            material_overrides: Vec::new(),
+            material_overrides: defaults
+                .iter()
+                .map(|(slot, _, material)| MeshMaterialSlot {
+                    slot: *slot,
+                    material: material.clone(),
+                })
+                .collect(),
             playback: None,
             material_parameters: BTreeMap::new(),
         })?;
-        self.staged_mut()?
-            .state
+        let state = &mut self.staged_mut()?.state;
+        state
             .animated_appearances
             .insert(appearance.value, request.resource.value);
+        if !defaults.is_empty() {
+            state.bind_appearance_materials(
+                appearance.value,
+                defaults.iter().map(|(_, handle, _)| *handle).collect(),
+            );
+        }
         self.set_appearance_resources(appearance.value, [request.resource.value])?;
         Ok(appearance)
     }
@@ -10722,6 +10766,7 @@ fn remove_resource(
             .resources_mut()
             .animated_meshes
             .remove(&animated.asset);
+        state.animated_default_materials.remove(&handle);
     }
     if let Some(shader) = resource.shader() {
         state.projector.resources_mut().shaders.remove(&shader.id);

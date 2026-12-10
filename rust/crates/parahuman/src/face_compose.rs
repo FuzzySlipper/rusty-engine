@@ -101,6 +101,9 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        // The PNG only carries the pixels into the Engine, which decodes it
+        // once: fast compression takes a fifteenth of the default's time.
+        encoder.set_compression(png::Compression::Fast);
         // Writing whole rows of the stated size into memory cannot fail.
         let mut writer = encoder.write_header().expect("png header");
         writer.write_image_data(rgba).expect("png rows");

@@ -4,8 +4,8 @@
 //! packs, morph target banks, a bone map onto the 22 Mixamo body joints, face
 //! layers, garments and wardrobe. A `parahuman/1` recipe (about 1 KB of JSON)
 //! names a character in it. [`ParahumanBundle::assemble`] builds the
-//! character's mesh and Mixamo-22 skinning; [`rest::fit_rest`] fits it to the
-//! rest of the clips it will play; [`glb::write_body_glb`] writes it as the
+//! character's mesh and Mixamo-22 skinning and fits its wardrobe;
+//! [`rest::fit_rest`] fits it to the rest of the clips it will play; [`glb::write_body_glb`] writes it as the
 //! skinned GLB the Engine admits.
 
 pub mod aspack;
@@ -22,18 +22,20 @@ pub mod recipe;
 pub mod rest;
 #[cfg(feature = "synthetic")]
 pub mod synthetic;
+pub mod wardrobe;
 
 pub use bone_map::{BoneMap, JointRegions, QuantizedSkinning};
 pub use bundle::{AssembleOptions, AssembledCharacter, BundleManifest, ParahumanBundle};
-pub use catalogs::{FacesIndex, GarmentsIndex, WardrobeIndex, WardrobeMount};
+pub use catalogs::{FacesIndex, GarmentsIndex, WardrobeIndex};
 pub use error::{Error, Result};
 pub use expressions::{
     build_expression_rig, ExpressionRigData, EyeLookState, MorphTargetDeltas, MouthInteriorSpec,
     EXPRESSION_NAMES,
 };
 pub use face_compose::{compose_skin_texture, skin_texture_key, RgbaTexture};
-pub use glb::{write_body_glb, BodySurface};
+pub use glb::{worn_material_pieces, write_body_glb, BodySurface};
 pub use morph::{BodyMeshData, FaceLandmarks};
 pub use portrait::{PortraitAnimController, PortraitFrame, PortraitMood};
 pub use recipe::{generate_npc, CharacterRecipe, FaceLayerSelection, Gender, Lod, NpcArchetype};
 pub use rest::{fit_rest, FittedRig, TargetJoint};
+pub use wardrobe::{Side, WardrobePiece, Worn, WornPart};

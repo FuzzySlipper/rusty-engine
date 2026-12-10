@@ -83,6 +83,38 @@ seeded recipes often share one (on the full export, 12 seeds need 7
 textures and 1,000 seeds 501), and a recipe's `Low` and `Medium` bodies
 always do. With 0 it draws in its skin tone alone.
 
+**Wardrobe.** A recipe's wardrobe (boots, pauldrons, bracers, a belt, a
+helmet or hair, from the bundle's wardrobe catalog) is fitted to the body
+and drawn as part of it: each piece is a further primitive of the body's
+mesh, skinned to the joint it rides, so the clips that move the body move
+its pieces. The fit is Asset Studio's, on the body's own rest. Boots are
+scaled to their fit's height, width and length, stood on the ground, and
+moved so their ankle and cuff meet rings sampled on the leg; they ride the
+foot below the ankle and the shin above it. Bracers are sized to clear
+rings sampled on the forearm and ride the forearm. Pauldrons, a belt, a
+helmet and hair fill boxes about the upper arm, hips and head, scaled by
+the body's height, and ride that joint. Paired pieces are fitted on the
+left and mirrored. The body's triangles under boots are cut from it, so
+no skin shows through them, and a helmet leaves hair off.
+
+A piece's material in the body's GLB carries its factors alone. The
+bundle makes one material per worn piece, with the piece's texture, on
+the first body wearing it, and a body's appearance takes those materials
+in its pieces' slots when it is created; `UpdateAnimatedMeshMaterials`
+binds over them slot by slot. A crowd therefore holds each piece's
+texture once. `CloseBundle` disposes the bundle's piece materials and is
+refused with `CSHARP_CHARACTERS_BUNDLE_IN_USE` while an appearance still
+wears one; a body outliving its bundle draws its pieces in their factors
+alone.
+
+Only rigid slots are baked into the body. A piece meant to move as a soft
+body (long hair, a cloak, garments) cannot be part of the body's mesh:
+`SoftBodies` takes the product's geometry (`Surface(...).WithSkin`,
+`SetSoftBodyJointAttachments`). When the bundle carries such a slot,
+`CreateBody` is to return it as fitted geometry (positions, uvs,
+triangles, and joint offsets for its attachments) for the product to hand
+to `SoftBodies`, and never bake it. No bundle carries one yet.
+
 **Ownership.** `Mesh` is the caller's, released as any render resource.
 `RecipeKey` is equal for bodies built from equal recipes. Each body is its
 own resource: bodies are not cached, and creating one is a step of
@@ -100,15 +132,20 @@ built before admission:
 | 256² texture, composited and encoded | 2–5 ms | 2–5 ms |
 | GLB written | 0.1 ms, 152 KB | 0.3 ms, 976 KB |
 
+Fitting a wardrobe adds 5–25 ms to a body. A worn piece's texture is
+re-encoded as an RGBA PNG once per bundle, in 1–6 ms for 512² to 1024².
+
 Admission then imports the GLB as any animated mesh. In
-`fixtures/csharp-parahuman-crowd`, twelve bodies created, associated and
-given appearances take 60–110 ms at `Low` with 256² textures, and 80–210 ms
-at `Medium` with 512² (the lower figure with their textures kept). Drawn
-at 1080p on an RX 9070 XT (RADV), unshadowed, the twelve cost 0.08 ms of
-the world pass at `Low` and 0.12 ms at `Medium`.
+`fixtures/csharp-parahuman-crowd`, twelve bodies with their wardrobes,
+created, associated and given appearances, take 170–350 ms at `Low` with
+256² textures, and 135–265 ms at `Medium` with 512² (the lower figures
+with their textures kept). Drawn at 1080p on an RX 9070 XT (RADV),
+unshadowed, the twelve cost 0.18–0.23 ms of the world pass at `Low` and
+0.23–0.30 ms at `Medium`; bare, they cost 0.08 ms and 0.12 ms.
 
 ## Not yet
 
-Bodies carry no wardrobe pieces, no facial blendshapes and no eyes; the
-portrait controller and gaze are not driven. A body is created on the
-calling lane, not deferred.
+Bodies carry no facial blendshapes and no eyes; the portrait controller
+and gaze are not driven. The garment catalog's textures (tunics, trousers,
+cuirasses) are not drawn: a bundle carries no garment meshes to draw them
+on. A body is created on the calling lane, not deferred.
