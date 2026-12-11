@@ -574,11 +574,12 @@ fn import_glb(
         deferred: false,
     };
     // The Engine's own descriptor is not checked.
-    if let Err(error) = engine_identity
-        .is_none()
-        .then(|| animated_mesh.validate())
-        .unwrap_or(Ok(()))
-    {
+    let checked = if engine_identity.is_none() {
+        animated_mesh.validate()
+    } else {
+        Ok(())
+    };
+    if let Err(error) = checked {
         diagnostics.push(ImportDiagnostic::error(
             ImportCode::InvalidDescriptor,
             asset_id.as_str(),

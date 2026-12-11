@@ -69,7 +69,7 @@ struct OpenBundle {
     bundle: Arc<ParahumanBundle>,
     /// Composited skin PNGs by `skin_texture_key`, oldest first; shared with
     /// the builds running off the call.
-    skin_textures: Arc<Mutex<VecDeque<(u64, Arc<[u8]>)>>>,
+    skin_textures: Arc<SkinTextures>,
     /// Bodies built from it, by what they were built from, oldest first.
     bodies: VecDeque<(BodyKey, BuiltBody)>,
     /// Each worn piece's texture as an 8-bit RGBA PNG, `None` for a piece
@@ -77,6 +77,8 @@ struct OpenBundle {
     piece_pngs: PiecePngs,
 }
 
+/// The skin textures a bundle composed last, by the key of what they show.
+type SkinTextures = Mutex<VecDeque<(u64, Arc<[u8]>)>>;
 type PiecePngs = Arc<Mutex<BTreeMap<usize, Option<Arc<[u8]>>>>>;
 
 /// What a body is built from, beside its bundle: equal keys build equal
@@ -116,7 +118,7 @@ struct BodyOrder {
     /// The body's identity ([`BodyKey::identity`]).
     identity: String,
     bundle: Arc<ParahumanBundle>,
-    skin_textures: Arc<Mutex<VecDeque<(u64, Arc<[u8]>)>>>,
+    skin_textures: Arc<SkinTextures>,
     piece_pngs: PiecePngs,
     recipe: CharacterRecipe,
     lod: Lod,
@@ -140,7 +142,7 @@ struct BuiltBody {
 /// A skin texture as a PNG, kept or composited.
 fn skin_texture(
     bundle: &ParahumanBundle,
-    kept: &Mutex<VecDeque<(u64, Arc<[u8]>)>>,
+    kept: &SkinTextures,
     recipe: &CharacterRecipe,
     size: u32,
 ) -> Result<Arc<[u8]>, CsharpEngineServicesError> {
