@@ -9,8 +9,8 @@ use crate::appearance::{
 use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 use crate::content::{ContentBytes, RetainedContent};
 use asset_import::{
-    admit_glb_source, import_engine_animated_glb, import_trusted_animated_glb,
-    AnimatedGlbImportOutcome, GlbSourceClosure, GltfResource, ParsedGlb, SourceUri,
+    admit_glb_source, import_trusted_animated_glb, AnimatedGlbImportOutcome, GlbSourceClosure,
+    GltfResource, ParsedGlb, SourceUri,
 };
 use csharp_engine_abi::{
     NativeMeshMaterialBinding, NativeMeshPartitionHandle, NativeMeshPartitionPartRequest,
@@ -23,10 +23,12 @@ use engine_spatial::ModelSurface;
 use product_container::WeakContentBytes;
 use render_model::{
     pack_mesh_resources, partition_mesh_spatially, validate_mesh_resource_header,
-    AnimatedMeshAsset, MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
-    MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
-    MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, StaticMeshAsset, TextureDescriptor,
-    TextureFilter, TextureWrap, MAX_MESH_RESOURCE_BYTES,
+    AnimatedMeshAsset, AnimatedMeshEmbeddedMaterialSlot, AnimatedMeshRuntimeFormat,
+    AnimationRigSignature, MeshAttribute, MeshAttributeKind, MeshAttributeName,
+    MeshBoundsDescriptor, MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor,
+    MeshIndexWidth, MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance,
+    StaticMeshAsset, TextureDescriptor, TextureEncoding, TextureFilter, TextureWrap,
+    MAX_MESH_RESOURCE_BYTES,
 };
 use runtime_diagnostics::{
     RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
@@ -109,6 +111,63 @@ pub enum CsharpRenderResourceKind {
 }
 
 impl CsharpRenderResource {
+    /// An Engine-built texture (raw RGBA8 or encoded PNG/JPEG/WebP), named by a
+    /// caller-chosen 64-hex identity without SHA-256 hashing or format validation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn admit_engine_texture(
+        path: String,
+        bytes: ContentBytes,
+        identity_hex: &str,
+        dimensions: [u32; 2],
+        encoding: TextureEncoding,
+        filter: NativeTextureFilter,
+        wrap: NativeTextureWrap,
+        color_space: NativeTextureColorSpace,
+    ) -> Self {
+        let content_hash = format!("sha256:{identity_hex}");
+        let mut identity = format!("texture/csharp-product-{identity_hex}");
+        if filter != NativeTextureFilter::Nearest || wrap != NativeTextureWrap::Clamp {
+            identity.push_str(&format!("-f{}-w{}", filter as u32, wrap as u32));
+        }
+        if color_space == NativeTextureColorSpace::Linear {
+            identity.push_str("-linear");
+        }
+        let resource_identity = format!("texture-resource/{identity_hex}");
+        let mut descriptor = TextureDescriptor::encoded_resource(
+            identity,
+            content_hash.clone(),
+            bytes.len() as u32,
+            dimensions,
+            encoding,
+            match filter {
+                NativeTextureFilter::Nearest => TextureFilter::Nearest,
+                NativeTextureFilter::Linear => TextureFilter::Linear,
+                NativeTextureFilter::NearestMipmapped => TextureFilter::NearestMipmapped,
+            },
+            match wrap {
+                NativeTextureWrap::Clamp => TextureWrap::Clamp,
+                NativeTextureWrap::Repeat => TextureWrap::Repeat,
+            },
+            1,
+        );
+        if color_space == NativeTextureColorSpace::Linear {
+            if let Some(payload) = descriptor.payload.as_mut() {
+                payload.color_space = render_model::TextureColorSpace::Linear;
+            }
+        }
+        Self {
+            kind: CsharpRenderResourceKind::Texture,
+            identity: resource_identity,
+            content_hash,
+            path,
+            bytes,
+            texture: Some(descriptor),
+            animated_mesh: None,
+            model_surface: ModelSurfaceCell::default(),
+            pose_model: PoseModelCell::default(),
+        }
+    }
+
     /// A PNG texture from its content identity and the dimensions its first
     /// admission read.
     fn admit_texture(
@@ -393,24 +452,44 @@ impl CsharpRenderResource {
         Self::admit_animated_mesh(path, bytes.clone(), &parsed, &identity).expect("an animated GLB")
     }
 
-    /// A GLB the Engine wrote, such as a character body, named by
-    /// `identity` (64 lowercase hexadecimal digits) for what made it: only
-    /// decoded, neither hashed nor checked as product content is.
-    pub(crate) fn admit_engine_animated_mesh(
+    /// A GLB the Engine wrote itself (e.g. a character body), admitted directly
+    /// from its already-known in-memory rig, material slots, and bounds without
+    /// re-parsing the GLB or hashing its bytes.
+    pub(crate) fn admit_engine_animated_mesh_direct(
         path: String,
         bytes: ContentBytes,
-        identity: &str,
-    ) -> Result<Self, CsharpEngineServicesError> {
-        let relative_path = path
-            .strip_prefix("content/")
-            .expect("renderer path retains content prefix");
-        let uri = SourceUri::RelativePath(relative_path.to_owned());
-        let parsed = ParsedGlb::decode(&bytes).map_err(|diagnostic| {
-            CsharpEngineServicesError::new("CSHARP_ANIMATION_GLB_ADMISSION", diagnostic.message)
-        })?;
-        let outcome = import_engine_animated_glb(&uri, &parsed, identity);
-        drop(parsed);
-        Self::from_animated_import(path, bytes, outcome)
+        identity_hex: &str,
+        rig: AnimationRigSignature,
+        embedded_material_slots: Vec<AnimatedMeshEmbeddedMaterialSlot>,
+        bounds: MeshBoundsDescriptor,
+    ) -> Self {
+        let content_hash = format!("sha256:{identity_hex}");
+        let asset = format!("animated-mesh/glb-{identity_hex}");
+        let identity = format!("animated-mesh-resource/{identity_hex}");
+        let animated_mesh = AnimatedMeshAsset {
+            asset,
+            runtime_format: AnimatedMeshRuntimeFormat::Glb,
+            content_hash: Some(content_hash.clone()),
+            clips: Vec::new(),
+            rig: Some(rig),
+            clip_packs: Vec::new(),
+            default_clip: None,
+            embedded_material_slots,
+            material_slots: Vec::new(),
+            bounds,
+            deferred: false,
+        };
+        Self {
+            kind: CsharpRenderResourceKind::AnimatedMesh,
+            identity,
+            content_hash,
+            path,
+            bytes,
+            texture: None,
+            animated_mesh: Some(animated_mesh),
+            model_surface: ModelSurfaceCell::default(),
+            pose_model: PoseModelCell::default(),
+        }
     }
 
     fn from_animated_import(

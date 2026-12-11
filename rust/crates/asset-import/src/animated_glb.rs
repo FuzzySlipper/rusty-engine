@@ -229,24 +229,6 @@ pub fn import_trusted_animated_glb(
     )
 }
 
-/// Imports a GLB the Engine wrote itself, such as a character body, as
-/// [`import_trusted_animated_glb`] does, except that a GLB without clips of
-/// its own is not decoded further: its bounds are its primitives' declared
-/// `POSITION` bounds, its material slots the materials they use.
-pub fn import_engine_animated_glb(
-    source_uri: &SourceUri,
-    source: &ParsedGlb<'_>,
-    identity: &str,
-) -> AnimatedGlbImportOutcome {
-    import_glb(
-        source_uri,
-        source.bytes(),
-        Some(&source.gltf),
-        &ImportContext::default(),
-        Admission::Engine(identity),
-    )
-}
-
 /// How far an import trusts its GLB.
 #[derive(Clone, Copy)]
 enum Admission<'i> {
@@ -254,8 +236,6 @@ enum Admission<'i> {
     Checked,
     /// Runtime content named by its known identity: only decoded.
     Trusted(&'i str),
-    /// A GLB the Engine wrote: trusted, and measured as it declares itself.
-    Engine(&'i str),
 }
 
 /// `parsed`, when given, is `source` decoded.
@@ -273,7 +253,7 @@ fn import_glb(
     // weakening the canonical AssetId grammar.
     let (source_hash_hex, trusted) = match admission {
         Admission::Checked => (sha256_hex(source), false),
-        Admission::Trusted(identity) | Admission::Engine(identity) => (identity.to_owned(), true),
+        Admission::Trusted(identity) => (identity.to_owned(), true),
     };
     let Some((asset_id, name, runtime_resource_path)) =
         source_identity(source_uri, &source_hash_hex, &mut diagnostics)
@@ -331,33 +311,7 @@ fn import_glb(
         rig,
         channel_count,
         keyframe_count,
-    ) = if matches!(admission, Admission::Engine(_))
-        && parsed.document.animations().next().is_none()
-    {
-        // The Engine wrote it: measured as it declares itself.
-        let rig = match derive_clipless_rig_signature(&json_document, parsed) {
-            Ok(rig) => rig,
-            Err(message) => {
-                diagnostics.push(ImportDiagnostic::warning(
-                    ImportCode::InvalidAnimation,
-                    asset_id.as_str(),
-                    message,
-                    "write one named skin joint forest",
-                ));
-                None
-            }
-        };
-        let (bounds, slots) = declared_measure(parsed);
-        (
-            GlbAnimationKind::Static,
-            bounds,
-            slots,
-            Vec::new(),
-            rig,
-            0,
-            0,
-        )
-    } else if let Some(measured) = crate::splat_glb::measure(parsed) {
+    ) = if let Some(measured) = crate::splat_glb::measure(parsed) {
         // Gaussian splats: no triangles to measure or voxelize, no materials.
         // A skinned one names its rig, for clip packs and joint reads.
         let rig = match derive_clipless_rig_signature(&json_document, parsed) {
@@ -571,18 +525,12 @@ fn import_glb(
             0,
         )
     };
-    let bounds = match admission {
-        Admission::Engine(_) => MeshBoundsDescriptor {
-            min: source_bounds.min.map(|value| value as f32),
-            max: source_bounds.max.map(|value| value as f32),
-        },
-        _ => match render_bounds(source_bounds) {
-            Ok(bounds) => bounds,
-            Err(diagnostic) => {
-                diagnostics.push(diagnostic);
-                return failed(diagnostics);
-            }
-        },
+    let bounds = match render_bounds(source_bounds) {
+        Ok(bounds) => bounds,
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            return failed(diagnostics);
+        }
     };
     let clip_count = clips.len();
     let embedded_material_slots =
@@ -666,42 +614,6 @@ fn import_glb(
         }),
         diagnostics,
     }
-}
-
-/// The union of a GLB's primitives' declared `POSITION` bounds and the
-/// materials they use: what the Engine's own GLBs say of themselves.
-fn declared_measure(parsed: &ParsedGltf<'_>) -> (voxel_convert::MeshSourceBounds, Vec<u32>) {
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    let mut slots = Vec::new();
-    for primitive in parsed.document.meshes().flat_map(|mesh| mesh.primitives()) {
-        if let Some(index) = primitive.material().index() {
-            slots.push(index as u32);
-        }
-        let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
-            continue;
-        };
-        let corner = |value: Option<serde_json::Value>| {
-            value.and_then(|value| {
-                let values = value.as_array()?;
-                let mut corner = [0.0; 3];
-                for (axis, value) in corner.iter_mut().zip(values) {
-                    *axis = value.as_f64()?;
-                }
-                Some(corner)
-            })
-        };
-        if let (Some(low), Some(high)) = (corner(positions.min()), corner(positions.max())) {
-            for axis in 0..3 {
-                min[axis] = min[axis].min(low[axis]);
-                max[axis] = max[axis].max(high[axis]);
-            }
-        }
-    }
-    if min[0] > max[0] {
-        (min, max) = ([0.0; 3], [0.0; 3]);
-    }
-    (voxel_convert::MeshSourceBounds { min, max }, slots)
 }
 
 /// Whether a node of the GLB draws a mesh through a skin.

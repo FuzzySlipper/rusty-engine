@@ -968,8 +968,24 @@ impl<'a> Writer<'a> {
                 .ok_or_else(|| format!("exportGlb: resource {resource} is not available"))?
                 .into_owned(),
         };
-        let index = self.texture(
-            &bytes,
+        let (encoded, mime): (std::borrow::Cow<'_, [u8]>, &str) = match payload.encoding {
+            render_model::TextureEncoding::RawRgba8 => (
+                std::borrow::Cow::Owned(encode_png(descriptor.width, descriptor.height, &bytes)?),
+                "image/png",
+            ),
+            render_model::TextureEncoding::Jpeg => {
+                (std::borrow::Cow::Borrowed(&bytes), "image/jpeg")
+            }
+            render_model::TextureEncoding::Webp => {
+                (std::borrow::Cow::Borrowed(&bytes), "image/webp")
+            }
+            render_model::TextureEncoding::PngRgba8 => {
+                (std::borrow::Cow::Borrowed(&bytes), "image/png")
+            }
+        };
+        let index = self.texture_with_mime(
+            &encoded,
+            mime,
             descriptor.filter != TextureFilter::Linear,
             descriptor.filter != TextureFilter::Nearest,
             descriptor.wrap == TextureWrap::Repeat,
@@ -979,10 +995,21 @@ impl<'a> Writer<'a> {
     }
 
     fn texture(&mut self, png: &[u8], nearest: bool, mipmaps: bool, repeat: bool) -> usize {
-        let view = self.document.view(png, None);
+        self.texture_with_mime(png, "image/png", nearest, mipmaps, repeat)
+    }
+
+    fn texture_with_mime(
+        &mut self,
+        bytes: &[u8],
+        mime: &str,
+        nearest: bool,
+        mipmaps: bool,
+        repeat: bool,
+    ) -> usize {
+        let view = self.document.view(bytes, None);
         self.document
             .images
-            .push(json!({ "bufferView": view, "mimeType": "image/png" }));
+            .push(json!({ "bufferView": view, "mimeType": mime }));
         let (filter, wrap) = (
             if nearest { NEAREST } else { LINEAR },
             if repeat { REPEAT } else { CLAMP_TO_EDGE },
@@ -993,10 +1020,17 @@ impl<'a> Writer<'a> {
             "wrapS": wrap,
             "wrapT": wrap,
         }));
-        self.document.textures.push(json!({
-            "source": self.document.images.len() - 1,
+        let image_index = self.document.images.len() - 1;
+        let mut tex = json!({
             "sampler": self.document.samplers.len() - 1,
-        }));
+        });
+        if mime == "image/webp" {
+            self.document.extensions.insert("EXT_texture_webp");
+            tex["extensions"] = json!({ "EXT_texture_webp": { "source": image_index } });
+        } else {
+            tex["source"] = json!(image_index);
+        }
+        self.document.textures.push(tex);
         self.document.textures.len() - 1
     }
 

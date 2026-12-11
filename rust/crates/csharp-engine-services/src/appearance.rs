@@ -1489,8 +1489,14 @@ pub(crate) struct RuntimeAppearanceData {
     /// of it is created, by resource handle: a parahuman body's wardrobe
     /// slots take its bundle's piece materials.
     animated_default_materials: BTreeMap<u64, Vec<(u16, u64)>>,
-    /// Each open character bundle's piece materials, by bundle and piece.
-    character_piece_materials: BTreeMap<(u64, usize), u64>,
+    /// Each open character bundle's shared skin & piece materials.
+    character_materials: BTreeMap<characters::CharacterMaterialKey, u64>,
+    /// Character materials whose bundle closed while appearances still wore
+    /// them; reaped automatically once their last appearance is disposed.
+    retired_character_materials: BTreeSet<u64>,
+    /// Each open character bundle's staged wardrobe piece texture resource
+    /// handle (shared across tints of the same piece).
+    character_piece_textures: BTreeMap<(u64, usize), u64>,
     /// Built character bodies, by mesh handle.
     character_bodies: BTreeMap<u64, NativeCharacterBody>,
     animation_instances: BTreeMap<u64, AnimationInstance>,
@@ -2016,7 +2022,9 @@ impl RuntimeAppearanceBridge {
             next_sprite_playback: 1,
             animated_appearances: BTreeMap::new(),
             animated_default_materials: BTreeMap::new(),
-            character_piece_materials: BTreeMap::new(),
+            character_materials: BTreeMap::new(),
+            retired_character_materials: BTreeSet::new(),
+            character_piece_textures: BTreeMap::new(),
             character_bodies: BTreeMap::new(),
             animation_instances: BTreeMap::new(),
             poses: Default::default(),
@@ -4386,6 +4394,7 @@ impl RuntimeAppearanceBridge {
             }
             _ => {}
         }
+        reap_retired_character_materials(&mut staged.state);
         release_unowned_internal_resources(&mut staged.state);
         staged.reconcile_resources = true;
         Ok(())
@@ -4465,6 +4474,10 @@ impl RuntimeAppearanceBridge {
         staged
             .state
             .bind_appearance_materials(request.appearance.value, material_handles);
+        if reap_retired_character_materials(&mut staged.state) {
+            release_unowned_internal_resources(&mut staged.state);
+            staged.reconcile_resources = true;
+        }
         Ok(())
     }
 
@@ -4624,6 +4637,10 @@ impl RuntimeAppearanceBridge {
         staged
             .state
             .bind_appearance_materials(request.appearance.value, material_handles);
+        if reap_retired_character_materials(&mut staged.state) {
+            release_unowned_internal_resources(&mut staged.state);
+            staged.reconcile_resources = true;
+        }
         Ok(())
     }
 
@@ -10843,6 +10860,32 @@ fn remove_resource(
     }
     state.release_held(Holder::AnimationClipPack, handle);
     Ok(resource)
+}
+
+/// Destroys retired character bundle materials once no appearance still uses
+/// them; their internal textures are then freed by
+/// [`release_unowned_internal_resources`].
+fn reap_retired_character_materials(state: &mut RuntimeAppearanceState) -> bool {
+    if state.retired_character_materials.is_empty() {
+        return false;
+    }
+    let unused: Vec<u64> = state
+        .retired_character_materials
+        .iter()
+        .copied()
+        .filter(|material| !state.material_appearances.contains_key(material))
+        .collect();
+    if unused.is_empty() {
+        return false;
+    }
+    for material in unused {
+        state.retired_character_materials.remove(&material);
+        if let Some(id) = state.materials.remove(&material) {
+            state.projector.resources_mut().materials.remove(&id);
+            state.release_held(Holder::Material, material);
+        }
+    }
+    true
 }
 
 fn release_unowned_internal_resources(state: &mut RuntimeAppearanceState) {

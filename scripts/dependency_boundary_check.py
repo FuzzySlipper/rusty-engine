@@ -84,9 +84,9 @@ EXTERNAL_DEPENDENCY_OWNERS = {
     # The platform folder picker a setup screen asks for (#10423).
     "ashpd": frozenset({"svc-host"}),
     "rfd": frozenset({"svc-host"}),
-    # Parahuman characters, a workspace crate kept beside its CLI's repository:
-    # only the Characters service reads bundles (#11510).
-    "parahuman": frozenset({"csharp-engine-services"}),
+    # Parahuman characters (FuzzySlipper/rusty-parahuman):
+    # only the Characters service reads bundles (#11510, #11523).
+    "parahuman-core": frozenset({"csharp-engine-services"}),
     # Video clips: WebM demux and VP9 decode (#8791).
     "matroska-demuxer": frozenset({"render-video"}),
     "rusty_vp9": frozenset({"render-video"}),

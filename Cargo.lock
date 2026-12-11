@@ -2005,7 +2005,7 @@ dependencies = [
  "csharp-engine-abi",
  "engine-spatial",
  "entity-state",
- "parahuman",
+ "parahuman-core",
  "product-container",
  "render-host-contracts",
  "render-model",
@@ -7439,8 +7439,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "parahuman"
+name = "parahuman-core"
 version = "0.1.0"
+source = "git+https://github.com/FuzzySlipper/rusty-parahuman?rev=bd4d1c2b0e277bc950a4ea45c80ef29b5001568d#bd4d1c2b0e277bc950a4ea45c80ef29b5001568d"
 dependencies = [
  "flate2",
  "png",

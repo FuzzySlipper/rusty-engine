@@ -4,7 +4,8 @@
 use std::borrow::Cow;
 
 use render_model::{
-    MeshPayloadDescriptor, MeshPayloadSource, MeshStream, TextureDescriptor, TexturePayloadSource,
+    MeshPayloadDescriptor, MeshPayloadSource, MeshStream, TextureDescriptor, TextureEncoding,
+    TexturePayloadSource,
 };
 
 /// Where the renderer reads resource bytes named by retained descriptors
@@ -53,11 +54,12 @@ pub(crate) fn texture_image(
     texture: &TextureDescriptor,
     resources: &dyn ResourceSource,
 ) -> Result<Option<DecodedImage>, String> {
-    if texture.payload.is_none() {
+    let Some(payload) = &texture.payload else {
         // Metadata-only legacy descriptor: realized as the colour fallback.
         return Ok(None);
-    }
-    decode_texture(&texture_bytes(texture, resources)?).map(Some)
+    };
+    let bytes = texture_bytes(texture, resources)?;
+    decode_texture_payload(texture.width, texture.height, payload.encoding, &bytes).map(Some)
 }
 
 /// What a worker reads a deferred definition from: the source's shared
@@ -110,9 +112,47 @@ pub(crate) fn texture_bytes<'a>(
     }
 }
 
-/// A texture's pixels from its encoded bytes.
+/// Decodes a retained texture's payload bytes according to its declared encoding
+/// (zero-decode direct copy for `RawRgba8`; PNG, JPEG, or WebP otherwise).
+pub(crate) fn decode_texture_payload(
+    width: u32,
+    height: u32,
+    encoding: TextureEncoding,
+    bytes: &[u8],
+) -> Result<DecodedImage, String> {
+    match encoding {
+        TextureEncoding::RawRgba8 => {
+            let expected = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or("raw rgba8 dimensions overflow")?;
+            if bytes.len() != expected {
+                return Err(format!(
+                    "raw rgba8 texture expected {expected} bytes for {width}x{height}, got {}",
+                    bytes.len()
+                ));
+            }
+            Ok(DecodedImage {
+                width,
+                height,
+                rgba: bytes.to_vec(),
+            })
+        }
+        TextureEncoding::Jpeg => decode_jpeg(bytes),
+        TextureEncoding::Webp => decode_webp(bytes),
+        TextureEncoding::PngRgba8 => decode_texture(bytes),
+    }
+}
+
+/// A texture's pixels from its encoded bytes (PNG, JPEG, or WebP by magic).
 pub(crate) fn decode_texture(bytes: &[u8]) -> Result<DecodedImage, String> {
-    decode_png(bytes)
+    if bytes.starts_with(b"\xFF\xD8\xFF") {
+        decode_jpeg(bytes)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        decode_webp(bytes)
+    } else {
+        decode_png(bytes)
+    }
 }
 
 pub(crate) fn decode_png(bytes: &[u8]) -> Result<DecodedImage, String> {
@@ -459,5 +499,53 @@ mod tests {
         );
         assert_eq!(levels, 2);
         assert_eq!(&pixels[12..], [15, 15, 15, 255]);
+    }
+
+    #[test]
+    fn raw_rgba8_and_webp_textures_decode_without_png_round_trip() {
+        struct One(Vec<u8>);
+        impl ResourceSource for One {
+            fn bytes(&self, _identity: &str) -> Option<Cow<'_, [u8]>> {
+                Some(Cow::Borrowed(&self.0))
+            }
+        }
+        let pixels = vec![
+            10u8, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
+        ];
+        let raw_desc = TextureDescriptor::encoded_resource(
+            "texture/raw".to_owned(),
+            format!("sha256:{}", "11".repeat(32)),
+            pixels.len() as u32,
+            [2, 2],
+            TextureEncoding::RawRgba8,
+            render_model::TextureFilter::Nearest,
+            render_model::TextureWrap::Clamp,
+            1,
+        );
+        let decoded = texture_image(&raw_desc, &One(pixels.clone()))
+            .expect("raw rgba8 decodes directly")
+            .expect("has payload");
+        assert_eq!((decoded.width, decoded.height), (2, 2));
+        assert_eq!(decoded.rgba, pixels);
+
+        let mut webp = Vec::new();
+        image_webp::WebPEncoder::new(&mut webp)
+            .encode(&pixels, 2, 2, image_webp::ColorType::Rgba8)
+            .expect("encode lossless webp");
+        let webp_desc = TextureDescriptor::encoded_resource(
+            "texture/webp".to_owned(),
+            format!("sha256:{}", "22".repeat(32)),
+            webp.len() as u32,
+            [2, 2],
+            TextureEncoding::Webp,
+            render_model::TextureFilter::Linear,
+            render_model::TextureWrap::Repeat,
+            1,
+        );
+        let decoded_webp = texture_image(&webp_desc, &One(webp))
+            .expect("webp decodes")
+            .expect("has payload");
+        assert_eq!((decoded_webp.width, decoded_webp.height), (2, 2));
+        assert_eq!(decoded_webp.rgba, pixels);
     }
 }

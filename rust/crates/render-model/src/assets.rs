@@ -999,6 +999,9 @@ pub const MAX_TEXTURE_ENCODED_BYTES: u32 = u32::MAX;
 #[serde(rename_all = "camelCase")]
 pub enum TextureEncoding {
     PngRgba8,
+    RawRgba8,
+    Jpeg,
+    Webp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1083,7 +1086,32 @@ impl TextureDescriptor {
         id: String,
         content_hash: String,
         byte_length: u32,
+        dimensions: [u32; 2],
+        filter: TextureFilter,
+        wrap: TextureWrap,
+        version: u32,
+    ) -> Self {
+        Self::encoded_resource(
+            id,
+            content_hash,
+            byte_length,
+            dimensions,
+            TextureEncoding::PngRgba8,
+            filter,
+            wrap,
+            version,
+        )
+    }
+
+    /// A resource-backed texture with an explicit payload encoding (PNG, raw
+    /// RGBA8, JPEG, or WebP) and caller-known dimensions/identity.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encoded_resource(
+        id: String,
+        content_hash: String,
+        byte_length: u32,
         [width, height]: [u32; 2],
+        encoding: TextureEncoding,
         filter: TextureFilter,
         wrap: TextureWrap,
         version: u32,
@@ -1103,7 +1131,7 @@ impl TextureDescriptor {
             content_hash: Some(content_hash.clone()),
             version,
             payload: Some(TexturePayloadDescriptor {
-                encoding: TextureEncoding::PngRgba8,
+                encoding,
                 color_space: TextureColorSpace::Srgb,
                 content_hash,
                 byte_length,

@@ -1701,7 +1701,16 @@ impl Renderer {
                             std::borrow::Cow::Borrowed(bytes.as_slice())
                         }
                     };
-                    let image = resources::decode_texture(&bytes)?;
+                    let encoding = descriptor
+                        .payload
+                        .as_ref()
+                        .map_or(render_model::TextureEncoding::PngRgba8, |p| p.encoding);
+                    let image = resources::decode_texture_payload(
+                        descriptor.width,
+                        descriptor.height,
+                        encoding,
+                        &bytes,
+                    )?;
                     Ok(crate::prepare::Prepared::Texture {
                         thumb: thumb_of(&descriptor, &image),
                         texture: Box::new(upload_texture(&gpu, &descriptor, Some(&image))),
