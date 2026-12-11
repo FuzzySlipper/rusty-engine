@@ -22,13 +22,12 @@ use csharp_engine_abi::{
 use engine_spatial::ModelSurface;
 use product_container::WeakContentBytes;
 use render_model::{
-    pack_mesh_resources, partition_mesh_spatially, validate_mesh_resource_header,
-    AnimatedMeshAsset, AnimatedMeshEmbeddedMaterialSlot, AnimatedMeshRuntimeFormat,
-    AnimationRigSignature, MeshAttribute, MeshAttributeKind, MeshAttributeName,
-    MeshBoundsDescriptor, MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor,
-    MeshIndexWidth, MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance,
-    StaticMeshAsset, TextureDescriptor, TextureEncoding, TextureFilter, TextureWrap,
-    MAX_MESH_RESOURCE_BYTES,
+    pack_named_mesh_resources, partition_mesh_spatially, AnimatedMeshAsset,
+    AnimatedMeshEmbeddedMaterialSlot, AnimatedMeshRuntimeFormat, AnimationRigSignature,
+    MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor, MeshBufferLayout,
+    MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
+    MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, StaticMeshAsset, TextureDescriptor,
+    TextureEncoding, TextureFilter, TextureWrap, MAX_MESH_RESOURCE_BYTES,
 };
 use runtime_diagnostics::{
     RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
@@ -224,19 +223,9 @@ impl CsharpRenderResource {
         }
     }
 
-    fn admit_mesh(
-        path: String,
-        bytes: ContentBytes,
-        content_hash: String,
-        diagnostics: Option<&RuntimeDiagnosticsSink>,
-    ) -> Self {
-        if let Err(error) = validate_mesh_resource_header(&bytes) {
-            warn_on_admission(
-                diagnostics,
-                "RENDER_RESOURCE_MESH_HEADER",
-                format!("`{path}` does not start with a packed mesh header: {error:?}"),
-            );
-        }
+    /// A packed mesh resource, declared by its `.rmesh` extension; the
+    /// bytes are not read here.
+    fn admit_mesh(path: String, bytes: ContentBytes, content_hash: String) -> Self {
         Self {
             kind: CsharpRenderResourceKind::Mesh,
             identity: format!(
@@ -1270,7 +1259,6 @@ impl RenderResourceImports {
                 browser_path,
                 bytes.clone(),
                 content_hash(),
-                self.diagnostics.as_ref(),
             )),
             _ if relative_path.ends_with(".woff2") => Ok(CsharpRenderResource::admit_font(
                 browser_path,
@@ -1302,8 +1290,10 @@ impl RenderResourceImports {
     }
 
     /// Packs a static mesh JSON document into one mesh resource, or admits a
-    /// binary static mesh (`RSTATMSH`) whose resource is already packed, and
-    /// returns it with the payload and material slots that read it.
+    /// binary static mesh (declared by its `.rstatmsh` extension) whose
+    /// resource is already packed, and returns it with the payload and
+    /// material slots that read it. Either resource is named by the file's
+    /// content identity.
     pub(crate) fn static_mesh(
         &mut self,
         content: RetainedContent,
@@ -1331,8 +1321,9 @@ impl RenderResourceImports {
         }
         {
             let bytes = content.bytes.as_ref();
-            let (asset, payload, resource) = if bytes.starts_with(STATIC_MESH_MAGIC) {
-                decode_static_mesh(&content.bytes, content.identity.content_hash(bytes))?
+            let file_hash = content.identity.content_hash(bytes);
+            let (asset, payload, resource) = if content.path.ends_with(STATIC_MESH_EXTENSION) {
+                decode_static_mesh(&content.bytes, file_hash)?
             } else {
                 let asset = serde_json::from_slice::<StaticMeshAsset>(bytes).map_err(|error| {
                     CsharpEngineServicesError::new(
@@ -1340,9 +1331,11 @@ impl RenderResourceImports {
                         error.to_string(),
                     )
                 })?;
-                let mut packed = pack_mesh_resources(
+                // One payload packs to one resource, named as the file is.
+                let mut packed = pack_named_mesh_resources(
                     std::slice::from_ref(&asset.payload),
                     MAX_MESH_RESOURCE_BYTES,
+                    |_| file_hash.clone(),
                 )
                 .map_err(|error| {
                     CsharpEngineServicesError::new("CSHARP_STATIC_MESH_PACK", format!("{error:?}"))
@@ -2412,19 +2405,22 @@ fn import_trusted_glb_closure(
 ///
 /// | field | encoding |
 /// |---|---|
-/// | magic | `RSTATMSH` (8 bytes) |
+/// | magic | `RSTATMSH` (8 bytes, not read) |
 /// | descriptor length | u32 |
 /// | descriptor | UTF-8 JSON static mesh document whose `payload.source` is a `resource` source naming the bytes below |
 /// | packed mesh resource | `payload.source.byteLength` bytes, to the end of the file (`RMSHLE01`–`03`) |
 ///
-/// The resource is named by the file's content identity, which the Engine
+/// The `.rstatmsh` extension declares the form; the magic is skipped. The
+/// resource is named by the file's content identity, which the Engine
 /// computed: the descriptor's `resource` and `contentHash` are replaced, so a
 /// stale value written by a tool cannot name another mesh's resource.
-/// Admission checks the descriptor and the resource header against the bytes,
-/// and reads the index stream once so every index names a vertex: CPU users of
-/// the streams (ghost bounds, probe voxelization) index positions by them. The
+/// Admission checks only what reading the streams needs: that the descriptor
+/// and resource lie inside the file, that the descriptor's streams lie inside
+/// the resource, and that every index names a vertex, since CPU users of the
+/// streams (ghost bounds, probe voxelization) index positions by them. The
 /// other streams are not read.
-const STATIC_MESH_MAGIC: &[u8; 8] = b"RSTATMSH";
+const STATIC_MESH_EXTENSION: &str = ".rstatmsh";
+const STATIC_MESH_MAGIC_BYTES: usize = 8;
 
 type DecodedStaticMesh = (StaticMeshAsset, MeshPayloadDescriptor, CsharpRenderResource);
 
@@ -2436,9 +2432,9 @@ fn decode_static_mesh(
     let bytes: &[u8] = file;
     let malformed =
         |detail: String| CsharpEngineServicesError::new("CSHARP_STATIC_MESH_CONTENT_JSON", detail);
-    let header = STATIC_MESH_MAGIC.len() + 4;
+    let header = STATIC_MESH_MAGIC_BYTES + 4;
     let length = bytes
-        .get(STATIC_MESH_MAGIC.len()..header)
+        .get(STATIC_MESH_MAGIC_BYTES..header)
         .map(|length| u32::from_le_bytes(length.try_into().expect("four bytes")) as usize)
         .ok_or_else(|| malformed("binary static mesh is truncated".to_owned()))?;
     let descriptor = bytes
@@ -2449,7 +2445,6 @@ fn decode_static_mesh(
     let resource = &bytes[header + length..];
     let pack_error =
         |detail: String| CsharpEngineServicesError::new("CSHARP_STATIC_MESH_PACK", detail);
-    validate_mesh_resource_header(resource).map_err(|error| pack_error(format!("{error:?}")))?;
     let MeshPayloadSource::Resource {
         resource: identity,
         content_hash,
@@ -2523,6 +2518,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::appearance::tests::RGBA_PNG;
     use csharp_engine_abi::{NativeColor, NativeMaterialHandle, NativeMeshGroup};
+    use render_model::pack_mesh_resources;
 
     const CHARACTER_GLB: &[u8] = include_bytes!(
         "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
@@ -2758,11 +2754,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// A font or packed mesh whose body does not start as its kind does is
-    /// still admitted, since content is trusted; a font is not read, and the
-    /// mesh header's sniff is reported.
+    /// A font or packed mesh is admitted by its extension, unread, so a body
+    /// that is not its kind is admitted without a report.
     #[test]
-    fn a_body_that_does_not_sniff_as_its_kind_is_admitted_and_reported() {
+    fn a_body_that_is_not_its_kind_is_admitted_unread() {
         let sink =
             RuntimeDiagnosticsSink::new(runtime_diagnostics::RuntimeDiagnosticsConfig::default())
                 .unwrap();
@@ -2781,7 +2776,7 @@ pub(crate) mod tests {
             .iter()
             .map(|event| event.code().to_owned())
             .collect::<Vec<_>>();
-        assert_eq!(codes, ["RENDER_RESOURCE_MESH_HEADER"]);
+        assert!(codes.is_empty(), "{codes:?}");
     }
 
     #[test]
@@ -2839,6 +2834,7 @@ pub(crate) mod tests {
     }
 
     fn import_static_mesh(
+        path: &str,
         bytes: Vec<u8>,
     ) -> Result<
         (
@@ -2849,7 +2845,7 @@ pub(crate) mod tests {
         String,
     > {
         RenderResourceImports::default()
-            .static_mesh(content("mesh", crate::ContentBytes::from(bytes)))
+            .static_mesh(content(path, crate::ContentBytes::from(bytes)))
             .map_err(|error| error.code().to_owned())
     }
 
@@ -2882,11 +2878,19 @@ pub(crate) mod tests {
 
     #[test]
     fn a_binary_static_mesh_admits_the_mesh_its_json_form_packs_to() {
+        let json = static_mesh_fixture("triangle.static-mesh.json");
         let (json_payload, json_slots, json_resource) =
-            import_static_mesh(static_mesh_fixture("triangle.static-mesh.json")).unwrap();
+            import_static_mesh("mesh.static-mesh.json", json.clone()).unwrap();
+        // The resource a JSON static mesh packs to is named as the file is,
+        // not by hashing the packed bytes.
+        assert_eq!(
+            json_resource.content_hash(),
+            crate::content::ContentIdentity::default().content_hash(&json)
+        );
         // Written from the documented layouts by an independent script.
         let binary = static_mesh_fixture("triangle.rstatmsh");
-        let (mut payload, slots, resource) = import_static_mesh(binary.clone()).unwrap();
+        let (mut payload, slots, resource) =
+            import_static_mesh("mesh.rstatmsh", binary.clone()).unwrap();
         assert_eq!(resource.bytes(), json_resource.bytes());
         // The binary form's resource is named by the file's own identity.
         let file_hash = render_model::mesh_resource_content_hash(&binary);
@@ -2902,7 +2906,7 @@ pub(crate) mod tests {
     #[test]
     fn a_binary_static_mesh_is_admitted_from_its_descriptor_and_resource_header() {
         let binary = static_mesh_fixture("triangle.rstatmsh");
-        let refused = |bytes: Vec<u8>| import_static_mesh(bytes).unwrap_err();
+        let refused = |bytes: Vec<u8>| import_static_mesh("mesh.rstatmsh", bytes).unwrap_err();
         assert_eq!(
             refused(binary[..10].to_vec()),
             "CSHARP_STATIC_MESH_CONTENT_JSON"
@@ -2920,11 +2924,11 @@ pub(crate) mod tests {
         assert_eq!(refused(outside), "CSHARP_STATIC_MESH_PACK");
         // A changed stream that stays in range is admitted, under the changed
         // file's identity: index 2 becomes 1.
-        let (_, _, original) = import_static_mesh(binary.clone()).unwrap();
+        let (_, _, original) = import_static_mesh("mesh.rstatmsh", binary.clone()).unwrap();
         let mut changed = binary;
         let last_index = changed.len() - 4;
         changed[last_index] ^= 3;
-        let (_, _, admitted) = import_static_mesh(changed.clone()).unwrap();
+        let (_, _, admitted) = import_static_mesh("mesh.rstatmsh", changed.clone()).unwrap();
         assert_ne!(admitted.identity(), original.identity());
         assert_eq!(
             admitted.bytes(),
@@ -3067,14 +3071,14 @@ pub(crate) mod tests {
             ..asset
         })
         .unwrap();
-        let mut binary = STATIC_MESH_MAGIC.to_vec();
+        let mut binary = b"RSTATMSH".to_vec();
         binary.extend((descriptor.len() as u32).to_le_bytes());
         binary.extend(descriptor);
         binary.extend(packed.resources.pop().unwrap().bytes);
-        for (label, bytes) in [("JSON", json), ("binary", binary)] {
+        for (label, bytes) in [("mesh.static-mesh.json", json), ("mesh.rstatmsh", binary)] {
             let size = bytes.len();
             let started = std::time::Instant::now();
-            import_static_mesh(bytes).unwrap();
+            import_static_mesh(label, bytes).unwrap();
             println!("{label}: {size} bytes, imported in {:?}", started.elapsed());
         }
     }

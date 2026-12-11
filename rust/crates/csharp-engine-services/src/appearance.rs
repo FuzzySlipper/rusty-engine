@@ -5015,9 +5015,10 @@ impl RuntimeAppearanceBridge {
         deferred: bool,
     ) -> Result<NativeAppearanceHandle, CsharpEngineServicesError> {
         let (payload, source_material_slots, resource) = self.imports.static_mesh(content)?;
-        // Admission, before anything is retained: the product's colour, and
-        // the content's slots against its groups. The payload is the packed
-        // resource's, checked when the content was imported.
+        // Admission, before anything is retained: the product's colour. The
+        // payload is the packed resource's, read when the content was
+        // imported; a group whose slot names no material draws with the lit
+        // fallback.
         product_color(color, "CSHARP_STATIC_MESH_COLOR")?;
         let handle = self.staged_mut()?.state.next_appearance;
         let mesh_id = format!("mesh/native-{handle}");
@@ -5038,9 +5039,6 @@ impl RuntimeAppearanceBridge {
             collision: MeshCollisionPolicy::VisualOnly,
             deferred,
         };
-        asset.validate().map_err(|error| {
-            CsharpEngineServicesError::new("CSHARP_STATIC_MESH_LAYOUT", format!("{error:?}"))
-        })?;
         if deferred {
             self.join_preparation_batch()?;
         }
@@ -16048,7 +16046,8 @@ fn shade(surface: Surface) -> vec4<f32> {
     #[test]
     fn colours_and_content_slots_are_admitted_by_the_call_that_supplies_them() {
         // The projection retains admitted values as they are, so the call
-        // that supplies a value refuses it.
+        // that supplies a colour refuses it. A content group whose slot
+        // names no material is admitted, and draws with the lit fallback.
         let mut unbound = triangle_mesh_document();
         unbound.payload.groups[0].material_slot = 1;
         let mut content_resources = BTreeMap::new();
@@ -16082,15 +16081,6 @@ fn shade(surface: Surface) -> vec4<f32> {
                 ..mesh_content_request()
             });
         assert_eq!(mesh.unwrap_err().code(), "CSHARP_STATIC_MESH_COLOR");
-        let unbound =
-            bridge.create_static_mesh_from_content(&NativeStaticMeshContentAppearanceRequest {
-                path: NativeUtf8Slice {
-                    bytes: b"unbound.json".as_ptr(),
-                    len: b"unbound.json".len(),
-                },
-                ..mesh_content_request()
-            });
-        assert_eq!(unbound.unwrap_err().code(), "CSHARP_STATIC_MESH_LAYOUT");
         // A refused content mesh retains nothing.
         let state = &bridge.staged_ref().unwrap().state;
         assert_eq!(state.render_resources.iter().count(), 0);
@@ -16100,8 +16090,22 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mesh = bridge
             .create_static_mesh_from_content(&mesh_content_request())
             .unwrap();
-        let mut facts = [appearance_fact(primitive), appearance_fact(mesh)];
+        let unbound = bridge
+            .create_static_mesh_from_content(&NativeStaticMeshContentAppearanceRequest {
+                path: NativeUtf8Slice {
+                    bytes: b"unbound.json".as_ptr(),
+                    len: b"unbound.json".len(),
+                },
+                ..mesh_content_request()
+            })
+            .expect("an unbound group slot is admitted");
+        let mut facts = [
+            appearance_fact(primitive),
+            appearance_fact(mesh),
+            appearance_fact(unbound),
+        ];
         facts[1].object_id = 8;
+        facts[2].object_id = 9;
         unsafe { bridge.stage_snapshot(facts.as_ptr(), facts.len()) }.expect("admitted values");
     }
 

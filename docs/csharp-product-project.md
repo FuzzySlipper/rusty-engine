@@ -846,12 +846,13 @@ offline image render waits for the deferred resources in its frozen scene.
 
 A large static mesh can skip the JSON parse. The same call admits a binary
 file that carries the JSON form's static mesh document, with its payload read
-from the Engine's packed mesh resource that follows it, recognised by its first
-eight bytes. Little-endian:
+from the Engine's packed mesh resource that follows it. The `.rstatmsh`
+extension declares this form; any other path is read as the JSON form.
+Little-endian:
 
 | Field | Encoding |
 | --- | --- |
-| Magic | `RSTATMSH` (8 bytes) |
+| Magic | `RSTATMSH` (8 bytes, written by tools, not read) |
 | Descriptor length | u32 |
 | Descriptor | the static mesh JSON document, its `payload.source` a `resource` source: `resource` and `contentHash` strings (required, values ignored), `byteLength`, `encoding` and each stream's byte offset |
 | Packed mesh resource | `byteLength` bytes, to the end of the file |
@@ -860,18 +861,21 @@ The packed mesh resource is the Engine's `.rmesh` body: an 8-byte magic
 (`RMSHLE01` for positions and normals, `RMSHLE02` with UVs, `RMSHLE03` with
 colors; encoding `packedStreamsLeV1`/`V2`/`V3`), its total byte length and its
 payload count (1) as u32, then f32 positions, normals, UVs and colors and u32
-indices. The admitted mesh and its bytes are the JSON form's. Admission reads the
-descriptor and the resource header against the bytes and checks that every
-index names a vertex (`CSHARP_STATIC_MESH_PACK` otherwise); it does not read the
-other streams. The Engine names the resource by the
-file's own content identity, so the descriptor's `resource` and `contentHash`
-must be present but their values are ignored: a stale hash from a tool cannot
-make two different files share a resource.
+indices. The admitted mesh and its bytes are the JSON form's. Admission checks
+only what reading the streams needs: that the descriptor and the resource lie
+inside the file, that the descriptor's streams lie inside the resource, and
+that every index names a vertex (`CSHARP_STATIC_MESH_PACK` otherwise); it does
+not read the resource header or the other streams. The Engine names the
+resource by the file's own content identity, as it names the resource a JSON
+static mesh packs to, so the descriptor's `resource` and `contentHash` must be
+present but their values are ignored: a stale hash from a tool cannot make two
+different files share a resource. A group whose material slot the document
+does not bind draws with the lit fallback.
 [`triangle.rstatmsh`](../fixtures/csharp-static-mesh/triangle.rstatmsh) is
 `triangle.static-mesh.json` in this form.
 
 A loose `.rmesh` opened with `Graphics.OpenResourceFromContent` is admitted by
-its header alone. `Graphics.CreateStaticMesh` (and `ReplaceStaticMesh`) pairs it
+its extension, unread. `Graphics.CreateStaticMesh` (and `ReplaceStaticMesh`) pairs it
 with the request's counts, stream offsets and groups, checks them against the
 resource and reads its index stream once so every index names a vertex
 (`CSHARP_STATIC_MESH_LAYOUT` otherwise); the other streams are not read.

@@ -59,6 +59,18 @@ pub fn pack_mesh_resources(
     payloads: &[MeshPayloadDescriptor],
     maximum_resource_bytes: u32,
 ) -> Result<PackedMeshResourceSet, MeshResourceError> {
+    pack_named_mesh_resources(payloads, maximum_resource_bytes, mesh_resource_content_hash)
+}
+
+/// [`pack_mesh_resources`], with each packed resource's `content_hash` given
+/// by `name` from its bytes instead of hashed: for a caller that already
+/// holds a name for what it packs. The resource is `mesh-resource/` and the
+/// name's [`crate::content_name`].
+pub fn pack_named_mesh_resources(
+    payloads: &[MeshPayloadDescriptor],
+    maximum_resource_bytes: u32,
+    mut name: impl FnMut(&[u8]) -> String,
+) -> Result<PackedMeshResourceSet, MeshResourceError> {
     if !(MESH_RESOURCE_HEADER_BYTES..=MAX_MESH_RESOURCE_BYTES).contains(&maximum_resource_bytes) {
         return Err(MeshResourceError::InvalidMaximum {
             bytes: maximum_resource_bytes,
@@ -184,7 +196,7 @@ pub fn pack_mesh_resources(
         let byte_length = u32::try_from(bytes.len())
             .map_err(|_| MeshResourceError::ResourceTooLarge { bytes: bytes.len() })?;
         bytes[8..12].copy_from_slice(&byte_length.to_le_bytes());
-        let content_hash = mesh_resource_content_hash(&bytes);
+        let content_hash = name(&bytes);
         let resource = format!("mesh-resource/{}", crate::content_name(&content_hash));
 
         for (local_index, payload_index) in range.clone().enumerate() {
