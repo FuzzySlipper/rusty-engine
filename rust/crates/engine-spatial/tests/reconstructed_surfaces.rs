@@ -442,23 +442,29 @@ fn residency_carries_densities_through_eviction_and_rebase() {
     assert!((scene.density([3, 1, 4]).unwrap() + 0.8).abs() < 1.0e-6);
 
     // A density whose sign disagrees with its slot keeps its magnitude and
-    // takes its sign from the slot; a non-finite one is refused.
+    // takes its sign from the slot. A non-finite one is admitted: the chunk
+    // meshes, builds its collider and answers rays.
     let mut positive = payload(2);
     positive.densities[0] = 0.4;
     let mut not_finite = payload(3);
     not_finite.densities[0] = f32::NAN;
-    assert!(matches!(
-        VoxelChunkResidencyService::apply(
-            &mut scene,
-            &[VoxelChunkResidencyOperation::Admit {
-                chunk: VoxelChunkIdentity::new(3, 0, 0),
-                payload: not_finite,
-            }],
-        ),
-        Err(engine_spatial::VoxelChunkResidencyApplyError::Rejected(
-            engine_spatial::VoxelChunkResidencyRejection::InvalidDensities { operation_index: 0 }
-        ))
-    ));
+    not_finite.densities[1] = f32::INFINITY;
+    VoxelChunkResidencyService::apply(
+        &mut scene,
+        &[VoxelChunkResidencyOperation::Admit {
+            chunk: VoxelChunkIdentity::new(3, 0, 0),
+            payload: not_finite,
+        }],
+    )
+    .unwrap();
+    scene.raycast([24.5, 8.0, 0.5], [0.0, -1.0, 0.0], 16.0);
+    VoxelChunkResidencyService::apply(
+        &mut scene,
+        &[VoxelChunkResidencyOperation::Evict {
+            chunk: VoxelChunkIdentity::new(3, 0, 0),
+        }],
+    )
+    .unwrap();
     VoxelChunkResidencyService::apply(
         &mut scene,
         &[VoxelChunkResidencyOperation::Admit {

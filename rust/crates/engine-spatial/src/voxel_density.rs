@@ -218,9 +218,6 @@ pub enum VoxelDensityRejection {
     InvalidBrush {
         edit_index: usize,
     },
-    InvalidDensity {
-        edit_index: usize,
-    },
     InvalidMaterialSlot {
         edit_index: usize,
         material_slot: u16,
@@ -311,6 +308,7 @@ impl VoxelDensityEditService {
         for (edit_index, edit) in edits.iter().enumerate() {
             visited = visited.saturating_add(validate(scene, edit_index, edit).map_err(reject)?);
         }
+        // Crash guard: the working copy holds a sample per visited voxel.
         if visited > MAX_DENSITY_EDIT_VOXELS {
             return Err(reject(VoxelDensityRejection::TooManyVoxels {
                 voxels: visited,
@@ -870,6 +868,15 @@ fn brush_voxels(
     (first.to_array(), last.to_array())
 }
 
+/// How many voxels a box of these extents holds; one past `u64` saturates,
+/// so a size no edit can cover is refused rather than wrapping to a small count.
+pub fn voxel_count(extents: impl IntoIterator<Item = u64>) -> u64 {
+    extents
+        .into_iter()
+        .try_fold(1_u64, u64::checked_mul)
+        .unwrap_or(u64::MAX)
+}
+
 /// The voxels an edit visits, after checking it.
 fn validate(
     scene: &VoxelCollisionScene,
@@ -888,9 +895,9 @@ fn validate(
         if validate_voxel_address(low).is_err() || validate_voxel_address(high).is_err() {
             return Err(VoxelDensityRejection::CoordinateOutOfBounds { edit_index });
         }
-        Ok((0..3)
-            .map(|axis| (high[axis] - low[axis] + 1).max(0) as u64)
-            .product::<u64>())
+        Ok(voxel_count(
+            (0..3).map(|axis| (high[axis] - low[axis] + 1).max(0) as u64),
+        ))
     };
     match edit {
         VoxelDensityEdit::Region {
@@ -899,18 +906,13 @@ fn validate(
             densities,
             materials,
         } => {
-            let count = size.iter().map(|value| u64::from(*value)).product::<u64>();
+            let count = voxel_count(size.iter().map(|value| u64::from(*value)));
+            // Crash guard: the region reads one density, and material, per voxel.
             if count == 0
                 || densities.len() as u64 != count
                 || !(materials.is_empty() || materials.len() as u64 == count)
             {
                 return Err(VoxelDensityRejection::InvalidRegion { edit_index });
-            }
-            if !densities.iter().all(|value| value.is_finite()) {
-                return Err(VoxelDensityRejection::InvalidDensity { edit_index });
-            }
-            for material in materials.iter().filter(|material| **material != 0) {
-                check_material(*material)?;
             }
             let high: [i64; 3] = std::array::from_fn(|axis| min[axis] + i64::from(size[axis]) - 1);
             check_range(*min, high)
@@ -940,23 +942,16 @@ fn validate(
             operation,
             material_slot,
         } => {
-            let count = size.iter().map(|value| u64::from(*value)).product::<u64>();
-            if count == 0 || distances.len() as u64 != count {
-                return Err(VoxelDensityRejection::InvalidRegion { edit_index });
-            }
-            if !distances.iter().all(|value| value.is_finite())
-                || !crossings.iter().all(|crossing| {
-                    u64::from(crossing.index) < count
-                        && crossing.axis < 3
-                        && (0.0..=1.0).contains(&crossing.crossing.at)
-                        && crossing
-                            .crossing
-                            .normal
-                            .iter()
-                            .all(|value| value.is_finite())
-                })
+            let count = voxel_count(size.iter().map(|value| u64::from(*value)));
+            // Crash guard: the stamp reads one distance per voxel, and each
+            // crossing indexes a voxel and an axis.
+            if count == 0
+                || distances.len() as u64 != count
+                || !crossings
+                    .iter()
+                    .all(|crossing| u64::from(crossing.index) < count && crossing.axis < 3)
             {
-                return Err(VoxelDensityRejection::InvalidDensity { edit_index });
+                return Err(VoxelDensityRejection::InvalidRegion { edit_index });
             }
             if let VoxelDensityOperation::Smooth { strength } = operation {
                 if !(strength.is_finite() && *strength > 0.0 && *strength <= 1.0) {
@@ -1033,4 +1028,17 @@ fn write(
     chunk
         .set_density(local, sample.density)
         .expect("local coordinate from the grid");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::voxel_count;
+
+    #[test]
+    fn a_voxel_count_past_u64_saturates_instead_of_wrapping() {
+        assert_eq!(voxel_count([2, 3, 4]), 24);
+        // 2^31 · 2^31 · 4 is 2^64, which a wrapping product reads as 0.
+        assert_eq!(voxel_count([1 << 31, 1 << 31, 4]), u64::MAX);
+        assert_eq!(voxel_count([u64::from(u32::MAX); 3]), u64::MAX);
+    }
 }

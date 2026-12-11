@@ -197,6 +197,7 @@ pub struct NativeVoxelSceneMaterialMappingRow {
 
 /// Borrowed effective mapping readout, valid until the next call on this
 /// service. The generated binding copies the rows before returning to C#.
+/// A source slot the scene uses without a material binding has no row.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelSceneMaterialMappingResult {

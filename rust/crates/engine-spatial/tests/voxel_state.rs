@@ -98,7 +98,7 @@ fn differing_states_do_not_greedily_merge_and_rotation_selects_local_face() {
 }
 
 #[test]
-fn residency_preserves_states_and_rejects_invalid_empty_cell_state() {
+fn residency_preserves_states_and_ignores_a_state_on_an_empty_cell() {
     let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 2, []).unwrap();
     let mut payload = VoxelChunkPayload::new([2; 3], vec![1; 8]);
     payload.states = (0..8).collect();
@@ -118,19 +118,19 @@ fn residency_preserves_states_and_rejects_invalid_empty_cell_state() {
             .collect::<std::collections::BTreeSet<_>>(),
         (0..8).collect()
     );
-    let mut invalid = VoxelChunkPayload::new([2; 3], vec![0; 8]);
-    invalid.states = vec![1; 8];
+    let mut stated_empty = VoxelChunkPayload::new([2; 3], vec![0; 8]);
+    stated_empty.states = vec![1; 8];
     let before = scene.material_voxels();
-    assert!(VoxelChunkResidencyService::apply(
+    VoxelChunkResidencyService::apply(
         &mut scene,
         &[VoxelChunkResidencyOperation::Admit {
             chunk: VoxelChunkIdentity::new(1, 0, 0),
-            payload: invalid
-        }]
+            payload: stated_empty,
+        }],
     )
-    .is_err());
+    .unwrap();
     assert_eq!(scene.material_voxels(), before);
-    assert_eq!(scene.resident_chunk_count(), 1);
+    assert_eq!(scene.resident_chunk_count(), 2);
 }
 
 #[test]

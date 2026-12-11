@@ -410,7 +410,6 @@ pub struct MeshVoxelCell {
 /// A meshing failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeshError {
-    StateRequiresGreedyCubes,
     InvalidSurfaceCharacter,
     /// A terrain layer set needs 1 to 32 distinct slots (16 without a
     /// mapping), each on a layer below 16, and a transition of 1 to 4 voxels.
@@ -459,9 +458,6 @@ pub enum MeshError {
 impl core::fmt::Display for MeshError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            MeshError::StateRequiresGreedyCubes => {
-                write!(f, "cell orientation and variant require GreedyCubes")
-            }
             MeshError::InvalidTerrainLayers => write!(
                 f,
                 "a terrain layer set needs 1 to {MAX_TERRAIN_LAYER_SLOTS} distinct material slots, each on a layer below {MAX_TERRAIN_LAYERS}, and a transition of 1 to {MAX_TERRAIN_TRANSITION_CELLS} voxels"
@@ -1578,7 +1574,6 @@ fn mesh_chunk_reconstructed(
     chunk: &VoxelChunk,
     options: &SurfaceMeshOptions,
 ) -> Result<MeshPayload, MeshError> {
-    check_states(chunk, options)?;
     let spec = world.grid();
     let origin = spec.chunk_origin_voxel(coord).to_array();
     let size = spec.chunk_dims().to_array().map(i64::from);
@@ -1633,7 +1628,6 @@ pub fn mesh_chunk_coarse_in_world(
         return None;
     }
     Some((|| {
-        check_states(chunk, options)?;
         let origin = spec.chunk_origin_voxel(coord).to_array();
         let lattice = chunk_lattice(world, coord, 2, options.limits)?.coarsened(options.limits)?;
         let owner = surface::Owner {
@@ -1676,18 +1670,6 @@ pub fn mesh_chunk_coarse_in_world(
 const COARSE_SKIRT_DEPTH: f64 = 1.0;
 
 /// Voxel states mesh only on cube materials.
-fn check_states(chunk: &VoxelChunk, options: &SurfaceMeshOptions) -> Result<(), MeshError> {
-    if chunk.iter().any(|(_, value)| {
-        value.state().raw() != 0
-            && value
-                .material()
-                .is_some_and(|m| options.surface(m.raw()).mode != SurfaceMode::GreedyCubes)
-    }) {
-        return Err(MeshError::StateRequiresGreedyCubes);
-    }
-    Ok(())
-}
-
 /// The samples of one chunk and `halo` voxels of its resident neighbours
 /// around it (absent neighbours read as empty), including their densities.
 fn chunk_lattice(

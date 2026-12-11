@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use svc_volume::VoxelChunk;
 
 use crate::{
-    ChunkRebuild, CollisionSceneError, SurfaceMode, VoxelCollisionScene, VoxelProjectionRevisions,
+    ChunkRebuild, CollisionSceneError, VoxelCollisionScene, VoxelProjectionRevisions,
     VoxelSourceRevision, MAX_VOXEL_COORDINATE_ABS,
 };
 
@@ -132,7 +132,7 @@ pub enum VoxelChunkResidencyRejection {
     InvalidCellStates {
         operation_index: usize,
     },
-    /// Densities must be finite and one per slot.
+    /// Densities must be one per slot.
     InvalidDensities {
         operation_index: usize,
     },
@@ -506,8 +506,6 @@ fn write(
 ) -> Result<Written, VoxelChunkResidencyApplyError> {
     let chunk_size = scene.chunk_size;
     let grid_id = scene.voxel_world.grid().id();
-    let options = scene.mesh_options.clone();
-    let reconstructed = |slot: u16| options.surface(slot).mode != SurfaceMode::GreedyCubes;
     let mut validated = Vec::with_capacity(operations.len());
     for (operation_index, operation) in operations.iter().enumerate() {
         let identity = operation.chunk();
@@ -532,7 +530,6 @@ fn write(
                 identity,
                 chunk_size,
                 grid_id,
-                &reconstructed,
                 payload,
             )?),
             VoxelChunkResidencyOperation::Evict { .. } => None,
@@ -692,9 +689,10 @@ fn validate_payload(
     identity: VoxelChunkIdentity,
     chunk_size: u32,
     grid_id: core_space::GridId,
-    reconstructed: &dyn Fn(u16) -> bool,
     payload: &VoxelChunkPayload,
 ) -> Result<VoxelChunk, VoxelChunkResidencyApplyError> {
+    // Crash guard: `VoxelChunk::from_values` takes exactly one slot per cell
+    // of the scene's chunk.
     let expected_dimensions = [chunk_size; 3];
     if payload.dimensions != expected_dimensions {
         return Err(VoxelChunkResidencyApplyError::Rejected(
@@ -718,17 +716,8 @@ fn validate_payload(
             },
         ));
     }
-    if (!payload.states.is_empty() && payload.states.len() != expected_slot_count)
-        || payload
-            .states
-            .iter()
-            .zip(&payload.material_slots)
-            .any(|(state, material)| {
-                // Only greedy cube surfaces can mesh voxel states.
-                core_voxel::VoxelState::from_raw(*state).is_none()
-                    || (*state != 0 && (*material == 0 || reconstructed(*material)))
-            })
-    {
+    // Crash guard: each slot reads its state by index.
+    if !payload.states.is_empty() && payload.states.len() != expected_slot_count {
         return Err(VoxelChunkResidencyApplyError::Rejected(
             VoxelChunkResidencyRejection::InvalidCellStates { operation_index },
         ));
@@ -742,19 +731,19 @@ fn validate_payload(
             if material_slot == 0 {
                 VoxelValue::EMPTY
             } else {
+                // A state past the 15-bit encoding has no meaning and reads
+                // as the default state.
                 VoxelValue::solid_raw(material_slot).with_state(
                     core_voxel::VoxelState::from_raw(
                         payload.states.get(slot_index).copied().unwrap_or(0),
                     )
-                    .expect("validated state"),
+                    .unwrap_or_default(),
                 )
             }
         })
         .collect();
-    if !payload.densities.is_empty()
-        && (payload.densities.len() != expected_slot_count
-            || payload.densities.iter().any(|density| !density.is_finite()))
-    {
+    // Crash guard: `set_densities` takes one density per slot.
+    if !payload.densities.is_empty() && payload.densities.len() != expected_slot_count {
         return Err(VoxelChunkResidencyApplyError::Rejected(
             VoxelChunkResidencyRejection::InvalidDensities { operation_index },
         ));

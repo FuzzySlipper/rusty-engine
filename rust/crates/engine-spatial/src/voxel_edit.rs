@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{CollisionSceneError, MaterialVoxel, SurfaceMode, VoxelCollisionScene};
+use crate::{CollisionSceneError, VoxelCollisionScene};
 use core_space::{ChunkCoord, VoxelCoord};
 use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
 use serde::{Deserialize, Serialize};
@@ -60,15 +60,6 @@ pub fn validate_voxel_material_slot(
 ) -> Result<(), VoxelAuthorityValidationError> {
     if material_slot == 0 {
         return Err(VoxelAuthorityValidationError::InvalidMaterialSlot { material_slot });
-    }
-    Ok(())
-}
-
-pub fn validate_material_voxel(voxel: MaterialVoxel) -> Result<(), VoxelAuthorityValidationError> {
-    validate_voxel_address(voxel.address)?;
-    validate_voxel_material_slot(voxel.material_slot)?;
-    if core_voxel::VoxelState::from_raw(voxel.state).is_none() {
-        return Err(VoxelAuthorityValidationError::InvalidState { state: voxel.state });
     }
     Ok(())
 }
@@ -243,12 +234,9 @@ impl VoxelEditService {
         scene: &mut VoxelCollisionScene,
         edits: &[VoxelEdit],
     ) -> Result<VoxelEditReceipt, VoxelEditApplyError> {
-        let options = scene.mesh_options.clone();
-        let reconstructed = |slot: u16| options.surface(slot).mode != SurfaceMode::GreedyCubes;
         let mut canonical = BTreeMap::new();
         for (edit_index, edit) in edits.iter().copied().enumerate() {
-            validate_edit(edit_index, edit, &reconstructed)
-                .map_err(VoxelEditApplyError::Rejected)?;
+            validate_edit(edit_index, edit).map_err(VoxelEditApplyError::Rejected)?;
             canonical.insert(edit.address(), edit);
         }
         let changes: Vec<_> = canonical
@@ -340,11 +328,7 @@ impl VoxelEditService {
     }
 }
 
-fn validate_edit(
-    edit_index: usize,
-    edit: VoxelEdit,
-    reconstructed: &dyn Fn(u16) -> bool,
-) -> Result<(), VoxelEditRejection> {
+fn validate_edit(edit_index: usize, edit: VoxelEdit) -> Result<(), VoxelEditRejection> {
     let address = edit.address();
     if let Err(VoxelAuthorityValidationError::CoordinateOutOfBounds { axis, limit, .. }) =
         validate_voxel_address(address)
@@ -364,14 +348,9 @@ fn validate_edit(
             });
         }
     }
-    if let VoxelEdit::SetState {
-        state,
-        material_slot,
-        ..
-    } = edit
-    {
-        // Only greedy cube surfaces can mesh voxel states.
-        if VoxelState::from_raw(state).is_none() || (reconstructed(material_slot) && state != 0) {
+    if let VoxelEdit::SetState { state, .. } = edit {
+        // Crash guard: `write_cell` encodes the state in 15 bits.
+        if VoxelState::from_raw(state).is_none() {
             return Err(VoxelEditRejection::InvalidState { edit_index, state });
         }
     }

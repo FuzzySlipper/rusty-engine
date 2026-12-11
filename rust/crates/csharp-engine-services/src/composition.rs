@@ -501,8 +501,9 @@ impl EngineServiceSet {
         spatial.bind_content(&content);
         let mut authored_content = RuntimeAuthoredContentBridge::new();
         authored_content.bind_content(&content);
-        let voxel_scene_presentation =
+        let mut voxel_scene_presentation =
             RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
+        voxel_scene_presentation.bind_diagnostics_sink(diagnostics_sink.clone());
         let heightfield =
             crate::heightfield::RuntimeHeightfieldBridge::new(spatial.collision_source());
         let vegetation =

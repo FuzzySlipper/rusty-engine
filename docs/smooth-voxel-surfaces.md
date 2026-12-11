@@ -304,7 +304,7 @@ restores the scene. The receipt reports changed voxels, solidity changes, rebuil
 and meshing time. `Voxel.ReadDensities(new(session, min, sizeX, sizeY,
 sizeZ))` reads densities and materials back (borrowed until the next Voxel
 call). Residency operations may carry a chunk's densities through
-`DensityOffset`/`DensityCount` into the transaction's `Densities`, one finite
+`DensityOffset`/`DensityCount` into the transaction's `Densities`, one
 density per slot; as everywhere, the slots decide the sign. A classic
 voxel edit keeps the edited voxel's density magnitude.
 

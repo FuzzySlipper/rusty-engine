@@ -5,7 +5,7 @@
 //! normal incremental voxel projector, and stages renderer work.  No mesh or
 //! renderer object is ever admitted from C#.
 
-use runtime_diagnostics::RuntimeUpdateAttribution;
+use runtime_diagnostics::{RuntimeDiagnosticsSink, RuntimeUpdateAttribution};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::c_void,
@@ -21,9 +21,8 @@ use render_model::{
     RenderDiff, RenderFrameDiff, RenderMaterialDescriptor, TextureDescriptor, Transform,
 };
 use render_projection::{
-    voxel_material_id, VoxelLevelOfDetail, VoxelMaterialSlotMapping, VoxelProjectionError,
-    VoxelProjectionInstance, VoxelRenderProjector, VoxelScatter, VoxelScatterExclusion,
-    VoxelScatterField,
+    voxel_material_id, VoxelLevelOfDetail, VoxelMaterialSlotMapping, VoxelProjectionInstance,
+    VoxelRenderProjector, VoxelScatter, VoxelScatterExclusion, VoxelScatterField,
 };
 
 use crate::{
@@ -59,6 +58,9 @@ struct RetainedVoxelScenePresentation {
     scatter_exclusions: Arc<[VoxelScatterExclusion]>,
     /// The scene's layer or the backdrop's.
     layer: render_model::RenderLayer,
+    /// Source slots its chunks drew without a material binding, each
+    /// warned of once.
+    unbound_warned: BTreeSet<u16>,
 }
 
 /// One scatter: the appearance it grows and its placement request. Its
@@ -70,7 +72,7 @@ struct RetainedScatter {
     scatter: VoxelScatter,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 struct VoxelScenePresentationState {
     presentations: BTreeMap<u64, RetainedVoxelScenePresentation>,
     projector: VoxelRenderProjector,
@@ -84,6 +86,8 @@ struct VoxelScenePresentationState {
     renderer_materials: Option<RendererMaterials>,
     /// Wall time of the last projection.
     projection_microseconds: u64,
+    /// Where an unbound slot's warning goes.
+    diagnostics: Option<RuntimeDiagnosticsSink>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +145,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 viewer: None,
                 renderer_materials: None,
                 projection_microseconds: 0,
+                diagnostics: None,
             },
             staged: None,
             appearance: None,
@@ -149,6 +154,10 @@ impl RuntimeVoxelScenePresentationBridge {
             operation_diagnostics: Default::default(),
             borrowed: Default::default(),
         }
+    }
+
+    pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
+        self.state.diagnostics = Some(sink);
     }
 
     pub(crate) fn bind_appearance(&mut self, appearance: &mut RuntimeAppearanceBridge) {
@@ -329,6 +338,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 scatters: BTreeMap::new(),
                 scatter_exclusions: Arc::default(),
                 layer: render_model::RenderLayer::Scene,
+                unbound_warned: BTreeSet::new(),
             },
         );
         if let Err(error) = self.refresh(NativeVoxelScenePresentationHandle { value }) {
@@ -866,9 +876,12 @@ impl RuntimeVoxelScenePresentationBridge {
                 keys.insert((group.material_slot, group.state >> 2, direction));
             }
         }
+        // A slot a scene's chunks use without a binding draws as the
+        // renderer slot of the same number and has no selection: its rows
+        // are left out.
         let rows = keys
             .into_iter()
-            .map(|(source_slot, variant, direction)| {
+            .filter_map(|(source_slot, variant, direction)| {
                 let exact_key = (source_slot, variant, direction);
                 let fallback_key = (source_slot, 0, direction);
                 let key = if presentation.face_materials.contains_key(&exact_key) {
@@ -877,38 +890,27 @@ impl RuntimeVoxelScenePresentationBridge {
                     fallback_key
                 };
                 let overridden = presentation.face_materials.contains_key(&key);
-                Ok(NativeVoxelSceneMaterialMappingRow {
+                let (material_value, renderer_slot) = if overridden {
+                    (
+                        presentation.face_material_provenance.get(&key)?,
+                        presentation.face_renderer_slots.get(&key)?,
+                    )
+                } else {
+                    (
+                        presentation.base_material_provenance.get(&source_slot)?,
+                        presentation.base_renderer_slots.get(&source_slot)?,
+                    )
+                };
+                Some(NativeVoxelSceneMaterialMappingRow {
                     variant: u32::from(variant),
                     source_slot: u32::from(source_slot),
                     face: native_face(direction),
-                    material_value: *(if overridden {
-                        presentation.face_material_provenance.get(&key)
-                    } else {
-                        presentation.base_material_provenance.get(&source_slot)
-                    })
-                    .ok_or_else(|| {
-                        CsharpEngineServicesError::new(
-                            "CSHARP_VOXEL_SCENE_PRESENTATION_MAPPING",
-                            "voxel scene material selection lost its provenance",
-                        )
-                    })?,
-                    renderer_slot: u32::from(
-                        *(if overridden {
-                            presentation.face_renderer_slots.get(&key)
-                        } else {
-                            presentation.base_renderer_slots.get(&source_slot)
-                        })
-                        .ok_or_else(|| {
-                            CsharpEngineServicesError::new(
-                                "CSHARP_VOXEL_SCENE_PRESENTATION_MAPPING",
-                                "voxel scene material selection lost its renderer slot",
-                            )
-                        })?,
-                    ),
+                    material_value: *material_value,
+                    renderer_slot: u32::from(*renderer_slot),
                     overridden,
                 })
             })
-            .collect::<Result<Vec<_>, CsharpEngineServicesError>>()?
+            .collect::<Vec<_>>()
             .into_boxed_slice();
         let result = NativeVoxelSceneMaterialMappingResult {
             mappings: rows.as_ptr(),
@@ -1233,18 +1235,32 @@ fn project_presentations(
     let result = state
         .projector
         .project_mapped_directional(&instances, materials, &material_slots)
-        .map_err(|error| match error {
-            VoxelProjectionError::MissingMaterial { instance, slot } => {
-                CsharpEngineServicesError::new(
-                    "CSHARP_VOXEL_SCENE_PRESENTATION_MATERIALS",
-                    format!("{instance} has no material binding for used source slot {slot}"),
-                )
-            }
-            error => CsharpEngineServicesError::new(
-                "CSHARP_VOXEL_SCENE_PRESENTATION",
-                format!("{error:?}"),
-            ),
+        .map_err(|error| {
+            CsharpEngineServicesError::new("CSHARP_VOXEL_SCENE_PRESENTATION", format!("{error:?}"))
         })?;
+    // The projection found these where it looked each group's slot up.
+    for (instance, slots) in &result.readout.unbound_slots {
+        let Some(presentation) = state
+            .presentations
+            .iter_mut()
+            .find(|(handle, _)| presentation_instance_id(**handle) == *instance)
+            .map(|(_, presentation)| presentation)
+        else {
+            continue;
+        };
+        for slot in slots {
+            if presentation.unbound_warned.insert(*slot) {
+                crate::render_resources::warn_on_admission(
+                    state.diagnostics.as_ref(),
+                    "CSHARP_VOXEL_SCENE_PRESENTATION_UNBOUND_SLOT",
+                    format!(
+                        "{instance} draws source slot {slot} without a material binding, \
+                         with renderer slot {slot}'s material or the fallback colour"
+                    ),
+                );
+            }
+        }
+    }
     let mut frame = result.frame;
     let defined = frame.ops.iter().filter_map(|operation| match operation {
         RenderDiff::DefineMaterial { material } => Some(material),
@@ -2595,6 +2611,10 @@ mod tests {
         bridge.begin_call();
         let api = super::api(&mut bridge, &mut appearance);
         let mut rejected = NativeVoxelScenePresentationHandle::default();
+        let past_limit = [NativeVoxelSceneMaterialBinding {
+            material_slot: u32::from(u16::MAX) + 1,
+            material,
+        }];
         for _ in 0..32 {
             let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
             assert_eq!(
@@ -2603,8 +2623,8 @@ mod tests {
                         api.context,
                         &NativeProjectVoxelSceneRequest {
                             session,
-                            materials: std::ptr::null(),
-                            materials_len: 0,
+                            materials: past_limit.as_ptr(),
+                            materials_len: past_limit.len(),
                         },
                         &mut rejected,
                         &mut error,
@@ -2619,7 +2639,7 @@ mod tests {
             };
             assert_eq!(
                 std::str::from_utf8(message).unwrap(),
-                "csharp-voxel-scene-presentation-1 has no material binding for used source slot 1"
+                "material binding source slot 65536 (material 1) exceeds source slot limit 65535; capacity is 65536 slots"
             );
         }
         assert_eq!(rejected.value, 0);
@@ -2645,11 +2665,88 @@ mod tests {
         assert!(bridge
             .update(NativeUpdateVoxelScenePresentationRequest {
                 presentation: projection,
-                materials: std::ptr::null(),
-                materials_len: 0
+                materials: past_limit.as_ptr(),
+                materials_len: past_limit.len(),
             })
             .is_err());
         assert_eq!(bridge.refresh(projection).unwrap().material_count, 1);
+    }
+
+    #[test]
+    fn an_unbound_slot_draws_with_one_warning_and_no_mapping_row() {
+        let mut spatial = RuntimeSpatialBridge::new();
+        // The scene's voxel uses slot 1; only slot 2 is bound.
+        let session = session_with_voxel(&mut spatial);
+        let mut appearance =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        appearance.begin_call();
+        let material = material(&mut appearance);
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        let warnings = |sink: &RuntimeDiagnosticsSink| {
+            sink.snapshot()
+                .events
+                .iter()
+                .filter(|event| event.code() == "CSHARP_VOXEL_SCENE_PRESENTATION_UNBOUND_SLOT")
+                .map(|event| event.message().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
+        bridge.bind_diagnostics_sink(sink.clone());
+        bridge.bind_appearance(&mut appearance);
+        bridge.begin_call();
+        let bindings = [NativeVoxelSceneMaterialBinding {
+            material_slot: 2,
+            material,
+        }];
+        let presentation = bridge
+            .project_scene(NativeProjectVoxelSceneRequest {
+                session,
+                materials: bindings.as_ptr(),
+                materials_len: bindings.len(),
+            })
+            .expect("a scene using an unbound slot is presented");
+        assert_eq!(
+            warnings(&sink),
+            [
+                "csharp-voxel-scene-presentation-1 draws source slot 1 without a material \
+              binding, with renderer slot 1's material or the fallback colour"
+            ]
+        );
+        // Rebuilding a chunk with the slot does not warn again.
+        let voxel = crate::voxel::api(&mut spatial);
+        let edits = [NativeVoxelEdit {
+            state: 0,
+            kind: NativeVoxelEditKind::Set,
+            address: NativeVoxelAddress { x: 1, y: 0, z: 0 },
+            material_slot: 1,
+        }];
+        let mut receipt = NativeVoxelEditReceipt::default();
+        let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
+        assert_eq!(
+            unsafe {
+                (voxel.apply_edits)(
+                    voxel.context,
+                    &NativeVoxelEditTransaction {
+                        session,
+                        edits: edits.as_ptr(),
+                        edits_len: edits.len(),
+                    },
+                    &mut receipt,
+                    &mut error,
+                )
+            },
+            ABI_OK
+        );
+        assert_eq!(
+            bridge.refresh(presentation).unwrap().published_mesh_count,
+            1
+        );
+        assert_eq!(warnings(&sink).len(), 1);
+        // The readout lists the bound slot's selections and none for slot 1.
+        let mapping = bridge.read_material_mapping(presentation).unwrap();
+        let rows = unsafe { std::slice::from_raw_parts(mapping.mappings, mapping.mappings_len) };
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().all(|row| row.source_slot == 2));
     }
 
     #[test]

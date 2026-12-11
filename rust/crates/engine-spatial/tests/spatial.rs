@@ -4,8 +4,7 @@ use engine_spatial::{
     CollisionSceneError, KinematicMotionSystem, MaterialVoxel, MotionAxis, MotionFact,
     SpatialCollisionHit, StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance,
     StaticMeshInstanceId, StaticMeshTransform, SurfaceMeshLimits, SurfaceMeshOptions, SurfaceMode,
-    VoxelAuthorityValidationError, VoxelCollisionScene, VoxelEdit, VoxelEditApplyError,
-    VoxelEditRejection, VoxelEditService, MAX_VOXEL_COORDINATE_ABS,
+    VoxelCollisionScene, VoxelEdit, VoxelEditApplyError, VoxelEditRejection, VoxelEditService,
 };
 use entity_state::{EntityDefinition, EntityState};
 
@@ -70,43 +69,6 @@ fn static_mesh_projection_joins_world_queries_and_survives_voxel_rebuilds() {
         scene.raycast_world([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 10.0),
         Some(SpatialCollisionHit::StaticMesh(hit))
             if hit.instance == StaticMeshInstanceId(23)
-    ));
-}
-
-#[test]
-fn every_material_authority_constructor_enforces_edit_vocabulary_bounds() {
-    let coordinate = VoxelCollisionScene::from_material_voxels(
-        1.0,
-        4,
-        [MaterialVoxel {
-            state: 0,
-            address: [MAX_VOXEL_COORDINATE_ABS + 1, 0, 0],
-            material_slot: 1,
-        }],
-    )
-    .unwrap_err();
-    assert!(matches!(
-        coordinate,
-        CollisionSceneError::InvalidMaterialVoxel(
-            VoxelAuthorityValidationError::CoordinateOutOfBounds { axis: 0, .. }
-        )
-    ));
-
-    let slot = VoxelCollisionScene::from_material_voxels(
-        1.0,
-        4,
-        [MaterialVoxel {
-            state: 0,
-            address: [0, 0, 0],
-            material_slot: 0,
-        }],
-    )
-    .unwrap_err();
-    assert!(matches!(
-        slot,
-        CollisionSceneError::InvalidMaterialVoxel(
-            VoxelAuthorityValidationError::InvalidMaterialSlot { material_slot: 0 }
-        )
     ));
 }
 

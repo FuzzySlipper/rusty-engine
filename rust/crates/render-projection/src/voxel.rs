@@ -376,8 +376,9 @@ impl VoxelRenderProjector {
         material_slots: &BTreeMap<String, VoxelMaterialSlotMapping>,
     ) -> Result<VoxelProjectionResult, VoxelProjectionError> {
         let empty_mapping = VoxelMaterialSlotMapping::default();
-        // Only a material that went can leave a chunk that did not change
-        // without one; a changed or added material is defined below.
+        // A material that went is forgotten; a changed or added one is
+        // defined below. A slot without a material draws with the renderer's
+        // fallback.
         let material_removed = self
             .last_materials
             .keys()
@@ -394,7 +395,7 @@ impl VoxelRenderProjector {
             .iter()
             .any(|(slot, held)| held.voxel_tile_period() != periods.get(slot).copied());
 
-        // Plan and check every instance before any retained state changes.
+        // Plan every instance before any retained state changes.
         let mut plans = Vec::with_capacity(instances.len());
         for instance in instances_by_id(instances) {
             let mapping = material_slots.get(&instance.instance_id);
@@ -413,33 +414,12 @@ impl VoxelRenderProjector {
                 Some(dirty) => ChunkVisit::Dirty(dirty),
                 None => ChunkVisit::All,
             };
-            let check = ChunkCheck {
-                instance,
-                slots,
-                mapped,
-                materials,
-            };
-            // A removed material can invalidate chunks that did not change.
-            match (&visit, material_removed) {
-                (ChunkVisit::All, _) | (_, true) => check.chunks(scene.mesh_chunks())?,
-                (ChunkVisit::Dirty(coords), false) => {
-                    check.chunks(coords.iter().filter_map(|coord| scene.mesh_chunk(*coord)))?
-                }
-                (ChunkVisit::None, false) => {}
-            }
             let coarse = plan_coarse(
                 previous,
                 scene,
                 self.levels.get(&instance.instance_id),
                 &visit,
             );
-            check.chunks(coarse.drawn.values().map(Arc::as_ref))?;
-            // Retained coarse meshes are rewritten with a new mapping too.
-            if material_removed || replace_all {
-                if let Some(previous) = previous {
-                    check.chunks(previous.coarse.values().map(Arc::as_ref))?;
-                }
-            }
             plans.push(InstancePlan {
                 instance,
                 slots,
@@ -513,6 +493,7 @@ impl VoxelRenderProjector {
             operations.push(RenderDiff::Destroy { handle });
         }
 
+        let mut unbound_slots = BTreeMap::new();
         for plan in &mut plans {
             let instance = plan.instance;
             let scene = instance.scene;
@@ -601,8 +582,10 @@ impl VoxelRenderProjector {
                 slots: plan.slots,
                 periods: &periods,
                 replace_all: plan.replace_all,
+                mapped: plan.mapped,
                 visited: 0,
                 published: 0,
+                unbound: BTreeSet::new(),
             };
             match &plan.visit {
                 ChunkVisit::None => {}
@@ -630,6 +613,12 @@ impl VoxelRenderProjector {
             }
             for coord in level_changes {
                 chunks.project(coord, drawn(coord))?;
+            }
+            if !chunks.unbound.is_empty() {
+                unbound_slots.insert(
+                    instance.instance_id.clone(),
+                    std::mem::take(&mut chunks.unbound),
+                );
             }
             snapshot.last_projection = VoxelInstanceProjectionReadout {
                 compared_every_chunk: every_chunk || matches!(plan.visit, ChunkVisit::All),
@@ -687,6 +676,7 @@ impl VoxelRenderProjector {
                     .iter()
                     .map(|(id, value)| (id.clone(), value.source_revision))
                     .collect(),
+                unbound_slots,
             },
             frame,
         })
@@ -760,9 +750,15 @@ struct ChunkProjection<'a> {
     /// Each renderer slot's tile repeat (`voxel_tile_period`).
     periods: &'a BTreeMap<u16, f64>,
     replace_all: bool,
+    /// Whether the instance is mapped: only a mapped instance's slots can
+    /// be unbound.
+    mapped: bool,
     /// Chunks projected so far, and the meshes sent for them.
     visited: u64,
     published: u64,
+    /// Source slots the sent meshes' groups use with no renderer slot
+    /// mapped, found where each group's slot is looked up.
+    unbound: BTreeSet<u16>,
 }
 
 impl ChunkProjection<'_> {
@@ -819,7 +815,12 @@ impl ChunkProjection<'_> {
             self.published += 1;
             self.operations.push(RenderDiff::ReplaceMeshPayload {
                 handle,
-                payload: voxel_mesh_payload_with_material_slots(chunk, self.slots, self.periods),
+                payload: voxel_mesh_payload_with_material_slots(
+                    chunk,
+                    self.slots,
+                    self.periods,
+                    self.mapped.then_some(&mut self.unbound),
+                ),
             });
         } else if previous.is_some_and(|previous| previous.field_hash != chunk.field_hash) {
             // A neighbour's edit reached the field, not the mesh; or the
@@ -865,42 +866,6 @@ fn voxel_publication_stream<'a>(instances: impl Iterator<Item = &'a String>) -> 
 
 /// Checks that every group of an instance's chunks resolves to a defined
 /// material: through the instance's mapping when it has one.
-struct ChunkCheck<'a> {
-    instance: &'a VoxelProjectionInstance<'a>,
-    slots: &'a VoxelMaterialSlotMapping,
-    /// The caller mapped the instance's slots, so a slot the mapping does
-    /// not name has no material rather than drawing as its own number.
-    mapped: bool,
-    materials: &'a BTreeMap<u16, RenderMaterialDescriptor>,
-}
-
-impl ChunkCheck<'_> {
-    /// `slot` in the error is the renderer slot, or the source slot a
-    /// mapping does not name.
-    fn chunks<'c>(
-        &self,
-        chunks: impl Iterator<Item = &'c VoxelMeshChunk>,
-    ) -> Result<(), VoxelProjectionError> {
-        for chunk in chunks {
-            for group in chunk.groups.iter() {
-                let slot = if self.mapped {
-                    self.slots
-                        .mapped_slot(group.material_slot, group.state, group.direction)
-                } else {
-                    Some(group.material_slot)
-                };
-                if !slot.is_some_and(|slot| self.materials.contains_key(&slot)) {
-                    return Err(VoxelProjectionError::MissingMaterial {
-                        instance: self.instance.instance_id.clone(),
-                        slot: slot.unwrap_or(group.material_slot),
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 /// Whether `level` draws a different set of chunks coarse from `current`,
 /// read chunk by chunk until one differs, and the chunks it read. Both are
 /// in chunk order, so they are walked together.
@@ -1089,13 +1054,18 @@ pub fn voxel_mesh_payload(chunk: &VoxelMeshChunk) -> MeshPayloadDescriptor {
         chunk,
         &VoxelMaterialSlotMapping::default(),
         &BTreeMap::new(),
+        None,
     )
 }
 
+/// A chunk's payload, its groups drawn with their renderer slots. A group
+/// whose slot `material_slots` does not map draws as its own slot, and the
+/// slot goes into `unbound` when given.
 fn voxel_mesh_payload_with_material_slots(
     chunk: &VoxelMeshChunk,
     material_slots: &VoxelMaterialSlotMapping,
     periods: &BTreeMap<u16, f64>,
+    mut unbound: Option<&mut BTreeSet<u16>>,
 ) -> MeshPayloadDescriptor {
     let mut attributes = vec![
         MeshAttribute {
@@ -1141,14 +1111,19 @@ fn voxel_mesh_payload_with_material_slots(
             index_width: MeshIndexWidth::U32,
             attributes,
         },
-        groups: draw_groups(chunk.groups.iter().map(|group| MeshGroupDescriptor {
-            material_slot: material_slots.renderer_slot(
-                group.material_slot,
-                group.state,
-                group.direction,
-            ),
-            start: group.start,
-            count: group.count,
+        groups: draw_groups(chunk.groups.iter().map(|group| {
+            MeshGroupDescriptor {
+                material_slot: material_slots
+                    .mapped_slot(group.material_slot, group.state, group.direction)
+                    .unwrap_or_else(|| {
+                        if let Some(unbound) = unbound.as_deref_mut() {
+                            unbound.insert(group.material_slot);
+                        }
+                        group.material_slot
+                    }),
+                start: group.start,
+                count: group.count,
+            }
         })),
         bounds: MeshBoundsDescriptor {
             min: chunk.bounds_min,
@@ -1265,13 +1240,15 @@ pub struct VoxelProjectionReadout {
     pub instance_count: usize,
     pub chunk_count: usize,
     pub source_revisions: BTreeMap<String, u64>,
+    /// For each mapped instance whose meshes this projection sent, the
+    /// source slots their groups use with no renderer slot mapped. Each
+    /// draws with the renderer slot of the same number.
+    pub unbound_slots: BTreeMap<String, BTreeSet<u16>>,
 }
 
-/// Material errors are reported before any retained state changes. Handle
-/// exhaustion (2^40 handles) is not recoverable.
+/// Handle exhaustion (2^40 handles) is not recoverable.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VoxelProjectionError {
-    MissingMaterial { instance: String, slot: u16 },
     Handle(HandleAllocationError),
 }
 
@@ -1307,7 +1284,8 @@ mod tests {
             ]),
         };
         let chunk = &scene.mesh_chunks().cloned().collect::<Vec<_>>()[0];
-        let payload = voxel_mesh_payload_with_material_slots(chunk, &mapping, &BTreeMap::new());
+        let payload =
+            voxel_mesh_payload_with_material_slots(chunk, &mapping, &BTreeMap::new(), None);
         for source in chunk.groups.iter() {
             let expected = match source.direction.unwrap() {
                 Direction6::PosZ => 12,
@@ -1348,7 +1326,8 @@ mod tests {
             base: BTreeMap::from([(1, 10)]),
             directional: BTreeMap::new(),
         };
-        let payload = voxel_mesh_payload_with_material_slots(chunk, &mapping, &BTreeMap::new());
+        let payload =
+            voxel_mesh_payload_with_material_slots(chunk, &mapping, &BTreeMap::new(), None);
         assert_eq!(
             payload.groups,
             [MeshGroupDescriptor {
@@ -1528,6 +1507,7 @@ mod tests {
                                 &coarse,
                                 &mapping,
                                 &BTreeMap::new(),
+                                None,
                             ) {
                             // The scene's own coarse mesh is drawn.
                             assert_eq!(**scene.coarse_mesh([x, 0, 0]).unwrap(), coarse);
@@ -1538,7 +1518,8 @@ mod tests {
                                 voxel_mesh_payload_with_material_slots(
                                     fine,
                                     &mapping,
-                                    &BTreeMap::new()
+                                    &BTreeMap::new(),
+                                    None,
                                 )
                             );
                             false
@@ -2282,140 +2263,11 @@ mod tests {
         )));
     }
 
-    #[test]
-    fn missing_material_rejects_without_projector_mutation() {
-        let scene = VoxelCollisionScene::from_material_voxels(
-            1.0,
-            16,
-            [MaterialVoxel {
-                state: 0,
-                address: [0, 0, 0],
-                material_slot: 7,
-            }],
-        )
-        .unwrap();
-        let instances = [VoxelProjectionInstance {
-            instance_id: "room".to_string(),
-            asset_id: "voxel-object/room".to_string(),
-            transform: Transform::IDENTITY,
-            scene: &scene,
-        }];
-        let mut projector = VoxelRenderProjector::new();
-        assert!(matches!(
-            projector.project(&instances, &BTreeMap::new()),
-            Err(VoxelProjectionError::MissingMaterial { slot: 7, .. })
-        ));
-        assert_eq!(projector.root_handle("room"), None);
-    }
-
-    /// A mapped instance's slot that its mapping does not name has no
-    /// material, even when a renderer slot of the same number holds another
-    /// instance's material; the slot is resolved when a chunk uses it,
-    /// including a chunk edited after the mapping was set.
-    #[test]
-    fn a_mapped_slot_without_a_mapping_is_missing_not_drawn_with_another_material() {
-        let voxel = |address, material_slot| MaterialVoxel {
-            state: 0,
-            address,
-            material_slot,
-        };
-        let mut scene =
-            VoxelCollisionScene::from_material_voxels(1.0, 16, [voxel([0, 0, 0], 1)]).unwrap();
-        let other =
-            VoxelCollisionScene::from_material_voxels(1.0, 16, [voxel([0, 0, 0], 2)]).unwrap();
-        let materials = BTreeMap::from([(2, material(2)), (4, material(4))]);
-        let slots = BTreeMap::from([
-            ("room".to_string(), BTreeMap::from([(1, 4)])),
-            ("other".to_string(), BTreeMap::from([(2, 2)])),
-        ]);
-        fn instance<'a>(id: &str, scene: &'a VoxelCollisionScene) -> VoxelProjectionInstance<'a> {
-            VoxelProjectionInstance {
-                instance_id: id.to_string(),
-                asset_id: format!("voxel-object/{id}"),
-                transform: Transform::IDENTITY,
-                scene,
-            }
-        }
-        let mut projector = VoxelRenderProjector::new();
-        projector
-            .project_mapped(
-                &[instance("room", &scene), instance("other", &other)],
-                &materials,
-                &slots,
-            )
-            .unwrap();
-        // The room's edit uses slot 2, which only the other instance maps.
-        VoxelEditService::apply(
-            &mut scene,
-            &[VoxelEdit::Set {
-                address: [1, 0, 0],
-                material_slot: 2,
-            }],
-        )
-        .unwrap();
-        assert_eq!(
-            projector
-                .project_mapped(
-                    &[instance("room", &scene), instance("other", &other)],
-                    &materials,
-                    &slots,
-                )
-                .unwrap_err(),
-            VoxelProjectionError::MissingMaterial {
-                instance: "room".to_string(),
-                slot: 2,
-            }
-        );
-    }
-
-    /// An instance that gains an explicit mapping on an unchanged scene is
-    /// checked against it: an empty mapping leaves its slot unbound, and the
-    /// refusal leaves the retained projection as it was.
-    #[test]
-    fn an_unchanged_instance_given_an_empty_mapping_is_checked() {
-        let scene = VoxelCollisionScene::from_material_voxels(
-            1.0,
-            16,
-            [MaterialVoxel {
-                state: 0,
-                address: [0, 0, 0],
-                material_slot: 1,
-            }],
-        )
-        .unwrap();
-        let instances = [VoxelProjectionInstance {
-            instance_id: "room".to_string(),
-            asset_id: "voxel-object/room".to_string(),
-            transform: Transform::IDENTITY,
-            scene: &scene,
-        }];
-        let materials = BTreeMap::from([(1, material(1))]);
-        let mut projector = VoxelRenderProjector::new();
-        projector.project(&instances, &materials).unwrap();
-        let root = projector.root_handle("room");
-        assert_eq!(
-            projector
-                .project_mapped(
-                    &instances,
-                    &materials,
-                    &BTreeMap::from([("room".to_string(), BTreeMap::new())]),
-                )
-                .unwrap_err(),
-            VoxelProjectionError::MissingMaterial {
-                instance: "room".to_string(),
-                slot: 1,
-            }
-        );
-        assert_eq!(projector.root_handle("room"), root);
-        let unchanged = projector.project(&instances, &materials).unwrap();
-        assert!(unchanged.frame.ops.is_empty());
-    }
-
     /// Changing one material defines that material alone: no chunk payload
-    /// is rewritten. Removing a material a retained chunk still uses is
-    /// refused although the chunk did not change.
+    /// is rewritten. Removing a material a retained chunk still uses
+    /// rewrites nothing, and restoring it defines it again.
     #[test]
-    fn a_changed_material_defines_only_itself_and_a_removed_one_is_still_resolved() {
+    fn a_changed_material_defines_only_itself_and_a_removed_one_is_forgotten() {
         let scene = VoxelCollisionScene::from_material_voxels(
             1.0,
             4,
@@ -2444,11 +2296,8 @@ mod tests {
             }]
         );
         materials.remove(&2);
-        assert!(matches!(
-            projector.project(&instances, &materials),
-            Err(VoxelProjectionError::MissingMaterial { slot: 2, .. })
-        ));
-        // The refusal left the retained materials as they were.
+        let removed = projector.project(&instances, &materials).unwrap();
+        assert!(removed.frame.ops.is_empty());
         materials.insert(2, material(2));
         let restored = projector.project(&instances, &materials).unwrap();
         assert_eq!(

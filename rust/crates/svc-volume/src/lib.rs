@@ -374,8 +374,8 @@ impl VoxelChunk {
     }
 
     /// Replace every density (storage order), or drop them with `None`.
-    /// Only magnitudes are kept; signs follow solidity. Callers pass finite
-    /// densities: residency and density edits check theirs on admission.
+    /// Only magnitudes are kept; signs follow solidity. Densities are
+    /// trusted: the mesher reads a NaN or infinite magnitude as a finite one.
     pub fn set_densities(&mut self, values: Option<&[f32]>) -> Result<bool, VolumeError> {
         let next = match values {
             Some(values) => {
@@ -394,8 +394,8 @@ impl VoxelChunk {
         Ok(true)
     }
 
-    /// Set one voxel's density magnitude, which the caller keeps finite. The
-    /// first explicit density gives every other voxel the default magnitude.
+    /// Set one voxel's density magnitude. The first explicit density gives
+    /// every other voxel the default magnitude.
     pub fn set_density(&mut self, local: LocalVoxelCoord, value: f32) -> Result<bool, VolumeError> {
         let index = self.index(local).ok_or(VolumeError::OutOfBounds {
             local,

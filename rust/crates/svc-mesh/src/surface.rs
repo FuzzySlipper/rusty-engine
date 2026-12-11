@@ -180,7 +180,14 @@ impl Lattice {
         let Some(index) = self.global_index(global) else {
             return;
         };
-        let magnitude = f64::from(density.abs()).max(MINIMUM_MAGNITUDE);
+        // Densities are trusted, not checked: a NaN magnitude reads as the
+        // minimum (`max` first) and an infinite one as the largest finite
+        // density, so every edge crossing (`a / (a - b)`) stays finite.
+        // `clamp` would keep a NaN.
+        #[allow(clippy::manual_clamp)]
+        let magnitude = f64::from(density.abs())
+            .max(MINIMUM_MAGNITUDE)
+            .min(MAXIMUM_MAGNITUDE);
         match material {
             Some(slot) => {
                 self.values[index] = magnitude;
@@ -344,6 +351,8 @@ impl Lattice {
 /// The smallest magnitude a voxel sample keeps, so a crossing between two
 /// zero densities still has a defined position.
 const MINIMUM_MAGNITUDE: f64 = 1.0e-6;
+/// The largest finite density a product can send.
+const MAXIMUM_MAGNITUDE: f64 = f32::MAX as f64;
 
 fn check_lattice_budget(
     dims: [usize; 3],

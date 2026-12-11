@@ -870,7 +870,10 @@ chunks. `ProjectSceneDirectional` and
 omitted faces use the required base slot binding. On a reconstructed surface
 the face is the polygon's box-projection face. `ReadMaterialMapping` returns
 copied effective source-slot/face selections, material provenance values, and
-renderer slots. The Engine keeps incremental renderer identity and owns all
+renderer slots. A source slot the scene's chunks use without a binding has no
+selection and no row: it draws with the renderer slot of the same number, or
+the renderer's fallback colour, and the presentation publishes one
+`CSHARP_VOXEL_SCENE_PRESENTATION_UNBOUND_SLOT` warning for it. The Engine keeps incremental renderer identity and owns all
 generated mesh/frame work; C# receives only copied facts. `Clear` or disposal
 removes the matching renderer objects. `SetLevelOfDetail` draws reconstructed
 chunks beyond a distance from the primary camera from coarse meshes; the Engine
@@ -963,15 +966,13 @@ layer
 An atlas reference must keep the catalog's pinned version/hash. Structural
 class does not select a scene atlas or replace canonical voxel state.
 
-Base bindings must cover every source slot the scene's chunks use; a slot
-bound twice takes its last binding, as does a repeated face override. Coverage
-is resolved as chunks are projected, so creating or updating the presentation,
-and any later `RefreshScene` after an edit that meshes an unbound slot, returns
-a `CSHARP_VOXEL_SCENE_PRESENTATION_MATERIALS` diagnostic naming the slot and
-leaves the presentation as it was. The retained palette may also contain slots
-not currently meshed, so adding/removing voxels or streaming chunks does not
-require trimming the palette. Face overrides require a corresponding base
-binding, even when that slot is currently absent. `RefreshScene` uses the
+Base bindings should cover every source slot the scene's chunks use; a slot
+bound twice takes its last binding, as does a repeated face override. A slot
+without a binding draws with the renderer slot of the same number, or the
+renderer's fallback colour when that has no material. The retained palette
+may also contain slots not currently meshed, so adding/removing voxels or
+streaming chunks does not require trimming the palette. Face overrides require
+a corresponding base binding, even when that slot is currently absent. `RefreshScene` uses the
 retained palette; use `UpdateScene` or `UpdateSceneDirectional` when adding a
 new material binding. `MaterialCount` counts the retained base palette,
 including currently unused slots.

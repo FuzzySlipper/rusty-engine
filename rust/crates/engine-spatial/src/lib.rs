@@ -137,15 +137,15 @@ pub use svc_mesh::{
 };
 pub use svc_volume::DEFAULT_DENSITY_MAGNITUDE;
 pub use voxel_density::{
-    density_stamp_box, density_voxel_center, EdgeCrossing, StampCrossing, VoxelDensityApplyError,
-    VoxelDensityEdit, VoxelDensityEditService, VoxelDensityOperation, VoxelDensityReceipt,
-    VoxelDensityRejection, VoxelDensityShape, MAX_DENSITY_EDIT_VOXELS, STAMP_MARGIN_VOXELS,
+    density_stamp_box, density_voxel_center, voxel_count, EdgeCrossing, StampCrossing,
+    VoxelDensityApplyError, VoxelDensityEdit, VoxelDensityEditService, VoxelDensityOperation,
+    VoxelDensityReceipt, VoxelDensityRejection, VoxelDensityShape, MAX_DENSITY_EDIT_VOXELS,
+    STAMP_MARGIN_VOXELS,
 };
 pub use voxel_edit::{
-    validate_material_voxel, validate_voxel_address, validate_voxel_material_slot,
-    VoxelAuthorityValidationError, VoxelEdit, VoxelEditApplyError, VoxelEditFact, VoxelEditReceipt,
-    VoxelEditRejection, VoxelEditService, VoxelProjectionRevisions, VoxelSourceRevision,
-    MAX_VOXEL_COORDINATE_ABS,
+    validate_voxel_address, validate_voxel_material_slot, VoxelAuthorityValidationError, VoxelEdit,
+    VoxelEditApplyError, VoxelEditFact, VoxelEditReceipt, VoxelEditRejection, VoxelEditService,
+    VoxelProjectionRevisions, VoxelSourceRevision, MAX_VOXEL_COORDINATE_ABS,
 };
 pub use voxel_picking::{VoxelPickError, VoxelPickRay, VoxelPickService};
 pub use voxel_primitive::{
@@ -409,17 +409,6 @@ pub enum CollisionSceneError {
         voxel: [i64; 3],
         source: VolumeError,
     },
-    ConflictingVoxelState {
-        voxel: [i64; 3],
-        first: u16,
-        second: u16,
-    },
-    ConflictingVoxelMaterial {
-        voxel: [i64; 3],
-        first: u16,
-        second: u16,
-    },
-    InvalidMaterialVoxel(VoxelAuthorityValidationError),
     Mesh(MeshError),
     StaticMeshRebase(StaticMeshCollisionError),
 }
@@ -569,39 +558,9 @@ impl VoxelCollisionScene {
         let dimensions = ChunkDims::cubic(chunk_size).expect("validated non-zero chunk size");
         let grid = VoxelGridSpec::new(GridId::new(0), voxel_size, dimensions)
             .ok_or(CollisionSceneError::InvalidVoxelSize)?;
-        let mut unique_voxels = BTreeMap::new();
-        for voxel in voxels {
-            validate_material_voxel(voxel).map_err(CollisionSceneError::InvalidMaterialVoxel)?;
-            if let Some(first) =
-                unique_voxels.insert(voxel.address, (voxel.material_slot, voxel.state))
-            {
-                if first.0 != voxel.material_slot {
-                    return Err(CollisionSceneError::ConflictingVoxelMaterial {
-                        voxel: voxel.address,
-                        first: first.0,
-                        second: voxel.material_slot,
-                    });
-                }
-                if first.1 != voxel.state {
-                    return Err(CollisionSceneError::ConflictingVoxelState {
-                        voxel: voxel.address,
-                        first: first.1,
-                        second: voxel.state,
-                    });
-                }
-            }
-        }
-        let material_voxels: Vec<_> = unique_voxels
-            .into_iter()
-            .map(|(address, (material_slot, state))| MaterialVoxel {
-                state,
-                address,
-                material_slot,
-            })
-            .collect();
         let mut chunks = BTreeMap::new();
-
-        for material_voxel in &material_voxels {
+        // A voxel listed twice takes its last material and state.
+        for material_voxel in voxels {
             let address = material_voxel.address;
             let voxel = VoxelCoord::new(address[0], address[1], address[2]);
             let (chunk_coord, local) = grid.voxel_to_chunk_local(voxel);
@@ -612,9 +571,11 @@ impl VoxelCollisionScene {
                 .set(
                     local,
                     VoxelValue::solid(VoxelMaterialId::new(material_voxel.material_slot))
+                        // A state past the 15-bit encoding has no meaning and
+                        // reads as the default state.
                         .with_state(
                             core_voxel::VoxelState::from_raw(material_voxel.state)
-                                .expect("validated state"),
+                                .unwrap_or_default(),
                         ),
                 )
                 .map_err(|source| CollisionSceneError::Volume {

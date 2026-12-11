@@ -10,8 +10,11 @@ use core_space::{Axis, Direction6};
 /// by the `f32` vertex stream selected for voxel surface mapping.
 pub const MAX_EXACT_TILE_COORDINATE: i64 = 1_i64 << 24;
 
-// Every voxel entry point bounds coordinates by this, so the far corner of the
-// outermost voxel, one cell past its coordinate, stays exact.
+// Voxel edits and residency refuse a coordinate past this, and voxel asset
+// conversion keeps an asset's voxels within it, so the far corner of the
+// outermost voxel, one cell past its coordinate, stays exact. A runtime voxel
+// asset is trusted and navigation cells (`from_solid_voxels`) are not bounded:
+// a voxel past it only rounds its tile coordinates.
 const _: () = assert!(core_space::MAX_VOXEL_COORDINATE_ABS < MAX_EXACT_TILE_COORDINATE);
 
 /// Smallest supported authored tile period, in voxel-cell units.

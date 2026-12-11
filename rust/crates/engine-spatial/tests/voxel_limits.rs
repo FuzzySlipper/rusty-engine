@@ -1,13 +1,12 @@
 //! Voxel authority works out to the edge of the coordinate bound and with any
-//! nonzero material slot, and the first coordinate past the bound is refused
-//! where it enters rather than while meshing.
+//! nonzero material slot, and an edit past the bound is refused.
 
 use core_space::WorldPos;
 use engine_spatial::{
-    CharacterCapsule, CollisionSceneError, MaterialVoxel, SurfaceMeshOptions, SurfaceMode,
-    VoxelAuthorityValidationError, VoxelChunkIdentity, VoxelChunkPayload,
-    VoxelChunkResidencyOperation, VoxelChunkResidencyService, VoxelCollisionScene, VoxelEdit,
-    VoxelEditApplyError, VoxelEditRejection, VoxelEditService, MAX_VOXEL_COORDINATE_ABS,
+    CharacterCapsule, MaterialVoxel, SurfaceMeshOptions, SurfaceMode, VoxelChunkIdentity,
+    VoxelChunkPayload, VoxelChunkResidencyOperation, VoxelChunkResidencyService,
+    VoxelCollisionScene, VoxelEdit, VoxelEditApplyError, VoxelEditRejection, VoxelEditService,
+    MAX_VOXEL_COORDINATE_ABS,
 };
 use svc_mesh::texture_mapping::voxel_surface_texture_basis;
 
@@ -141,23 +140,11 @@ fn scenes_edits_residency_meshes_and_rays_work_at_the_coordinate_bound() {
 }
 
 #[test]
-fn the_first_coordinate_past_the_bound_is_refused_where_it_enters() {
+fn an_edit_past_the_bound_is_refused() {
     for sign in [1_i64, -1] {
         for axis in 0..3 {
             let mut address = [0; 3];
             address[axis] = sign * (BOUND + 1);
-            let error = VoxelCollisionScene::from_material_voxels(1.0, CHUNK, [voxel(address, 1)])
-                .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    CollisionSceneError::InvalidMaterialVoxel(
-                        VoxelAuthorityValidationError::CoordinateOutOfBounds { axis: refused, limit: BOUND, .. }
-                    ) if refused == axis
-                ),
-                "{error:?}"
-            );
-
             let mut scene =
                 VoxelCollisionScene::from_material_voxels(1.0, CHUNK, [voxel([0, 0, 0], 1)])
                     .unwrap();

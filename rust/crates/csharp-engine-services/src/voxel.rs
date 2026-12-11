@@ -241,7 +241,8 @@ impl RuntimeSpatialBridge {
         let session = self.session_mut(request.session)?;
         let scene = session.scene.as_ref();
         let (min, size) = engine_spatial::density_stamp_box(scene, low, high, operation);
-        let count = size.iter().map(|value| u64::from(*value)).product::<u64>();
+        let count = engine_spatial::voxel_count(size.iter().map(|value| u64::from(*value)));
+        // Crash guard: the stamp allocates a sample per voxel.
         if count == 0 || count > engine_spatial::MAX_DENSITY_EDIT_VOXELS {
             return Err(refuse("a stamp covers 1 to 16,777,216 voxels"));
         }
@@ -366,10 +367,10 @@ impl RuntimeSpatialBridge {
         &mut self,
         request: NativeVoxelDensityReadRequest,
     ) -> Result<NativeVoxelDensityResult, CsharpEngineServicesError> {
-        let count = [request.size_x, request.size_y, request.size_z]
-            .iter()
-            .map(|value| u64::from(*value))
-            .product::<u64>();
+        let count = engine_spatial::voxel_count(
+            [request.size_x, request.size_y, request.size_z].map(u64::from),
+        );
+        // Crash guard: the read allocates its result per voxel.
         if count == 0 || count > engine_spatial::MAX_DENSITY_EDIT_VOXELS {
             return Err(voxel_error(
                 "CSHARP_VOXEL_DENSITY_READ",
@@ -793,6 +794,7 @@ fn native_payload(
         .map_err(|_| voxel_error("CSHARP_VOXEL_RESIDENCY", "material offset exceeded usize"))?;
     let count = usize::try_from(operation.material_count)
         .map_err(|_| voxel_error("CSHARP_VOXEL_RESIDENCY", "material count exceeded usize"))?;
+    // Crash guard: the operation's range is sliced from the transaction span.
     let end = start
         .checked_add(count)
         .ok_or_else(|| voxel_error("CSHARP_VOXEL_RESIDENCY", "material range overflowed"))?;
@@ -1353,6 +1355,7 @@ fn translate_residency(
             "voxel residency densities",
         )
     }?;
+    // Crash guard: each operation slices its states at its material range.
     if !states.is_empty() && states.len() != material_slots.len() {
         return Err(voxel_error(
             "CSHARP_VOXEL_STATE",

@@ -901,3 +901,44 @@ fn a_shore_face_never_lies_on_the_bank_it_is_kept_beside() {
         );
     }
 }
+
+#[test]
+fn infinite_densities_mesh_to_finite_vertices() {
+    // An infinite density on a solid voxel raised from the floor and on an
+    // empty pocket sunk into it: each has neighbours of the other sign on
+    // five sides, so it is the first corner of sign-changing edges, where a
+    // crossing `a / (a - b)` would be inf / inf.
+    const BUMP: [i64; 3] = [2, 2, 1];
+    const POCKET: [i64; 3] = [5, 1, 2];
+    let world = world_with(|voxel| {
+        let solid = voxel[1] <= 1 && voxel != POCKET || voxel == BUMP;
+        let density = if voxel == BUMP || voxel == POCKET {
+            f32::INFINITY
+        } else {
+            0.5
+        };
+        Some((if solid { STONE } else { 0 }, density))
+    });
+    let smooth = character(VertexPlacement::Smooth, 180.0, 0.0);
+    for mode in [SurfaceMode::DualContouring, SurfaceMode::MarchingCubes] {
+        let options = SurfaceMeshOptions {
+            mode,
+            ..options(&[(STONE, mode, smooth)])
+        };
+        for chunk in 0..2 {
+            let mesh =
+                mesh_chunk_in_world_with_options(&world, ChunkCoord::new(chunk, 0, 0), &options)
+                    .unwrap()
+                    .unwrap();
+            assert!(!mesh.positions.is_empty());
+            assert!(
+                mesh.positions.iter().all(|value| value.is_finite()),
+                "{mode:?} chunk {chunk}: {:?}",
+                positions(&mesh)
+                    .into_iter()
+                    .filter(|p| p.iter().any(|v| !v.is_finite()))
+                    .count()
+            );
+        }
+    }
+}
