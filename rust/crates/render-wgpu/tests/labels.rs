@@ -647,7 +647,8 @@ fn asset_fonts_load_from_resources() {
     let base = harness.single(&eye());
     harness.resources.0.insert(
         "font/fixture".to_owned(),
-        include_bytes!("../fonts/DejaVuSans.ttf").to_vec(),
+        include_bytes!("../../../../fixtures/render/assets/noto-sans/NotoSans-Regular.woff2")
+            .to_vec(),
     );
     let descriptor = BillboardDescriptor {
         font: BillboardFontRef::Asset {

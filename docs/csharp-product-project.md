@@ -752,19 +752,20 @@ loads](#files-the-product-ui-loads)).
 
 To show a bundle's or container's image in DOM UI (a portrait, an item icon),
 grant it to the UI: `UiImage image = engine.Ui.OpenImage(new
-UiImageRequest(reference))` takes an open `ContentReference` whose bytes are a
-PNG, JPEG, GIF, WebP or AVIF image, or whose path ends in `.svg` (else
-`CSHARP_UI_IMAGE_FORMAT`), and keeps them, so the reference and its bundle may
-be released. `image.Url()` is a same-origin URL the product puts in its
+UiImageRequest(reference))` takes an open `ContentReference` to a PNG, JPEG, GIF,
+WebP, AVIF or SVG image and keeps its bytes, so the reference and its bundle
+may be released. `image.Url()` is a same-origin URL the product puts in its
 projection for an `<img src>`; the host serves the image there with its content
 type until the product disposes the image, and answers 404 afterwards. The UI
-never receives image bytes through a projection.
+never receives image bytes through a projection. The path's extension says
+what the file is served as (`.png`, `.jpg`/`.jpeg`, `.gif`, `.webp`, `.avif`,
+`.svg`; `.ttf`, `.otf`, `.woff`, `.woff2`); the bytes are not read, and any
+other extension is served as `application/octet-stream`.
 
 A font for DOM UI (a skin's TTF, OTF, WOFF or WOFF2) is granted the same way:
-`UiFont font = engine.Ui.OpenFont(new UiFontRequest(reference))` refuses
-anything else with `CSHARP_UI_FONT_FORMAT`, and `font.Url()` is a same-origin
-URL for a CSS `@font-face` `src`, served with the font's content type until
-the font is disposed.
+`UiFont font = engine.Ui.OpenFont(new UiFontRequest(reference))`, and
+`font.Url()` is a same-origin URL for a CSS `@font-face` `src`, served with
+the font's content type until the font is disposed.
 
 ### Deferred textures and meshes
 

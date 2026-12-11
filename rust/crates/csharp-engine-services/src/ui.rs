@@ -37,35 +37,30 @@ impl UiFiles {
     }
 }
 
-/// The content type of a PNG, JPEG, GIF, WebP, AVIF or SVG image. SVG is text
-/// with no signature, so it is known by its `.svg` path.
-fn image_content_type(path: &str, bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF8") {
-        Some("image/gif")
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
-    } else if matches!(bytes.get(4..12), Some(b"ftypavif" | b"ftypavis")) {
-        Some("image/avif")
-    } else if path.to_ascii_lowercase().ends_with(".svg") {
-        Some("image/svg+xml")
-    } else {
-        None
-    }
-}
+/// What a file the product grants its UI is served as, by its path's
+/// extension; the bytes are not read. An extension not named here is served
+/// as `application/octet-stream`, which a page's `<img>` or `@font-face` still
+/// reads by its own format.
+const UI_CONTENT_TYPES: [(&str, &str); 11] = [
+    (".png", "image/png"),
+    (".jpg", "image/jpeg"),
+    (".jpeg", "image/jpeg"),
+    (".gif", "image/gif"),
+    (".webp", "image/webp"),
+    (".avif", "image/avif"),
+    (".svg", "image/svg+xml"),
+    (".ttf", "font/ttf"),
+    (".otf", "font/otf"),
+    (".woff", "font/woff"),
+    (".woff2", "font/woff2"),
+];
 
-/// The CSS font content type of a TrueType, OpenType, WOFF or WOFF2 file.
-fn font_content_type(bytes: &[u8]) -> Option<&'static str> {
-    match bytes.get(..4)? {
-        b"\0\x01\0\0" | b"true" => Some("font/ttf"),
-        b"OTTO" => Some("font/otf"),
-        b"wOFF" => Some("font/woff"),
-        b"wOF2" => Some("font/woff2"),
-        _ => None,
-    }
+fn ui_content_type(path: &str) -> &'static str {
+    let path = path.to_ascii_lowercase();
+    UI_CONTENT_TYPES
+        .iter()
+        .find(|(extension, _)| path.ends_with(extension))
+        .map_or("application/octet-stream", |(_, content_type)| content_type)
 }
 
 /// Callback state remains Engine-owned for the complete NativeAOT runtime lifetime.
@@ -168,18 +163,8 @@ impl RuntimeUiBridge {
         // SAFETY: pointers are valid for this synchronous callback.
         let request = unsafe { *request };
         let content = self.content(request.content, "CSHARP_UI_IMAGE_CONTENT", "image")?;
-        // The host serves these bytes with the image's own content type.
-        let content_type = image_content_type(&content.path, &content.bytes).ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_UI_IMAGE_FORMAT",
-                format!(
-                    "C# UI image `{}` is not a PNG, JPEG, GIF, WebP, AVIF or SVG image",
-                    content.path
-                ),
-            )
-        })?;
         let value = self.grant(UiFile {
-            content_type,
+            content_type: ui_content_type(&content.path),
             bytes: content.bytes.shared(),
         });
         // SAFETY: result pointer was checked above and belongs to the immediate direct call.
@@ -208,18 +193,8 @@ impl RuntimeUiBridge {
         // SAFETY: pointers are valid for this synchronous callback.
         let request = unsafe { *request };
         let content = self.content(request.content, "CSHARP_UI_FONT_CONTENT", "font")?;
-        // The host serves these bytes with the font's own content type.
-        let content_type = font_content_type(&content.bytes).ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_UI_FONT_FORMAT",
-                format!(
-                    "C# UI font `{}` is not a TrueType, OpenType, WOFF or WOFF2 font",
-                    content.path
-                ),
-            )
-        })?;
         let value = self.grant(UiFile {
-            content_type,
+            content_type: ui_content_type(&content.path),
             bytes: content.bytes.shared(),
         });
         // SAFETY: result pointer was checked above and belongs to the immediate direct call.
@@ -771,10 +746,9 @@ mod tests {
             image(&mut bridge, open(path), &mut handle).unwrap();
             assert_eq!(served(handle.value).unwrap().0, content_type);
         }
-        assert_eq!(
-            image(&mut bridge, open("notes.txt"), &mut handle).unwrap_err(),
-            "CSHARP_UI_IMAGE_FORMAT"
-        );
+        // The extension declares the type and the bytes are not read.
+        image(&mut bridge, open("notes.txt"), &mut handle).unwrap();
+        assert_eq!(served(handle.value).unwrap().0, "application/octet-stream");
         assert_eq!(
             image(
                 &mut bridge,
@@ -796,10 +770,8 @@ mod tests {
         assert_eq!(served(skin.value), Some(("font/woff2", woff2.shared())));
         let ttf = font(&mut bridge, open("skin.ttf")).unwrap();
         assert_eq!(served(ttf.value).unwrap().0, "font/ttf");
-        assert_eq!(
-            font(&mut bridge, open("portrait.png")).unwrap_err(),
-            "CSHARP_UI_FONT_FORMAT"
-        );
+        let png_as_font = font(&mut bridge, open("portrait.png")).unwrap();
+        assert_eq!(served(png_as_font.value).unwrap().0, "image/png");
 
         bridge.destroy_image(portrait).unwrap();
         bridge.destroy_font(skin).unwrap();

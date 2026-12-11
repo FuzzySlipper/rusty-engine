@@ -280,13 +280,9 @@ impl Labels {
         let bytes = resources
             .bytes(asset)
             .ok_or_else(|| format!("fontLoadFailed: font resource {asset} is unavailable"))?;
-        let face = match bytes.get(..4) {
-            Some(b"wOF2") => wuff::decompress_woff2(&bytes)
-                .map_err(|error| format!("fontLoadFailed: {error:?}"))?,
-            Some(b"wOFF") => wuff::decompress_woff1(&bytes)
-                .map_err(|error| format!("fontLoadFailed: {error:?}"))?,
-            _ => bytes.to_vec(),
-        };
+        // An asset font is admitted only as `.woff2`.
+        let face =
+            wuff::decompress_woff2(&bytes).map_err(|error| format!("fontLoadFailed: {error:?}"))?;
         let font = Arc::new(
             fontdue::Font::from_bytes(face, Default::default())
                 .map_err(|error| format!("fontLoadFailed: {error}"))?,

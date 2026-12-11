@@ -274,19 +274,9 @@ impl CsharpRenderResource {
         }
     }
 
-    fn admit_font(
-        path: String,
-        bytes: ContentBytes,
-        content_hash: String,
-        diagnostics: Option<&RuntimeDiagnosticsSink>,
-    ) -> Self {
-        if bytes.get(..4) != Some(b"wOF2") {
-            warn_on_admission(
-                diagnostics,
-                "RENDER_RESOURCE_FONT_BODY",
-                format!("`{path}` does not start with the WOFF2 signature"),
-            );
-        }
+    /// A render font, declared by its `.woff2` extension; the bytes are not
+    /// read here.
+    fn admit_font(path: String, bytes: ContentBytes, content_hash: String) -> Self {
         Self {
             kind: CsharpRenderResourceKind::Font,
             identity: format!("font/{}", render_model::content_name(&content_hash)),
@@ -1286,7 +1276,6 @@ impl RenderResourceImports {
                 browser_path,
                 bytes.clone(),
                 content_hash(),
-                self.diagnostics.as_ref(),
             )),
             _ if relative_path.ends_with(".stars.json") => {
                 CsharpRenderResource::admit_star_catalogue(
@@ -2770,7 +2759,8 @@ pub(crate) mod tests {
     }
 
     /// A font or packed mesh whose body does not start as its kind does is
-    /// still admitted, since content is trusted; the sniff is reported.
+    /// still admitted, since content is trusted; a font is not read, and the
+    /// mesh header's sniff is reported.
     #[test]
     fn a_body_that_does_not_sniff_as_its_kind_is_admitted_and_reported() {
         let sink =
@@ -2791,10 +2781,7 @@ pub(crate) mod tests {
             .iter()
             .map(|event| event.code().to_owned())
             .collect::<Vec<_>>();
-        assert_eq!(
-            codes,
-            ["RENDER_RESOURCE_FONT_BODY", "RENDER_RESOURCE_MESH_HEADER"]
-        );
+        assert_eq!(codes, ["RENDER_RESOURCE_MESH_HEADER"]);
     }
 
     #[test]
