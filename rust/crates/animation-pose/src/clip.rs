@@ -74,19 +74,26 @@ impl Channel {
     }
 
     /// The key segment for `time` (clamped to the end keys) and the fraction
-    /// into it.
+    /// into it. Total for any time and any keys, without reading each key:
+    /// key times are taken as authored (trusted content is not checked key by
+    /// key), so a NaN time or key, unsorted keys or a zero span still give a
+    /// segment inside the keys and a finite fraction.
     fn segment(&self, time: f32) -> (usize, usize, f32, f32) {
-        let last = self.times.len() - 1;
-        if time <= self.times[0] {
+        let last = self.times.len().saturating_sub(1);
+        let right = self.times.partition_point(|key| *key <= time);
+        if right == 0 {
             return (0, 0, 0.0, 0.0);
         }
-        if time >= self.times[last] {
+        if right > last {
             return (last, last, 0.0, 0.0);
         }
-        let right = self.times.partition_point(|key| *key <= time);
         let left = right - 1;
         let span = self.times[right] - self.times[left];
-        (left, right, (time - self.times[left]) / span, span)
+        let t = (time - self.times[left]) / span;
+        if !t.is_finite() {
+            return (left, left, 0.0, 0.0);
+        }
+        (left, right, t.clamp(0.0, 1.0), span)
     }
 
     fn key(&self, index: usize) -> &[f32] {
@@ -315,6 +322,47 @@ mod tests {
             interpolation,
             times: vec![0.0, 1.0, 3.0],
             values,
+        }
+    }
+
+    /// Key times are taken as authored, so sampling is total for any time
+    /// and any keys: NaN, infinite, unsorted or repeated keys and times give
+    /// a value from the keys, never an index past them.
+    #[test]
+    fn a_segment_is_inside_the_keys_for_any_time_and_keys() {
+        let values = vec![0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 4.0, 0.0];
+        let times = [
+            vec![0.0, 1.0, 3.0],
+            vec![f32::NAN, 1.0, 3.0],
+            vec![3.0, 1.0, 0.0],
+            vec![1.0, 1.0, 1.0],
+            vec![f32::INFINITY, f32::NEG_INFINITY, f32::NAN],
+            vec![0.0],
+        ];
+        for keys in times {
+            for interpolation in [Interp::Step, Interp::Linear] {
+                let mut channel = channel(interpolation, values.clone());
+                channel.times = keys.clone();
+                for time in [
+                    -1.0,
+                    0.0,
+                    1.0,
+                    2.0,
+                    3.0,
+                    9.0,
+                    f32::NAN,
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                ] {
+                    let (left, right, t, _) = channel.segment(time);
+                    assert!(
+                        left < keys.len() && right < keys.len(),
+                        "{keys:?} at {time}"
+                    );
+                    assert!(t.is_finite(), "{keys:?} at {time}");
+                    channel.sample_vec3(time);
+                }
+            }
         }
     }
 

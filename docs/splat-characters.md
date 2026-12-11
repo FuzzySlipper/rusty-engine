@@ -35,7 +35,8 @@ A GLB with splat primitives has only splat primitives, and carries no clips
 of its own. The import tools refuse a missing attribute, attributes of
 different lengths, non-finite values and a `_GROUP` that is not one
 unsigned byte per Gaussian; a running product's admission warns of these
-and measures the splats it can read. Its bounds are the Gaussians' centres to
+and measures the splats it can read. A triangle primitive beside the
+splats is warned of and drawn as any primitive is. Its bounds are the Gaussians' centres to
 three standard deviations, each node's at rest (a skinned node's in bind
 space). A skinned one names its rig: its skin's named joints, held in
 place, as clip packs and joint reads need.
@@ -265,9 +266,11 @@ mesh of a figure's splats (Gaussians or cards), on the same skin:
 
 Indices as glTF. A splat mesh has at most one core. Admission refuses
 attributes of different lengths, a joint outside the skin and an index
-past the vertices, which the renderer reads by. The import tools also
-refuse a core without `NORMAL` or `COLOR_0` and non-finite positions or
-normals; a running product's admission warns of a missing attribute. The
+past the vertices, which the renderer reads by, on the core and on any
+other triangle primitive in the GLB. The import tools also refuse a core
+without `NORMAL` or `COLOR_0` and non-finite positions or normals; a
+running product's admission warns of a missing attribute, and a core
+without `NORMAL` draws with +Y normals. The
 core stands inside the splats: it does not widen
 the figure's bounds.
 

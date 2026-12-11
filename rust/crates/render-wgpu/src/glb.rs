@@ -330,19 +330,29 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                 continue;
             }
             let reader = primitive.reader(data);
-            let positions: Vec<[f32; 3]> = reader
-                .read_positions()
-                .ok_or("glb: primitive without positions")?
-                .collect();
+            // A triangle primitive with no or empty POSITION is left out, as
+            // a non-triangle one is: the import warns of it and measures
+            // without it, and nothing here could index its vertices.
+            let Some(positions) = reader.read_positions() else {
+                continue;
+            };
+            let positions: Vec<[f32; 3]> = positions.collect();
+            if positions.is_empty() {
+                continue;
+            }
             let positions_len = positions.len();
             let normals = reader
                 .read_normals()
                 .map(Iterator::collect)
                 .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
-            let indices = match reader.read_indices() {
+            let mut indices: Vec<u32> = match reader.read_indices() {
                 Some(indices) => indices.into_u32().collect(),
                 None => (0..positions.len() as u32).collect(),
             };
+            // Triangles take indices in threes; a tail that is not a whole
+            // triangle is ignored here, as the import ignores it, so every
+            // consumer (draw, ray-query BLAS, CPU readers) sees whole ones.
+            indices.truncate(indices.len() - indices.len() % 3);
             let weights = reader.read_weights(0).map(|weights| {
                 weights
                     .into_f32()
@@ -900,6 +910,78 @@ mod tests {
         bytes.extend_from_slice(&0x004e_4942u32.to_le_bytes());
         bytes.extend(bin);
         bytes
+    }
+
+    /// One mesh of three primitives sharing four indices: one with three
+    /// positions, one with no POSITION and, with `empty_positions`, one whose
+    /// POSITION has no items.
+    fn uneven_primitives_glb(empty_positions: bool) -> Vec<u8> {
+        let mut bin = Vec::new();
+        for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        for index in [0u32, 1, 2, 0] {
+            bin.extend_from_slice(&index.to_le_bytes());
+        }
+        let empty = if empty_positions {
+            r#",{"attributes":{"POSITION":2},"indices":1}"#
+        } else {
+            ""
+        };
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"buffers":[{{"byteLength":52}}],"bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":16}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},{{"bufferView":1,"componentType":5125,"count":4,"type":"SCALAR"}},{{"bufferView":0,"componentType":5126,"count":0,"type":"VEC3"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}},{{"attributes":{{}},"indices":1}}{empty}]}}]}}"#
+        );
+        let mut json = json.into_bytes();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let mut bytes = Vec::new();
+        for word in [
+            0x4654_6c67,
+            2,
+            (28 + json.len() + bin.len()) as u32,
+            json.len() as u32,
+            0x4e4f_534a,
+        ] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend(json);
+        bytes.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x004e_4942u32.to_le_bytes());
+        bytes.extend(bin);
+        bytes
+    }
+
+    fn check_uneven_primitives(bytes: &[u8]) {
+        let model = decode(bytes, false).unwrap();
+        assert_eq!(
+            model.meshes[0].len(),
+            1,
+            "only the primitive with positions"
+        );
+        let primitive = &model.meshes[0][0];
+        assert_eq!(primitive.indices, [0, 1, 2], "whole triangles only");
+        assert!(primitive
+            .indices
+            .iter()
+            .all(|&index| (index as usize) < primitive.positions.len()));
+    }
+
+    /// A triangle primitive with no POSITION is left out, as the import
+    /// leaves it out, instead of keeping indices no vertex answers; an index
+    /// tail that is not a whole triangle is dropped.
+    #[test]
+    fn a_primitive_without_positions_is_left_out_and_a_partial_triangle_dropped() {
+        check_uneven_primitives(&uneven_primitives_glb(false));
+    }
+
+    /// gltf 1.4.1 reads a zero-count accessor as no items in release, but its
+    /// own overflow check panics on one in a debug build, so this runs in
+    /// release only (`cargo test --release`).
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn a_primitive_with_empty_positions_is_left_out() {
+        check_uneven_primitives(&uneven_primitives_glb(true));
     }
 
     /// A quad facing +Z with u along +X and v down the image (glTF): the

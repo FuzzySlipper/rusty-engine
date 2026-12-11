@@ -134,7 +134,7 @@ fn measure_splats(
                 primitive.index()
             );
             if is_core_primitive(&primitive) {
-                check_core_primitive(document, &mesh, &primitive, &path, data, checks)?;
+                check_drawn_primitive(document, &mesh, &primitive, &path, data, true, checks)?;
                 continue;
             }
             if is_base_mesh_primitive(&primitive) {
@@ -147,17 +147,20 @@ fn measure_splats(
                         "export POSITION on every splatBaseMesh primitive",
                     ))?;
                 }
+                check_drawn_primitive(document, &mesh, &primitive, &path, data, false, checks)?;
                 continue;
             }
             if !is_splat_primitive(&primitive) {
                 // A trusted import measures the splats without it; the
-                // renderer draws it as it draws any primitive.
+                // renderer draws it as it draws any primitive, so what the
+                // renderer reads by vertex is checked as for a core.
                 checks.perceived(ImportDiagnostic::error(
                     ImportCode::UnsupportedFeature,
-                    path,
+                    path.clone(),
                     "a GLB with splat primitives has only splat primitives",
                     "export triangle meshes in a GLB of their own",
                 ))?;
+                check_drawn_primitive(document, &mesh, &primitive, &path, data, false, checks)?;
                 continue;
             }
             if is_card_primitive(&primitive) {
@@ -279,20 +282,27 @@ fn measure_splats(
     Ok(MeshSourceBounds { min, max })
 }
 
-/// Check a core primitive: its attributes, one value per vertex, finite
-/// positions and normals, its joints within the skin of every node drawing
-/// its mesh, and its indices within its vertices (the renderer skins and
-/// draws it as they are). A trusted import warns of a missing attribute and
-/// does not read each position and normal; the renderer reads a joint, an
-/// index and each attribute by vertex, so those are refused on every import.
-fn check_core_primitive<'a, 's>(
+/// Check a triangle primitive the renderer keeps and reads by vertex: a
+/// splat core (`core`), a splat base mesh, or an ordinary triangle primitive
+/// beside the splats. A splat GLB never passes the mesh import, so what would
+/// read out of range is refused here on every path: an attribute whose count
+/// differs from POSITION's, a joint past the skin of a node drawing its mesh,
+/// an index past its vertices. A core's own needs (POSITION, NORMAL, COLOR_0)
+/// are perceived faults, and only a tool checks that its positions and
+/// normals are finite.
+fn check_drawn_primitive<'a, 's>(
     document: &gltf::Document,
     mesh: &gltf::Mesh<'_>,
     primitive: &'a gltf::Primitive<'a>,
     path: &str,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+    core: bool,
     checks: &mut ImportMode<ImportDiagnostic>,
 ) -> Result<(), ImportDiagnostic> {
+    if primitive.mode() != gltf::mesh::Mode::Triangles {
+        // The renderer leaves it out.
+        return Ok(());
+    }
     let refused = |locus: String, message: String| {
         ImportDiagnostic::error(
             ImportCode::MalformedSource,
@@ -302,15 +312,23 @@ fn check_core_primitive<'a, 's>(
         )
     };
     let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
+        // The renderer leaves a primitive without POSITION out.
+        if !core {
+            return Ok(());
+        }
         return checks.perceived(refused(
             format!("{path}.attributes.POSITION"),
             "a splat core needs POSITION".to_owned(),
         ));
     };
     let vertices = positions.count();
+    if vertices == 0 {
+        // The renderer leaves it out too.
+        return Ok(());
+    }
     for (name, semantic, required) in [
-        ("NORMAL", gltf::Semantic::Normals, true),
-        ("COLOR_0", gltf::Semantic::Colors(0), true),
+        ("NORMAL", gltf::Semantic::Normals, core),
+        ("COLOR_0", gltf::Semantic::Colors(0), core),
         (
             "_ALBEDO",
             gltf::Semantic::Extras("ALBEDO".to_owned()),
@@ -320,6 +338,8 @@ fn check_core_primitive<'a, 's>(
         ("WEIGHTS_0", gltf::Semantic::Weights(0), false),
     ] {
         match primitive.get(&semantic) {
+            // A trusted core without NORMAL draws with the renderer's
+            // default normal (+Y) and without COLOR_0 uncoloured.
             None if required => checks.perceived(refused(
                 format!("{path}.attributes.{name}"),
                 format!("a splat core needs {name}"),
@@ -329,10 +349,10 @@ fn check_core_primitive<'a, 's>(
                     ImportCode::AttributeLengthMismatch,
                     format!("{path}.attributes.{name}"),
                     format!(
-                        "{name} has {} values for {vertices} core vertices",
+                        "{name} has {} values for {vertices} vertices",
                         accessor.count()
                     ),
-                    "write one value of each attribute per core vertex",
+                    "write one value of each attribute per vertex",
                 ))
             }
             _ => {}
@@ -340,13 +360,14 @@ fn check_core_primitive<'a, 's>(
     }
     let reader = primitive.reader(data.clone());
     let finite = |values: &mut dyn Iterator<Item = [f32; 3]>| values.flatten().all(f32::is_finite);
-    if checks.checks_each_value()
-        && !reader
+    if core
+        && checks.checks_each_value()
+        && (!reader
             .read_positions()
             .is_some_and(|mut positions| finite(&mut positions))
-        || !reader
-            .read_normals()
-            .is_some_and(|mut normals| finite(&mut normals))
+            || !reader
+                .read_normals()
+                .is_some_and(|mut normals| finite(&mut normals)))
     {
         return Err(ImportDiagnostic::error(
             ImportCode::NonFiniteValue,
@@ -369,7 +390,7 @@ fn check_core_primitive<'a, 's>(
                 return Err(refused(
                     format!("{path}.attributes.JOINTS_0"),
                     format!(
-                        "a splat core names joint {highest} of a skin of {} joints",
+                        "a primitive names joint {highest} of a skin of {} joints",
                         skin.joints().count()
                     ),
                 ));
@@ -380,7 +401,7 @@ fn check_core_primitive<'a, 's>(
         if indices.into_u32().any(|index| index as usize >= vertices) {
             return Err(refused(
                 format!("{path}.indices"),
-                format!("a splat core's indices reach past its {vertices} vertices"),
+                format!("a primitive's indices reach past its {vertices} vertices"),
             ));
         }
     }
@@ -1029,6 +1050,78 @@ mod tests {
             |document| add_core(document, 160, true, |_| {}),
         ));
         assert!(outcome.assets.is_some(), "{:?}", outcome.diagnostics);
+    }
+
+    fn import_trusted(bytes: &[u8]) -> crate::AnimatedGlbImportOutcome {
+        let parsed = crate::ParsedGlb::decode(bytes).expect("a GLB");
+        crate::import_trusted_animated_glb(
+            &SourceUri::RelativePath("splats.glb".to_owned()),
+            &parsed,
+            &"ab".repeat(32),
+        )
+    }
+
+    /// A trusted splat GLB is read by vertex for every triangle primitive the
+    /// renderer keeps, not only its core: a triangle primitive beside the
+    /// splats only warns, but its attribute counts are refused on every path.
+    /// A trusted core without NORMAL is admitted with a warning and draws
+    /// with the renderer's default normal.
+    #[test]
+    fn a_trusted_splat_glb_refuses_what_its_triangles_would_read_past() {
+        let cards = |edit: fn(&mut serde_json::Value), extra: fn(&mut serde_json::Value)| {
+            cards_glb(
+                true,
+                |_| {},
+                move |document| {
+                    add_core(document, 160, true, edit);
+                    extra(document);
+                },
+            )
+        };
+        // The core made an ordinary triangle primitive beside the cards.
+        let ordinary = |document: &mut serde_json::Value| {
+            document["meshes"][0]["primitives"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("extras");
+        };
+        let beside = import_trusted(&cards(|_| {}, ordinary));
+        assert!(beside.assets.is_some(), "{:?}", beside.diagnostics);
+        assert!(beside
+            .diagnostics
+            .iter()
+            .any(|d| !d.is_error() && d.code == ImportCode::UnsupportedFeature));
+        let short = import_trusted(&cards(
+            |_| {},
+            |document| {
+                document["meshes"][0]["primitives"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("extras");
+                document["accessors"][9]["count"] = serde_json::json!(2);
+            },
+        ));
+        assert!(short.assets.is_none());
+        assert!(short
+            .diagnostics
+            .iter()
+            .any(|d| d.code == ImportCode::AttributeLengthMismatch));
+
+        let without_normals = import_trusted(&cards(
+            |attributes| {
+                attributes.as_object_mut().unwrap().remove("NORMAL");
+            },
+            |_| {},
+        ));
+        assert!(
+            without_normals.assets.is_some(),
+            "{:?}",
+            without_normals.diagnostics
+        );
+        assert!(without_normals
+            .diagnostics
+            .iter()
+            .any(|d| !d.is_error() && d.message.contains("NORMAL")));
     }
 
     /// A core without its normals or colours, with attributes of another

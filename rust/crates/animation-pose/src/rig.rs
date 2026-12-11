@@ -76,6 +76,11 @@ pub fn decode_clips<'a>(
                 continue;
             };
             let times: Vec<f32> = times.collect();
+            let interpolation = match channel.sampler().interpolation() {
+                Interpolation::Step => Interp::Step,
+                Interpolation::Linear => Interp::Linear,
+                Interpolation::CubicSpline => Interp::CubicSpline,
+            };
             let (path, values): (Path, Vec<f32>) = match reader.read_outputs() {
                 Some(ReadOutputs::Translations(values)) => {
                     (Path::Translation, values.flatten().collect())
@@ -89,15 +94,23 @@ pub fn decode_clips<'a>(
             if channel.target().property() == Property::MorphTargetWeights {
                 continue;
             }
+            // Sampling reads each key's values, so a channel with no keys or
+            // fewer values than its keys need is left out: two compares, not
+            // a check of each key (a trusted import only warns of these).
+            let width = if path == Path::Rotation { 4 } else { 3 };
+            let parts = if interpolation == Interp::CubicSpline {
+                3
+            } else {
+                1
+            };
+            if times.is_empty() || values.len() < times.len() * width * parts {
+                continue;
+            }
             duration = duration.max(times.last().copied().unwrap_or(0.0));
             channels.push(Channel {
                 node: channel.target().node().index(),
                 path,
-                interpolation: match channel.sampler().interpolation() {
-                    Interpolation::Step => Interp::Step,
-                    Interpolation::Linear => Interp::Linear,
-                    Interpolation::CubicSpline => Interp::CubicSpline,
-                },
+                interpolation,
                 times,
                 values,
             });
@@ -472,7 +485,7 @@ fn moves(channel: &Channel) -> bool {
     let cubic = channel.interpolation == Interp::CubicSpline;
     let stride = if cubic { 9 } else { 3 };
     let first = channel.values.get(if cubic { 3..6 } else { 0..3 });
-    channel.values.chunks(stride).any(|key| {
+    channel.values.chunks_exact(stride).any(|key| {
         let (value, tangents) = if cubic {
             (&key[3..6], [&key[0..3], &key[6..9]])
         } else {
@@ -560,6 +573,84 @@ pub fn posed_joints(rig: &[Option<usize>], pose: &[Mat4], world: Mat4) -> Vec<Po
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-node GLB whose clip has a good translation channel, a rotation
+    /// channel with fewer values than its keys and, with `empty_keys`, a scale
+    /// channel with no keys: what a trusted import only warns of.
+    fn uneven_clip_glb(empty_keys: bool) -> Vec<u8> {
+        let mut bin = Vec::new();
+        for value in [
+            0.0f32, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        let json = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"root"}],
+            "buffers":[{"byteLength":48}],
+            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24},{"buffer":0,"byteOffset":32,"byteLength":16}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+                {"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"},
+                {"bufferView":0,"componentType":5126,"count":0,"type":"SCALAR"},
+                {"bufferView":2,"componentType":5126,"count":1,"type":"VEC4"}],
+            "animations":[{"name":"uneven","samplers":[{"input":0,"output":1},{"input":2,"output":1},{"input":0,"output":3}],
+                "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},
+                    {"sampler":2,"target":{"node":0,"path":"rotation"}},
+                    {"sampler":1,"target":{"node":0,"path":"scale"}}]}]}"#;
+        let json = if empty_keys {
+            json.to_owned()
+        } else {
+            json.replace(
+                r#",
+                    {"sampler":1,"target":{"node":0,"path":"scale"}}"#,
+                "",
+            )
+        };
+        let mut json = json.into_bytes();
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let total = 12 + 8 + json.len() + 8 + bin.len();
+        let mut glb = Vec::new();
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    /// Sampling reads each key's values, so decoding leaves out a channel
+    /// with no keys or too few values, and what is left samples at any time.
+    #[test]
+    fn a_channel_with_too_few_values_is_left_out() {
+        check_uneven_clip(&uneven_clip_glb(false));
+    }
+
+    /// gltf 1.4.1 reads a zero-count accessor as no items in release, but its
+    /// own overflow check panics on one in a debug build, so this runs in
+    /// release only (`cargo test --release`).
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn a_channel_with_no_keys_is_left_out() {
+        check_uneven_clip(&uneven_clip_glb(true));
+    }
+
+    fn check_uneven_clip(glb: &[u8]) {
+        let rig = Rig::decode_trusted(glb).unwrap();
+        let clip = &rig.clips[0];
+        assert_eq!(clip.channels.len(), 1);
+        assert_eq!(clip.channels[0].path, Path::Translation);
+        assert_eq!(clip.duration, 1.0);
+        for time in [-1.0, 0.0, 0.5, 1.0, 9.0, f32::NAN, f32::INFINITY] {
+            let value = clip.channels[0].sample_vec3(time);
+            assert!(value.is_finite(), "{time}: {value}");
+        }
+        let locals = crate::clip::sample_locals(&rig, &rig.clips, &[(0, 1.0, f32::NAN)]);
+        assert!(locals[0].translation.is_finite());
+    }
 
     fn node(name: &str) -> RigNode {
         RigNode {
