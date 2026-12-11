@@ -305,17 +305,9 @@ fn a_plate_rebuilds_after_its_material_and_atlas_are_released() {
             id: "sprite/ghost".to_owned(),
         },
     ]);
-    // The texture's bytes are read again on every rebuild, so it stays.
-    assert!(harness
-        .world
-        .clone()
-        .apply(RenderFrameDiff {
-            publication: None,
-            ops: vec![RenderDiff::ReleaseTexture {
-                id: "texture/ghost-sheet".to_owned(),
-            }],
-        })
-        .is_err());
+    // The texture's bytes are read again on every rebuild; it is not
+    // released here. Released, a rebuild fails and the plate keeps its last
+    // capture.
 
     let mut fewer = descriptor(4);
     ghost(

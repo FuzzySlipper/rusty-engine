@@ -423,7 +423,25 @@ and `Layer`. The Engine retains each object's last fact.
 Either call may list parents and children in any order; the Engine checks the
 hierarchy against the state after the whole batch and creates parents first.
 A removed object's children must be removed or moved in the same batch. A
-refused call changes nothing. Changing an appearance in place, such as its
+refused call changes nothing.
+
+A name the Engine does not hold when a change is projected is not refused.
+The renderer draws a fallback, and the call's names go to the diagnostics as
+one `CSHARP_APPEARANCE_MISSING_REFERENCE` warning:
+- a texture a material, sprite atlas or parts-rig page names samples white;
+- a material a mesh slot or override names draws the lit fallback;
+- a sprite naming an undefined atlas draws a white quad;
+- a mesh or rig that is not defined draws nothing until it is;
+- a fact naming an appearance the catalog does not hold leaves a new object
+  out and a retained one as it was.
+
+Names are looked up in the state after the whole change, so the order of
+definitions within a call does not matter. A Deferred texture or mesh counts
+as held from the call that opens it. Releasing a resource, material, mesh,
+atlas, rig or appearance that something still uses is still refused, with the
+matching `*_IN_USE` code.
+
+Changing an appearance in place, such as its
 materials or sprite frame, updates the objects showing it without republishing
 them. `EntityGraphicsProjection` also accepts an optional parent `EntityId`.
 

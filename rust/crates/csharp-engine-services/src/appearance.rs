@@ -2303,6 +2303,23 @@ impl RuntimeAppearanceBridge {
 
     pub(crate) fn commit(&mut self, call: RuntimeAppearanceCall) {
         self.state = call.state;
+        // What the call's projections named and did not hold draws the
+        // renderer's fallback. The state is kept even when settlement
+        // failed, so its notes are reported with it; a refused projection
+        // dropped its own.
+        let missing = self.state.projector.take_missing_references();
+        if let (false, Some(sink)) = (missing.is_empty(), self.diagnostics_sink.as_ref()) {
+            // One event per call, since a warning is a flushed write.
+            let names = missing.iter().map(ToString::to_string).collect::<Vec<_>>();
+            // A warning must not fail the call it describes.
+            let _ = sink.publish(runtime_diagnostics::RuntimeDiagnosticEvent::new(
+                runtime_diagnostics::RuntimeDiagnosticSeverity::Warning,
+                runtime_diagnostics::RuntimeDiagnosticDisposition::Accepted,
+                "appearance",
+                "CSHARP_APPEARANCE_MISSING_REFERENCE",
+                names.join("; "),
+            ));
+        }
     }
 
     /// Ends the open call, keeping its state.
@@ -16214,6 +16231,38 @@ fn shade(surface: Surface) -> vec4<f32> {
                 "{kind:?}: disposing 16,000 took {large:?}, 1,000 took {small:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_call_naming_an_undefined_material_draws_its_fallback_and_warns() {
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        let mut bridge =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        bridge.bind_diagnostics_sink(sink.clone());
+        bridge.begin_call();
+        let projector = &mut bridge.staged_mut().unwrap().state.projector;
+        let mut textured = render_material(
+            "material/textured".to_owned(),
+            NativeColor {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            },
+        );
+        textured.texture = Some("texture/absent".to_owned());
+        projector.resources_mut().materials.push(textured);
+        projector.reconcile().expect("not refused");
+        bridge.end_call();
+        let warnings: Vec<_> = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_APPEARANCE_MISSING_REFERENCE")
+            .map(|event| event.message().to_owned())
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("texture/absent") && warnings[0].contains("white"));
     }
 
     #[test]

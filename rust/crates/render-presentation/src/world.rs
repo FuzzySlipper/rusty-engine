@@ -210,9 +210,13 @@ impl RetainedGraphics {
         });
     }
 
-    /// Refuse to release a resource something retained still names.
+    /// A resource something retained still names is released, and what
+    /// names it draws the renderer's fallback: white for a texture or an
+    /// atlas, the lit fallback for a material, nothing for a mesh or rig
+    /// until it is defined again. A shader is still refused: a material
+    /// defined while it is released is an apply issue.
     fn release_unused(&self, kind: Resource, id: &str) -> Result<(), PresentationWorldError> {
-        if self.users[kind as usize].contains_key(id) {
+        if matches!(kind, Resource::Shader) && self.users[kind as usize].contains_key(id) {
             return Err(PresentationWorldError::ReferencedResource(id.to_owned()));
         }
         Ok(())
@@ -2305,7 +2309,7 @@ mod tests {
     }
 
     #[test]
-    fn static_mesh_release_requires_an_unused_live_asset_and_preserves_frozen_capture() {
+    fn static_mesh_release_preserves_frozen_capture() {
         let mut world = PresentationWorld::default();
         let asset = static_mesh("mesh/frozen-capture");
         let handle = RenderHandle::new(41);
@@ -2335,12 +2339,6 @@ mod tests {
             .iter()
             .any(|operation| matches!(operation, RenderDiff::DefineStaticMesh { asset } if asset.asset == "mesh/frozen-capture")));
 
-        assert!(matches!(
-            world.apply(frame(vec![RenderDiff::ReleaseStaticMesh {
-                asset: asset.asset.clone(),
-            }])),
-            Err(PresentationWorldError::ReferencedResource(_))
-        ));
         world
             .apply(frame(vec![RenderDiff::Destroy { handle }]))
             .unwrap();
@@ -2479,9 +2477,10 @@ mod tests {
     }
 
     #[test]
-    fn a_resource_is_released_once_its_last_user_is_gone() {
-        let referenced =
-            |result| matches!(result, Err(PresentationWorldError::ReferencedResource(_)));
+    fn a_resource_is_counted_named_until_its_last_user_is_gone() {
+        let named = |world: &PresentationWorld, kind: Resource, id: &str| {
+            world.retained.users[kind as usize].contains_key(id)
+        };
         let mut world = PresentationWorld::default();
         let mut mesh_two = static_mesh("mesh/two");
         mesh_two.material_slots[0].material = "material/plain".to_owned();
@@ -2510,18 +2509,18 @@ mod tests {
             .unwrap();
         // Shared: the texture through a material, the material through a
         // mesh's slots, the mesh through two nodes.
-        for op in [
-            release_texture("texture/a"),
-            release_material("material/plain"),
-            release_mesh("mesh/one"),
-            release_material("material/override"),
-            release_texture("texture/b"),
+        for (kind, id) in [
+            (Resource::Texture, "texture/a"),
+            (Resource::Material, "material/plain"),
+            (Resource::StaticMesh, "mesh/one"),
+            (Resource::Material, "material/override"),
+            (Resource::Texture, "texture/b"),
         ] {
-            assert!(referenced(try_apply(&mut world, op)));
+            assert!(named(&world, kind, id));
         }
         // Destroying the group takes node 2; node 3 still uses the mesh.
         try_apply(&mut world, destroy(1)).unwrap();
-        assert!(referenced(try_apply(&mut world, release_mesh("mesh/one"))));
+        assert!(named(&world, Resource::StaticMesh, "mesh/one"));
 
         // Replacing node 3 lets go of its mesh and override material.
         try_apply(&mut world, mesh_instance(3, None, "mesh/two", &[])).unwrap();
@@ -2536,14 +2535,8 @@ mod tests {
         )
         .unwrap();
         try_apply(&mut world, release_texture("texture/a")).unwrap();
-        assert!(referenced(try_apply(
-            &mut world,
-            release_texture("texture/b")
-        )));
-        assert!(referenced(try_apply(
-            &mut world,
-            release_material("material/plain")
-        )));
+        assert!(named(&world, Resource::Texture, "texture/b"));
+        assert!(named(&world, Resource::Material, "material/plain"));
 
         // The survivor still names what it was created with.
         let snapshot = world.snapshot().frame;
@@ -2695,11 +2688,8 @@ mod tests {
         try_apply(&mut world, destroy(7)).unwrap();
         try_apply(&mut world, release_mesh("mesh/one")).unwrap();
         try_apply(&mut world, release_material("material/plain")).unwrap();
-        // Building the plate again reads the texture's bytes.
-        assert!(matches!(
-            try_apply(&mut world, release_texture("texture/a")),
-            Err(PresentationWorldError::ReferencedResource(_))
-        ));
+        // Building the plate again reads the texture's bytes, so it counts.
+        assert!(world.retained.users[Resource::Texture as usize].contains_key("texture/a"));
         world
             .apply_presentation(ghost(GhostPlateProjectionOp::Destroy { handle }))
             .unwrap();

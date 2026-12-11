@@ -14,9 +14,9 @@ use render_model::{
 use serde::Deserialize;
 
 use crate::appearance::{
-    append_deformation, append_material_parameters, append_node_updates,
-    check_appearance_references, create_node, light_kind, requires_recreate, resource_diffs,
-    update_resources, NodeUpdate, NodeValues, ResourceSnapshot, ResourceUpdate,
+    append_deformation, append_material_parameters, append_node_updates, create_node, light_kind,
+    note_appearance_references, requires_recreate, resource_diffs, update_resources,
+    MissingReference, NodeUpdate, NodeValues, ResourceSnapshot, ResourceUpdate,
 };
 use crate::{
     Appearance, AppearanceProjectionError, AppearanceResources, HandleAllocationError,
@@ -140,6 +140,9 @@ pub struct RuntimeAppearanceProjector {
     dirty_appearances: BTreeSet<String>,
     /// Objects given a new renderer handle since the caller last took them.
     created: BTreeSet<u64>,
+    /// Names projections made that it does not hold, since the caller last
+    /// took them.
+    missing: Vec<MissingReference>,
 }
 
 impl RuntimeAppearanceProjector {
@@ -157,6 +160,7 @@ impl RuntimeAppearanceProjector {
             resources_dirty: true,
             dirty_appearances: BTreeSet::new(),
             created: BTreeSet::new(),
+            missing: Vec::new(),
         }
     }
 
@@ -274,6 +278,12 @@ impl RuntimeAppearanceProjector {
 
     /// The objects created or recreated, each with a new renderer handle,
     /// since the last call.
+    /// The names projected since the last call that the projection does
+    /// not hold, each drawn with the renderer's fallback.
+    pub fn take_missing_references(&mut self) -> Vec<MissingReference> {
+        std::mem::take(&mut self.missing)
+    }
+
     pub fn take_created_objects(&mut self) -> BTreeSet<u64> {
         std::mem::take(&mut self.created)
     }
@@ -319,14 +329,14 @@ impl RuntimeAppearanceProjector {
         light_facts: &[RuntimeLightFact],
         light_removals: &[u64],
     ) -> Result<RenderFrameDiff, AppearanceProjectionError> {
-        let update = if self.resources_dirty {
-            Some(update_resources(
+        let noted = self.missing.len();
+        let update = self.resources_dirty.then(|| {
+            update_resources(
                 &self.catalog.resources,
                 &mut self.resources,
-            )?)
-        } else {
-            None
-        };
+                &mut self.missing,
+            )
+        });
         match self.project_changes(
             facts,
             removals,
@@ -345,6 +355,8 @@ impl RuntimeAppearanceProjector {
                 if let Some(update) = update {
                     update.undo(&mut self.resources);
                 }
+                // A refused projection drew nothing.
+                self.missing.truncate(noted);
                 Err(error)
             }
         }
@@ -376,6 +388,8 @@ impl RuntimeAppearanceProjector {
         for fact in facts {
             let id = fact.object_id;
             let Some(appearance) = self.catalog.appearances.get(fact.appearance) else {
+                // Left out: a retained object stays as it was.
+                changes.remove(&id);
                 unknown.insert(id, fact.appearance);
                 continue;
             };
@@ -399,24 +413,29 @@ impl RuntimeAppearanceProjector {
             }
             changes.insert(id, Change::Put(next));
         }
-        if let Some((&id, &appearance)) = unknown.first_key_value() {
-            return Err(AppearanceProjectionError::UnknownAppearance {
-                id,
-                appearance: appearance.to_owned(),
-            });
-        }
+        self.missing
+            .extend(
+                unknown
+                    .into_iter()
+                    .map(|(object, appearance)| MissingReference::Appearance {
+                        object,
+                        appearance: appearance.to_owned(),
+                    }),
+            );
         for identity in &self.dirty_appearances {
             for id in self.users.get(identity).into_iter().flatten() {
                 if changes.contains_key(id) {
                     continue;
                 }
                 let previous = &objects[id];
-                let appearance = self.catalog.appearances.get(identity).ok_or_else(|| {
-                    AppearanceProjectionError::UnknownAppearance {
-                        id: *id,
+                let Some(appearance) = self.catalog.appearances.get(identity) else {
+                    // It keeps what it showed.
+                    self.missing.push(MissingReference::Appearance {
+                        object: *id,
                         appearance: identity.clone(),
-                    }
-                })?;
+                    });
+                    continue;
+                };
                 if *appearance != previous.appearance {
                     changes.insert(
                         *id,
@@ -476,7 +495,12 @@ impl RuntimeAppearanceProjector {
                             || previous.appearance != *next.appearance
                     });
                     if appearance_changed {
-                        check_appearance_references(id, next.appearance, resources)?;
+                        note_appearance_references(
+                            id,
+                            next.appearance,
+                            resources,
+                            &mut self.missing,
+                        );
                     }
                     if let Some(parent) = next.parent {
                         if next_parent(parent).is_none() {
@@ -1014,42 +1038,30 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_resource_update_leaves_the_retained_resources_and_their_users() {
-        let unresolved = || textured("material/z-unresolved", "texture/absent");
-        // A texture no one uses yet: the refused update's uses are taken
-        // back, so none is left counted against it.
+    fn a_missing_texture_is_noted_and_the_material_is_still_defined() {
         let mut projector = RuntimeAppearanceProjector::new(RuntimeAppearanceCatalog::default());
         projector
             .resources_mut()
-            .textures
-            .push(texture("texture/new"));
-        projector.reconcile().expect("a texture");
-        let resources = projector.resources_mut();
-        resources
             .materials
-            .push(textured("material/a-valid", "texture/new"));
-        resources.materials.push(unresolved());
+            .push(textured("material/unresolved", "texture/absent"));
+        let ops = projector
+            .reconcile()
+            .expect("a material naming nothing")
+            .ops;
+        assert!(ops.iter().any(|op| matches!(op,
+            RenderDiff::DefineMaterial { material } if material.id == "material/unresolved")));
         assert_eq!(
-            projector.reconcile(),
-            Err(AppearanceProjectionError::MissingTexture {
-                owner: "material/z-unresolved".to_owned(),
+            projector.take_missing_references(),
+            [MissingReference::Texture {
+                owner: "material/unresolved".to_owned(),
                 texture: "texture/absent".to_owned(),
-            })
-        );
-        let resources = projector.resources_mut();
-        resources.materials.remove("material/a-valid");
-        resources.materials.remove("material/z-unresolved");
-        resources.textures.remove("texture/new");
-        assert_eq!(
-            projector
-                .reconcile()
-                .expect("an unused texture released")
-                .ops,
-            [RenderDiff::ReleaseTexture {
-                id: "texture/new".to_owned()
             }]
         );
+        // Reported once: nothing changed since.
+        assert!(projector.reconcile().unwrap().ops.is_empty());
+        assert!(projector.take_missing_references().is_empty());
 
+        // A texture removed while named is released, and noted.
         let mut projector = RuntimeAppearanceProjector::new(RuntimeAppearanceCatalog::default());
         projector
             .resources_mut()
@@ -1060,60 +1072,18 @@ mod tests {
             .materials
             .push(textured("material/holder", "texture/held"));
         projector.reconcile().expect("a texture and its material");
-
-        // A new material and the removal of the texture it names are
-        // refused together.
-        let resources = projector.resources_mut();
-        resources
-            .materials
-            .push(textured("material/a-valid", "texture/held"));
-        resources.materials.push(unresolved());
-        resources.textures.remove("texture/held");
-        assert!(matches!(
-            projector.reconcile(),
-            Err(AppearanceProjectionError::MissingTexture { .. })
-        ));
-
-        // Without the new materials, the texture's retained user still
-        // refuses its removal.
-        let resources = projector.resources_mut();
-        resources.materials.remove("material/a-valid");
-        resources.materials.remove("material/z-unresolved");
+        projector.resources_mut().textures.remove("texture/held");
         assert_eq!(
-            projector.reconcile(),
-            Err(AppearanceProjectionError::MissingTexture {
-                owner: "material/holder".to_owned(),
+            projector.reconcile().expect("released while named").ops,
+            [RenderDiff::ReleaseTexture {
+                id: "texture/held".to_owned()
+            }]
+        );
+        assert_eq!(
+            projector.take_missing_references(),
+            [MissingReference::RemovedTexture {
                 texture: "texture/held".to_owned(),
-            })
-        );
-        projector
-            .resources_mut()
-            .textures
-            .push(texture("texture/held"));
-        assert!(
-            projector
-                .reconcile()
-                .expect("nothing changed")
-                .ops
-                .is_empty(),
-            "the refused changes were never projected"
-        );
-
-        // Released together, the user goes first.
-        let resources = projector.resources_mut();
-        resources.materials.remove("material/holder");
-        resources.textures.remove("texture/held");
-        let ops = projector.reconcile().expect("both released").ops;
-        assert_eq!(
-            ops,
-            [
-                RenderDiff::ReleaseMaterial {
-                    id: "material/holder".to_owned()
-                },
-                RenderDiff::ReleaseTexture {
-                    id: "texture/held".to_owned()
-                },
-            ]
+            }]
         );
     }
 
@@ -1510,14 +1480,6 @@ mod tests {
         projector.apply(&[fact(1), fact(2)], &[]).unwrap();
         let handle = projector.object_handle(1).unwrap();
 
-        let unknown = RuntimeAppearanceFact {
-            appearance: "appearance/missing",
-            ..moved(2, 1.0)
-        };
-        assert!(matches!(
-            projector.apply(&[moved(1, 5.0), unknown], &[]),
-            Err(AppearanceProjectionError::UnknownAppearance { id: 2, .. })
-        ));
         assert!(matches!(
             projector.apply(&[moved(1, 5.0), child(2, 99)], &[]),
             Err(AppearanceProjectionError::MissingParent { id: 2, parent: 99 })
@@ -1531,6 +1493,28 @@ mod tests {
             .apply(&[fact(1), fact(2)], &[])
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn an_unknown_appearance_is_noted_and_the_batch_goes_on() {
+        let mut projector = projector();
+        projector.apply(&[fact(1), fact(2)], &[]).unwrap();
+        let unknown = RuntimeAppearanceFact {
+            appearance: "appearance/missing",
+            ..moved(2, 1.0)
+        };
+        let frame = projector
+            .apply(&[moved(1, 5.0), unknown, moved(3, 1.0)], &[])
+            .unwrap();
+        assert_eq!(kinds(&frame), ["update", "create"]);
+        assert_eq!(projector.object_appearance(2), fact(2).appearance.into());
+        assert_eq!(
+            projector.take_missing_references(),
+            [MissingReference::Appearance {
+                object: 2,
+                appearance: "appearance/missing".to_owned(),
+            }]
+        );
     }
 
     /// An object named twice takes its last fact, even one equal to the
@@ -1559,10 +1543,18 @@ mod tests {
             .apply(&[unknown(), moved(1, 2.0)], &[])
             .unwrap()
             .is_empty());
-        assert!(matches!(
-            projector.apply(&[moved(1, 2.0), unknown()], &[]),
-            Err(AppearanceProjectionError::UnknownAppearance { id: 1, .. })
-        ));
+        // A last fact naming an unknown appearance leaves the object as it was.
+        assert!(projector
+            .apply(&[moved(1, 3.0), unknown()], &[])
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            projector.take_missing_references(),
+            [MissingReference::Appearance {
+                object: 1,
+                appearance: "appearance/absent".to_owned(),
+            }]
+        );
         assert!(projector.apply(&[moved(1, 2.0)], &[1]).unwrap().is_empty());
         assert_eq!(projector.object_handle(1), Some(handle));
 

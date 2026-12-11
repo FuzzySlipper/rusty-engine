@@ -151,21 +151,19 @@ impl AppearanceResources {
     }
 }
 
-/// Brings `retained` up to the catalog's changed entries, checking the
-/// references to and from each. The work follows the changes, not the
-/// catalog. On failure `retained` is as it was.
+/// Brings `retained` up to the catalog's changed entries, noting in
+/// `missing` the references to and from each that name nothing. The work
+/// follows the changes, not the catalog.
 pub(crate) fn update_resources(
     input: &AppearanceResources,
     retained: &mut ResourceSnapshot,
-) -> Result<ResourceUpdate, AppearanceProjectionError> {
+    missing: &mut Vec<MissingReference>,
+) -> ResourceUpdate {
     let mut update = ResourceUpdate::default();
     apply_changes(input, retained, &mut update);
     update.count_references(retained, true);
-    if let Err(error) = check_references(&update, retained) {
-        update.undo(retained);
-        return Err(error);
-    }
-    Ok(update)
+    check_references(&update, retained, missing);
+    update
 }
 
 fn apply_changes(
@@ -396,127 +394,97 @@ fn redefined<T>(
         .collect()
 }
 
-/// Every changed entry's references resolve, and no removed texture or
-/// material is still named.
+/// Notes each changed entry's reference that names nothing, and each removed
+/// texture or material something still names. Each is drawn with the
+/// renderer's fallback.
 fn check_references(
     update: &ResourceUpdate,
     retained: &ResourceSnapshot,
-) -> Result<(), AppearanceProjectionError> {
+    missing: &mut Vec<MissingReference>,
+) {
+    let mut texture = |owner: &str, texture: &str| {
+        if !retained.textures.contains_key(texture) {
+            missing.push(MissingReference::Texture {
+                owner: owner.to_owned(),
+                texture: texture.to_owned(),
+            });
+        }
+    };
     for (id, _) in &update.materials {
-        if let Some(texture) = retained
+        if let Some(name) = retained
             .materials
             .get(id)
             .and_then(|material| material.texture.as_ref())
-            .filter(|texture| !retained.textures.contains_key(*texture))
         {
-            return Err(AppearanceProjectionError::MissingTexture {
-                owner: id.clone(),
-                texture: texture.clone(),
-            });
+            texture(id, name);
         }
     }
     for (id, _) in &update.atlases {
-        if let Some(atlas) = retained
-            .atlases
-            .get(id)
-            .filter(|atlas| !retained.textures.contains_key(&atlas.texture))
-        {
-            return Err(AppearanceProjectionError::MissingTexture {
-                owner: id.clone(),
-                texture: atlas.texture.clone(),
-            });
+        if let Some(atlas) = retained.atlases.get(id) {
+            texture(id, &atlas.texture);
         }
     }
     for (id, _) in &update.parts_rigs {
-        if let Some(texture) = retained.parts_rigs.get(id).and_then(|rig| {
-            rig.pages
-                .iter()
-                .find(|page| !retained.textures.contains_key(&page.texture))
-        }) {
-            return Err(AppearanceProjectionError::MissingTexture {
-                owner: id.clone(),
-                texture: texture.texture.clone(),
-            });
+        for page in retained
+            .parts_rigs
+            .get(id)
+            .into_iter()
+            .flat_map(|rig| &rig.pages)
+        {
+            texture(id, &page.texture);
         }
     }
     for (id, _) in &update.textures {
         if !retained.textures.contains_key(id) && retained.texture_users.contains_key(id) {
-            // Refused, so the owner is found the slow way.
-            let owner = retained
-                .materials
-                .values()
-                .find(|material| material.texture.as_ref() == Some(id))
-                .map(|material| material.id.clone())
-                .or_else(|| {
-                    retained
-                        .atlases
-                        .values()
-                        .find(|atlas| &atlas.texture == id)
-                        .map(|atlas| atlas.id.clone())
-                })
-                .or_else(|| {
-                    retained
-                        .parts_rigs
-                        .values()
-                        .find(|rig| rig.pages.iter().any(|page| &page.texture == id))
-                        .map(|rig| rig.id.clone())
-                })
-                .unwrap_or_default();
-            return Err(AppearanceProjectionError::MissingTexture {
-                owner,
+            missing.push(MissingReference::RemovedTexture {
                 texture: id.clone(),
             });
         }
     }
     for (id, _) in &update.static_meshes {
         if let Some(mesh) = retained.static_meshes.get(id) {
-            validate_material_references(&mesh.asset, &mesh.material_slots, &retained.materials)?;
+            note_material_references(
+                &mesh.asset,
+                &mesh.material_slots,
+                &retained.materials,
+                missing,
+            );
         }
     }
     for (id, _) in &update.animated_meshes {
         if let Some(mesh) = retained.animated_meshes.get(id) {
-            validate_material_references(&mesh.asset, &mesh.material_slots, &retained.materials)?;
+            note_material_references(
+                &mesh.asset,
+                &mesh.material_slots,
+                &retained.materials,
+                missing,
+            );
         }
     }
     for (id, _) in &update.materials {
         if !retained.materials.contains_key(id) && retained.material_users.contains_key(id) {
-            let owner = retained
-                .static_meshes
-                .values()
-                .map(|mesh| (&mesh.asset, &mesh.material_slots))
-                .chain(
-                    retained
-                        .animated_meshes
-                        .values()
-                        .map(|mesh| (&mesh.asset, &mesh.material_slots)),
-                )
-                .find(|(_, slots)| slots.iter().any(|slot| &slot.material == id))
-                .map(|(asset, _)| asset.clone())
-                .unwrap_or_default();
-            return Err(AppearanceProjectionError::MissingMaterial {
-                owner,
+            missing.push(MissingReference::RemovedMaterial {
                 material: id.clone(),
             });
         }
     }
-    Ok(())
 }
 
-fn validate_material_references(
+fn note_material_references(
     owner: &str,
     slots: &[MeshMaterialSlot],
     materials: &BTreeMap<String, RenderMaterialDescriptor>,
-) -> Result<(), AppearanceProjectionError> {
-    if let Some(slot) = slots
-        .iter()
-        .find(|slot| !materials.contains_key(&slot.material))
-    {
-        return Err(AppearanceProjectionError::MissingMaterial {
-            owner: owner.to_string(),
-            material: slot.material.clone(),
-        });
-    }
-    Ok(())
+    missing: &mut Vec<MissingReference>,
+) {
+    missing.extend(
+        slots
+            .iter()
+            .filter(|slot| !materials.contains_key(&slot.material))
+            .map(|slot| MissingReference::Material {
+                owner: owner.to_owned(),
+                material: slot.material.clone(),
+            }),
+    );
 }
 
 /// The renderer-facing values of one retained object.
@@ -529,41 +497,49 @@ pub(crate) struct NodeValues<'a> {
     pub(crate) shadow_casting: ShadowCasting,
 }
 
-/// An appearance's resources are retained: its mesh or atlas and the
-/// materials its overrides name. Its values were validated where the
-/// services admitted them.
-pub(crate) fn check_appearance_references(
+/// Notes an appearance's resources that are not retained: its mesh, atlas
+/// or rig, and the materials its overrides name. Its values were validated
+/// where the services admitted them.
+pub(crate) fn note_appearance_references(
     id: u64,
     appearance: &Appearance,
     resources: &ResourceSnapshot,
-) -> Result<(), AppearanceProjectionError> {
+    missing: &mut Vec<MissingReference>,
+) {
+    let mut resource = |kind: ResourceKind, asset: &str, held: bool| {
+        if !held {
+            missing.push(MissingReference::Resource {
+                object: id,
+                kind,
+                asset: asset.to_owned(),
+            });
+        }
+    };
     match appearance {
-        Appearance::Primitive { .. } => Ok(()),
+        Appearance::Primitive { .. } => {}
         Appearance::StaticMesh {
             asset,
             material_overrides,
             ..
         } => {
-            if !resources.static_meshes.contains_key(asset) {
-                return Err(AppearanceProjectionError::MissingStaticMesh {
-                    id,
-                    asset: asset.clone(),
-                });
-            }
-            validate_material_references(asset, material_overrides, &resources.materials)
+            resource(
+                ResourceKind::StaticMesh,
+                asset,
+                resources.static_meshes.contains_key(asset),
+            );
+            note_material_references(asset, material_overrides, &resources.materials, missing);
         }
         Appearance::AnimatedMesh {
             asset,
             material_overrides,
             ..
         } => {
-            if !resources.animated_meshes.contains_key(asset) {
-                return Err(AppearanceProjectionError::MissingAnimatedMesh {
-                    id,
-                    asset: asset.clone(),
-                });
-            }
-            validate_material_references(asset, material_overrides, &resources.materials)
+            resource(
+                ResourceKind::AnimatedMesh,
+                asset,
+                resources.animated_meshes.contains_key(asset),
+            );
+            note_material_references(asset, material_overrides, &resources.materials, missing);
         }
         Appearance::Sprite {
             sprite: SpriteInstanceDescriptor { asset, .. },
@@ -574,27 +550,19 @@ pub(crate) fn check_appearance_references(
                     sprite: SpriteInstanceDescriptor { asset, .. },
                     ..
                 },
-        } => {
-            if !resources.atlases.contains_key(asset) {
-                return Err(AppearanceProjectionError::MissingSpriteAtlas {
-                    id,
-                    asset: asset.clone(),
-                });
-            }
-            Ok(())
-        }
+        } => resource(
+            ResourceKind::SpriteAtlas,
+            asset,
+            resources.atlases.contains_key(asset),
+        ),
         Appearance::PartsRig { rig } => {
-            if let Some(view) = rig
-                .views
-                .iter()
-                .find(|view| !resources.parts_rigs.contains_key(&view.asset))
-            {
-                return Err(AppearanceProjectionError::MissingPartsRig {
-                    id,
-                    asset: view.asset.clone(),
-                });
+            for view in &rig.views {
+                resource(
+                    ResourceKind::PartsRig,
+                    &view.asset,
+                    resources.parts_rigs.contains_key(&view.asset),
+                );
             }
-            Ok(())
         }
     }
 }
@@ -1119,20 +1087,88 @@ fn append_sprite_updates(
     }
 }
 
+/// A name a publication made that the projection does not hold. The
+/// publication goes on, and the renderer draws its fallback; the caller
+/// reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MissingReference {
+    /// A material, sprite atlas or parts-rig page names a texture that is
+    /// not defined: it samples white.
+    Texture { owner: String, texture: String },
+    /// A texture was removed while something still names it: what names
+    /// it samples white.
+    RemovedTexture { texture: String },
+    /// A mesh's slot or an object's override names a material that is not
+    /// defined: that part draws the lit fallback.
+    Material { owner: String, material: String },
+    /// A material was removed while a mesh still names it: those parts draw
+    /// the lit fallback.
+    RemovedMaterial { material: String },
+    /// An object names a resource that is not defined. A sprite draws a
+    /// white quad; a mesh or rig draws nothing until it is defined.
+    Resource {
+        object: u64,
+        kind: ResourceKind,
+        asset: String,
+    },
+    /// An object names an appearance the catalog does not hold: a new
+    /// object is left out, and a retained one keeps what it showed.
+    Appearance { object: u64, appearance: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceKind {
+    StaticMesh,
+    AnimatedMesh,
+    SpriteAtlas,
+    PartsRig,
+}
+
+impl std::fmt::Display for MissingReference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Texture { owner, texture } => write!(
+                f,
+                "'{owner}' names texture '{texture}', which is not defined; it samples white"
+            ),
+            Self::RemovedTexture { texture } => write!(
+                f,
+                "texture '{texture}' was removed while still named; what names it samples white"
+            ),
+            Self::Material { owner, material } => write!(
+                f,
+                "'{owner}' names material '{material}', which is not defined; it draws the lit fallback"
+            ),
+            Self::RemovedMaterial { material } => write!(
+                f,
+                "material '{material}' was removed while still named; what names it draws the lit fallback"
+            ),
+            Self::Resource {
+                object,
+                kind: ResourceKind::SpriteAtlas,
+                asset,
+            } => write!(
+                f,
+                "object {object} names sprite atlas '{asset}', which is not defined; it draws a white quad"
+            ),
+            Self::Resource {
+                object,
+                kind,
+                asset,
+            } => write!(
+                f,
+                "object {object} names {kind:?} '{asset}', which is not defined; it draws nothing until it is"
+            ),
+            Self::Appearance { object, appearance } => write!(
+                f,
+                "object {object} names appearance '{appearance}', which the catalog does not hold; a new object is left out and a retained one keeps what it showed"
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppearanceProjectionError {
-    MissingTexture {
-        owner: String,
-        texture: String,
-    },
-    MissingMaterial {
-        owner: String,
-        material: String,
-    },
-    UnknownAppearance {
-        id: u64,
-        appearance: String,
-    },
     JointAttachment {
         id: u64,
         joint: String,
@@ -1144,22 +1180,6 @@ pub enum AppearanceProjectionError {
     },
     ParentCycle {
         id: u64,
-    },
-    MissingStaticMesh {
-        id: u64,
-        asset: String,
-    },
-    MissingAnimatedMesh {
-        id: u64,
-        asset: String,
-    },
-    MissingSpriteAtlas {
-        id: u64,
-        asset: String,
-    },
-    MissingPartsRig {
-        id: u64,
-        asset: String,
     },
     MissingLightParent {
         id: u64,
