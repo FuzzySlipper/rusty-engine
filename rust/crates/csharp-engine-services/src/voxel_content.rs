@@ -2287,10 +2287,6 @@ fn native_player_sample_readout(
 /// (`sha256:` and 64 lowercase hex digits) into its words.
 fn hash(value: &str) -> NativeVoxelContentHash {
     let hex = value.strip_prefix("sha256:").unwrap_or(value);
-    debug_assert!(
-        hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "voxel digest {value} is not Engine-computed SHA-256"
-    );
     let word = |offset: usize| {
         hex.get(offset..offset + 16)
             .and_then(|digits| u64::from_str_radix(digits, 16).ok())

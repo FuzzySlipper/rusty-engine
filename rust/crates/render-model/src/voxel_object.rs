@@ -26,6 +26,7 @@ pub struct VoxelObjectRenderFrame {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VoxelObjectRenderAsset {
     pub asset: String,
+    /// An opaque name for the object, taken as written: see [`crate::content_name`].
     pub content_hash: String,
     pub meshes: Vec<VoxelObjectRenderMesh>,
     pub frames: Vec<VoxelObjectRenderFrame>,

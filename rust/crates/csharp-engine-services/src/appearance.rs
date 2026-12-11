@@ -6275,9 +6275,7 @@ impl RuntimeAppearanceBridge {
         }
         let asset = format!(
             "animation-clip-pack/{}",
-            pack.content_hash()
-                .strip_prefix("sha256:")
-                .expect("admitted clip-pack hashes use SHA-256")
+            render_model::content_name(pack.content_hash())
         );
         // Every open of one model is the same resource, so a later opener
         // associates what an earlier one did, and may do so once an appearance
@@ -6407,9 +6405,7 @@ impl RuntimeAppearanceBridge {
         let pack = self.resource(request.clip_pack.value)?.clone();
         let asset = format!(
             "animation-clip-pack/{}",
-            pack.content_hash()
-                .strip_prefix("sha256:")
-                .unwrap_or(pack.content_hash())
+            render_model::content_name(pack.content_hash())
         );
         let staged = self.staged_mut()?;
         if staged
@@ -17461,7 +17457,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert_eq!(primary_mesh.clip_packs.len(), 1);
         assert_eq!(
             primary_mesh.clip_packs[0].asset,
-            format!("animation-clip-pack/{}", &hash["sha256:".len()..])
+            format!("animation-clip-pack/{}", render_model::content_name(&hash))
         );
         assert_eq!(primary_mesh.clip_packs[0].provenance.source_hash, hash);
         assert_eq!(

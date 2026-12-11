@@ -112,19 +112,21 @@ pub enum CsharpRenderResourceKind {
 
 impl CsharpRenderResource {
     /// An Engine-built texture (raw RGBA8 or encoded PNG/JPEG/WebP), named by a
-    /// caller-chosen 64-hex identity without SHA-256 hashing or format validation.
+    /// caller-chosen unique, path-safe name taken as written: no hashing and no
+    /// format validation.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn admit_engine_texture(
         path: String,
         bytes: ContentBytes,
-        identity_hex: &str,
+        name: &str,
         dimensions: [u32; 2],
         encoding: TextureEncoding,
         filter: NativeTextureFilter,
         wrap: NativeTextureWrap,
         color_space: NativeTextureColorSpace,
     ) -> Self {
-        let content_hash = format!("sha256:{identity_hex}");
+        let content_hash = name.to_owned();
+        let identity_hex = render_model::content_name(name);
         let mut identity = format!("texture/csharp-product-{identity_hex}");
         if filter != NativeTextureFilter::Nearest || wrap != NativeTextureWrap::Clamp {
             identity.push_str(&format!("-f{}-w{}", filter as u32, wrap as u32));
@@ -179,7 +181,7 @@ impl CsharpRenderResource {
         wrap: NativeTextureWrap,
         color_space: NativeTextureColorSpace,
     ) -> Self {
-        let digest = &content_hash["sha256:".len()..];
+        let digest = render_model::content_name(&content_hash);
         let mut identity = format!("texture/csharp-product-{digest}");
         if filter != NativeTextureFilter::Nearest || wrap != NativeTextureWrap::Clamp {
             identity.push_str(&format!("-f{}-w{}", filter as u32, wrap as u32));
@@ -237,7 +239,10 @@ impl CsharpRenderResource {
         }
         Self {
             kind: CsharpRenderResourceKind::Mesh,
-            identity: format!("mesh-resource/{}", &content_hash["sha256:".len()..]),
+            identity: format!(
+                "mesh-resource/{}",
+                render_model::content_name(&content_hash)
+            ),
             content_hash,
             path,
             bytes,
@@ -284,7 +289,7 @@ impl CsharpRenderResource {
         }
         Self {
             kind: CsharpRenderResourceKind::Font,
-            identity: format!("font/{}", &content_hash["sha256:".len()..]),
+            identity: format!("font/{}", render_model::content_name(&content_hash)),
             content_hash,
             path,
             bytes,
@@ -319,7 +324,7 @@ impl CsharpRenderResource {
         // Each keyword set is its own variant, so its own resource.
         let identity = format!(
             "shader/{}{}",
-            &content_hash["sha256:".len()..],
+            render_model::content_name(&content_hash),
             keywords
                 .iter()
                 .map(|keyword| format!("+{keyword}"))
@@ -355,7 +360,7 @@ impl CsharpRenderResource {
         })?;
         Ok(Self {
             kind: CsharpRenderResourceKind::StarCatalogue,
-            identity: format!("stars/{}", &content_hash["sha256:".len()..]),
+            identity: format!("stars/{}", render_model::content_name(&content_hash)),
             content_hash,
             path,
             bytes: ContentBytes::from(render_model::pack_star_catalogue(&stars)),
@@ -380,7 +385,10 @@ impl CsharpRenderResource {
         require_extension(&path, container.extension())?;
         Ok(Self {
             kind: CsharpRenderResourceKind::Audio,
-            identity: format!("audio-resource/{}", &content_hash["sha256:".len()..]),
+            identity: format!(
+                "audio-resource/{}",
+                render_model::content_name(&content_hash)
+            ),
             content_hash,
             path,
             bytes,
@@ -414,7 +422,10 @@ impl CsharpRenderResource {
         }
         Ok(Self {
             kind: CsharpRenderResourceKind::Video,
-            identity: format!("video-resource/{}", &content_hash["sha256:".len()..]),
+            identity: format!(
+                "video-resource/{}",
+                render_model::content_name(&content_hash)
+            ),
             content_hash,
             path,
             bytes,
@@ -454,16 +465,18 @@ impl CsharpRenderResource {
 
     /// A GLB the Engine wrote itself (e.g. a character body), admitted directly
     /// from its already-known in-memory rig, material slots, and bounds without
-    /// re-parsing the GLB or hashing its bytes.
+    /// re-parsing the GLB or hashing its bytes. `name` is a caller-chosen unique,
+    /// path-safe name taken as written.
     pub(crate) fn admit_engine_animated_mesh_direct(
         path: String,
         bytes: ContentBytes,
-        identity_hex: &str,
+        name: &str,
         rig: AnimationRigSignature,
         embedded_material_slots: Vec<AnimatedMeshEmbeddedMaterialSlot>,
         bounds: MeshBoundsDescriptor,
     ) -> Self {
-        let content_hash = format!("sha256:{identity_hex}");
+        let content_hash = name.to_owned();
+        let identity_hex = render_model::content_name(name);
         let asset = format!("animated-mesh/glb-{identity_hex}");
         let identity = format!("animated-mesh-resource/{identity_hex}");
         let animated_mesh = AnimatedMeshAsset {
@@ -520,9 +533,7 @@ impl CsharpRenderResource {
             .expect("animated import assigns the content digest");
         let identity = format!(
             "animated-mesh-resource/{}",
-            content_hash
-                .strip_prefix("sha256:")
-                .expect("SHA-256 prefix")
+            render_model::content_name(&content_hash)
         );
         Ok(Self {
             kind: CsharpRenderResourceKind::AnimatedMesh,
@@ -1369,7 +1380,7 @@ impl RenderResourceImports {
                 let packed = packed.resources.pop().expect("one packed inline resource");
                 let path = format!(
                     "content/engine-mesh/{}.rmesh",
-                    &packed.content_hash["sha256:".len()..]
+                    render_model::content_name(&packed.content_hash)
                 );
                 let resource = CsharpRenderResource::packed_mesh(
                     path,
@@ -1478,7 +1489,7 @@ impl RenderResourceImports {
             resource.kind = CsharpRenderResourceKind::AnimationClipPack;
             resource.identity = format!(
                 "clip-pack-resource/{}",
-                &resource.content_hash["sha256:".len()..]
+                render_model::content_name(&resource.content_hash)
             );
         }
         Ok(resource)
@@ -2402,7 +2413,7 @@ fn import_trusted_glb_closure(
                 path,
                 root_bytes.clone(),
                 &root,
-                &identity["sha256:".len()..],
+                render_model::content_name(&identity),
             )?
         }
         Cow::Owned(packed) => {
@@ -2414,7 +2425,7 @@ fn import_trusted_glb_closure(
                 path,
                 bytes.clone(),
                 &parsed,
-                &identity["sha256:".len()..],
+                render_model::content_name(&identity),
             )?
         }
     };
@@ -2487,7 +2498,7 @@ fn decode_static_mesh(
         )));
     }
     let indices_start = *indices_byte_offset as usize;
-    *identity = format!("mesh-resource/{}", &file_hash["sha256:".len()..]);
+    *identity = format!("mesh-resource/{}", render_model::content_name(&file_hash));
     *content_hash = file_hash;
     let (identity, content_hash) = (identity.clone(), content_hash.clone());
     asset
@@ -2504,7 +2515,7 @@ fn decode_static_mesh(
     let payload = asset.payload.clone();
     let path = format!(
         "content/engine-mesh/{}.rmesh",
-        &content_hash["sha256:".len()..]
+        render_model::content_name(&content_hash)
     );
     // The resource is the file's own tail, shared rather than copied.
     let resource = CsharpRenderResource::packed_mesh(
@@ -2731,7 +2742,8 @@ pub(crate) mod tests {
                 hashes + 1,
                 "{path} is hashed once, by its content identity"
             );
-            let digest = &retained.identity.content_hash(&retained.bytes)["sha256:".len()..];
+            let content_hash = retained.identity.content_hash(&retained.bytes);
+            let digest = render_model::content_name(&content_hash);
             match path.rsplit_once('.').unwrap().1 {
                 "rmesh" => assert_eq!(first.identity(), packed.resources[0].resource),
                 "json" => {
@@ -2907,7 +2919,7 @@ pub(crate) mod tests {
         let file_hash = render_model::mesh_resource_content_hash(&binary);
         assert_eq!(
             resource.identity(),
-            format!("mesh-resource/{}", &file_hash["sha256:".len()..])
+            format!("mesh-resource/{}", render_model::content_name(&file_hash))
         );
         assert_eq!(resource.content_hash(), file_hash);
         payload.source = json_payload.source.clone();

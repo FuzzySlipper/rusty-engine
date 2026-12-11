@@ -325,10 +325,9 @@ fn channel_targets<H: Hierarchy + ?Sized>(model: &H) -> HashMap<&str, usize> {
 
 /// Resource identity of an admitted GLB (`sha256:<hex>` names `<kind>/<hex>`).
 pub fn resource_identity(kind: &str, content_hash: Option<&str>) -> Option<String> {
-    let hash = content_hash?;
     Some(format!(
         "{kind}/{}",
-        hash.strip_prefix("sha256:").unwrap_or(hash)
+        render_model::content_name(content_hash?)
     ))
 }
 

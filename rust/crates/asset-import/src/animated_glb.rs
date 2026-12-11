@@ -574,12 +574,15 @@ fn import_glb(
         ));
         return failed(diagnostics);
     }
-    let asset_hash = AssetHash::parse(&source_hash_hex)
-        .expect("SHA-256 is a valid lowercase hexadecimal asset hash");
-    let catalog = AssetCatalog::from_entries(vec![CatalogEntry::new(asset_id, 1)
-        .with_hash(asset_hash)
+    // The identity is taken as written: a catalog hash is recorded only when it
+    // is one.
+    let mut entry = CatalogEntry::new(asset_id, 1)
         .with_source(runtime_resource_path.clone())
-        .with_label(name)]);
+        .with_label(name);
+    if let Ok(asset_hash) = AssetHash::parse(&source_hash_hex) {
+        entry = entry.with_hash(asset_hash);
+    }
+    let catalog = AssetCatalog::from_entries(vec![entry]);
     let primitive_count = parsed
         .document
         .meshes()

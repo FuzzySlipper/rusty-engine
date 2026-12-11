@@ -14,6 +14,7 @@ pub const MESH_RESOURCE_MAGIC_V3: [u8; 8] = *b"RMSHLE03";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackedMeshResource {
     pub resource: String,
+    /// An opaque name for the bytes, taken as written: see [`crate::content_name`].
     pub content_hash: String,
     pub bytes: Vec<u8>,
 }
@@ -24,7 +25,6 @@ impl PackedMeshResource {
     }
 
     pub fn validate(&self) -> Result<(), MeshResourceError> {
-        validate_mesh_resource_identity(&self.resource, &self.content_hash)?;
         let byte_length =
             u32::try_from(self.bytes.len()).map_err(|_| MeshResourceError::ResourceTooLarge {
                 bytes: self.bytes.len(),
@@ -185,7 +185,7 @@ pub fn pack_mesh_resources(
             .map_err(|_| MeshResourceError::ResourceTooLarge { bytes: bytes.len() })?;
         bytes[8..12].copy_from_slice(&byte_length.to_le_bytes());
         let content_hash = mesh_resource_content_hash(&bytes);
-        let resource = format!("mesh-resource/{}", &content_hash["sha256:".len()..]);
+        let resource = format!("mesh-resource/{}", crate::content_name(&content_hash));
 
         for (local_index, payload_index) in range.clone().enumerate() {
             let (
@@ -266,27 +266,6 @@ fn with_source(
         product_data: product_data.clone(),
         water_bed: water_bed.clone(),
     }
-}
-
-pub fn validate_mesh_resource_identity(
-    resource: &str,
-    content_hash: &str,
-) -> Result<(), MeshResourceError> {
-    let Some(digest) = content_hash.strip_prefix("sha256:") else {
-        return Err(MeshResourceError::InvalidContentHash);
-    };
-    if digest.len() != 64
-        || !digest
-            .as_bytes()
-            .iter()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
-    {
-        return Err(MeshResourceError::InvalidContentHash);
-    }
-    if resource != format!("mesh-resource/{digest}") {
-        return Err(MeshResourceError::InvalidResourceIdentity);
-    }
-    Ok(())
 }
 
 pub fn validate_mesh_resource_header(bytes: &[u8]) -> Result<(), MeshResourceError> {
@@ -554,8 +533,6 @@ pub enum MeshResourceError {
         bytes: usize,
     },
     PayloadNotResource,
-    InvalidContentHash,
-    InvalidResourceIdentity,
     InvalidHeader,
     HeaderLengthMismatch {
         declared: u32,
@@ -786,7 +763,7 @@ mod tests {
             unreachable!("test payload is resource-backed")
         };
         *content_hash = mesh_resource_content_hash(bytes);
-        *resource = format!("mesh-resource/{}", &content_hash["sha256:".len()..]);
+        *resource = format!("mesh-resource/{}", crate::content_name(content_hash));
         *byte_length = u32::try_from(bytes.len()).unwrap();
     }
 

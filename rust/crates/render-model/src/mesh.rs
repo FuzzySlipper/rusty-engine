@@ -216,6 +216,7 @@ pub enum MeshPayloadSource {
     /// The identity names bytes, not a filesystem path or network location.
     Resource {
         resource: String,
+        /// An opaque name for the bytes, taken as written: see [`crate::content_name`].
         content_hash: String,
         byte_length: u32,
         encoding: MeshResourceEncoding,
@@ -486,8 +487,6 @@ impl MeshPayloadDescriptor {
                 }
             }
             MeshPayloadSource::Resource {
-                resource,
-                content_hash,
                 byte_length,
                 encoding,
                 positions_byte_offset,
@@ -498,8 +497,6 @@ impl MeshPayloadDescriptor {
                 ..
             } => validate_resource_source(
                 &self.layout,
-                resource,
-                content_hash,
                 *byte_length,
                 ResourceStreamSource {
                     encoding: *encoding,
@@ -558,8 +555,6 @@ struct ResourceStreamSource {
 
 fn validate_resource_source(
     layout: &MeshBufferLayout,
-    resource: &str,
-    content_hash: &str,
     byte_length: u32,
     streams: ResourceStreamSource,
 ) -> Result<(), MeshDescriptorError> {
@@ -571,8 +566,6 @@ fn validate_resource_source(
         colors_byte_offset,
         indices_byte_offset,
     } = streams;
-    crate::validate_mesh_resource_identity(resource, content_hash)
-        .map_err(|_| MeshDescriptorError::InvalidResourceIdentity)?;
     if !(crate::MESH_RESOURCE_HEADER_BYTES..=crate::MAX_MESH_RESOURCE_BYTES).contains(&byte_length)
     {
         return Err(MeshDescriptorError::InvalidResourceByteLength { byte_length });
@@ -833,7 +826,6 @@ pub enum MeshDescriptorError {
     },
     ColorOutOfRange,
     VoxelTileCoordinateOutOfRange,
-    InvalidResourceIdentity,
     InvalidResourceByteLength {
         byte_length: u32,
     },
@@ -1046,7 +1038,7 @@ impl AnimationRigSignature {
     /// authored pose translations are separate typed facts: no root-motion
     /// meaning is inferred from a joint's name or from merely being a root.
     pub fn validate(&self) -> Result<(), AnimationRigSignatureError> {
-        if self.joints.is_empty() || !valid_sha256(&self.bind_rest_hash) {
+        if self.joints.is_empty() {
             return Err(AnimationRigSignatureError::Invalid);
         }
         let mut joints = BTreeSet::new();
@@ -1269,6 +1261,7 @@ pub enum AnimationRootConvention {
 pub struct AnimationClipPack {
     pub asset: String,
     pub runtime_format: AnimatedMeshRuntimeFormat,
+    /// An opaque name for the pack's bytes, taken as written: see [`crate::content_name`].
     pub content_hash: String,
     pub rig: AnimationRigSignature,
     pub clips: Vec<AnimationClipDescriptor>,
@@ -1333,14 +1326,10 @@ impl AnimationClipPack {
         if self.asset.trim().is_empty() {
             return Err(AnimationClipPackError::EmptyAsset);
         }
-        if !valid_sha256(&self.content_hash) {
+        if self.content_hash.is_empty() {
             return Err(AnimationClipPackError::EmptyContentHash);
         }
-        if self.provenance.producer.trim().is_empty()
-            || !valid_sha256(&self.provenance.source_hash)
-            || !valid_sha256(&self.provenance.target_hash)
-            || self.provenance.license.trim().is_empty()
-        {
+        if self.provenance.producer.trim().is_empty() || self.provenance.license.trim().is_empty() {
             return Err(AnimationClipPackError::EmptyProvenance);
         }
         if self.clips.is_empty() {
@@ -1359,14 +1348,6 @@ impl AnimationClipPack {
         }
         Ok(())
     }
-}
-
-fn valid_sha256(value: &str) -> bool {
-    value.len() == 71
-        && value.starts_with("sha256:")
-        && value[7..]
-            .chars()
-            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase())
 }
 
 fn valid_joint_id(value: &str) -> bool {
@@ -1391,6 +1372,7 @@ pub enum AnimationClipPackError {
 pub struct AnimatedMeshAsset {
     pub asset: String,
     pub runtime_format: AnimatedMeshRuntimeFormat,
+    /// An opaque name for the GLB's bytes, taken as written: see [`crate::content_name`].
     pub content_hash: Option<String>,
     pub clips: Vec<AnimationClipDescriptor>,
     /// Optional importer-derived skeleton metadata. Static and unskinned GLBs

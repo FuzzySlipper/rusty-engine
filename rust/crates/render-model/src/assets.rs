@@ -1028,6 +1028,7 @@ pub enum TexturePayloadSource {
 pub struct TexturePayloadDescriptor {
     pub encoding: TextureEncoding,
     pub color_space: TextureColorSpace,
+    /// An opaque name for the bytes, taken as written: see [`crate::content_name`].
     pub content_hash: String,
     pub byte_length: u32,
     pub source: TexturePayloadSource,
@@ -1041,6 +1042,7 @@ pub struct TextureDescriptor {
     pub height: u32,
     pub filter: TextureFilter,
     pub wrap: TextureWrap,
+    /// An opaque name for the bytes, taken as written: see [`crate::content_name`].
     pub content_hash: Option<String>,
     pub version: u32,
     /// Omitted legacy descriptors retain their historical metadata-only,
@@ -1116,12 +1118,7 @@ impl TextureDescriptor {
         wrap: TextureWrap,
         version: u32,
     ) -> Self {
-        let resource = format!(
-            "texture-resource/{}",
-            content_hash
-                .strip_prefix("sha256:")
-                .unwrap_or(&content_hash)
-        );
+        let resource = format!("texture-resource/{}", crate::content_name(&content_hash));
         Self {
             id,
             width,

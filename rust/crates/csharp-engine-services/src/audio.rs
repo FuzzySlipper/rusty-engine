@@ -52,10 +52,7 @@ impl PresentationAssetLookup for ClipAssets<'_> {
 }
 
 fn clip_digest(content_hash: &str) -> String {
-    content_hash
-        .strip_prefix("sha256:")
-        .expect("audio clip hashes use SHA-256")
-        .to_owned()
+    render_model::content_name(content_hash).to_owned()
 }
 
 /// One more (`add`) or one fewer user of `clip`.
@@ -381,7 +378,7 @@ impl RuntimeAudioBridge {
 
     /// The admitted clip with this content hash.
     pub(crate) fn clip_by_content_hash(&self, content_hash: &str) -> Option<&CsharpRenderResource> {
-        self.clip_by_digest(content_hash.strip_prefix("sha256:")?)
+        self.clip_by_digest(render_model::content_name(content_hash))
     }
 
     /// The admitted clip with this resource identity.
@@ -586,12 +583,7 @@ impl RuntimeAudioBridge {
         }
         let duration_seconds = wav_duration_seconds(resource.bytes());
         let content_hash = resource.content_hash().to_owned();
-        let asset = format!(
-            "audio/{}",
-            content_hash
-                .strip_prefix("sha256:")
-                .expect("audio resource identity has a SHA-256 hash")
-        );
+        let asset = format!("audio/{}", render_model::content_name(&content_hash));
         let staged = self.staged_mut()?;
         let handle = staged.state.next_clip;
         staged.state.next_clip = handle + 1;
