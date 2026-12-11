@@ -730,7 +730,7 @@ Use the same asset admissions during Create or a later product update:
 | Fonts | `Graphics.OpenResourceFromContent` | WOFF2 |
 | Audio clips | `Audio.OpenClipFromContent` | WAV, Ogg Vorbis, Ogg Opus, MP3, FLAC ([memory policy](recorded-audio.md)) |
 | Full-viewport video | `Video.Play`, `Video.Stop`, `Video.Skip` | WebM (`video/webm`; VP9+Opus or video-only VP9) |
-| Voxel assets and annotations | `VoxelContent.LoadAssetFromContent`, `LoadAnnotationFromContent` | Typed JSON formats |
+| Voxel assets | `VoxelContent.LoadAssetFromContent` | Voxel asset JSON |
 | Authored catalogs/prefabs/scenes and spatial artifacts | Typed `ContentReference` consumers | Their Engine document formats |
 | Text and arbitrary bytes | Bundle `ReadText`, `ReadBytes`, `ReadDirectory`, or Content reference reads | No asset decoder required |
 

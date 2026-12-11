@@ -43,7 +43,6 @@ svc-water.workspace = true
 sha2.workspace = true
 product-container.workspace = true
 voxel-asset.workspace = true
-voxel-annotation.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # A deferred mesh partition's cut thread runs below normal priority.

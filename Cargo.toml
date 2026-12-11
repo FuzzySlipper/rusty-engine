@@ -37,7 +37,6 @@ members = [
     "rust/crates/engine-spatial",
     "rust/crates/entity-state",
     "rust/crates/voxel-asset",
-    "rust/crates/voxel-annotation",
     "rust/crates/voxel-convert",
     "rust/crates/core-assets",
     "rust/crates/core-ids",
@@ -90,7 +89,6 @@ render-video = { path = "rust/crates/render-video" }
 desktop-shell = { path = "rust/crates/desktop-shell" }
 entity-state = { path = "rust/crates/entity-state" }
 voxel-asset = { path = "rust/crates/voxel-asset" }
-voxel-annotation = { path = "rust/crates/voxel-annotation" }
 core-assets = { path = "rust/crates/core-assets" }
 core-ids = { path = "rust/crates/core-ids" }
 core-math = { path = "rust/crates/core-math" }
