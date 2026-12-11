@@ -25,7 +25,6 @@ pub type StaticMeshBounds = ([f64; 3], [f64; 3]);
 #[derive(Debug, Clone, PartialEq)]
 pub struct StaticMeshColliderAsset {
     pub id: StaticMeshAssetId,
-    pub geometry_hash: u64,
     pub positions: Vec<[f64; 3]>,
     pub triangles: Vec<[u32; 3]>,
 }
@@ -37,10 +36,8 @@ impl StaticMeshColliderAsset {
         triangles: Vec<[u32; 3]>,
     ) -> Result<Self, StaticMeshCollisionError> {
         validate_geometry(&positions, &triangles)?;
-        let geometry_hash = geometry_hash(&positions, &triangles);
         Ok(Self {
             id,
-            geometry_hash,
             positions,
             triangles,
         })
@@ -89,7 +86,6 @@ pub struct StaticMeshCollisionReceipt {
 pub struct StaticMeshHit {
     pub instance: StaticMeshInstanceId,
     pub asset: StaticMeshAssetId,
-    pub geometry_hash: u64,
     pub point: WorldPos,
     pub normal: WorldVec,
     pub distance: f64,
@@ -116,7 +112,8 @@ pub enum StaticMeshCollisionError {
 #[derive(Clone)]
 struct PreparedInstance {
     asset: StaticMeshAssetId,
-    geometry_hash: u64,
+    /// The revision of the asset's geometry it was baked from.
+    geometry: u64,
     transform: StaticMeshTransform,
     shape: SharedShape,
     /// Cached at admission so character queries never rebuild geometry
@@ -133,11 +130,12 @@ impl PreparedInstance {
     /// `shift` (the projection's [`StaticMeshCollisionProjection::shape_pose`]).
     fn bake(
         id: StaticMeshInstanceId,
-        asset: &StaticMeshColliderAsset,
+        asset: &PlannedAsset,
         transform: StaticMeshTransform,
         shift: Vector,
     ) -> Result<Self, StaticMeshCollisionError> {
         validate_transform(transform)?;
+        let PlannedAsset { asset, geometry } = asset;
         let vertices = asset
             .positions
             .iter()
@@ -150,12 +148,12 @@ impl PreparedInstance {
         let bounds = shape_world_aabb(shape.as_ref());
         Ok(Self {
             asset: asset.id,
-            geometry_hash: asset.geometry_hash,
+            geometry: *geometry,
             transform,
             shape,
             bounds,
-            posed_topology: instance_topology(id, asset, transform, true),
-            moving_topology: instance_topology(id, asset, transform, false),
+            posed_topology: instance_topology(id, asset.id, *geometry, transform, true),
+            moving_topology: instance_topology(id, asset.id, *geometry, transform, false),
         })
     }
 }
@@ -167,14 +165,20 @@ pub struct StaticMeshResidencyPlan {
     revision_before: u64,
     /// The projection's shift then: its instances bake in that frame.
     shift: Vector,
-    admitted: BTreeMap<StaticMeshAssetId, Arc<StaticMeshColliderAsset>>,
+    admitted: BTreeMap<StaticMeshAssetId, PlannedAsset>,
     removed_assets: BTreeSet<StaticMeshAssetId>,
     removed_instances: BTreeSet<StaticMeshInstanceId>,
-    bakes: Vec<(
-        StaticMeshInstanceId,
-        Arc<StaticMeshColliderAsset>,
-        StaticMeshTransform,
-    )>,
+    bakes: Vec<(StaticMeshInstanceId, PlannedAsset, StaticMeshTransform)>,
+}
+
+/// An asset's geometry and the revision that names it: a projection counts
+/// each geometry it admits, so an instance's identity changes when its
+/// asset's geometry does, and a re-sent geometry equal to the resident one
+/// keeps its revision.
+#[derive(Clone)]
+struct PlannedAsset {
+    asset: Arc<StaticMeshColliderAsset>,
+    geometry: u64,
 }
 
 impl StaticMeshResidencyPlan {
@@ -199,23 +203,16 @@ pub struct StaticMeshBaked(Vec<(StaticMeshInstanceId, PreparedInstance)>);
 
 /// Bake each instance, in parallel when there are several, in input order.
 fn bake_all(
-    bakes: &[(
-        StaticMeshInstanceId,
-        Arc<StaticMeshColliderAsset>,
-        StaticMeshTransform,
-    )],
+    bakes: &[(StaticMeshInstanceId, PlannedAsset, StaticMeshTransform)],
     shift: Vector,
     progress: &AtomicUsize,
 ) -> Result<Vec<(StaticMeshInstanceId, PreparedInstance)>, StaticMeshCollisionError> {
-    let bake = |(id, asset, transform): &(
-        StaticMeshInstanceId,
-        Arc<StaticMeshColliderAsset>,
-        StaticMeshTransform,
-    )| {
-        let baked = PreparedInstance::bake(*id, asset, *transform, shift);
-        progress.fetch_add(1, Ordering::Relaxed);
-        baked.map(|baked| (*id, baked))
-    };
+    let bake =
+        |(id, asset, transform): &(StaticMeshInstanceId, PlannedAsset, StaticMeshTransform)| {
+            let baked = PreparedInstance::bake(*id, asset, *transform, shift);
+            progress.fetch_add(1, Ordering::Relaxed);
+            baked.map(|baked| (*id, baked))
+        };
     let threads = std::thread::available_parallelism()
         .map_or(1, |threads| threads.get())
         .min(bakes.len());
@@ -251,7 +248,7 @@ fn bake_all(
 
 #[derive(Clone)]
 struct ResidentAsset {
-    asset: Arc<StaticMeshColliderAsset>,
+    asset: PlannedAsset,
     /// The instances baked from this asset.
     users: BTreeSet<StaticMeshInstanceId>,
 }
@@ -264,6 +261,8 @@ pub struct StaticMeshCollisionProjection {
     assets: BTreeMap<StaticMeshAssetId, ResidentAsset>,
     instances: BTreeMap<StaticMeshInstanceId, PreparedInstance>,
     revision: u64,
+    /// The geometries admitted so far; the last one's revision.
+    geometries: u64,
     /// Order-independent sum of every asset and posed instance contribution,
     /// maintained by each change so identity reads stay O(moving).
     topology: u64,
@@ -280,7 +279,6 @@ impl StaticMeshCollisionProjection {
         Item = (
             StaticMeshInstanceId,
             StaticMeshAssetId,
-            u64,
             &SharedShape,
             Option<WorldAabb>,
         ),
@@ -289,7 +287,6 @@ impl StaticMeshCollisionProjection {
             (
                 *id,
                 instance.asset,
-                instance.geometry_hash,
                 &instance.shape,
                 self.frame_bounds(instance),
             )
@@ -318,10 +315,10 @@ impl StaticMeshCollisionProjection {
     pub(crate) fn instance_descriptor(
         &self,
         id: StaticMeshInstanceId,
-    ) -> Option<(StaticMeshAssetId, u64, StaticMeshTransform)> {
+    ) -> Option<(StaticMeshAssetId, StaticMeshTransform)> {
         self.instances
             .get(&id)
-            .map(|instance| (instance.asset, instance.geometry_hash, instance.transform))
+            .map(|instance| (instance.asset, instance.transform))
     }
 
     /// Stable collision identity for retained mesh topology while allowing
@@ -378,11 +375,16 @@ impl StaticMeshCollisionProjection {
             return Err(StaticMeshCollisionError::InvalidTransform);
         }
         for (id, instance) in &mut self.instances {
-            let asset = &self.assets[&instance.asset].asset;
             instance.transform.translation[0] += delta.x;
             instance.transform.translation[1] += delta.y;
             instance.transform.translation[2] += delta.z;
-            let posed = instance_topology(*id, asset, instance.transform, true);
+            let posed = instance_topology(
+                *id,
+                instance.asset,
+                instance.geometry,
+                instance.transform,
+                true,
+            );
             self.topology = self
                 .topology
                 .wrapping_sub(instance.posed_topology)
@@ -474,21 +476,34 @@ impl StaticMeshCollisionProjection {
         self.revision
             .checked_add(1)
             .ok_or(StaticMeshCollisionError::RevisionExhausted)?;
-        // Assets were validated and hashed when constructed.
-        let mut admitted: BTreeMap<_, _> = assets
-            .into_iter()
-            .map(|asset| (asset.id, Arc::new(asset)))
-            .collect();
+        // Assets were validated when constructed.
+        let mut admitted: BTreeMap<_, _> =
+            assets.into_iter().map(|asset| (asset.id, asset)).collect();
         let removed_assets: BTreeSet<_> = removed_assets
             .into_iter()
             .filter(|id| self.assets.contains_key(id) && !admitted.contains_key(id))
             .collect();
-        // Re-admitting an asset's geometry keeps it and its instances.
+        // Re-admitting an asset's geometry keeps it and its instances: a
+        // re-sent asset is compared with the resident one, not hashed.
         admitted.retain(|id, asset| {
-            self.assets
-                .get(id)
-                .is_none_or(|resident| resident.asset.geometry_hash != asset.geometry_hash)
+            self.assets.get(id).is_none_or(|resident| {
+                resident.asset.asset.positions != asset.positions
+                    || resident.asset.asset.triangles != asset.triangles
+            })
         });
+        let admitted: BTreeMap<_, _> = admitted
+            .into_values()
+            .zip(self.geometries + 1..)
+            .map(|(asset, geometry)| {
+                (
+                    asset.id,
+                    PlannedAsset {
+                        asset: Arc::new(asset),
+                        geometry,
+                    },
+                )
+            })
+            .collect();
         let upserts: BTreeMap<_, _> = instances
             .into_iter()
             .map(|instance| (instance.id, instance))
@@ -510,13 +525,13 @@ impl StaticMeshCollisionProjection {
             let asset = asset_after(instance.asset)
                 .ok_or(StaticMeshCollisionError::MissingAsset { id: instance.asset })?;
             let unchanged = self.instances.get(id).is_some_and(|previous| {
-                previous.asset == asset.id
-                    && previous.geometry_hash == asset.geometry_hash
+                previous.asset == asset.asset.id
+                    && previous.geometry == asset.geometry
                     && previous.transform == instance.transform
             });
             if !unchanged {
                 validate_transform(instance.transform)?;
-                bakes.push((*id, Arc::clone(asset), instance.transform));
+                bakes.push((*id, asset.clone(), instance.transform));
             }
         }
         for (asset_id, asset) in &admitted {
@@ -525,7 +540,7 @@ impl StaticMeshCollisionProjection {
             };
             for id in &resident.users {
                 if !removed_instances.contains(id) && !upserts.contains_key(id) {
-                    bakes.push((*id, Arc::clone(asset), self.instances[id].transform));
+                    bakes.push((*id, asset.clone(), self.instances[id].transform));
                 }
             }
         }
@@ -575,6 +590,7 @@ impl StaticMeshCollisionProjection {
             self.topology = self.topology.wrapping_sub(asset_topology(&resident.asset));
         }
         for (id, asset) in plan.admitted {
+            self.geometries = self.geometries.max(asset.geometry);
             self.topology = self.topology.wrapping_add(asset_topology(&asset));
             let users = match self.assets.remove(&id) {
                 Some(previous) => {
@@ -649,7 +665,6 @@ impl StaticMeshCollisionProjection {
                     best = Some(StaticMeshHit {
                         instance: *instance_id,
                         asset: instance.asset,
-                        geometry_hash: instance.geometry_hash,
                         point: WorldPos::new(
                             ray.origin.x + direction.x * hit.time_of_impact,
                             ray.origin.y + direction.y * hit.time_of_impact,
@@ -1029,27 +1044,14 @@ fn query_cuboid(min: WorldPos, max: WorldPos) -> (Pose, Cuboid) {
     )
 }
 
-fn geometry_hash(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    write_hash(&mut hash, &(positions.len() as u64).to_le_bytes());
-    write_hash(&mut hash, &(triangles.len() as u64).to_le_bytes());
-    for value in positions.iter().flatten() {
-        write_hash(&mut hash, &value.to_bits().to_le_bytes());
-    }
-    for index in triangles.iter().flatten() {
-        write_hash(&mut hash, &index.to_le_bytes());
-    }
-    hash
-}
-
 const ASSET_TOPOLOGY_TAG: u8 = 1;
 const INSTANCE_TOPOLOGY_TAG: u8 = 2;
 
-fn asset_topology(asset: &StaticMeshColliderAsset) -> u64 {
+fn asset_topology(asset: &PlannedAsset) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     write_hash(&mut hash, &[ASSET_TOPOLOGY_TAG]);
-    write_hash(&mut hash, &asset.id.0.to_le_bytes());
-    write_hash(&mut hash, &asset.geometry_hash.to_le_bytes());
+    write_hash(&mut hash, &asset.asset.id.0.to_le_bytes());
+    write_hash(&mut hash, &asset.geometry.to_le_bytes());
     hash
 }
 
@@ -1057,15 +1059,16 @@ fn asset_topology(asset: &StaticMeshColliderAsset) -> u64 {
 /// rotation are omitted so an admitted moving instance keeps its identity.
 fn instance_topology(
     id: StaticMeshInstanceId,
-    asset: &StaticMeshColliderAsset,
+    asset: StaticMeshAssetId,
+    geometry: u64,
     transform: StaticMeshTransform,
     posed: bool,
 ) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     write_hash(&mut hash, &[INSTANCE_TOPOLOGY_TAG]);
     write_hash(&mut hash, &id.0.to_le_bytes());
-    write_hash(&mut hash, &asset.id.0.to_le_bytes());
-    write_hash(&mut hash, &asset.geometry_hash.to_le_bytes());
+    write_hash(&mut hash, &asset.0.to_le_bytes());
+    write_hash(&mut hash, &geometry.to_le_bytes());
     if posed {
         for value in transform.translation.iter().chain(&transform.rotation) {
             write_hash(&mut hash, &value.to_bits().to_le_bytes());
@@ -1118,7 +1121,7 @@ mod tests {
         projection
             .apply_residency([first], [first_instance], [], [])
             .unwrap();
-        let retained_asset = Arc::clone(&projection.assets[&StaticMeshAssetId(7)].asset);
+        let retained_asset = Arc::clone(&projection.assets[&StaticMeshAssetId(7)].asset.asset);
         let retained_shape = projection.instances[&StaticMeshInstanceId(11)]
             .shape
             .clone();
@@ -1133,7 +1136,7 @@ mod tests {
             .unwrap();
         assert!(Arc::ptr_eq(
             &retained_asset,
-            &projection.assets[&StaticMeshAssetId(7)].asset
+            &projection.assets[&StaticMeshAssetId(7)].asset.asset
         ));
         assert!(std::ptr::eq(
             retained_shape.as_ref(),
@@ -1556,7 +1559,7 @@ mod tests {
         // The later asset and instance of a repeated id win.
         let receipt = projection
             .replace_all(
-                [ramp(), ramp(), other.clone()],
+                [ramp(), ramp(), other],
                 [
                     instance(11, 7, 0.0),
                     instance(11, 7, 10.0),
@@ -1600,15 +1603,15 @@ mod tests {
         assert_eq!(hit.instance, StaticMeshInstanceId(11));
         assert!((hit.point.y - 5.0).abs() < 1.0e-9);
 
-        // The maintained identity is the one a fresh build of the same set has.
-        let mut fresh = StaticMeshCollisionProjection::default();
-        let rebuilt = fresh
-            .replace_all(
-                [taller, other],
-                [instance(11, 7, 10.0), instance(12, 8, 20.0)],
-            )
-            .unwrap();
-        assert_eq!(receipt.projection_hash, rebuilt.projection_hash);
+        // The same geometry re-sent is compared, not hashed: it keeps the
+        // identity and rebakes nothing.
+        let baked = Arc::as_ptr(&projection.instances[&StaticMeshInstanceId(11)].shape.0);
+        let resent = projection.apply_residency([taller], [], [], []).unwrap();
+        assert_eq!(resent.projection_hash, receipt.projection_hash);
+        assert!(std::ptr::eq(
+            baked,
+            Arc::as_ptr(&projection.instances[&StaticMeshInstanceId(11)].shape.0)
+        ));
     }
 
     #[test]

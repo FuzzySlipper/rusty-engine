@@ -526,21 +526,15 @@ fn a_populated_scene_changes_only_named_chunks_assets_and_instances() {
     assert_eq!(floor_at(&scene, 5), Some(12.0));
     assert_eq!(floor_at(&scene, 4), Some(10.0));
 
-    // The maintained identity is a fresh build's of the same set.
-    let mut fresh = empty_scene(CHUNK, SurfaceMode::GreedyCubes);
-    let fresh_receipt = fresh
-        .replace_static_mesh_colliders(
-            [tile(0, 0.0), tile(1, 0.0), tile(2, 1.0), tile(3, 0.0)],
-            (0..INSTANCES)
-                .chain([70])
-                .filter(|id| *id != 7)
-                .map(|id| instance(id, if id == 5 { 12.0 } else { 10.0 })),
-        )
-        .unwrap();
+    // The same geometry re-sent keeps the maintained identity.
     let none = std::collections::BTreeSet::new();
+    let identity = scene.static_mesh_collision_topology_hash_excluding_pose(&none);
+    scene
+        .apply_static_mesh_residency([tile(2, 1.0)], [], [], [])
+        .unwrap();
     assert_eq!(
         scene.static_mesh_collision_topology_hash_excluding_pose(&none),
-        fresh_receipt.projection_hash
+        identity
     );
 
     // Chunks: unchanged replacements are retained, one changed chunk is

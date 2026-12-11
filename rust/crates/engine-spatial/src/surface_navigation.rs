@@ -372,7 +372,6 @@ fn hit_facts(
             CharacterCollisionSource::StaticMesh {
                 instance: hit.instance,
                 asset: hit.asset,
-                geometry_hash: hit.geometry_hash,
             },
         ),
     }

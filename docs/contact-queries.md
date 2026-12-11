@@ -41,8 +41,8 @@ shape at an offset from a joint, using a joint from `SampleJointPose` or
 
 Both queries return a `SpatialContactResult`. Each `SpatialContact` gives:
 
-- what was touched: `Kind` (`Voxel`, `StaticMesh` with its instance, asset
-  and geometry hash, or `Entity` with `Entity`, `Part` and `Holder`);
+- what was touched: `Kind` (`Voxel`, `StaticMesh` with its instance and
+  asset, or `Entity` with `Entity`, `Part` and `Holder`);
 - `Point`, the contact point on the touched surface, and `Normal`, that
   surface's outward normal, both in world space;
 - `Fraction`, how far along a sweep the contact begins (0 for an overlap);
@@ -84,8 +84,8 @@ nothing.
 `Triangles` holds `SpatialCollisionTriangle`s: vertices `A`, `B` and `C` in
 world space, in their stored winding, and a source. `Kind` is `Voxel`, with
 `ChunkX`, `ChunkY` and `ChunkZ` naming the voxel chunk whose reconstructed
-surface it belongs to, or `StaticMesh`, with `Instance`, `Asset` and
-`GeometryHash`. A static mesh's triangles are read as placed. Heightfield
+surface it belongs to, or `StaticMesh`, with `Instance` and `Asset`. A
+static mesh's triangles are read as placed. Heightfield
 collider tiles and vegetation colliders are static meshes too, with
 instance ids the Engine chose (from 2⁶³ up).
 

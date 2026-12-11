@@ -87,15 +87,10 @@ pub(super) fn native_contact(value: Option<CrawlerContact>) -> NativeCrawlerCont
             native.source_chunk_y = chunk.y;
             native.source_chunk_z = chunk.z;
         }
-        CharacterCollisionSource::StaticMesh {
-            instance,
-            asset,
-            geometry_hash,
-        } => {
+        CharacterCollisionSource::StaticMesh { instance, asset } => {
             native.source_kind = NativeCharacterCollisionSourceKind::StaticMesh;
             native.source_instance = instance.0;
             native.source_asset = asset.0;
-            native.source_geometry_hash = geometry_hash;
         }
         // A crawler steps against retained collision only.
         CharacterCollisionSource::ActiveEntity(_) => {}

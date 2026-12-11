@@ -408,7 +408,6 @@ pub enum CharacterCollisionSource {
     StaticMesh {
         instance: StaticMeshInstanceId,
         asset: StaticMeshAssetId,
-        geometry_hash: u64,
     },
     ActiveEntity(u64),
 }
@@ -730,7 +729,7 @@ impl CollisionProjection {
     pub fn static_mesh_instance(
         &self,
         id: StaticMeshInstanceId,
-    ) -> Option<(StaticMeshAssetId, u64, StaticMeshTransform)> {
+    ) -> Option<(StaticMeshAssetId, StaticMeshTransform)> {
         self.static_meshes.instance_descriptor(id)
     }
 
@@ -812,8 +811,7 @@ impl CollisionProjection {
                 );
             }
         }
-        for (instance, asset, geometry_hash, shape, bounds) in self.static_meshes.character_shapes()
-        {
+        for (instance, asset, shape, bounds) in self.static_meshes.character_shapes() {
             if !character_query_may_intersect(query_bounds, bounds) {
                 continue;
             }
@@ -832,11 +830,7 @@ impl CollisionProjection {
             .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
             keep_nearest_character_hit(
                 &mut best,
-                CharacterCollisionSource::StaticMesh {
-                    instance,
-                    asset,
-                    geometry_hash,
-                },
+                CharacterCollisionSource::StaticMesh { instance, asset },
                 placed(hit, &static_pose),
             );
         }
@@ -881,7 +875,7 @@ impl CollisionProjection {
                 }
             }
         }
-        for (_, _, _, shape, bounds) in self.static_meshes.character_shapes() {
+        for (_, _, shape, bounds) in self.static_meshes.character_shapes() {
             if character_query_may_intersect(query_bounds, bounds)
                 && intersects(&static_pose, shape.as_ref())?
             {
@@ -948,8 +942,7 @@ impl CollisionProjection {
                 }
             }
         }
-        for (instance, asset, geometry_hash, shape, bounds) in self.static_meshes.character_shapes()
-        {
+        for (instance, asset, shape, bounds) in self.static_meshes.character_shapes() {
             if !character_query_may_intersect(query_bounds, bounds) {
                 continue;
             }
@@ -966,11 +959,7 @@ impl CollisionProjection {
             .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
             keep_deepest_character_overlap(
                 &mut best,
-                CharacterCollisionSource::StaticMesh {
-                    instance,
-                    asset,
-                    geometry_hash,
-                },
+                CharacterCollisionSource::StaticMesh { instance, asset },
                 result,
             );
         }
@@ -1041,15 +1030,10 @@ impl CollisionProjection {
                 )?;
             }
         }
-        for (instance, asset, geometry_hash, shape, bounds) in self.static_meshes.character_shapes()
-        {
+        for (instance, asset, shape, bounds) in self.static_meshes.character_shapes() {
             if character_query_may_intersect(query_bounds, bounds) {
                 keep(
-                    CharacterCollisionSource::StaticMesh {
-                        instance,
-                        asset,
-                        geometry_hash,
-                    },
+                    CharacterCollisionSource::StaticMesh { instance, asset },
                     &static_pose,
                     shape.as_ref(),
                 )?;
@@ -1096,7 +1080,7 @@ impl CollisionProjection {
                 );
             }
         }
-        for (instance, asset, geometry_hash, shape, _) in self.static_meshes.character_shapes() {
+        for (instance, asset, shape, _) in self.static_meshes.character_shapes() {
             let hit = cast_shapes(
                 &moving_pose,
                 velocity,
@@ -1109,11 +1093,7 @@ impl CollisionProjection {
             .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
             keep_nearest_character_hit(
                 &mut best,
-                CharacterCollisionSource::StaticMesh {
-                    instance,
-                    asset,
-                    geometry_hash,
-                },
+                CharacterCollisionSource::StaticMesh { instance, asset },
                 placed(hit, &static_pose),
             );
         }

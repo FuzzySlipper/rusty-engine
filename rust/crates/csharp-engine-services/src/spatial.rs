@@ -4828,7 +4828,7 @@ fn character_mesh_instances(
     for value in values {
         let linear_velocity = native_vec3_value(value.linear_velocity);
         let angular_velocity = native_vec3_value(value.angular_velocity);
-        let Some((_, _, retained_transform)) =
+        let Some((_, retained_transform)) =
             scene.static_mesh_instance(StaticMeshInstanceId(value.instance))
         else {
             return Err(CsharpEngineServicesError::new(
@@ -5171,7 +5171,6 @@ fn native_character_source(
     u64,
     u64,
     u64,
-    u64,
     i64,
     i64,
     i64,
@@ -5182,43 +5181,37 @@ fn native_character_source(
             0,
             0,
             0,
-            0,
             chunk.x,
             chunk.y,
             chunk.z,
         ),
-        CharacterCollisionSource::StaticMesh {
-            instance,
-            asset,
-            geometry_hash,
-        } => mesh_entities.get(&instance.0).map_or(
-            (
-                NativeCharacterCollisionSourceKind::StaticMesh,
-                0,
-                instance.0,
-                asset.0,
-                geometry_hash,
-                0,
-                0,
-                0,
-            ),
-            |entity| {
+        CharacterCollisionSource::StaticMesh { instance, asset } => {
+            mesh_entities.get(&instance.0).map_or(
                 (
-                    NativeCharacterCollisionSourceKind::ActiveEntity,
-                    *entity,
+                    NativeCharacterCollisionSourceKind::StaticMesh,
+                    0,
                     instance.0,
                     asset.0,
-                    geometry_hash,
                     0,
                     0,
                     0,
-                )
-            },
-        ),
+                ),
+                |entity| {
+                    (
+                        NativeCharacterCollisionSourceKind::ActiveEntity,
+                        *entity,
+                        instance.0,
+                        asset.0,
+                        0,
+                        0,
+                        0,
+                    )
+                },
+            )
+        }
         CharacterCollisionSource::ActiveEntity(entity) => (
             NativeCharacterCollisionSourceKind::ActiveEntity,
             entity,
-            0,
             0,
             0,
             0,
@@ -5275,7 +5268,6 @@ fn native_character_contact(
         source_entity,
         source_instance,
         source_asset,
-        source_geometry_hash,
         source_voxel_x,
         source_voxel_y,
         source_voxel_z,
@@ -5296,7 +5288,6 @@ fn native_character_contact(
         source_entity,
         source_instance,
         source_asset,
-        source_geometry_hash,
         source_voxel_x,
         source_voxel_y,
         source_voxel_z,
@@ -5312,7 +5303,6 @@ fn native_character_ground(
         source_entity,
         source_instance,
         source_asset,
-        source_geometry_hash,
         source_voxel_x,
         source_voxel_y,
         source_voxel_z,
@@ -5326,7 +5316,6 @@ fn native_character_ground(
         source_entity,
         source_instance,
         source_asset,
-        source_geometry_hash,
         source_voxel_x,
         source_voxel_y,
         source_voxel_z,
@@ -7408,7 +7397,6 @@ fn native_occlusion_hit(value: engine_spatial::SpatialOcclusionHit) -> NativeSpa
             kind: NativeSpatialHitKind::StaticMesh,
             instance: hit.instance.0,
             asset: hit.asset.0,
-            geometry_hash: hit.geometry_hash,
             point: native_f64_vec3([hit.point.x, hit.point.y, hit.point.z]),
             normal: native_f64_vec3([hit.normal.x, hit.normal.y, hit.normal.z]),
             distance: hit.distance,
@@ -7510,17 +7498,14 @@ fn native_character_collision_source(
             kind: NativeSpatialHitKind::Voxel,
             ..Default::default()
         },
-        engine_spatial::CharacterCollisionSource::StaticMesh {
-            instance,
-            asset,
-            geometry_hash,
-        } => NativeSpatialHit {
-            kind: NativeSpatialHitKind::StaticMesh,
-            instance: instance.0,
-            asset: asset.0,
-            geometry_hash,
-            ..Default::default()
-        },
+        engine_spatial::CharacterCollisionSource::StaticMesh { instance, asset } => {
+            NativeSpatialHit {
+                kind: NativeSpatialHitKind::StaticMesh,
+                instance: instance.0,
+                asset: asset.0,
+                ..Default::default()
+            }
+        }
         engine_spatial::CharacterCollisionSource::ActiveEntity(entity) => NativeSpatialHit {
             kind: NativeSpatialHitKind::Entity,
             entity,

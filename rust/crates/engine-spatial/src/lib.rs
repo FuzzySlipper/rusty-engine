@@ -1301,7 +1301,7 @@ impl VoxelCollisionScene {
     pub fn static_mesh_instance(
         &self,
         id: StaticMeshInstanceId,
-    ) -> Option<(StaticMeshAssetId, u64, StaticMeshTransform)> {
+    ) -> Option<(StaticMeshAssetId, StaticMeshTransform)> {
         self.projection.static_mesh_instance(id)
     }
 

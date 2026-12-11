@@ -18,15 +18,10 @@ fn native_triangle(triangle: &engine_spatial::CollisionTriangle) -> NativeSpatia
             native.kind = NativeSpatialHitKind::Voxel;
             [native.chunk_x, native.chunk_y, native.chunk_z] = chunk.to_array();
         }
-        InspectedColliderSource::StaticMesh {
-            instance,
-            asset,
-            geometry_hash,
-        } => {
+        InspectedColliderSource::StaticMesh { instance, asset } => {
             native.kind = NativeSpatialHitKind::StaticMesh;
             native.instance = instance.0;
             native.asset = asset.0;
-            native.geometry_hash = geometry_hash;
         }
     }
     native
@@ -234,7 +229,6 @@ mod tests {
         let placed = placed[0];
         assert_eq!(placed.kind, NativeSpatialHitKind::StaticMesh);
         assert_eq!((placed.instance, placed.asset), (9, 41));
-        assert_ne!(placed.geometry_hash, 0);
         assert_eq!((placed.chunk_x, placed.chunk_y, placed.chunk_z), (0, 0, 0));
         assert_eq!(
             corners(placed),

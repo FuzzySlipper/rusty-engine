@@ -21,7 +21,6 @@ pub enum InspectedColliderSource {
     StaticMesh {
         instance: StaticMeshInstanceId,
         asset: StaticMeshAssetId,
-        geometry_hash: u64,
     },
 }
 
@@ -186,8 +185,7 @@ impl CollisionProjection {
                 ));
             }
         }
-        for (instance, asset, geometry_hash, shape, bounds) in self.static_meshes.character_shapes()
-        {
+        for (instance, asset, shape, bounds) in self.static_meshes.character_shapes() {
             let bounds = bounds.unwrap_or_else(|| {
                 local_bounds(
                     shape.compute_local_aabb(),
@@ -197,11 +195,7 @@ impl CollisionProjection {
             if bounds.intersects(region) {
                 found.push((
                     distance(center, bounds),
-                    InspectedColliderSource::StaticMesh {
-                        instance,
-                        asset,
-                        geometry_hash,
-                    },
+                    InspectedColliderSource::StaticMesh { instance, asset },
                     bounds,
                 ));
             }
@@ -390,7 +384,6 @@ mod tests {
             InspectedColliderSource::StaticMesh {
                 instance: StaticMeshInstanceId(9),
                 asset: StaticMeshAssetId(41),
-                geometry_hash: read[1].source_hash(),
             }
         );
         assert_eq!(
@@ -400,14 +393,5 @@ mod tests {
         let cut = region(CUBOID_LINES + TRIANGLE_LINES - 1);
         assert_eq!((cut[0].boxes.len(), cut[0].omitted), (1, 0));
         assert_eq!((cut[1].triangles.len(), cut[1].omitted), (0, 1));
-    }
-
-    impl InspectedCollider {
-        fn source_hash(&self) -> u64 {
-            match self.source {
-                InspectedColliderSource::StaticMesh { geometry_hash, .. } => geometry_hash,
-                InspectedColliderSource::VoxelChunk(_) => 0,
-            }
-        }
     }
 }

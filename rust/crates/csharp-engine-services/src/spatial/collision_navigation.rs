@@ -1415,7 +1415,6 @@ fn native_sample(sample: ColumnSample) -> NativeCollisionNavigationSample {
             _,
             value.overlap_instance,
             value.overlap_asset,
-            _,
             value.overlap_chunk_x,
             value.overlap_chunk_y,
             value.overlap_chunk_z,

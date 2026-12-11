@@ -81,7 +81,6 @@ pub enum ContactSource {
     StaticMesh {
         instance: StaticMeshInstanceId,
         asset: StaticMeshAssetId,
-        geometry_hash: u64,
     },
     Entity {
         entity: u64,
@@ -263,16 +262,10 @@ fn world_shapes(
         }
     }
     let placed = projection.static_meshes.shape_pose();
-    for (instance, asset, geometry_hash, shape, shape_bounds) in
-        projection.static_meshes.character_shapes()
-    {
+    for (instance, asset, shape, shape_bounds) in projection.static_meshes.character_shapes() {
         if character_query_may_intersect(bounds, shape_bounds) {
             shapes.push((
-                ContactSource::StaticMesh {
-                    instance,
-                    asset,
-                    geometry_hash,
-                },
+                ContactSource::StaticMesh { instance, asset },
                 placed,
                 shape.as_ref(),
             ));

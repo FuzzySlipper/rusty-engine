@@ -122,15 +122,10 @@ fn native_contact(contact: &ShapeContact) -> NativeSpatialContact {
     };
     match contact.source {
         ContactSource::Voxel => native.kind = NativeSpatialHitKind::Voxel,
-        ContactSource::StaticMesh {
-            instance,
-            asset,
-            geometry_hash,
-        } => {
+        ContactSource::StaticMesh { instance, asset } => {
             native.kind = NativeSpatialHitKind::StaticMesh;
             native.instance = instance.0;
             native.asset = asset.0;
-            native.geometry_hash = geometry_hash;
         }
         ContactSource::Entity {
             entity,

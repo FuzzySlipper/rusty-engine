@@ -84,7 +84,7 @@ obstacle boxes and moving platforms are not part of its step.
 - `Contact`: the surface held, with its `Point`, `Normal` (also `Motion.Up`),
   the ball centre's `Distance` from it, and its source: a voxel collision
   chunk (`SourceChunkX/Y/Z`) or a static-mesh instance (`SourceInstance`,
-  `SourceAsset`, `SourceGeometryHash`). Absent while falling.
+  `SourceAsset`). Absent while falling.
 - `Transition`: the last thing that happened to its hold during the step:
   `Concave`, `Convex`, `Detached` (let go without `Cling`), `Landed` or
   `Lost`; `None` when it kept to one surface.
