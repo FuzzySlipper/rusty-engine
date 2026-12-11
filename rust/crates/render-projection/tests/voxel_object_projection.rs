@@ -16,7 +16,7 @@ use voxel_asset::{
 };
 use voxel_object_runtime::{
     admit_voxel_object, admit_voxel_object_with_options, VoxelObjectAdmissionOptions,
-    VoxelObjectLoopMode, VoxelObjectPlaybackStatus, VoxelObjectPlayer, VoxelObjectRuntimeLimits,
+    VoxelObjectLoopMode, VoxelObjectPlaybackStatus, VoxelObjectPlayer,
 };
 
 #[test]
@@ -794,18 +794,11 @@ fn material(id: &str, color: [f32; 4]) -> RenderMaterialDescriptor {
 }
 
 fn admitted() -> voxel_object_runtime::AdmittedVoxelObject {
-    admit_voxel_object(object(), VoxelObjectRuntimeLimits::default()).unwrap()
+    admit_voxel_object(object()).unwrap()
 }
 
 fn admitted_with_surface(surface_mode: SurfaceMode) -> voxel_object_runtime::AdmittedVoxelObject {
-    admit_voxel_object_with_options(
-        object(),
-        VoxelObjectAdmissionOptions {
-            surface_mode,
-            ..VoxelObjectAdmissionOptions::default()
-        },
-    )
-    .unwrap()
+    admit_voxel_object_with_options(object(), VoxelObjectAdmissionOptions { surface_mode }).unwrap()
 }
 
 fn admitted_variant(
@@ -818,7 +811,7 @@ fn admitted_variant(
     asset.material_palette[0].material_asset_id = material_id.to_string();
     asset.provenance.converter = converter.to_string();
     let asset = with_computed_voxel_object_hashes(asset).unwrap();
-    admit_voxel_object(asset, VoxelObjectRuntimeLimits::default()).unwrap()
+    admit_voxel_object(asset).unwrap()
 }
 
 fn object() -> VoxelObjectAsset {

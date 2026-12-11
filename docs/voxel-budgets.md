@@ -67,9 +67,10 @@ A failed edit changes nothing:
 | Chunk edge | 1–64 cells | `engine-spatial/src/lib.rs` |
 
 The coordinate bound is where voxel surface tile coordinates, carried in `f32`,
-stop being exact: the far corner of the outermost voxel is 2²⁴. Scenes, edits,
-residency, voxel assets and voxel object frames all refuse a coordinate past it
-when it enters, so meshing never meets one.
+stop being exact: the far corner of the outermost voxel is 2²⁴. Scenes, edits
+and residency refuse a coordinate past it when it enters. Voxel assets and
+voxel object frames are refused past it by the tools that write them; a running
+product trusts its content and decodes them without checking it again.
 
 Edit, residency, scene-building and primitive calls have no count caps.
 

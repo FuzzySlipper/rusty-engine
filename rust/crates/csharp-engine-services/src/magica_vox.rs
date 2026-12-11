@@ -93,8 +93,11 @@ impl std::fmt::Display for MagicaVoxelError {
 
 impl std::error::Error for MagicaVoxelError {}
 
+/// `source_hash` is `bytes`' content identity (`sha256:<hex>`), which the
+/// caller already holds or computes once.
 pub(crate) fn admit_magica_vox(
     bytes: &[u8],
+    source_hash: String,
     asset_id: String,
     source_path: String,
     options: MagicaVoxelAdmissionOptions,
@@ -256,7 +259,6 @@ pub(crate) fn admit_magica_vox(
         },
         voxel_data_hash: String::new(),
     };
-    let source_hash = format!("sha256:{:x}", Sha256::digest(bytes));
     let settings_hash = settings_hash(options);
     // Scene `_r`/`_t` facts are structurally validated above but intentionally
     // not applied. This operation admits source-model occupancy; the product
@@ -696,6 +698,17 @@ fn settings_hash(options: MagicaVoxelAdmissionOptions) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Admission of `bytes` named by their SHA-256.
+    fn admit_magica_vox(
+        bytes: &[u8],
+        asset_id: String,
+        source_path: String,
+        options: MagicaVoxelAdmissionOptions,
+    ) -> Result<MagicaVoxelAdmission, MagicaVoxelError> {
+        let source_hash = format!("sha256:{:x}", Sha256::digest(bytes));
+        super::admit_magica_vox(bytes, source_hash, asset_id, source_path, options)
+    }
 
     pub(crate) fn options() -> MagicaVoxelAdmissionOptions {
         MagicaVoxelAdmissionOptions {

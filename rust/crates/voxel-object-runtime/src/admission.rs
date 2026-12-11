@@ -5,25 +5,19 @@ use svc_mesh::{
     SurfaceMeshOptions,
 };
 use voxel_asset::{
-    decode_voxel_object, resolve_voxel_frame, VoxelFrameCell, VoxelObjectAsset, VoxelObjectError,
-    VoxelObjectFrameAnchor, VoxelObjectFrameCollision,
+    decode_trusted_voxel_object, resolve_voxel_frame, VoxelFrameCell, VoxelObjectAsset,
+    VoxelObjectError, VoxelObjectFrameAnchor, VoxelObjectFrameCollision,
 };
 
 use crate::{
     AdmittedVoxelObject, VoxelObjectAdmissionOptions, VoxelObjectFrameSource,
-    VoxelObjectRuntimeClip, VoxelObjectRuntimeFrame, VoxelObjectRuntimeLimits,
+    VoxelObjectRuntimeClip, VoxelObjectRuntimeFrame,
 };
 
 #[derive(Debug)]
 pub enum VoxelObjectAdmissionError {
     Asset(VoxelObjectError),
     Mesh(MeshError),
-    ResolvedVoxelLimit { count: u64, limit: u64 },
-    MeshFaceLimit { count: u64, limit: u64 },
-    MeshVertexLimit { count: u64, limit: u64 },
-    MeshIndexLimit { count: u64, limit: u64 },
-    SampledCellLimit { count: u64, limit: u64 },
-    MaterialPartitionLimit { count: u64, limit: u32 },
     DurationOverflow { clip: String },
 }
 
@@ -32,30 +26,6 @@ impl std::fmt::Display for VoxelObjectAdmissionError {
         match self {
             Self::Asset(error) => error.fmt(formatter),
             Self::Mesh(error) => error.fmt(formatter),
-            Self::ResolvedVoxelLimit { count, limit } => write!(
-                formatter,
-                "voxel object resolves {count} aggregate cells; runtime limit is {limit}"
-            ),
-            Self::MeshFaceLimit { count, limit } => write!(
-                formatter,
-                "voxel object creates {count} unique mesh faces; runtime limit is {limit}"
-            ),
-            Self::MeshVertexLimit { count, limit } => write!(
-                formatter,
-                "voxel object retains {count} unique mesh vertices; runtime limit is {limit}"
-            ),
-            Self::MeshIndexLimit { count, limit } => write!(
-                formatter,
-                "voxel object retains {count} unique mesh indices; runtime limit is {limit}"
-            ),
-            Self::SampledCellLimit { count, limit } => write!(
-                formatter,
-                "voxel object samples {count} aggregate scalar cells; runtime limit is {limit}"
-            ),
-            Self::MaterialPartitionLimit { count, limit } => write!(
-                formatter,
-                "voxel object retains {count} aggregate material partitions; runtime limit is {limit}"
-            ),
             Self::DurationOverflow { clip } => {
                 write!(
                     formatter,
@@ -68,28 +38,22 @@ impl std::fmt::Display for VoxelObjectAdmissionError {
 
 impl std::error::Error for VoxelObjectAdmissionError {}
 
+/// Admits a voxel object file. Runtime content is trusted: the file is
+/// decoded with the identities it states, which the tools that wrote it
+/// computed and checked (`decode_voxel_object` verifies them).
 pub fn admit_voxel_object_json(
     input: &str,
-    limits: VoxelObjectRuntimeLimits,
 ) -> Result<AdmittedVoxelObject, VoxelObjectAdmissionError> {
-    let object = decode_voxel_object(input).map_err(VoxelObjectAdmissionError::Asset)?;
-    admit_voxel_object(object, limits)
+    let object = decode_trusted_voxel_object(input).map_err(VoxelObjectAdmissionError::Asset)?;
+    admit_voxel_object(object)
 }
 
-/// Admit an object returned by `decode_voxel_object` or
-/// `with_computed_voxel_object_hashes`. Both checked and canonicalized it, so
-/// admission only applies the runtime work limits.
+/// Admit an object as decoded or as `with_computed_voxel_object_hashes`
+/// made it, meshing each distinct frame once.
 pub fn admit_voxel_object(
     object: VoxelObjectAsset,
-    limits: VoxelObjectRuntimeLimits,
 ) -> Result<AdmittedVoxelObject, VoxelObjectAdmissionError> {
-    admit_voxel_object_with_options(
-        object,
-        VoxelObjectAdmissionOptions {
-            limits,
-            ..VoxelObjectAdmissionOptions::default()
-        },
-    )
+    admit_voxel_object_with_options(object, VoxelObjectAdmissionOptions::default())
 }
 
 pub fn admit_voxel_object_with_options(
@@ -155,6 +119,17 @@ pub fn admit_voxel_object_with_options(
     ))
 }
 
+/// A voxel object is meshed without work caps: runtime content is trusted.
+/// What bounds it is the mesh's representation, u32 vertex and index counts.
+const SURFACE_MESH_REPRESENTATION: SurfaceMeshLimits = SurfaceMeshLimits {
+    max_source_faces: u64::MAX,
+    max_sampled_cells: u64::MAX,
+    max_vertices: u32::MAX,
+    max_indices: u32::MAX,
+    max_temporary_field_bytes: u64::MAX,
+    max_material_partitions: u32::MAX,
+};
+
 fn seconds_to_micros(seconds: f64) -> u64 {
     (seconds * 1_000_000.0).round().max(1.0) as u64
 }
@@ -165,12 +140,6 @@ struct AdmissionBuilder<'a> {
     frames: Vec<VoxelObjectRuntimeFrame>,
     meshes: Vec<Arc<svc_mesh::MeshPayload>>,
     meshes_by_hash: BTreeMap<String, u32>,
-    resolved_voxels: u64,
-    unique_mesh_faces: u64,
-    unique_mesh_vertices: u64,
-    unique_mesh_indices: u64,
-    sampled_cells: u64,
-    material_partitions: u64,
 }
 
 impl<'a> AdmissionBuilder<'a> {
@@ -181,12 +150,6 @@ impl<'a> AdmissionBuilder<'a> {
             frames: Vec::new(),
             meshes: Vec::new(),
             meshes_by_hash: BTreeMap::new(),
-            resolved_voxels: 0,
-            unique_mesh_faces: 0,
-            unique_mesh_vertices: 0,
-            unique_mesh_indices: 0,
-            sampled_cells: 0,
-            material_partitions: 0,
         }
     }
 
@@ -198,24 +161,10 @@ impl<'a> AdmissionBuilder<'a> {
         anchors: Vec<VoxelObjectFrameAnchor>,
         collision: Option<VoxelObjectFrameCollision>,
     ) -> Result<u32, VoxelObjectAdmissionError> {
-        self.resolved_voxels = self.resolved_voxels.saturating_add(cells.len() as u64);
-        if self.resolved_voxels > self.options.limits.max_resolved_voxels {
-            return Err(VoxelObjectAdmissionError::ResolvedVoxelLimit {
-                count: self.resolved_voxels,
-                limit: self.options.limits.max_resolved_voxels,
-            });
-        }
-
         let cells: Arc<[VoxelFrameCell]> = cells.into();
         let mesh_index = if let Some(index) = self.meshes_by_hash.get(&voxel_data_hash) {
             *index
         } else {
-            let remaining = self
-                .options
-                .limits
-                .max_unique_mesh_faces
-                .saturating_sub(self.unique_mesh_faces)
-                .min(u64::from(u32::MAX)) as u32;
             let mesh_cells = cells
                 .iter()
                 .map(|cell| MeshVoxelCell {
@@ -223,94 +172,17 @@ impl<'a> AdmissionBuilder<'a> {
                     material_slot: cell.material_slot,
                 })
                 .collect::<Vec<_>>();
-            let remaining_vertices = self
-                .options
-                .limits
-                .max_unique_mesh_vertices
-                .saturating_sub(self.unique_mesh_vertices)
-                .min(u64::from(u32::MAX)) as u32;
-            let remaining_indices = self
-                .options
-                .limits
-                .max_unique_mesh_indices
-                .saturating_sub(self.unique_mesh_indices)
-                .min(u64::from(u32::MAX)) as u32;
-            let remaining_sampled_cells = self
-                .options
-                .limits
-                .max_sampled_cells
-                .saturating_sub(self.sampled_cells);
-            let remaining_material_partitions =
-                u64::from(self.options.limits.max_material_partitions)
-                    .saturating_sub(self.material_partitions)
-                    .min(u64::from(u32::MAX)) as u32;
             let mesh = mesh_cells_standalone_with_options(
                 self.object.grid.cell_size,
                 self.object.grid.pivot,
                 &mesh_cells,
                 SurfaceMeshOptions {
                     mode: self.options.surface_mode,
-                    limits: SurfaceMeshLimits {
-                        max_source_faces: u64::from(remaining),
-                        max_sampled_cells: remaining_sampled_cells,
-                        max_vertices: remaining_vertices,
-                        max_indices: remaining_indices,
-                        max_temporary_field_bytes: self.options.limits.max_temporary_field_bytes,
-                        max_material_partitions: remaining_material_partitions,
-                    },
+                    limits: SURFACE_MESH_REPRESENTATION,
                     ..SurfaceMeshOptions::default()
                 },
             )
-            .map_err(|error| match error {
-                MeshError::TooManyFaces { faces, .. } => VoxelObjectAdmissionError::MeshFaceLimit {
-                    count: self.unique_mesh_faces.saturating_add(faces),
-                    limit: self.options.limits.max_unique_mesh_faces,
-                },
-                MeshError::TooManyVertices { vertices } => {
-                    VoxelObjectAdmissionError::MeshVertexLimit {
-                        count: self.unique_mesh_vertices.saturating_add(vertices),
-                        limit: self.options.limits.max_unique_mesh_vertices,
-                    }
-                }
-                MeshError::TooManyIndices { indices, .. } => {
-                    VoxelObjectAdmissionError::MeshIndexLimit {
-                        count: self.unique_mesh_indices.saturating_add(indices),
-                        limit: self.options.limits.max_unique_mesh_indices,
-                    }
-                }
-                MeshError::TooManySampledCells { cells, .. } => {
-                    VoxelObjectAdmissionError::SampledCellLimit {
-                        count: self.sampled_cells.saturating_add(cells),
-                        limit: self.options.limits.max_sampled_cells,
-                    }
-                }
-                MeshError::TooManyMaterialPartitions { partitions, .. } => {
-                    VoxelObjectAdmissionError::MaterialPartitionLimit {
-                        count: self.material_partitions.saturating_add(partitions),
-                        limit: self.options.limits.max_material_partitions,
-                    }
-                }
-                other => VoxelObjectAdmissionError::Mesh(other),
-            })?;
-            self.unique_mesh_faces = self
-                .unique_mesh_faces
-                .saturating_add(u64::from(mesh.stats.source_faces));
-            if self.unique_mesh_faces > self.options.limits.max_unique_mesh_faces {
-                return Err(VoxelObjectAdmissionError::MeshFaceLimit {
-                    count: self.unique_mesh_faces,
-                    limit: self.options.limits.max_unique_mesh_faces,
-                });
-            }
-            self.unique_mesh_vertices = self
-                .unique_mesh_vertices
-                .saturating_add(u64::from(mesh.stats.vertices));
-            self.unique_mesh_indices = self
-                .unique_mesh_indices
-                .saturating_add(u64::from(mesh.stats.indices));
-            self.sampled_cells = self.sampled_cells.saturating_add(mesh.stats.sampled_cells);
-            self.material_partitions = self
-                .material_partitions
-                .saturating_add(mesh.groups.len() as u64);
+            .map_err(VoxelObjectAdmissionError::Mesh)?;
             let index = self.meshes.len() as u32;
             self.meshes.push(Arc::new(mesh));
             self.meshes_by_hash.insert(voxel_data_hash.clone(), index);

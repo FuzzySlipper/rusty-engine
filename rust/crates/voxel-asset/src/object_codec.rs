@@ -56,7 +56,11 @@ impl std::fmt::Display for VoxelObjectError {
 
 impl std::error::Error for VoxelObjectError {}
 
-pub fn decode_voxel_object(input: &str) -> Result<VoxelObjectAsset, VoxelObjectError> {
+/// Decodes a voxel object as written, with the identities it states.
+/// Runtime content is trusted: nothing is checked, canonicalized or hashed
+/// again; the tools that wrote it used [`decode_voxel_object`] or
+/// [`with_computed_voxel_object_hashes`].
+pub fn decode_trusted_voxel_object(input: &str) -> Result<VoxelObjectAsset, VoxelObjectError> {
     let mut deserializer = serde_json::Deserializer::from_str(input);
     let object: VoxelObjectAsset =
         serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
@@ -78,6 +82,13 @@ pub fn decode_voxel_object(input: &str) -> Result<VoxelObjectAsset, VoxelObjectE
             ),
         )
     })?;
+    Ok(object)
+}
+
+/// Decodes a voxel object for the tools that write them: checks it,
+/// canonicalizes it and refuses stated identities that do not match.
+pub fn decode_voxel_object(input: &str) -> Result<VoxelObjectAsset, VoxelObjectError> {
+    let object = decode_trusted_voxel_object(input)?;
     validate_voxel_object(&object)?;
     let mut canonical = object;
     canonicalize(&mut canonical);

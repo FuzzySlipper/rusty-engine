@@ -123,10 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let started = Instant::now();
             let admitted = admit_voxel_object_with_options(
                 candidate,
-                VoxelObjectAdmissionOptions {
-                    surface_mode: mode,
-                    ..VoxelObjectAdmissionOptions::default()
-                },
+                VoxelObjectAdmissionOptions { surface_mode: mode },
             )?;
             let build_milliseconds = started.elapsed().as_secs_f64() * 1_000.0;
             let frames = selected_frames(&admitted, model.include_clip_frames);

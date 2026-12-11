@@ -12,8 +12,8 @@ mod model;
 mod query;
 
 pub use codec::{
-    decode_annotation_layer, encode_annotation_layer, finalize_annotation_draft,
-    validate_annotation_layer, VoxelAnnotationError,
+    decode_annotation_layer, decode_trusted_annotation_layer, encode_annotation_layer,
+    finalize_annotation_draft, validate_annotation_layer, VoxelAnnotationError,
 };
 pub use edit::{
     VoxelAnnotationEditCommand, VoxelAnnotationEditError, VoxelAnnotationEditReceipt,

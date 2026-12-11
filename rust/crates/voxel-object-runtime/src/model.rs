@@ -5,37 +5,8 @@ use voxel_asset::{
     VoxelFrameCell, VoxelObjectAsset, VoxelObjectFrameAnchor, VoxelObjectFrameCollision,
 };
 
-/// Runtime work limits are deliberately tighter than durable schema limits for
-/// allocations created while resolving and meshing a live object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VoxelObjectRuntimeLimits {
-    pub max_resolved_voxels: u64,
-    /// Aggregate visible unit faces before deterministic greedy compression.
-    pub max_unique_mesh_faces: u64,
-    pub max_unique_mesh_vertices: u64,
-    pub max_unique_mesh_indices: u64,
-    pub max_sampled_cells: u64,
-    pub max_temporary_field_bytes: u64,
-    pub max_material_partitions: u32,
-}
-
-impl Default for VoxelObjectRuntimeLimits {
-    fn default() -> Self {
-        Self {
-            max_resolved_voxels: 16_777_216,
-            max_unique_mesh_faces: 2_000_000,
-            max_unique_mesh_vertices: 8_000_000,
-            max_unique_mesh_indices: 12_000_000,
-            max_sampled_cells: 16_000_000,
-            max_temporary_field_bytes: 256 * 1024 * 1024,
-            max_material_partitions: 4_096,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VoxelObjectAdmissionOptions {
-    pub limits: VoxelObjectRuntimeLimits,
     pub surface_mode: SurfaceMode,
 }
 

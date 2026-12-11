@@ -12,12 +12,12 @@ use csharp_engine_abi::*;
 use render_model::{RenderFrameDiff, RenderMaterialDescriptor, RenderMetadata, Transform};
 use render_projection::{VoxelObjectProjectionInstance, VoxelObjectRenderProjector};
 use voxel_annotation::{
-    decode_annotation_layer, query_annotation_layer, VoxelAnnotationBounds,
+    decode_trusted_annotation_layer, query_annotation_layer, VoxelAnnotationBounds,
     VoxelAnnotationEditCommand, VoxelAnnotationEditService, VoxelAnnotationEditTransaction,
     VoxelAnnotationKind, VoxelAnnotationLayer, VoxelAnnotationQuery, VoxelAnnotationQueryMode,
     VoxelAnnotationRegionReadout,
 };
-use voxel_asset::{decode_voxel_asset, represented_voxel_count, VoxelAsset, VoxelFrame};
+use voxel_asset::{decode_trusted_voxel_asset, represented_voxel_count, VoxelAsset, VoxelFrame};
 use voxel_object_runtime::{
     admit_voxel_object_json, AdmittedVoxelObject, VoxelObjectLoopMode, VoxelObjectPlaybackPosture,
     VoxelObjectPlaybackRate, VoxelObjectPlaybackReadout, VoxelObjectPlaybackStatus,
@@ -27,7 +27,7 @@ use voxel_object_runtime::{
 use crate::{
     appearance::RuntimeAppearanceBridge,
     composition::{borrowed_slice, borrowed_utf8, ABI_OK},
-    content::{RetainedContent, RuntimeContentBridge},
+    content::{ContentIdentity, RetainedContent, RuntimeContentBridge},
     magica_vox::{
         admit_magica_vox, MagicaVoxelAdmissionOptions, MagicaVoxelError, MagicaVoxelPaletteRow,
     },
@@ -973,7 +973,7 @@ unsafe extern "C" fn admit_asset(
         Ok(value) => value,
         Err(_) => return 0,
     };
-    let asset = match decode_voxel_asset(body) {
+    let asset = match decode_trusted_voxel_asset(body) {
         Ok(value) => value,
         Err(_) => return 0,
     };
@@ -1002,7 +1002,7 @@ unsafe extern "C" fn load_asset_from_content(
         Ok(value) => value,
         Err(_) => return 0,
     };
-    let asset = match decode_voxel_asset(body) {
+    let asset = match decode_trusted_voxel_asset(body) {
         Ok(value) => value,
         Err(_) => return 0,
     };
@@ -1095,7 +1095,7 @@ unsafe extern "C" fn admit_object(
         Ok(value) => value,
         Err(_) => return 0,
     };
-    let object = match admit_voxel_object_json(body, Default::default()) {
+    let object = match admit_voxel_object_json(body) {
         Ok(value) => value,
         Err(_) => return 0,
     };
@@ -1124,7 +1124,7 @@ unsafe extern "C" fn load_object_from_content(
         Ok(value) => value,
         Err(_) => return 0,
     };
-    let object = match admit_voxel_object_json(body, Default::default()) {
+    let object = match admit_voxel_object_json(body) {
         Ok(value) => value,
         Err(_) => return 0,
     };
@@ -1178,7 +1178,9 @@ unsafe extern "C" fn admit_magica_voxel_object(
         max_material_slots: request.max_material_slots,
     };
     let bridge = unsafe { &mut *context.cast::<RuntimeVoxelContentBridge>() };
-    let handle = match admit_magica_bytes(bridge, bytes, asset_id, source_path, options) {
+    let identity = ContentIdentity::default();
+    let handle = match admit_magica_bytes(bridge, bytes, &identity, asset_id, source_path, options)
+    {
         Ok(value) => value,
         Err(status) => return status,
     };
@@ -1220,7 +1222,14 @@ unsafe extern "C" fn load_magica_voxel_from_content(
     let Some(content) = bridge.retained_content(request.content) else {
         return NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32;
     };
-    let handle = match admit_magica_bytes(bridge, &content.bytes, asset_id, content.path, options) {
+    let handle = match admit_magica_bytes(
+        bridge,
+        &content.bytes,
+        &content.identity,
+        asset_id,
+        content.path,
+        options,
+    ) {
         Ok(value) => value,
         Err(status) => return status,
     };
@@ -1228,15 +1237,19 @@ unsafe extern "C" fn load_magica_voxel_from_content(
     ABI_OK
 }
 
+/// `identity` is `bytes`' content identity: known for a content file,
+/// computed here once for a product's own bytes.
 fn admit_magica_bytes(
     bridge: &mut RuntimeVoxelContentBridge,
     bytes: &[u8],
+    identity: &ContentIdentity,
     asset_id: String,
     source_path: String,
     options: MagicaVoxelAdmissionOptions,
 ) -> Result<NativeVoxelObjectHandle, i32> {
-    let admission =
-        admit_magica_vox(bytes, asset_id, source_path, options).map_err(magica_status)?;
+    let source_hash = identity.content_hash(bytes);
+    let admission = admit_magica_vox(bytes, source_hash, asset_id, source_path, options)
+        .map_err(magica_status)?;
     let source_hash = hash(&admission.source_hash);
     let palette = RetainedMagicaVoxelPalette {
         rows: admission.palette,
@@ -1244,8 +1257,8 @@ fn admit_magica_bytes(
         source_byte_count: admission.source_byte_count,
     };
     // The parse produced a canonical object; what admission can still refuse
-    // are its runtime work limits.
-    let object = voxel_object_runtime::admit_voxel_object(admission.object, Default::default())
+    // is a surface its meshes cannot represent.
+    let object = voxel_object_runtime::admit_voxel_object(admission.object)
         .map_err(|_| NativeMagicaVoxelAdmissionStatus::VoxelLimit as i32)?;
     Ok(bridge.insert_object_with_magica_palette(object, Some(palette)))
 }
@@ -1320,7 +1333,7 @@ unsafe extern "C" fn admit_annotation(
         Ok(value) => value,
         Err(refusal) => return refuse(&refusal, error),
     };
-    let layer = match decode_annotation_layer(body, Some(&asset)) {
+    let layer = match decode_trusted_annotation_layer(body, &asset) {
         Ok(value) => value,
         Err(_) => return 0,
     };
@@ -1352,7 +1365,7 @@ unsafe extern "C" fn load_annotation_from_content(
         Ok(value) => value,
         Err(refusal) => return refuse(&refusal, error),
     };
-    let layer = match decode_annotation_layer(body, Some(&asset)) {
+    let layer = match decode_trusted_annotation_layer(body, &asset) {
         Ok(value) => value,
         Err(_) => return 0,
     };
@@ -3678,6 +3691,7 @@ mod tests {
         let magica = admit_magica_bytes(
             &mut bridge,
             &source,
+            &ContentIdentity::default(),
             "voxel-object/palette".to_owned(),
             "palette.vox".to_owned(),
             options(),
@@ -3691,7 +3705,7 @@ mod tests {
         assert_eq!(palette.palette_len, 2);
         assert_ne!(palette.source_hash, NativeVoxelContentHash::default());
 
-        let plain = voxel_object_runtime::admit_voxel_object(object(), Default::default()).unwrap();
+        let plain = voxel_object_runtime::admit_voxel_object(object()).unwrap();
         let plain = bridge.insert_object_with_magica_palette(plain, None);
         assert_eq!(
             unsafe { read_magica_voxel_palette(context, plain, &mut palette) },
@@ -3707,32 +3721,6 @@ mod tests {
             },
             NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32
         );
-    }
-
-    /// A source the MagicaVoxel parse accepts can still exceed the object's
-    /// runtime work limits; admission reports that as a voxel limit.
-    #[test]
-    fn magica_source_over_the_runtime_mesh_limits_reports_voxel_limit() {
-        use crate::magica_vox::tests::{options, sized_fixture};
-        // A 3D checkerboard hides no face: its 340,736 cubes emit more than
-        // the 2,000,000 unique mesh faces an object may have.
-        const EDGE: u8 = 88;
-        let voxels = (0..EDGE)
-            .flat_map(|x| (0..EDGE).flat_map(move |y| (0..EDGE).map(move |z| [x, y, z, 1])))
-            .filter(|[x, y, z, _]| (u32::from(*x) + u32::from(*y) + u32::from(*z)) % 2 == 0)
-            .collect::<Vec<_>>();
-        let source = sized_fixture(u32::from(EDGE), &voxels);
-        let mut bridge = RuntimeVoxelContentBridge::new();
-        let status = admit_magica_bytes(
-            &mut bridge,
-            &source,
-            "voxel-object/checkerboard".to_owned(),
-            "checkerboard.vox".to_owned(),
-            options(),
-        )
-        .expect_err("the checkerboard exceeds the runtime face limit");
-        assert_eq!(status, NativeMagicaVoxelAdmissionStatus::VoxelLimit as i32);
-        assert!(bridge.objects.is_empty());
     }
 
     /// Each palette slot takes the last binding naming it; a binding for a

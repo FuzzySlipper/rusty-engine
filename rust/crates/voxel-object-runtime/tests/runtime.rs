@@ -11,13 +11,13 @@ use voxel_object_runtime::{
     admit_voxel_object, admit_voxel_object_json, admit_voxel_object_with_options,
     VoxelObjectAdmissionError, VoxelObjectAdmissionOptions, VoxelObjectCollisionPolicy,
     VoxelObjectCollisionResolution, VoxelObjectLoopMode, VoxelObjectPlaybackRate,
-    VoxelObjectPlaybackStatus, VoxelObjectPlayer, VoxelObjectPlayerError, VoxelObjectRuntimeLimits,
+    VoxelObjectPlaybackStatus, VoxelObjectPlayer, VoxelObjectPlayerError,
 };
 
 #[test]
 fn admission_resolves_readouts_and_deduplicates_identical_frame_meshes() {
     let object = object();
-    let admitted = admit_voxel_object(object.clone(), VoxelObjectRuntimeLimits::default()).unwrap();
+    let admitted = admit_voxel_object(object.clone()).unwrap();
 
     assert_eq!(admitted.readout().asset_id, "voxel-object/test-runner");
     assert_eq!(admitted.readout().frame_count, 4);
@@ -79,7 +79,7 @@ fn admission_resolves_readouts_and_deduplicates_identical_frame_meshes() {
     assert_eq!(admitted.meshes()[0].bounds.min, [-0.125, 0.0, 0.0]);
     assert_eq!(admitted.meshes()[0].bounds.max, [0.375, 0.25, 0.25]);
 
-    let again = admit_voxel_object(object, VoxelObjectRuntimeLimits::default()).unwrap();
+    let again = admit_voxel_object(object).unwrap();
     assert_eq!(admitted.meshes().len(), again.meshes().len());
     for (left, right) in admitted.meshes().iter().zip(again.meshes()) {
         assert_eq!(left.as_ref(), right.as_ref());
@@ -87,7 +87,7 @@ fn admission_resolves_readouts_and_deduplicates_identical_frame_meshes() {
 }
 
 #[test]
-fn strict_json_and_runtime_work_limits_fail_closed() {
+fn json_that_does_not_decode_is_refused() {
     let encoded = encode_voxel_object(&object()).unwrap();
     let with_unknown = encoded.replacen(
         "\"schemaVersion\": 1,",
@@ -95,31 +95,17 @@ fn strict_json_and_runtime_work_limits_fail_closed() {
         1,
     );
     assert!(matches!(
-        admit_voxel_object_json(&with_unknown, VoxelObjectRuntimeLimits::default()),
+        admit_voxel_object_json(&with_unknown),
         Err(VoxelObjectAdmissionError::Asset(_))
-    ));
-
-    let tiny = VoxelObjectRuntimeLimits {
-        max_unique_mesh_faces: 5,
-        ..VoxelObjectRuntimeLimits::default()
-    };
-    assert!(matches!(
-        admit_voxel_object(object(), tiny),
-        Err(VoxelObjectAdmissionError::MeshFaceLimit { limit: 5, .. })
     ));
 }
 
 #[test]
-fn reconstructed_surface_admission_covers_animation_and_aggregate_limits() {
+fn reconstructed_surface_admission_covers_animation() {
     for surface_mode in [SurfaceMode::MarchingCubes, SurfaceMode::DualContouring] {
-        let admitted = admit_voxel_object_with_options(
-            object(),
-            VoxelObjectAdmissionOptions {
-                surface_mode,
-                ..VoxelObjectAdmissionOptions::default()
-            },
-        )
-        .unwrap();
+        let admitted =
+            admit_voxel_object_with_options(object(), VoxelObjectAdmissionOptions { surface_mode })
+                .unwrap();
         assert_eq!(admitted.surface_mode(), surface_mode);
         assert_eq!(admitted.readout().surface_mode, surface_mode);
         assert!(admitted
@@ -133,27 +119,11 @@ fn reconstructed_surface_admission_covers_animation_and_aggregate_limits() {
             "animation-frame replacement retains distinct reconstructed resources"
         );
     }
-
-    let error = admit_voxel_object_with_options(
-        object(),
-        VoxelObjectAdmissionOptions {
-            surface_mode: SurfaceMode::DualContouring,
-            limits: VoxelObjectRuntimeLimits {
-                max_sampled_cells: 1,
-                ..VoxelObjectRuntimeLimits::default()
-            },
-        },
-    )
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        VoxelObjectAdmissionError::SampledCellLimit { limit: 1, .. }
-    ));
 }
 
 #[test]
 fn caller_driven_play_pause_resume_stop_and_reload_are_explicit_time() {
-    let admitted = admit_voxel_object(object(), VoxelObjectRuntimeLimits::default()).unwrap();
+    let admitted = admit_voxel_object(object()).unwrap();
     let mut player = VoxelObjectPlayer::new();
     player
         .play(
@@ -204,7 +174,7 @@ fn caller_driven_play_pause_resume_stop_and_reload_are_explicit_time() {
 
 #[test]
 fn scrub_selects_an_exact_clip_frame_and_resume_uses_explicit_time() {
-    let admitted = admit_voxel_object(object(), VoxelObjectRuntimeLimits::default()).unwrap();
+    let admitted = admit_voxel_object(object()).unwrap();
     let mut player = VoxelObjectPlayer::new();
 
     player
@@ -250,7 +220,7 @@ fn once_repeat_ping_pong_speed_and_invalid_clips_are_deterministic() {
     });
     source.bounds.max[2] = 1;
     let source = with_computed_voxel_object_hashes(source).unwrap();
-    let admitted = admit_voxel_object(source, VoxelObjectRuntimeLimits::default()).unwrap();
+    let admitted = admit_voxel_object(source).unwrap();
 
     let mut player = VoxelObjectPlayer::new();
     player
@@ -339,7 +309,7 @@ fn objects_without_schema_quotas_round_trip_and_admit() {
     assert_eq!(decoded, object);
     assert_eq!(encode_voxel_object(&decoded).unwrap(), encoded);
 
-    let admitted = admit_voxel_object_json(&encoded, VoxelObjectRuntimeLimits::default()).unwrap();
+    let admitted = admit_voxel_object_json(&encoded).unwrap();
     assert_eq!(admitted.clips().len(), 300);
     assert_eq!(
         admitted.clip("walk").unwrap().frame_durations_micros[0],
@@ -367,11 +337,7 @@ fn ping_pong_plays_a_clip_whose_round_trip_exceeds_u64_microseconds() {
         frame: frame([0, 0, 1], 1, 1),
     });
     source.bounds.max[2] = 1;
-    let admitted = admit_voxel_object(
-        with_computed_voxel_object_hashes(source).unwrap(),
-        VoxelObjectRuntimeLimits::default(),
-    )
-    .unwrap();
+    let admitted = admit_voxel_object(with_computed_voxel_object_hashes(source).unwrap()).unwrap();
 
     let mut player = VoxelObjectPlayer::new();
     player
@@ -396,7 +362,7 @@ fn ping_pong_plays_a_clip_whose_round_trip_exceeds_u64_microseconds() {
 
 #[test]
 fn presentation_frames_never_change_explicit_collision_selection() {
-    let admitted = admit_voxel_object(object(), VoxelObjectRuntimeLimits::default()).unwrap();
+    let admitted = admit_voxel_object(object()).unwrap();
     let policy = VoxelObjectCollisionPolicy::StableClipFrame {
         clip: "walk".to_owned(),
         frame: 0,

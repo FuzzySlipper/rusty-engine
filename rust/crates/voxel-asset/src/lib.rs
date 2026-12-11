@@ -21,8 +21,8 @@ pub use asset::{
     VOXEL_ASSET_SCHEMA_VERSION,
 };
 pub use codec::{
-    decode_voxel_asset, encode_voxel_asset, validate_voxel_asset, with_computed_content_hash,
-    VoxelAssetDiagnostic, VoxelAssetError, MAX_REPRESENTED_VOXELS,
+    decode_trusted_voxel_asset, decode_voxel_asset, encode_voxel_asset, validate_voxel_asset,
+    with_computed_content_hash, VoxelAssetDiagnostic, VoxelAssetError, MAX_REPRESENTED_VOXELS,
 };
 pub use conversion::{
     conversion_settings_sha256, validate_conversion_request, VoxelConversionFitPolicy,
@@ -39,7 +39,7 @@ pub use object::{
     VoxelObjectSourceClipProvenance, VOXEL_OBJECT_SCHEMA_VERSION,
 };
 pub use object_codec::{
-    decode_voxel_object, encode_voxel_object, validate_voxel_object,
+    decode_trusted_voxel_object, decode_voxel_object, encode_voxel_object, validate_voxel_object,
     with_computed_voxel_object_hashes, VoxelObjectDiagnostic, VoxelObjectError,
     MAX_VOXEL_OBJECT_TOTAL_VOXELS,
 };

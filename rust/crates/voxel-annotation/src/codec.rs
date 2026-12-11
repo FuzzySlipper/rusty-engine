@@ -102,18 +102,7 @@ pub fn decode_annotation_layer(
     input: &str,
     target: Option<&VoxelAsset>,
 ) -> Result<VoxelAnnotationLayer, VoxelAnnotationError> {
-    let mut deserializer = serde_json::Deserializer::from_str(input);
-    let mut layer: VoxelAnnotationLayer = serde_path_to_error::deserialize(&mut deserializer)
-        .map_err(|error| VoxelAnnotationError::Decode {
-            path: json_path(&error.path().to_string()),
-            message: error.inner().to_string(),
-        })?;
-    deserializer
-        .end()
-        .map_err(|error| VoxelAnnotationError::Decode {
-            path: "$".to_string(),
-            message: error.to_string(),
-        })?;
+    let mut layer = deserialize_layer(input)?;
     let recorded = layer.content_hashes.clone();
     normalize_and_rehash(&mut layer, target)?;
     if layer.content_hashes != recorded {
@@ -123,6 +112,56 @@ pub fn decode_annotation_layer(
             "recorded content hashes do not match the layer contents",
         )]));
     }
+    Ok(layer)
+}
+
+/// Decodes a layer as written, with the identities it states: runtime
+/// content is trusted, and the tools that wrote it computed them
+/// ([`decode_annotation_layer`] checks them). Only its pairing with
+/// `target` is checked, since a layer of another asset, or of an older
+/// version of it, would answer queries about cells that are not there.
+pub fn decode_trusted_annotation_layer(
+    input: &str,
+    target: &VoxelAsset,
+) -> Result<VoxelAnnotationLayer, VoxelAnnotationError> {
+    let layer = deserialize_layer(input)?;
+    let mut diagnostics = Vec::new();
+    if layer.target_voxel_asset_id != target.asset_id {
+        diagnostics.push(diagnostic(
+            VoxelAnnotationDiagnosticCode::InvalidTarget,
+            "targetVoxelAssetId",
+            "annotation target does not match the supplied voxel asset",
+        ));
+    }
+    if layer.target_voxel_data_hash != target.voxel_data_hash {
+        diagnostics.push(diagnostic(
+            VoxelAnnotationDiagnosticCode::TargetHashMismatch,
+            "targetVoxelDataHash",
+            "annotation target hash is stale",
+        ));
+    }
+    if diagnostics.is_empty() {
+        Ok(layer)
+    } else {
+        Err(VoxelAnnotationError::Invalid(diagnostics))
+    }
+}
+
+fn deserialize_layer(input: &str) -> Result<VoxelAnnotationLayer, VoxelAnnotationError> {
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    let layer: VoxelAnnotationLayer =
+        serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
+            VoxelAnnotationError::Decode {
+                path: json_path(&error.path().to_string()),
+                message: error.inner().to_string(),
+            }
+        })?;
+    deserializer
+        .end()
+        .map_err(|error| VoxelAnnotationError::Decode {
+            path: "$".to_string(),
+            message: error.to_string(),
+        })?;
     Ok(layer)
 }
 
