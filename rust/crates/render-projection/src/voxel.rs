@@ -76,9 +76,6 @@ impl VoxelMaterialSlotMapping {
 struct ChunkSnapshot {
     content_hash: u64,
     field_hash: u64,
-    /// Hash of the chunk's voxels: a neighbour's change remeshes a chunk
-    /// without changing them.
-    source_hash: u64,
     translation: [f32; 3],
 }
 
@@ -795,7 +792,6 @@ impl ChunkProjection<'_> {
             ChunkSnapshot {
                 content_hash: chunk.content_hash,
                 field_hash: chunk.field_hash,
-                source_hash: chunk.source_chunk_hash,
                 translation: chunk.translation,
             },
         );

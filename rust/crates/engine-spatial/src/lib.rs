@@ -218,10 +218,6 @@ pub struct VoxelMeshChunk {
     /// Hash of the complete derived mesh payload, including the selected surface
     /// mode and neighbor-dependent seam geometry.
     pub content_hash: u64,
-    /// Hash of the canonical resident chunk. The coarse LOD plan reads it to
-    /// tell a voxel edit from a seam-only remesh; it is not the retained-render
-    /// replacement key.
-    pub source_chunk_hash: u64,
     pub surface_mode: SurfaceMode,
     pub translation: [f32; 3],
     /// The absolute voxel at the chunk's local origin, and the voxel size:
@@ -890,7 +886,7 @@ impl VoxelCollisionScene {
             }
             let started = Instant::now();
             let grid = self.voxel_world.grid();
-            let source = self.voxel_world.get(coordinate)?;
+            self.voxel_world.get(coordinate)?;
             let mesh = svc_mesh::mesh_chunk_coarse_in_world(
                 &self.voxel_world,
                 coordinate,
@@ -903,7 +899,6 @@ impl VoxelCollisionScene {
                     grid.chunk_origin_voxel(coordinate).to_array(),
                     grid.chunk_dims().to_array(),
                     grid.voxel_size() as f32,
-                    source.content_hash().0,
                     mesh,
                 );
                 (mesh, started.elapsed().as_micros() as u64)
@@ -2063,8 +2058,7 @@ impl RebuildSource<'_> {
     ) -> Vec<(ChunkCoord, Option<Arc<VoxelMeshChunk>>)> {
         let built = surface_collision::in_parallel(coordinates, |coordinate| {
             let grid = self.world.grid();
-            let source = self
-                .world
+            self.world
                 .get(coordinate)
                 .filter(|chunk| !chunk.is_empty())?;
             let mesh =
@@ -2075,7 +2069,6 @@ impl RebuildSource<'_> {
                 grid.chunk_origin_voxel(coordinate).to_array(),
                 grid.chunk_dims().to_array(),
                 grid.voxel_size() as f32,
-                source.content_hash().0,
                 mesh,
             )))
         });
@@ -2204,7 +2197,6 @@ pub(crate) fn build_mesh_chunk(
     options: &SurfaceMeshOptions,
 ) -> Result<VoxelMeshChunk, CollisionSceneError> {
     let grid = world.grid();
-    let chunk = world.get(coordinate).expect("resident coordinate");
     let mesh = mesh_chunk_in_world_with_options(world, coordinate, options)
         .expect("resident coordinate")
         .map_err(CollisionSceneError::Mesh)?;
@@ -2215,7 +2207,6 @@ pub(crate) fn build_mesh_chunk(
         grid.chunk_origin_voxel(coordinate).to_array(),
         grid.chunk_dims().to_array(),
         grid.voxel_size() as f32,
-        chunk.content_hash().0,
         mesh,
     ))
 }
@@ -2316,7 +2307,6 @@ fn voxel_mesh_chunk(
     origin_voxel: [i64; 3],
     size: [u32; 3],
     voxel_size: f32,
-    source_chunk_hash: u64,
     mesh: svc_mesh::MeshPayload,
 ) -> VoxelMeshChunk {
     let voxels = size;
@@ -2339,7 +2329,6 @@ fn voxel_mesh_chunk(
         chunk: coordinate.to_array(),
         content_hash,
         field_hash,
-        source_chunk_hash,
         surface_mode: mesh.surface_mode,
         translation: [origin.x as f32, origin.y as f32, origin.z as f32],
         origin_voxel,
