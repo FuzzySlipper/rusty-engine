@@ -883,7 +883,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "shlex 2.0.1",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2099,7 +2099,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2278,7 +2278,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -7441,7 +7441,7 @@ dependencies = [
 [[package]]
 name = "parahuman-core"
 version = "0.1.0"
-source = "git+https://github.com/FuzzySlipper/rusty-parahuman?rev=96156784bdfd39bfb200b1fee45ac49d65bc0cb9#96156784bdfd39bfb200b1fee45ac49d65bc0cb9"
+source = "git+https://github.com/FuzzySlipper/rusty-parahuman?rev=46123c01a5d8aa5b484247f0e374797ed5ffb150#46123c01a5d8aa5b484247f0e374797ed5ffb150"
 dependencies = [
  "flate2",
  "png",

@@ -211,15 +211,26 @@ the expressions is refused with `CSHARP_CHARACTERS_PORTRAIT`.
 
 ## Cost
 
-Measured on den-agents (CPU, release build, 12 seeded Townsfolk from the
-full 306-file export with 256² raw RGBA8 skin textures):
+Measured on den-agents (CPU, release build, 12 seeded characters across all
+four archetypes from the full 366-file `parahuman-data/1` export with 256²
+raw RGBA8 skin textures and `mage.clips.glb` via the Engine's `Characters`
+service):
 
-| Stage | Time | Output |
+```sh
+cargo run --release -p csharp-engine-services --example parahuman_bench -- \
+  <bundle-dir> fixtures/csharp-cloak-comparison/content/mage.clips.glb
+```
+
+| Stage | Time | Notes |
 | --- | --- | --- |
-| Bundle open (306 files, 115.25 MB incl. garment shells) | 190.5 ms | Shared across all bodies |
-| Clip-pack rest decode (cached per pack) | 1.36 ms | Reused across crowd |
-| 12 `Low` cold bodies (incl. cold face-layer decode for 6 unique skins) | 133.3 ms (11.11 ms/body: skin 108.2, asm 16.7, fit 3.5, glb 4.8) | ~1,021 KB avg GLB |
-| 12 `Medium` cold bodies (warm skin cache, 8 morph targets + mouth) | 50.4 ms (4.20 ms/body: asm 26.4, fit 8.8, glb 14.9) | ~1,944 KB avg GLB |
+| `OpenBundle` (366 manifest files, 133.8 MB) | 202–211 ms | Shared across all bodies until `CloseBundle` |
+| `OpenAnimationClipPack` (`mage.clips.glb`) | 11–12 ms | Decoded rest pose cached per clip pack |
+| 12 `Low` cold (sync, incl. face-layer decode + wardrobe material admission) | 200–227 ms (16.7–19.0 ms/body) | First 12 seeded bodies, 256² raw RGBA8 skin |
+| 12 `Low` cached (sync, bundle 16-body cache hit) | 0.23–0.43 ms (0.019–0.036 ms/body) | Same 12 recipes after releasing prior meshes |
+| 12 `Low` deferred (4-worker pool, fresh seeds) | 0.54–0.61 ms on update thread (0.045–0.051 ms/body); 91–101 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
+| 12 `Medium` cold (sync, warm skin cache + 8 facial morph targets + mouth) | 142–152 ms (11.9–12.7 ms/body) | Same 12 seeds at `Medium` detail |
+| 12 `Medium` cached (sync, bundle 16-body cache hit) | 0.21–0.41 ms (0.018–0.034 ms/body) | Same 12 recipes after releasing prior meshes |
+| 12 `Medium` deferred (4-worker pool, fresh seeds) | 0.26–0.31 ms on update thread (0.021–0.026 ms/body); 104–111 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
 
 Skin textures stay raw RGBA8 and deduplicate on slot 0 across matching
 recipes and across `Low`/`Medium` LODs; clip-pack rest poses cache per

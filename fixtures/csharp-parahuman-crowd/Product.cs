@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
+using System.Text.Json.Nodes;
 using Rusty.Engine;
 using Rusty.Engine.Debugging;
 
@@ -111,8 +112,33 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("crowd.portrait")]
     public string Portrait(ulong seed, uint textureSize, string mood, float speech)
     {
-        Clear();
         byte[] recipe = engine.Characters.GenerateRecipe(new(bundle, seed, NpcArchetype.Townsfolk, CharacterGender.Seeded)).ToArray();
+        return ShowPortrait(seed, recipe, textureSize, mood, speech);
+    }
+
+    /// <summary>
+    /// One <c>Medium</c> body wearing a tintable 3D beard from the bundle, standing in the clip
+    /// pack's rest, close up, exercising slot 0 raw RGBA8 skin, shared piece materials, and
+    /// runtime beard tinting.
+    /// </summary>
+    [DebugCommand("crowd.beard")]
+    public string BeardPortrait(ulong seed, uint textureSize, string beardId, string tintHex, string mood, float speech)
+    {
+        byte[] generated = engine.Characters.GenerateRecipe(new(bundle, seed, NpcArchetype.Townsfolk, CharacterGender.Male)).ToArray();
+        var doc = JsonNode.Parse(generated)!.AsObject();
+        var wardrobe = doc["wardrobe"]?.AsObject() ?? new JsonObject();
+        wardrobe["beard"] = beardId;
+        doc["wardrobe"] = wardrobe;
+        var faceLayers = doc["faceLayers"]?.AsObject() ?? new JsonObject();
+        faceLayers["facialHairColor"] = tintHex;
+        doc["faceLayers"] = faceLayers;
+        byte[] recipe = Encoding.UTF8.GetBytes(doc.ToJsonString());
+        return ShowPortrait(seed, recipe, textureSize, mood, speech);
+    }
+
+    private string ShowPortrait(ulong seed, byte[] recipe, uint textureSize, string mood, float speech)
+    {
+        Clear();
         var watch = Stopwatch.StartNew();
         CharacterBody body = engine.Characters.CreateBody(new(bundle, recipe, CharacterLod.Medium, pack, textureSize, false));
         double createMs = watch.Elapsed.TotalMilliseconds;

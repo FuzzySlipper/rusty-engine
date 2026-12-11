@@ -108,13 +108,16 @@ struct QueuedBodyJob {
 
 struct PoolQueue {
     jobs: VecDeque<QueuedBodyJob>,
+    #[cfg(test)]
     active: usize,
     closed: bool,
 }
 
 /// Bounded background worker pool for deferred character body assembly.
 struct CharacterBuildPool {
-    queue: Arc<(Mutex<PoolQueue>, Condvar, Condvar)>,
+    queue: Arc<(Mutex<PoolQueue>, Condvar)>,
+    #[cfg(test)]
+    idle: Arc<Condvar>,
     results: mpsc::Receiver<(u64, Result<BuiltBody, CsharpEngineServicesError>)>,
     workers: Vec<std::thread::JoinHandle<()>>,
 }
@@ -127,16 +130,20 @@ impl CharacterBuildPool {
         let queue = Arc::new((
             Mutex::new(PoolQueue {
                 jobs: VecDeque::new(),
+                #[cfg(test)]
                 active: 0,
                 closed: false,
             }),
             Condvar::new(),
-            Condvar::new(),
         ));
+        #[cfg(test)]
+        let idle = Arc::new(Condvar::new());
         let (tx, rx) = mpsc::channel();
         let mut workers = Vec::with_capacity(count);
         for index in 0..count {
             let queue = Arc::clone(&queue);
+            #[cfg(test)]
+            let idle = Arc::clone(&idle);
             let tx = tx.clone();
             let handle = std::thread::Builder::new()
                 .name(format!("rusty-character-body-{index}"))
@@ -144,7 +151,7 @@ impl CharacterBuildPool {
                     crate::worker_priority::below_normal();
                     loop {
                         let job = {
-                            let (lock, work_cvar, _) = &*queue;
+                            let (lock, work_cvar) = &*queue;
                             let mut guard =
                                 lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                             loop {
@@ -152,7 +159,10 @@ impl CharacterBuildPool {
                                     break None;
                                 }
                                 if let Some(job) = guard.jobs.pop_front() {
-                                    guard.active += 1;
+                                    #[cfg(test)]
+                                    {
+                                        guard.active += 1;
+                                    }
                                     break Some(job);
                                 }
                                 guard = work_cvar
@@ -173,13 +183,14 @@ impl CharacterBuildPool {
                             ))
                         });
                         let sent = tx.send((job.mesh, built)).is_ok();
+                        #[cfg(test)]
                         {
-                            let (lock, _, idle_cvar) = &*queue;
+                            let (lock, _) = &*queue;
                             let mut guard =
                                 lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                             guard.active = guard.active.saturating_sub(1);
                             if guard.jobs.is_empty() && guard.active == 0 {
-                                idle_cvar.notify_all();
+                                idle.notify_all();
                             }
                         }
                         if !sent {
@@ -195,13 +206,15 @@ impl CharacterBuildPool {
         }
         Ok(Self {
             queue,
+            #[cfg(test)]
+            idle,
             results: rx,
             workers,
         })
     }
 
     fn submit(&self, job: QueuedBodyJob) {
-        let (lock, work_cvar, _) = &*self.queue;
+        let (lock, work_cvar) = &*self.queue;
         let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.jobs.push_back(job);
         work_cvar.notify_one();
@@ -209,10 +222,11 @@ impl CharacterBuildPool {
 
     #[cfg(test)]
     fn wait_until_idle(&self) {
-        let (lock, _, idle_cvar) = &*self.queue;
+        let (lock, _) = &*self.queue;
         let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         while !guard.jobs.is_empty() || guard.active > 0 {
-            guard = idle_cvar
+            guard = self
+                .idle
                 .wait(guard)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
@@ -227,7 +241,7 @@ impl CharacterBuildPool {
 impl Drop for CharacterBuildPool {
     fn drop(&mut self) {
         {
-            let (lock, work_cvar, _) = &*self.queue;
+            let (lock, work_cvar) = &*self.queue;
             let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.jobs.clear();
             guard.closed = true;

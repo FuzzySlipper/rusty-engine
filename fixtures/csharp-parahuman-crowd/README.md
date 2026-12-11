@@ -30,4 +30,7 @@ Live debug commands:
   plays its face as a portrait (`Characters.SetPortrait`) in `mood`
   (`neutral`, `happy`, `stern`, `surprised`, `angry` or `wink`), blinking,
   and talking at `speech` (0 silent to 1).
+- `crowd.beard <seed> <textureSize> <beardId> <tintHex> <mood> <speech>`
+  shows one `Medium` body wearing a tintable 3D beard piece from the bundle
+  with `tintHex` applied, standing in the pack's rest, close up.
 - `crowd.speech <level>` sets the portrait's speech level.
