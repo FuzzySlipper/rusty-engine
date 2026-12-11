@@ -1,8 +1,9 @@
 use voxel_convert::{
-    import_animated_glb, sample_animation_bind_pose, sample_animation_clip,
-    sample_animation_clip_range, AnimationAnchorPolicy, AnimationBindPoseRequest,
-    AnimationChannelValues, AnimationEndPolicy, AnimationSampleRangeRequest,
-    AnimationSampleRequest, MAX_ANIMATION_MATERIALIZED_SNAPSHOT_BYTES,
+    import_animated_glb, import_parsed_animated_glb, sample_animation_bind_pose,
+    sample_animation_clip, sample_animation_clip_range, AnimationAnchorPolicy,
+    AnimationBindPoseRequest, AnimationChannelValues, AnimationEndPolicy,
+    AnimationSampleRangeRequest, AnimationSampleRequest, ImportMode,
+    MAX_ANIMATION_MATERIALIZED_SNAPSHOT_BYTES,
 };
 
 const CHARACTER: &[u8] = include_bytes!(concat!(
@@ -389,6 +390,50 @@ fn animated_import_rejects_bad_joint_weight_and_non_finite_deformation_data() {
         error.diagnostics()[0].code,
         "conversion.nonFiniteDeformation"
     );
+}
+
+/// A trusted runtime import warns once of each fault it perceives and goes
+/// on: a second joint set is not used, and a clip without a name, which
+/// nothing could play, is left out. A tool refuses the same source.
+#[test]
+fn a_trusted_import_warns_of_what_it_perceives_and_goes_on() {
+    let source = mutate_glb(&morph_fixture_glb(), |document, _bin| {
+        let positions = document["meshes"][0]["primitives"][0]["attributes"]["POSITION"].clone();
+        document["meshes"][0]["primitives"][0]["attributes"]["JOINTS_1"] = positions;
+        document["animations"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("name");
+    });
+    let error = import_animated_glb(&source).unwrap_err();
+    assert_eq!(error.diagnostics()[0].code, "conversion.unsupportedFeature");
+
+    let parsed = voxel_convert::parse_gltf_document(&source).unwrap();
+    let mut mode = ImportMode::trusted();
+    let model = import_parsed_animated_glb(
+        &parsed,
+        voxel_convert::source_sha256(&source),
+        true,
+        &mut mode,
+    )
+    .expect("a trusted import goes on");
+    assert_eq!(
+        model
+            .clips
+            .iter()
+            .map(|clip| clip.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["morph-linear", "translation-cubic"]
+    );
+    let warnings = mode
+        .warnings()
+        .iter()
+        .map(|warning| warning.diagnostics()[0].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings[0].code, "conversion.unsupportedFeature");
+    assert_eq!(warnings[1].code, "conversion.invalidAnimation");
+    assert_eq!(warnings[1].path, "source.animations[1].name");
 }
 
 fn sample_fixture_clip(

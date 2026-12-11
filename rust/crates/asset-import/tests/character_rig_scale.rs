@@ -2,7 +2,7 @@
 //! of clips in one GLB, and clip packs that carry only the skeleton and
 //! their clips.
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
+use asset_import::{import_animated_glb_asset, ImportCode, ImportContext, SourceUri};
 
 /// A synthetic character GLB: a chain of `joints` skin joints, `clips`
 /// clips each turning every joint over `keys` keys at 30 fps (and moving
@@ -258,6 +258,64 @@ fn a_trusted_clip_pack_is_neither_validated_nor_hashed_again() {
         .content_hash
         .as_deref()
         .is_some_and(|hash| hash.contains(&identity)));
+}
+
+/// A running product's clip pack with a clip and a joint without names is
+/// admitted with one warning for each: the clip, which nothing could play by
+/// name, is left out, and so is the joint from the rig. A tool refuses it.
+#[test]
+fn a_trusted_clip_pack_warns_of_unnamed_clips_and_joints_and_is_admitted() {
+    let pack = with_json(&character_glb(54, 3, 30, false), |json| {
+        json.replacen("\"name\":\"clip_000\",", "", 1)
+            .replacen("\"name\":\"joint_53\",", "", 1)
+    });
+    let checked = admit("orc.clips1", &pack);
+    assert!(checked.assets.is_none(), "a tool refuses the unnamed clip");
+
+    let parsed = asset_import::ParsedGlb::decode(&pack).expect("the pack decodes");
+    let outcome = asset_import::import_trusted_animated_glb(
+        &SourceUri::RelativePath("orc.clips1.glb".to_owned()),
+        &parsed,
+        &"ab".repeat(32),
+    );
+    let imported = outcome
+        .assets
+        .unwrap_or_else(|| panic!("a trusted pack is admitted: {:?}", outcome.diagnostics));
+    let clips = imported
+        .animated_mesh
+        .clips
+        .iter()
+        .map(|clip| clip.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(clips, ["clip_001", "clip_002"]);
+    let rig = imported
+        .animated_mesh
+        .rig
+        .expect("the named joints are its rig");
+    assert_eq!(rig.joints.len(), 53);
+    assert!(!rig.joints.iter().any(|joint| joint.id == "joint_53"));
+    let warnings = outcome
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.is_error(),
+                diagnostic.code,
+                diagnostic.locus.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        warnings,
+        [
+            (
+                false,
+                ImportCode::InvalidAnimation,
+                "source.animations[0].name"
+            ),
+            (false, ImportCode::InvalidAnimation, "source.skins"),
+        ]
+    );
 }
 
 /// `glb` with its JSON chunk rewritten by `edit`.

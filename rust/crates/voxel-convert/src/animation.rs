@@ -255,6 +255,7 @@ pub fn import_animated_glb(source: &[u8]) -> Result<ImportedAnimatedModel, crate
         &crate::import::parse_glb(source)?,
         crate::source_sha256(source),
         true,
+        &mut crate::ImportMode::tool(),
     )
 }
 
@@ -262,13 +263,15 @@ pub fn import_animated_glb(source: &[u8]) -> Result<ImportedAnimatedModel, crate
 /// knows its identity, `sha256:<hex>`: the source is neither parsed nor
 /// hashed again. Without `clips_required`, a skinned model with no clips of
 /// its own imports with none: its bind pose is all a visual resource
-/// measures, and a clip pack drives it.
+/// measures, and a clip pack drives it. `mode` says what the import does
+/// with a fault it perceives in the source.
 pub fn import_parsed_animated_glb(
     parsed: &crate::ParsedGltf<'_>,
     source_sha256: String,
     clips_required: bool,
+    mode: &mut crate::ImportMode,
 ) -> Result<ImportedAnimatedModel, crate::ConversionError> {
-    import::import_animated_glb(parsed, source_sha256, clips_required)
+    import::import_animated_glb(parsed, source_sha256, clips_required, mode)
 }
 
 pub fn sample_animation_clip(

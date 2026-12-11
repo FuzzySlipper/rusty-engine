@@ -5,7 +5,7 @@ use gltf::{
     buffer::Source as BufferSource,
 };
 
-use super::{normalize_quaternion, validate_accessor_count};
+use super::{normalize_quaternion, unit_quaternion, validate_accessor_count};
 use crate::animation::{
     AnimationChannelValues, AnimationInterpolation, AnimationProperty, ImportedAnimationChannel,
     ImportedAnimationClip, ImportedAnimationNode, ImportedNodeTransform,
@@ -13,22 +13,24 @@ use crate::animation::{
     MAX_IMPORTED_ANIMATION_KEYFRAMES, MAX_IMPORTED_ANIMATION_VALUES,
 };
 use crate::import::validate_imported_name;
-use crate::ConversionError;
+use crate::{ConversionError, ImportMode};
 
 pub(super) fn import_clips(
     document: &gltf::Document,
     blob: &[u8],
     nodes: &[ImportedAnimationNode],
     required: bool,
+    mode: &mut ImportMode,
 ) -> Result<Vec<ImportedAnimationClip>, ConversionError> {
     let clip_count = document.animations().count();
     if clip_count == 0 && required {
-        return Err(ConversionError::one(
+        mode.perceived(ConversionError::one(
             "conversion.invalidAnimation",
             "source.animations",
             "an animated import needs at least one named clip",
-        ));
+        ))?;
     }
+    let checked = mode.checks_each_value();
     let node_by_index = nodes
         .iter()
         .map(|node| (node.source_node_index, node))
@@ -41,20 +43,24 @@ pub(super) fn import_clips(
     for animation in document.animations() {
         let animation_index = animation.index();
         let path = format!("source.animations[{animation_index}]");
-        let name =
-            validate_imported_name(animation.name(), format!("{path}.name"))?.ok_or_else(|| {
-                ConversionError::one(
-                    "conversion.invalidAnimation",
-                    format!("{path}.name"),
-                    "every imported animation clip must have a stable non-empty name",
-                )
-            })?;
+        let Some(name) = validate_imported_name(animation.name(), format!("{path}.name"), mode)?
+        else {
+            // The renderer plays a clip by its glTF name, so a trusted
+            // import leaves out a clip without one: nothing could play it.
+            mode.perceived(ConversionError::one(
+                "conversion.invalidAnimation",
+                format!("{path}.name"),
+                "every imported animation clip must have a stable non-empty name",
+            ))?;
+            continue;
+        };
         if !names.insert(name.clone()) {
-            return Err(ConversionError::one(
+            // A trusted import lists both; the renderer plays one of them.
+            mode.perceived(ConversionError::one(
                 "conversion.invalidAnimation",
                 format!("{path}.name"),
                 format!("duplicate animation clip name {name:?}"),
-            ));
+            ))?;
         }
         let mut targets = BTreeSet::new();
         let mut channels = Vec::new();
@@ -71,41 +77,47 @@ pub(super) fn import_clips(
                     "target node index exceeds u32",
                 )
             })?;
-            let node = node_by_index.get(&target_node_index).ok_or_else(|| {
-                ConversionError::one(
+            // A trusted import leaves out a channel it has no target for.
+            let Some(node) = node_by_index.get(&target_node_index) else {
+                mode.perceived(ConversionError::one(
                     "conversion.invalidAnimation",
                     format!("{channel_path}.target.node"),
                     "animation channel targets a node outside the selected scene",
-                )
-            })?;
+                ))?;
+                continue;
+            };
             let property = match target.property() {
                 Property::Translation => AnimationProperty::Translation,
                 Property::Rotation => AnimationProperty::Rotation,
                 Property::Scale => AnimationProperty::Scale,
                 Property::MorphTargetWeights => AnimationProperty::MorphWeights,
             };
+            // A trusted import keeps both channels and the matrix node's
+            // channel; nothing it measures samples them.
             if !targets.insert((target_node_index, property_ordinal(property))) {
-                return Err(ConversionError::one(
+                mode.perceived(ConversionError::one(
                     "conversion.invalidAnimation",
                     format!("{channel_path}.target"),
                     "one clip cannot define duplicate channels for one node property",
-                ));
+                ))?;
             }
             if property != AnimationProperty::MorphWeights
                 && matches!(node.base_transform, ImportedNodeTransform::Matrix(_))
             {
-                return Err(ConversionError::one(
+                mode.perceived(ConversionError::one(
                     "conversion.unsupportedFeature",
                     format!("{channel_path}.target.node"),
                     "TRS animation of a matrix-authored node is not supported",
-                ));
+                ))?;
             }
             if property == AnimationProperty::MorphWeights && node.base_morph_weights.is_empty() {
-                return Err(ConversionError::one(
+                // ... and leaves out weights for no targets.
+                mode.perceived(ConversionError::one(
                     "conversion.invalidMorphTarget",
                     format!("{channel_path}.target.path"),
                     "weight channel targets a node without morph targets",
-                ));
+                ))?;
+                continue;
             }
 
             let interpolation = match channel.sampler().interpolation() {
@@ -115,19 +127,21 @@ pub(super) fn import_clips(
             };
             let keyframe_count = channel.sampler().input().count();
             if keyframe_count == 0 {
-                return Err(ConversionError::one(
+                // ... and a channel without keys, which has no end.
+                mode.perceived(ConversionError::one(
                     "conversion.invalidAnimation",
                     format!("{channel_path}.sampler.input"),
                     "animation channel contains no timestamps",
-                ));
+                ))?;
+                continue;
             }
             total_keyframes = total_keyframes
                 .checked_add(keyframe_count)
                 .ok_or_else(|| animation_keyframe_limit("total keyframe count overflowed"))?;
             if total_keyframes > MAX_IMPORTED_ANIMATION_KEYFRAMES {
-                return Err(animation_keyframe_limit(&format!(
+                mode.perceived(animation_keyframe_limit(&format!(
                     "total keyframe count exceeds {MAX_IMPORTED_ANIMATION_KEYFRAMES}"
-                )));
+                )))?;
             }
             let (expected_accessor_count, output_components) = expected_output_counts(
                 property,
@@ -135,18 +149,22 @@ pub(super) fn import_clips(
                 keyframe_count,
                 node.base_morph_weights.len(),
             )?;
-            validate_accessor_count(
+            // A trusted import keeps the values it reads: nothing it
+            // measures samples them.
+            if let Err(error) = validate_accessor_count(
                 channel.sampler().output().count(),
                 expected_accessor_count,
                 &format!("{channel_path}.sampler.output"),
-            )?;
+            ) {
+                mode.perceived(error)?;
+            }
             total_output_components = total_output_components
                 .checked_add(output_components)
                 .ok_or_else(|| animation_value_limit("total output component count overflowed"))?;
             if total_output_components > MAX_IMPORTED_ANIMATION_VALUES {
-                return Err(animation_value_limit(&format!(
+                mode.perceived(animation_value_limit(&format!(
                     "total output component count exceeds {MAX_IMPORTED_ANIMATION_VALUES}"
-                )));
+                )))?;
             }
 
             let reader = channel.reader(|buffer| match buffer.source() {
@@ -160,7 +178,8 @@ pub(super) fn import_clips(
                     "animation input accessor could not be read",
                 )
             })?;
-            let timestamps_microseconds = import_timestamps(source_timestamps, &channel_path)?;
+            let timestamps_microseconds =
+                import_timestamps(source_timestamps, &channel_path, checked)?;
             debug_assert_eq!(timestamps_microseconds.len(), keyframe_count);
             duration_microseconds = duration_microseconds.max(
                 *timestamps_microseconds
@@ -180,6 +199,7 @@ pub(super) fn import_clips(
                 keyframe_count,
                 node.base_morph_weights.len(),
                 &channel_path,
+                checked,
             )?;
             channels.push(ImportedAnimationChannel {
                 source_channel_index: u32::try_from(channel_index)
@@ -192,11 +212,12 @@ pub(super) fn import_clips(
             });
         }
         if channels.is_empty() {
-            return Err(ConversionError::one(
+            // A trusted import lists the clip, which moves nothing.
+            mode.perceived(ConversionError::one(
                 "conversion.invalidAnimation",
                 format!("{path}.channels"),
                 "animation clip contains no channels",
-            ));
+            ))?;
         }
         clips.push(ImportedAnimationClip {
             source_animation_index: u32::try_from(animation_index)
@@ -209,14 +230,25 @@ pub(super) fn import_clips(
     Ok(clips)
 }
 
+/// Timestamps in microsecond ticks; `checked`, each is refused unless the
+/// keys are finite, non-negative, strictly increasing and stay distinct and
+/// within the longest clip once quantized. Unchecked, each is quantized as it
+/// is (a cast saturates).
 fn import_timestamps(
     values: impl Iterator<Item = f32>,
     channel_path: &str,
+    checked: bool,
 ) -> Result<Vec<u64>, ConversionError> {
     let mut previous_seconds = None;
     let mut previous_tick = None;
     let mut imported = Vec::new();
     for (index, seconds) in values.enumerate() {
+        if !checked {
+            imported.push(
+                (f64::from(seconds) * ANIMATION_TIMESTAMP_TICKS_PER_SECOND as f64).round() as u64,
+            );
+            continue;
+        }
         if !seconds.is_finite()
             || seconds < 0.0
             || previous_seconds.is_some_and(|previous| seconds <= previous)
@@ -296,6 +328,7 @@ fn import_channel_values(
     keyframe_count: usize,
     morph_target_count: usize,
     channel_path: &str,
+    checked: bool,
 ) -> Result<AnimationChannelValues, ConversionError> {
     let multiplier = if interpolation == AnimationInterpolation::CubicSpline {
         3
@@ -309,7 +342,9 @@ fn import_channel_values(
     let values = match (property, outputs) {
         (AnimationProperty::Translation, ReadOutputs::Translations(values)) => {
             let values = values.map(|value| value.map(f64::from)).collect::<Vec<_>>();
-            validate_vector_outputs(&values, expected_vectors, &output_path)?;
+            if checked {
+                validate_vector_outputs(&values, expected_vectors, &output_path)?;
+            }
             AnimationChannelValues::Translations(values)
         }
         (AnimationProperty::Rotation, ReadOutputs::Rotations(values)) => {
@@ -317,7 +352,10 @@ fn import_channel_values(
                 .into_f32()
                 .map(|value| value.map(f64::from))
                 .collect::<Vec<_>>();
-            if values.len() != expected_vectors || values.iter().flatten().any(|v| !v.is_finite()) {
+            if checked
+                && (values.len() != expected_vectors
+                    || values.iter().flatten().any(|v| !v.is_finite()))
+            {
                 return Err(invalid_output_count(
                     &output_path,
                     expected_vectors,
@@ -326,14 +364,21 @@ fn import_channel_values(
             }
             for (index, value) in values.iter_mut().enumerate() {
                 if interpolation != AnimationInterpolation::CubicSpline || index % 3 == 1 {
-                    *value = normalize_quaternion(*value, &format!("{output_path}[{index}]"))?;
+                    if checked {
+                        *value = normalize_quaternion(*value, &format!("{output_path}[{index}]"))?;
+                    } else if let Some(unit) = unit_quaternion(*value) {
+                        // Unchecked, a key without a length is kept as it is.
+                        *value = unit;
+                    }
                 }
             }
             AnimationChannelValues::Rotations(values)
         }
         (AnimationProperty::Scale, ReadOutputs::Scales(values)) => {
             let values = values.map(|value| value.map(f64::from)).collect::<Vec<_>>();
-            validate_vector_outputs(&values, expected_vectors, &output_path)?;
+            if checked {
+                validate_vector_outputs(&values, expected_vectors, &output_path)?;
+            }
             AnimationChannelValues::Scales(values)
         }
         (AnimationProperty::MorphWeights, ReadOutputs::MorphTargetWeights(values)) => {
@@ -341,7 +386,9 @@ fn import_channel_values(
             let expected = expected_vectors
                 .checked_mul(morph_target_count)
                 .ok_or_else(|| animation_keyframe_limit("morph output count overflowed"))?;
-            if values.len() != expected || values.iter().any(|value| !value.is_finite()) {
+            if checked
+                && (values.len() != expected || values.iter().any(|value| !value.is_finite()))
+            {
                 return Err(invalid_output_count(&output_path, expected, values.len()));
             }
             AnimationChannelValues::MorphWeights {

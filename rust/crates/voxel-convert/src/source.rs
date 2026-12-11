@@ -8,8 +8,9 @@ use sha2::{Digest, Sha256};
 use crate::{
     flatten_static_scene, import::import_parsed_static_glb_scene, import_static_glb_scene,
     sample_animation_bind_pose, texture_coordinate_source_hash, AnimationAnchorPolicy,
-    AnimationBindPoseRequest, ConversionError, ImportedAnimatedModel, ImportedModelScene,
-    ImportedPrimitiveGroup, ImportedStaticMesh, ImportedStaticTextureCoordinates, ParsedGltf,
+    AnimationBindPoseRequest, ConversionError, ImportMode, ImportedAnimatedModel,
+    ImportedModelScene, ImportedPrimitiveGroup, ImportedStaticMesh,
+    ImportedStaticTextureCoordinates, ParsedGltf,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,32 +151,38 @@ pub fn import_mesh_source(
     request: &MeshSourceImportRequest<'_>,
 ) -> Result<ImportedMeshSource, ConversionError> {
     validate_import_request(request, AssetKind::StaticMesh)?;
-    import_static_mesh_source(request, source_sha256(&request.source_bytes), None, false)
+    import_static_mesh_source(
+        request,
+        source_sha256(&request.source_bytes),
+        None,
+        &mut ImportMode::tool(),
+    )
 }
 
 /// [`import_mesh_source`] for a caller that already hashed and parsed
 /// `request.source_bytes`: `source_hash` is their [`source_sha256`] and
-/// `parsed` their [`crate::parse_gltf_document`]. A `trusted` runtime import
-/// leaves each texture coordinate set's `source_hash` empty.
+/// `parsed` their [`crate::parse_gltf_document`]. `mode` says what the import
+/// does with a fault it perceives; a trusted runtime import also leaves each
+/// texture coordinate set's `source_hash` empty.
 pub fn import_parsed_mesh_source(
     request: &MeshSourceImportRequest<'_>,
     source_hash: String,
     parsed: &ParsedGltf<'_>,
-    trusted: bool,
+    mode: &mut ImportMode,
 ) -> Result<ImportedMeshSource, ConversionError> {
     validate_import_request(request, AssetKind::StaticMesh)?;
-    import_static_mesh_source(request, source_hash, Some(parsed), trusted)
+    import_static_mesh_source(request, source_hash, Some(parsed), mode)
 }
 
 fn import_static_mesh_source(
     request: &MeshSourceImportRequest<'_>,
     source_hash: String,
     parsed: Option<&ParsedGltf<'_>>,
-    trusted: bool,
+    mode: &mut ImportMode,
 ) -> Result<ImportedMeshSource, ConversionError> {
     validate_expected_source_hash(request, &source_hash)?;
     let scene = match (request.format, parsed) {
-        (MeshSourceFormat::Glb, Some(parsed)) => import_parsed_static_glb_scene(parsed)?,
+        (MeshSourceFormat::Glb, Some(parsed)) => import_parsed_static_glb_scene(parsed, mode)?,
         (MeshSourceFormat::Glb, None) => import_static_glb_scene(&request.source_bytes)?,
     };
     let mesh = flatten_static_scene(&scene)?;
@@ -183,7 +190,7 @@ fn import_static_mesh_source(
         Some(group_id) => select_primitive_group(mesh, group_id)?,
         None => mesh,
     };
-    let metadata = mesh_metadata(&scene, &mesh, !trusted)?;
+    let metadata = mesh_metadata(&scene, &mesh, mode)?;
     Ok(ImportedMeshSource {
         receipt: MeshSourceImportReceipt {
             source: MeshSourceRef {
@@ -211,7 +218,7 @@ pub fn import_animated_mesh_source(
         source_sha256(&request.source_bytes),
         None,
         false,
-        false,
+        &mut ImportMode::tool(),
     )
 }
 
@@ -219,16 +226,17 @@ pub fn import_animated_mesh_source(
 /// Degenerate faces are omitted only from the derived bind-pose mesh; ordinary
 /// voxel conversion and animation sampling remain strict. `source_hash` is the
 /// caller's [`source_sha256`] of `request.source_bytes` and `parsed` its
-/// [`crate::parse_gltf_document`]. A `trusted` runtime import leaves each
-/// texture coordinate set's `source_hash` empty.
+/// [`crate::parse_gltf_document`]. `mode` says what the import does with a
+/// fault it perceives; a trusted runtime import also leaves each texture
+/// coordinate set's `source_hash` empty.
 pub fn import_animated_mesh_source_for_visual_metadata(
     request: &MeshSourceImportRequest<'_>,
     source_hash: String,
     parsed: &ParsedGltf<'_>,
-    trusted: bool,
+    mode: &mut ImportMode,
 ) -> Result<ImportedAnimatedMeshSource, ConversionError> {
     validate_import_request(request, AssetKind::AnimatedMesh)?;
-    import_animated_mesh_source_with(request, source_hash, Some(parsed), true, trusted)
+    import_animated_mesh_source_with(request, source_hash, Some(parsed), true, mode)
 }
 
 fn import_animated_mesh_source_with(
@@ -236,7 +244,7 @@ fn import_animated_mesh_source_with(
     source_hash: String,
     parsed: Option<&ParsedGltf<'_>>,
     visual_metadata: bool,
-    trusted: bool,
+    mode: &mut ImportMode,
 ) -> Result<ImportedAnimatedMeshSource, ConversionError> {
     if request.mesh_primitive.is_some() {
         return Err(ConversionError::one(
@@ -262,6 +270,7 @@ fn import_animated_mesh_source_with(
                 parsed,
                 source_hash.clone(),
                 !visual_metadata,
+                mode,
             )?
         }
     };
@@ -274,7 +283,7 @@ fn import_animated_mesh_source_with(
     } else {
         sample_animation_bind_pose(&model, &bind_request)?
     };
-    let metadata = mesh_metadata(&model.scene, &bind_pose.mesh, !trusted)?;
+    let metadata = mesh_metadata(&model.scene, &bind_pose.mesh, mode)?;
     let source = ImportedMeshSource {
         receipt: MeshSourceImportReceipt {
             source: MeshSourceRef {
@@ -493,7 +502,7 @@ fn validate_expected_source_hash(
 pub(crate) fn mesh_metadata(
     scene: &ImportedModelScene,
     mesh: &ImportedStaticMesh,
-    hash_texture_coordinates: bool,
+    mode: &ImportMode,
 ) -> Result<MeshSourceMetadata, ConversionError> {
     if mesh.positions.len() > MAX_SOURCE_STREAM_COUNT
         || mesh.triangles.len().saturating_mul(3) > MAX_SOURCE_STREAM_COUNT
@@ -516,12 +525,17 @@ pub(crate) fn mesh_metadata(
     for (group_index, primitive) in mesh.primitive_groups.iter().enumerate() {
         let group_start = primitive.triangle_start as usize;
         let group_end = group_start.saturating_add(primitive.triangle_count as usize);
+        // The groups are this crate's flattening's, which a trusted import
+        // takes as they are; it does not read each triangle's material.
         if primitive.triangle_count == 0
             || group_start != expected_start
             || group_end > mesh.triangles.len()
-            || mesh.triangles[group_start..group_end]
-                .iter()
-                .any(|triangle| triangle.source_material_slot != primitive.source_material_slot)
+            || (mode.checks_each_value()
+                && mesh.triangles[group_start..group_end]
+                    .iter()
+                    .any(|triangle| {
+                        triangle.source_material_slot != primitive.source_material_slot
+                    }))
         {
             return Err(ConversionError::one(
                 "conversion.invalidGeometry",
@@ -638,7 +652,7 @@ pub(crate) fn mesh_metadata(
                 Ok(MeshSourceTextureCoordinates {
                     attribute_name: format!("TEXCOORD_{}", coordinates.source_set_index),
                     source_set_index: coordinates.source_set_index,
-                    source_hash: if hash_texture_coordinates {
+                    source_hash: if !mode.is_trusted() {
                         texture_coordinate_source_hash(mesh, coordinates.source_set_index)
                             .expect("iterated texture coordinate set exists")
                     } else {

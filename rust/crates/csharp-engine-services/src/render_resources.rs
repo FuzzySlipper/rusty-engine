@@ -398,13 +398,14 @@ impl CsharpRenderResource {
         bytes: ContentBytes,
         parsed: &ParsedGlb<'_>,
         identity: &str,
+        diagnostics: Option<&RuntimeDiagnosticsSink>,
     ) -> Result<Self, CsharpEngineServicesError> {
         let relative_path = path
             .strip_prefix("content/")
             .expect("renderer path retains content prefix");
         let uri = SourceUri::RelativePath(relative_path.to_owned());
         let outcome = import_trusted_animated_glb(&uri, parsed, identity);
-        Self::from_animated_import(path, bytes, outcome)
+        Self::from_animated_import(path, bytes, outcome, diagnostics)
     }
 
     /// An animated GLB admitted as product content is.
@@ -413,7 +414,8 @@ impl CsharpRenderResource {
         use sha2::{Digest, Sha256};
         let identity = format!("{:x}", Sha256::digest(&bytes));
         let parsed = ParsedGlb::decode(&bytes).expect("a GLB");
-        Self::admit_animated_mesh(path, bytes.clone(), &parsed, &identity).expect("an animated GLB")
+        Self::admit_animated_mesh(path, bytes.clone(), &parsed, &identity, None)
+            .expect("an animated GLB")
     }
 
     /// A GLB the Engine wrote itself (e.g. a character body), admitted directly
@@ -462,7 +464,22 @@ impl CsharpRenderResource {
         path: String,
         bytes: ContentBytes,
         outcome: AnimatedGlbImportOutcome,
+        diagnostics: Option<&RuntimeDiagnosticsSink>,
     ) -> Result<Self, CsharpEngineServicesError> {
+        if outcome.assets.is_some() {
+            // A trusted import warns of what it perceives and goes on: each
+            // warning is published once, when the source is imported.
+            for warning in &outcome.diagnostics {
+                warn_on_admission(
+                    diagnostics,
+                    "CSHARP_ANIMATION_GLB_IMPORT",
+                    format!(
+                        "`{path}` {}: {:?}: {}",
+                        warning.locus, warning.code, warning.message
+                    ),
+                );
+            }
+        }
         let imported = outcome.assets.ok_or_else(|| {
             let detail = outcome
                 .diagnostics
@@ -1206,7 +1223,7 @@ pub(crate) struct RenderResourceImports {
     /// The entry count after the last sweep of imports whose source or body
     /// is gone; the next sweep runs when the count doubles.
     swept: usize,
-    /// Where admission reports a body that does not look like its kind.
+    /// Where admission publishes its warnings.
     diagnostics: Option<RuntimeDiagnosticsSink>,
 }
 
@@ -1388,15 +1405,19 @@ impl RenderResourceImports {
 
     /// Imports an animated GLB and its relative dependencies as a primary
     /// animated mesh, or as a clip pack.
+    /// A fresh import publishes its warnings; a reused one warned when it
+    /// was imported.
     pub(crate) fn animated(
         &mut self,
         content: RetainedContent,
         clip_pack: bool,
     ) -> Result<CsharpRenderResource, CsharpEngineServicesError> {
+        let diagnostics = self.diagnostics.clone();
+        let diagnostics = diagnostics.as_ref();
         // Live imports belong only to reference/resource owners. Immutable
         // startup sources retain the existing import cache across opens.
         let mut resource = if content.transient {
-            import_animated_glb_closure(&content)?.resource
+            import_animated_glb_closure(&content, diagnostics)?.resource
         } else {
             let key = content.path.clone();
             let cached = self.animated.get(&key).and_then(|imported| {
@@ -1413,7 +1434,7 @@ impl RenderResourceImports {
             let resource = match cached {
                 Some(resource) => resource,
                 None => {
-                    let imported = import_animated_glb_closure(&content)?;
+                    let imported = import_animated_glb_closure(&content, diagnostics)?;
                     self.animated.insert(
                         key,
                         ImportedAnimatedContent {
@@ -2297,12 +2318,13 @@ struct ImportedAnimatedClosure {
 /// new bytes, which are hashed for their identity and decoded again.
 fn import_animated_glb_closure(
     content: &crate::content::RetainedContent,
+    diagnostics: Option<&RuntimeDiagnosticsSink>,
 ) -> Result<ImportedAnimatedClosure, CsharpEngineServicesError> {
     // The document is decoded without validation, and the gltf crate panics
     // on an index a malformed document does not hold: that is a refusal,
     // never an unwind across the ABI.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        import_trusted_glb_closure(content)
+        import_trusted_glb_closure(content, diagnostics)
     }))
     .unwrap_or_else(|_| {
         Err(CsharpEngineServicesError::new(
@@ -2314,6 +2336,7 @@ fn import_animated_glb_closure(
 
 fn import_trusted_glb_closure(
     content: &crate::content::RetainedContent,
+    diagnostics: Option<&RuntimeDiagnosticsSink>,
 ) -> Result<ImportedAnimatedClosure, CsharpEngineServicesError> {
     let (root_path, root_bytes) = (&content.path, &content.bytes);
     let closure_error = |diagnostic: asset_import::ImportDiagnostic| {
@@ -2368,6 +2391,7 @@ fn import_trusted_glb_closure(
                 root_bytes.clone(),
                 &root,
                 render_model::content_name(&identity),
+                diagnostics,
             )?
         }
         Cow::Owned(packed) => {
@@ -2382,7 +2406,13 @@ fn import_trusted_glb_closure(
             );
             let bytes = ContentBytes::from(packed);
             let parsed = ParsedGlb::decode(&bytes).map_err(closure_error)?;
-            CsharpRenderResource::admit_animated_mesh(path, bytes.clone(), &parsed, &name)?
+            CsharpRenderResource::admit_animated_mesh(
+                path,
+                bytes.clone(),
+                &parsed,
+                &name,
+                diagnostics,
+            )?
         }
     };
     Ok(ImportedAnimatedClosure {
@@ -2517,15 +2547,22 @@ pub(crate) mod tests {
     );
 
     pub(crate) fn external_image_glb(source: &[u8], uri: &str) -> Vec<u8> {
+        with_glb_json(source, |root| {
+            let image = root["images"][0].as_object_mut().unwrap();
+            image.remove("bufferView");
+            image.remove("mimeType");
+            image.insert("uri".to_owned(), serde_json::Value::String(uri.to_owned()));
+        })
+    }
+
+    /// `source`, a GLB, with its JSON chunk edited by `edit`.
+    fn with_glb_json(source: &[u8], edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         assert_eq!(&source[..4], b"glTF");
         let json_length = u32::from_le_bytes(source[12..16].try_into().unwrap()) as usize;
         let old_json_end = 20 + json_length;
         let mut root: serde_json::Value =
             serde_json::from_slice(&source[20..old_json_end]).unwrap();
-        let image = root["images"][0].as_object_mut().unwrap();
-        image.remove("bufferView");
-        image.remove("mimeType");
-        image.insert("uri".to_owned(), serde_json::Value::String(uri.to_owned()));
+        edit(&mut root);
         let mut json = serde_json::to_vec(&root).unwrap();
         while !json.len().is_multiple_of(4) {
             json.push(b' ');
@@ -2540,6 +2577,47 @@ pub(crate) mod tests {
         rewritten.extend_from_slice(&json);
         rewritten.extend_from_slice(&source[old_json_end..]);
         rewritten
+    }
+
+    /// A trusted import warns of what it perceives and goes on: an unnamed
+    /// clip is left out, the model is admitted, and the warning reaches the
+    /// diagnostics once, when the source is imported.
+    #[test]
+    fn a_trusted_animated_import_publishes_its_warnings_once() {
+        let sink =
+            RuntimeDiagnosticsSink::new(runtime_diagnostics::RuntimeDiagnosticsConfig::default())
+                .unwrap();
+        let mut imports = RenderResourceImports::default();
+        imports.bind_diagnostics(sink.clone());
+        let unnamed = ContentBytes::from(with_glb_json(CHARACTER_GLB, |root| {
+            root["animations"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("name");
+        }));
+        let clips =
+            |resource: &CsharpRenderResource| resource.animated_mesh.as_ref().unwrap().clips.len();
+        let full = imports
+            .animated(
+                content("whole.glb", ContentBytes::from(CHARACTER_GLB)),
+                false,
+            )
+            .unwrap();
+        let kept = imports
+            .animated(content("character.glb", unnamed.clone()), false)
+            .unwrap();
+        assert_eq!(clips(&kept), clips(&full) - 1);
+        let again = imports
+            .animated(content("character.glb", unnamed), false)
+            .unwrap();
+        assert!(again.shared_bytes().same(&kept.shared_bytes()));
+        let warnings = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_ANIMATION_GLB_IMPORT")
+            .count();
+        assert_eq!(warnings, 1);
     }
 
     #[test]
@@ -2775,17 +2853,17 @@ pub(crate) mod tests {
     fn animated_embedded_image_is_packed_without_external_dependencies() {
         let embedded = external_image_glb(CHARACTER_GLB,
             "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==");
-        let packed = import_animated_glb_closure(&content(
-            "character.glb",
-            ContentBytes::from(embedded.as_slice()),
-        ))
+        let packed = import_animated_glb_closure(
+            &content("character.glb", ContentBytes::from(embedded.as_slice())),
+            None,
+        )
         .expect("embedded image is packed without companion files");
         assert!(packed.dependencies.is_empty());
         assert_ne!(packed.resource.bytes(), &embedded[..]);
         // A self-contained GLB is retained as the content's own body.
         let root = ContentBytes::from(CHARACTER_GLB);
         let unchanged =
-            import_animated_glb_closure(&content("character.glb", root.clone())).unwrap();
+            import_animated_glb_closure(&content("character.glb", root.clone()), None).unwrap();
         assert!(unchanged.resource.shared_bytes().same(&root));
         let resource = RenderResourceImports::default()
             .animated(content("character.glb", root.clone()), false)

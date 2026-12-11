@@ -8,7 +8,7 @@ use super::{
     ImportedModelNode, ImportedModelPrimitive, ImportedModelScene, ImportedTextureCoordinates,
     MAX_SOURCE_STREAM_COUNT,
 };
-use crate::{ConversionError, ParsedGltf};
+use crate::{ConversionError, ImportMode, ParsedGltf};
 
 #[derive(Debug)]
 struct SourceNode {
@@ -28,16 +28,18 @@ enum VisitState {
 
 pub(super) fn import_static_glb_scene(
     parsed: &ParsedGltf<'_>,
+    mode: &mut ImportMode,
 ) -> Result<ImportedModelScene, ConversionError> {
     require_embedded_glb(parsed)?;
-    import_glb_scene(parsed, false)
+    import_glb_scene(parsed, false, mode)
 }
 
 pub(super) fn import_animated_glb_scene(
     parsed: &ParsedGltf<'_>,
+    mode: &mut ImportMode,
 ) -> Result<ImportedModelScene, ConversionError> {
     require_embedded_glb(parsed)?;
-    import_glb_scene(parsed, true)
+    import_glb_scene(parsed, true, mode)
 }
 
 /// Decodes a GLB source for the scene importers.
@@ -74,6 +76,7 @@ fn require_embedded_glb(parsed: &ParsedGltf<'_>) -> Result<(), ConversionError> 
 fn import_glb_scene(
     parsed: &ParsedGltf<'_>,
     allow_animated_features: bool,
+    mode: &mut ImportMode,
 ) -> Result<ImportedModelScene, ConversionError> {
     let blob = parsed
         .blob
@@ -112,8 +115,9 @@ fn import_glb_scene(
     let source_scene_name = validate_imported_name(
         default_scene.name(),
         format!("source.scenes[{}].name", default_scene.index()),
+        mode,
     )?;
-    let source_nodes = collect_source_nodes(&parsed.document, allow_animated_features)?;
+    let source_nodes = collect_source_nodes(&parsed.document, allow_animated_features, mode)?;
     let roots = default_scene
         .nodes()
         .map(|node| node.index())
@@ -125,6 +129,7 @@ fn import_glb_scene(
         blob,
         &referenced_meshes,
         allow_animated_features,
+        mode,
     )?;
 
     Ok(ImportedModelScene {
@@ -139,6 +144,7 @@ fn import_glb_scene(
 fn collect_source_nodes(
     document: &gltf::Document,
     allow_animated_features: bool,
+    mode: &mut ImportMode,
 ) -> Result<Vec<SourceNode>, ConversionError> {
     let node_count = document.nodes().count();
     if node_count == 0 {
@@ -182,6 +188,7 @@ fn collect_source_nodes(
                 source_node_name: validate_imported_name(
                     node.name(),
                     format!("source.nodes[{source_node_index}].name"),
+                    mode,
                 )?,
                 child_node_indices,
                 source_mesh_index: node.mesh().map(|mesh| mesh.index()),
@@ -334,6 +341,7 @@ fn import_referenced_meshes(
     blob: &[u8],
     referenced_meshes: &BTreeSet<usize>,
     allow_animated_features: bool,
+    mode: &mut ImportMode,
 ) -> Result<(Vec<ImportedModelMesh>, Vec<ImportedMaterial>), ConversionError> {
     let material_count = u32::try_from(document.materials().count()).map_err(|_| {
         ConversionError::one(
@@ -361,14 +369,18 @@ fn import_referenced_meshes(
             continue;
         }
         if primitive_count == 0 {
-            return Err(ConversionError::one(
+            // A trusted import keeps the mesh, which draws nothing.
+            mode.perceived(ConversionError::one(
                 "conversion.invalidGeometry",
                 format!("source.meshes[{mesh_index}]"),
                 "referenced mesh contains no primitives",
-            ));
+            ))?;
         }
-        let source_mesh_name =
-            validate_imported_name(mesh.name(), format!("source.meshes[{mesh_index}].name"))?;
+        let source_mesh_name = validate_imported_name(
+            mesh.name(),
+            format!("source.meshes[{mesh_index}].name"),
+            mode,
+        )?;
         let mut primitives = Vec::with_capacity(primitive_count);
         for primitive in mesh.primitives() {
             let imported = import_primitive(
@@ -381,11 +393,12 @@ fn import_referenced_meshes(
                 &mut total_indices,
                 &mut materials,
                 allow_animated_features,
+                mode,
             )?;
             primitive_ordinal = primitive_ordinal
                 .checked_add(1)
                 .ok_or_else(|| primitive_limit("document primitive count overflowed"))?;
-            primitives.push(imported);
+            primitives.extend(imported);
         }
         meshes.push(ImportedModelMesh {
             source_mesh_index: u32::try_from(mesh_index)
@@ -397,11 +410,13 @@ fn import_referenced_meshes(
     // A skeleton with clips and no geometry (an animation clip pack) has no
     // materials either.
     if materials.is_empty() && !(allow_animated_features && meshes.is_empty()) {
-        return Err(ConversionError::one(
+        // Every imported primitive has a material slot, so a trusted import
+        // without one has no primitive and is measured as having none.
+        mode.perceived(ConversionError::one(
             "conversion.resourceLimit",
             "source.materials",
             "selected scene must contain a material",
-        ));
+        ))?;
     }
     Ok((
         meshes,
@@ -417,6 +432,8 @@ fn import_referenced_meshes(
     ))
 }
 
+/// A primitive; `None` when a trusted import leaves out one it cannot draw
+/// as a triangle list.
 #[allow(clippy::too_many_arguments)]
 fn import_primitive(
     mesh_index: usize,
@@ -428,15 +445,17 @@ fn import_primitive(
     total_indices: &mut usize,
     materials: &mut BTreeMap<u32, Option<String>>,
     allow_animated_features: bool,
-) -> Result<ImportedModelPrimitive, ConversionError> {
+    mode: &mut ImportMode,
+) -> Result<Option<ImportedModelPrimitive>, ConversionError> {
     let primitive_index = primitive.index();
     let primitive_path = format!("source.meshes[{mesh_index}].primitives[{primitive_index}]");
     if primitive.mode() != Mode::Triangles {
-        return Err(ConversionError::one(
+        mode.perceived(ConversionError::one(
             "conversion.unsupportedPrimitive",
             format!("{primitive_path}.mode"),
             "primitive mode must be TRIANGLES",
-        ));
+        ))?;
+        return Ok(None);
     }
     if !allow_animated_features && primitive.morph_targets().next().is_some() {
         return Err(ConversionError::one(
@@ -449,28 +468,35 @@ fn import_primitive(
         BufferSource::Bin => Some(blob),
         BufferSource::Uri(_) => None,
     });
-    let positions = reader
-        .read_positions()
-        .ok_or_else(|| {
-            ConversionError::one(
-                "conversion.invalidGeometry",
-                format!("{primitive_path}.attributes.POSITION"),
-                "primitive is missing POSITION data",
-            )
-        })?
+    let Some(positions) = reader.read_positions() else {
+        mode.perceived(ConversionError::one(
+            "conversion.invalidGeometry",
+            format!("{primitive_path}.attributes.POSITION"),
+            "primitive is missing POSITION data",
+        ))?;
+        return Ok(None);
+    };
+    let positions = positions
         .map(|position| position.map(f64::from))
         .collect::<Vec<_>>();
-    if positions.is_empty()
-        || positions
+    let positions_error = || {
+        ConversionError::one(
+            "conversion.invalidGeometry",
+            format!("{primitive_path}.attributes.POSITION"),
+            "POSITION must contain finite vertices",
+        )
+    };
+    if positions.is_empty() {
+        mode.perceived(positions_error())?;
+        return Ok(None);
+    }
+    if mode.checks_each_value()
+        && positions
             .iter()
             .flatten()
             .any(|component| !component.is_finite())
     {
-        return Err(ConversionError::one(
-            "conversion.invalidGeometry",
-            format!("{primitive_path}.attributes.POSITION"),
-            "POSITION must contain finite vertices",
-        ));
+        return Err(positions_error());
     }
     ensure_total_limit(
         *total_vertices,
@@ -480,28 +506,35 @@ fn import_primitive(
     )?;
     *total_vertices += positions.len();
 
-    let indices = reader
-        .read_indices()
-        .ok_or_else(|| {
-            ConversionError::one(
+    let indices = match reader.read_indices() {
+        Some(indices) => indices.into_u32().collect::<Vec<_>>(),
+        None => {
+            // A trusted import draws the vertices in order, as glTF does.
+            mode.perceived(ConversionError::one(
                 "conversion.unsupportedPrimitive",
                 format!("{primitive_path}.indices"),
                 "primitive must provide an explicit index accessor",
-            )
-        })?
-        .into_u32()
-        .collect::<Vec<_>>();
-    if indices.is_empty()
-        || !indices.len().is_multiple_of(3)
-        || indices
-            .iter()
-            .any(|index| *index as usize >= positions.len())
-    {
-        return Err(ConversionError::one(
+            ))?;
+            (0..positions.len() as u32).collect()
+        }
+    };
+    let indices_error = || {
+        ConversionError::one(
             "conversion.invalidGeometry",
             format!("{primitive_path}.indices"),
             "indices are not a valid triangle list for this primitive",
-        ));
+        )
+    };
+    // An index past the vertices is read out of range: refused on every
+    // import. A trusted import draws no triangle from trailing indices.
+    if indices
+        .iter()
+        .any(|index| *index as usize >= positions.len())
+    {
+        return Err(indices_error());
+    }
+    if indices.is_empty() || !indices.len().is_multiple_of(3) {
+        mode.perceived(indices_error())?;
     }
     ensure_total_limit(
         *total_indices,
@@ -520,23 +553,31 @@ fn import_primitive(
         .collect::<BTreeSet<_>>();
     let mut texture_coordinates = Vec::with_capacity(texture_set_indices.len());
     for source_set_index in texture_set_indices {
-        let coordinates = reader
+        let mut coordinates = reader
             .read_tex_coords(source_set_index)
             .expect("attribute enumeration found TEXCOORD set")
             .into_f32()
             .map(|coordinate| coordinate.map(f64::from))
             .collect::<Vec<_>>();
-        if coordinates.len() != positions.len()
-            || coordinates
+        let coordinates_error = || {
+            ConversionError::one(
+                "conversion.invalidGeometry",
+                format!("{primitive_path}.attributes.TEXCOORD_{source_set_index}"),
+                "TEXCOORD must contain one finite value per POSITION",
+            )
+        };
+        if coordinates.len() != positions.len() {
+            // A trusted import keeps one coordinate per vertex.
+            mode.perceived(coordinates_error())?;
+            coordinates.resize(positions.len(), [0.0; 2]);
+        }
+        if mode.checks_each_value()
+            && coordinates
                 .iter()
                 .flatten()
                 .any(|component| !component.is_finite())
         {
-            return Err(ConversionError::one(
-                "conversion.invalidGeometry",
-                format!("{primitive_path}.attributes.TEXCOORD_{source_set_index}"),
-                "TEXCOORD must contain one finite value per POSITION",
-            ));
+            return Err(coordinates_error());
         }
         texture_coordinates.push(ImportedTextureCoordinates {
             source_set_index,
@@ -564,24 +605,26 @@ fn import_primitive(
             })?,
     };
     let source_material_name = match material.index() {
-        Some(index) => {
-            validate_imported_name(material.name(), format!("source.materials[{index}].name"))?
-                .or_else(|| Some(format!("gltf-material/{index}")))
-        }
+        Some(index) => validate_imported_name(
+            material.name(),
+            format!("source.materials[{index}].name"),
+            mode,
+        )?
+        .or_else(|| Some(format!("gltf-material/{index}"))),
         None => None,
     };
     materials
         .entry(source_material_slot)
         .or_insert(source_material_name);
 
-    Ok(ImportedModelPrimitive {
+    Ok(Some(ImportedModelPrimitive {
         source_primitive_index: u32::try_from(primitive_index)
             .map_err(|_| primitive_limit("source primitive index exceeds u32"))?,
         source_material_slot,
         positions,
         texture_coordinates,
         indices,
-    })
+    }))
 }
 
 fn hierarchy_limit(message: &str) -> ConversionError {

@@ -8,7 +8,7 @@
 //! skin. The renderer reads the bytes as admitted (`render-wgpu` `glb.rs`);
 //! admission measures the bounds.
 
-use voxel_convert::{MeshSourceBounds, ParsedGltf};
+use voxel_convert::{ImportMode, MeshSourceBounds, ParsedGltf};
 
 use crate::{ImportCode, ImportDiagnostic};
 
@@ -73,9 +73,11 @@ fn extras(primitive: &gltf::Primitive<'_>) -> Option<serde_json::Value> {
 
 /// `None` for a GLB without splat primitives. For one with them: the
 /// Gaussians' bounds at rest, every node's splats in its model space and a
-/// skinned node's in bind space, or why the GLB is refused.
+/// skinned node's in bind space, or why the GLB is refused. A trusted
+/// `checks` warns of what it perceives and measures what it can.
 pub(crate) fn measure(
     parsed: &ParsedGltf<'_>,
+    checks: &mut ImportMode<ImportDiagnostic>,
 ) -> Option<Result<MeshSourceBounds, ImportDiagnostic>> {
     let document = &parsed.document;
     let splats = document
@@ -85,18 +87,22 @@ pub(crate) fn measure(
     if !splats {
         return None;
     }
-    Some(measure_splats(parsed))
+    Some(measure_splats(parsed, checks))
 }
 
-fn measure_splats(parsed: &ParsedGltf<'_>) -> Result<MeshSourceBounds, ImportDiagnostic> {
+fn measure_splats(
+    parsed: &ParsedGltf<'_>,
+    checks: &mut ImportMode<ImportDiagnostic>,
+) -> Result<MeshSourceBounds, ImportDiagnostic> {
     let document = &parsed.document;
     if document.animations().next().is_some() {
-        return Err(ImportDiagnostic::error(
+        // A trusted import lists no clips for the splats.
+        checks.perceived(ImportDiagnostic::error(
             ImportCode::UnsupportedFeature,
             "source.animations",
             "a GLB with splat primitives does not carry clips of its own yet",
             "export the clips as a clip pack and the splats without animations",
-        ));
+        ))?;
     }
     let blob = parsed.blob.as_deref();
     let data = |buffer: gltf::Buffer<'_>| match buffer.source() {
@@ -114,12 +120,12 @@ fn measure_splats(parsed: &ParsedGltf<'_>) -> Result<MeshSourceBounds, ImportDia
             .primitives()
             .any(|primitive| is_splat_primitive(&primitive));
         if cores > 1 || (cores == 1 && !splats) {
-            return Err(ImportDiagnostic::error(
+            checks.perceived(ImportDiagnostic::error(
                 ImportCode::UnsupportedFeature,
                 format!("source.meshes[{}]", mesh.index()),
                 "a splat mesh has at most one core, beside its splats",
                 "export one core primitive in the mesh of the splats it fills",
-            ));
+            ))?;
         }
         for primitive in mesh.primitives() {
             let path = format!(
@@ -128,52 +134,58 @@ fn measure_splats(parsed: &ParsedGltf<'_>) -> Result<MeshSourceBounds, ImportDia
                 primitive.index()
             );
             if is_core_primitive(&primitive) {
-                check_core_primitive(document, &mesh, &primitive, &path, data)?;
+                check_core_primitive(document, &mesh, &primitive, &path, data, checks)?;
                 continue;
             }
             if is_base_mesh_primitive(&primitive) {
                 if primitive.get(&gltf::Semantic::Positions).is_none() {
-                    return Err(ImportDiagnostic::error(
+                    // A trusted import measures the splats without it.
+                    checks.perceived(ImportDiagnostic::error(
                         ImportCode::MalformedSource,
                         format!("{path}.attributes.POSITION"),
                         "a splat base mesh primitive must carry POSITION",
                         "export POSITION on every splatBaseMesh primitive",
-                    ));
+                    ))?;
                 }
                 continue;
             }
             if !is_splat_primitive(&primitive) {
-                return Err(ImportDiagnostic::error(
+                // A trusted import measures the splats without it; the
+                // renderer draws it as it draws any primitive.
+                checks.perceived(ImportDiagnostic::error(
                     ImportCode::UnsupportedFeature,
                     path,
                     "a GLB with splat primitives has only splat primitives",
                     "export triangle meshes in a GLB of their own",
-                ));
+                ))?;
+                continue;
             }
             if is_card_primitive(&primitive) {
                 kinds.1 = true;
                 // The atlas and the albedo atlas (or none) a run draws with.
-                let pair = check_card_primitive(document, &primitive, &path)?;
-                if atlas.is_some_and(|atlas| atlas != pair) {
-                    return Err(ImportDiagnostic::error(
+                // The renderer uploads each atlas a card primitive names.
+                let pair = check_card_primitive(document, &primitive, &path, checks)?;
+                if pair.is_some() && atlas.is_some_and(|atlas| Some(atlas) != pair) {
+                    checks.perceived(ImportDiagnostic::error(
                         ImportCode::UnsupportedFeature,
                         format!("{path}.extras.bbsplat"),
                         "a GLB's card primitives share one atlas and one albedo atlas, or none",
                         "pack every card primitive's tiles into one atlas, and its albedo into one albedo atlas on the same tiles",
-                    ));
+                    ))?;
                 }
-                atlas = Some(pair);
+                atlas = atlas.or(pair);
             } else {
                 kinds.0 = true;
-                check_splat_primitive(&primitive, &path)?;
+                check_splat_primitive(&primitive, &path, checks)?;
             }
             if kinds.0 && kinds.1 {
-                return Err(ImportDiagnostic::error(
+                // The renderer draws each primitive's splats as their own set.
+                checks.perceived(ImportDiagnostic::error(
                     ImportCode::UnsupportedFeature,
                     path,
                     "a GLB with splat primitives has Gaussians or cards, not both",
                     "export the Gaussians and the cards in GLBs of their own",
-                ));
+                ))?;
             }
         }
     }
@@ -197,12 +209,12 @@ fn measure_splats(parsed: &ParsedGltf<'_>) -> Result<MeshSourceBounds, ImportDia
             .filter(|primitive| !is_core_primitive(primitive))
         {
             if is_base_mesh_primitive(&primitive) {
-                let positions = floats::<3>(
-                    primitive
-                        .get(&gltf::Semantic::Positions)
-                        .expect("checked above"),
-                    data,
-                )?;
+                let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
+                    continue;
+                };
+                let Some(positions) = floats::<3>(positions, data, checks)? else {
+                    continue;
+                };
                 for vertex in &positions {
                     let point = transform_point(&model, *vertex);
                     for axis in 0..3 {
@@ -212,22 +224,29 @@ fn measure_splats(parsed: &ParsedGltf<'_>) -> Result<MeshSourceBounds, ImportDia
                 }
                 continue;
             }
-            let attribute = |semantic: gltf::Semantic| {
-                primitive
-                    .get(&semantic)
-                    .expect("checked by check_splat_primitive")
+            // A trusted import measures a primitive it can read: one
+            // without the centres and reaches checked above is left out.
+            let (Some(centres), Some(scale)) = (
+                primitive.get(&gltf::Semantic::Positions),
+                primitive.get(&gltf::Semantic::Extras("SCALE".to_owned())),
+            ) else {
+                continue;
             };
-            let centres = floats::<3>(attribute(gltf::Semantic::Positions), data)?;
-            let scale = attribute(gltf::Semantic::Extras("SCALE".to_owned()));
+            let Some(centres) = floats::<3>(centres, data, checks)? else {
+                continue;
+            };
             // A Gaussian reaches three standard deviations along its longest
             // axis; a card its half-diagonal.
             let reaches: Vec<f64> = if is_card_primitive(&primitive) {
-                floats::<2>(scale, data)?
-                    .iter()
-                    .map(|half| half[0].hypot(half[1]))
-                    .collect()
+                let Some(halves) = floats::<2>(scale, data, checks)? else {
+                    continue;
+                };
+                halves.iter().map(|half| half[0].hypot(half[1])).collect()
             } else {
-                floats::<3>(scale, data)?
+                let Some(scales) = floats::<3>(scale, data, checks)? else {
+                    continue;
+                };
+                scales
                     .iter()
                     .map(|scale| BOUNDS_SIGMAS * scale.iter().fold(0.0f64, |a, b| a.max(b.abs())))
                     .collect()
@@ -245,12 +264,17 @@ fn measure_splats(parsed: &ParsedGltf<'_>) -> Result<MeshSourceBounds, ImportDia
         }
     }
     if min[0] > max[0] {
-        return Err(ImportDiagnostic::error(
+        // A trusted import gives it empty bounds, as a clip pack has.
+        checks.perceived(ImportDiagnostic::error(
             ImportCode::MalformedSource,
             "source.nodes",
             "no node draws the GLB's splat primitives",
             "place the splat mesh on a node of the scene",
-        ));
+        ))?;
+        return Ok(MeshSourceBounds {
+            min: [0.0; 3],
+            max: [0.0; 3],
+        });
     }
     Ok(MeshSourceBounds { min, max })
 }
@@ -258,13 +282,16 @@ fn measure_splats(parsed: &ParsedGltf<'_>) -> Result<MeshSourceBounds, ImportDia
 /// Check a core primitive: its attributes, one value per vertex, finite
 /// positions and normals, its joints within the skin of every node drawing
 /// its mesh, and its indices within its vertices (the renderer skins and
-/// draws it as they are).
+/// draws it as they are). A trusted import warns of a missing attribute and
+/// does not read each position and normal; the renderer reads a joint, an
+/// index and each attribute by vertex, so those are refused on every import.
 fn check_core_primitive<'a, 's>(
     document: &gltf::Document,
     mesh: &gltf::Mesh<'_>,
     primitive: &'a gltf::Primitive<'a>,
     path: &str,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+    checks: &mut ImportMode<ImportDiagnostic>,
 ) -> Result<(), ImportDiagnostic> {
     let refused = |locus: String, message: String| {
         ImportDiagnostic::error(
@@ -275,7 +302,7 @@ fn check_core_primitive<'a, 's>(
         )
     };
     let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
-        return Err(refused(
+        return checks.perceived(refused(
             format!("{path}.attributes.POSITION"),
             "a splat core needs POSITION".to_owned(),
         ));
@@ -293,12 +320,10 @@ fn check_core_primitive<'a, 's>(
         ("WEIGHTS_0", gltf::Semantic::Weights(0), false),
     ] {
         match primitive.get(&semantic) {
-            None if required => {
-                return Err(refused(
-                    format!("{path}.attributes.{name}"),
-                    format!("a splat core needs {name}"),
-                ))
-            }
+            None if required => checks.perceived(refused(
+                format!("{path}.attributes.{name}"),
+                format!("a splat core needs {name}"),
+            ))?,
             Some(accessor) if accessor.count() != vertices => {
                 return Err(ImportDiagnostic::error(
                     ImportCode::AttributeLengthMismatch,
@@ -315,9 +340,10 @@ fn check_core_primitive<'a, 's>(
     }
     let reader = primitive.reader(data.clone());
     let finite = |values: &mut dyn Iterator<Item = [f32; 3]>| values.flatten().all(f32::is_finite);
-    if !reader
-        .read_positions()
-        .is_some_and(|mut positions| finite(&mut positions))
+    if checks.checks_each_value()
+        && !reader
+            .read_positions()
+            .is_some_and(|mut positions| finite(&mut positions))
         || !reader
             .read_normals()
             .is_some_and(|mut normals| finite(&mut normals))
@@ -363,42 +389,48 @@ fn check_core_primitive<'a, 's>(
 
 /// Check a card primitive's attributes and atlases; returns the atlas's
 /// texture and the albedo atlas's, if it has one.
+/// texture and the albedo atlas's, if it has one. A trusted import warns of
+/// what it perceives (the renderer refuses or leaves out a card primitive it
+/// cannot read) and returns `None` for a primitive without a readable atlas.
 fn check_card_primitive(
     document: &gltf::Document,
     primitive: &gltf::Primitive<'_>,
     path: &str,
-) -> Result<(usize, Option<usize>), ImportDiagnostic> {
+    checks: &mut ImportMode<ImportDiagnostic>,
+) -> Result<Option<(usize, Option<usize>)>, ImportDiagnostic> {
     let remedy = "write POSITION, _ROTATION, _SCALE and _TILE_ORIGIN for every card";
     let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
-        return Err(ImportDiagnostic::error(
+        checks.perceived(ImportDiagnostic::error(
             ImportCode::MalformedSource,
             format!("{path}.attributes.POSITION"),
             "a card primitive needs POSITION, its cards' centres",
             remedy,
-        ));
+        ))?;
+        return Ok(None);
     };
     if positions.count() == 0 {
-        return Err(ImportDiagnostic::error(
+        checks.perceived(ImportDiagnostic::error(
             ImportCode::MalformedSource,
             format!("{path}.attributes.POSITION"),
             "a card primitive has no cards",
             "remove the empty primitive",
-        ));
+        ))?;
     }
     for name in CARD_ATTRIBUTES.iter().chain(&["GROUP", "NORMAL"]) {
         let Some(accessor) = primitive.get(&gltf::Semantic::Extras((*name).to_owned())) else {
             if matches!(*name, "GROUP" | "NORMAL") {
                 continue;
             }
-            return Err(ImportDiagnostic::error(
+            checks.perceived(ImportDiagnostic::error(
                 ImportCode::MalformedSource,
                 format!("{path}.attributes._{name}"),
                 format!("a card primitive needs _{name}"),
                 remedy,
-            ));
+            ))?;
+            continue;
         };
         if accessor.count() != positions.count() {
-            return Err(ImportDiagnostic::error(
+            checks.perceived(ImportDiagnostic::error(
                 ImportCode::AttributeLengthMismatch,
                 format!("{path}.attributes._{name}"),
                 format!(
@@ -407,25 +439,24 @@ fn check_card_primitive(
                     positions.count()
                 ),
                 "write one value of each attribute per card",
-            ));
+            ))?;
         }
     }
-    check_groups(primitive, path)?;
+    check_groups(primitive, path, checks)?;
     // A tile is two whole numbers the renderer reads as they are.
-    let tiles = primitive
-        .get(&gltf::Semantic::Extras("TILE_ORIGIN".to_owned()))
-        .expect("checked above");
-    if tiles.dimensions() != gltf::accessor::Dimensions::Vec2
-        || tiles.data_type() != gltf::accessor::DataType::U16
-        || tiles.normalized()
-        || tiles.view().is_none()
-    {
-        return Err(ImportDiagnostic::error(
+    let tiles = primitive.get(&gltf::Semantic::Extras("TILE_ORIGIN".to_owned()));
+    if tiles.is_some_and(|tiles| {
+        tiles.dimensions() != gltf::accessor::Dimensions::Vec2
+            || tiles.data_type() != gltf::accessor::DataType::U16
+            || tiles.normalized()
+            || tiles.view().is_none()
+    }) {
+        checks.perceived(ImportDiagnostic::error(
             ImportCode::MalformedSource,
             format!("{path}.attributes._TILE_ORIGIN"),
             "_TILE_ORIGIN is two unsigned shorts per card (VEC2, UNSIGNED_SHORT, not normalized)",
             "write each card's tile, in tiles from the atlas's top left",
-        ));
+        ))?;
     }
     let bbsplat = extras(primitive).and_then(|extras| extras.get("bbsplat").cloned());
     let whole = |name: &str| {
@@ -435,12 +466,12 @@ fn check_card_primitive(
             .and_then(serde_json::Value::as_u64)
     };
     if whole("tilePx").is_none_or(|pixels| pixels == 0) {
-        return Err(ImportDiagnostic::error(
+        checks.perceived(ImportDiagnostic::error(
             ImportCode::MalformedSource,
             format!("{path}.extras.bbsplat.tilePx"),
             "a card primitive needs its tiles' side in atlas pixels",
             "write extras.bbsplat.tilePx, a whole number above 0",
-        ));
+        ))?;
     }
     // The GLB's images are embedded (`animated_glb.rs` refuses others).
     let with_image = |index: u64| {
@@ -458,33 +489,40 @@ fn check_card_primitive(
         Some(albedo) => match albedo.as_u64().and_then(with_image) {
             Some(texture) => Some(texture.index()),
             None => {
-                return Err(ImportDiagnostic::error(
+                checks.perceived(ImportDiagnostic::error(
                     ImportCode::MalformedSource,
                     format!("{path}.extras.bbsplat.albedoTexture"),
                     "a card primitive's albedo atlas is a texture with an image",
                     "write extras.bbsplat.albedoTexture, the index of the albedo atlas's texture, or leave it out",
-                ))
+                ))?;
+                None
             }
         },
     };
     let texture = whole("atlasTexture").and_then(with_image);
     match texture {
-        Some(texture) => Ok((texture.index(), albedo)),
-        None => Err(ImportDiagnostic::error(
-            ImportCode::MalformedSource,
-            format!("{path}.extras.bbsplat.atlasTexture"),
-            "a card primitive names its atlas, a texture with an image",
-            "write extras.bbsplat.atlasTexture, the index of the atlas's texture",
-        )),
+        Some(texture) => Ok(Some((texture.index(), albedo))),
+        None => {
+            checks.perceived(ImportDiagnostic::error(
+                ImportCode::MalformedSource,
+                format!("{path}.extras.bbsplat.atlasTexture"),
+                "a card primitive names its atlas, a texture with an image",
+                "write extras.bbsplat.atlasTexture, the index of the atlas's texture",
+            ))?;
+            Ok(None)
+        }
     }
 }
 
+/// A trusted import warns of what it perceives: the renderer refuses a
+/// splat primitive whose attributes it cannot read or whose counts differ.
 fn check_splat_primitive(
     primitive: &gltf::Primitive<'_>,
     path: &str,
+    checks: &mut ImportMode<ImportDiagnostic>,
 ) -> Result<(), ImportDiagnostic> {
     let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
-        return Err(ImportDiagnostic::error(
+        return checks.perceived(ImportDiagnostic::error(
             ImportCode::MalformedSource,
             format!("{path}.attributes.POSITION"),
             "a splat primitive needs POSITION, its Gaussians' centres",
@@ -492,27 +530,28 @@ fn check_splat_primitive(
         ));
     };
     if positions.count() == 0 {
-        return Err(ImportDiagnostic::error(
+        checks.perceived(ImportDiagnostic::error(
             ImportCode::MalformedSource,
             format!("{path}.attributes.POSITION"),
             "a splat primitive has no Gaussians",
             "remove the empty primitive",
-        ));
+        ))?;
     }
     for name in SPLAT_ATTRIBUTES.iter().chain(&OPTIONAL_SPLAT_ATTRIBUTES) {
         let Some(accessor) = primitive.get(&gltf::Semantic::Extras((*name).to_owned())) else {
             if OPTIONAL_SPLAT_ATTRIBUTES.contains(name) {
                 continue;
             }
-            return Err(ImportDiagnostic::error(
+            checks.perceived(ImportDiagnostic::error(
                 ImportCode::MalformedSource,
                 format!("{path}.attributes._{name}"),
                 format!("a splat primitive needs _{name}"),
                 "write POSITION, _ROTATION, _SCALE and _COLOR for every Gaussian",
-            ));
+            ))?;
+            continue;
         };
         if accessor.count() != positions.count() {
-            return Err(ImportDiagnostic::error(
+            checks.perceived(ImportDiagnostic::error(
                 ImportCode::AttributeLengthMismatch,
                 format!("{path}.attributes._{name}"),
                 format!(
@@ -521,25 +560,29 @@ fn check_splat_primitive(
                     positions.count()
                 ),
                 "write one value of each attribute per Gaussian",
-            ));
+            ))?;
         }
     }
-    check_groups(primitive, path)
+    check_groups(primitive, path, checks)
 }
 
 /// A group is a byte the renderer reads as it is.
-fn check_groups(primitive: &gltf::Primitive<'_>, path: &str) -> Result<(), ImportDiagnostic> {
+fn check_groups(
+    primitive: &gltf::Primitive<'_>,
+    path: &str,
+    checks: &mut ImportMode<ImportDiagnostic>,
+) -> Result<(), ImportDiagnostic> {
     if let Some(groups) = primitive.get(&gltf::Semantic::Extras("GROUP".to_owned())) {
         if groups.dimensions() != gltf::accessor::Dimensions::Scalar
             || groups.data_type() != gltf::accessor::DataType::U8
             || groups.view().is_none()
         {
-            return Err(ImportDiagnostic::error(
+            checks.perceived(ImportDiagnostic::error(
                 ImportCode::MalformedSource,
                 format!("{path}.attributes._GROUP"),
                 "_GROUP is one unsigned byte per splat (SCALAR, UNSIGNED_BYTE)",
                 "write each splat's group, 0 for none, as an unsigned byte",
-            ));
+            ))?;
         }
     }
     Ok(())
@@ -623,11 +666,14 @@ fn max_axis_scale(matrix: &[f64; 16]) -> f64 {
 }
 
 /// An accessor of `N` components as `f64`: floats as they are, normalized
-/// integers mapped to [0, 1] or [−1, 1].
+/// integers mapped to [0, 1] or [−1, 1]. A trusted import warns of an
+/// accessor it cannot read so (`None`, not measured) and does not read each
+/// value for being finite.
 fn floats<'a, 's, const N: usize>(
     accessor: gltf::Accessor<'a>,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
-) -> Result<Vec<[f64; N]>, ImportDiagnostic>
+    checks: &mut ImportMode<ImportDiagnostic>,
+) -> Result<Option<Vec<[f64; N]>>, ImportDiagnostic>
 where
     [f32; N]: gltf::accessor::Item,
     [u8; N]: gltf::accessor::Item,
@@ -647,39 +693,49 @@ where
         )
     };
     if accessor.dimensions().multiplicity() != N {
-        return Err(refused(format!("accessor {index} is not {N} components")));
+        checks.perceived(refused(format!("accessor {index} is not {N} components")))?;
+        return Ok(None);
     }
     let normalized = accessor.normalized();
     let missing = || refused(format!("accessor {index} has no data"));
-    let values: Vec<[f64; N]> = match accessor.data_type() {
-        DataType::F32 => Iter::<[f32; N]>::new(accessor, data)
-            .ok_or_else(missing)?
-            .map(|value| value.map(f64::from))
-            .collect(),
-        DataType::U8 if normalized => Iter::<[u8; N]>::new(accessor, data)
-            .ok_or_else(missing)?
-            .map(|value| value.map(|c| f64::from(c) / 255.0))
-            .collect(),
-        DataType::U16 if normalized => Iter::<[u16; N]>::new(accessor, data)
-            .ok_or_else(missing)?
-            .map(|value| value.map(|c| f64::from(c) / 65535.0))
-            .collect(),
-        DataType::I8 if normalized => Iter::<[i8; N]>::new(accessor, data)
-            .ok_or_else(missing)?
-            .map(|value| value.map(|c| (f64::from(c) / 127.0).max(-1.0)))
-            .collect(),
-        DataType::I16 if normalized => Iter::<[i16; N]>::new(accessor, data)
-            .ok_or_else(missing)?
-            .map(|value| value.map(|c| (f64::from(c) / 32767.0).max(-1.0)))
-            .collect(),
-        other => {
-            return Err(refused(format!(
-                "accessor {index} is {other:?}{}, not a float or normalized integer",
-                if normalized { " normalized" } else { "" }
-            )))
+    let values = || -> Result<Vec<[f64; N]>, ImportDiagnostic> {
+        Ok(match accessor.data_type() {
+            DataType::F32 => Iter::<[f32; N]>::new(accessor, data)
+                .ok_or_else(missing)?
+                .map(|value| value.map(f64::from))
+                .collect(),
+            DataType::U8 if normalized => Iter::<[u8; N]>::new(accessor, data)
+                .ok_or_else(missing)?
+                .map(|value| value.map(|c| f64::from(c) / 255.0))
+                .collect(),
+            DataType::U16 if normalized => Iter::<[u16; N]>::new(accessor, data)
+                .ok_or_else(missing)?
+                .map(|value| value.map(|c| f64::from(c) / 65535.0))
+                .collect(),
+            DataType::I8 if normalized => Iter::<[i8; N]>::new(accessor, data)
+                .ok_or_else(missing)?
+                .map(|value| value.map(|c| (f64::from(c) / 127.0).max(-1.0)))
+                .collect(),
+            DataType::I16 if normalized => Iter::<[i16; N]>::new(accessor, data)
+                .ok_or_else(missing)?
+                .map(|value| value.map(|c| (f64::from(c) / 32767.0).max(-1.0)))
+                .collect(),
+            other => {
+                return Err(refused(format!(
+                    "accessor {index} is {other:?}{}, not a float or normalized integer",
+                    if normalized { " normalized" } else { "" }
+                )))
+            }
+        })
+    };
+    let values = match values() {
+        Ok(values) => values,
+        Err(diagnostic) => {
+            checks.perceived(diagnostic)?;
+            return Ok(None);
         }
     };
-    if values.iter().flatten().any(|value| !value.is_finite()) {
+    if checks.checks_each_value() && values.iter().flatten().any(|value| !value.is_finite()) {
         return Err(ImportDiagnostic::error(
             ImportCode::NonFiniteValue,
             path,
@@ -687,7 +743,7 @@ where
             "write finite splat attributes",
         ));
     }
-    Ok(values)
+    Ok(Some(values))
 }
 
 #[cfg(test)]

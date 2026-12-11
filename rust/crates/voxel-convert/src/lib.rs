@@ -35,7 +35,7 @@ pub use animation::{
     MAX_IMPORTED_MORPH_POSITION_DELTAS, MAX_IMPORTED_MORPH_TARGETS,
 };
 pub use convert::{convert_glb, ConversionReceipt, CONVERTER_ID, MAX_SURFACE_SAMPLE_WORK};
-pub use diagnostic::{ConversionDiagnostic, ConversionError};
+pub use diagnostic::{ConversionDiagnostic, ConversionError, ImportMode};
 pub use gltf_document::{
     decode_glb_document, decode_gltf_document, parse_gltf_document, ParsedGltf,
 };

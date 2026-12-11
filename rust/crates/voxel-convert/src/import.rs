@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
-use crate::ConversionError;
+use crate::{ConversionError, ImportMode};
 
 /// Imported renderer streams use u32 offsets and counts.
 pub(crate) const MAX_SOURCE_STREAM_COUNT: usize = u32::MAX as usize;
@@ -100,13 +100,14 @@ pub struct ImportedTextureCoordinates {
 }
 
 pub fn import_static_glb_scene(source: &[u8]) -> Result<ImportedModelScene, ConversionError> {
-    gltf_scene::import_static_glb_scene(&gltf_scene::parse_glb(source)?)
+    gltf_scene::import_static_glb_scene(&gltf_scene::parse_glb(source)?, &mut ImportMode::tool())
 }
 
 pub(crate) fn import_parsed_static_glb_scene(
     parsed: &crate::ParsedGltf<'_>,
+    mode: &mut ImportMode,
 ) -> Result<ImportedModelScene, ConversionError> {
-    gltf_scene::import_static_glb_scene(parsed)
+    gltf_scene::import_static_glb_scene(parsed, mode)
 }
 
 pub(crate) use gltf_scene::parse_glb;
@@ -117,8 +118,9 @@ pub fn import_static_glb(source: &[u8]) -> Result<ImportedStaticMesh, Conversion
 
 pub(crate) fn import_animated_glb_scene(
     parsed: &crate::ParsedGltf<'_>,
+    mode: &mut ImportMode,
 ) -> Result<ImportedModelScene, ConversionError> {
-    gltf_scene::import_animated_glb_scene(parsed)
+    gltf_scene::import_animated_glb_scene(parsed, mode)
 }
 
 /// Hash one flattened UV attribute exactly as the converter samples it.
@@ -339,7 +341,10 @@ pub(crate) fn flatten_model_scene(
             &mut triangles,
         )?;
     }
-    validate_triangles(&positions, &triangles)?;
+    // The visual-metadata drop already removed every triangle this refuses.
+    if matches!(degenerate_policy, DegenerateTrianglePolicy::Reject) {
+        validate_triangles(&positions, &triangles)?;
+    }
 
     Ok(ImportedStaticMesh {
         positions,
@@ -525,19 +530,22 @@ fn dot(left: [f64; 3], right: [f64; 3]) -> f64 {
     left[0] * right[0] + left[1] * right[1] + left[2] * right[2]
 }
 
+/// A source name; a trusted import keeps a blank or overlong one as it is.
+#[track_caller]
 pub(crate) fn validate_imported_name(
     value: Option<&str>,
     path: impl Into<String>,
+    mode: &mut ImportMode,
 ) -> Result<Option<String>, ConversionError> {
     let Some(value) = value else {
         return Ok(None);
     };
     if value.trim().is_empty() || value.len() > MAX_IMPORTED_NAME_BYTES {
-        return Err(ConversionError::one(
+        mode.perceived(ConversionError::one(
             "conversion.invalidString",
             path,
             format!("name must contain 1..={MAX_IMPORTED_NAME_BYTES} UTF-8 bytes when present"),
-        ));
+        ))?;
     }
     Ok(Some(value.to_owned()))
 }
@@ -681,7 +689,7 @@ mod tests {
             mesh.texture_coordinates[0].coordinates,
             vec![Some([0.0, 0.0]), Some([1.0, 0.0]), Some([0.0, 1.0])]
         );
-        let metadata = mesh_metadata(&scene, &mesh, true).unwrap();
+        let metadata = mesh_metadata(&scene, &mesh, &crate::ImportMode::tool()).unwrap();
         assert_eq!(metadata.source_bounds.min, [0.0, 0.0, 0.0]);
         assert_eq!(metadata.source_bounds.max, [1.0, 1.0, 0.0]);
     }

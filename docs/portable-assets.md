@@ -103,9 +103,11 @@ same way; [splat characters](splat-characters.md) has its format.
 
 ## Animation clips and clip packs
 
-An animated GLB can carry any number of clips and channels. Admission
-limits only what decoding the GLB's clips costs, since it decodes them
-whole and the Engine's pose evaluation keeps them:
+An animated GLB can carry any number of clips and channels. The import
+tools limit only what decoding the GLB's clips costs, since admission
+decodes them whole and the Engine's pose evaluation keeps them (a running
+product's content is trusted: its admission warns past a limit and goes
+on):
 
 - 16 million keyframes in total, counting each channel's timestamps;
 - 32 million output values in total: 3 per translation or scale key, 4 per
@@ -114,7 +116,9 @@ whole and the Engine's pose evaluation keeps them:
 A game character with 50 to 80 joints and several hundred clips of a few
 seconds at 30 fps fits in one GLB with room to spare. A 60-joint guard with
 715 clips is about 2.6 million keyframes and 9.5 million values. Each clip
-needs a unique non-empty name. A larger set splits into clip packs, and the
+needs a unique non-empty name: the renderer plays a clip by it, so a
+running product's admission leaves out a clip without one, with a warning.
+A larger set splits into clip packs, and the
 packs together have no limit.
 
 A clip pack is a GLB that carries a skeleton and clips. It needs no mesh:

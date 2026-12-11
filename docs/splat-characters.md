@@ -32,9 +32,10 @@ to blend.
 The figure stands on y = 0, +Y up, in metres.
 
 A GLB with splat primitives has only splat primitives, and carries no clips
-of its own. Admission refuses a missing attribute, attributes of different
-lengths, non-finite values and a `_GROUP` that is not one unsigned byte
-per Gaussian. Its bounds are the Gaussians' centres to
+of its own. The import tools refuse a missing attribute, attributes of
+different lengths, non-finite values and a `_GROUP` that is not one
+unsigned byte per Gaussian; a running product's admission warns of these
+and measures the splats it can read. Its bounds are the Gaussians' centres to
 three standard deviations, each node's at rest (a skinned node's in bind
 space). A skinned one names its rig: its skin's named joints, held in
 place, as clip packs and joint reads need.
@@ -112,7 +113,8 @@ which a lit figure draws.
   keep 94% of their area: his tiles' alpha is a soft disc.
 - **Skinned**, the blend of a card's joints moves its centre and carries
   its half-axes, as it carries the figure around it.
-- **Refused:** a missing attribute, attributes of different lengths,
+- **Refused** by the import tools, and warned of by a running product's
+  admission: a missing attribute, attributes of different lengths,
   non-finite values, a `_TILE_ORIGIN` that is not two unsigned shorts, no
   `tilePx`, an `atlasTexture` that names no texture. A GLB is Gaussians or
   cards, not both, and its card primitives share one atlas and one albedo
@@ -261,10 +263,12 @@ mesh of a figure's splats (Gaussians or cards), on the same skin:
 | `_ALBEDO` (optional) | float or normalized unsigned VEC4 | **sRGB-encoded**, as the Gaussians' `_ALBEDO`: what a lit figure's core draws. |
 | `JOINTS_0`, `WEIGHTS_0` | as glTF | The skin, on a skinned node. |
 
-Indices as glTF. A splat mesh has at most one core. Admission refuses a
-core without `NORMAL` or `COLOR_0`, attributes of different lengths,
-non-finite positions or normals, a joint outside the skin and an index
-past the vertices. The core stands inside the splats: it does not widen
+Indices as glTF. A splat mesh has at most one core. Admission refuses
+attributes of different lengths, a joint outside the skin and an index
+past the vertices, which the renderer reads by. The import tools also
+refuse a core without `NORMAL` or `COLOR_0` and non-finite positions or
+normals; a running product's admission warns of a missing attribute. The
+core stands inside the splats: it does not widen
 the figure's bounds.
 
 - **Drawn** in the world's opaque pass, posed with the figure, writing

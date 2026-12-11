@@ -610,13 +610,9 @@ fn deform_primitive(
         .morph_weights
         .get(&node.source_node_index)
         .expect("every selected node has evaluated morph weights");
-    if weights.len() != deformation.morph_position_deltas.len() {
-        return Err(ConversionError::one(
-            "conversion.invalidMorphTarget",
-            format!("sample.nodes[{}].weights", node.source_node_index),
-            "evaluated morph weight count does not match primitive target count",
-        ));
-    }
+    // A tool's import gives every primitive of a mesh its node's weight
+    // count; a trusted one may not, and each weight moves the target it
+    // pairs with.
     let node_transform = *pose
         .model_transforms
         .get(&node.source_node_index)
