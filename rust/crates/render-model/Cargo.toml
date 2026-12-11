@@ -10,3 +10,6 @@ workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2.workspace = true
+png.workspace = true
+jpeg-decoder = { version = "0.3.2", default-features = false }
+image-webp = "0.2.4"

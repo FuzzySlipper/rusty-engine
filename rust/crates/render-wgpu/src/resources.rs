@@ -140,18 +140,7 @@ pub(crate) fn decode_texture_payload(
         }
         TextureEncoding::Jpeg => decode_jpeg(bytes),
         TextureEncoding::Webp => decode_webp(bytes),
-        TextureEncoding::PngRgba8 => decode_texture(bytes),
-    }
-}
-
-/// A texture's pixels from its encoded bytes (PNG, JPEG, or WebP by magic).
-pub(crate) fn decode_texture(bytes: &[u8]) -> Result<DecodedImage, String> {
-    if bytes.starts_with(b"\xFF\xD8\xFF") {
-        decode_jpeg(bytes)
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        decode_webp(bytes)
-    } else {
-        decode_png(bytes)
+        TextureEncoding::PngRgba8 => decode_png(bytes),
     }
 }
 

@@ -1278,12 +1278,21 @@ impl RenderResourceImports {
         let content_hash = || content.identity.content_hash(&bytes);
         match () {
             _ if relative_path.ends_with(".png") => {
-                let dimensions = render_model::admit_png_rgba8(&bytes).map_err(|error| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_RENDER_RESOURCE_TEXTURE",
-                        format!("renderer resource is not an admitted PNG: {error:?}"),
-                    )
-                })?;
+                // The `.png` extension declares the kind; a header the PNG
+                // decoder cannot read leaves the size unknown (0x0) and the
+                // renderer reports the texture when it decodes it.
+                let dimensions = render_model::encoded_image_dimensions(
+                    render_model::TextureEncoding::PngRgba8,
+                    &bytes,
+                )
+                .unwrap_or_else(|error| {
+                    warn_on_admission(
+                        self.diagnostics.as_ref(),
+                        "RENDER_RESOURCE_TEXTURE_HEADER",
+                        format!("`{relative_path}` has no PNG header the decoder can read: {error}"),
+                    );
+                    [0, 0]
+                });
                 Ok(CsharpRenderResource::admit_texture(
                     browser_path,
                     bytes.clone(),
@@ -2591,7 +2600,11 @@ pub(crate) mod tests {
                 "content/atlas.png".to_owned(),
                 crate::ContentBytes::from(RGBA_PNG),
                 crate::content::ContentIdentity::default().content_hash(RGBA_PNG),
-                render_model::admit_png_rgba8(RGBA_PNG).expect("png"),
+                render_model::encoded_image_dimensions(
+                    render_model::TextureEncoding::PngRgba8,
+                    RGBA_PNG,
+                )
+                .expect("png"),
                 filter,
                 NativeTextureWrap::Clamp,
                 NativeTextureColorSpace::Srgb,

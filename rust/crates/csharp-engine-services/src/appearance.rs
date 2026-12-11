@@ -15634,12 +15634,23 @@ fn shade(surface: Surface) -> vec4<f32> {
         let staged = bridge.take_staged_call();
         bridge.commit(staged);
 
+        // A `.png` body the PNG decoder cannot read a header from is trusted
+        // content: it opens with an unknown size, and the renderer reports it
+        // when it decodes the texture.
         bridge.begin_call();
-        assert!(bridge
+        let unreadable = bridge
             .open_resource(&resource_request("unselected.png"))
-            .is_err());
-        bridge.end_call();
-        assert_eq!(bridge.state.render_resources.len(), 1);
+            .expect("trusted content opens");
+        let texture = bridge
+            .resource(unreadable.handle.value)
+            .unwrap()
+            .texture()
+            .unwrap();
+        assert_eq!((texture.width, texture.height), (0, 0));
+        assert_eq!(
+            bridge.staged.as_ref().unwrap().state.render_resources.len(),
+            2
+        );
     }
 
     #[test]

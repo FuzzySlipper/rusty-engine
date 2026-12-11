@@ -1068,8 +1068,8 @@ impl TextureDescriptor {
         filter: TextureFilter,
         wrap: TextureWrap,
         version: u32,
-    ) -> Result<Self, TextureError> {
-        let dimensions = admit_png_rgba8(encoded_bytes)?;
+    ) -> Result<Self, String> {
+        let dimensions = encoded_image_dimensions(TextureEncoding::PngRgba8, encoded_bytes)?;
         Ok(Self::png_rgba8_resource(
             id,
             format!("sha256:{:x}", Sha256::digest(encoded_bytes)),
@@ -1082,8 +1082,8 @@ impl TextureDescriptor {
     }
 
     /// A resource-backed RGBA8 PNG texture from the facts its admission
-    /// established ([`admit_png_rgba8`]): the body's SHA-256 identity
-    /// (`sha256:<hex>`), byte length and dimensions.
+    /// established: the body's name, byte length and dimensions
+    /// ([`encoded_image_dimensions`]).
     pub fn png_rgba8_resource(
         id: String,
         content_hash: String,
@@ -1137,109 +1137,37 @@ impl TextureDescriptor {
             deferred: false,
         }
     }
-
-    pub fn validate(&self) -> Result<(), TextureError> {
-        validate_asset_id(&self.id, RenderAssetKind::Texture).map_err(TextureError::Asset)?;
-        if self.width == 0 || self.height == 0 {
-            return Err(TextureError::ZeroDimension {
-                width: self.width,
-                height: self.height,
-            });
-        }
-        if self.version == 0 {
-            return Err(TextureError::InvalidVersion);
-        }
-        if self
-            .content_hash
-            .as_ref()
-            .is_some_and(|hash| hash.trim().is_empty())
-        {
-            return Err(TextureError::EmptyContentHash);
-        }
-        if let Some(payload) = &self.payload {
-            validate_texture_payload(self, payload)?;
-        }
-        Ok(())
-    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TextureError {
-    Asset(RenderAssetError),
-    ZeroDimension { width: u32, height: u32 },
-    InvalidVersion,
-    EmptyContentHash,
-    EncodedByteQuotaExceeded { byte_length: u32 },
-    InvalidContentHash,
-    InvalidResourceIdentity,
-    InlineByteLengthMismatch,
-    InvalidPng,
-}
-
-fn validate_texture_payload(
-    texture: &TextureDescriptor,
-    payload: &TexturePayloadDescriptor,
-) -> Result<(), TextureError> {
-    if payload.byte_length == 0 {
-        return Err(TextureError::EncodedByteQuotaExceeded {
-            byte_length: payload.byte_length,
-        });
-    }
-    let digest = payload
-        .content_hash
-        .strip_prefix("sha256:")
-        .filter(|value| {
-            value.len() == 64
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        })
-        .ok_or(TextureError::InvalidContentHash)?;
-    if texture.content_hash.as_deref() != Some(payload.content_hash.as_str()) {
-        return Err(TextureError::InvalidContentHash);
-    }
-    match &payload.source {
-        TexturePayloadSource::Inline { encoded_bytes } => {
-            if encoded_bytes.len() != payload.byte_length as usize {
-                return Err(TextureError::InlineByteLengthMismatch);
-            }
+/// An encoded image's width and height, read from its header by the decoder
+/// for its declared encoding; the image data is not read. A raw RGBA8 body
+/// has no header: its size is stated beside it.
+pub fn encoded_image_dimensions(
+    encoding: TextureEncoding,
+    bytes: &[u8],
+) -> Result<[u32; 2], String> {
+    match encoding {
+        TextureEncoding::PngRgba8 => {
+            let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+                .read_info()
+                .map_err(|error| error.to_string())?;
+            let info = reader.info();
+            Ok([info.width, info.height])
         }
-        TexturePayloadSource::Resource { resource } => {
-            if resource != &format!("texture-resource/{digest}") {
-                return Err(TextureError::InvalidResourceIdentity);
-            }
+        TextureEncoding::Jpeg => {
+            let mut decoder = jpeg_decoder::Decoder::new(bytes);
+            decoder.read_info().map_err(|error| error.to_string())?;
+            let info = decoder.info().ok_or("the JPEG states no frame")?;
+            Ok([u32::from(info.width), u32::from(info.height)])
         }
+        TextureEncoding::Webp => {
+            let decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes))
+                .map_err(|error| error.to_string())?;
+            let (width, height) = decoder.dimensions();
+            Ok([width, height])
+        }
+        TextureEncoding::RawRgba8 => Err("raw RGBA8 has no header".to_owned()),
     }
-    Ok(())
-}
-
-/// Reads exact encoded PNG bytes when they are first imported and returns
-/// their dimensions: the signature and a first `IHDR` naming a non-empty
-/// image. Any colour type and bit depth is admitted, since the renderer
-/// decodes every PNG to RGBA8. The image data is not read here: the
-/// renderer's decoder refuses a damaged or truncated body when it realizes
-/// the texture, and reports it for that texture.
-pub fn admit_png_rgba8(bytes: &[u8]) -> Result<[u32; 2], TextureError> {
-    if bytes.is_empty() || u32::try_from(bytes.len()).is_err() {
-        return Err(TextureError::EncodedByteQuotaExceeded {
-            byte_length: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
-        });
-    }
-    const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-    // The first chunk's length and type: 13 bytes of IHDR.
-    const IHDR: &[u8; 8] = b"\0\0\0\x0dIHDR";
-    if bytes.get(..8) != Some(SIGNATURE) || bytes.get(8..16) != Some(IHDR) {
-        return Err(TextureError::InvalidPng);
-    }
-    let data = bytes.get(16..29).ok_or(TextureError::InvalidPng)?;
-    let dimensions = [
-        u32::from_be_bytes(data[0..4].try_into().expect("IHDR width")),
-        u32::from_be_bytes(data[4..8].try_into().expect("IHDR height")),
-    ];
-    if dimensions.contains(&0) {
-        return Err(TextureError::InvalidPng);
-    }
-    Ok(dimensions)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1833,45 +1761,6 @@ mod tests {
     }
 
     #[test]
-    fn inline_texture_payload_validates_its_facts_without_rereading_the_png() {
-        let texture = TextureDescriptor {
-            id: "texture/checker".to_string(),
-            width: 2,
-            height: 1,
-            filter: TextureFilter::Nearest,
-            wrap: TextureWrap::Repeat,
-            content_hash: Some(CHECKER_HASH.to_string()),
-            version: 1,
-            payload: Some(TexturePayloadDescriptor {
-                encoding: TextureEncoding::PngRgba8,
-                color_space: TextureColorSpace::Srgb,
-                content_hash: CHECKER_HASH.to_string(),
-                byte_length: CHECKER_PNG.len() as u32,
-                source: TexturePayloadSource::Inline {
-                    encoded_bytes: CHECKER_PNG.to_vec(),
-                },
-            }),
-            deferred: false,
-        };
-        assert_eq!(texture.validate(), Ok(()));
-
-        let mut hash_drift = texture.clone();
-        hash_drift.payload.as_mut().unwrap().content_hash = format!("sha256:{}", "0".repeat(64));
-        assert_eq!(hash_drift.validate(), Err(TextureError::InvalidContentHash));
-
-        let mut length_drift = texture;
-        if let TexturePayloadSource::Inline { encoded_bytes } =
-            &mut length_drift.payload.as_mut().unwrap().source
-        {
-            encoded_bytes.push(0);
-        }
-        assert_eq!(
-            length_drift.validate(),
-            Err(TextureError::InlineByteLengthMismatch)
-        );
-    }
-
-    #[test]
     fn png_resource_admission_derives_dimensions_hash_and_resource_identity() {
         let admitted = TextureDescriptor::admit_png_rgba8_resource(
             "texture/checker".to_string(),
@@ -1889,71 +1778,46 @@ mod tests {
             Some(TexturePayloadSource::Resource { resource })
                 if resource == &format!("texture-resource/{}", &CHECKER_HASH[7..])
         ));
-
-        assert_eq!(admit_png_rgba8(CHECKER_PNG), Ok([2, 1]));
-        // Admission reads the header only: damaged image data is the
-        // renderer decoder's to refuse.
-        let mut damaged = CHECKER_PNG.to_vec();
-        damaged[45] ^= 1;
-        assert_eq!(admit_png_rgba8(&damaged), Ok([2, 1]));
-        let mut not_ihdr = CHECKER_PNG.to_vec();
-        not_ihdr[12..16].copy_from_slice(b"IDAT");
-        for refused in [
-            &CHECKER_PNG[..28],
-            &not_ihdr[..],
-            &b"GIF89a, an image that is no PNG"[..],
-        ] {
-            assert_eq!(admit_png_rgba8(refused), Err(TextureError::InvalidPng));
-        }
     }
 
+    /// 3x2 images: a lossless WebP, and a baseline JPEG's start, frame header
+    /// and end without its tables or scan.
+    const WEBP_3X2: &[u8] = &[
+        0x52, 0x49, 0x46, 0x46, 0x1e, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x4c, 0x11, 0x00, 0x00, 0x00, 0x2f, 0x02, 0x40, 0x00, 0x00, 0x07, 0x50, 0x8f, 0x22, 0x17,
+        0xa5, 0xff, 0x81, 0x88, 0xe8, 0x7f, 0x00, 0x00,
+    ];
+    const JPEG_3X2_HEADER: &[u8] = &[
+        0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x02, 0x00, 0x03, 0x03, 0x01, 0x22, 0x00,
+        0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9,
+    ];
+
     #[test]
-    fn texture_payload_resource_identity_and_large_dimensions_validate() {
-        let descriptor = TextureDescriptor {
-            id: "texture/checker".to_string(),
-            width: 8_192,
-            height: 8_192,
-            filter: TextureFilter::Linear,
-            wrap: TextureWrap::Clamp,
-            content_hash: Some(CHECKER_HASH.to_string()),
-            version: 1,
-            payload: Some(TexturePayloadDescriptor {
-                encoding: TextureEncoding::PngRgba8,
-                color_space: TextureColorSpace::Srgb,
-                content_hash: CHECKER_HASH.to_string(),
-                byte_length: CHECKER_PNG.len() as u32,
-                source: TexturePayloadSource::Resource {
-                    resource: format!("texture-resource/{}", &CHECKER_HASH[7..]),
-                },
-            }),
-            deferred: false,
-        };
-        assert_eq!(descriptor.validate(), Ok(()));
-
-        let mut large_payload = descriptor.clone();
-        large_payload.payload.as_mut().unwrap().byte_length = u32::MAX;
-        assert_eq!(large_payload.validate(), Ok(()));
-
-        let mut wrong_resource = descriptor.clone();
-        if let TexturePayloadSource::Resource { resource } =
-            &mut wrong_resource.payload.as_mut().unwrap().source
-        {
-            *resource = "texture-resource/wrong".to_string();
-        }
+    fn encoded_image_dimensions_read_the_declared_decoders_header() {
         assert_eq!(
-            wrong_resource.validate(),
-            Err(TextureError::InvalidResourceIdentity)
+            encoded_image_dimensions(TextureEncoding::PngRgba8, CHECKER_PNG),
+            Ok([2, 1])
         );
-
-        let mut zero_width = descriptor;
-        zero_width.width = 0;
+        // The header only: damaged image data is the renderer decoder's to
+        // report when it realizes the texture.
+        let mut damaged = CHECKER_PNG.to_vec();
+        damaged[45] ^= 1;
         assert_eq!(
-            zero_width.validate(),
-            Err(TextureError::ZeroDimension {
-                width: 0,
-                height: 8_192,
-            })
+            encoded_image_dimensions(TextureEncoding::PngRgba8, &damaged),
+            Ok([2, 1])
         );
+        assert_eq!(
+            encoded_image_dimensions(TextureEncoding::Webp, WEBP_3X2),
+            Ok([3, 2])
+        );
+        assert_eq!(
+            encoded_image_dimensions(TextureEncoding::Jpeg, JPEG_3X2_HEADER),
+            Ok([3, 2])
+        );
+        // The declared encoding picks the decoder: a WebP declared as PNG is
+        // not read as WebP.
+        assert!(encoded_image_dimensions(TextureEncoding::PngRgba8, WEBP_3X2).is_err());
+        assert!(encoded_image_dimensions(TextureEncoding::RawRgba8, CHECKER_PNG).is_err());
     }
 
     #[test]
