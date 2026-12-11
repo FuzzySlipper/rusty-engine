@@ -51,6 +51,9 @@ pub struct CsharpRenderResource {
     bytes: ContentBytes,
     texture: Option<TextureDescriptor>,
     animated_mesh: Option<AnimatedMeshAsset>,
+    /// Joint IDs marked optional by the mesh builder (e.g. parahuman eye joints)
+    /// that may be omitted from a clip pack without warning.
+    optional_joints: Vec<String>,
     model_surface: ModelSurfaceCell,
     pose_model: PoseModelCell,
 }
@@ -164,6 +167,7 @@ impl CsharpRenderResource {
             bytes,
             texture: Some(descriptor),
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         }
@@ -218,6 +222,7 @@ impl CsharpRenderResource {
             bytes,
             texture: Some(descriptor),
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         }
@@ -237,6 +242,7 @@ impl CsharpRenderResource {
             bytes,
             texture: None,
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         }
@@ -258,6 +264,7 @@ impl CsharpRenderResource {
             bytes,
             texture: None,
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         }
@@ -274,6 +281,7 @@ impl CsharpRenderResource {
             bytes,
             texture: None,
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         }
@@ -317,6 +325,7 @@ impl CsharpRenderResource {
             bytes,
             texture: None,
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         })
@@ -345,6 +354,7 @@ impl CsharpRenderResource {
             bytes: ContentBytes::from(render_model::pack_star_catalogue(&stars)),
             texture: None,
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         })
@@ -364,6 +374,7 @@ impl CsharpRenderResource {
             bytes,
             texture: None,
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         }
@@ -383,6 +394,7 @@ impl CsharpRenderResource {
             bytes,
             texture: None,
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         }
@@ -427,6 +439,7 @@ impl CsharpRenderResource {
         bytes: ContentBytes,
         name: &str,
         rig: AnimationRigSignature,
+        optional_joints: Vec<String>,
         embedded_material_slots: Vec<AnimatedMeshEmbeddedMaterialSlot>,
         bounds: MeshBoundsDescriptor,
     ) -> Self {
@@ -455,6 +468,7 @@ impl CsharpRenderResource {
             bytes,
             texture: None,
             animated_mesh: Some(animated_mesh),
+            optional_joints,
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         }
@@ -513,6 +527,7 @@ impl CsharpRenderResource {
             bytes,
             texture: None,
             animated_mesh: Some(imported.animated_mesh),
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         })
@@ -561,6 +576,9 @@ impl CsharpRenderResource {
     }
     pub(crate) fn animated_mesh(&self) -> Option<&AnimatedMeshAsset> {
         self.animated_mesh.as_ref()
+    }
+    pub(crate) fn optional_joints(&self) -> &[String] {
+        &self.optional_joints
     }
     /// The GLB model's surface in its own space, built once for this body.
     pub(crate) fn model_surface(&self) -> Result<Arc<ModelSurface>, String> {
@@ -627,6 +645,7 @@ impl CsharpRenderResource {
             bytes,
             texture: None,
             animated_mesh: None,
+            optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
         }

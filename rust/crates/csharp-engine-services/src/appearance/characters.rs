@@ -475,6 +475,7 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
         crate::ContentBytes::from(built_glb.bytes),
         &order.name,
         rig_signature(&rig),
+        built_glb.optional_joint_ids,
         embedded_material_slots,
         bounds,
     );
@@ -2659,5 +2660,120 @@ pub(super) mod tests {
             })
             .unwrap_err();
         assert_eq!(refused.code(), "CSHARP_CHARACTERS_PORTRAIT");
+    }
+
+    #[test]
+    fn binding_24_joint_body_to_22_joint_pack_warns_only_on_missing_required_joints() {
+        // Rename one required joint (`mixamorig:Head`) in a copy of PACK to confirm
+        // missing required joints still warn while optional eye joints stay silent.
+        let mut pack_missing_head = PACK.to_vec();
+        let json_len = u32::from_le_bytes(pack_missing_head[12..16].try_into().unwrap()) as usize;
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&pack_missing_head[20..20 + json_len]).unwrap();
+        let bin_off = 20 + json_len;
+        let bin_len =
+            u32::from_le_bytes(pack_missing_head[bin_off..bin_off + 4].try_into().unwrap())
+                as usize;
+        let bin = pack_missing_head[bin_off + 8..bin_off + 8 + bin_len].to_vec();
+        for node in doc["nodes"].as_array_mut().unwrap() {
+            if node.get("name").and_then(|v| v.as_str()) == Some("mixamorig:Head") {
+                node["name"] = serde_json::json!("mixamorig:HeadRenamed");
+            }
+        }
+        let mut text = serde_json::to_vec(&doc).unwrap();
+        while !text.len().is_multiple_of(4) {
+            text.push(b' ');
+        }
+        let total = 12 + 8 + text.len() + 8 + bin.len();
+        pack_missing_head.clear();
+        pack_missing_head.extend_from_slice(b"glTF");
+        pack_missing_head.extend_from_slice(&2u32.to_le_bytes());
+        pack_missing_head.extend_from_slice(&(total as u32).to_le_bytes());
+        pack_missing_head.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        pack_missing_head.extend_from_slice(b"JSON");
+        pack_missing_head.extend_from_slice(&text);
+        pack_missing_head.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        pack_missing_head.extend_from_slice(b"BIN\0");
+        pack_missing_head.extend_from_slice(&bin);
+
+        let mut files = content("");
+        files.insert(
+            "missing_head.clips.glb".to_owned(),
+            crate::ContentBytes::from(pack_missing_head),
+        );
+
+        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        bridge.begin_call();
+
+        let bundle = open(&mut bridge);
+        let pack_22 = pack(&mut bridge);
+        let pack_bad = bridge
+            .open_animation_clip_pack(&NativeAnimationClipPackResourceRequest {
+                path: utf8("missing_head.clips.glb"),
+            })
+            .expect("pack missing Head still opens");
+        let recipe = recipe(&mut bridge, bundle);
+        let created = bridge
+            .create_character_body(body(bundle, &recipe, pack_22))
+            .expect("body builds");
+
+        // Binding 24-joint body (22 required + 2 optional eyes) to 22-joint pack publishes 0 warnings.
+        bridge
+            .associate_clip_pack(
+                &NativeAnimationClipPackAssociationRequest {
+                    primary_mesh: created.mesh,
+                    clip_pack: pack_22,
+                    producer: utf8("fixture"),
+                    license: utf8("CC0-1.0"),
+                },
+                AnimationClipPackBinding::JointNames,
+            )
+            .expect("22-joint pack binds");
+        let rig_warnings: Vec<_> = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|e| e.code() == "CSHARP_ANIMATION_CLIP_PACK_RIG")
+            .map(|e| e.message().to_owned())
+            .collect();
+        assert!(
+            rig_warnings.is_empty(),
+            "optional eye joints must not emit CSHARP_ANIMATION_CLIP_PACK_RIG: {rig_warnings:?}"
+        );
+
+        // Binding to a pack missing a required joint (`mixamorig:Head`) still warns naming it,
+        // and still excludes the optional eye joints from the missing list.
+        bridge
+            .associate_clip_pack(
+                &NativeAnimationClipPackAssociationRequest {
+                    primary_mesh: created.mesh,
+                    clip_pack: pack_bad,
+                    producer: utf8("fixture"),
+                    license: utf8("CC0-1.0"),
+                },
+                AnimationClipPackBinding::JointNames,
+            )
+            .expect("pack missing Head still binds");
+        let rig_warnings: Vec<_> = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|e| e.code() == "CSHARP_ANIMATION_CLIP_PACK_RIG")
+            .map(|e| e.message().to_owned())
+            .collect();
+        assert_eq!(rig_warnings.len(), 1, "warnings={rig_warnings:?}");
+        assert!(
+            rig_warnings[0].contains("mixamorig:Head"),
+            "missing required joint should be named: {}",
+            rig_warnings[0]
+        );
+        assert!(
+            !rig_warnings[0].contains("LeftEye") && !rig_warnings[0].contains("RightEye"),
+            "optional eye joints should not be listed as missing: {}",
+            rig_warnings[0]
+        );
     }
 }

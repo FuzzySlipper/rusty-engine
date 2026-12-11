@@ -6320,10 +6320,14 @@ impl RuntimeAppearanceBridge {
                 );
             }
             AnimationClipPackBinding::JointNames => {
+                let optional = primary.optional_joints();
                 let missing = primary_rig
                     .joints
                     .iter()
-                    .filter(|joint| !pack_rig.joints.iter().any(|named| named.id == joint.id))
+                    .filter(|joint| {
+                        !optional.iter().any(|opt| opt == &joint.id)
+                            && !pack_rig.joints.iter().any(|named| named.id == joint.id)
+                    })
                     .map(|joint| format!("`{}`", joint.id))
                     .collect::<Vec<_>>();
                 if !missing.is_empty() {

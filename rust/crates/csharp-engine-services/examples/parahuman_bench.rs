@@ -1,6 +1,8 @@
 //! Reproducible CPU cost benchmark for the Engine's `Characters` service
 //! (`EngineServiceSet` + `NativeCharactersApi`): bundle open, clip-pack open,
-//! cold / cached / deferred creation for 12 `Low` and 12 `Medium` bodies.
+//! per-stage `parahuman-core` split vs full Engine `CreateBody` (incl. material
+//! admission & animated-mesh registration), cached body hits, and deferred
+//! bounded worker-pool timings for 12 `Low` and 12 `Medium` bodies.
 //!
 //! Usage:
 //!   cargo run --release -p csharp-engine-services --example parahuman_bench -- \
@@ -15,12 +17,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use csharp_engine_abi::{
-    NativeAnimationClipPackResourceRequest, NativeByteResult, NativeByteSlice, NativeCharacterBody,
-    NativeCharacterBodyRequest, NativeCharacterBundleHandle, NativeCharacterBundleRequest,
-    NativeCharacterGender, NativeCharacterLod, NativeCharacterRecipeRequest, NativeEngineApi,
-    NativeNpcArchetype, NativeOperationErrorReceipt, NativeRenderResourceHandle, NativeUtf8Slice,
+    NativeAnimationClipPackAssociationRequest, NativeAnimationClipPackResourceRequest,
+    NativeByteResult, NativeByteSlice, NativeCharacterBody, NativeCharacterBodyRequest,
+    NativeCharacterBundleHandle, NativeCharacterBundleRequest, NativeCharacterGender,
+    NativeCharacterLod, NativeCharacterRecipeRequest, NativeEngineApi, NativeNpcArchetype,
+    NativeOperationErrorReceipt, NativeRenderResourceHandle, NativeUtf8Slice,
 };
 use csharp_engine_services::{parse_runtime_appearance_catalog, ContentBytes, EngineServiceSet};
+use parahuman_core::{
+    build_character_glb, fit_rest, AssembleOptions, BodySurface, CharacterGlbOptions,
+    CharacterRecipe, Lod, ParahumanBundle, TargetJoint,
+};
 use runtime_diagnostics::{RuntimeDiagnosticsConfig, RuntimeDiagnosticsSink};
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use runtime_ui::RuntimeUiRuntimeBinding;
@@ -66,6 +73,13 @@ fn ui_binding() -> RuntimeUiRuntimeBinding {
     )
 }
 
+fn read_loadavg() -> String {
+    fs::read_to_string("/proc/loadavg")
+        .ok()
+        .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        .unwrap_or_else(|| "unavailable".to_owned())
+}
+
 fn load_dir_into_content(
     root: &Path,
     dir: &Path,
@@ -93,6 +107,158 @@ fn load_dir_into_content(
             out.insert(format!("{prefix}/{rel}"), bytes.into());
         }
     }
+}
+
+fn mat3_to_quat(m: [[f32; 3]; 3]) -> [f32; 4] {
+    let tr = m[0][0] + m[1][1] + m[2][2];
+    let q = if tr > 0.0 {
+        let s = (tr + 1.0).sqrt() * 2.0;
+        [
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+            0.25 * s,
+        ]
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[2][1] - m[1][2]) / s,
+        ]
+    } else if m[1][1] > m[2][2] {
+        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
+        [
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+            (m[0][2] - m[2][0]) / s,
+        ]
+    } else {
+        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
+        [
+            (m[0][2] + m[2][0]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+            (m[1][0] - m[0][1]) / s,
+        ]
+    };
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
+}
+
+fn load_target_rig(clips_bytes: &[u8]) -> Vec<TargetJoint> {
+    let json_len = u32::from_le_bytes(clips_bytes[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value = serde_json::from_slice(&clips_bytes[20..20 + json_len]).unwrap();
+    let bin_off = 20 + json_len + 8;
+    let skin = &gltf["skins"][0];
+    let joint_nodes: Vec<usize> = skin["joints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as usize)
+        .collect();
+    let nodes = gltf["nodes"].as_array().unwrap();
+    let ibm_idx = skin["inverseBindMatrices"].as_u64().unwrap() as usize;
+    let acc = &gltf["accessors"][ibm_idx];
+    let bv = &gltf["bufferViews"][acc["bufferView"].as_u64().unwrap() as usize];
+    let start = bin_off
+        + bv["byteOffset"].as_u64().unwrap_or(0) as usize
+        + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let mut out = Vec::with_capacity(joint_nodes.len());
+    for (j, &n) in joint_nodes.iter().enumerate() {
+        let mut m = [0.0f32; 16];
+        for (k, slot) in m.iter_mut().enumerate() {
+            let o = start + (j * 16 + k) * 4;
+            *slot = f32::from_le_bytes(clips_bytes[o..o + 4].try_into().unwrap());
+        }
+        let r = [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]];
+        let (tx, ty, tz) = (m[12], m[13], m[14]);
+        out.push(TargetJoint {
+            name: nodes[n]["name"].as_str().unwrap().to_string(),
+            translation: [
+                -(r[0][0] * tx + r[0][1] * ty + r[0][2] * tz),
+                -(r[1][0] * tx + r[1][1] * ty + r[1][2] * tz),
+                -(r[2][0] * tx + r[2][1] * ty + r[2][2] * tz),
+            ],
+            rotation: mat3_to_quat(r),
+        });
+    }
+    out
+}
+
+#[derive(Default)]
+struct CoreStageSplit {
+    skin_ms: f64,
+    assemble_ms: f64,
+    fit_ms: f64,
+    glb_ms: f64,
+    avg_glb_kb: f64,
+}
+
+fn measure_core_split(
+    bundle: &ParahumanBundle,
+    rig: &[TargetJoint],
+    recipes: &[Vec<u8>],
+    lod: Lod,
+    compose_skin: bool,
+) -> CoreStageSplit {
+    let mut out = CoreStageSplit::default();
+    let mut seen_skins = std::collections::BTreeSet::new();
+    let mut total_glb = 0usize;
+    for raw in recipes {
+        let recipe = CharacterRecipe::from_bytes(raw).expect("recipe parses");
+        if compose_skin {
+            let key = parahuman_core::skin_texture_key(&recipe, TEXTURE_SIZE);
+            if seen_skins.insert(key) {
+                let t = Instant::now();
+                let _ = bundle.compose_skin(&recipe, TEXTURE_SIZE).expect("skin");
+                out.skin_ms += t.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        let t = Instant::now();
+        let mut c = bundle
+            .assemble(
+                &recipe,
+                AssembleOptions {
+                    lod,
+                    build_expressions: matches!(lod, Lod::Medium),
+                    compose_skin_size: None,
+                },
+            )
+            .expect("assemble");
+        out.assemble_ms += t.elapsed().as_secs_f64() * 1000.0;
+
+        let t = Instant::now();
+        let fitted = fit_rest(&mut c.body, &c.skinning, rig).expect("fit_rest");
+        fitted.repose_worn(&mut c.wardrobe);
+        let face = c
+            .expressions
+            .map(|e| fitted.fit_face(e, &c.skinning).expect("fit_face"));
+        out.fit_ms += t.elapsed().as_secs_f64() * 1000.0;
+
+        let t = Instant::now();
+        let built = build_character_glb(CharacterGlbOptions {
+            body: &c.body,
+            skinning: &c.skinning,
+            rig: &fitted,
+            surface: BodySurface::Color([1.0, 1.0, 1.0, 1.0]),
+            worn: &c.wardrobe,
+            pieces: &bundle.wardrobe_pieces,
+            piece_textures: false,
+            face: face.as_ref(),
+            eyes: None,
+            iris_png: None,
+            iris_nearest: false,
+            garments: None,
+            garment_textures: None,
+        });
+        out.glb_ms += t.elapsed().as_secs_f64() * 1000.0;
+        total_glb += built.bytes.len();
+    }
+    out.avg_glb_kb = total_glb as f64 / recipes.len() as f64 / 1024.0;
+    out
 }
 
 fn generate_recipes(
@@ -195,7 +361,6 @@ fn measure_deferred(
     }
     let queue_ms = t_queue.elapsed().as_secs_f64() * 1000.0;
 
-    // Poll across update call boundaries until every worker-pool body arrives.
     loop {
         let _ = services.finish_call();
         services.begin_call(ui_binding());
@@ -243,6 +408,7 @@ fn main() {
     }
     let bundle_dir = PathBuf::from(&args[0]);
     let clips_path = PathBuf::from(&args[1]);
+    let load_before = read_loadavg();
 
     let mut content = BTreeMap::new();
     let mut bundle_bytes = 0usize;
@@ -253,16 +419,16 @@ fn main() {
         &mut content,
         &mut bundle_bytes,
     );
-    let bundle_files = content.len();
     let clips_bytes =
         fs::read(&clips_path).unwrap_or_else(|e| panic!("read {}: {e}", clips_path.display()));
+    let rig = load_target_rig(&clips_bytes);
     content.insert("mage.clips.glb".to_owned(), clips_bytes.into());
 
     let sink =
         RuntimeDiagnosticsSink::new(RuntimeDiagnosticsConfig::default()).expect("diagnostics sink");
     let mut services = EngineServiceSet::new(
         parse_runtime_appearance_catalog(None).expect("default catalog"),
-        content,
+        content.clone(),
         None,
         sink.clone(),
     )
@@ -316,9 +482,40 @@ fn main() {
     let recipes_low_def = generate_recipes(&api, bundle, 101, CROWD_COUNT);
     let recipes_med_def = generate_recipes(&api, bundle, 201, CROWD_COUNT);
 
-    // 1. Low cold -> release -> Low cached
+    // Measure standalone parahuman-core per-stage split on the exact same 12 recipes.
+    let core_bundle = ParahumanBundle::load(|rel| {
+        content
+            .get(&format!("parahuman/{rel}"))
+            .map(AsRef::<[u8]>::as_ref)
+    })
+    .expect("core bundle");
+    let core_low = measure_core_split(&core_bundle, &rig, &recipes_sync, Lod::Low, true);
+    let core_med = measure_core_split(&core_bundle, &rig, &recipes_sync, Lod::Medium, false);
+
+    // 1. Low cold -> associate by joint names (verify 0 warnings) -> release -> Low cached
     let (low_cold_ms, low_cold_bodies) =
         create_bodies_sync(&api, bundle, pack, &recipes_sync, NativeCharacterLod::Low);
+    for b in &low_cold_bodies {
+        let assoc_req = NativeAnimationClipPackAssociationRequest {
+            primary_mesh: b.mesh,
+            clip_pack: pack,
+            producer: utf8("bench"),
+            license: utf8("CC0-1.0"),
+        };
+        let mut assoc_err = empty_err();
+        // SAFETY: `api` points to a live `EngineServiceSet` inside an active call.
+        assert_eq!(
+            unsafe {
+                (api.animation.associate_animation_clip_pack_by_joint_names)(
+                    api.animation.context,
+                    &assoc_req,
+                    &mut assoc_err,
+                )
+            },
+            1,
+            "associate_animation_clip_pack_by_joint_names failed"
+        );
+    }
     let low_cold_handles: Vec<_> = low_cold_bodies.iter().map(|b| b.mesh).collect();
     destroy_resources(&api, &low_cold_handles);
     let (low_cached_ms, low_cached_bodies) =
@@ -371,45 +568,65 @@ fn main() {
     let workers = thread::available_parallelism()
         .map(|n| n.get().clamp(1, 4))
         .unwrap_or(1);
+    let diag_warnings = sink.snapshot().events.len();
+    let load_after = read_loadavg();
+    let core_low_total =
+        core_low.skin_ms + core_low.assemble_ms + core_low.fit_ms + core_low.glb_ms;
+    let core_med_total = core_med.assemble_ms + core_med.fit_ms + core_med.glb_ms;
 
     println!(
-        "Bundle: {} files ({:.2} MB) | open_bundle: {:.2} ms | open_clip_pack: {:.2} ms | workers: {}",
-        bundle_files,
-        bundle_bytes as f64 / (1024.0 * 1024.0),
+        "Load avg: before=[{load_before}] after=[{load_after}] | workers: {workers} | diagnostics events: {diag_warnings}"
+    );
+    println!(
+        "Bundle: {} manifest files ({:.2} MB) | open_bundle: {:.2} ms | open_clip_pack: {:.2} ms",
+        core_bundle.manifest.file_count,
+        core_bundle.manifest.total_bytes as f64 / (1024.0 * 1024.0),
         open_ms,
         pack_ms,
-        workers
     );
     println!(
-        "12 Low    cold:     {:7.2} ms ({:.2} ms/body)",
+        "12 Low    core split: {:7.2} ms (skin {:.1}, asm {:.1}, fit {:.1}, glb {:.1} | avg {:.0} KB)",
+        core_low_total,
+        core_low.skin_ms,
+        core_low.assemble_ms,
+        core_low.fit_ms,
+        core_low.glb_ms,
+        core_low.avg_glb_kb,
+    );
+    println!(
+        "12 Low    CreateBody: {:7.2} ms cold ({:.2} ms/body; engine admission/materials {:.1} ms) | cached {:.2} ms ({:.3} ms/body)",
         low_cold_ms,
-        low_cold_ms / CROWD_COUNT as f64
-    );
-    println!(
-        "12 Low    cached:   {:7.2} ms ({:.3} ms/body)",
+        low_cold_ms / CROWD_COUNT as f64,
+        (low_cold_ms - core_low_total).max(0.0),
         low_cached_ms,
-        low_cached_ms / CROWD_COUNT as f64
+        low_cached_ms / CROWD_COUNT as f64,
     );
     println!(
-        "12 Low    deferred: {:7.2} ms on update thread ({:.3} ms/body), {:7.2} ms wall to all 12 ready",
+        "12 Low    deferred:   {:7.2} ms on update thread ({:.3} ms/body), {:7.2} ms wall to all 12 ready",
         low_def_queue_ms,
         low_def_queue_ms / CROWD_COUNT as f64,
-        low_def_wall_ms
+        low_def_wall_ms,
     );
     println!(
-        "12 Medium cold:     {:7.2} ms ({:.2} ms/body)",
+        "12 Medium core split: {:7.2} ms (warm skin, asm {:.1}, fit {:.1}, glb {:.1} | avg {:.0} KB)",
+        core_med_total,
+        core_med.assemble_ms,
+        core_med.fit_ms,
+        core_med.glb_ms,
+        core_med.avg_glb_kb,
+    );
+    println!(
+        "12 Medium CreateBody: {:7.2} ms cold ({:.2} ms/body; engine admission/materials {:.1} ms) | cached {:.2} ms ({:.3} ms/body)",
         med_cold_ms,
-        med_cold_ms / CROWD_COUNT as f64
-    );
-    println!(
-        "12 Medium cached:   {:7.2} ms ({:.3} ms/body)",
+        med_cold_ms / CROWD_COUNT as f64,
+        (med_cold_ms - core_med_total).max(0.0),
         med_cached_ms,
-        med_cached_ms / CROWD_COUNT as f64
+        med_cached_ms / CROWD_COUNT as f64,
     );
     println!(
-        "12 Medium deferred: {:7.2} ms on update thread ({:.3} ms/body), {:7.2} ms wall to all 12 ready",
+        "12 Medium deferred:   {:7.2} ms on update thread ({:.3} ms/body), {:7.2} ms wall to all 12 ready",
         med_def_queue_ms,
         med_def_queue_ms / CROWD_COUNT as f64,
-        med_def_wall_ms
+        med_def_wall_ms,
     );
 }

@@ -71,7 +71,9 @@ lengths. Mixamo exports whose skeleton sits under a scaled (`0.01` cm-to-m)
 or rotated (`Z-up` Armature) ancestor wrapper are absorbed into model space
 automatically, and optional non-root joints in `bone-map.json` that are
 absent from a 22-joint clip pack (such as `mixamorig:LeftEye`/`RightEye`)
-inherit their parent's rest orientation and parent-relative offset. Decoded
+inherit their parent's rest orientation and parent-relative offset and are
+recorded as optional on the body resource so `AssociateAnimationClipPackByJointNames`
+leaves them at rest without warning. Decoded
 clip-pack rest poses are cached by clip-pack identity so crowds decode a
 pack once. A `RestFrom` that is not a clip pack or lacks a usable
 `mixamorig:Hips` joint is refused with `CSHARP_CHARACTERS_REST`. A body is
@@ -211,26 +213,26 @@ the expressions is refused with `CSHARP_CHARACTERS_PORTRAIT`.
 
 ## Cost
 
-Measured on den-agents (CPU, release build, 12 seeded characters across all
-four archetypes from the full 366-file `parahuman-data/1` export with 256²
-raw RGBA8 skin textures and `mage.clips.glb` via the Engine's `Characters`
-service):
+Measured on den-agents (CPU, release build, load average ~20 at measurement
+time, 12 seeded characters across all four archetypes from the full 366-file
+`parahuman-data/1` export with 256² raw RGBA8 skin textures and
+`mage.clips.glb` via the Engine's `Characters` service):
 
 ```sh
 cargo run --release -p csharp-engine-services --example parahuman_bench -- \
   <bundle-dir> fixtures/csharp-cloak-comparison/content/mage.clips.glb
 ```
 
-| Stage | Time | Notes |
+| Stage | Time | Split / Notes |
 | --- | --- | --- |
-| `OpenBundle` (366 manifest files, 133.8 MB) | 202–211 ms | Shared across all bodies until `CloseBundle` |
-| `OpenAnimationClipPack` (`mage.clips.glb`) | 11–12 ms | Decoded rest pose cached per clip pack |
-| 12 `Low` cold (sync, incl. face-layer decode + wardrobe material admission) | 200–227 ms (16.7–19.0 ms/body) | First 12 seeded bodies, 256² raw RGBA8 skin |
-| 12 `Low` cached (sync, bundle 16-body cache hit) | 0.23–0.43 ms (0.019–0.036 ms/body) | Same 12 recipes after releasing prior meshes |
-| 12 `Low` deferred (4-worker pool, fresh seeds) | 0.54–0.61 ms on update thread (0.045–0.051 ms/body); 91–101 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
-| 12 `Medium` cold (sync, warm skin cache + 8 facial morph targets + mouth) | 142–152 ms (11.9–12.7 ms/body) | Same 12 seeds at `Medium` detail |
-| 12 `Medium` cached (sync, bundle 16-body cache hit) | 0.21–0.41 ms (0.018–0.034 ms/body) | Same 12 recipes after releasing prior meshes |
-| 12 `Medium` deferred (4-worker pool, fresh seeds) | 0.26–0.31 ms on update thread (0.021–0.026 ms/body); 104–111 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
+| `OpenBundle` (366 manifest files, 133.8 MB) | ~159 ms | Shared across all bodies until `CloseBundle` |
+| `OpenAnimationClipPack` (`mage.clips.glb`) | ~5.3 ms | Decoded rest pose cached per clip pack |
+| 12 `Low` cold (full `CreateBody`: `parahuman-core` + Engine `RawRgba8` skin/wardrobe material & mesh admission) | ~132.6 ms (11.1 ms/body) | `parahuman-core` 127.8 ms (skin 90.3, asm 21.5, fit 4.0, glb 12.1; avg 1,319 KB GLB) + Engine admission 4.8 ms |
+| 12 `Low` cached (bundle 16-body cache hit) | ~0.22 ms (0.019 ms/body) | Same 12 recipes after releasing prior meshes |
+| 12 `Low` deferred (4-worker pool, fresh seeds) | ~0.29 ms on update thread (0.024 ms/body); ~68.7 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
+| 12 `Medium` cold (full `CreateBody`, warm skin cache + 8 morph targets + mouth) | ~78.9 ms (6.6 ms/body) | `parahuman-core` 56.5 ms (asm 27.1, fit 12.2, glb 17.2; avg 2,244 KB GLB) + Engine admission 22.4 ms |
+| 12 `Medium` cached (bundle 16-body cache hit) | ~0.17 ms (0.015 ms/body) | Same 12 recipes after releasing prior meshes |
+| 12 `Medium` deferred (4-worker pool, fresh seeds) | ~0.20 ms on update thread (0.017 ms/body); ~75.3 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
 
 Skin textures stay raw RGBA8 and deduplicate on slot 0 across matching
 recipes and across `Low`/`Medium` LODs; clip-pack rest poses cache per
