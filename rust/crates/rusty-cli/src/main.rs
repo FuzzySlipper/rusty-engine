@@ -1345,7 +1345,7 @@ commands:
                 print a container's content identity and entries as JSON
   unpack-content
                 write a container's files, uncompressed, into a new directory
-  asset check   check a GLB against the Engine's admission, as JSON, without changing it
+  asset check   check a GLB before a product ships it, as JSON, without changing it
                 (exit 0 admitted, 1 refused, 2 unreadable)
 
 Run `rusty <command> --help` for a command's options.
@@ -1591,8 +1591,10 @@ Example:
 fn asset_usage() -> String {
     "usage: rusty asset check <file.glb>
 
-Runs the admission a running product applies to a standalone GLB (Content.AdmitReference, then
-Animation.OpenAnimatedMeshFromContent) and prints one JSON object:
+Checks a standalone GLB: it decodes and measures it as Animation.OpenAnimatedMeshFromContent does,
+and adds the checks a running product, which trusts its content, does not make (supported
+extensions, embedded-only resources, image types, topology and finite values). It prints one JSON
+object:
 
   {\"path\": \"<file.glb>\", \"admitted\": true|false,
    \"diagnostics\": [{\"severity\", \"code\", \"locus\", \"message\", \"remedy\"}, ...]}

@@ -50,8 +50,8 @@ pub fn parse_gltf_document(source: &[u8]) -> Result<ParsedGltf<'_>, gltf::Error>
     }
 }
 
-/// Decodes a document the Engine wrote itself, such as a character body,
-/// without validating it.
+/// Decodes a document without validating it: runtime content is trusted, and
+/// what the import tools admit was validated there.
 pub fn decode_gltf_document(source: &[u8]) -> Result<ParsedGltf<'_>, gltf::Error> {
     let (json, blob) = if source.starts_with(b"glTF") {
         let glb = gltf::binary::Glb::from_slice(source)?;

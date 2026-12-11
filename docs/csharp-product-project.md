@@ -723,7 +723,7 @@ Use the same asset admissions during Create or a later product update:
 
 | Asset | Bundle consumer | Format |
 | --- | --- | --- |
-| Images and textures | `Graphics.OpenResourceFromContent` | RGBA PNG |
+| Images and textures | `Graphics.OpenResourceFromContent` | PNG |
 | Packed static geometry | `Graphics.OpenResourceFromContent` | `.rmesh` |
 | Authored static mesh | `Graphics.CreateStaticMeshFromContentReference` | StaticMeshAsset JSON with inline payload, or its [binary form](#binary-static-meshes) |
 | Animated meshes and animation packs | `Animation.OpenAnimatedMeshFromContent`, `OpenAnimationClipPackFromContent` | GLB, including same-bundle relative dependencies |

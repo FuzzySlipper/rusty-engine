@@ -519,6 +519,7 @@ impl EngineServiceSet {
         audio.bind_content(&content);
         audio.set_collision_source(spatial.collision_source());
         let mut video = RuntimeVideoBridge::new(content_resources.clone());
+        video.bind_diagnostics_sink(diagnostics_sink.clone());
         video.bind_content(&content);
         let mut voxel_content = RuntimeVoxelContentBridge::new();
         voxel_content.bind_content(&content);

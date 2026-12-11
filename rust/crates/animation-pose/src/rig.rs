@@ -176,8 +176,17 @@ pub fn morph_targets(document: &gltf::Document) -> (Vec<String>, Vec<Vec<u32>>) 
 }
 
 impl Rig {
+    /// Decodes an admitted GLB's rig. Admitted content is trusted and is not
+    /// validated again; a document the gltf crate cannot walk is an error,
+    /// not a panic.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let gltf = gltf::Gltf::from_slice(bytes).map_err(|error| format!("glb: {error}"))?;
+        std::panic::catch_unwind(|| Self::decode_trusted(bytes))
+            .unwrap_or_else(|_| Err("glb: the document could not be decoded".to_owned()))
+    }
+
+    fn decode_trusted(bytes: &[u8]) -> Result<Self, String> {
+        let gltf = gltf::Gltf::from_slice_without_validation(bytes)
+            .map_err(|error| format!("glb: {error}"))?;
         let blob = gltf.blob.as_deref();
         let data = |buffer: gltf::Buffer<'_>| match buffer.source() {
             gltf::buffer::Source::Bin => blob,

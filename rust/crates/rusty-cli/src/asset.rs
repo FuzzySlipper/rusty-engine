@@ -1,6 +1,7 @@
-//! `rusty asset check`: the runtime's admission of a standalone GLB, for
-//! producers that write GLBs outside a product. It reads the file and never
-//! writes.
+//! `rusty asset check`: the checked admission of a standalone GLB, for
+//! producers to run before a product ships it. A running product trusts its
+//! content and only decodes it; the checks live here. It reads the file and
+//! never writes.
 
 use std::{borrow::Cow, path::Path};
 
@@ -10,8 +11,8 @@ use asset_import::{
 };
 use serde_json::{json, Value};
 
-/// Admits `bytes` as a running product admits a GLB with no companion files:
-/// the closure packer, then the animated-mesh import. The diagnostics are the
+/// Admits `bytes` with every check, as a GLB with no companion files: the
+/// closure packer, then the animated-mesh import. The diagnostics are the
 /// first step's refusal, or the import's diagnostics.
 pub(crate) fn check_glb(file_name: &str, bytes: Vec<u8>) -> (bool, Vec<ImportDiagnostic>) {
     let admitted = ParsedGlb::parse(&bytes).and_then(|root| {

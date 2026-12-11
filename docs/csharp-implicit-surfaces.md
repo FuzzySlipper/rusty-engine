@@ -629,14 +629,15 @@ annotations and the Engine owns the spatial read.
 
 ### Source GLB material extensions
 
-GLB admission accepts the `EXT_texture_webp`, `KHR_materials_unlit`,
+The Engine supports the `EXT_texture_webp`, `KHR_materials_unlit`,
 `KHR_materials_emissive_strength`, `KHR_materials_specular`,
 `KHR_materials_volume`, `KHR_materials_ior` and `KHR_texture_transform`
 extensions, including when they are declared required. Optional
-`FB_ngon_encoding` exporter hints over core triangles are accepted; declaring
-that metadata as required is unsupported. Any other extension fails admission
-with an import diagnostic. The renderer draws, for static and skinned GLB
-meshes alike:
+`FB_ngon_encoding` exporter hints over core triangles are ignored. Runtime
+content is trusted: a running product's GLB is decoded, not checked, so check
+a GLB that uses anything else before shipping it
+([below](#checking-a-glb-before-publishing-it)). The renderer draws, for
+static and skinned GLB meshes alike:
 
 - the base color factor and texture;
 - metallic and roughness factors;
@@ -661,17 +662,19 @@ but not drawn.
 
 ### Checking a GLB before publishing it
 
-A producer that writes GLBs outside a product (an exporter, a converter) checks
-each one against this admission with the runtime pack's `rusty`:
+A running product only decodes its GLBs. A producer that writes GLBs (an
+exporter, a converter, a product's own content) checks each one with the
+runtime pack's `rusty`:
 
 ```bash
 rusty asset check exports/knight.glb
 ```
 
-It runs what a product's `Content.AdmitReference` and
-`Animation.OpenAnimatedMeshFromContent` run on a GLB with no companion files,
-including the extension list above, embedded-only resources, image types and
-the topology and finite-value checks, and prints one JSON object:
+It decodes and measures the GLB, with no companion files, as
+`Animation.OpenAnimatedMeshFromContent` does, and adds the checks a running
+product does not make: the extension list above, embedded-only resources,
+image types and the topology and finite-value checks. It prints one JSON
+object:
 `{"path", "admitted", "diagnostics": [{"severity", "code", "locus", "message",
 "remedy"}]}`, with the importer's codes (`externalResource`,
 `unsupportedFeature`, `invalidContainer`, ...) and the GLB JSON member each

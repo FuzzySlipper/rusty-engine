@@ -284,8 +284,16 @@ impl animation_pose::Hierarchy for GlbModel {
     }
 }
 
+/// Admitted content is trusted and is not validated again; a document the
+/// gltf crate cannot walk is an error, not a panic.
 pub(crate) fn decode(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
-    let gltf = gltf::Gltf::from_slice(bytes).map_err(|error| format!("glb: {error}"))?;
+    std::panic::catch_unwind(|| decode_trusted(bytes, with_clips))
+        .unwrap_or_else(|_| Err("glb: the document could not be decoded".to_owned()))
+}
+
+fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
+    let gltf = gltf::Gltf::from_slice_without_validation(bytes)
+        .map_err(|error| format!("glb: {error}"))?;
     let blob = gltf.blob.as_deref();
     let data = |buffer: gltf::Buffer<'_>| match buffer.source() {
         gltf::buffer::Source::Bin => blob,

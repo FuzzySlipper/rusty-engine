@@ -48,8 +48,9 @@ impl<'a> ParsedGlb<'a> {
         })
     }
 
-    /// Decodes a GLB the Engine wrote itself, such as a character body,
-    /// without the checks [`Self::parse`] makes.
+    /// Decodes runtime content, which is trusted, or a GLB the Engine wrote
+    /// itself, such as a character body, without the checks [`Self::parse`]
+    /// makes: only what decoding itself refuses is refused.
     pub fn decode(bytes: &'a [u8]) -> Result<Self, ImportDiagnostic> {
         let gltf = voxel_convert::decode_gltf_document(bytes).map_err(|failure| {
             error(

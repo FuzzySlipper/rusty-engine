@@ -104,8 +104,15 @@ pub struct GlbModelTriangles {
 /// placed mesh. `source_hash` is the admitted body's content identity
 /// (`sha256:<hex>`).
 pub fn glb_model_triangles(source: &[u8], source_hash: &str) -> Result<GlbModelTriangles, String> {
-    let parsed = voxel_convert::parse_gltf_document(source)
-        .map_err(|error| format!("invalid GLB 2.0 source: {error}"))?;
+    // Admitted content is decoded without validation; a document the gltf
+    // crate cannot walk is an error, not a panic.
+    std::panic::catch_unwind(|| model_triangles(source, source_hash))
+        .unwrap_or_else(|_| Err("the GLB document could not be decoded".to_owned()))
+}
+
+fn model_triangles(source: &[u8], source_hash: &str) -> Result<GlbModelTriangles, String> {
+    let parsed = voxel_convert::decode_gltf_document(source)
+        .map_err(|error| format!("undecodable GLB 2.0 source: {error}"))?;
     let request = MeshSourceImportRequest {
         source_asset_id: "mesh/model-surface".to_owned(),
         asset_version: 1,
@@ -183,7 +190,7 @@ pub fn import_animated_glb_asset(
     source: &[u8],
     context: &ImportContext,
 ) -> AnimatedGlbImportOutcome {
-    import_glb(source_uri, source, None, context, None)
+    import_glb(source_uri, source, None, context, Admission::Checked)
 }
 
 /// [`import_animated_glb_asset`] of a GLB the caller already parsed, such as
@@ -198,17 +205,34 @@ pub fn import_parsed_animated_glb_asset(
         source.bytes(),
         Some(&source.gltf),
         context,
-        None,
+        Admission::Checked,
     )
 }
 
-/// Imports a GLB the Engine wrote itself, such as a character body, decoded
-/// with [`ParsedGlb::decode`]. What made it names it: `identity`, 64
-/// lowercase hexadecimal digits (a SHA-256 of what it was made from), stands
-/// for its content digest, so its bytes are not hashed. Neither it nor the
-/// descriptor made from it is checked as a product's is, and a GLB without
-/// clips of its own is not decoded further: its bounds are its primitives'
-/// declared `POSITION` bounds, its material slots the materials they use.
+/// Imports a running product's GLB, decoded with [`ParsedGlb::decode`].
+/// Runtime content is trusted: `identity`, 64 lowercase hexadecimal digits
+/// (the content's SHA-256, which the Engine already knows), stands for its
+/// content digest, so its bytes are not hashed, and neither it nor the
+/// descriptor made from it is checked. It is measured as
+/// [`import_animated_glb_asset`] measures it.
+pub fn import_trusted_animated_glb(
+    source_uri: &SourceUri,
+    source: &ParsedGlb<'_>,
+    identity: &str,
+) -> AnimatedGlbImportOutcome {
+    import_glb(
+        source_uri,
+        source.bytes(),
+        Some(&source.gltf),
+        &ImportContext::default(),
+        Admission::Trusted(identity),
+    )
+}
+
+/// Imports a GLB the Engine wrote itself, such as a character body, as
+/// [`import_trusted_animated_glb`] does, except that a GLB without clips of
+/// its own is not decoded further: its bounds are its primitives' declared
+/// `POSITION` bounds, its material slots the materials they use.
 pub fn import_engine_animated_glb(
     source_uri: &SourceUri,
     source: &ParsedGlb<'_>,
@@ -219,27 +243,37 @@ pub fn import_engine_animated_glb(
         source.bytes(),
         Some(&source.gltf),
         &ImportContext::default(),
-        Some(identity),
+        Admission::Engine(identity),
     )
 }
 
-/// `parsed`, when given, is `source` decoded. `engine_identity`, when given,
-/// names a GLB the Engine wrote ([`import_engine_animated_glb`]).
+/// How far an import trusts its GLB.
+#[derive(Clone, Copy)]
+enum Admission<'i> {
+    /// A source the import tools admit: hashed and checked.
+    Checked,
+    /// Runtime content named by its known identity: only decoded.
+    Trusted(&'i str),
+    /// A GLB the Engine wrote: trusted, and measured as it declares itself.
+    Engine(&'i str),
+}
+
+/// `parsed`, when given, is `source` decoded.
 fn import_glb(
     source_uri: &SourceUri,
     source: &[u8],
     parsed: Option<&ParsedGltf<'_>>,
     context: &ImportContext,
-    engine_identity: Option<&str>,
+    admission: Admission<'_>,
 ) -> AnimatedGlbImportOutcome {
     let mut diagnostics = Vec::new();
     // Animated mesh IDs are content identities, not filename-derived labels.
     // Hashing before source-name inspection means a source can retain its
     // authored spelling (including spaces or uppercase characters) without
     // weakening the canonical AssetId grammar.
-    let source_hash_hex = match engine_identity {
-        Some(identity) => identity.to_owned(),
-        None => sha256_hex(source),
+    let (source_hash_hex, trusted) = match admission {
+        Admission::Checked => (sha256_hex(source), false),
+        Admission::Trusted(identity) | Admission::Engine(identity) => (identity.to_owned(), true),
     };
     let Some((asset_id, name, runtime_resource_path)) =
         source_identity(source_uri, &source_hash_hex, &mut diagnostics)
@@ -260,7 +294,7 @@ fn import_glb(
     }
     let owned;
     let preflight = match parsed {
-        Some(parsed) if engine_identity.is_some() => {
+        Some(parsed) if trusted => {
             glb_json_document(source, source_uri.value()).map(|json| (json, parsed))
         }
         Some(parsed) => preflight(source, parsed, source_uri.value()).map(|json| (json, parsed)),
@@ -297,7 +331,9 @@ fn import_glb(
         rig,
         channel_count,
         keyframe_count,
-    ) = if engine_identity.is_some() && parsed.document.animations().next().is_none() {
+    ) = if matches!(admission, Admission::Engine(_))
+        && parsed.document.animations().next().is_none()
+    {
         // The Engine wrote it: measured as it declares itself.
         let rig = match derive_clipless_rig_signature(&json_document, parsed) {
             Ok(rig) => rig,
@@ -533,12 +569,12 @@ fn import_glb(
             0,
         )
     };
-    let bounds = match engine_identity {
-        Some(_) => MeshBoundsDescriptor {
+    let bounds = match admission {
+        Admission::Engine(_) => MeshBoundsDescriptor {
             min: source_bounds.min.map(|value| value as f32),
             max: source_bounds.max.map(|value| value as f32),
         },
-        None => match render_bounds(source_bounds) {
+        _ => match render_bounds(source_bounds) {
             Ok(bounds) => bounds,
             Err(diagnostic) => {
                 diagnostics.push(diagnostic);
@@ -573,11 +609,11 @@ fn import_glb(
         bounds,
         deferred: false,
     };
-    // The Engine's own descriptor is not checked.
-    let checked = if engine_identity.is_none() {
-        animated_mesh.validate()
-    } else {
+    // A trusted GLB's descriptor is not checked.
+    let checked = if trusted {
         Ok(())
+    } else {
+        animated_mesh.validate()
     };
     if let Err(error) = checked {
         diagnostics.push(ImportDiagnostic::error(

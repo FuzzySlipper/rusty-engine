@@ -72,8 +72,8 @@ struct OpenBundle {
     skin_textures: Arc<SkinTextures>,
     /// Bodies built from it, by what they were built from, oldest first.
     bodies: VecDeque<(BodyKey, BuiltBody)>,
-    /// Each worn piece's texture as an 8-bit RGBA PNG, `None` for a piece
-    /// without one the bundle decodes; shared with the builds.
+    /// Each worn piece's PNG texture as the bundle holds it, `None` for a
+    /// piece without one; shared with the builds.
     piece_pngs: PiecePngs,
 }
 
@@ -163,7 +163,7 @@ fn skin_texture(
     Ok(png)
 }
 
-/// A worn piece's texture as an 8-bit RGBA PNG, kept or made.
+/// A worn piece's PNG texture, as the bundle holds it, kept.
 fn piece_png(bundle: &ParahumanBundle, kept: &PiecePngs, index: usize) -> Option<Arc<[u8]>> {
     let lock = || kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(png) = lock().get(&index) {
@@ -173,8 +173,8 @@ fn piece_png(bundle: &ParahumanBundle, kept: &PiecePngs, index: usize) -> Option
         .material
         .texture
         .as_ref()
-        .and_then(|image| rgba_png(&image.bytes))
-        .map(Into::into);
+        .filter(|image| image.bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+        .map(|image| image.bytes.as_slice().into());
     lock().insert(index, png.clone());
     png
 }
@@ -262,17 +262,6 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
         hips_scale: rig.root_height() / pack_hips,
         recipe_key: character.recipe_hash,
     })
-}
-
-/// `png` as an 8-bit RGBA PNG: as it is when it is one, else decoded and
-/// encoded again. `None` when it is not a PNG the bundle decodes.
-fn rgba_png(png: &[u8]) -> Option<Vec<u8>> {
-    // IHDR's bit depth, colour type, compression, filter and interlace.
-    if png.get(24..29) == Some(&[8, 6, 0, 0, 0]) {
-        return Some(png.to_vec());
-    }
-    let (width, height, rgba) = parahuman::face_compose::decode_png_rgba("piece", png).ok()?;
-    Some(encode_png_rgba(width, height, &rgba))
 }
 
 fn character_error(code: &'static str, detail: impl Into<String>) -> CsharpEngineServicesError {
@@ -408,8 +397,7 @@ impl RuntimeAppearanceBridge {
             return Ok(material);
         }
         let surface = &piece.material;
-        // Engine textures are 8-bit RGBA PNGs; a piece's image is turned into
-        // one once per bundle.
+        // A piece's PNG is kept as the bundle holds it, once per bundle.
         let png = self
             .characters
             .bundles

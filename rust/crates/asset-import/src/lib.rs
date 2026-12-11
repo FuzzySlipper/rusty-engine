@@ -20,8 +20,9 @@ mod splat_glb;
 
 pub use animated_glb::{
     glb_model_triangles, import_animated_glb_asset, import_engine_animated_glb,
-    import_parsed_animated_glb_asset, AnimatedGlbImportOutcome, AnimatedGlbImportReceipt,
-    GlbAnimationKind, GlbModelTriangles, ImportedAnimatedGlb, SUPPORTED_ANIMATED_GLB_VERSION,
+    import_parsed_animated_glb_asset, import_trusted_animated_glb, AnimatedGlbImportOutcome,
+    AnimatedGlbImportReceipt, GlbAnimationKind, GlbModelTriangles, ImportedAnimatedGlb,
+    SUPPORTED_ANIMATED_GLB_VERSION,
 };
 pub use artifact::{
     render_animated_glb_artifacts, render_artifacts, ArtifactRenderError, GeneratedArtifact,

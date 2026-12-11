@@ -2130,6 +2130,7 @@ impl RuntimeAppearanceBridge {
     }
 
     pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
+        self.imports.bind_diagnostics(sink.clone());
         self.diagnostics_sink = Some(sink);
     }
 
@@ -4025,12 +4026,6 @@ impl RuntimeAppearanceBridge {
                     texture.version = authored_voxel_texture_version(surface);
                     retarget_voxel_surface(surface, &texture.id);
                 }
-                texture.validate().map_err(|error| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_AUTHORED_MATERIAL_TEXTURE",
-                        format!("projected authored texture is invalid: {error:?}"),
-                    )
-                })?;
                 material.texture = Some(texture.id.clone());
                 Some(texture)
             }

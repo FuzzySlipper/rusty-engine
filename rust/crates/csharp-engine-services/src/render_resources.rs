@@ -9,9 +9,8 @@ use crate::appearance::{
 use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 use crate::content::{ContentBytes, RetainedContent};
 use asset_import::{
-    admit_glb_source, import_animated_glb_asset, import_engine_animated_glb,
-    import_parsed_animated_glb_asset, AnimatedGlbImportOutcome, GlbSourceClosure, GltfResource,
-    ImportContext, ParsedGlb, SourceUri,
+    admit_glb_source, import_engine_animated_glb, import_trusted_animated_glb,
+    AnimatedGlbImportOutcome, GlbSourceClosure, GltfResource, ParsedGlb, SourceUri,
 };
 use csharp_engine_abi::{
     NativeMeshMaterialBinding, NativeMeshPartitionHandle, NativeMeshPartitionPartRequest,
@@ -28,6 +27,10 @@ use render_model::{
     MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
     MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, StaticMeshAsset, TextureDescriptor,
     TextureFilter, TextureWrap, MAX_MESH_RESOURCE_BYTES,
+};
+use runtime_diagnostics::{
+    RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
+    RuntimeDiagnosticsSink,
 };
 use std::{
     borrow::Cow,
@@ -164,11 +167,16 @@ impl CsharpRenderResource {
         path: String,
         bytes: ContentBytes,
         content_hash: String,
-    ) -> Result<Self, CsharpEngineServicesError> {
-        validate_mesh_resource_header(&bytes).map_err(|error| {
-            CsharpEngineServicesError::new("CSHARP_RENDER_RESOURCE_MESH", format!("{error:?}"))
-        })?;
-        Ok(Self {
+        diagnostics: Option<&RuntimeDiagnosticsSink>,
+    ) -> Self {
+        if let Err(error) = validate_mesh_resource_header(&bytes) {
+            warn_on_admission(
+                diagnostics,
+                "RENDER_RESOURCE_MESH_HEADER",
+                format!("`{path}` does not start with a packed mesh header: {error:?}"),
+            );
+        }
+        Self {
             kind: CsharpRenderResourceKind::Mesh,
             identity: format!("mesh-resource/{}", &content_hash["sha256:".len()..]),
             content_hash,
@@ -178,7 +186,7 @@ impl CsharpRenderResource {
             animated_mesh: None,
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
-        })
+        }
     }
 
     /// A packed mesh resource: `identity` names `bytes`, whose content
@@ -206,14 +214,16 @@ impl CsharpRenderResource {
         path: String,
         bytes: ContentBytes,
         content_hash: String,
-    ) -> Result<Self, CsharpEngineServicesError> {
+        diagnostics: Option<&RuntimeDiagnosticsSink>,
+    ) -> Self {
         if bytes.get(..4) != Some(b"wOF2") {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_RENDER_RESOURCE_FONT",
-                "font resource is not an admitted WOFF2 body",
-            ));
+            warn_on_admission(
+                diagnostics,
+                "RENDER_RESOURCE_FONT_BODY",
+                format!("`{path}` does not start with the WOFF2 signature"),
+            );
         }
-        Ok(Self {
+        Self {
             kind: CsharpRenderResourceKind::Font,
             identity: format!("font/{}", &content_hash["sha256:".len()..]),
             content_hash,
@@ -223,7 +233,7 @@ impl CsharpRenderResource {
             animated_mesh: None,
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
-        })
+        }
     }
 
     /// A product shader: UTF-8 WGSL with well-formed keywords. It is
@@ -322,10 +332,14 @@ impl CsharpRenderResource {
         })
     }
 
+    /// A WebM video. Its first KiB, already in memory, is sniffed for the
+    /// EBML signature and the `webm` document type; a body without them is
+    /// reported, not refused, and fails where it is decoded.
     pub(crate) fn admit_video(
         path: String,
         bytes: ContentBytes,
         content_hash: String,
+        diagnostics: Option<&RuntimeDiagnosticsSink>,
     ) -> Result<Self, CsharpEngineServicesError> {
         require_extension(&path, ".webm")?;
         if bytes.get(..4) != Some(&[0x1a, 0x45, 0xdf, 0xa3])
@@ -333,10 +347,11 @@ impl CsharpRenderResource {
                 .windows(4)
                 .any(|window| window == b"webm")
         {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_VIDEO_RESOURCE_WEBM",
-                "video resource must be an admitted WebM EBML body",
-            ));
+            warn_on_admission(
+                diagnostics,
+                "VIDEO_RESOURCE_WEBM_BODY",
+                format!("`{path}` does not start with a WebM EBML header"),
+            );
         }
         Ok(Self {
             kind: CsharpRenderResourceKind::Video,
@@ -351,31 +366,31 @@ impl CsharpRenderResource {
         })
     }
 
-    /// An animated GLB, retained as `bytes`: a self-contained GLB. `parsed`,
-    /// when given, is `bytes` decoded.
+    /// An animated GLB, retained as `bytes`: a self-contained GLB, decoded as
+    /// `parsed` and named by `identity` (64 lowercase hexadecimal digits, its
+    /// content's SHA-256). Runtime content is trusted, so it is only decoded.
     fn admit_animated_mesh(
         path: String,
         bytes: ContentBytes,
-        parsed: Option<&ParsedGlb<'_>>,
+        parsed: &ParsedGlb<'_>,
+        identity: &str,
     ) -> Result<Self, CsharpEngineServicesError> {
         require_extension(&path, ".glb")?;
         let relative_path = path
             .strip_prefix("content/")
             .expect("renderer path retains content prefix");
         let uri = SourceUri::RelativePath(relative_path.to_owned());
-        let outcome = match parsed {
-            Some(parsed) => {
-                import_parsed_animated_glb_asset(&uri, parsed, &ImportContext::default())
-            }
-            None => import_animated_glb_asset(&uri, &bytes, &ImportContext::default()),
-        };
+        let outcome = import_trusted_animated_glb(&uri, parsed, identity);
         Self::from_animated_import(path, bytes, outcome)
     }
 
     /// An animated GLB admitted as product content is.
     #[cfg(test)]
     pub(crate) fn admit_animated_mesh_for_test(path: String, bytes: ContentBytes) -> Self {
-        Self::admit_animated_mesh(path, bytes, None).expect("an animated GLB")
+        use sha2::{Digest, Sha256};
+        let identity = format!("{:x}", Sha256::digest(&bytes));
+        let parsed = ParsedGlb::decode(&bytes).expect("a GLB");
+        Self::admit_animated_mesh(path, bytes.clone(), &parsed, &identity).expect("an animated GLB")
     }
 
     /// A GLB the Engine wrote, such as a character body, named by
@@ -1061,6 +1076,26 @@ impl render_presentation::PresentationAssetLookup for RenderResourceRegistry {
     }
 }
 
+/// Runtime content is trusted, so a cheap sniff of a body's leading bytes
+/// that disagrees with its kind is reported, not refused: admission goes on,
+/// and a wrong body fails where it is decoded.
+pub(crate) fn warn_on_admission(
+    diagnostics: Option<&RuntimeDiagnosticsSink>,
+    code: &'static str,
+    message: String,
+) {
+    if let Some(sink) = diagnostics {
+        // A warning must not fail the admission it describes.
+        let _ = sink.publish(RuntimeDiagnosticEvent::new(
+            RuntimeDiagnosticSeverity::Warning,
+            RuntimeDiagnosticDisposition::Accepted,
+            "content",
+            code,
+            message,
+        ));
+    }
+}
+
 fn resource_slot(handle: u64) -> Result<usize, CsharpEngineServicesError> {
     usize::try_from(handle.checked_sub(1).ok_or_else(|| {
         CsharpEngineServicesError::new("CSHARP_RENDER_RESOURCE_HANDLE", "invalid resource handle")
@@ -1128,9 +1163,15 @@ pub(crate) struct RenderResourceImports {
     /// The entry count after the last sweep of imports whose source or body
     /// is gone; the next sweep runs when the count doubles.
     swept: usize,
+    /// Where admission reports a body that does not look like its kind.
+    diagnostics: Option<RuntimeDiagnosticsSink>,
 }
 
 impl RenderResourceImports {
+    pub(crate) fn bind_diagnostics(&mut self, sink: RuntimeDiagnosticsSink) {
+        self.diagnostics = Some(sink);
+    }
+
     /// Admits a PNG texture, packed mesh, WOFF2 font, WGSL shader or star
     /// catalogue by its extension, under the content's identity.
     pub(crate) fn file(
@@ -1163,12 +1204,18 @@ impl RenderResourceImports {
                     color_space,
                 ))
             }
-            _ if relative_path.ends_with(".rmesh") => {
-                CsharpRenderResource::admit_mesh(browser_path, bytes.clone(), content_hash())
-            }
-            _ if relative_path.ends_with(".woff2") => {
-                CsharpRenderResource::admit_font(browser_path, bytes.clone(), content_hash())
-            }
+            _ if relative_path.ends_with(".rmesh") => Ok(CsharpRenderResource::admit_mesh(
+                browser_path,
+                bytes.clone(),
+                content_hash(),
+                self.diagnostics.as_ref(),
+            )),
+            _ if relative_path.ends_with(".woff2") => Ok(CsharpRenderResource::admit_font(
+                browser_path,
+                bytes.clone(),
+                content_hash(),
+                self.diagnostics.as_ref(),
+            )),
             _ if relative_path.ends_with(".stars.json") => {
                 CsharpRenderResource::admit_star_catalogue(
                     browser_path,
@@ -1187,7 +1234,7 @@ impl RenderResourceImports {
             _ => Err(CsharpEngineServicesError::new(
                 "CSHARP_RENDER_RESOURCE_KIND",
                 format!(
-                    "renderer resource `{relative_path}` must be an RGBA PNG, packed .rmesh, WOFF2, WGSL or .stars.json file"
+                    "renderer resource `{relative_path}` must be a PNG, packed .rmesh, WOFF2, WGSL or .stars.json file"
                 ),
             )),
         }
@@ -1294,7 +1341,7 @@ impl RenderResourceImports {
         // Live imports belong only to reference/resource owners. Immutable
         // startup sources retain the existing import cache across opens.
         let mut resource = if content.transient {
-            import_animated_glb_closure(&content.path, &content.bytes, &content.files)?.resource
+            import_animated_glb_closure(&content)?.resource
         } else {
             let key = content.path.clone();
             let cached = self.animated.get(&key).and_then(|imported| {
@@ -1311,8 +1358,7 @@ impl RenderResourceImports {
             let resource = match cached {
                 Some(resource) => resource,
                 None => {
-                    let imported =
-                        import_animated_glb_closure(&content.path, &content.bytes, &content.files)?;
+                    let imported = import_animated_glb_closure(&content)?;
                     self.animated.insert(
                         key,
                         ImportedAnimatedContent {
@@ -2200,15 +2246,32 @@ struct ImportedAnimatedClosure {
     dependencies: Vec<(String, ContentBytes)>,
 }
 
-/// Admits the GLB at `root_path` and its relative dependencies as one
-/// self-contained GLB resource. The root is parsed once: a root that is
-/// already self-contained is retained as the content's own body and imported
-/// from that parse; a packed closure is new bytes, which the import parses.
+/// Admits the GLB `content` and its relative dependencies as one
+/// self-contained GLB resource. The root is decoded once: a root that is
+/// already self-contained is retained as the content's own body, named by
+/// the content's identity and imported from that decode; a packed closure is
+/// new bytes, which are hashed for their identity and decoded again.
 fn import_animated_glb_closure(
-    root_path: &str,
-    root_bytes: &ContentBytes,
-    content_resources: &crate::content::ContentFiles,
+    content: &crate::content::RetainedContent,
 ) -> Result<ImportedAnimatedClosure, CsharpEngineServicesError> {
+    // The document is decoded without validation, and the gltf crate panics
+    // on an index a malformed document does not hold: that is a refusal,
+    // never an unwind across the ABI.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        import_trusted_glb_closure(content)
+    }))
+    .unwrap_or_else(|_| {
+        Err(CsharpEngineServicesError::new(
+            "CSHARP_ANIMATION_GLB_ADMISSION",
+            format!("animated GLB `{}` could not be decoded", content.path),
+        ))
+    })
+}
+
+fn import_trusted_glb_closure(
+    content: &crate::content::RetainedContent,
+) -> Result<ImportedAnimatedClosure, CsharpEngineServicesError> {
+    let (root_path, root_bytes) = (&content.path, &content.bytes);
     let closure_error = |diagnostic: asset_import::ImportDiagnostic| {
         CsharpEngineServicesError::new(
             "CSHARP_ANIMATION_GLB_CLOSURE",
@@ -2218,7 +2281,7 @@ fn import_animated_glb_closure(
             ),
         )
     };
-    let root = ParsedGlb::parse(root_bytes).map_err(closure_error)?;
+    let root = ParsedGlb::decode(root_bytes).map_err(closure_error)?;
     let resource_uris = root.relative_resource_uris().map_err(closure_error)?;
     let directory = root_path
         .rsplit_once('/')
@@ -2231,7 +2294,7 @@ fn import_animated_glb_closure(
             } else {
                 format!("{directory}/{uri}")
             };
-            let bytes = content_resources.get(&content_path)?.ok_or_else(|| {
+            let bytes = content.files.get(&content_path)?.ok_or_else(|| {
                 CsharpEngineServicesError::new(
                     "CSHARP_ANIMATION_GLB_CLOSURE",
                     format!("animated GLB dependency `{content_path}` is missing"),
@@ -2255,10 +2318,25 @@ fn import_animated_glb_closure(
     let path = format!("content/{root_path}");
     let resource = match packed {
         Cow::Borrowed(_) => {
-            CsharpRenderResource::admit_animated_mesh(path, root_bytes.clone(), Some(&root))?
+            let identity = content.identity.content_hash(root_bytes);
+            CsharpRenderResource::admit_animated_mesh(
+                path,
+                root_bytes.clone(),
+                &root,
+                &identity["sha256:".len()..],
+            )?
         }
         Cow::Owned(packed) => {
-            CsharpRenderResource::admit_animated_mesh(path, ContentBytes::from(packed), None)?
+            drop(root);
+            let bytes = ContentBytes::from(packed);
+            let identity = crate::content::ContentIdentity::default().content_hash(&bytes);
+            let parsed = ParsedGlb::decode(&bytes).map_err(closure_error)?;
+            CsharpRenderResource::admit_animated_mesh(
+                path,
+                bytes.clone(),
+                &parsed,
+                &identity["sha256:".len()..],
+            )?
         }
     };
     Ok(ImportedAnimatedClosure {
@@ -2455,12 +2533,10 @@ pub(crate) mod tests {
         assert_eq!(registry.get(linear).unwrap().identity(), body);
         let asset = registry.get(linear).unwrap().asset_identity().to_owned();
         let animated = || {
-            CsharpRenderResource::admit_animated_mesh(
+            CsharpRenderResource::admit_animated_mesh_for_test(
                 "content/character.glb".to_owned(),
                 crate::ContentBytes::from(CHARACTER_GLB),
-                None,
             )
-            .expect("animated mesh")
         };
         let mesh = registry.admit(animated()).unwrap();
         let mut pack = animated();
@@ -2597,17 +2673,50 @@ pub(crate) mod tests {
             }
         }
         // A changed body is a new identity, admitted afresh: this one's
-        // header names RGB, not RGBA.
+        // header names RGB, which the renderer decodes as any PNG.
         let mut rgb = RGBA_PNG.to_vec();
         rgb[25] = 2;
-        assert_eq!(
+        let rgb = open_file(
+            &mut imports,
+            content("rgb.png", crate::ContentBytes::from(rgb)),
+        )
+        .unwrap();
+        assert_ne!(
+            rgb.identity(),
             open_file(
                 &mut imports,
-                content("rgb.png", crate::ContentBytes::from(rgb))
+                content("rgba.png", crate::ContentBytes::from(RGBA_PNG))
             )
-            .unwrap_err()
-            .code(),
-            "CSHARP_RENDER_RESOURCE_TEXTURE"
+            .unwrap()
+            .identity()
+        );
+    }
+
+    /// A font or packed mesh whose body does not start as its kind does is
+    /// still admitted, since content is trusted; the sniff is reported.
+    #[test]
+    fn a_body_that_does_not_sniff_as_its_kind_is_admitted_and_reported() {
+        let sink =
+            RuntimeDiagnosticsSink::new(runtime_diagnostics::RuntimeDiagnosticsConfig::default())
+                .unwrap();
+        let mut imports = RenderResourceImports::default();
+        imports.bind_diagnostics(sink.clone());
+        for path in ["fonts/font.woff2", "meshes/mesh.rmesh"] {
+            open_file(
+                &mut imports,
+                content(path, crate::ContentBytes::from(&b"not this kind"[..])),
+            )
+            .expect(path);
+        }
+        let codes = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            codes,
+            ["RENDER_RESOURCE_FONT_BODY", "RENDER_RESOURCE_MESH_HEADER"]
         );
     }
 
@@ -2615,22 +2724,17 @@ pub(crate) mod tests {
     fn animated_embedded_image_is_packed_without_external_dependencies() {
         let embedded = external_image_glb(CHARACTER_GLB,
             "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==");
-        let packed = import_animated_glb_closure(
+        let packed = import_animated_glb_closure(&content(
             "character.glb",
-            &ContentBytes::from(embedded.as_slice()),
-            &crate::content::ContentFiles::snapshot(BTreeMap::new()),
-        )
+            ContentBytes::from(embedded.as_slice()),
+        ))
         .expect("embedded image is packed without companion files");
         assert!(packed.dependencies.is_empty());
         assert_ne!(packed.resource.bytes(), &embedded[..]);
         // A self-contained GLB is retained as the content's own body.
         let root = ContentBytes::from(CHARACTER_GLB);
-        let unchanged = import_animated_glb_closure(
-            "character.glb",
-            &root,
-            &crate::content::ContentFiles::snapshot(BTreeMap::new()),
-        )
-        .unwrap();
+        let unchanged =
+            import_animated_glb_closure(&content("character.glb", root.clone())).unwrap();
         assert!(unchanged.resource.shared_bytes().same(&root));
         let resource = RenderResourceImports::default()
             .animated(content("character.glb", root.clone()), false)

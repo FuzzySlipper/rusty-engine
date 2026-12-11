@@ -66,6 +66,7 @@ pub(crate) struct RuntimeVideoBridge {
     renderer_evicted: u64,
     accepted_through: Option<u64>,
     content: Option<*const RuntimeContentBridge>,
+    diagnostics: Option<runtime_diagnostics::RuntimeDiagnosticsSink>,
     /// Backing of the latest borrowed Video result.
     borrowed: crate::operation_diagnostics::BorrowedResult,
 }
@@ -86,9 +87,17 @@ impl RuntimeVideoBridge {
             renderer_evicted: 0,
             accepted_through: None,
             content: None,
+            diagnostics: None,
             borrowed: Default::default(),
         }
     }
+    pub(crate) fn bind_diagnostics_sink(
+        &mut self,
+        sink: runtime_diagnostics::RuntimeDiagnosticsSink,
+    ) {
+        self.diagnostics = Some(sink);
+    }
+
     pub(crate) fn bind_content(&mut self, content: &RuntimeContentBridge) {
         self.content = Some(content as *const RuntimeContentBridge);
     }
@@ -171,8 +180,12 @@ impl RuntimeVideoBridge {
         identity: &ContentIdentity,
     ) -> Result<NativeVideoPlaybackHandle, CsharpEngineServicesError> {
         let content_hash = identity.content_hash(&bytes);
-        let resource =
-            CsharpRenderResource::admit_video(format!("content/{path}"), bytes, content_hash)?;
+        let resource = CsharpRenderResource::admit_video(
+            format!("content/{path}"),
+            bytes,
+            content_hash,
+            self.diagnostics.as_ref(),
+        )?;
         let staged = self.staged()?;
         let handle = staged.state.next_handle;
         staged.state.next_handle = handle + 1;

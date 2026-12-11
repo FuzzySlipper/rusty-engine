@@ -1149,7 +1149,6 @@ pub enum TextureError {
     InvalidResourceIdentity,
     InlineByteLengthMismatch,
     InvalidPng,
-    UnsupportedPng,
 }
 
 fn validate_texture_payload(
@@ -1189,11 +1188,12 @@ fn validate_texture_payload(
     Ok(())
 }
 
-/// Reads exact encoded RGBA8 PNG bytes when they are first imported and
-/// returns their dimensions: the signature and a first `IHDR` naming a
-/// non-empty 8-bit RGBA non-interlaced image. The image data is not read
-/// here: the renderer's decoder refuses a damaged or truncated body when it
-/// realizes the texture, and reports it for that texture.
+/// Reads exact encoded PNG bytes when they are first imported and returns
+/// their dimensions: the signature and a first `IHDR` naming a non-empty
+/// image. Any colour type and bit depth is admitted, since the renderer
+/// decodes every PNG to RGBA8. The image data is not read here: the
+/// renderer's decoder refuses a damaged or truncated body when it realizes
+/// the texture, and reports it for that texture.
 pub fn admit_png_rgba8(bytes: &[u8]) -> Result<[u32; 2], TextureError> {
     if bytes.is_empty() || u32::try_from(bytes.len()).is_err() {
         return Err(TextureError::EncodedByteQuotaExceeded {
@@ -1213,9 +1213,6 @@ pub fn admit_png_rgba8(bytes: &[u8]) -> Result<[u32; 2], TextureError> {
     ];
     if dimensions.contains(&0) {
         return Err(TextureError::InvalidPng);
-    }
-    if data[8..13] != [8, 6, 0, 0, 0] {
-        return Err(TextureError::UnsupportedPng);
     }
     Ok(dimensions)
 }
@@ -1868,18 +1865,6 @@ mod tests {
                 if resource == &format!("texture-resource/{}", &CHECKER_HASH[7..])
         ));
 
-        let mut unsupported = CHECKER_PNG.to_vec();
-        unsupported[24] = 16;
-        assert_eq!(
-            TextureDescriptor::admit_png_rgba8_resource(
-                "texture/checker".to_string(),
-                &unsupported,
-                TextureFilter::Nearest,
-                TextureWrap::Repeat,
-                1,
-            ),
-            Err(TextureError::UnsupportedPng),
-        );
         assert_eq!(admit_png_rgba8(CHECKER_PNG), Ok([2, 1]));
         // Admission reads the header only: damaged image data is the
         // renderer decoder's to refuse.
