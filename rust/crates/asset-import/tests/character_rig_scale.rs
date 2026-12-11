@@ -227,3 +227,54 @@ fn a_clip_pack_carries_only_its_skeleton_and_clips() {
         "the pack shares the primary's rig"
     );
 }
+
+/// A running product's clip pack is decoded once and named by the identity
+/// it was opened with: a document only validation refuses is admitted, and
+/// the pack is not hashed for its name.
+#[test]
+fn a_trusted_clip_pack_is_neither_validated_nor_hashed_again() {
+    // An unused sampler naming no filter glTF has: decodable, not valid.
+    let pack = with_json(&character_glb(54, 3, 30, false), |json| {
+        json.replacen('{', "{\"samplers\":[{\"magFilter\":1}],", 1)
+    });
+    assert!(
+        voxel_convert::import_animated_glb(&pack).is_err(),
+        "the checked import validates"
+    );
+    let identity = "ab".repeat(32);
+    let parsed = asset_import::ParsedGlb::decode(&pack).expect("the pack decodes");
+    let outcome = asset_import::import_trusted_animated_glb(
+        &SourceUri::RelativePath("orc.clips1.glb".to_owned()),
+        &parsed,
+        &identity,
+    );
+    let imported = outcome
+        .assets
+        .unwrap_or_else(|| panic!("a trusted pack is admitted: {:?}", outcome.diagnostics));
+    assert_eq!(imported.animated_mesh.clips.len(), 3);
+    assert!(imported.animated_mesh.asset.contains(&identity));
+    assert!(imported
+        .animated_mesh
+        .content_hash
+        .as_deref()
+        .is_some_and(|hash| hash.contains(&identity)));
+}
+
+/// `glb` with its JSON chunk rewritten by `edit`.
+fn with_json(glb: &[u8], edit: impl FnOnce(&str) -> String) -> Vec<u8> {
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+    let mut json = edit(json.trim_end()).into_bytes();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let bin = &glb[20 + json_len..];
+    let mut out = Vec::with_capacity(20 + json.len() + bin.len());
+    out.extend_from_slice(&glb[..8]);
+    out.extend_from_slice(&((20 + json.len() + bin.len()) as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json);
+    out.extend_from_slice(bin);
+    out
+}

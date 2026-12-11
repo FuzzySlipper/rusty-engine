@@ -258,11 +258,12 @@ pub fn import_animated_glb(source: &[u8]) -> Result<ImportedAnimatedModel, crate
     )
 }
 
-/// [`import_animated_glb`] for a caller that already parsed the source and
-/// computed its [`crate::source_sha256`]. Without `clips_required`, a
-/// skinned model with no clips of its own imports with none: its bind pose
-/// is all a visual resource measures, and a clip pack drives it.
-pub(crate) fn import_parsed_animated_glb(
+/// [`import_animated_glb`] for a caller that already decoded the source and
+/// knows its identity, `sha256:<hex>`: the source is neither parsed nor
+/// hashed again. Without `clips_required`, a skinned model with no clips of
+/// its own imports with none: its bind pose is all a visual resource
+/// measures, and a clip pack drives it.
+pub fn import_parsed_animated_glb(
     parsed: &crate::ParsedGltf<'_>,
     source_sha256: String,
     clips_required: bool,

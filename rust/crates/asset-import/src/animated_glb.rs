@@ -410,7 +410,9 @@ fn import_glb(
                 .collect::<Vec<_>>()
         };
         let (model, source_bounds, source_material_slots) = if skeleton_only {
-            match voxel_convert::import_animated_glb(source) {
+            // The document is already decoded and the source named: neither
+            // is done again.
+            match voxel_convert::import_parsed_animated_glb(parsed, source_hash.clone(), true) {
                 Ok(model) => (
                     model,
                     voxel_convert::MeshSourceBounds {
