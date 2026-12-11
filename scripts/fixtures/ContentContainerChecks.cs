@@ -67,8 +67,9 @@ internal static class ContentContainerChecks
                 ProductContentBundle.OpenContainer(engine.Content, notes).Dispose();
                 throw new InvalidOperationException("a text file opened as a container");
             }
+            // The magic is not read: a file shorter than the header is truncated.
             catch (EngineCallException refusal) when (refusal.Diagnostics.Length == 1
-                && refusal.Diagnostics.Span[0].Code == "PRODUCT_CONTAINER_NOT_A_CONTAINER"
+                && refusal.Diagnostics.Span[0].Code == "PRODUCT_CONTAINER_TRUNCATED"
                 && refusal.Diagnostics.Span[0].Message.Contains(notes, StringComparison.Ordinal))
             {
             }

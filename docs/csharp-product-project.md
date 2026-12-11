@@ -506,11 +506,10 @@ read, and the decompressed bytes go with the reference or resource that holds
 them. Nothing read is kept for the open container itself, so a product can keep
 a large container open for the whole session and hold only what it is using. `Identity`, also on build
 bundles, is the SHA-256 over each file's path and SHA-256 in path order: it
-follows the files, not how they are stored. A missing file, a file that is not
-a container, a truncated one or an inconsistent inventory throws
-`EngineCallException` with `PRODUCT_SOURCE_IO`,
-`PRODUCT_CONTAINER_NOT_A_CONTAINER`, `PRODUCT_CONTAINER_TRUNCATED` or
-`PRODUCT_CONTAINER_CORRUPT`, naming the file. A compressed file that no longer
+follows the files, not how they are stored. A missing file, a truncated one or
+an inventory that cannot be read throws `EngineCallException` with
+`PRODUCT_SOURCE_IO`, `PRODUCT_CONTAINER_TRUNCATED` or
+`PRODUCT_CONTAINER_CORRUPT`, naming the file; the magic is not read. A compressed file that no longer
 decompresses is found when it is read: that read (`ReadFile`, `OpenReference`,
 `ResolveReference`, or a GLB dependency) throws `EngineCallException` with
 `PRODUCT_CONTAINER_CORRUPT`, naming the container and the file. Opening works the same whether
@@ -544,7 +543,7 @@ browser build, say) unpacks at build time.
 
 The format, as the pair that wrote a container reads it:
 
-- a 32-byte header: the magic `RUSTYPAK`, then the inventory's offset, the
+- a 32-byte header: the magic `RUSTYPAK` (written for tools, not read), then the inventory's offset, the
   inventory's length and the file's length, each a little-endian `u64`;
 - each file's stored bytes at a 64-byte-aligned offset, in path order;
 - the inventory, JSON:
@@ -556,7 +555,7 @@ The format, as the pair that wrote a container reads it:
   zero byte and its 32-byte SHA-256, in path order, built from the
   inventory's values without hashing the files.
 
-The format carries no version beyond the magic and has no stability
+The format carries no version and has no stability
 guarantee: a pair reads its own output, and tools run the pinned pair's
 `rusty` (`runtime-pack/bin/rusty` under the cache `rusty status` shows). A
 product that reads containers with code of its own follows this description
@@ -1120,10 +1119,10 @@ offset, and an inventory of path, length, SHA-256 and bundle membership; the
 host maps it read-only and reads the manifest, UI, content and bundles from it
 as it reads a loose directory. The inventory's SHA-256 is each file's identity;
 there is no second checksum or version field (a pair reads its own output). A
-missing magic, a truncated file, or an inventory whose paths are out of order
-or whose byte ranges overlap or leave the file stops the host at start with
-`PRODUCT_CONTAINER_NOT_A_CONTAINER`, `PRODUCT_CONTAINER_TRUNCATED` or
-`PRODUCT_CONTAINER_CORRUPT`. `rusty dev` keeps the loose directory, so a UI
+truncated file, or an inventory whose paths are out of order or whose byte
+ranges overlap or leave the file, stops the host at start with
+`PRODUCT_CONTAINER_TRUNCATED` or `PRODUCT_CONTAINER_CORRUPT`; the magic is
+written for tools and not read. `rusty dev` keeps the loose directory, so a UI
 or bundle restage still reloads in place. `--release` writes the same
 container into a complete release a player runs, with the host, the .NET
 runtime, the product's tools and a launcher (see

@@ -1093,7 +1093,8 @@ mod tests {
         for (path, code) in [
             (&truncated, "PRODUCT_CONTAINER_TRUNCATED"),
             (&corrupt, "PRODUCT_CONTAINER_CORRUPT"),
-            (&text_file, "PRODUCT_CONTAINER_NOT_A_CONTAINER"),
+            // The magic is not read: a short file is truncated.
+            (&text_file, "PRODUCT_CONTAINER_TRUNCATED"),
             (&directory.path().join("absent.rpak"), "PRODUCT_SOURCE_IO"),
         ] {
             let (actual, message) = open(path).unwrap_err();

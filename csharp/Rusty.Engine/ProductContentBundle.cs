@@ -37,8 +37,8 @@ public sealed class ProductContentBundle : IDisposable
     /// <c>rusty pack-content</c>) as a bundle with this same surface. Opening checks the
     /// container's header and inventory; each file's bytes are read when first used. A missing,
     /// truncated or corrupt container throws <see cref="EngineCallException"/> with
-    /// <c>PRODUCT_SOURCE_IO</c>, <c>PRODUCT_CONTAINER_TRUNCATED</c>, <c>PRODUCT_CONTAINER_CORRUPT</c>
-    /// or <c>PRODUCT_CONTAINER_NOT_A_CONTAINER</c>. Tools use it through an
+    /// <c>PRODUCT_SOURCE_IO</c>, <c>PRODUCT_CONTAINER_TRUNCATED</c> or
+    /// <c>PRODUCT_CONTAINER_CORRUPT</c>; the magic is not read. Tools use it through an
     /// <c>EngineTestHost</c>'s <c>Content</c>.
     /// </summary>
     public static ProductContentBundle OpenContainer(IContentService content, string path)

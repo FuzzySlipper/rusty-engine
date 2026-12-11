@@ -86,10 +86,9 @@ impl Container {
         let mut file = File::open(path).map_err(Error::io(path))?;
         let actual = file.metadata().map_err(Error::io(path))?.len();
         let mut header = [0_u8; HEADER_LEN as usize];
+        // The magic is written for tools and not read: the caller named a
+        // container, and only the ranges below guard the reads.
         let read = read_prefix(&mut file, &mut header).map_err(Error::io(path))?;
-        if read < MAGIC.len() || header[..MAGIC.len()] != MAGIC {
-            return Err(Error::NotAContainer(path.to_owned()));
-        }
         if read < header.len() {
             return Err(Error::Truncated {
                 path: path.to_owned(),
@@ -551,10 +550,6 @@ mod tests {
 
     #[test]
     fn damage_fails_at_open_with_a_named_error() {
-        assert!(matches!(
-            damaged(|bytes| bytes[0] = b'X'),
-            Error::NotAContainer(_)
-        ));
         assert!(matches!(
             damaged(|bytes| bytes.truncate(20)),
             Error::Truncated { expected: 32, .. }

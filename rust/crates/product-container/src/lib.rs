@@ -8,7 +8,8 @@
 //! file that zstd shrinks enough compressed instead (its stored length is the
 //! entry's `zstdLength`); reading it decompresses it. Integrity is the
 //! inventory's SHA-256 values: there is no second checksum and, since a pair
-//! reads only its own output, no version field beyond the magic. A
+//! reads only its own output, no version field; the magic is written
+//! for tools and never read. A
 //! container's identity is [`collection_identity`] over those values.
 //!
 //! Native code (CoreCLR assemblies, the NativeAOT module) stays loose beside
@@ -36,8 +37,6 @@ pub enum Error {
         path: PathBuf,
         error: io::Error,
     },
-    /// The file does not start with the container magic.
-    NotAContainer(PathBuf),
     /// The file is shorter than its header (or the header) records.
     Truncated {
         path: PathBuf,
@@ -68,7 +67,6 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Io { .. } => "PRODUCT_SOURCE_IO",
-            Self::NotAContainer(_) => "PRODUCT_CONTAINER_NOT_A_CONTAINER",
             Self::Truncated { .. } => "PRODUCT_CONTAINER_TRUNCATED",
             Self::Corrupt { .. } => "PRODUCT_CONTAINER_CORRUPT",
             Self::Missing(_) => "PRODUCT_SOURCE_MISSING",
@@ -90,9 +88,6 @@ impl fmt::Display for Error {
         write!(f, "{}: ", self.code())?;
         match self {
             Self::Io { path, error } => write!(f, "`{}`: {error}", path.display()),
-            Self::NotAContainer(path) => {
-                write!(f, "`{}` is not a Product container", path.display())
-            }
             Self::Truncated {
                 path,
                 expected,
