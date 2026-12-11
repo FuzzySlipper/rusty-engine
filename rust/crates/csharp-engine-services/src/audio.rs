@@ -30,6 +30,9 @@ type ClipSource = (String, crate::ContentBytes, ContentIdentity);
 struct AudioClip {
     asset: String,
     content_hash: String,
+    /// What the clip's extension declares; `None` for an extension the
+    /// Engine does not name, which plays if render-audio's decoder reads it.
+    container: Option<render_model::AudioContainer>,
     duration_seconds: Option<f64>,
     resource: CsharpRenderResource,
     /// Every successful clip admission acquires one product owner. A shared
@@ -577,11 +580,14 @@ impl RuntimeAudioBridge {
             format!("content/{relative_path}"),
             bytes,
             content_hash,
-        )?;
+        );
         if let Some(handle) = self.acquire_existing_clip(resource.identity())? {
             return Ok(handle);
         }
-        let duration_seconds = wav_duration_seconds(resource.bytes());
+        let container = render_model::AudioContainer::from_path(resource.path());
+        let duration_seconds = (container == Some(render_model::AudioContainer::Wave))
+            .then(|| wav_duration_seconds(resource.bytes()))
+            .flatten();
         let content_hash = resource.content_hash().to_owned();
         let asset = format!("audio/{}", render_model::content_name(&content_hash));
         let staged = self.staged_mut()?;
@@ -596,6 +602,7 @@ impl RuntimeAudioBridge {
             AudioClip {
                 asset,
                 content_hash,
+                container,
                 duration_seconds,
                 resource,
                 owners: 1,
@@ -679,6 +686,7 @@ impl RuntimeAudioBridge {
             clip: render_presentation::AudioClipRef {
                 asset: clip.asset.clone(),
                 content_hash: clip.content_hash.clone(),
+                container: clip.container,
                 duration_seconds: clip.duration_seconds,
             },
             bus,
@@ -1244,14 +1252,11 @@ impl RuntimeAudioBridge {
     }
 }
 
-/// Reads the duration of ordinary RIFF/WAVE content with byte-rate metadata. Admission
-/// deliberately remains compatible with the previous lightweight RIFF check:
-/// an opaque or unusual body simply has no Engine timeline duration and is not
-/// expired during recovery.
+/// Reads the duration of a clip declared `.wav` from its `fmt ` byte rate and
+/// `data` length, walking the chunks after the 12-byte RIFF header. A body
+/// without them simply has no Engine timeline duration and is not expired
+/// during recovery.
 fn wav_duration_seconds(bytes: &[u8]) -> Option<f64> {
-    if bytes.len() < 12 || bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
-        return None;
-    }
     let mut cursor = 12_usize;
     let mut byte_rate = None;
     let mut data_bytes = None;
@@ -2024,17 +2029,30 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(bridge.staged_ref().unwrap().state.clips.len(), 74);
-        assert_eq!(
-            bridge
-                .admit_clip((
-                    "audio/unknown.aac".into(),
-                    crate::ContentBytes::from(b"not audio".as_slice()),
-                    Default::default(),
-                ))
-                .unwrap_err()
-                .code(),
-            "CSHARP_AUDIO_RESOURCE_CONTAINER"
-        );
+        let state = &bridge.staged_ref().unwrap().state;
+        for (extension, _) in samples {
+            let clip = state
+                .clips
+                .values()
+                .find(|clip| clip.resource.path() == format!("content/audio/tone.{extension}"))
+                .unwrap();
+            assert_eq!(
+                clip.container.map(render_model::AudioContainer::extension),
+                Some(format!(".{extension}").as_str())
+            );
+        }
+        // The extension declares the container and the bytes are not read: an
+        // extension the Engine does not name is admitted with no container,
+        // and fails where it is decoded if it is not audio.
+        let unknown = bridge
+            .admit_clip((
+                "audio/unknown.aac".into(),
+                crate::ContentBytes::from(b"not audio".as_slice()),
+                Default::default(),
+            ))
+            .unwrap();
+        let clip = &bridge.staged_ref().unwrap().state.clips[&unknown.value];
+        assert_eq!((clip.container, clip.duration_seconds), (None, None));
     }
 
     fn descriptor(clip: NativeAudioClipHandle, bus: NativeAudioBus) -> NativeAudioSourceDescriptor {
@@ -2158,12 +2176,12 @@ mod tests {
             NativeAudioOptionalPreloadOutcome::SkippedMissing
         );
         assert_eq!(missing.clip.value, 0);
-        assert!(
-            bridge
-                .preload_optional(&request(b"audio/corrupt.wav"))
-                .is_err(),
-            "a present corrupt optional resource remains a strict admission failure"
-        );
+        // Admission does not read the bytes: a corrupt body is admitted with
+        // no duration and fails where the device decodes it.
+        let corrupt = bridge
+            .preload_optional(&request(b"audio/corrupt.wav"))
+            .expect("a present body is admitted unread");
+        assert_eq!(corrupt.outcome, NativeAudioOptionalPreloadOutcome::Admitted);
         let large = bridge
             .preload_optional(&request(b"audio/large.wav"))
             .expect("a clip past the former 8 MiB budget is admitted");

@@ -86,6 +86,10 @@ pub enum AudioEmitter {
 pub struct AudioClipRef {
     pub asset: String,
     pub content_hash: String,
+    /// The container the clip's extension declared, which picks its decoder.
+    /// `None` streams it through the general decoder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<render_model::AudioContainer>,
     /// Engine-admitted duration for content with a known timeline. It lets a
     /// retained voice recover from the Engine timeline without treating a
     /// browser callback as canonical. Older or opaque resources may omit it.

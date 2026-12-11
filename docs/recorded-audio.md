@@ -4,28 +4,28 @@
 Engine container admission. Every container uses the same C# requests and
 playback handles.
 
-| Bytes / identification | Extension | MIME | Device decoding |
+| Extension | Container | MIME | Device decoding |
 | --- | --- | --- | --- |
-| `RIFF` + `WAVE` | `.wav` | `audio/wav` | Decoded once per clip |
-| `OggS`, first packet `01 vorbis` | `.ogg` | `audio/ogg` | Streamed per voice (symphonia) |
-| `OggS`, first packet `OpusHead` | `.opus` | `audio/ogg` | Streamed per voice (`opus-decoder`) |
-| MPEG Layer III frame, optionally after ID3v2 | `.mp3` | `audio/mpeg` | Streamed per voice (symphonia) |
-| `fLaC` | `.flac` | `audio/flac` | Streamed per voice (symphonia) |
+| `.wav` | RIFF/WAVE | `audio/wav` | Decoded once per clip |
+| `.ogg` | Ogg Vorbis | `audio/ogg` | Streamed per voice (symphonia) |
+| `.opus` | Ogg Opus | `audio/ogg` | Streamed per voice (`opus-decoder`) |
+| `.mp3` | MPEG Layer III | `audio/mpeg` | Streamed per voice (symphonia) |
+| `.flac` | FLAC | `audio/flac` | Streamed per voice (symphonia) |
 
-Bytes select the container; the resource path must use its matching extension.
-Ogg video and AAC/M4A are not admitted. This is container identification, not a
-second codec validator: a corrupt payload produces a `DecodeFailed` realization
-diagnostic from the device. Unknown container bytes fail at admission with
-`CSHARP_AUDIO_RESOURCE_CONTAINER`, naming the admitted containers. Admission
-(`csharp-engine-services`) and the device (`render-audio`) share
-`render_model::AudioContainer`.
+The clip's extension declares its container
+(`render_model::AudioContainer::from_path`), and the clip reference carries it
+to the device, where it picks the decoder. Admission does not read the bytes.
+A clip with another extension is admitted with no container and streams
+through symphonia, which reads its own headers. A body that is not what its
+extension says, or not audio, produces a `DecodeFailed` realization diagnostic
+from the device on the op that played it. Ogg video and AAC/M4A are not
+decoded.
 
 ## Memory and execution
 
 The Engine sets no clip count or encoded-byte budget; the product decides what
 to load. Reopening identical bytes acquires another owner of the same clip.
-Optional preload reports a missing resource as a receipt and an invalid
-container as an error.
+Optional preload reports a missing resource as a receipt.
 
 WAV decodes once per clip, which suits short latency-sensitive effects; its
 decoded float PCM can exceed its input size. Vorbis, Opus, MP3 and FLAC stream

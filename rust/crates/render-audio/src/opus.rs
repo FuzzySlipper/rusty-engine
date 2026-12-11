@@ -52,12 +52,11 @@ impl OggOpusDecoder {
         let Some(CodecParameters::Audio(params)) = track.codec_params.as_ref() else {
             return Err(FromFileError::NoDefaultTrack);
         };
+        // The Opus decoder refuses a channel count it cannot decode itself.
         let channels = params
             .channels
             .as_ref()
-            .map(|channels| channels.count())
-            .filter(|count| (1..=2).contains(count))
-            .ok_or(FromFileError::UnsupportedChannelConfiguration)?;
+            .map_or(0, |channels| channels.count());
         let delay = u64::from(track.delay.unwrap_or(0));
         let num_frames = track
             .num_frames
@@ -66,7 +65,7 @@ impl OggOpusDecoder {
             .try_into()
             .map_err(|_| FromFileError::UnknownDuration)?;
         let delay = i64::try_from(delay).map_err(|_| FromFileError::UnknownDuration)?;
-        let gain = output_gain(params.extra_data.as_deref())?;
+        let gain = output_gain(params.extra_data.as_deref());
         let track_id = track.id;
         let decoder = OpusDecoder::new(OPUS_SAMPLE_RATE, channels).map_err(opus_error)?;
         let pcm = vec![0.0; decoder.max_frame_size_per_channel() * channels];
@@ -153,16 +152,15 @@ impl Decoder for OggOpusDecoder {
 }
 
 /// The linear output gain from the OpusHead packet symphonia keeps as the
-/// track's extra data.
-fn output_gain(head: Option<&[u8]>) -> Result<f32, FromFileError> {
-    let head = head
-        .filter(|head| head.starts_with(b"OpusHead"))
-        .ok_or(FromFileError::NoDefaultTrack)?;
-    let bytes = head
-        .get(OPUS_HEAD_GAIN_OFFSET..OPUS_HEAD_GAIN_OFFSET + 2)
-        .ok_or(FromFileError::NoDefaultTrack)?;
+/// track's extra data; unity when the stream states none.
+fn output_gain(head: Option<&[u8]>) -> f32 {
+    let Some(bytes) =
+        head.and_then(|head| head.get(OPUS_HEAD_GAIN_OFFSET..OPUS_HEAD_GAIN_OFFSET + 2))
+    else {
+        return 1.0;
+    };
     let decibels = f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / Q7_8_ONE;
-    Ok(10_f32.powf(decibels / 20.0))
+    10_f32.powf(decibels / 20.0)
 }
 
 fn to_frames(duration: u64) -> usize {

@@ -5,6 +5,7 @@ fn audio() -> AudioSourceDescriptor {
         clip: AudioClipRef {
             asset: "audio/pulse".into(),
             content_hash: "aa".into(),
+            container: None,
             duration_seconds: None,
         },
         bus: AudioBus::Sfx,

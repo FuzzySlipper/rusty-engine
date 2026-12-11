@@ -371,19 +371,10 @@ impl CsharpRenderResource {
         })
     }
 
-    pub(crate) fn admit_audio(
-        path: String,
-        bytes: ContentBytes,
-        content_hash: String,
-    ) -> Result<Self, CsharpEngineServicesError> {
-        let container = render_model::AudioContainer::identify(&bytes).ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_AUDIO_RESOURCE_CONTAINER",
-                render_model::AUDIO_CONTAINER_POLICY,
-            )
-        })?;
-        require_extension(&path, container.extension())?;
-        Ok(Self {
+    /// A recorded-audio clip. Its extension declares its container
+    /// ([`render_model::AudioContainer::from_path`]); the bytes are not read.
+    pub(crate) fn admit_audio(path: String, bytes: ContentBytes, content_hash: String) -> Self {
+        Self {
             kind: CsharpRenderResourceKind::Audio,
             identity: format!(
                 "audio-resource/{}",
@@ -396,31 +387,13 @@ impl CsharpRenderResource {
             animated_mesh: None,
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
-        })
+        }
     }
 
-    /// A WebM video. Its first KiB, already in memory, is sniffed for the
-    /// EBML signature and the `webm` document type; a body without them is
-    /// reported, not refused, and fails where it is decoded.
-    pub(crate) fn admit_video(
-        path: String,
-        bytes: ContentBytes,
-        content_hash: String,
-        diagnostics: Option<&RuntimeDiagnosticsSink>,
-    ) -> Result<Self, CsharpEngineServicesError> {
-        require_extension(&path, ".webm")?;
-        if bytes.get(..4) != Some(&[0x1a, 0x45, 0xdf, 0xa3])
-            || !bytes[..bytes.len().min(1024)]
-                .windows(4)
-                .any(|window| window == b"webm")
-        {
-            warn_on_admission(
-                diagnostics,
-                "VIDEO_RESOURCE_WEBM_BODY",
-                format!("`{path}` does not start with a WebM EBML header"),
-            );
-        }
-        Ok(Self {
+    /// A WebM video: the `Video` API declares the kind, and the bytes are not
+    /// read; a body that is not WebM fails where it is decoded.
+    pub(crate) fn admit_video(path: String, bytes: ContentBytes, content_hash: String) -> Self {
+        Self {
             kind: CsharpRenderResourceKind::Video,
             identity: format!(
                 "video-resource/{}",
@@ -433,7 +406,7 @@ impl CsharpRenderResource {
             animated_mesh: None,
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),
-        })
+        }
     }
 
     /// An animated GLB, retained as `bytes`: a self-contained GLB, decoded as

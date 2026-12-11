@@ -34,15 +34,14 @@ pub(crate) struct SoundtrackDecoder {
 impl SoundtrackDecoder {
     pub(crate) fn new(clip: Arc<VideoClip>) -> Result<Self, FromFileError> {
         let track = clip.audio.as_ref().ok_or(FromFileError::NoDefaultTrack)?;
-        let channels = usize::try_from(track.channels)
-            .ok()
-            .filter(|count| (1..=2).contains(count))
-            .ok_or(FromFileError::UnsupportedChannelConfiguration)?;
+        // The Opus decoder refuses a channel count it cannot decode itself.
+        let channels = usize::try_from(track.channels).unwrap_or(usize::MAX);
         let mut starts = Vec::with_capacity(track.packets.len());
         let mut total = 0;
         for (_, packet) in &track.packets {
             starts.push(total);
-            total += packet_frames(packet).ok_or_else(|| opus_error("packet has no TOC byte"))?;
+            // An empty packet holds no samples, and decoding skips it.
+            total += packet_frames(packet).unwrap_or(0);
         }
         let delay = usize::try_from(track.pre_skip).unwrap_or(usize::MAX);
         let decoder = OpusDecoder::new(OPUS_SAMPLE_RATE, channels)
@@ -85,6 +84,9 @@ impl Decoder for SoundtrackDecoder {
             };
             let first = self.starts[self.next];
             self.next += 1;
+            if packet.is_empty() {
+                continue;
+            }
             let decoded = self
                 .decoder
                 .decode_float(packet, &mut self.pcm, false)

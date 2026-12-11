@@ -1442,13 +1442,16 @@ impl<B: Backend> AudioRealizer<B> {
             AudioProjectionDiagnosticCode::AssetMissing,
             "audio clip bytes are not admitted".to_owned(),
         ))?;
-        let data = if bytes.starts_with(b"RIFF") {
+        // The container the clip declared picks the decoder: WAV decodes once,
+        // Opus streams through its own decoder, and the rest stream through
+        // symphonia, which reads its own headers.
+        let data = if clip.container == Some(AudioContainer::Wave) {
             ClipData::Static(Box::new(
                 StaticSoundData::from_cursor(Cursor::new(bytes))
                     .map_err(|error| decode_failed(&error))?,
             ))
         } else {
-            let opus = AudioContainer::identify(&bytes) == Some(AudioContainer::Opus);
+            let opus = clip.container == Some(AudioContainer::Opus);
             // Probe once so a codec failure reports on the op that used it.
             streaming_data(Arc::clone(&bytes), opus).map_err(|error| decode_failed(&error))?;
             ClipData::Encoded { bytes, opus }

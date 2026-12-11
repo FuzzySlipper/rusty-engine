@@ -20,6 +20,7 @@ fn audio_descriptor() -> AudioSourceDescriptor {
         clip: AudioClipRef {
             asset: "audio/pulse".into(),
             content_hash: "aa".into(),
+            container: None,
             duration_seconds: Some(2.0),
         },
         bus: AudioBus::Sfx,

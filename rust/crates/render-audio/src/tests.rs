@@ -55,6 +55,8 @@ fn descriptor(hash: &str, looping: bool) -> AudioSourceDescriptor {
         clip: AudioClipRef {
             asset: format!("audio/{hash}"),
             content_hash: hash.to_owned(),
+            // The fixtures are named `sha256:<extension>`.
+            container: AudioContainer::from_path(&hash.replace("sha256:", ".")),
             duration_seconds: None,
         },
         bus: AudioBus::Sfx,
