@@ -256,7 +256,7 @@ fn import_glb(
         Admission::Trusted(identity) => (identity.to_owned(), true),
     };
     let Some((asset_id, name, runtime_resource_path)) =
-        source_identity(source_uri, &source_hash_hex, &mut diagnostics)
+        source_identity(source_uri, &source_hash_hex, trusted, &mut diagnostics)
     else {
         return failed(diagnostics);
     };
@@ -1558,9 +1558,14 @@ fn invalid_texture_transform(path: &str, message: &str) -> ImportDiagnostic {
     )
 }
 
+/// The import's asset id, display name and resource file name. A tool's
+/// source must be a named `.glb` file; runtime content is a GLB because the
+/// API that opened it says so, so a `trusted` import takes its name from the
+/// file name with any `.glb` suffix removed.
 fn source_identity(
     source_uri: &SourceUri,
     source_hash_hex: &str,
+    trusted: bool,
     diagnostics: &mut Vec<ImportDiagnostic>,
 ) -> Option<(AssetId, String, String)> {
     let value = source_uri.value();
@@ -1576,7 +1581,8 @@ fn source_identity(
     };
     let name = file_name
         .strip_suffix(".glb")
-        .or_else(|| file_name.strip_suffix(".GLB"));
+        .or_else(|| file_name.strip_suffix(".GLB"))
+        .or(trusted.then_some(file_name));
     let Some(name) = name.filter(|name| !name.is_empty()) else {
         diagnostics.push(ImportDiagnostic::error(
             ImportCode::UnsupportedFeature,

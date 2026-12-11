@@ -2013,13 +2013,14 @@ pub enum AnimatedMeshPlaybackTimeline {
 impl AnimatedMeshPlaybackTimeline {
     /// Applies one direct command at a time supplied by Rust-admitted update
     /// facts. `now_seconds` is the canonical presentation timeline, never a
-    /// browser clock or product-maintained timer.
+    /// browser clock or product-maintained timer. The command was validated
+    /// where the product supplied it (the Animation service), and is not
+    /// checked again.
     pub fn apply_command(
         &mut self,
         command: &AnimatedMeshPlaybackCommand,
         now_seconds: f64,
     ) -> Result<(), AnimatedMeshPlaybackError> {
-        command.validate()?;
         validate_playback_timeline_time(now_seconds)?;
         match command {
             AnimatedMeshPlaybackCommand::Play {

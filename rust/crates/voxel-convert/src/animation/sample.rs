@@ -92,7 +92,7 @@ pub(crate) fn preflight_animation_clip_range(
     request: &AnimationSampleRangeRequest,
 ) -> Result<AnimationSamplingEstimate, ConversionError> {
     let (_, timestamps) = prepare_animation_clip_range(model, request)?;
-    estimate_sampling(model, timestamps.len())
+    estimate_sampling(model, timestamps.len(), true)
 }
 
 fn prepare_animation_clip_range<'a>(
@@ -141,7 +141,7 @@ fn sample_timestamps(
     timestamps: Vec<u64>,
     anchor_policy: AnimationAnchorPolicy,
 ) -> Result<(u64, u64, Vec<AnimationMeshSnapshot>), ConversionError> {
-    let estimate = estimate_sampling(model, timestamps.len())?;
+    let estimate = estimate_sampling(model, timestamps.len(), true)?;
     let mut snapshots = Vec::with_capacity(timestamps.len());
     for timestamp_microseconds in timestamps {
         let pose = evaluate_pose(model, Some(clip), timestamp_microseconds)?;
@@ -163,16 +163,20 @@ fn sample_timestamps(
     ))
 }
 
+/// The sampling's cost. `limited` applies the conversion caps
+/// ([`MAX_ANIMATION_DEFORMATION_WORK`], [`MAX_ANIMATION_MATERIALIZED_SNAPSHOT_BYTES`]);
+/// a runtime visual import measures without them.
 fn estimate_sampling(
     model: &ImportedAnimatedModel,
     snapshot_count: usize,
+    limited: bool,
 ) -> Result<AnimationSamplingEstimate, ConversionError> {
     let work_per_snapshot = deformation_work_per_snapshot(model)?;
     let snapshot_count_u64 = snapshot_count_from_usize(snapshot_count)?;
     let deformation_work = work_per_snapshot
         .checked_mul(snapshot_count_u64)
         .ok_or_else(|| deformation_limit("animation deformation work overflowed"))?;
-    if deformation_work > MAX_ANIMATION_DEFORMATION_WORK {
+    if limited && deformation_work > MAX_ANIMATION_DEFORMATION_WORK {
         return Err(deformation_limit(&format!(
             "animation deformation work {deformation_work} exceeds {MAX_ANIMATION_DEFORMATION_WORK}"
         )));
@@ -180,7 +184,11 @@ fn estimate_sampling(
     Ok(AnimationSamplingEstimate {
         snapshot_count,
         deformation_work,
-        materialized_snapshot_bytes: estimated_materialized_snapshot_bytes(model, snapshot_count)?,
+        materialized_snapshot_bytes: estimated_materialized_snapshot_bytes(
+            model,
+            snapshot_count,
+            limited,
+        )?,
     })
 }
 
@@ -190,7 +198,7 @@ pub(crate) fn preflight_animation_bind_pose(
 ) -> Result<AnimationSamplingEstimate, ConversionError> {
     validate_source_identity(model, &request.expected_source_sha256)?;
     validate_anchor(model, request.anchor_policy)?;
-    estimate_sampling(model, 1)
+    estimate_sampling(model, 1, true)
 }
 
 pub(super) fn sample_animation_bind_pose(
@@ -218,7 +226,9 @@ pub(super) fn sample_animation_bind_pose_for_visual_metadata(
     model: &ImportedAnimatedModel,
     request: &AnimationBindPoseRequest,
 ) -> Result<AnimationBindPoseReceipt, ConversionError> {
-    let estimate = preflight_animation_bind_pose(model, request)?;
+    validate_source_identity(model, &request.expected_source_sha256)?;
+    validate_anchor(model, request.anchor_policy)?;
+    let estimate = estimate_sampling(model, 1, false)?;
     let pose = evaluate_pose(model, None, 0)?;
     let mesh = deform_pose(
         model,
@@ -238,6 +248,7 @@ pub(super) fn sample_animation_bind_pose_for_visual_metadata(
 fn estimated_materialized_snapshot_bytes(
     model: &ImportedAnimatedModel,
     snapshot_count: usize,
+    limited: bool,
 ) -> Result<u64, ConversionError> {
     let mut position_count = 0u64;
     let mut triangle_count = 0u64;
@@ -351,7 +362,7 @@ fn estimated_materialized_snapshot_bytes(
     let total = bytes_per_snapshot
         .checked_mul(snapshot_count_from_usize(snapshot_count)?)
         .ok_or_else(|| snapshot_storage_limit("aggregate snapshot storage overflowed"))?;
-    if total > MAX_ANIMATION_MATERIALIZED_SNAPSHOT_BYTES {
+    if limited && total > MAX_ANIMATION_MATERIALIZED_SNAPSHOT_BYTES {
         return Err(snapshot_storage_limit(&format!(
             "materialized animation snapshots require {total} estimated retained bytes; limit is {MAX_ANIMATION_MATERIALIZED_SNAPSHOT_BYTES}"
         )));

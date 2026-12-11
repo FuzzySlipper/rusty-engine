@@ -397,7 +397,6 @@ impl CsharpRenderResource {
         parsed: &ParsedGlb<'_>,
         identity: &str,
     ) -> Result<Self, CsharpEngineServicesError> {
-        require_extension(&path, ".glb")?;
         let relative_path = path
             .strip_prefix("content/")
             .expect("renderer path retains content prefix");
@@ -2280,17 +2279,6 @@ unsafe fn generated_mesh_payload(
         water_bed: None,
     };
     Ok((payload, slots, bindings))
-}
-
-/// A recorded-audio, video or animated resource's path names its media type.
-fn require_extension(path: &str, extension: &str) -> Result<(), CsharpEngineServicesError> {
-    if !path.ends_with(extension) {
-        return Err(CsharpEngineServicesError::new(
-            "CSHARP_RENDER_RESOURCE_PATH",
-            format!("renderer resource `{path}` must use the {extension} extension"),
-        ));
-    }
-    Ok(())
 }
 
 /// An animated GLB admitted with its relative dependencies: the resource, and
