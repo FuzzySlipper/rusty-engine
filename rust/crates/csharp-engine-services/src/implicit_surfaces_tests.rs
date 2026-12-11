@@ -371,21 +371,6 @@ fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() 
     let appearance_context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
     assert_eq!(
         unsafe {
-            appearance::destroy_mesh_resource(appearance_context, mesh, std::ptr::null_mut())
-        },
-        0,
-        "a mesh cannot be released while either appearance still owns it"
-    );
-    // ABI failures mark the product call as failed. Start a clean staged call
-    // before ordinary teardown so the expected rejection cannot poison it.
-    appearance.end_call();
-    implicit.end_call();
-
-    appearance.begin_call();
-    implicit.begin_call();
-    let appearance_context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
-    assert_eq!(
-        unsafe {
             appearance::publish_appearance_snapshot(
                 appearance_context,
                 std::ptr::null(),

@@ -227,8 +227,8 @@ services with `Rusty.Engine.Testing.EngineTestHost`: the same service set a
 running product receives, in process, with no renderer, browser, window or
 audio device. Ownership, admission and handle rules refuse exactly as at run
 time, with the same `EngineCallException` diagnostic codes. For example,
-releasing a render resource that a live sprite atlas uses refuses with
-`CSHARP_RENDER_RESOURCE_IN_USE`, a collision residency request for an absent
+reading a render resource after its last release refuses with
+`CSHARP_GRAPHICS_OPERATION`, a collision residency request for an absent
 asset with `CSHARP_COLLISION_REPLACE`, and separate Persistence scopes get
 separate stores.
 
@@ -241,9 +241,9 @@ using var host = EngineTestHost.Create(new EngineTestHostOptions
 host.Call(engine =>
 {
     RenderResource texture = engine.Graphics.OpenResource(new("textures/atlas.png")).Handle;
-    using SpriteAtlas atlas = engine.Graphics.CreateSpriteAtlas(new(texture, frames));
-    var refusal = Assert.Throws<EngineCallException>(texture.Dispose);
-    Assert.Equal("CSHARP_RENDER_RESOURCE_IN_USE", refusal.Diagnostics.Span[0].Code);
+    texture.Dispose();
+    var refusal = Assert.Throws<EngineCallException>(() => engine.Graphics.ReadTextureInfo(texture));
+    Assert.Equal("CSHARP_GRAPHICS_OPERATION", refusal.Diagnostics.Span[0].Code);
 });
 ```
 

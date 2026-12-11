@@ -341,10 +341,6 @@ fn views_share_one_clip_time_and_each_view_poses_once_per_change() {
             .code(),
         "CSHARP_PARTS_RIG_BONE"
     );
-    assert_eq!(
-        bridge.destroy_parts_rig(front.rig).unwrap_err().code(),
-        "CSHARP_PARTS_RIG_IN_USE"
-    );
     // A driven bone moves the pose without moving the clip.
     let before = scene_vertices(&bridge, 0);
     bridge.drive_parts_rig_bone(drive("base")).unwrap();

@@ -437,9 +437,32 @@ one `CSHARP_APPEARANCE_MISSING_REFERENCE` warning:
 
 Names are looked up in the state after the whole change, so the order of
 definitions within a call does not matter. A Deferred texture or mesh counts
-as held from the call that opens it. Releasing a resource, material, mesh,
-atlas, rig or appearance that something still uses is still refused, with the
-matching `*_IN_USE` code.
+as held from the call that opens it.
+
+Releasing something another Engine object still uses goes ahead, with one
+warning under the matching `*_IN_USE` code that names it and how many users
+remain:
+- a render resource (texture, shader, mesh, font and the like) that a
+  material, appearance, atlas, rig, graph, billboard or emitter holds stays
+  alive for them, and goes with the call that releases its last holder;
+- a sprite atlas draws its sprites as white quads; their frame and read
+  calls then refuse with `CSHARP_SPRITE_ATLAS_HANDLE`, and their playbacks
+  stop advancing;
+- a generated mesh's appearances draw nothing for it;
+- a parts rig's appearances hold their last pose, and their play and drive
+  calls refuse with `CSHARP_PARTS_RIG_RELEASED`;
+- an animation graph's controllers keep running; reading a controller back
+  refuses with `CSHARP_ANIMATION_GRAPH`;
+- an appearance's animation instances, sprite playbacks and scatters keep
+  their handles; their pose, playback control and frame selection calls
+  refuse, a sprite playback stops advancing, and a scatter draws nothing
+  for it;
+- an audio clip's retained voices keep playing, and updates still move them
+  and set their levels; playing the clip anew refuses.
+
+Releasing an animation instance a controller drives, an appearance the
+published scene shows, a material in use, or a texture the sky uses is still
+refused with its `*_IN_USE` code.
 
 Changing an appearance in place, such as its
 materials or sprite frame, updates the objects showing it without republishing

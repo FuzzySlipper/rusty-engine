@@ -27,15 +27,21 @@ internal static class EngineTestHostChecks
             LibraryPath = library,
         });
 
+        RenderResource released = default;
         host.Call(engine =>
         {
             RenderResource texture = engine.Graphics.OpenResource(new RenderResourceRequest("textures/atlas.png")).Handle;
             SpriteAtlas atlas = engine.Graphics.CreateSpriteAtlas(new(texture,
                 new SpriteAtlasFrame[] { new(1, Vector2.Zero, Vector2.One, false, Vector2.Zero) }));
-            ExpectRefusal(texture.Dispose, "CSHARP_RENDER_RESOURCE_IN_USE");
-            atlas.Dispose();
+            // Released under its atlas, the texture lives on until the atlas goes.
             texture.Dispose();
-            ExpectRefusal(() => engine.Graphics.ReadTextureInfo(texture), "CSHARP_GRAPHICS_OPERATION");
+            atlas.Dispose();
+            released = texture;
+        });
+
+        host.Call(engine =>
+        {
+            ExpectRefusal(() => engine.Graphics.ReadTextureInfo(released), "CSHARP_GRAPHICS_OPERATION");
             // Only a `rusty dev` session has source content to read or edit.
             ExpectRefusal(() => engine.ContentSource.ReadDocument("textures/atlas.png"), "CONTENT_SOURCE_UNAVAILABLE");
             ExpectRefusal(() => engine.ContentSource.Edit(new ContentSourceDocument("meshes/triangle.json", default, default),
@@ -124,7 +130,6 @@ internal static class EngineTestHostChecks
                 new(9, false, 0, new(Vector3.Zero, Quaternion.Identity, Vector3.One), batch, true, RenderLayer.Scene),
             });
             Require(engine.Graphics.ReadPresentation().RetainedObjectCount == 1, "A sprite batch was not one object.");
-            ExpectRefusal(atlas.Dispose, "CSHARP_SPRITE_ATLAS_IN_USE");
             engine.Graphics.PublishSnapshot(ReadOnlySpan<AppearanceFact>.Empty);
             batch.Dispose();
         });
@@ -157,9 +162,9 @@ internal static class EngineTestHostChecks
             Material material = engine.Graphics.CreateMaterial(new MaterialRequest(new(1, 1, 1, 1), default, .8f,
                 new(1, 1, 1, 1), Vector3.Zero, 0, false, MaterialAlphaMode.Opaque, .5f, 0, default, 1, 0,
                 new MaterialShader(shader, new Vector4(1, 0, 0, 1))));
-            ExpectRefusal(shader.Dispose, "CSHARP_RENDER_RESOURCE_IN_USE");
-            material.Dispose();
+            // Released under its material, the shader lives on until the material goes.
             shader.Dispose();
+            material.Dispose();
 
             // Keywords open their own variant; a standard feature name is refused.
             RenderResourceRequest tintRequest = new("shaders/tint.wgsl");
@@ -170,9 +175,8 @@ internal static class EngineTestHostChecks
             Material ramped = engine.Graphics.CreateMaterial(new MaterialRequest(new(1, 1, 1, 1), default, .8f,
                 new(1, 1, 1, 1), Vector3.Zero, 0, false, MaterialAlphaMode.Opaque, .5f, 0, default, 1, 0,
                 new MaterialShader(loud, new Vector4(1, 0, 0, 1), default, default, default, ramp, default)));
-            ExpectRefusal(ramp.Dispose, "CSHARP_RENDER_RESOURCE_IN_USE");
-            ramped.Dispose();
             ramp.Dispose();
+            ramped.Dispose();
         });
 
         host.Call(engine =>

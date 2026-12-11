@@ -418,15 +418,12 @@ fn a_sprite_batch_is_one_appearance_object_and_draw_over_shared_instances() {
     assert_eq!(bridge.state.projector.retained_objects(), 1);
 
     bridge.begin_call();
-    assert_eq!(
-        bridge.destroy_sprite_atlas(atlas).unwrap_err().code(),
-        "CSHARP_SPRITE_ATLAS_IN_USE"
-    );
-    unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.expect("remove the batch");
-    bridge.destroy_appearance(batch).expect("dispose the batch");
+    // Released under its batch, which draws white quads until it goes.
     bridge
         .destroy_sprite_atlas(atlas)
-        .expect("release the atlas");
+        .expect("release the atlas in use");
+    unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.expect("remove the batch");
+    bridge.destroy_appearance(batch).expect("dispose the batch");
     bridge.end_call();
 }
 
@@ -500,17 +497,18 @@ fn sprite_atlas_copies_frames_resolves_readout_and_releases_with_appearance() {
     assert_eq!(readout.frame_id, 9);
     assert_eq!(readout.uv_min.x, 0.5);
     assert!(!readout.has_size);
+    // Released under its sprite: the sprite's own calls refuse, as the
+    // atlas handle is never reused, and the sprite itself still disposes.
+    bridge
+        .destroy_sprite_atlas(atlas)
+        .expect("release the atlas in use");
     assert_eq!(
-        bridge
-            .destroy_sprite_atlas(atlas)
-            .expect_err("atlas in use")
-            .code(),
-        "CSHARP_SPRITE_ATLAS_IN_USE"
+        bridge.read_sprite(sprite).unwrap_err().code(),
+        "CSHARP_SPRITE_ATLAS_HANDLE"
     );
     bridge
         .destroy_appearance(sprite)
         .expect("release sprite lease");
-    bridge.destroy_sprite_atlas(atlas).expect("release atlas");
 }
 
 #[cfg(test)]
@@ -987,20 +985,79 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
     let removal_call = bridge.take_staged_call();
     bridge.commit(removal_call);
     bridge.begin_call();
+    bridge
+        .control_sprite_playback(NativeSpritePlaybackControlRequest {
+            playback,
+            control: NativeSpritePlaybackControl::Restart,
+        })
+        .expect("restart");
+    // Released under its playback, whose frame selection then refuses.
+    bridge
+        .destroy_appearance(appearance)
+        .expect("dispose the sprite in use");
     assert_eq!(
         bridge
-            .destroy_appearance(appearance)
-            .expect_err("playback retains appearance")
+            .select_sprite_playback_frame(NativeSpritePlaybackFrameSelectionRequest {
+                playback,
+                frame_index: 0,
+            })
+            .unwrap_err()
             .code(),
-        "CSHARP_SPRITE_PLAYBACK_APPEARANCE_IN_USE"
+        "CSHARP_SPRITE_ATLAS_APPEARANCE"
     );
+    // A playing playback stops advancing, quietly, every update.
+    let released = bridge.take_staged_call();
+    bridge.commit(released);
+    for step in 5..7 {
+        bridge.begin_update_call(realtime_sprite_update(step, 0.25));
+        let held = bridge
+            .advance_sprite_playback(NativeSpritePlaybackAdvanceRequest { playback })
+            .expect("a playback of a released sprite advances nothing");
+        assert!(!held.advanced);
+        assert_eq!(held.readout.frame_index, 0);
+        let call = bridge.take_staged_call();
+        bridge.commit(call);
+    }
+    bridge.begin_call();
     bridge
         .destroy_sprite_playback(playback)
         .expect("dispose playback");
+    bridge.destroy_sprite_atlas(atlas).expect("dispose atlas");
+}
+
+/// Only the call that releases a live appearance warns about what still
+/// uses it: a replacement's old handle, disposed again, does not.
+#[cfg(test)]
+#[test]
+fn an_appearance_released_under_a_scatter_warns_once() {
+    let mut bridge =
+        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+    let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+    bridge.bind_diagnostics_sink(sink.clone());
+    bridge.begin_call();
+    let appearance = bridge
+        .create_primitive(tests::primitive_request())
+        .expect("appearance");
+    bridge
+        .hold_for_scatter(appearance.value, true)
+        .expect("scatter grows it");
+    bridge
+        .replace_primitive(NativePrimitiveAppearanceReplaceRequest {
+            appearance,
+            replacement: tests::primitive_request(),
+        })
+        .expect("replaced under its scatter");
     bridge
         .destroy_appearance(appearance)
-        .expect("dispose sprite");
-    bridge.destroy_sprite_atlas(atlas).expect("dispose atlas");
+        .expect("disposed again");
+    bridge.destroy_appearance(appearance).expect("and again");
+    let warned = sink
+        .snapshot()
+        .events
+        .iter()
+        .filter(|event| event.code() == "CSHARP_SCATTER_APPEARANCE_IN_USE")
+        .count();
+    assert_eq!(warned, 1);
 }
 
 #[cfg(test)]
@@ -2273,6 +2330,13 @@ impl RuntimeAppearanceBridge {
     /// released. A release failure is kept on the call for the caller.
     pub(crate) fn take_staged_call(&mut self) -> RuntimeAppearanceCall {
         self.operation_error = None;
+        // A resource its product released while still held goes with the
+        // call that lets go of its last holder.
+        if let Some(call) = self.staged.as_mut() {
+            if release_unowned_internal_resources(&mut call.state) {
+                call.reconcile_resources = true;
+            }
+        }
         let pending = self
             .staged
             .as_mut()
@@ -3736,6 +3800,7 @@ impl RuntimeAppearanceBridge {
         let sky_uses_resource = self
             .camera_view
             .is_some_and(|camera_view| unsafe { (&*camera_view).uses_sky_texture(handle) });
+        let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
         // A body still building, or failed, has nothing to remove.
         if staged.state.render_resources.release_reserved(handle) {
@@ -3744,17 +3809,29 @@ impl RuntimeAppearanceBridge {
         if !staged.state.render_resources.release_owner(handle)? {
             return Ok(());
         }
-        if let Some(owner) = resource_live_owner(&staged.state, handle) {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_RENDER_RESOURCE_IN_USE",
-                format!("dispose the live {owner} before releasing this renderer resource"),
-            ));
-        }
         if sky_uses_resource {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_RENDER_RESOURCE_IN_USE",
                 "clear the sky background or star field that uses this resource before releasing it",
             ));
+        }
+        if let Some(owner) = resource_live_owner(&staged.state, handle) {
+            // The caller's ownership ends now; the resource lives on for its
+            // holders, and the call that releases the last of them frees it
+            // (`unhold` queues it, `release_unowned_internal_resources`).
+            let registry = &mut staged.state.render_resources;
+            let name = registry.resource(handle)?.asset_identity().to_owned();
+            let holders = registry.disown(handle);
+            warn_released_in_use(
+                sink.as_ref(),
+                "appearance",
+                "CSHARP_RENDER_RESOURCE_IN_USE",
+                format!(
+                    "renderer resource `{name}` is still held {holders} time(s), first by a live \
+                     {owner}; it is released when the last holder lets go"
+                ),
+            );
+            return Ok(());
         }
         remove_resource(&mut staged.state, handle)?;
         reap_retired_character_materials(&mut staged.state);
@@ -4298,6 +4375,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         appearance: NativeAppearanceHandle,
     ) -> Result<(), CsharpEngineServicesError> {
+        let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
         if staged
             .state
@@ -4310,36 +4388,59 @@ impl RuntimeAppearanceBridge {
                 "publish a snapshot without this appearance before disposing or replacing it",
             ));
         }
-        if staged
-            .state
-            .appearance_animation_instances
-            .contains_key(&appearance.value)
-        {
-            return Err(CsharpEngineServicesError::new(
+        // Released while these still name it, they keep their own handles,
+        // which no later appearance reuses: an animation instance's pose and
+        // playback calls, a sprite playback's frame selection and a
+        // scatter's re-set refuse, a sprite playback stops advancing, and a
+        // scatter draws nothing. Only the call that releases a live
+        // appearance warns.
+        let state = &staged.state;
+        let live = state.appearances.contains_key(&appearance.value);
+        let uses = [
+            (
                 "CSHARP_ANIMATION_APPEARANCE_IN_USE",
-                "dispose animation instances using this appearance before disposing or replacing it",
-            ));
-        }
-        if staged
-            .state
-            .sprite_playbacks_by_appearance
-            .get(&appearance.value)
-            .is_some_and(|playbacks| !playbacks.is_empty())
-        {
-            return Err(CsharpEngineServicesError::new(
+                state
+                    .appearance_animation_instances
+                    .get(&appearance.value)
+                    .copied(),
+                "animation instance(s)",
+            ),
+            (
                 "CSHARP_SPRITE_PLAYBACK_APPEARANCE_IN_USE",
-                "dispose sprite playbacks using this appearance before disposing or replacing it",
-            ));
-        }
-        if staged
-            .state
-            .scatter_appearances
-            .contains_key(&appearance.value)
-        {
-            return Err(CsharpEngineServicesError::new(
+                state
+                    .sprite_playbacks_by_appearance
+                    .get(&appearance.value)
+                    .map(|playbacks| playbacks.len() as u32)
+                    .filter(|count| *count > 0),
+                "sprite playback(s)",
+            ),
+            (
                 "CSHARP_SCATTER_APPEARANCE_IN_USE",
-                "remove the voxel scene scatters growing this appearance before disposing or replacing it",
-            ));
+                state.scatter_appearances.get(&appearance.value).copied(),
+                "scatter(s)",
+            ),
+        ];
+        let named = uses
+            .iter()
+            .filter_map(|(code, count, users)| {
+                count.map(|count| (*code, format!("{count} {users}")))
+            })
+            .collect::<Vec<_>>();
+        if let Some((code, _)) = named.first().filter(|_| live) {
+            let users = named
+                .iter()
+                .map(|(_, users)| users.as_str())
+                .collect::<Vec<_>>();
+            warn_released_in_use(
+                sink.as_ref(),
+                "appearance",
+                code,
+                format!(
+                    "appearance {} is released while {} still use it",
+                    appearance.value,
+                    users.join(", ")
+                ),
+            );
         }
         let Some(identity) = staged.state.appearances.remove(&appearance.value) else {
             // Match the other generated retained owners: replacement-first
@@ -4753,21 +4854,22 @@ impl RuntimeAppearanceBridge {
         &mut self,
         resource: NativeMeshResourceHandle,
     ) -> Result<(), CsharpEngineServicesError> {
+        let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
         let Some(asset) = staged.state.generated_meshes.asset(resource.value) else {
             return Ok(());
         };
-        if staged
-            .state
-            .mesh_resource_appearances
-            .contains_key(&resource.value)
-        {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_MESH_IN_USE",
-                "dispose appearances using this mesh before disposing its resource",
-            ));
-        }
         let asset = asset.to_owned();
+        // Its appearances draw nothing for the mesh from now on; nothing on
+        // the services side resolves the resource through them again.
+        if let Some(count) = staged.state.mesh_resource_appearances.get(&resource.value) {
+            warn_released_in_use(
+                sink.as_ref(),
+                "appearance",
+                "CSHARP_MESH_IN_USE",
+                format!("mesh `{asset}` is released while {count} appearance(s) still show it"),
+            );
+        }
         staged
             .state
             .projector
@@ -5153,6 +5255,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         atlas: NativeSpriteAtlasHandle,
     ) -> Result<(), CsharpEngineServicesError> {
+        let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
         let entry = staged
             .state
@@ -5165,27 +5268,27 @@ impl RuntimeAppearanceBridge {
                     "sprite atlas is not live",
                 )
             })?;
-        if staged
-            .state
-            .sprite_atlas_appearances
-            .get(&atlas.value)
-            .is_some_and(|appearances| !appearances.is_empty())
-        {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_SPRITE_ATLAS_IN_USE",
-                "dispose or replace appearances using this sprite atlas before disposing it",
-            ));
-        }
-        if staged
-            .state
-            .sprite_playbacks_by_atlas
-            .get(&atlas.value)
-            .is_some_and(|playbacks| !playbacks.is_empty())
-        {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_SPRITE_PLAYBACK_ATLAS_IN_USE",
-                "dispose sprite playbacks using this atlas before disposing it",
-            ));
+        // Its sprites draw a white quad; their frame, read and playback
+        // calls refuse with `CSHARP_SPRITE_ATLAS_HANDLE`, as atlas handles
+        // are never reused.
+        let count = |users: Option<&BTreeSet<u64>>| users.map_or(0, BTreeSet::len);
+        let appearances = count(staged.state.sprite_atlas_appearances.get(&atlas.value));
+        let playbacks = count(staged.state.sprite_playbacks_by_atlas.get(&atlas.value));
+        if appearances + playbacks > 0 {
+            warn_released_in_use(
+                sink.as_ref(),
+                "appearance",
+                if appearances > 0 {
+                    "CSHARP_SPRITE_ATLAS_IN_USE"
+                } else {
+                    "CSHARP_SPRITE_PLAYBACK_ATLAS_IN_USE"
+                },
+                format!(
+                    "sprite atlas `{}` is released while {appearances} appearance(s) and \
+                     {playbacks} sprite playback(s) still use it",
+                    entry.asset
+                ),
+            );
         }
         staged.state.sprite_atlases.remove(&atlas.value);
         staged.state.release_held(Holder::SpriteAtlas, atlas.value);
@@ -5926,6 +6029,22 @@ impl RuntimeAppearanceBridge {
             )
         })?;
         let mut playback = self.sprite_playback(request.playback)?;
+        // Its appearance or atlas released, a playback stops advancing,
+        // quietly: the release warned.
+        let state = &self.staged_ref()?.state;
+        let drawn = state.appearances.contains_key(&playback.appearance)
+            && state
+                .sprite_appearance_atlases
+                .get(&playback.appearance)
+                .is_some_and(|atlas| state.sprite_atlases.contains_key(atlas));
+        if !drawn {
+            return Ok(NativeSpritePlaybackAdvanceResult {
+                crossings: std::ptr::null(),
+                crossings_len: 0,
+                readout: sprite_playback_readout(&playback),
+                advanced: false,
+            });
+        }
         // The facts are the Engine's own: their identity only grows, and
         // their realtime step is positive.
         let identity = SpritePlaybackUpdateIdentity {
@@ -6817,6 +6936,9 @@ impl RuntimeAppearanceBridge {
                     "animation instance is not live",
                 )
             })?;
+        // Kept: a controller's parameter, trigger and tick calls look its
+        // instance up with `expect("controller instance remains live")`, and
+        // its flush would fail every later snapshot.
         if instance.controller.is_some() {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_ANIMATION_INSTANCE_IN_USE",
@@ -6978,15 +7100,24 @@ impl RuntimeAppearanceBridge {
         &mut self,
         graph: NativeAnimationGraphHandle,
     ) -> Result<(), CsharpEngineServicesError> {
+        let sink = self.diagnostics_sink.clone();
         let state = &mut *self.staged_mut()?.state;
         let Some(builder) = state.animation_graphs.get(&graph.value) else {
             return Ok(());
         };
         if builder.controllers > 0 {
-            return Err(CsharpEngineServicesError::new(
+            // Each controller runs on its own copy of the graph's catalog;
+            // only reading a controller back names the graph, and that
+            // refuses with `CSHARP_ANIMATION_GRAPH`.
+            warn_released_in_use(
+                sink.as_ref(),
+                "appearance",
                 "CSHARP_ANIMATION_GRAPH_IN_USE",
-                "dispose controllers using this graph before disposing it",
-            ));
+                format!(
+                    "animation graph {} is released while {} controller(s) still run it",
+                    graph.value, builder.controllers
+                ),
+            );
         }
         let builder = state
             .animation_graphs
@@ -10936,11 +11067,33 @@ fn reap_retired_character_materials(state: &mut RuntimeAppearanceState) -> bool 
     true
 }
 
-fn release_unowned_internal_resources(state: &mut RuntimeAppearanceState) {
+fn release_unowned_internal_resources(state: &mut RuntimeAppearanceState) -> bool {
+    let mut released = false;
     while let Some(handle) = state.render_resources.take_unowned() {
         // The handle came from a monotonic internal slot that neither the
         // caller nor any retained holder still names.
         remove_resource(state, handle).expect("live internal resource slot");
+        released = true;
+    }
+    released
+}
+
+/// A release that went ahead while something still used what it released.
+pub(crate) fn warn_released_in_use(
+    sink: Option<&RuntimeDiagnosticsSink>,
+    source: &str,
+    code: &str,
+    message: String,
+) {
+    if let Some(sink) = sink {
+        // A warning must not fail the call it describes.
+        let _ = sink.publish(runtime_diagnostics::RuntimeDiagnosticEvent::new(
+            runtime_diagnostics::RuntimeDiagnosticSeverity::Warning,
+            runtime_diagnostics::RuntimeDiagnosticDisposition::Accepted,
+            source,
+            code,
+            message,
+        ));
     }
 }
 
@@ -13403,16 +13556,17 @@ pub(super) mod tests {
         let appearance = bridge.create_mesh_appearance(part).unwrap();
         // Shared by two appearances, the mesh stays until the last goes.
         let second = bridge.create_mesh_appearance(part).unwrap();
-        let mesh_in_use = |bridge: &mut RuntimeAppearanceBridge| {
+        let users = |bridge: &RuntimeAppearanceBridge| {
             bridge
-                .destroy_mesh_resource(part)
-                .expect_err("an appearance draws the mesh")
-                .code()
-                .to_owned()
+                .staged
+                .as_ref()
+                .unwrap()
+                .state
+                .mesh_resource_appearances[&part.value]
         };
-        assert_eq!(mesh_in_use(&mut bridge), "CSHARP_MESH_IN_USE");
+        assert_eq!(users(&bridge), 2);
         bridge.destroy_appearance(second).unwrap();
-        assert_eq!(mesh_in_use(&mut bridge), "CSHARP_MESH_IN_USE");
+        assert_eq!(users(&bridge), 1);
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
         let call = bridge.take_staged_call();
@@ -13901,7 +14055,6 @@ pub(super) mod tests {
         assert_eq!(colors[0].r, 0.25);
         assert_eq!(indices[1], 99);
         let appearance = bridge.create_mesh_appearance(resource).unwrap();
-        assert!(bridge.destroy_mesh_resource(resource).is_err());
         assert!(bridge.destroy_material(material).is_err());
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
@@ -14946,20 +15099,23 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert_eq!(resources.shaders.len(), 1);
         assert_eq!(resources.shaders[0].id, used.shader);
         assert_eq!(resources.shaders[0].path, "shaders/tint.wgsl");
+        // Released while its material holds it, the shader stays until the
+        // material goes, so the renderer never loses a shader in use.
+        bridge.destroy_resource(shader.handle).unwrap();
         assert_eq!(
-            bridge.destroy_resource(shader.handle).unwrap_err().code(),
-            "CSHARP_RENDER_RESOURCE_IN_USE"
+            bridge
+                .staged_ref()
+                .unwrap()
+                .state
+                .projector
+                .resources()
+                .shaders
+                .len(),
+            1
         );
         bridge.destroy_material(material).unwrap();
-        bridge.destroy_resource(shader.handle).unwrap();
-        assert!(bridge
-            .staged_ref()
-            .unwrap()
-            .state
-            .projector
-            .resources()
-            .shaders
-            .is_empty());
+        let call = bridge.take_staged_call();
+        assert!(call.state.projector.resources().shaders.is_empty());
     }
 
     #[test]
@@ -15090,12 +15246,16 @@ fn shade(surface: Surface) -> vec4<f32> {
         let used = resources.materials.last().unwrap().shader.clone().unwrap();
         assert_eq!(used.textures, [None, Some(noise_id)]);
         bridge.destroy_material(only_b).unwrap();
-        assert_eq!(
-            bridge.destroy_resource(noise.handle).unwrap_err().code(),
-            "CSHARP_RENDER_RESOURCE_IN_USE"
-        );
-        bridge.destroy_material(material).unwrap();
+        // Still held by the first material, it outlives its release.
         bridge.destroy_resource(noise.handle).unwrap();
+        assert!(bridge.resource(noise.handle.value).is_ok());
+        bridge.destroy_material(material).unwrap();
+        let call = bridge.take_staged_call();
+        assert!(call
+            .state
+            .render_resources
+            .get(noise.handle.value)
+            .is_none());
     }
 
     #[test]
@@ -15713,6 +15873,8 @@ fn shade(surface: Surface) -> vec4<f32> {
             crate::ContentBytes::from(RGBA_PNG),
         );
         let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
 
         bridge.begin_call();
         let first = bridge
@@ -15773,10 +15935,19 @@ fn shade(surface: Surface) -> vec4<f32> {
                 screen_reflection: 0.0,
             })
             .unwrap();
-        assert_eq!(
-            bridge.destroy_resource(first.handle).unwrap_err().code(),
-            "CSHARP_RENDER_RESOURCE_IN_USE"
-        );
+        // Released while its material holds it: the caller's ownership ends,
+        // and the texture lives on until the material lets go.
+        bridge.destroy_resource(first.handle).unwrap();
+        assert!(bridge.resource(first.handle.value).is_ok());
+        let warnings: Vec<_> = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_RENDER_RESOURCE_IN_USE")
+            .map(|event| event.message().to_owned())
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("held 1 time(s), first by a live material"));
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap();
         let call = bridge.take_staged_call();
         let mut world = render_presentation::PresentationWorld::default();
@@ -15796,9 +15967,13 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .destroy_material(NativeMaterialHandle { value: 1 })
             .unwrap();
-        bridge.destroy_resource(first.handle).unwrap();
-        assert!(bridge.resource(first.handle.value).is_err());
+        // The call that lets go of the last holder frees it.
         let call = bridge.take_staged_call();
+        assert!(call
+            .state
+            .render_resources
+            .get(first.handle.value)
+            .is_none());
         for output in &call.outputs {
             if let RuntimeAppearanceCallOutput::Frame(frame) = output {
                 world.apply(frame.clone()).unwrap();
@@ -15903,10 +16078,13 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .unwrap();
         }
         for texture in [foam.handle, glow.handle] {
-            assert_eq!(
-                bridge.destroy_resource(texture).unwrap_err().code(),
-                "CSHARP_RENDER_RESOURCE_IN_USE"
-            );
+            assert!(bridge
+                .staged
+                .as_ref()
+                .unwrap()
+                .state
+                .render_resources
+                .held(texture.value));
         }
         // Updated to name neither: both are let go.
         bridge
@@ -15923,10 +16101,13 @@ fn shade(surface: Surface) -> vec4<f32> {
             })
             .unwrap();
         for texture in [foam.handle, glow.handle] {
-            assert_eq!(
-                bridge.destroy_resource(texture).unwrap_err().code(),
-                "CSHARP_RENDER_RESOURCE_IN_USE"
-            );
+            assert!(bridge
+                .staged
+                .as_ref()
+                .unwrap()
+                .state
+                .render_resources
+                .held(texture.value));
         }
         bridge
             .replace_material(NativeMaterialUpdateRequest {
@@ -17947,14 +18128,6 @@ fn shade(surface: Surface) -> vec4<f32> {
 
         // The graph drives a controller; the appearance has an instance; both
         // hold the animated mesh, so clip packs no longer associate.
-        assert_eq!(
-            code(bridge.destroy_animation_graph(graph).unwrap_err()),
-            "CSHARP_ANIMATION_GRAPH_IN_USE"
-        );
-        assert_eq!(
-            code(bridge.destroy_appearance(appearance).unwrap_err()),
-            "CSHARP_ANIMATION_APPEARANCE_IN_USE"
-        );
         assert!(bridge
             .staged
             .as_ref()
@@ -17962,21 +18135,19 @@ fn shade(surface: Surface) -> vec4<f32> {
             .state
             .render_resources
             .held(resource));
-
-        bridge.destroy_animation_controller(controller).unwrap();
+        // Each is released under its user, which keeps running on what it
+        // holds: the controller on its own catalog copy, the instance until
+        // its pose and playback calls next name the appearance.
         bridge.destroy_animation_graph(graph).unwrap();
         let state = &bridge.staged.as_ref().unwrap().state;
         assert!(
             !state.animation_transitions.contains_key(&transition.value),
             "the graph's transitions go with it"
         );
-        assert_eq!(
-            code(bridge.destroy_appearance(appearance).unwrap_err()),
-            "CSHARP_ANIMATION_APPEARANCE_IN_USE",
-            "the instance still uses the appearance"
-        );
-        bridge.destroy_animation_instance(instance).unwrap();
         bridge.destroy_appearance(appearance).unwrap();
+        bridge.destroy_animation_controller(controller).unwrap();
+        bridge.destroy_animation_instance(instance).unwrap();
+        let _ = code;
         let state = &bridge.staged.as_ref().unwrap().state;
         assert!(state.appearance_animation_instances.is_empty());
         assert!(!state.render_resources.held(resource));

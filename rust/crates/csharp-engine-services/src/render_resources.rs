@@ -1079,6 +1079,13 @@ impl RenderResourceRegistry {
         }
     }
 
+    /// Ends the caller's ownership of a resource holders still keep, so the
+    /// release of its last holder frees it; how many holds remain.
+    pub(crate) fn disown(&mut self, handle: u64) -> u32 {
+        self.open_counts.remove(&handle);
+        self.holds.get(&handle).copied().unwrap_or(0)
+    }
+
     /// Whether an Engine holder holds this resource.
     pub(crate) fn held(&self, handle: u64) -> bool {
         self.holds.contains_key(&handle)

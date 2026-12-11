@@ -2423,18 +2423,6 @@ mod tests {
                 .map(|patch| patch.instances.len() as u64)
                 .sum::<u64>()
         );
-        let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
-        assert_eq!(
-            unsafe {
-                crate::appearance::destroy_appearance(
-                    (&mut appearance as *mut RuntimeAppearanceBridge).cast(),
-                    card,
-                    &mut error,
-                )
-            },
-            0,
-            "a grown appearance is not disposed under its scatter"
-        );
         let call = bridge.take_staged_call().unwrap();
         bridge.commit_call(call);
 

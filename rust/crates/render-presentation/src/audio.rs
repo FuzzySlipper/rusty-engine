@@ -578,7 +578,10 @@ impl AudioProjector {
                     .cloned()
                     .ok_or(AudioProjectionDiagnosticCode::UnknownHandle)?;
                 let updated = apply_patch(current.descriptor, patch);
-                validate_descriptor(assets, &updated)?;
+                // A patch never changes the clip, which was found when the
+                // voice was created: a clip released since leaves the voice
+                // playing, and its updates still move it.
+                validate_values(&updated)?;
                 self.referenced_clips.insert(updated.clip.asset.clone());
                 self.active.insert(
                     *handle,
@@ -633,6 +636,13 @@ fn validate_descriptor(
     assets: &impl PresentationAssetLookup,
     descriptor: &AudioSourceDescriptor,
 ) -> Result<(), AudioProjectionDiagnosticCode> {
+    validate_values(descriptor)?;
+    verify_asset(assets, &descriptor.clip.asset, RenderAssetKind::Audio).map_err(asset_diagnostic)
+}
+
+fn validate_values(
+    descriptor: &AudioSourceDescriptor,
+) -> Result<(), AudioProjectionDiagnosticCode> {
     // Volume is a gain and pitch a playback rate (kira takes any positive
     // one), so neither has an upper bound.
     if !at_least(descriptor.volume, 0.0)
@@ -651,7 +661,7 @@ fn validate_descriptor(
     {
         return Err(AudioProjectionDiagnosticCode::InvalidDescriptor);
     }
-    verify_asset(assets, &descriptor.clip.asset, RenderAssetKind::Audio).map_err(asset_diagnostic)
+    Ok(())
 }
 
 fn apply_patch(

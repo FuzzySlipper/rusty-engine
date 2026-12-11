@@ -666,6 +666,20 @@ impl RuntimeAudioBridge {
                 "audio clip handle is not admitted",
             )
         })?;
+        let clip = render_presentation::AudioClipRef {
+            asset: clip.asset.clone(),
+            content_hash: clip.content_hash.clone(),
+            container: clip.container,
+            duration_seconds: clip.duration_seconds,
+        };
+        Ok(Self::descriptor_with(value, clip))
+    }
+
+    /// `value` with its clip as given.
+    fn descriptor_with(
+        value: NativeAudioSourceDescriptor,
+        clip: render_presentation::AudioClipRef,
+    ) -> AudioSourceDescriptor {
         let bus = match value.bus {
             NativeAudioBus::Sfx => AudioBus::Sfx,
             NativeAudioBus::Ambient => AudioBus::Ambient,
@@ -682,13 +696,8 @@ impl RuntimeAudioBridge {
                 offset: [value.offset.x, value.offset.y, value.offset.z],
             },
         };
-        Ok(AudioSourceDescriptor {
-            clip: render_presentation::AudioClipRef {
-                asset: clip.asset.clone(),
-                content_hash: clip.content_hash.clone(),
-                container: clip.container,
-                duration_seconds: clip.duration_seconds,
-            },
+        AudioSourceDescriptor {
+            clip,
             bus,
             volume: value.volume,
             pitch: value.pitch,
@@ -705,7 +714,7 @@ impl RuntimeAudioBridge {
                 NativeAudioAcoustics::World => render_presentation::AudioAcoustics::World,
                 NativeAudioAcoustics::Dry => render_presentation::AudioAcoustics::Dry,
             },
-        })
+        }
     }
 
     fn stage_op(&mut self, op: AudioProjectionOp) -> Result<(), CsharpEngineServicesError> {
@@ -800,10 +809,8 @@ impl RuntimeAudioBridge {
         &mut self,
         request: NativeAudioVoiceUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let descriptor = self.descriptor(request.descriptor)?;
-        let handle = self
-            .staged_mut()?
-            .state
+        let state = &self.staged_mut()?.state;
+        let handle = state
             .voices
             .get(&request.voice.value)
             .copied()
@@ -813,18 +820,21 @@ impl RuntimeAudioBridge {
                     "audio voice handle is not live",
                 )
             })?;
-        let current = self
-            .staged_mut()?
-            .state
-            .projector
-            .descriptor(handle)
-            .cloned()
-            .ok_or_else(|| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_AUDIO_VOICE_HANDLE",
-                    "audio voice projector state is missing",
-                )
-            })?;
+        let current = state.projector.descriptor(handle).cloned().ok_or_else(|| {
+            CsharpEngineServicesError::new(
+                "CSHARP_AUDIO_VOICE_HANDLE",
+                "audio voice projector state is missing",
+            )
+        })?;
+        // The voice's own clip, released or not, is the one it plays: an
+        // update moves it and sets its levels without looking the clip up.
+        let descriptor = if state.voice_clips.get(&request.voice.value)
+            == Some(&request.descriptor.clip.value)
+        {
+            Self::descriptor_with(request.descriptor, current.clip.clone())
+        } else {
+            self.descriptor(request.descriptor)?
+        };
         if current.clip != descriptor.clip || current.bus != descriptor.bus {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_AUDIO_UPDATE_REPLACEMENT",
@@ -931,6 +941,7 @@ impl RuntimeAudioBridge {
         &mut self,
         clip: NativeAudioClipHandle,
     ) -> Result<(), CsharpEngineServicesError> {
+        let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
         let Some(current) = staged.state.clips.get(&clip.value) else {
             return Ok(());
@@ -944,11 +955,21 @@ impl RuntimeAudioBridge {
                 .owners -= 1;
             return Ok(());
         }
-        if staged.state.clip_voices.contains_key(&clip.value) {
-            return Err(CsharpEngineServicesError::new(
+        if let Some(voices) = staged.state.clip_voices.get(&clip.value) {
+            // The mixer holds the decoded clip by `Arc` while a voice plays
+            // it, so the voices go on and their updates still move them and
+            // set their levels; playing the released clip anew refuses, and a
+            // fresh realization of one of them is silent (`AssetMissing`).
+            // Clip handles are never reused.
+            crate::appearance::warn_released_in_use(
+                sink.as_ref(),
+                "audio",
                 "CSHARP_AUDIO_CLIP_IN_USE",
-                "dispose or replace retained voices before disposing their clip",
-            ));
+                format!(
+                    "audio clip `{}` is released while {voices} retained voice(s) still play it",
+                    current.content_hash
+                ),
+            );
         }
         if staged.state.clip_one_shots.contains_key(&clip.value) {
             let (code, detail) = if staged.state.one_shot_feedback_lost {
@@ -2409,14 +2430,11 @@ mod tests {
         let b = bridge
             .create_voice(descriptor(first, NativeAudioBus::Sfx))
             .expect("voice b");
-        let in_use = |bridge: &mut RuntimeAudioBridge, clip| {
-            bridge
-                .destroy_clip(clip)
-                .expect_err("a voice plays the clip")
-                .code()
-                .to_owned()
+        let voices = |bridge: &RuntimeAudioBridge, clip: NativeAudioClipHandle| {
+            let state = &bridge.staged_ref().expect("audio call").state;
+            state.clip_voices.get(&clip.value).copied()
         };
-        assert_eq!(in_use(&mut bridge, first), "CSHARP_AUDIO_CLIP_IN_USE");
+        assert_eq!(voices(&bridge, first), Some(2));
         // Replacing a with the second clip moves its use.
         let a = bridge
             .replace_voice(NativeAudioVoiceReplaceRequest {
@@ -2424,12 +2442,13 @@ mod tests {
                 descriptor: descriptor(second, NativeAudioBus::Sfx),
             })
             .expect("replacement");
-        assert_eq!(in_use(&mut bridge, first), "CSHARP_AUDIO_CLIP_IN_USE");
+        assert_eq!(voices(&bridge, first), Some(1));
+        assert_eq!(voices(&bridge, second), Some(1));
         bridge.destroy_voice(b).expect("voice b goes");
+        assert_eq!(voices(&bridge, first), None);
         bridge
             .destroy_clip(first)
             .expect("no voice plays the first clip");
-        assert_eq!(in_use(&mut bridge, second), "CSHARP_AUDIO_CLIP_IN_USE");
         bridge.destroy_voice(a).expect("voice a goes");
         bridge
             .destroy_clip(second)
@@ -2933,14 +2952,38 @@ mod tests {
             .create_voice(descriptor(first, NativeAudioBus::Sfx))
             .expect("retained voice");
         bridge.destroy_clip(first).expect("first owner releases");
-        assert!(
-            bridge.destroy_clip(second).is_err(),
-            "voice keeps final clip owner live"
-        );
-        bridge.destroy_voice(voice).expect("voice release");
+        // The final owner releases it while a voice still plays it; the
+        // voice goes on, as the mixer holds its decoded clip.
         bridge
             .destroy_clip(second)
             .expect("final owner releases resource");
+        // It still moves and changes level, every update.
+        for step in 1..=2 {
+            bridge
+                .update_voice(NativeAudioVoiceUpdateRequest {
+                    voice,
+                    descriptor: NativeAudioSourceDescriptor {
+                        volume: 0.1 * step as f32,
+                        emitter_kind: NativeAudioEmitterKind::World3d,
+                        position: NativeVec3 {
+                            x: step as f32,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                        ..descriptor(first, NativeAudioBus::Sfx)
+                    },
+                })
+                .expect("a voice of a released clip updates");
+        }
+        // Playing the released clip anew refuses.
+        assert_eq!(
+            bridge
+                .create_voice(descriptor(first, NativeAudioBus::Sfx))
+                .expect_err("released clip")
+                .code(),
+            "CSHARP_AUDIO_CLIP_HANDLE"
+        );
+        bridge.destroy_voice(voice).expect("voice release");
         let call = bridge.take_staged_call().expect("staged resource release");
         bridge.commit(call);
         assert_eq!(bridge.render_resources().count(), 0);

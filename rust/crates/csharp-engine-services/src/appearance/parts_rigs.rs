@@ -799,6 +799,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         rig: NativePartsRigHandle,
     ) -> Result<(), CsharpEngineServicesError> {
+        let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
         let state = &mut staged.state;
         let Some(loaded) = state.parts_rigs.loaded.get(&rig.value) else {
@@ -808,10 +809,20 @@ impl RuntimeAppearanceBridge {
             ));
         };
         if !loaded.appearances.is_empty() {
-            return Err(parts_rig_error(
+            // `PartsRigScene::release` holds their views on their last pose,
+            // and their play and drive calls refuse with
+            // `CSHARP_PARTS_RIG_RELEASED`.
+            super::warn_released_in_use(
+                sink.as_ref(),
+                "appearance",
                 "CSHARP_PARTS_RIG_IN_USE",
-                "dispose the appearances showing this parts rig before disposing it",
-            ));
+                format!(
+                    "parts rig `{}` is released while {} appearance(s) still show it; they hold \
+                     their last pose",
+                    loaded.asset,
+                    loaded.appearances.len()
+                ),
+            );
         }
         let loaded = state.parts_rigs.loaded.remove(&rig.value).expect("checked");
         state.parts_rigs.release(&loaded.asset);
