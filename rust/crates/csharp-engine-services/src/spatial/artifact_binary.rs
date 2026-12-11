@@ -63,12 +63,6 @@ pub(super) fn decode(bytes: &[u8]) -> Result<SpatialContentArtifact, String> {
         .map(|_| reader.f64())
         .collect::<Result<Vec<_>, _>>()?;
     let walkable = reader.take(cells.div_ceil(8))?;
-    if reader.at != bytes.len() {
-        return Err(format!(
-            "{} bytes follow the last cell",
-            bytes.len() - reader.at
-        ));
-    }
     let level_quantum = config[1];
     let cells = (0..cells)
         .map(|index| SpatialContentNavigationCell {
@@ -150,7 +144,7 @@ impl<'a> Reader<'a> {
 
     fn text(&mut self) -> Result<String, String> {
         let length = self.u32()? as usize;
-        String::from_utf8(self.take(length)?.to_vec()).map_err(|_| "an id was not UTF-8".to_owned())
+        Ok(String::from_utf8_lossy(self.take(length)?).into_owned())
     }
 }
 
@@ -225,7 +219,7 @@ mod tests {
     }
 
     fn refusal(bytes: &[u8]) -> String {
-        parse_spatial_content_artifact("artifact", bytes)
+        parse_spatial_content_artifact("artifact", bytes, None)
             .unwrap_err()
             .code()
             .to_owned()
@@ -233,26 +227,67 @@ mod tests {
 
     #[test]
     fn the_binary_fixture_holds_the_same_facts_as_the_json_one() {
-        let json = parse_spatial_content_artifact("valid.json", &fixture("valid.json")).unwrap();
+        let json =
+            parse_spatial_content_artifact("valid.json", &fixture("valid.json"), None).unwrap();
         let binary = fixture("valid.rspatial");
         assert_eq!(
-            parse_spatial_content_artifact("valid.rspatial", &binary).unwrap(),
+            parse_spatial_content_artifact("valid.rspatial", &binary, None).unwrap(),
             json
         );
         // The fixture was written from the documented layout, independently.
         assert_eq!(encode(&json), binary);
     }
 
+    /// Empty bytes are not a binary artifact, and do not decode as JSON.
     #[test]
-    fn a_damaged_binary_artifact_is_refused_as_schema() {
+    fn empty_bytes_are_refused_as_schema() {
+        assert_eq!(refusal(&[]), "CSHARP_SPATIAL_CONTENT_SCHEMA");
+    }
+
+    /// Other schema versions are read as version 1, with one warning.
+    #[test]
+    fn another_schema_version_warns_and_is_read() {
+        let mut json: serde_json::Value = serde_json::from_slice(&fixture("valid.json")).unwrap();
+        json["schemaVersion"] = 2.into();
+        json["navigation"]["config"]["schemaVersion"] = 3.into();
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let artifact = parse_spatial_content_artifact(
+            "later.json",
+            &serde_json::to_vec(&json).unwrap(),
+            Some(&sink),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                artifact.schema_version,
+                artifact.navigation.config.schema_version
+            ),
+            (2, 3)
+        );
+        let warnings: Vec<_> = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_SPATIAL_CONTENT_SCHEMA")
+            .map(|event| event.message().to_owned())
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("later.json") && warnings[0].contains("version 2"));
+    }
+
+    /// Only what cannot be read is refused: a file shorter than its counts.
+    /// Bytes after the last cell are left unread.
+    #[test]
+    fn a_short_binary_artifact_is_refused_as_schema() {
         let binary = fixture("valid.rspatial");
         assert_eq!(
             refusal(&binary[..binary.len() - 1]),
             "CSHARP_SPATIAL_CONTENT_SCHEMA"
         );
         assert_eq!(
-            refusal(&[binary.as_slice(), &[0]].concat()),
-            "CSHARP_SPATIAL_CONTENT_SCHEMA"
+            parse_spatial_content_artifact("artifact", &[binary.as_slice(), &[0]].concat(), None)
+                .unwrap(),
+            parse_spatial_content_artifact("artifact", &binary, None).unwrap()
         );
         // A cell count far beyond the file, at its fixed offset after the ids.
         let mut huge = binary.clone();
@@ -299,7 +334,7 @@ mod tests {
         .unwrap();
         let time = |bytes: &[u8]| {
             let started = std::time::Instant::now();
-            let artifact = parse_spatial_content_artifact("charing", bytes).unwrap();
+            let artifact = parse_spatial_content_artifact("charing", bytes, None).unwrap();
             (started.elapsed(), artifact)
         };
         let (json_time, artifact) = time(&json);

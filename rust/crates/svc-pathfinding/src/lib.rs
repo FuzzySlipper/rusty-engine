@@ -647,19 +647,16 @@ pub struct NavTraversalCell {
 /// Canonical, owned per-cell traversal rules for a [`NavProjection`].
 ///
 /// The map deliberately carries no product interpretation: callers decide
-/// the values while this owner keeps deterministic lookup and the stable
-/// hash. A record for a cell the projection does not walk is retained but
+/// the values while this owner keeps deterministic lookup. A record for a cell the projection does not walk is retained but
 /// never read, since search only enters walkable cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavTraversalOverlay {
     cells: BTreeMap<VoxelCoord, NavTraversalCell>,
-    overlay_hash: u64,
 }
 
 impl NavTraversalOverlay {
     /// Build canonical traversal rules. The last record for a coordinate
-    /// wins; otherwise input order does not affect retained state or the
-    /// overlay hash.
+    /// wins; otherwise input order does not affect retained state.
     pub fn from_cells(
         cells: impl IntoIterator<Item = NavTraversalCell>,
     ) -> Result<Self, NavTraversalOverlayError> {
@@ -673,11 +670,7 @@ impl NavTraversalOverlay {
             }
             canonical.insert(cell.coord, cell);
         }
-        let overlay_hash = hash_traversal_cells(&canonical);
-        Ok(Self {
-            cells: canonical,
-            overlay_hash,
-        })
+        Ok(Self { cells: canonical })
     }
 
     /// The empty overlay preserves ordinary allowed, unit-cost traversal.
@@ -691,10 +684,6 @@ impl NavTraversalOverlay {
 
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
-    }
-
-    pub fn overlay_hash(&self) -> u64 {
-        self.overlay_hash
     }
 
     pub fn is_allowed(&self, coord: VoxelCoord) -> bool {
@@ -727,30 +716,25 @@ pub struct VolumetricNavTraversalCell {
 /// Canonical traversal rules for a volumetric navigation query.
 ///
 /// The overlay is independent of the planar surface projection. It owns
-/// last-record-wins canonical order and a deterministic hash; a zero cost is
+/// last-record-wins canonical order; a zero cost is
 /// valid, since the volumetric search uses no distance estimate. Voxel
 /// occupancy and agent-volume validity remain query concerns owned by the
 /// volumetric pathfinding service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VolumetricNavTraversalOverlay {
     cells: BTreeMap<VoxelCoord, VolumetricNavTraversalCell>,
-    overlay_hash: u64,
 }
 
 impl VolumetricNavTraversalOverlay {
     /// Build canonical traversal rules without requiring planar projection
     /// membership. The last record for a coordinate wins; otherwise input
-    /// order does not affect retained state or its hash.
+    /// order does not affect retained state.
     pub fn from_cells(cells: impl IntoIterator<Item = VolumetricNavTraversalCell>) -> Self {
         let canonical = cells
             .into_iter()
             .map(|cell| (cell.coord, cell))
             .collect::<BTreeMap<_, _>>();
-        let overlay_hash = hash_volumetric_traversal_cells(&canonical);
-        Self {
-            cells: canonical,
-            overlay_hash,
-        }
+        Self { cells: canonical }
     }
 
     /// The empty overlay preserves ordinary allowed, unit-cost traversal.
@@ -764,10 +748,6 @@ impl VolumetricNavTraversalOverlay {
 
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
-    }
-
-    pub fn overlay_hash(&self) -> u64 {
-        self.overlay_hash
     }
 
     pub fn is_allowed(&self, coord: VoxelCoord) -> bool {
@@ -803,7 +783,6 @@ pub struct WeightedNavPathReadout {
     pub total_cost: u64,
     pub path: Vec<VoxelCoord>,
     pub path_hash: u64,
-    pub overlay_hash: u64,
 }
 
 /// Why a weighted navigation query could not produce an ordinary readout.
@@ -932,7 +911,6 @@ pub struct WeightedVolumetricNavPathReadout {
     pub total_cost: u64,
     pub path: Vec<VoxelCoord>,
     pub path_hash: u64,
-    pub overlay_hash: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1288,7 +1266,6 @@ fn find_weighted_path_with_optional_edge_admission(
             0,
             0,
             Vec::new(),
-            overlay.overlay_hash(),
         ));
     }
     let edges = edges.map(|(edges, _)| edges);
@@ -1314,13 +1291,7 @@ fn find_weighted_path_with_optional_edge_admission(
                 Vec::new(),
             ),
         };
-    Ok(weighted_nav_readout(
-        outcome,
-        visited,
-        total_cost,
-        path,
-        overlay.overlay_hash(),
-    ))
+    Ok(weighted_nav_readout(outcome, visited, total_cost, path))
 }
 
 fn check_traversal_query(
@@ -1807,7 +1778,6 @@ pub fn find_weighted_volumetric_path(
             1,
             0,
             path,
-            overlay.overlay_hash(),
         ));
     }
 
@@ -1831,7 +1801,6 @@ pub fn find_weighted_volumetric_path(
                 visited,
                 0,
                 Vec::new(),
-                overlay.overlay_hash(),
             ));
         }
         visited += 1;
@@ -1842,7 +1811,6 @@ pub fn find_weighted_volumetric_path(
                 visited,
                 cost,
                 path,
-                overlay.overlay_hash(),
             ));
         }
 
@@ -1870,7 +1838,6 @@ pub fn find_weighted_volumetric_path(
         visited,
         0,
         Vec::new(),
-        overlay.overlay_hash(),
     ))
 }
 
@@ -2011,7 +1978,6 @@ fn weighted_volumetric_readout(
     visited: usize,
     total_cost: u64,
     path: Vec<VoxelCoord>,
-    overlay_hash: u64,
 ) -> WeightedVolumetricNavPathReadout {
     WeightedVolumetricNavPathReadout {
         outcome,
@@ -2019,7 +1985,6 @@ fn weighted_volumetric_readout(
         total_cost,
         path_hash: hash_path(&path),
         path,
-        overlay_hash,
     }
 }
 
@@ -2028,7 +1993,6 @@ fn weighted_nav_readout(
     visited: usize,
     total_cost: u64,
     path: Vec<VoxelCoord>,
-    overlay_hash: u64,
 ) -> WeightedNavPathReadout {
     WeightedNavPathReadout {
         outcome,
@@ -2036,7 +2000,6 @@ fn weighted_nav_readout(
         total_cost,
         path_hash: hash_path(&path),
         path,
-        overlay_hash,
     }
 }
 
@@ -2099,30 +2062,6 @@ fn edge_hash(from: VoxelCoord, to: VoxelCoord) -> u64 {
     let mut h = fnv_offset();
     feed_coord(&mut h, from);
     feed_coord(&mut h, to);
-    h
-}
-
-fn hash_traversal_cells(cells: &BTreeMap<VoxelCoord, NavTraversalCell>) -> u64 {
-    let mut h = fnv_offset();
-    feed_u64(&mut h, cells.len() as u64);
-    for cell in cells.values() {
-        feed_coord(&mut h, cell.coord);
-        feed_byte(&mut h, u8::from(cell.allowed));
-        feed_u64(&mut h, cell.cost);
-    }
-    h
-}
-
-fn hash_volumetric_traversal_cells(
-    cells: &BTreeMap<VoxelCoord, VolumetricNavTraversalCell>,
-) -> u64 {
-    let mut h = fnv_offset();
-    feed_u64(&mut h, cells.len() as u64);
-    for cell in cells.values() {
-        feed_coord(&mut h, cell.coord);
-        feed_byte(&mut h, u8::from(cell.allowed));
-        feed_u64(&mut h, cell.cost);
-    }
     h
 }
 
@@ -2751,7 +2690,6 @@ mod tests {
         let forward = NavTraversalOverlay::from_cells(records).expect("forward");
         let reverse = NavTraversalOverlay::from_cells(records.into_iter().rev()).expect("reverse");
         assert_eq!(forward, reverse);
-        assert_eq!(forward.overlay_hash(), reverse.overlay_hash());
         assert_eq!(forward.len(), 2);
 
         assert_eq!(
@@ -3254,7 +3192,6 @@ mod tests {
         assert_eq!(readout.outcome, WeightedNavPathOutcome::Reached);
         assert_eq!(readout.path, path);
         assert_eq!(readout.total_cost, 7);
-        assert_eq!(readout.overlay_hash, forward.overlay_hash());
     }
 
     #[test]

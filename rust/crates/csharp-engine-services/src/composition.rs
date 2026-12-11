@@ -495,6 +495,7 @@ impl EngineServiceSet {
         direct_intents: Vec<runtime_input::DirectInputIntentDescriptor>,
     ) -> Result<Self, CsharpEngineServicesError> {
         let mut spatial = crate::spatial::RuntimeSpatialBridge::new();
+        spatial.bind_diagnostics_sink(diagnostics_sink.clone());
         let perception = crate::perception::RuntimePerceptionBridge::new(&spatial);
         let dynamics = crate::dynamics::RuntimeDynamicsBridge::new(spatial.collision_source());
         let content = Box::new(RuntimeContentBridge::new(content_resources.clone()));

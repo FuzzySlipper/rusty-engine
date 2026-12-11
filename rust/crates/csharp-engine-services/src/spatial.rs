@@ -50,7 +50,10 @@ use engine_spatial::{
 use entity_state::{
     CharacterMotionComponent, CharacterStance, EntityTransform, Quat, TransformComponent,
 };
-use runtime_diagnostics::RuntimeUpdateAttribution;
+use runtime_diagnostics::{
+    RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
+    RuntimeDiagnosticsSink, RuntimeUpdateAttribution,
+};
 use serde::Deserialize;
 use svc_pathfinding::{
     build_nav_projection, find_path_with_edge_admission, find_path_with_policy,
@@ -515,6 +518,8 @@ pub(crate) struct RuntimeSpatialBridge {
     /// Whether sessions build chunk distance fields: the renderer's
     /// distance-field occlusion is selected (`RendererSettings`).
     distance_fields: bool,
+    /// Where sessions report a deferred change they could not install.
+    diagnostics: Option<RuntimeDiagnosticsSink>,
 }
 
 /// A collision-derived grid standing beside the one published last.
@@ -685,9 +690,26 @@ pub(crate) struct SpatialSession {
     heightfield_colliders: heightfield_collider::SessionColliders,
     /// Vegetation copies standing as colliders, which ride them too.
     vegetation_colliders: vegetation_collider::SessionVegetation,
+    /// Where a deferred change nobody waits on reports its refusal.
+    diagnostics: Option<RuntimeDiagnosticsSink>,
 }
 
 impl SpatialSession {
+    /// Reports a deferred change that installed nothing: nobody is waiting
+    /// on its receipt, so the host's diagnostics are where it is seen.
+    pub(super) fn report_deferred_refusal(&self, code: &'static str, message: String) {
+        if let Some(sink) = &self.diagnostics {
+            // A report must not fail the update that makes it.
+            let _ = sink.publish(RuntimeDiagnosticEvent::new(
+                RuntimeDiagnosticSeverity::Warning,
+                RuntimeDiagnosticDisposition::RejectedRecoverable,
+                "spatial",
+                code,
+                message,
+            ));
+        }
+    }
+
     /// Install every deferred residency change's meshes and colliders,
     /// waiting for those still building: a change that is not deferred
     /// follows. Callers republish the scene, as
@@ -783,7 +805,10 @@ impl SpatialSession {
         if let Err(error) = &installed {
             // Nobody is waiting on a receipt: the batch changes nothing, and
             // the readout counts it refused.
-            eprintln!("CSHARP_COLLISION_RESIDENCY_DEFERRED: batch {number}: {error}");
+            self.report_deferred_refusal(
+                "CSHARP_COLLISION_RESIDENCY_DEFERRED",
+                format!("batch {number}: {error}"),
+            );
         }
         self.static_deferred.finish(number, installed.is_err());
         self.heightfield_colliders
@@ -991,7 +1016,7 @@ impl SpatialSession {
             // Nobody is waiting on a receipt: the change's chunks are back as
             // they were, as a synchronous change that fails leaves them, or
             // keep their meshes until a later change rebuilds them.
-            eprintln!("CSHARP_VOXEL_RESIDENCY_DEFERRED: {error}");
+            self.report_deferred_refusal("CSHARP_VOXEL_RESIDENCY_DEFERRED", error.to_string());
         }
     }
 
@@ -1188,7 +1213,10 @@ impl SpatialSession {
                 // Only a dropped entry is cancelled, and this one was not.
                 Ok(None) => {}
                 Err(reason) => {
-                    eprintln!("CSHARP_COLLISION_NAVIGATION_DEFERRED: grid {grid_id}: {reason}");
+                    self.report_deferred_refusal(
+                        "CSHARP_COLLISION_NAVIGATION_DEFERRED",
+                        format!("grid {grid_id}: {reason}"),
+                    );
                     self.refused_derivations.insert(grid_id);
                 }
             }
@@ -1800,7 +1828,13 @@ impl RuntimeSpatialBridge {
             update_attribution: RuntimeUpdateAttribution::default(),
             last_character_query_stats: CharacterCollisionQueryStats::default(),
             distance_fields: false,
+            diagnostics: None,
         }
+    }
+
+    /// Binds where sessions report deferred changes they could not install.
+    pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
+        self.diagnostics = Some(sink);
     }
 
     /// Build or drop every session's chunk distance fields as the renderer's
@@ -2102,6 +2136,7 @@ impl RuntimeSpatialBridge {
                 static_deferred: Default::default(),
                 heightfield_colliders: Default::default(),
                 vegetation_colliders: Default::default(),
+                diagnostics: self.diagnostics.clone(),
             },
         );
         self.publish_scene(NativeSpatialSessionHandle { value }, scene);
@@ -2542,7 +2577,7 @@ impl RuntimeSpatialBridge {
                     "unknown or stale content reference",
                 )
             })?;
-        let admitted = admit_content(&self.admitted_content, &content)?;
+        let admitted = admit_content(&self.admitted_content, &content, self.diagnostics.as_ref())?;
         let navigation_grid = navigation_grid(NativePlanarNavConfig {
             grid_id: request.navigation_grid_id,
             cell_size: admitted.navigation.cell_size,
@@ -2651,6 +2686,7 @@ impl RuntimeSpatialBridge {
         };
         if request.deferred {
             let cache = Arc::clone(&self.admitted_content);
+            let diagnostics = self.diagnostics.clone();
             let session = self.session_mut(request.session)?;
             let batch = session
                 .static_deferred
@@ -2659,6 +2695,7 @@ impl RuntimeSpatialBridge {
                     removed,
                     config,
                     cache,
+                    diagnostics,
                 }));
             session.start_deferred();
             let revision = session.scene.static_mesh_projection().revision();
@@ -2667,7 +2704,7 @@ impl RuntimeSpatialBridge {
         self.settle_deferred(request.session)?;
         let arriving = arrivals
             .into_iter()
-            .map(|arrival| arrival.admit(&self.admitted_content))
+            .map(|arrival| arrival.admit(&self.admitted_content, self.diagnostics.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         let source = self.collision_source.clone();
         let session = self.session_mut(request.session)?;
@@ -3227,7 +3264,6 @@ impl RuntimeSpatialBridge {
         navigation.revision = navigation_revision;
         let receipt = NativeNavigationTraversalReplaceReceipt {
             traversal_cell_count: navigation.traversal.len() as u64,
-            traversal_overlay_hash: navigation.traversal.overlay_hash(),
             navigation_revision,
         };
         session.navigation_revision = navigation_revision;
@@ -3251,7 +3287,6 @@ impl RuntimeSpatialBridge {
         navigation.revision = navigation_revision;
         let receipt = NativeNavigationTraversalReplaceReceipt {
             traversal_cell_count: 0,
-            traversal_overlay_hash: navigation.traversal.overlay_hash(),
             navigation_revision,
         };
         session.navigation_revision = navigation_revision;
@@ -3301,7 +3336,6 @@ impl RuntimeSpatialBridge {
         navigation.revision = navigation_revision;
         let receipt = NativeNavigationVolumetricTraversalReplaceReceipt {
             traversal_cell_count: navigation.volumetric_traversal.len() as u64,
-            traversal_overlay_hash: navigation.volumetric_traversal.overlay_hash(),
             volumetric_source_hash: source_hash,
             navigation_revision,
         };
@@ -3338,7 +3372,6 @@ impl RuntimeSpatialBridge {
         navigation.revision = navigation_revision;
         let receipt = NativeNavigationVolumetricTraversalReplaceReceipt {
             traversal_cell_count: 0,
-            traversal_overlay_hash: navigation.volumetric_traversal.overlay_hash(),
             volumetric_source_hash: source_hash,
             navigation_revision,
         };
@@ -3393,7 +3426,6 @@ impl RuntimeSpatialBridge {
             require_solid_floor: navigation.require_solid_floor,
             max_step_cells: u32::from(navigation.policy.max_step_cells),
             traversal_cell_count: navigation.traversal.len() as u64,
-            traversal_overlay_hash: navigation.traversal.overlay_hash(),
         })
     }
 
@@ -3520,7 +3552,6 @@ impl RuntimeSpatialBridge {
             total_traversal_cost,
             navigation_revision: navigation.revision,
             projection_hash: navigation.projection_hash(),
-            traversal_overlay_hash: navigation.traversal.overlay_hash(),
             path_hash,
         };
         self.borrowed.hold((path, edge_kinds));
@@ -3605,7 +3636,6 @@ impl RuntimeSpatialBridge {
         };
         let kind = navigation.kind();
         let revision = navigation.revision;
-        let overlay_hash = navigation.volumetric_traversal.overlay_hash();
         let (Some(world), Some(source_hash)) = (
             navigation.voxel_world(),
             navigation.volumetric_source_hash(),
@@ -3614,7 +3644,6 @@ impl RuntimeSpatialBridge {
                 outcome: NativeNavigationPathOutcome::ProjectionUnavailable,
                 kind,
                 navigation_revision: revision,
-                traversal_overlay_hash: overlay_hash,
                 ..Default::default()
             });
         };
@@ -3660,7 +3689,6 @@ impl RuntimeSpatialBridge {
             total_traversal_cost,
             navigation_revision: revision,
             volumetric_source_hash: source_hash,
-            traversal_overlay_hash: overlay_hash,
             path_hash,
         };
         self.borrowed.hold(path);
@@ -6465,13 +6493,8 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeSpatialApi {
 fn parse_spatial_content_artifact(
     path: &str,
     bytes: &[u8],
+    diagnostics: Option<&RuntimeDiagnosticsSink>,
 ) -> Result<SpatialContentArtifact, CsharpEngineServicesError> {
-    if bytes.is_empty() {
-        return Err(spatial_error(
-            "CSHARP_SPATIAL_CONTENT_SCHEMA",
-            format!("spatial artifact '{path}' was empty"),
-        ));
-    }
     let artifact: SpatialContentArtifact = if bytes.starts_with(artifact_binary::MAGIC) {
         artifact_binary::decode(bytes).map_err(|error| {
             spatial_error(
@@ -6487,11 +6510,25 @@ fn parse_spatial_content_artifact(
             )
         })?
     };
-    if artifact.schema_version != 1 || artifact.navigation.config.schema_version != 1 {
-        return Err(spatial_error(
-            "CSHARP_SPATIAL_CONTENT_SCHEMA",
-            "spatial artifact schema version was unsupported",
-        ));
+    let versions = (
+        artifact.schema_version,
+        artifact.navigation.config.schema_version,
+    );
+    if versions != (1, 1) {
+        if let Some(sink) = diagnostics {
+            // A warning must not fail the admission it describes.
+            let _ = sink.publish(RuntimeDiagnosticEvent::new(
+                RuntimeDiagnosticSeverity::Warning,
+                RuntimeDiagnosticDisposition::Accepted,
+                "spatial",
+                "CSHARP_SPATIAL_CONTENT_SCHEMA",
+                format!(
+                    "spatial artifact '{path}' states schema version {} and navigation config \
+                     schema version {}; it is read as version 1",
+                    versions.0, versions.1
+                ),
+            ));
+        }
     }
     // Navigation divides positions by the level quantum; the cell size is
     // the navigation grid's, which refuses an unusable one.
@@ -6577,6 +6614,7 @@ type AdmittedContentCache = Arc<Mutex<BTreeMap<[u64; 4], Weak<AdmittedSpatialCon
 fn admit_content(
     cache: &Mutex<BTreeMap<[u64; 4], Weak<AdmittedSpatialContent>>>,
     content: &crate::content::RetainedContent,
+    diagnostics: Option<&RuntimeDiagnosticsSink>,
 ) -> Result<Arc<AdmittedSpatialContent>, CsharpEngineServicesError> {
     let digest = content.sha256();
     let key = [digest.word0, digest.word1, digest.word2, digest.word3];
@@ -6590,7 +6628,7 @@ fn admit_content(
     if let Some(admitted) = cached() {
         return Ok(admitted);
     }
-    let artifact = parse_spatial_content_artifact(&content.path, &content.bytes)?;
+    let artifact = parse_spatial_content_artifact(&content.path, &content.bytes, diagnostics)?;
     let navigation = content_navigation_cells(&artifact.navigation);
     let positions = artifact.collision.positions;
     let collision = (!positions.is_empty())
@@ -6637,11 +6675,12 @@ impl ContentArrival {
     fn admit(
         self,
         cache: &Mutex<BTreeMap<[u64; 4], Weak<AdmittedSpatialContent>>>,
+        diagnostics: Option<&RuntimeDiagnosticsSink>,
     ) -> Result<(u64, PlacedContentArtifact), CsharpEngineServicesError> {
         Ok((
             self.id,
             PlacedContentArtifact {
-                content: admit_content(cache, &self.content)?,
+                content: admit_content(cache, &self.content, diagnostics)?,
                 offset: self.offset,
                 turns: self.turns,
                 translation: self.translation,
@@ -6664,6 +6703,8 @@ pub(crate) struct ContentBatch {
     removed: Vec<u64>,
     config: ContentNavigationConfig,
     cache: AdmittedContentCache,
+    /// Where an artifact's admission warns, from the worker.
+    diagnostics: Option<RuntimeDiagnosticsSink>,
 }
 
 impl ContentBatch {
@@ -6867,7 +6908,7 @@ fn admit_content_batch(
     let planned = batch
         .arrivals
         .into_iter()
-        .map(|arrival| arrival.admit(&batch.cache))
+        .map(|arrival| arrival.admit(&batch.cache, batch.diagnostics.as_ref()))
         .collect::<Result<Vec<_>, _>>()
         .and_then(|arriving| {
             plan_content_residency(
@@ -8878,15 +8919,22 @@ mod tests {
     fn navigation_state_fingerprint(
         bridge: &RuntimeSpatialBridge,
         session: NativeSpatialSessionHandle,
-    ) -> (u64, u64, u64, u64, u64, u64) {
+    ) -> (
+        u64,
+        u64,
+        u64,
+        NavTraversalOverlay,
+        VolumetricNavTraversalOverlay,
+        u64,
+    ) {
         let session = bridge.sessions.get(&session.value).expect("live session");
         let navigation = session.navigation.as_ref().expect("installed navigation");
         (
             session.navigation_revision,
             navigation.revision,
             navigation.projection_hash(),
-            navigation.traversal.overlay_hash(),
-            navigation.volumetric_traversal.overlay_hash(),
+            navigation.traversal.clone(),
+            navigation.volumetric_traversal.clone(),
             session.scene.static_mesh_collision_revision(),
         )
     }
@@ -9241,7 +9289,6 @@ mod tests {
             ABI_OK
         );
         assert_eq!(overlay_receipt.traversal_cell_count, 1);
-        assert_ne!(overlay_receipt.traversal_overlay_hash, 0);
         assert_ne!(overlay_receipt.volumetric_source_hash, 0);
 
         let mut readout = NativeNavigationVolumetricWeightedPathResult::default();
@@ -9275,10 +9322,6 @@ mod tests {
         assert_eq!(readout.total_traversal_cost, 4);
         assert_eq!(readout.path_len, 2);
         assert_eq!(
-            readout.traversal_overlay_hash,
-            overlay_receipt.traversal_overlay_hash
-        );
-        assert_eq!(
             readout.volumetric_source_hash,
             overlay_receipt.volumetric_source_hash
         );
@@ -9302,10 +9345,6 @@ mod tests {
         assert_eq!(
             clear_receipt.volumetric_source_hash,
             readout.volumetric_source_hash
-        );
-        assert_ne!(
-            clear_receipt.traversal_overlay_hash,
-            overlay_receipt.traversal_overlay_hash
         );
     }
 
@@ -11228,7 +11267,15 @@ mod tests {
     fn composed_navigation_view(
         navigation: &NavigationState,
     ) -> (
-        (VoxelGridSpec, u64, Vec<VoxelCoord>, u8, [u64; 3], u64, u64),
+        (
+            VoxelGridSpec,
+            u64,
+            Vec<VoxelCoord>,
+            u8,
+            [u64; 3],
+            u64,
+            NavTraversalOverlay,
+        ),
         (
             u64,
             Vec<(VoxelCoord, u64, [u64; 2])>,
@@ -11252,7 +11299,7 @@ mod tests {
                 navigation.policy.max_step_cells,
                 navigation.grid_origin.map(f64::to_bits),
                 navigation.revision,
-                navigation.traversal.overlay_hash(),
+                navigation.traversal.clone(),
             ),
             (
                 vertical.level_quantum.to_bits(),
@@ -13306,6 +13353,10 @@ mod tests {
         let (mut sync, mut deferred) = (RuntimeSpatialBridge::new(), RuntimeSpatialBridge::new());
         sync.bind_content(&content);
         deferred.bind_content(&content);
+        let sink =
+            RuntimeDiagnosticsSink::new(runtime_diagnostics::RuntimeDiagnosticsConfig::default())
+                .unwrap();
+        deferred.bind_diagnostics_sink(sink.clone());
         let config = NativeSpatialSessionConfig {
             collision_voxel_size: 1.0,
             collision_chunk_size: 8,
@@ -13421,6 +13472,12 @@ mod tests {
             ),
             (refused.deferred_batch, 1, refused.deferred_batch)
         );
+        // Nobody waits on its receipt, so the refusal is reported to the
+        // host's diagnostics.
+        let reported = sink.snapshot().events;
+        assert!(reported
+            .iter()
+            .any(|event| event.code() == "CSHARP_COLLISION_RESIDENCY_DEFERRED"));
         assert_eq!(live(&deferred), live(&sync));
         // The first went with the removal; the second is turned a half turn
         // and the third a quarter turn about their origins.

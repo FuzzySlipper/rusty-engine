@@ -487,7 +487,10 @@ impl SpatialSession {
                 // Only a dropped entry is cancelled, and this one was not.
                 Ok(None) => {}
                 Err(reason) => {
-                    eprintln!("SURFACE_NAVIGATION_DEFERRED: grid {grid_id}: {reason}");
+                    self.report_deferred_refusal(
+                        "SURFACE_NAVIGATION_DEFERRED",
+                        format!("grid {grid_id}: {reason}"),
+                    );
                     self.refused_surface_derivations.insert(grid_id);
                 }
             }

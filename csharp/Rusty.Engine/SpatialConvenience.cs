@@ -212,9 +212,8 @@ public readonly partial record struct NavigationWeightedPathResult
         ulong totalTraversalCost,
         ulong navigationRevision,
         ulong projectionHash,
-        ulong traversalOverlayHash,
         ulong pathHash)
-        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, kind, visited, totalTraversalCost, navigationRevision, projectionHash, traversalOverlayHash, pathHash)
+        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, kind, visited, totalTraversalCost, navigationRevision, projectionHash, pathHash)
     {
     }
 }

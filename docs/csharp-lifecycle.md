@@ -1402,7 +1402,10 @@ which the JSON form states. Cells written in
 is `valid.json` in this encoding.
 
 Refusal leaves collision, navigation, artifact identity and residency unchanged.
-A truncated or otherwise malformed binary file is refused with
+The file is read as written: a schema version other than 1 is read as version
+1, with a `CSHARP_SPATIAL_CONTENT_SCHEMA` warning, and bytes after the last cell
+are ignored. A binary file too short for the counts it
+states, or JSON that does not decode, is refused with
 `CSHARP_SPATIAL_CONTENT_SCHEMA`.
 `EngineCallException` reports service `Spatial`, operation
 `ReplaceContentArtifact`, and a named diagnostic such as

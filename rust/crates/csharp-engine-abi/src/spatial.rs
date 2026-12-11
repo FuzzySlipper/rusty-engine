@@ -907,7 +907,6 @@ pub struct NativeNavigationTraversalReplaceRequest {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeNavigationTraversalReplaceReceipt {
     pub traversal_cell_count: u64,
-    pub traversal_overlay_hash: u64,
     pub navigation_revision: u64,
 }
 
@@ -946,7 +945,6 @@ pub struct NativeNavigationVolumetricTraversalReplaceRequest {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeNavigationVolumetricTraversalReplaceReceipt {
     pub traversal_cell_count: u64,
-    pub traversal_overlay_hash: u64,
     pub volumetric_source_hash: u64,
     pub navigation_revision: u64,
 }
@@ -1300,7 +1298,6 @@ pub struct NativeNavigationProjectionReadout {
     pub require_solid_floor: bool,
     pub max_step_cells: u32,
     pub traversal_cell_count: u64,
-    pub traversal_overlay_hash: u64,
 }
 
 #[repr(C)]
@@ -1429,7 +1426,6 @@ pub struct NativeNavigationWeightedPathResult {
     pub total_traversal_cost: u64,
     pub navigation_revision: u64,
     pub projection_hash: u64,
-    pub traversal_overlay_hash: u64,
     pub path_hash: u64,
 }
 
@@ -1446,7 +1442,6 @@ impl Default for NativeNavigationWeightedPathResult {
             total_traversal_cost: 0,
             navigation_revision: 0,
             projection_hash: 0,
-            traversal_overlay_hash: 0,
             path_hash: 0,
         }
     }
@@ -1479,7 +1474,6 @@ pub struct NativeNavigationVolumetricWeightedPathResult {
     pub total_traversal_cost: u64,
     pub navigation_revision: u64,
     pub volumetric_source_hash: u64,
-    pub traversal_overlay_hash: u64,
     pub path_hash: u64,
 }
 
@@ -1494,7 +1488,6 @@ impl Default for NativeNavigationVolumetricWeightedPathResult {
             total_traversal_cost: 0,
             navigation_revision: 0,
             volumetric_source_hash: 0,
-            traversal_overlay_hash: 0,
             path_hash: 0,
         }
     }
