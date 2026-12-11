@@ -52,7 +52,7 @@ impl<'a> ParsedGlb<'a> {
     /// itself, such as a character body, without the checks [`Self::parse`]
     /// makes: only what decoding itself refuses is refused.
     pub fn decode(bytes: &'a [u8]) -> Result<Self, ImportDiagnostic> {
-        let gltf = voxel_convert::decode_gltf_document(bytes).map_err(|failure| {
+        let gltf = voxel_convert::decode_glb_document(bytes).map_err(|failure| {
             error(
                 ImportCode::InvalidContainer,
                 "source",
@@ -671,24 +671,18 @@ fn embed_uri_images(
             (mime, Cow::Owned(bytes))
         } else {
             let canonical = canonical_resource_uri(uri, &path)?;
-            let inferred = image_mime(&canonical).ok_or_else(|| {
+            // The image's declared `mimeType` names its kind; a document that
+            // declares none is read by the resource's extension.
+            let declared = mime_type.or_else(|| image_mime(&canonical)).ok_or_else(|| {
                 error(
                     ImportCode::UnsupportedFeature,
                     path.clone(),
-                    format!("image resource `{canonical}` is not PNG or JPEG"),
-                    "use a .png, .jpg, or .jpeg image resource",
+                    format!("image resource `{canonical}` declares no MIME type and is not PNG or JPEG"),
+                    "declare the image's mimeType, or use a .png, .jpg, or .jpeg image resource",
                 )
             })?;
-            if mime_type.is_some_and(|declared| declared != inferred) {
-                return Err(error(
-                    ImportCode::InvalidContainer,
-                    format!("source.images[{}].mimeType", image.index()),
-                    format!("declared MIME type does not match `{canonical}`"),
-                    "make the image MIME type and extension agree",
-                ));
-            }
             (
-                inferred.to_owned(),
+                declared.to_owned(),
                 resources
                     .get(&canonical)
                     .map(|bytes| Cow::Borrowed(*bytes))
@@ -805,41 +799,25 @@ fn closure_byte_count(source: &GltfSourceClosure) -> Result<u64, ImportDiagnosti
         })
 }
 
+/// The raw JSON chunk of a GLB its caller has already decoded (the `gltf`
+/// crate checked its header, version and chunks), so only the chunk's
+/// bounds are read here, to slice it.
 pub(crate) fn glb_json_document(source: &[u8], locus: &str) -> Result<Value, ImportDiagnostic> {
-    const GLB_HEADER_BYTES: usize = 12;
-    const CHUNK_HEADER_BYTES: usize = 8;
-    const JSON_CHUNK_TYPE: u32 = 0x4e4f_534a;
-    if source.len() < GLB_HEADER_BYTES + CHUNK_HEADER_BYTES || &source[..4] != b"glTF" {
-        return Err(error(
-            ImportCode::InvalidContainer,
-            locus,
-            "source does not contain a binary glTF header and JSON chunk",
-            "export a valid binary glTF 2.0 file",
-        ));
-    }
-    let version = u32::from_le_bytes(source[4..8].try_into().expect("fixed header slice"));
-    let declared_length =
-        u32::from_le_bytes(source[8..12].try_into().expect("fixed header slice")) as usize;
-    let json_length =
-        u32::from_le_bytes(source[12..16].try_into().expect("fixed chunk header slice")) as usize;
-    let chunk_type =
-        u32::from_le_bytes(source[16..20].try_into().expect("fixed chunk header slice"));
-    let json_end = (GLB_HEADER_BYTES + CHUNK_HEADER_BYTES)
-        .checked_add(json_length)
-        .filter(|end| *end <= source.len());
-    if version != 2
-        || declared_length != source.len()
-        || chunk_type != JSON_CHUNK_TYPE
-        || json_end.is_none()
-    {
-        return Err(error(
-            ImportCode::InvalidContainer,
-            locus,
-            "GLB header, version, declared length, or JSON chunk is invalid",
-            "export a valid binary glTF 2.0 file",
-        ));
-    }
-    serde_json::from_slice(&source[20..json_end.expect("checked JSON end")]).map_err(|failure| {
+    const JSON_CHUNK_START: usize = 20;
+    let json_end = source
+        .get(12..16)
+        .map(|length| u32::from_le_bytes(length.try_into().expect("four bytes")) as usize)
+        .and_then(|length| JSON_CHUNK_START.checked_add(length))
+        .filter(|end| *end <= source.len())
+        .ok_or_else(|| {
+            error(
+                ImportCode::InvalidContainer,
+                locus,
+                "GLB JSON chunk lies outside the source",
+                "export a valid binary glTF 2.0 file",
+            )
+        })?;
+    serde_json::from_slice(&source[JSON_CHUNK_START..json_end]).map_err(|failure| {
         error(
             ImportCode::InvalidContainer,
             locus,

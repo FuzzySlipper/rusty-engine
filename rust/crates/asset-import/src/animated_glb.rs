@@ -111,7 +111,7 @@ pub fn glb_model_triangles(source: &[u8], source_hash: &str) -> Result<GlbModelT
 }
 
 fn model_triangles(source: &[u8], source_hash: &str) -> Result<GlbModelTriangles, String> {
-    let parsed = voxel_convert::decode_gltf_document(source)
+    let parsed = voxel_convert::decode_glb_document(source)
         .map_err(|error| format!("undecodable GLB 2.0 source: {error}"))?;
     let request = MeshSourceImportRequest {
         source_asset_id: "mesh/model-surface".to_owned(),
@@ -125,14 +125,14 @@ fn model_triangles(source: &[u8], source_hash: &str) -> Result<GlbModelTriangles
     // The static importer refuses skins, animations and morph targets; the
     // animated one gives those models' bind pose.
     let source_hash = source_hash.to_owned();
-    let imported = match import_parsed_mesh_source(&request, source_hash.clone(), &parsed) {
+    let imported = match import_parsed_mesh_source(&request, source_hash.clone(), &parsed, true) {
         Ok(imported) => imported,
         Err(_) => {
             let request = MeshSourceImportRequest {
                 source_asset_id: "mesh-animation/model-surface".to_owned(),
                 ..request
             };
-            import_animated_mesh_source_for_visual_metadata(&request, source_hash, &parsed)
+            import_animated_mesh_source_for_visual_metadata(&request, source_hash, &parsed, true)
                 .map(|imported| imported.source)
                 .map_err(|error| error.to_string())?
         }
@@ -385,6 +385,7 @@ fn import_glb(
                 &animated_request,
                 source_hash.clone(),
                 parsed,
+                trusted,
             ) {
                 Ok(imported) => {
                     let slots = imported
@@ -494,8 +495,12 @@ fn import_glb(
             source_asset_id: format!("mesh/{source_hash_hex}"),
             ..animated_request
         };
-        let imported = match import_parsed_mesh_source(&static_request, source_hash.clone(), parsed)
-        {
+        let imported = match import_parsed_mesh_source(
+            &static_request,
+            source_hash.clone(),
+            parsed,
+            trusted,
+        ) {
             Ok(imported) => imported,
             Err(error) => {
                 diagnostics.extend(error.diagnostics().iter().map(|item| {

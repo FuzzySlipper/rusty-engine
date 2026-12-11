@@ -681,7 +681,7 @@ mod tests {
             mesh.texture_coordinates[0].coordinates,
             vec![Some([0.0, 0.0]), Some([1.0, 0.0]), Some([0.0, 1.0])]
         );
-        let metadata = mesh_metadata(&scene, &mesh).unwrap();
+        let metadata = mesh_metadata(&scene, &mesh, true).unwrap();
         assert_eq!(metadata.source_bounds.min, [0.0, 0.0, 0.0]);
         assert_eq!(metadata.source_bounds.max, [1.0, 1.0, 0.0]);
     }

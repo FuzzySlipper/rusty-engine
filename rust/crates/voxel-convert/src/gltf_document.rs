@@ -50,17 +50,29 @@ pub fn parse_gltf_document(source: &[u8]) -> Result<ParsedGltf<'_>, gltf::Error>
     }
 }
 
-/// Decodes a document without validating it: runtime content is trusted, and
-/// what the import tools admit was validated there.
+/// Decodes a `.gltf` JSON or binary GLB document without validating it, the
+/// form told by its first bytes: for the import tools, which take either.
 pub fn decode_gltf_document(source: &[u8]) -> Result<ParsedGltf<'_>, gltf::Error> {
-    let (json, blob) = if source.starts_with(b"glTF") {
-        let glb = gltf::binary::Glb::from_slice(source)?;
-        (gltf::json::Root::from_slice(&glb.json)?, glb.bin)
-    } else {
-        (gltf::json::Root::from_slice(source)?, None)
-    };
+    if source.starts_with(b"glTF") {
+        return decode_glb_document(source);
+    }
     Ok(ParsedGltf {
-        document: gltf::Document::from_json_without_validation(json),
-        blob,
+        document: gltf::Document::from_json_without_validation(gltf::json::Root::from_slice(
+            source,
+        )?),
+        blob: None,
+    })
+}
+
+/// Decodes a binary GLB document without validating it: runtime content is
+/// trusted, and the host admits GLBs only, declared by their `.glb`
+/// extension or the API that takes them.
+pub fn decode_glb_document(source: &[u8]) -> Result<ParsedGltf<'_>, gltf::Error> {
+    let glb = gltf::binary::Glb::from_slice(source)?;
+    Ok(ParsedGltf {
+        document: gltf::Document::from_json_without_validation(gltf::json::Root::from_slice(
+            &glb.json,
+        )?),
+        blob: glb.bin,
     })
 }

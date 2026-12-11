@@ -36,7 +36,9 @@ pub use animation::{
 };
 pub use convert::{convert_glb, ConversionReceipt, CONVERTER_ID, MAX_SURFACE_SAMPLE_WORK};
 pub use diagnostic::{ConversionDiagnostic, ConversionError};
-pub use gltf_document::{decode_gltf_document, parse_gltf_document, ParsedGltf};
+pub use gltf_document::{
+    decode_glb_document, decode_gltf_document, parse_gltf_document, ParsedGltf,
+};
 pub use import::{
     flatten_static_scene, import_static_glb, import_static_glb_scene,
     texture_coordinate_source_hash, ImportedMaterial, ImportedModelMesh, ImportedModelNode,
