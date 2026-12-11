@@ -115,15 +115,13 @@ Add runtime verification only for a concrete identified requirement.
    state. DOM UI observes Engine-supported UI/projection paths and emits
    semantic input; it does not become a second game implementation.
 
-Ghost plates and standalone microvoxel objects illustrate this boundary. C#
-selects a retained `Graphics` appearance source, placement, capture/configuration, and
-ordinary material bindings. The Engine performs the retained capture or voxel
-mesh projection, owns renderer resources and cleanup, and returns copied
-observation/readout facts. Ghost direction uses an Engine-selected hard snap
-among 1/4/8/16 captured sectors with optional hysteresis; a plate is a frozen
-source pose. A voxel object uses ordinary matte-capable materials and the
-generated greedy surface's axis-aligned face normals. Neither path asks a downstream product to supply a
-voxel shader, browser renderer, or TypeScript game implementation.
+Ghost plates illustrate this boundary. C# selects a retained `Graphics`
+appearance source, placement, capture/configuration, and ordinary material
+bindings. The Engine performs the retained capture, owns renderer resources and
+cleanup, and returns copied observation/readout facts. Ghost direction uses an
+Engine-selected hard snap among 1/4/8/16 captured sectors with optional
+hysteresis; a plate is a frozen source pose. The product supplies no shader,
+browser renderer, or TypeScript game implementation.
 
 The Engine fixtures exercise provider generation, ABI, lifecycle, and both
 loaders. They are not downstream product architecture or launch templates.

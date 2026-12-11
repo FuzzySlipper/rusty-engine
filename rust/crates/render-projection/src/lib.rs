@@ -10,7 +10,6 @@ mod retained;
 mod runtime_appearance;
 mod vegetation;
 mod voxel;
-mod voxel_object;
 mod voxel_scatter;
 mod water_surface;
 
@@ -22,7 +21,6 @@ pub use retained::*;
 pub use runtime_appearance::*;
 pub use vegetation::*;
 pub use voxel::*;
-pub use voxel_object::*;
 pub use voxel_scatter::{
     VoxelScatter, VoxelScatterError, VoxelScatterExclusion, VoxelScatterField, VoxelScatterReadout,
     MAX_SCATTER_DENSITY, SCATTER_HYSTERESIS,

@@ -99,11 +99,7 @@ fn engine_api(
         perception: crate::perception::api(perception_bridge),
         world_origin: crate::world_origin::api(spatial_bridge),
         voxel: crate::voxel::api(spatial_bridge),
-        voxel_content: crate::voxel_content::api_with_spatial(
-            voxel_content_bridge,
-            appearance_bridge,
-            spatial_bridge,
-        ),
+        voxel_content: crate::voxel_content::api_with_spatial(voxel_content_bridge, spatial_bridge),
         voxel_scene_presentation: crate::voxel_scene_presentation::api(
             voxel_scene_presentation_bridge,
             appearance_bridge,
@@ -391,7 +387,6 @@ struct ServiceCalls {
     camera_view: crate::camera_view::RuntimeCameraViewCall,
     renderer_settings: crate::renderer_settings::RuntimeRendererSettingsCall,
     ui: Vec<RuntimeUiProjectionEnvelope>,
-    voxel_content: crate::voxel_content::RuntimeVoxelContentCall,
     voxel_scene_presentation: crate::voxel_scene_presentation::RuntimeVoxelScenePresentationCall,
     heightfield: crate::heightfield::RuntimeHeightfieldCall,
     vegetation: crate::vegetation::RuntimeVegetationCall,
@@ -846,7 +841,6 @@ impl EngineServiceSet {
         self.camera_view.begin_call();
         self.renderer_settings.begin_call();
         self.ui.begin_call(ui_binding);
-        self.voxel_content.begin_call();
         self.voxel_scene_presentation.begin_call();
         self.heightfield.begin_call();
         self.vegetation.begin_call();
@@ -948,7 +942,6 @@ impl EngineServiceSet {
             camera_view: self.camera_view.take_staged_call()?,
             renderer_settings: self.renderer_settings.take_staged_call()?,
             ui: self.ui.finish_call(),
-            voxel_content: self.voxel_content.take_staged_call()?,
             voxel_scene_presentation: self.voxel_scene_presentation.take_staged_call()?,
             heightfield: self.heightfield.take_staged_call()?,
             vegetation: self.vegetation.take_staged_call()?,
@@ -961,7 +954,6 @@ impl EngineServiceSet {
         self.video.commit(calls.video);
         self.render_output.commit(calls.render_output);
         self.camera_view.commit(calls.camera_view);
-        self.voxel_content.commit_call(calls.voxel_content);
         self.voxel_scene_presentation
             .commit_call(calls.voxel_scene_presentation);
         self.heightfield.commit_call(calls.heightfield);
@@ -1331,7 +1323,6 @@ impl EngineServiceSet {
         };
         let mut frames = Vec::new();
         frames.extend(sky_frame);
-        frames.append(&mut call.voxel_content.frames);
         frames.append(&mut call.voxel_scene_presentation.frames);
         frames.append(&mut call.heightfield.frames);
         frames.append(&mut call.vegetation.frames);

@@ -77,7 +77,6 @@ class DependencyBoundaryTests(unittest.TestCase):
                 "render-model",
                 "render-projection",
                 "svc-mesh",
-                "voxel-object-runtime",
             ],
             [
                 ("engine-spatial", "core-ids", None, "core_ids"),
@@ -86,9 +85,7 @@ class DependencyBoundaryTests(unittest.TestCase):
                 ("render-projection", "entity-state", None, "entities"),
                 ("render-projection", "render-model", None, "model"),
                 ("render-projection", "svc-mesh", None, "meshing"),
-                ("render-projection", "voxel-object-runtime", None, "voxel_objects"),
                 ("svc-mesh", "core-ids", None, "ids"),
-                ("voxel-object-runtime", "svc-mesh", None, "mesh_service"),
             ],
         )
         self.assertEqual(dependency_boundary_check.find_violations(metadata), [])

@@ -2030,7 +2030,6 @@ dependencies = [
  "tempfile",
  "voxel-annotation",
  "voxel-asset",
- "voxel-object-runtime",
  "windows-sys 0.61.2",
 ]
 
@@ -8574,7 +8573,6 @@ name = "render-projection"
 version = "0.1.0"
 dependencies = [
  "asset-catalog",
- "base64 0.22.1",
  "core-assets",
  "core-space",
  "engine-spatial",
@@ -8582,8 +8580,6 @@ dependencies = [
  "serde",
  "serde_json",
  "svc-mesh",
- "voxel-asset",
- "voxel-object-runtime",
 ]
 
 [[package]]
@@ -12891,17 +12887,6 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2 0.10.9",
- "voxel-asset",
-]
-
-[[package]]
-name = "voxel-object-runtime"
-version = "0.1.0"
-dependencies = [
- "core-assets",
- "serde",
- "serde_json",
- "svc-mesh",
  "voxel-asset",
 ]
 

@@ -39,7 +39,7 @@ for a synchronous transaction; preparing and starting the worker for a
 deferred one), with `MeshMicroseconds` summed over chunks.
 `VoxelScenePresentation.RefreshScene` then republishes only the chunks changed
 since the last projection, and builds no mesh
-([scene presentation](csharp-lifecycle.md#microvoxel-objects)); its readout reports the chunks
+([scene presentation](csharp-lifecycle.md#voxel-scene-presentation)); its readout reports the chunks
 it compared, the meshes it sent, the time it took and the part of it spent
 placing scatters. Coarse level-of-detail meshes are built off the update
 ([distance level of detail](smooth-voxel-surfaces.md#distance-level-of-detail)).

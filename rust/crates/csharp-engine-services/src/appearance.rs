@@ -2998,14 +2998,14 @@ impl RuntimeAppearanceBridge {
         let id = state.materials.get(&material.value).ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_VOXEL_PRESENTATION_MATERIAL",
-                "voxel-object material handle is not live",
+                "voxel material handle is not live",
             )
         })?;
         let resources = state.projector.resources();
         let material = resources.materials.get(id).cloned().ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_VOXEL_PRESENTATION_MATERIAL",
-                "voxel-object material descriptor is not retained",
+                "voxel material descriptor is not retained",
             )
         })?;
         let textures = material
@@ -3129,14 +3129,6 @@ impl RuntimeAppearanceBridge {
             }
         }
         Ok(id)
-    }
-
-    pub(crate) fn voxel_material_descriptor(
-        &mut self,
-        material: NativeMaterialHandle,
-    ) -> Result<RenderMaterialDescriptor, CsharpEngineServicesError> {
-        self.voxel_material_projection(material)
-            .map(|(material, _, _)| material)
     }
 
     pub(crate) fn staged_mut(

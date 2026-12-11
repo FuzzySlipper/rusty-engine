@@ -848,22 +848,7 @@ reports them. The capture freezes the source Appearance pose, so this is a
 bounded presentation mechanism rather than live animation or a second
 renderer.
 
-### Microvoxel objects
-
-`IEngineContext.VoxelContent.LoadObjectFromContent` is the direct small-object
-path. It loads one voxel-object artifact from product content. Read the
-copied object facts, bind every admitted palette slot to an ordinary
-`Appearance` material (roughness 1 is a suitable matte starting point), and
-call `ProjectObject` to obtain a retained `VoxelObjectPresentation`. Use the
-generated update operation for frame, transform, and visibility changes, then
-dispose the presentation and object handles normally.
-
-The default object mesh is a greedy voxel surface with axis-aligned face
-normals. This route uses ordinary Engine materials and retained mesh resources;
-it needs no voxel-specific shaders or product rendering code. It remains
-bounded by dimension, voxel, frame, mesh, and material limits, and it
-is not a general scene import path. Unsupported source or presentation needs
-are an upstream Engine task and a valid stopping point.
+### Voxel scene presentation
 
 `VoxelScenePresentation` projects the canonical `Spatial` session voxel scene
 through the Engine renderer. Bind every currently used scene material slot to
