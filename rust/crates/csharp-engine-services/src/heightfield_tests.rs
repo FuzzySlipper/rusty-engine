@@ -18,13 +18,25 @@ fn binding() -> RuntimeUiRuntimeBinding {
 }
 
 fn services() -> EngineServiceSet {
+    services_with(RuntimeDiagnosticsSink::new(Default::default()).unwrap())
+}
+
+fn services_with(sink: RuntimeDiagnosticsSink) -> EngineServiceSet {
     EngineServiceSet::new(
         parse_runtime_appearance_catalog(None).expect("default catalog"),
         BTreeMap::new(),
         None,
-        RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
+        sink,
     )
     .expect("service set")
+}
+
+fn material_in_use_warnings(sink: &RuntimeDiagnosticsSink) -> usize {
+    sink.snapshot()
+        .events
+        .iter()
+        .filter(|event| event.code() == "CSHARP_MATERIAL_IN_USE")
+        .count()
 }
 
 fn ground(x: f64, z: f64) -> f32 {
@@ -415,14 +427,8 @@ fn a_heightfield_asks_for_its_tiles_meshes_them_as_the_call_ends_and_draws_its_r
     assert!((hit.height - f64::from(ground(40.25, -5.5))).abs() < 1.0);
     assert!((f64::from(hit.distance) - (50.0 - hit.height)).abs() < 1e-3);
 
-    // The material is held while the heightfield lives.
+    // The heightfield goes, then its material.
     let graphics = &api.graphics;
-    let mut receipt = empty_receipt();
-    assert_eq!(
-        unsafe { (graphics.destroy_material)(graphics.context, ground_material, &mut receipt) },
-        0
-    );
-    assert_eq!(receipt_codes(&receipt), ["CSHARP_MATERIAL_IN_USE"]);
     let terrain = &api.heightfield;
     assert_eq!(
         unsafe { (terrain.destroy)(terrain.context, heightfield, std::ptr::null_mut()) },
@@ -844,7 +850,8 @@ fn commit_water(
 
 #[test]
 fn a_water_channel_draws_beside_its_tiles_unshadowed_and_survives_packing() {
-    let mut services = services();
+    let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+    let mut services = services_with(sink.clone());
     services.begin_call(binding());
     let api = services.api();
     let ground_material = material(&api);
@@ -957,15 +964,18 @@ fn a_water_channel_draws_beside_its_tiles_unshadowed_and_survives_packing() {
         Err(vec!["CSHARP_HEIGHTFIELD".to_owned()])
     );
 
-    // The water material is held while the heightfield lives, and its tiles
-    // go with it.
+    // The ground material released under the heightfield goes, with a
+    // warning. Destroying the heightfield then lets go of every material it
+    // held, the released one included, so the water material releases with
+    // no warning; the water tiles go with the heightfield.
     let graphics = &api.graphics;
-    let mut receipt = empty_receipt();
     assert_eq!(
-        unsafe { (graphics.destroy_material)(graphics.context, water, &mut receipt) },
-        0
+        unsafe {
+            (graphics.destroy_material)(graphics.context, ground_material, std::ptr::null_mut())
+        },
+        ABI_OK
     );
-    assert_eq!(receipt_codes(&receipt), ["CSHARP_MATERIAL_IN_USE"]);
+    assert_eq!(material_in_use_warnings(&sink), 1);
     assert_eq!(
         unsafe { (terrain.destroy)(terrain.context, heightfield, std::ptr::null_mut()) },
         ABI_OK
@@ -973,6 +983,11 @@ fn a_water_channel_draws_beside_its_tiles_unshadowed_and_survives_packing() {
     assert_eq!(
         unsafe { (graphics.destroy_material)(graphics.context, water, std::ptr::null_mut()) },
         ABI_OK
+    );
+    assert_eq!(
+        material_in_use_warnings(&sink),
+        1,
+        "nothing holds the water material"
     );
     let destroyed = ops(&mut services);
     let released = destroyed
@@ -986,6 +1001,10 @@ fn a_water_channel_draws_beside_its_tiles_unshadowed_and_survives_packing() {
     // A heightfield made without water refuses water heights.
     services.begin_call(binding());
     let api = services.api();
+    let materials = [NativeHeightfieldMaterial {
+        index: 0,
+        material: material(&api),
+    }];
     let terrain = &api.heightfield;
     let mut dry = NativeHeightfieldHandle::default();
     assert_eq!(

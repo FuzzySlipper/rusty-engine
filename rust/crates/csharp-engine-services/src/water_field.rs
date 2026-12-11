@@ -587,7 +587,7 @@ impl RuntimeWaterFieldBridge {
         self.early.extend(removals.early);
         push_frame(&mut self.frames, removals.late)?;
         self.appearance_mut()?
-            .hold_for_engine_surface(material, false)?;
+            .release_for_engine_surface(material)?;
         Ok(())
     }
 
@@ -740,9 +740,9 @@ impl RuntimeWaterFieldBridge {
             request.drawn_depth
         };
         let appearance = self.appearance_mut()?;
-        let material_id = appearance.hold_for_engine_surface(request.material.value, true)?;
+        let material_id = appearance.hold_for_engine_surface(request.material.value)?;
         if let Some(material) = previous {
-            appearance.hold_for_engine_surface(material, false)?;
+            appearance.release_for_engine_surface(material)?;
         }
         let field = self.field_mut(request.field)?;
         let kept_layer = field

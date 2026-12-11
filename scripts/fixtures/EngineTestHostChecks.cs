@@ -362,9 +362,10 @@ internal static class EngineTestHostChecks
             HeightfieldReadout readout = engine.Heightfield.Read(channel);
             Require(readout.Settled && readout.WaterTiles > 0 && readout.WaterTiles < readout.DrawnTiles,
                 $"The pond's water drew over {readout.WaterTiles} of {readout.DrawnTiles} tiles.");
-            ExpectRefusal(water.Dispose, "CSHARP_MATERIAL_IN_USE");
-            channel.Dispose();
+            // Released under the heightfield, the water material goes; the
+            // heightfield still lets go of every material when it is disposed.
             water.Dispose();
+            channel.Dispose();
             ground.Dispose();
         });
     }

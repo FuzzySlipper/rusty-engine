@@ -449,6 +449,8 @@ remain:
   calls then refuse with `CSHARP_SPRITE_ATLAS_HANDLE`, and their playbacks
   stop advancing;
 - a generated mesh's appearances draw nothing for it;
+- a material's appearances, meshes, heightfields and water fields draw the
+  lit fallback for it;
 - a parts rig's appearances hold their last pose, and their play and drive
   calls refuse with `CSHARP_PARTS_RIG_RELEASED`;
 - an animation graph's controllers keep running; reading a controller back
@@ -461,8 +463,8 @@ remain:
   and set their levels; playing the clip anew refuses.
 
 Releasing an animation instance a controller drives, an appearance the
-published scene shows, a material in use, or a texture the sky uses is still
-refused with its `*_IN_USE` code.
+published scene shows, or a texture the sky uses is still refused with its
+`*_IN_USE` code.
 
 Changing an appearance in place, such as its
 materials or sprite frame, updates the objects showing it without republishing
@@ -691,7 +693,7 @@ being cut drops its parts when the cut ends. See the
 
 Remove appearances from the published set before disposing them, then
 dispose their mesh resource. Dispose bound materials after their resources and
-appearances. The Engine releases unused mesh definitions and GPU geometry.
+appearances; one disposed earlier draws the lit fallback until they go. The Engine releases unused mesh definitions and GPU geometry.
 See the [procedural mesh fixture](../fixtures/csharp-mesh-composition) for a
 C# shockwave composed from these primitives.
 

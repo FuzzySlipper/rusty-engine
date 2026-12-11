@@ -3176,12 +3176,11 @@ impl RuntimeAppearanceBridge {
     }
 
     /// Count an Engine-drawn surface (a heightfield, a water field) drawing
-    /// with `material` (or one fewer), and return its catalog id: a material
-    /// such a surface draws with is not disposed under it.
+    /// with `material`, and return its catalog id. A material released under
+    /// it warns, and the surface draws the lit fallback.
     pub(crate) fn hold_for_engine_surface(
         &mut self,
         material: u64,
-        held: bool,
     ) -> Result<String, CsharpEngineServicesError> {
         let staged = self.staged_mut()?;
         let id = staged
@@ -3194,22 +3193,27 @@ impl RuntimeAppearanceBridge {
                     "a heightfield's or water field's material must be live",
                 )
             })?;
-        if held {
-            // The surface's meshes name the material, defined with the
-            // catalog's pending changes, which publish with this call even
-            // when no snapshot does.
-            staged.reconcile_resources = true;
-        }
-        let holds = &mut staged.state.engine_surface_materials;
-        if held {
-            *holds.entry(material).or_default() += 1;
-        } else if let Some(count) = holds.get_mut(&material) {
-            *count -= 1;
-            if *count == 0 {
-                holds.remove(&material);
-            }
-        }
+        // The surface's meshes name the material, defined with the catalog's
+        // pending changes, which publish with this call even when no snapshot
+        // does.
+        staged.reconcile_resources = true;
+        count_user(&mut staged.state.engine_surface_materials, material, true);
         Ok(id)
+    }
+
+    /// A heightfield or water field no longer draws with `material`. It
+    /// looks nothing up, so a surface lets go of a material that was already
+    /// released.
+    pub(crate) fn release_for_engine_surface(
+        &mut self,
+        material: u64,
+    ) -> Result<(), CsharpEngineServicesError> {
+        count_user(
+            &mut self.staged_mut()?.state.engine_surface_materials,
+            material,
+            false,
+        );
+        Ok(())
     }
 
     pub(crate) fn staged_mut(
@@ -4342,27 +4346,34 @@ impl RuntimeAppearanceBridge {
         &mut self,
         material: NativeMaterialHandle,
     ) -> Result<(), CsharpEngineServicesError> {
+        let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
         let Some(id) = staged.state.materials.remove(&material.value) else {
             // A successful replacement turns the prior generated owner into a
             // tombstone. Its later IDisposable release is normal teardown.
             return Ok(());
         };
-        if staged
-            .state
-            .material_appearances
-            .contains_key(&material.value)
-            || staged.state.generated_meshes.uses_material(material.value)
-            || staged
-                .state
-                .engine_surface_materials
-                .contains_key(&material.value)
-        {
-            staged.state.materials.insert(material.value, id);
-            return Err(CsharpEngineServicesError::new(
+        // What still names it draws the lit fallback (af8d922fc): slots and
+        // surfaces name the catalog id, and a surface lets go of it without a
+        // lookup (`release_for_engine_surface`). Material handles are never
+        // reused (`next_material`).
+        let state = &staged.state;
+        let appearances = state.material_appearances.get(&material.value).copied();
+        let surfaces = state.engine_surface_materials.get(&material.value).copied();
+        let meshes = state.generated_meshes.uses_material(material.value);
+        if appearances.is_some() || surfaces.is_some() || meshes {
+            warn_released_in_use(
+                sink.as_ref(),
+                "appearance",
                 "CSHARP_MATERIAL_IN_USE",
-                "dispose appearances, mesh resources, heightfields and water field surfaces using this material before disposing the material",
-            ));
+                format!(
+                    "material `{id}` is released while {} appearance(s), {} heightfield or water \
+                     surface(s){} still draw with it; they draw the lit fallback",
+                    appearances.unwrap_or(0),
+                    surfaces.unwrap_or(0),
+                    if meshes { " and generated meshes" } else { "" },
+                ),
+            );
         }
         let resources = staged.state.projector.resources_mut();
         resources.materials.remove(&id);
@@ -13195,8 +13206,13 @@ pub(super) mod tests {
             .destroy_material(first)
             .expect("the replaced binding is not held");
         assert_eq!(
-            bridge.destroy_material(last).unwrap_err().code(),
-            "CSHARP_MATERIAL_IN_USE"
+            bridge
+                .staged_ref()
+                .unwrap()
+                .state
+                .material_appearances
+                .get(&last.value),
+            Some(&1)
         );
         unsafe {
             bridge.update_static_mesh_materials(&NativeStaticMeshMaterialUpdateRequest {
@@ -13517,7 +13533,12 @@ pub(super) mod tests {
         assert_eq!(readout.part_count, 1);
         bridge.destroy_mesh_resource(resource).unwrap();
         assert!(
-            bridge.destroy_material(material).is_err(),
+            bridge
+                .staged_ref()
+                .unwrap()
+                .state
+                .generated_meshes
+                .uses_material(material.value),
             "prepared parts retain materials without the source"
         );
         let part_request = NativeMeshPartitionPartRequest {
@@ -13550,7 +13571,12 @@ pub(super) mod tests {
             ABI_OK
         );
         assert!(
-            bridge.destroy_material(material).is_err(),
+            bridge
+                .staged_ref()
+                .unwrap()
+                .state
+                .generated_meshes
+                .uses_material(material.value),
             "taken mesh retains its material independently"
         );
         let appearance = bridge.create_mesh_appearance(part).unwrap();
@@ -13911,7 +13937,12 @@ pub(super) mod tests {
         );
         assert_eq!(take_part(&mut bridge, failing, 0), 0);
         // The failed partition still holds its material until destroyed.
-        assert!(bridge.destroy_material(material).is_err());
+        assert!(bridge
+            .staged_ref()
+            .unwrap()
+            .state
+            .generated_meshes
+            .uses_material(material.value));
         let context = (&mut bridge as *mut RuntimeAppearanceBridge).cast();
         assert_eq!(
             unsafe {
@@ -14055,7 +14086,12 @@ pub(super) mod tests {
         assert_eq!(colors[0].r, 0.25);
         assert_eq!(indices[1], 99);
         let appearance = bridge.create_mesh_appearance(resource).unwrap();
-        assert!(bridge.destroy_material(material).is_err());
+        assert!(bridge
+            .staged_ref()
+            .unwrap()
+            .state
+            .generated_meshes
+            .uses_material(material.value));
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
         let call = bridge.take_staged_call();
@@ -17713,12 +17749,14 @@ fn shade(surface: Surface) -> vec4<f32> {
             .code(),
             "CSHARP_ANIMATED_MESH_SLOT"
         );
-        assert_eq!(
+        assert!(
             bridge
-                .destroy_material(material)
-                .expect_err("bound material remains live")
-                .code(),
-            "CSHARP_MATERIAL_IN_USE"
+                .staged_ref()
+                .unwrap()
+                .state
+                .material_appearances
+                .contains_key(&material.value),
+            "the bound material is counted"
         );
 
         unsafe {

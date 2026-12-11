@@ -92,8 +92,9 @@ angle, UV scale, default material, and optional ordered material regions:
 Create an appearance with `engine.Graphics.CreateMeshAppearance(mesh)` and
 publish it as an ordinary appearance fact. A mesh may have
 multiple appearances. A mesh disposed before its appearances draws nothing
-for them, with a `CSHARP_MESH_IN_USE` warning. Materials are released only
-after meshes using them have been. The field may be disposed as
+for them, with a `CSHARP_MESH_IN_USE` warning. A material disposed before
+the meshes using it draws the lit fallback, with a `CSHARP_MATERIAL_IN_USE`
+warning. The field may be disposed as
 soon as generation completes: the mesh owns its copied result. Generate a new
 mesh for explicit whole-region replacement.
 

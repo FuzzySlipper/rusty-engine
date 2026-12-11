@@ -496,16 +496,15 @@ fn a_presented_field_draws_its_wet_cells_and_holds_its_material() {
     )));
     assert!(valley.read().drawn_cells > 0);
 
-    // The material is held while the surface draws with it.
+    // Released while the surface draws with it, the material goes; the
+    // surface draws the lit fallback and still lets go of it when destroyed.
     valley.services.begin_call(binding());
     let api = valley.services.api();
     let graphics = &api.graphics;
-    let mut receipt = empty_receipt();
     assert_eq!(
-        unsafe { (graphics.destroy_material)(graphics.context, material, &mut receipt) },
-        0
+        unsafe { (graphics.destroy_material)(graphics.context, material, std::ptr::null_mut()) },
+        ABI_OK
     );
-    assert_eq!(receipt_codes(&receipt), ["CSHARP_MATERIAL_IN_USE"]);
     let water = &api.water_field;
     assert_eq!(
         unsafe { (water.destroy)(water.context, valley.field, std::ptr::null_mut()) },
@@ -524,7 +523,7 @@ fn a_presented_field_draws_its_wet_cells_and_holds_its_material() {
             .any(|op| matches!(op, RenderDiff::ReleaseStaticMesh { .. })),
         _ => false,
     });
-    assert!(removed, "the surface goes ahead of the material's release");
+    assert!(removed, "the surface's meshes go with the field");
 }
 
 #[test]

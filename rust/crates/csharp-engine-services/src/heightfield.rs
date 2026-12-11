@@ -261,7 +261,7 @@ impl RuntimeHeightfieldBridge {
             .chain((water_material != 0).then_some((None, water_material)));
         let mut water = None;
         for (index, material) in held {
-            match appearance.hold_for_engine_surface(material, true) {
+            match appearance.hold_for_engine_surface(material) {
                 Ok(id) => match index {
                     Some(index) => {
                         materials.insert(index, (material, id));
@@ -270,7 +270,7 @@ impl RuntimeHeightfieldBridge {
                 },
                 Err(error) => {
                     for (handle, _) in materials.values() {
-                        let _ = appearance.hold_for_engine_surface(*handle, false);
+                        let _ = appearance.release_for_engine_surface(*handle);
                     }
                     return Err(error);
                 }
@@ -324,7 +324,7 @@ impl RuntimeHeightfieldBridge {
         push_frame(&mut staged.frames, removals.late)?;
         let appearance = self.appearance_mut()?;
         for (material, _) in retained.materials.values().chain(&retained.water) {
-            appearance.hold_for_engine_surface(*material, false)?;
+            appearance.release_for_engine_surface(*material)?;
         }
         Ok(())
     }
