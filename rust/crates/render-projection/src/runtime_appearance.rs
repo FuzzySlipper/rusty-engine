@@ -143,6 +143,39 @@ pub struct RuntimeAppearanceProjector {
     /// Names projections made that it does not hold, since the caller last
     /// took them.
     missing: Vec<MissingReference>,
+    /// Objects whose last fact named an appearance the catalog does not
+    /// hold, and that appearance: noted once, not at every republish.
+    left_out: BTreeMap<u64, String>,
+    /// Per appearance, the names its objects were last noted missing: noted
+    /// again only when that set changes, not at each change of the
+    /// appearance's values.
+    noted: BTreeMap<String, BTreeSet<String>>,
+    /// How to put `left_out` and `noted` back if the projection in progress
+    /// is refused: the entries it changed, as they were.
+    undo: Vec<Undo>,
+}
+
+/// One entry of `left_out` or `noted` as it was before a change set it.
+#[derive(Debug, Clone)]
+enum Undo {
+    LeftOut(u64, Option<String>),
+    Noted(String, Option<BTreeSet<String>>),
+}
+
+fn set_left_out(
+    left_out: &mut BTreeMap<u64, String>,
+    undo: &mut Vec<Undo>,
+    object: u64,
+    appearance: Option<&str>,
+) {
+    let previous = match appearance {
+        Some(appearance) => left_out.insert(object, appearance.to_owned()),
+        None => match left_out.remove(&object) {
+            Some(previous) => Some(previous),
+            None => return,
+        },
+    };
+    undo.push(Undo::LeftOut(object, previous));
 }
 
 impl RuntimeAppearanceProjector {
@@ -161,6 +194,9 @@ impl RuntimeAppearanceProjector {
             dirty_appearances: BTreeSet::new(),
             created: BTreeSet::new(),
             missing: Vec::new(),
+            left_out: BTreeMap::new(),
+            noted: BTreeMap::new(),
+            undo: Vec::new(),
         }
     }
 
@@ -175,8 +211,10 @@ impl RuntimeAppearanceProjector {
         self.catalog.appearances.insert(identity, appearance)
     }
 
-    /// Removes one appearance. The caller removes its objects first.
+    /// Removes one appearance. Objects still showing it keep what they
+    /// showed; a later fact naming it is noted as an unknown appearance.
     pub fn remove_appearance(&mut self, identity: &str) -> Option<Appearance> {
+        self.noted.remove(identity);
         self.catalog.appearances.remove(identity)
     }
 
@@ -192,9 +230,9 @@ impl RuntimeAppearanceProjector {
         Some(appearance)
     }
 
-    /// Whether any retained object shows this appearance.
-    pub fn appearance_in_use(&self, identity: &str) -> bool {
-        self.users.contains_key(identity)
+    /// How many retained objects show this appearance.
+    pub fn appearance_users(&self, identity: &str) -> usize {
+        self.users.get(identity).map_or(0, BTreeSet::len)
     }
 
     pub fn resources(&self) -> &AppearanceResources {
@@ -256,12 +294,14 @@ impl RuntimeAppearanceProjector {
         }
     }
 
-    /// Retained objects that `facts`, taken as the complete object set, omit.
+    /// Retained and left-out objects that `facts`, taken as the complete
+    /// object set, omit.
     fn omitted_objects(&self, facts: &[RuntimeAppearanceFact<'_>]) -> Vec<u64> {
         let mut present: Vec<u64> = facts.iter().map(|fact| fact.object_id).collect();
         present.sort_unstable();
         self.objects
             .keys()
+            .chain(self.left_out.keys())
             .copied()
             .filter(|id| present.binary_search(id).is_err())
             .collect()
@@ -330,6 +370,7 @@ impl RuntimeAppearanceProjector {
         light_removals: &[u64],
     ) -> Result<RenderFrameDiff, AppearanceProjectionError> {
         let noted = self.missing.len();
+        self.undo.clear();
         let update = self.resources_dirty.then(|| {
             update_resources(
                 &self.catalog.resources,
@@ -357,6 +398,22 @@ impl RuntimeAppearanceProjector {
                 }
                 // A refused projection drew nothing.
                 self.missing.truncate(noted);
+                for undo in self.undo.drain(..).rev() {
+                    match undo {
+                        Undo::LeftOut(object, Some(appearance)) => {
+                            self.left_out.insert(object, appearance);
+                        }
+                        Undo::LeftOut(object, None) => {
+                            self.left_out.remove(&object);
+                        }
+                        Undo::Noted(appearance, Some(names)) => {
+                            self.noted.insert(appearance, names);
+                        }
+                        Undo::Noted(appearance, None) => {
+                            self.noted.remove(&appearance);
+                        }
+                    }
+                }
                 Err(error)
             }
         }
@@ -388,8 +445,11 @@ impl RuntimeAppearanceProjector {
         for fact in facts {
             let id = fact.object_id;
             let Some(appearance) = self.catalog.appearances.get(fact.appearance) else {
-                // Left out: a retained object stays as it was.
-                changes.remove(&id);
+                // Left out: a new object is not created and a retained one
+                // stays as it was. A removal queued for it still goes ahead.
+                if matches!(changes.get(&id), Some(Change::Put(_))) {
+                    changes.remove(&id);
+                }
                 unknown.insert(id, fact.appearance);
                 continue;
             };
@@ -413,15 +473,69 @@ impl RuntimeAppearanceProjector {
             }
             changes.insert(id, Change::Put(next));
         }
-        self.missing
-            .extend(
-                unknown
-                    .into_iter()
-                    .map(|(object, appearance)| MissingReference::Appearance {
-                        object,
-                        appearance: appearance.to_owned(),
-                    }),
+        // An object whose last fact names a known appearance, or that is
+        // removed and not named again, is no longer left out.
+        if !self.left_out.is_empty() {
+            for id in facts
+                .iter()
+                .map(|fact| fact.object_id)
+                .chain(removals.iter().copied())
+            {
+                if !unknown.contains_key(&id) {
+                    set_left_out(&mut self.left_out, &mut self.undo, id, None);
+                }
+            }
+        }
+        // Noted when an object first names it, not at each republish.
+        for (object, appearance) in &unknown {
+            if matches!(changes.get(object), Some(Change::Remove)) {
+                set_left_out(&mut self.left_out, &mut self.undo, *object, None);
+                continue;
+            }
+            if self.left_out.get(object).map(String::as_str) == Some(*appearance) {
+                continue;
+            }
+            set_left_out(
+                &mut self.left_out,
+                &mut self.undo,
+                *object,
+                Some(appearance),
             );
+            self.missing.push(MissingReference::Appearance {
+                object: *object,
+                appearance: (*appearance).to_owned(),
+            });
+        }
+        // A new object left out takes the objects and lights it parents in
+        // this change with it, silently: its note covers them. A retained
+        // object given a left-out parent stays as it was.
+        let mut absent: BTreeSet<u64> = unknown
+            .keys()
+            .filter(|id| !objects.contains_key(id))
+            .copied()
+            .collect();
+        while !absent.is_empty() {
+            let following: Vec<u64> = changes
+                .iter()
+                .filter_map(|(id, change)| match change {
+                    Change::Put(next)
+                        if next.parent.is_some_and(|parent| absent.contains(&parent)) =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if following.is_empty() {
+                break;
+            }
+            for id in following {
+                changes.remove(&id);
+                if !objects.contains_key(&id) {
+                    absent.insert(id);
+                }
+            }
+        }
         for identity in &self.dirty_appearances {
             for id in self.users.get(identity).into_iter().flatten() {
                 if changes.contains_key(id) {
@@ -430,10 +544,13 @@ impl RuntimeAppearanceProjector {
                 let previous = &objects[id];
                 let Some(appearance) = self.catalog.appearances.get(identity) else {
                     // It keeps what it showed.
-                    self.missing.push(MissingReference::Appearance {
-                        object: *id,
-                        appearance: identity.clone(),
-                    });
+                    if self.left_out.get(id) != Some(identity) {
+                        set_left_out(&mut self.left_out, &mut self.undo, *id, Some(identity));
+                        self.missing.push(MissingReference::Appearance {
+                            object: *id,
+                            appearance: identity.clone(),
+                        });
+                    }
                     continue;
                 };
                 if *appearance != previous.appearance {
@@ -462,6 +579,13 @@ impl RuntimeAppearanceProjector {
         }
         for fact in light_facts {
             let id = fact.light_id;
+            if fact
+                .parent_object_id
+                .is_some_and(|parent| absent.contains(&parent))
+            {
+                // Its parent is left out: it waits with it.
+                continue;
+            }
             if self.lights.get(&id) != Some(fact) {
                 light_changes.insert(id, Change::Put(fact));
             } else {
@@ -495,12 +619,29 @@ impl RuntimeAppearanceProjector {
                             || previous.appearance != *next.appearance
                     });
                     if appearance_changed {
-                        note_appearance_references(
-                            id,
-                            next.appearance,
-                            resources,
-                            &mut self.missing,
-                        );
+                        // Noted once per appearance and set of missing names:
+                        // an appearance whose values change every update
+                        // does not note again each time.
+                        let mut found = Vec::new();
+                        note_appearance_references(id, next.appearance, resources, &mut found);
+                        let names: BTreeSet<String> = found
+                            .iter()
+                            .map(|missing| missing.name().to_owned())
+                            .collect();
+                        let same = match self.noted.get(next.appearance_id) {
+                            Some(noted) => *noted == names,
+                            None => names.is_empty(),
+                        };
+                        if !same {
+                            let key = next.appearance_id.to_owned();
+                            let previous = if names.is_empty() {
+                                self.noted.remove(&key)
+                            } else {
+                                self.noted.insert(key.clone(), names)
+                            };
+                            self.undo.push(Undo::Noted(key, previous));
+                            self.missing.extend(found);
+                        }
                     }
                     if let Some(parent) = next.parent {
                         if next_parent(parent).is_none() {
@@ -1001,11 +1142,11 @@ mod tests {
     use render_model::{
         AnimatedMeshAsset, AnimatedMeshRuntimeFormat, AnimationBindRestConvention,
         AnimationClipDescriptor, AnimationRigJoint, AnimationRigSignature, AnimationRootConvention,
-        Geometry, LightShadowIntent, Material, MaterialUvStrategy, MeshAttribute,
-        MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor, MeshBufferLayout,
-        MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
-        MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, RenderMaterialDescriptor,
-        StaticMeshAsset,
+        Geometry, LightShadowIntent, Material, MaterialInstanceParameters, MaterialUvStrategy,
+        MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
+        MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth,
+        MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance,
+        RenderMaterialDescriptor, StaticMeshAsset,
     };
 
     use super::*;
@@ -1517,6 +1658,152 @@ mod tests {
         );
     }
 
+    /// A product republishing a fact that names an unknown appearance is
+    /// told once, until the object names a known one or goes; a removal
+    /// named with such a fact still removes the object.
+    #[test]
+    fn an_unknown_appearance_is_noted_once_and_a_removal_named_with_it_goes_ahead() {
+        let mut projector = projector();
+        projector.apply(&[fact(1), fact(2)], &[]).unwrap();
+        let unknown = |id| RuntimeAppearanceFact {
+            appearance: "appearance/missing",
+            ..fact(id)
+        };
+        // Retained 1 keeps what it showed and new 3 is left out, each noted.
+        assert!(projector
+            .project(&[unknown(1), fact(2), unknown(3)])
+            .unwrap()
+            .is_empty());
+        assert_eq!(projector.take_missing_references().len(), 2);
+        assert!(projector
+            .project(&[unknown(1), fact(2), unknown(3)])
+            .unwrap()
+            .is_empty());
+        assert!(projector.take_missing_references().is_empty());
+        // A known fact ends the note; naming the unknown again notes again.
+        projector.apply(&[fact(1)], &[]).unwrap();
+        projector.apply(&[unknown(1)], &[]).unwrap();
+        assert_eq!(projector.take_missing_references().len(), 1);
+        // A complete set omitting the left-out 3 forgets it.
+        projector.project(&[unknown(1), fact(2)]).unwrap();
+        projector.apply(&[unknown(3)], &[]).unwrap();
+        assert_eq!(projector.take_missing_references().len(), 1);
+        // The removal goes ahead, unnoted.
+        let frame = projector.apply(&[unknown(2)], &[2]).unwrap();
+        assert_eq!(kinds(&frame), ["destroy"]);
+        assert!(projector.take_missing_references().is_empty());
+        assert_eq!(projector.object_appearance(2), None);
+    }
+
+    /// A new object left out takes what it parents in the same change with
+    /// it, under its one note, instead of refusing the change.
+    #[test]
+    fn a_left_out_parent_takes_its_children_and_lights_with_it() {
+        let mut projector = projector();
+        let unknown = RuntimeAppearanceFact {
+            appearance: "appearance/missing",
+            ..fact(1)
+        };
+        let child = RuntimeAppearanceFact {
+            parent_object_id: Some(1),
+            ..fact(2)
+        };
+        let grandchild = RuntimeAppearanceFact {
+            parent_object_id: Some(2),
+            ..fact(3)
+        };
+        let light = ambient_light(7, Some(2));
+        let frame = projector
+            .change_with_lights(
+                &[unknown, child, grandchild, fact(4)],
+                Some(&[]),
+                std::slice::from_ref(&light),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(kinds(&frame), ["create"]);
+        assert_eq!(projector.retained_lights(), 0);
+        assert_eq!(
+            projector.take_missing_references(),
+            [MissingReference::Appearance {
+                object: 1,
+                appearance: "appearance/missing".to_owned(),
+            }]
+        );
+        // Named with a known appearance, the parent brings them in.
+        projector
+            .change_with_lights(&[fact(1), child, grandchild], Some(&[]), &[light], &[])
+            .unwrap();
+        assert_eq!(projector.retained_objects(), 4);
+        assert_eq!(projector.retained_lights(), 1);
+        assert!(projector.take_missing_references().is_empty());
+    }
+
+    /// An appearance whose values change at every update notes what it
+    /// misses once, until that changes.
+    #[test]
+    fn a_missing_resource_is_noted_once_per_appearance() {
+        let mut projector = projector();
+        let ghost = |tint: f32| Appearance::StaticMesh {
+            asset: "mesh/absent".to_owned(),
+            material_overrides: Vec::new(),
+            material_parameters: BTreeMap::from([(
+                0,
+                MaterialInstanceParameters {
+                    base_color: None,
+                    texture_tint: [tint, 1.0, 1.0, 1.0],
+                    emission: None,
+                },
+            )]),
+            deformed: None,
+        };
+        projector.insert_appearance("appearance/ghost".to_owned(), ghost(1.0));
+        let shown = |id| RuntimeAppearanceFact {
+            appearance: "appearance/ghost",
+            ..fact(id)
+        };
+        projector.apply(&[shown(1), shown(2)], &[]).unwrap();
+        assert_eq!(projector.take_missing_references().len(), 1);
+        for step in 0..3 {
+            projector.insert_appearance(
+                "appearance/ghost".to_owned(),
+                ghost(0.5 - step as f32 * 0.1),
+            );
+            projector.apply(&[shown(1), shown(2)], &[]).unwrap();
+            assert!(projector.take_missing_references().is_empty());
+        }
+        // Defined, then gone again: noted again.
+        projector.insert_appearance(
+            "appearance/ghost".to_owned(),
+            Appearance::StaticMesh {
+                asset: "mesh/triangle".to_owned(),
+                material_overrides: Vec::new(),
+                material_parameters: BTreeMap::new(),
+                deformed: None,
+            },
+        );
+        projector.apply(&[shown(1)], &[]).unwrap();
+        projector.insert_appearance("appearance/ghost".to_owned(), ghost(1.0));
+        projector.apply(&[shown(1)], &[]).unwrap();
+        assert_eq!(projector.take_missing_references().len(), 1);
+    }
+
+    /// A known fact and then an unknown one for one object, in every change,
+    /// note once.
+    #[test]
+    fn a_known_then_unknown_fact_notes_once() {
+        let mut projector = projector();
+        projector.apply(&[fact(1)], &[]).unwrap();
+        let unknown = RuntimeAppearanceFact {
+            appearance: "appearance/missing",
+            ..fact(1)
+        };
+        for _ in 0..3 {
+            projector.apply(&[fact(1), unknown], &[]).unwrap();
+        }
+        assert_eq!(projector.take_missing_references().len(), 1);
+    }
+
     /// An object named twice takes its last fact, even one equal to the
     /// retained object, and a fact keeps an object its removal names.
     #[test]
@@ -1637,9 +1924,9 @@ mod tests {
             kinds(&projector.reconcile().unwrap()),
             ["destroy", "create-mesh"]
         );
-        assert!(projector.appearance_in_use(MESH));
+        assert_eq!(projector.appearance_users(MESH), 1);
         projector.apply(&[], &[2]).unwrap();
-        assert!(!projector.appearance_in_use(MESH));
+        assert_eq!(projector.appearance_users(MESH), 0);
     }
 
     #[test]

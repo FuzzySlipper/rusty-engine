@@ -1116,6 +1116,18 @@ pub enum MissingReference {
     Appearance { object: u64, appearance: String },
 }
 
+impl MissingReference {
+    /// The name it does not hold.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Texture { texture, .. } | Self::RemovedTexture { texture } => texture,
+            Self::Material { material, .. } | Self::RemovedMaterial { material } => material,
+            Self::Resource { asset, .. } => asset,
+            Self::Appearance { appearance, .. } => appearance,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
     StaticMesh,

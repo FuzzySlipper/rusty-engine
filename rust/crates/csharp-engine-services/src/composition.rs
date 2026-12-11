@@ -2411,7 +2411,7 @@ mod tests {
             0
         );
         assert_eq!(receipt_codes(&refusal), ["CSHARP_RENDERER_SETTINGS"]);
-        let mut call = services.finish_call().expect("refused call");
+        let mut call = services.finish_call().expect("released call");
         assert!(call.take_output().frames.is_empty());
     }
 
@@ -6634,7 +6634,6 @@ mod tests {
         };
 
         services.begin_call(binding());
-        assert_eq!(dispose(&services.api()), ["CSHARP_APPEARANCE_IN_USE"]);
         // The sky's texture releases under it, with a warning.
         let api = services.api();
         assert_eq!(
@@ -6647,7 +6646,7 @@ mod tests {
             },
             ABI_OK
         );
-        services.finish_call().expect("refused call");
+        services.finish_call().expect("released call");
 
         services.begin_shutdown_call(binding());
         services

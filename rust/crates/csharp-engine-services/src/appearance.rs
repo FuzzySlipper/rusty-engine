@@ -1499,6 +1499,10 @@ pub(crate) struct RuntimeAppearanceData {
     /// opens any (`NativeResourcePreparationReadout`).
     pub(crate) preparation_batch: u64,
     appearances: BTreeMap<u64, String>,
+    /// Appearances released while published objects showed them, with
+    /// their identity and value: what they draw stays held, joints and all,
+    /// until no object shows them (`release_unshown_appearances`).
+    shown_released: BTreeMap<u64, (String, Option<Appearance>)>,
     next_appearance: u64,
     pub(crate) generated_meshes: GeneratedMeshes,
     mesh_appearances: BTreeMap<u64, u64>,
@@ -2088,6 +2092,7 @@ impl RuntimeAppearanceBridge {
             sprite_playbacks_by_atlas: BTreeMap::new(),
             sprite_playbacks_by_appearance: BTreeMap::new(),
             scatter_appearances: BTreeMap::new(),
+            shown_released: BTreeMap::new(),
             engine_surface_materials: BTreeMap::new(),
             next_sprite_playback: 1,
             animated_appearances: BTreeMap::new(),
@@ -3890,7 +3895,7 @@ impl RuntimeAppearanceBridge {
         let staged = self.staged_mut()?;
         let handle = staged.state.next_appearance;
         staged.state.next_appearance = handle + 1;
-        let identity = format!("appearance/native-{handle}");
+        let identity = appearance_identity(handle);
         staged
             .state
             .projector
@@ -4418,16 +4423,26 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
-        if staged
+        // Released while the published scene shows it, its objects keep what
+        // they showed until a fact names another appearance or removes them.
+        let shown = staged
             .state
             .appearances
             .get(&appearance.value)
-            .is_some_and(|identity| staged.state.projector.appearance_in_use(identity))
-        {
-            return Err(CsharpEngineServicesError::new(
+            .map_or(0, |identity| {
+                staged.state.projector.appearance_users(identity)
+            });
+        if shown > 0 {
+            warn_released_in_use(
+                sink.as_ref(),
+                "appearance",
                 "CSHARP_APPEARANCE_IN_USE",
-                "publish a snapshot without this appearance before disposing or replacing it",
-            ));
+                format!(
+                    "appearance {} is released while {shown} published object(s) show it; \
+                     they keep what they showed until a fact names another appearance",
+                    appearance.value
+                ),
+            );
         }
         // Released while these still name it, they keep their own handles,
         // which no later appearance reuses: an animation instance's pose and
@@ -4488,15 +4503,7 @@ impl RuntimeAppearanceBridge {
             // then owner disposal is safe and has no renderer side channel.
             return Ok(());
         };
-        staged
-            .state
-            .release_held(Holder::Appearance, appearance.value);
-        staged
-            .state
-            .bind_appearance_materials(appearance.value, BTreeSet::new());
-        if let Some(resource) = staged.state.mesh_appearances.remove(&appearance.value) {
-            count_user(&mut staged.state.mesh_resource_appearances, resource, false);
-        }
+        // The handle is dead: what its own calls consult goes now.
         staged.state.animated_appearances.remove(&appearance.value);
         staged
             .state
@@ -4512,40 +4519,19 @@ impl RuntimeAppearanceBridge {
             }
         }
         let removed = staged.state.projector.remove_appearance(&identity);
-        // Inline/content static meshes and legacy sprites synthesize renderer
-        // catalog entries per appearance. Once the owner is gone those entries
-        // must not become invisible resource retainers. Other appearances
-        // added none, so their disposal leaves the catalog alone.
-        let suffix = appearance.value;
-        match removed {
-            Some(Appearance::StaticMesh { .. }) => {
-                // Its synthesized materials are its mesh's slot materials.
-                let resources = staged.state.projector.resources_mut();
-                if let Some(mesh) = resources
-                    .static_meshes
-                    .remove(&format!("mesh/native-{suffix}"))
-                {
-                    let materials = format!("material/native-{suffix}-");
-                    for slot in &mesh.material_slots {
-                        if slot.material.starts_with(&materials) {
-                            resources.materials.remove(&slot.material);
-                        }
-                    }
-                }
-            }
-            Some(Appearance::Sprite { sprite })
-                if sprite.asset == format!("sprite/native-{suffix}") =>
-            {
-                let resources = staged.state.projector.resources_mut();
-                resources
-                    .textures
-                    .remove(&format!("texture/native-{suffix}"));
-                resources.sprite_atlases.remove(&sprite.asset);
-            }
-            Some(Appearance::PartsRig { .. }) => {
-                staged.state.forget_parts_rig_appearance(appearance.value);
-            }
-            _ => {}
+        if let Some(Appearance::PartsRig { .. }) = removed {
+            staged.state.forget_parts_rig_appearance(appearance.value);
+        }
+        // What it draws stays defined while published objects show it, so
+        // they keep exactly what they showed, an animated mesh's joints
+        // included, until a fact names another appearance or removes them.
+        if shown > 0 {
+            staged
+                .state
+                .shown_released
+                .insert(appearance.value, (identity, removed));
+        } else {
+            release_appearance_holds(&mut staged.state, appearance.value, removed);
         }
         reap_retired_character_materials(&mut staged.state);
         release_unowned_internal_resources(&mut staged.state);
@@ -5467,7 +5453,7 @@ impl RuntimeAppearanceBridge {
         }
         let handle = state.next_appearance;
         state.next_appearance = handle + 1;
-        let identity = format!("appearance/native-{handle}");
+        let identity = appearance_identity(handle);
         state
             .projector
             .insert_appearance(identity.clone(), built.appearance);
@@ -8208,17 +8194,22 @@ impl RuntimeAppearanceBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let staged = self.staged_mut()?;
         let state: &mut RuntimeAppearanceData = &mut staged.state;
+        // A fact naming a released (or never made) appearance goes to the
+        // projector under the name that handle had, which it does not hold:
+        // a new object is left out, a retained one keeps what it showed, and
+        // the call warns once per object (`CSHARP_APPEARANCE_MISSING_REFERENCE`).
+        // Handles are never reused, so the name is never a later appearance's.
+        // One lookup per fact; the names of misses are made after.
+        let mut misses = Vec::new();
         let mut owned = Vec::with_capacity(facts.len());
-        for fact in facts {
-            let appearance = state
-                .appearances
-                .get(&fact.appearance.value)
-                .ok_or_else(|| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_APPEARANCE_HANDLE",
-                        "visual fact used an unknown appearance handle",
-                    )
-                })?;
+        for (index, fact) in facts.iter().enumerate() {
+            let appearance = match state.appearances.get(&fact.appearance.value) {
+                Some(identity) => identity.as_str(),
+                None => {
+                    misses.push(index);
+                    ""
+                }
+            };
             owned.push(RuntimeAppearanceFact {
                 object_id: fact.object_id,
                 parent_object_id: fact.has_parent_object.then_some(fact.parent_object_id),
@@ -8232,6 +8223,13 @@ impl RuntimeAppearanceBridge {
                 },
                 joint: attachments.get(&fact.object_id).copied(),
             });
+        }
+        let released: Vec<String> = misses
+            .iter()
+            .map(|index| appearance_identity(facts[*index].appearance.value))
+            .collect();
+        for (index, name) in misses.iter().zip(&released) {
+            owned[*index].appearance = name;
         }
         let fact_ids: BTreeSet<u64> = owned.iter().map(|fact| fact.object_id).collect();
         for child in attachments.keys() {
@@ -8306,11 +8304,21 @@ impl RuntimeAppearanceBridge {
             }
             error => CsharpEngineServicesError::new("CSHARP_VISUAL_SNAPSHOT", format!("{error:?}")),
         })?;
-        let pending = &mut staged.state.pending_lights;
+        // A light whose parent was left out (its fact named a released
+        // appearance) waits with it.
+        let state = &mut staged.state;
         for handle in shown {
-            pending.remove(&handle);
+            let parent = state.lights[&handle].parent_object_id;
+            if parent.is_none_or(|parent| state.projector.object_handle(parent).is_some()) {
+                state.pending_lights.remove(&handle);
+            }
         }
-        pending.extend(hidden);
+        state.pending_lights.extend(hidden);
+        if release_unshown_appearances(state) {
+            reap_retired_character_materials(state);
+            release_unowned_internal_resources(state);
+            staged.reconcile_resources = true;
+        }
         detach_retargeted_controllers(staged)?;
         push_extra_frame(staged, frame);
         self.flush_all_animations()?;
@@ -11030,6 +11038,71 @@ impl RuntimeAppearanceData {
 }
 
 /// The kind of live holder keeping a resource, for a refusal's message.
+/// Lets go of what a released appearance held: its resources, materials and
+/// mesh, and the catalog entries it synthesized itself. Inline/content
+/// static meshes and legacy sprites synthesize renderer catalog entries per
+/// appearance; once the owner is gone those entries must not become
+/// invisible resource retainers. Other appearances added none, so they
+/// leave the catalog alone.
+fn release_appearance_holds(
+    state: &mut RuntimeAppearanceState,
+    appearance: u64,
+    removed: Option<Appearance>,
+) {
+    state.release_held(Holder::Appearance, appearance);
+    state.bind_appearance_materials(appearance, BTreeSet::new());
+    if let Some(resource) = state.mesh_appearances.remove(&appearance) {
+        count_user(&mut state.mesh_resource_appearances, resource, false);
+    }
+    match removed {
+        Some(Appearance::StaticMesh { .. }) => {
+            // Its synthesized materials are its mesh's slot materials.
+            let resources = state.projector.resources_mut();
+            if let Some(mesh) = resources
+                .static_meshes
+                .remove(&format!("mesh/native-{appearance}"))
+            {
+                let materials = format!("material/native-{appearance}-");
+                for slot in &mesh.material_slots {
+                    if slot.material.starts_with(&materials) {
+                        resources.materials.remove(&slot.material);
+                    }
+                }
+            }
+        }
+        Some(Appearance::Sprite { sprite })
+            if sprite.asset == format!("sprite/native-{appearance}") =>
+        {
+            let resources = state.projector.resources_mut();
+            resources
+                .textures
+                .remove(&format!("texture/native-{appearance}"));
+            resources.sprite_atlases.remove(&sprite.asset);
+        }
+        _ => {}
+    }
+}
+
+/// Lets go of what each appearance released while shown held, once no
+/// published object shows it; whether any went. Empty in normal running.
+fn release_unshown_appearances(state: &mut RuntimeAppearanceState) -> bool {
+    if state.shown_released.is_empty() {
+        return false;
+    }
+    let unshown: Vec<u64> = state
+        .shown_released
+        .iter()
+        .filter(|(_, (identity, _))| state.projector.appearance_users(identity) == 0)
+        .map(|(appearance, _)| *appearance)
+        .collect();
+    for appearance in &unshown {
+        if let Some((_, removed)) = state.shown_released.remove(appearance) {
+            release_appearance_holds(state, *appearance, removed);
+        }
+    }
+    !unshown.is_empty()
+}
+
 fn resource_live_owner(state: &RuntimeAppearanceState, handle: u64) -> Option<&'static str> {
     if !state.render_resources.held(handle) {
         return None;
@@ -11117,6 +11190,11 @@ fn release_unowned_internal_resources(state: &mut RuntimeAppearanceState) -> boo
         released = true;
     }
     released
+}
+
+/// The projector's name for the appearance a handle makes.
+fn appearance_identity(handle: u64) -> String {
+    format!("appearance/native-{handle}")
 }
 
 /// A release that went ahead while something still used what it released.
@@ -12799,6 +12877,123 @@ pub(super) mod tests {
         assert!(world.snapshot().frame.ops.iter().any(|op| matches!(op, RenderDiff::SetParentJoint { joint: Some(joint), .. } if joint == "RightHand")));
     }
 
+    /// An animated body released while shown, with its GLB released after
+    /// it, stays defined for the objects that still show it: an attached
+    /// child keeps following its joint through moves and recreation, a
+    /// fresh world realizes the snapshot, and the mesh goes with the call
+    /// that stops showing it.
+    #[test]
+    fn a_released_body_keeps_its_mesh_for_attached_children_until_unshown() {
+        const BODY: &[u8] = include_bytes!(
+            "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
+        );
+        let mut bridge = RuntimeAppearanceBridge::new(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::from([("body.glb".to_owned(), crate::ContentBytes::from(BODY))]),
+        );
+        let text = |s: &'static str| NativeUtf8Slice {
+            bytes: s.as_ptr(),
+            len: s.len(),
+        };
+        let mut world = render_presentation::PresentationWorld::default();
+        fn finish(
+            bridge: &mut RuntimeAppearanceBridge,
+            world: &mut render_presentation::PresentationWorld,
+        ) -> Vec<RenderDiff> {
+            let call = bridge.take_staged_call();
+            let mut ops = Vec::new();
+            for output in &call.outputs {
+                if let RuntimeAppearanceCallOutput::Frame(frame) = output {
+                    ops.extend(frame.ops.iter().cloned());
+                    world.apply(frame.clone()).unwrap();
+                }
+            }
+            bridge.commit(call);
+            ops
+        }
+        bridge.begin_call();
+        let resource = bridge
+            .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
+                path: text("body.glb"),
+                deferred: false,
+            })
+            .unwrap();
+        let body = bridge
+            .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest { resource })
+            .unwrap();
+        let cube = bridge.create_primitive(primitive_request()).unwrap();
+        let mut root = appearance_fact(cube);
+        root.object_id = 6;
+        let mut body_fact = appearance_fact(body);
+        body_fact.has_parent_object = true;
+        body_fact.parent_object_id = 6;
+        let mut child = appearance_fact(cube);
+        child.object_id = 8;
+        child.has_parent_object = true;
+        child.parent_object_id = body_fact.object_id;
+        let attachments = [NativeMeshJointAttachment {
+            child_object_id: 8,
+            joint: text("RightHand"),
+        }];
+        let context = (&mut bridge as *mut RuntimeAppearanceBridge).cast();
+        let publish = |facts: &[NativeAppearanceFact]| {
+            let request = NativeAppearanceChangesRequest {
+                upserts: facts.as_ptr(),
+                upserts_len: facts.len(),
+                removals: std::ptr::null(),
+                removals_len: 0,
+                attachments: attachments.as_ptr(),
+                attachments_len: 1,
+            };
+            let mut receipt = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
+            assert_eq!(
+                unsafe { publish_appearance_changes(context, &request, &mut receipt) },
+                ABI_OK
+            );
+        };
+        publish(&[root, body_fact, child]);
+        finish(&mut bridge, &mut world);
+
+        // The body, then its GLB, released while it shows.
+        bridge.begin_call();
+        bridge.destroy_appearance(body).unwrap();
+        bridge.destroy_resource(resource).unwrap();
+        let ops = finish(&mut bridge, &mut world);
+        assert!(!ops
+            .iter()
+            .any(|op| matches!(op, RenderDiff::ReleaseAnimatedMesh { .. })));
+
+        // The child moves every update, and the root's layer changes, which
+        // recreates the body and its child under it.
+        for step in 1..=2 {
+            bridge.begin_call();
+            child.transform.translation.x = step as f32;
+            publish(&[child]);
+            finish(&mut bridge, &mut world);
+        }
+        bridge.begin_call();
+        root.layer = NativeRenderLayer::Backdrop;
+        unsafe { bridge.stage_snapshot([root, body_fact, child].as_ptr(), 3) }.unwrap();
+        let ops = finish(&mut bridge, &mut world);
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            RenderDiff::SetParentJoint { joint: Some(joint), .. } if joint == "RightHand"
+        )));
+        let mut fresh = render_presentation::PresentationWorld::default();
+        fresh
+            .apply(world.snapshot().frame)
+            .expect("a fresh world realizes the snapshot");
+
+        // Shown no more, the body lets go and the GLB goes with this call.
+        bridge.begin_call();
+        unsafe { bridge.stage_snapshot(&root, 1) }.unwrap();
+        let ops = finish(&mut bridge, &mut world);
+        assert!(ops
+            .iter()
+            .any(|op| matches!(op, RenderDiff::ReleaseAnimatedMesh { .. })));
+        assert!(bridge.resource(resource.value).is_err());
+    }
+
     #[test]
     fn large_object_ids_and_zero_rotations_publish_and_non_finite_transforms_are_refused() {
         let mut bridge =
@@ -14184,24 +14379,89 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn retained_appearance_must_leave_the_complete_snapshot_before_disposal_or_replacement() {
+    fn a_shown_appearance_released_keeps_its_object_and_a_republished_fact_warns_once() {
         let mut bridge =
             RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        let codes = |code: &str| {
+            sink.snapshot()
+                .events
+                .iter()
+                .filter(|event| event.code() == code)
+                .count()
+        };
+        let mut world = render_presentation::PresentationWorld::default();
+        let mut finish = |bridge: &mut RuntimeAppearanceBridge| {
+            let call = bridge.take_staged_call();
+            let mut ops = Vec::new();
+            for output in &call.outputs {
+                if let RuntimeAppearanceCallOutput::Frame(frame) = output {
+                    ops.extend(frame.ops.iter().cloned());
+                    world.apply(frame.clone()).unwrap();
+                }
+            }
+            bridge.commit(call);
+            ops
+        };
         bridge.begin_call();
         let appearance = bridge.create_primitive(primitive_request()).unwrap();
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let error = bridge.destroy_appearance(appearance).unwrap_err();
-        assert_eq!(error.code(), "CSHARP_APPEARANCE_IN_USE");
+        finish(&mut bridge);
 
+        // Released while shown: one warning, and the object stays.
+        bridge.begin_call();
+        bridge.destroy_appearance(appearance).unwrap();
+        assert_eq!(codes("CSHARP_APPEARANCE_IN_USE"), 1);
+        unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
+        let ops = finish(&mut bridge);
+        assert!(
+            !ops.iter()
+                .any(|op| matches!(op, RenderDiff::Destroy { .. })),
+            "{ops:?}"
+        );
+        assert_eq!(codes("CSHARP_APPEARANCE_MISSING_REFERENCE"), 1);
+        // Republished every update, the dead handle is not told again; a new
+        // object naming it is left out, and told once.
+        let fresh = NativeAppearanceFact {
+            object_id: 8,
+            ..fact
+        };
+        for _ in 0..2 {
+            bridge.begin_call();
+            unsafe { bridge.stage_snapshot([fact, fresh].as_ptr(), 2) }.unwrap();
+            let ops = finish(&mut bridge);
+            assert!(
+                !ops.iter().any(|op| matches!(op, RenderDiff::Create { .. })),
+                "{ops:?}"
+            );
+        }
+        assert_eq!(codes("CSHARP_APPEARANCE_MISSING_REFERENCE"), 2);
+        // Leaving the snapshot removes it.
+        bridge.begin_call();
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap();
+        let ops = finish(&mut bridge);
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, RenderDiff::Destroy { .. })),
+            "{ops:?}"
+        );
+
+        // Replacing a shown appearance goes ahead the same way.
+        bridge.begin_call();
+        let shown = bridge.create_primitive(primitive_request()).unwrap();
+        let fact = appearance_fact(shown);
+        unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
         let replacement = bridge
             .replace_primitive(NativePrimitiveAppearanceReplaceRequest {
-                appearance,
+                appearance: shown,
                 replacement: primitive_request(),
             })
             .unwrap();
-        assert_ne!(replacement.value, appearance.value);
+        assert_ne!(replacement.value, shown.value);
+        assert_eq!(codes("CSHARP_APPEARANCE_IN_USE"), 2);
+        finish(&mut bridge);
     }
 
     #[test]
@@ -14217,7 +14477,6 @@ pub(super) mod tests {
             .unwrap();
         let fact = appearance_fact(line);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        assert!(bridge.destroy_appearance(line).is_err());
         let staged = bridge.take_staged_call();
         assert!(matches!(
             staged.render_ops().as_slice(),
@@ -14576,6 +14835,46 @@ pub(super) mod tests {
         let staged = bridge.take_staged_call();
         assert_eq!(staged.state.projector.retained_lights(), 0);
         assert!(staged.state.lights.is_empty() && staged.state.pending_lights.is_empty());
+    }
+
+    /// A new object left out for naming a released appearance takes its
+    /// children and lights with it instead of refusing the snapshot; the
+    /// light waits and shows once the parent names a live appearance.
+    #[test]
+    fn a_left_out_parent_keeps_its_children_and_lights_waiting() {
+        let mut bridge =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        bridge.begin_call();
+        let released = bridge.create_primitive(primitive_request()).unwrap();
+        let live = bridge.create_primitive(primitive_request()).unwrap();
+        bridge.destroy_appearance(released).unwrap();
+        let light = bridge
+            .create_light(point_light_request(91, Some(7)))
+            .unwrap();
+        let parent = appearance_fact(released);
+        let mut child = appearance_fact(live);
+        child.object_id = 8;
+        child.has_parent_object = true;
+        child.parent_object_id = 7;
+        unsafe { bridge.stage_snapshot([parent, child].as_ptr(), 2) }
+            .expect("a left-out parent does not refuse the snapshot");
+        let staged = bridge.take_staged_call();
+        assert_eq!(staged.state.projector.retained_objects(), 0);
+        assert_eq!(staged.state.projector.retained_lights(), 0);
+        assert!(staged.state.pending_lights.contains(&light.value));
+        bridge.commit(staged);
+
+        bridge.begin_call();
+        let shown = NativeAppearanceFact {
+            appearance: live,
+            ..parent
+        };
+        unsafe { bridge.stage_snapshot([shown, child].as_ptr(), 2) }.unwrap();
+        let staged = bridge.take_staged_call();
+        assert_eq!(staged.state.projector.retained_objects(), 2);
+        assert_eq!(staged.state.projector.retained_lights(), 1);
+        assert!(staged.state.pending_lights.is_empty());
+        bridge.commit(staged);
     }
 
     #[test]

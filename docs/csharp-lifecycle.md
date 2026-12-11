@@ -436,7 +436,9 @@ one `CSHARP_APPEARANCE_MISSING_REFERENCE` warning:
   out and a retained one as it was.
 
 Names are looked up in the state after the whole change, so the order of
-definitions within a call does not matter. A Deferred texture or mesh counts
+definitions within a call does not matter. An appearance's missing names are
+noted once, and again only when what it misses changes, however often its
+values change. A Deferred texture or mesh counts
 as held from the call that opens it.
 
 Releasing something another Engine object still uses goes ahead, with one
@@ -462,10 +464,24 @@ remain:
 - an audio clip's retained voices keep playing, and updates still move them
   and set their levels; playing the clip anew refuses;
 - a sky panorama, moon, star or decal atlas texture goes from the sky in the
-  call that releases it, even while something else still holds it.
+  call that releases it, even while something else still holds it;
+- an appearance the published scene shows goes; its objects keep exactly
+  what they showed until a fact names another appearance or the snapshot
+  leaves them out. What it draws (its mesh or sprite, an animated mesh's
+  joints, its materials and textures) stays held until the call in which no
+  published object shows it. Meanwhile an animation instance on one of those
+  objects plays on, and a `once` clip still completes; once no object shows
+  it, the instance ends with its object, as for any object that leaves the
+  scene.
 
-Releasing an animation instance a controller drives, or an appearance the
-published scene shows, is still refused with its `*_IN_USE` code.
+A fact naming a released appearance is not refused. A new object is left
+out, with the objects and lights it parents in that change, a retained one
+keeps what it showed, and one `CSHARP_APPEARANCE_MISSING_REFERENCE` warning
+names the object and appearance. A product that republishes the same fact every update is told
+once, until the object names a live appearance or leaves the scene.
+
+Releasing an animation instance a controller drives is still refused with
+`CSHARP_ANIMATION_INSTANCE_IN_USE`.
 
 Changing an appearance in place, such as its
 materials or sprite frame, updates the objects showing it without republishing
@@ -693,7 +709,8 @@ being cut drops its parts when the cut ends. See the
 [level build fixture](../fixtures/csharp-level-build/README.md).
 
 Remove appearances from the published set before disposing them, then
-dispose their mesh resource. Dispose bound materials after their resources and
+dispose their mesh resource; one disposed while shown keeps its objects as
+they were, with a `CSHARP_APPEARANCE_IN_USE` warning. Dispose bound materials after their resources and
 appearances; one disposed earlier draws the lit fallback until they go. The Engine releases unused mesh definitions and GPU geometry.
 See the [procedural mesh fixture](../fixtures/csharp-mesh-composition) for a
 C# shockwave composed from these primitives.
