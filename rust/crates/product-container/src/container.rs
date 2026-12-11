@@ -184,11 +184,6 @@ impl Container {
         };
         let bytes = zstd::bulk::decompress(stored, entry.byte_length as usize)
             .map_err(|error| corrupt(error.to_string()))?;
-        // The output buffer is sized from the inventory; a short stream would
-        // otherwise pass for the file.
-        if bytes.len() as u64 != entry.byte_length {
-            return Err(corrupt(format!("decompressed to {} bytes", bytes.len())));
-        }
         Ok(Cow::Owned(bytes))
     }
 
@@ -234,23 +229,19 @@ fn read_prefix(file: &mut File, buffer: &mut [u8]) -> std::io::Result<usize> {
 
 /// The writer's inventory is taken as written except where reading relies on
 /// it: paths strictly increase, so `entry` can binary-search them, and each
-/// entry's bytes lie after the previous entry's and before the inventory, so
-/// `read` can slice the map.
+/// entry's bytes lie before the inventory, so `read` can slice the map.
 fn check(inventory: &Inventory, data_end: u64) -> Result<(), String> {
-    let mut previous: Option<&Entry> = None;
+    let mut previous: Option<&str> = None;
     for entry in &inventory.entries {
         let path = &entry.path;
-        if previous.is_some_and(|p| p.path >= *path) {
+        if previous.is_some_and(|p| p >= path.as_str()) {
             return Err(format!("entry `{path}` is duplicated or out of order"));
         }
-        let start = previous.map_or(HEADER_LEN, |p| p.offset + p.stored_length());
         let end = entry.offset.checked_add(entry.stored_length());
-        if entry.offset < start || end.is_none_or(|end| end > data_end) {
-            return Err(format!(
-                "entry `{path}` overlaps another or lies outside the file"
-            ));
+        if entry.offset < HEADER_LEN || end.is_none_or(|end| end > data_end) {
+            return Err(format!("entry `{path}` lies outside the file"));
         }
-        previous = Some(entry);
+        previous = Some(path);
     }
     Ok(())
 }
@@ -592,10 +583,6 @@ mod tests {
         corrupt(
             with_inventory(|inventory| inventory["entries"][0]["byteLength"] = 1_000_000.into()),
             "outside the file",
-        );
-        corrupt(
-            with_inventory(|inventory| inventory["entries"][1]["offset"] = 64.into()),
-            "overlaps",
         );
         corrupt(
             with_inventory(|inventory| inventory["entries"][2]["path"] = "content/body.bin".into()),

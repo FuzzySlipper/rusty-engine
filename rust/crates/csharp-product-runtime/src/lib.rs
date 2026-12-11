@@ -1058,14 +1058,18 @@ impl CsharpProductRuntime {
             appearance_catalog,
             bundles,
         } = content;
+        let path = |file: &ContentFile| {
+            std::str::from_utf8(&file.path)
+                .expect("collected product paths are UTF-8")
+                .to_owned()
+        };
         let content_resources = content
             .iter()
-            .map(|file| {
-                let path = std::str::from_utf8(&file.path)
-                    .expect("collected product paths are UTF-8")
-                    .to_owned();
-                (path, file.bytes.clone())
-            })
+            .map(|file| (path(file), file.bytes.clone()))
+            .collect();
+        let content_identities = content
+            .iter()
+            .filter_map(|file| Some((path(file), file.sha256?)))
             .collect();
         // The generated ABI stores raw context pointers. Boxing the whole
         // service set keeps every callback context at one stable address for
@@ -1078,6 +1082,7 @@ impl CsharpProductRuntime {
             config.direct_intents.clone(),
         )?);
         services.bind_content_bundles(bundles);
+        services.bind_content_identities(content_identities);
         if let Some(directory) = &config.installed_content {
             services.bind_installed_content(directory.clone());
         }
@@ -4674,6 +4679,8 @@ fn operation_name(operation: ProductHostOperationKind) -> &'static str {
 struct ContentFile {
     path: Vec<u8>,
     bytes: ContentBytes,
+    /// The SHA-256 a container entry already states, `None` for a loose file.
+    sha256: Option<[u8; 32]>,
 }
 
 /// Exact product content collected once before the native runtime and immutable
@@ -4719,6 +4726,10 @@ impl CsharpProductContent {
             .map(|(bytes, path)| ContentFile {
                 path: relative(path).into_bytes(),
                 bytes,
+                sha256: source
+                    .container()
+                    .and_then(|container| container.entry(path))
+                    .and_then(|entry| product_container::hex_digest(&entry.sha256)),
             })
             .collect::<Vec<_>>();
         let appearance_catalog = files

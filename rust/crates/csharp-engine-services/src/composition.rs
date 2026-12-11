@@ -429,6 +429,12 @@ impl EngineServiceSet {
         self.content.bind_bundles(bundles);
     }
 
+    /// Takes the SHA-256 the Product already holds for each named eager
+    /// content file, such as its container entry's, as that file's identity.
+    pub fn bind_content_identities(&mut self, digests: BTreeMap<String, [u8; 32]>) {
+        self.content.know_identities(digests);
+    }
+
     /// Binds the directory a relative `OpenContainer` path resolves in, the
     /// Product's installed-content directory. Without one, a relative path
     /// resolves in the process working directory.

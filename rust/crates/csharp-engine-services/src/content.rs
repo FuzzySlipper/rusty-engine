@@ -279,6 +279,16 @@ impl RuntimeContentBridge {
         self.installed = Some(directory);
     }
 
+    /// Takes the SHA-256 each named file already has, such as a container
+    /// entry's, as its identity, so the file is never hashed here.
+    pub(crate) fn know_identities(&mut self, digests: BTreeMap<String, [u8; 32]>) {
+        for (path, digest) in digests {
+            if let Some(content) = self.catalog.get_mut(&path) {
+                content.identity = ContentIdentity::known(sha256_words(&digest));
+            }
+        }
+    }
+
     fn read_bytes(&mut self, request: NativeContentReadBytesRequest) -> Option<NativeByteResult> {
         let content = self.references.get(&request.reference.value)?;
         let offset = usize::try_from(request.offset).ok()?;
