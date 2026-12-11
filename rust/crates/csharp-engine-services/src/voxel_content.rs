@@ -27,10 +27,7 @@ use voxel_object_runtime::{
 use crate::{
     appearance::RuntimeAppearanceBridge,
     composition::{borrowed_slice, borrowed_utf8, ABI_OK},
-    content::{ContentIdentity, RetainedContent, RuntimeContentBridge},
-    magica_vox::{
-        admit_magica_vox, MagicaVoxelAdmissionOptions, MagicaVoxelError, MagicaVoxelPaletteRow,
-    },
+    content::{RetainedContent, RuntimeContentBridge},
     spatial::{RuntimeSpatialBridge, VoxelAssetSpatialPublishFacts},
     CsharpEngineServicesError,
 };
@@ -48,19 +45,6 @@ struct RetainedVoxelObject {
     object: Arc<AdmittedVoxelObject>,
     selected: ObjectFrameSelection,
     selection_revision: u64,
-    magica_palette: Option<RetainedMagicaVoxelPalette>,
-}
-
-#[derive(Debug, Clone)]
-struct RetainedMagicaVoxelPalette {
-    rows: Vec<MagicaVoxelPaletteRow>,
-    source_hash: NativeVoxelContentHash,
-    source_byte_count: u64,
-}
-
-#[derive(Debug)]
-struct MagicaVoxelPaletteBacking {
-    _rows: Vec<NativeMagicaVoxelPaletteRow>,
 }
 
 /// The player owns an Arc to the admitted object. Destroying the object's
@@ -204,14 +188,6 @@ impl RuntimeVoxelContentBridge {
     }
 
     fn insert_object(&mut self, object: AdmittedVoxelObject) -> NativeVoxelObjectHandle {
-        self.insert_object_with_magica_palette(object, None)
-    }
-
-    fn insert_object_with_magica_palette(
-        &mut self,
-        object: AdmittedVoxelObject,
-        magica_palette: Option<RetainedMagicaVoxelPalette>,
-    ) -> NativeVoxelObjectHandle {
         let value = self.next_object;
         self.next_object = value + 1;
         self.objects.insert(
@@ -225,48 +201,9 @@ impl RuntimeVoxelContentBridge {
                     is_default: true,
                 },
                 selection_revision: 0,
-                magica_palette,
             },
         );
         NativeVoxelObjectHandle { value }
-    }
-
-    fn read_magica_palette(
-        &mut self,
-        object_handle: NativeVoxelObjectHandle,
-    ) -> Result<
-        (NativeMagicaVoxelPaletteResult, MagicaVoxelPaletteBacking),
-        CsharpEngineServicesError,
-    > {
-        let palette = self
-            .object(object_handle)?
-            .magica_palette
-            .as_ref()
-            .ok_or_else(|| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_VOXEL_CONTENT_MAGICA",
-                    "voxel object was not admitted from a MagicaVoxel source",
-                )
-            })?;
-        let rows = palette
-            .rows
-            .iter()
-            .map(|row| NativeMagicaVoxelPaletteRow {
-                material_slot: u32::from(row.material_slot),
-                source_color_index: u32::from(row.source_color_index),
-                red: row.rgba[0],
-                green: row.rgba[1],
-                blue: row.rgba[2],
-                alpha: row.rgba[3],
-            })
-            .collect::<Vec<_>>();
-        let result = NativeMagicaVoxelPaletteResult {
-            palette: rows.as_ptr(),
-            palette_len: rows.len(),
-            source_hash: palette.source_hash,
-            source_byte_count: palette.source_byte_count,
-        };
-        Ok((result, MagicaVoxelPaletteBacking { _rows: rows }))
     }
 
     fn insert_player(&mut self, object: Arc<AdmittedVoxelObject>) -> NativeVoxelObjectPlayerHandle {
@@ -926,9 +863,6 @@ fn api_impl(bridge: &mut RuntimeVoxelContentBridge) -> NativeVoxelContentApi {
         publish_asset_to_spatial,
         admit_object,
         load_object_from_content,
-        admit_magica_voxel_object,
-        load_magica_voxel_from_content,
-        read_magica_voxel_palette,
         destroy_object,
         read_object,
         select_default_object_frame,
@@ -1131,186 +1065,6 @@ unsafe extern "C" fn load_object_from_content(
     let handle = bridge.insert_object(object);
     unsafe { *output = handle };
     ABI_OK
-}
-
-unsafe extern "C" fn admit_magica_voxel_object(
-    context: *mut c_void,
-    request: *const NativeAdmitMagicaVoxelObjectRequest,
-    output: *mut NativeVoxelObjectHandle,
-) -> i32 {
-    if context.is_null() || request.is_null() || output.is_null() {
-        return NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32;
-    }
-    let request = unsafe { &*request };
-    let bytes = match unsafe { borrowed_bytes(request.bytes) } {
-        Ok(value) => value,
-        Err(_) => return NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32,
-    };
-    let asset_id = match unsafe {
-        borrowed_utf8(
-            request.asset_id.bytes,
-            request.asset_id.len,
-            "magicaVoxel.assetId",
-        )
-    } {
-        Ok(value) => value.to_owned(),
-        Err(_) => return NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32,
-    };
-    let source_path = match unsafe {
-        borrowed_utf8(
-            request.source_path.bytes,
-            request.source_path.len,
-            "magicaVoxel.sourcePath",
-        )
-    } {
-        Ok(value) => value.to_owned(),
-        Err(_) => return NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32,
-    };
-    let options = MagicaVoxelAdmissionOptions {
-        cell_size: request.cell_size,
-        pivot_policy: request.pivot_policy,
-        explicit_pivot: [request.pivot_x, request.pivot_y, request.pivot_z],
-        orientation: request.orientation,
-        max_source_bytes: request.max_source_bytes,
-        max_dimension: request.max_dimension,
-        max_voxel_count: request.max_voxel_count,
-        max_chunk_count: request.max_chunk_count,
-        max_material_slots: request.max_material_slots,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelContentBridge>() };
-    let identity = ContentIdentity::default();
-    let handle = match admit_magica_bytes(bridge, bytes, &identity, asset_id, source_path, options)
-    {
-        Ok(value) => value,
-        Err(status) => return status,
-    };
-    unsafe { *output = handle };
-    ABI_OK
-}
-
-unsafe extern "C" fn load_magica_voxel_from_content(
-    context: *mut c_void,
-    request: *const NativeLoadMagicaVoxelFromContentRequest,
-    output: *mut NativeVoxelObjectHandle,
-) -> i32 {
-    if context.is_null() || request.is_null() || output.is_null() {
-        return NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32;
-    }
-    let request = unsafe { &*request };
-    let asset_id = match unsafe {
-        borrowed_utf8(
-            request.asset_id.bytes,
-            request.asset_id.len,
-            "magicaVoxel.assetId",
-        )
-    } {
-        Ok(value) => value.to_owned(),
-        Err(_) => return NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32,
-    };
-    let options = MagicaVoxelAdmissionOptions {
-        cell_size: request.cell_size,
-        pivot_policy: request.pivot_policy,
-        explicit_pivot: [request.pivot_x, request.pivot_y, request.pivot_z],
-        orientation: request.orientation,
-        max_source_bytes: request.max_source_bytes,
-        max_dimension: request.max_dimension,
-        max_voxel_count: request.max_voxel_count,
-        max_chunk_count: request.max_chunk_count,
-        max_material_slots: request.max_material_slots,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelContentBridge>() };
-    let Some(content) = bridge.retained_content(request.content) else {
-        return NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32;
-    };
-    let handle = match admit_magica_bytes(
-        bridge,
-        &content.bytes,
-        &content.identity,
-        asset_id,
-        content.path,
-        options,
-    ) {
-        Ok(value) => value,
-        Err(status) => return status,
-    };
-    unsafe { *output = handle };
-    ABI_OK
-}
-
-/// `identity` is `bytes`' content identity: known for a content file,
-/// computed here once for a product's own bytes.
-fn admit_magica_bytes(
-    bridge: &mut RuntimeVoxelContentBridge,
-    bytes: &[u8],
-    identity: &ContentIdentity,
-    asset_id: String,
-    source_path: String,
-    options: MagicaVoxelAdmissionOptions,
-) -> Result<NativeVoxelObjectHandle, i32> {
-    let source_hash = identity.content_hash(bytes);
-    let admission = admit_magica_vox(bytes, source_hash, asset_id, source_path, options)
-        .map_err(magica_status)?;
-    let source_hash = hash(&admission.source_hash);
-    let palette = RetainedMagicaVoxelPalette {
-        rows: admission.palette,
-        source_hash,
-        source_byte_count: admission.source_byte_count,
-    };
-    // The parse produced a canonical object; what admission can still refuse
-    // is a surface its meshes cannot represent.
-    let object = voxel_object_runtime::admit_voxel_object(admission.object)
-        .map_err(|_| NativeMagicaVoxelAdmissionStatus::VoxelLimit as i32)?;
-    Ok(bridge.insert_object_with_magica_palette(object, Some(palette)))
-}
-
-unsafe extern "C" fn read_magica_voxel_palette(
-    context: *mut c_void,
-    object: NativeVoxelObjectHandle,
-    output: *mut NativeMagicaVoxelPaletteResult,
-) -> i32 {
-    if context.is_null() || output.is_null() {
-        return NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelContentBridge>() };
-    match bridge.read_magica_palette(object) {
-        Ok((result, backing)) => {
-            bridge.borrowed.hold(backing);
-            unsafe { *output = result };
-            ABI_OK
-        }
-        Err(error) if error.code() == "CSHARP_VOXEL_CONTENT_MAGICA" => {
-            NativeMagicaVoxelAdmissionStatus::NotMagicaVoxelObject as i32
-        }
-        Err(_) => NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32,
-    }
-}
-
-fn magica_status(error: MagicaVoxelError) -> i32 {
-    (match error {
-        MagicaVoxelError::InvalidOptions(_) => NativeMagicaVoxelAdmissionStatus::InvalidRequest,
-        MagicaVoxelError::SourceLimit => NativeMagicaVoxelAdmissionStatus::SourceLimit,
-        MagicaVoxelError::InvalidHeader => NativeMagicaVoxelAdmissionStatus::InvalidHeader,
-        MagicaVoxelError::UnsupportedVersion(_) => {
-            NativeMagicaVoxelAdmissionStatus::UnsupportedVersion
-        }
-        MagicaVoxelError::UnsupportedChunk(_) | MagicaVoxelError::UnsupportedScene => {
-            NativeMagicaVoxelAdmissionStatus::UnsupportedFeature
-        }
-        MagicaVoxelError::DuplicateCell => NativeMagicaVoxelAdmissionStatus::DuplicateCell,
-        MagicaVoxelError::DimensionLimit | MagicaVoxelError::VoxelLimit => {
-            NativeMagicaVoxelAdmissionStatus::VoxelLimit
-        }
-        MagicaVoxelError::Canonical(_) => NativeMagicaVoxelAdmissionStatus::CanonicalObject,
-        MagicaVoxelError::Truncated
-        | MagicaVoxelError::InvalidChunk
-        | MagicaVoxelError::DuplicateChunk(_)
-        | MagicaVoxelError::MissingChunk(_)
-        | MagicaVoxelError::InvalidSize
-        | MagicaVoxelError::InvalidVoxelPayload
-        | MagicaVoxelError::InvalidPalettePayload
-        | MagicaVoxelError::InvalidColorIndex
-        | MagicaVoxelError::InvalidScene => NativeMagicaVoxelAdmissionStatus::MalformedSource,
-    }) as i32
 }
 
 unsafe extern "C" fn admit_annotation(
@@ -2060,17 +1814,6 @@ unsafe fn borrowed_json<'a>(value: NativeByteSlice) -> Result<&'a str, ()> {
     std::str::from_utf8(bytes).map_err(|_| ())
 }
 
-unsafe fn borrowed_bytes<'a>(value: NativeByteSlice) -> Result<&'a [u8], ()> {
-    if value.len > 0 && value.bytes.is_null() {
-        return Err(());
-    }
-    if value.len == 0 {
-        Ok(&[])
-    } else {
-        Ok(unsafe { std::slice::from_raw_parts(value.bytes, value.len) })
-    }
-}
-
 /// Copies a synchronous tag input before an edit can reach the retained
 /// annotation owner, which enforces the tag quota. No product pointer is
 /// preserved after return.
@@ -2283,7 +2026,7 @@ fn native_player_sample_readout(
     }
 }
 
-/// Splits a digest the voxel codecs or MagicaVoxel admission computed
+/// Splits a digest the voxel codecs computed
 /// (`sha256:` and 64 lowercase hex digits) into its words.
 fn hash(value: &str) -> NativeVoxelContentHash {
     let hex = value.strip_prefix("sha256:").unwrap_or(value);
@@ -3675,47 +3418,6 @@ mod tests {
         assert_eq!(
             unsafe { (api.destroy_annotation)(api.context, annotation_handle) },
             ABI_OK
-        );
-    }
-
-    #[test]
-    fn magica_palette_read_reports_its_rejections_by_status() {
-        use crate::magica_vox::tests::{fixture, options};
-        let mut bridge = RuntimeVoxelContentBridge::new();
-        let context = std::ptr::from_mut(&mut bridge).cast();
-        let source = fixture(&[[0, 0, 0, 1], [1, 0, 0, 2]]);
-        let magica = admit_magica_bytes(
-            &mut bridge,
-            &source,
-            &ContentIdentity::default(),
-            "voxel-object/palette".to_owned(),
-            "palette.vox".to_owned(),
-            options(),
-        )
-        .unwrap();
-        let mut palette = unsafe { std::mem::zeroed::<NativeMagicaVoxelPaletteResult>() };
-        assert_eq!(
-            unsafe { read_magica_voxel_palette(context, magica, &mut palette) },
-            ABI_OK
-        );
-        assert_eq!(palette.palette_len, 2);
-        assert_ne!(palette.source_hash, NativeVoxelContentHash::default());
-
-        let plain = voxel_object_runtime::admit_voxel_object(object()).unwrap();
-        let plain = bridge.insert_object_with_magica_palette(plain, None);
-        assert_eq!(
-            unsafe { read_magica_voxel_palette(context, plain, &mut palette) },
-            NativeMagicaVoxelAdmissionStatus::NotMagicaVoxelObject as i32
-        );
-        assert_eq!(
-            unsafe {
-                read_magica_voxel_palette(
-                    context,
-                    NativeVoxelObjectHandle { value: 999 },
-                    &mut palette,
-                )
-            },
-            NativeMagicaVoxelAdmissionStatus::InvalidRequest as i32
         );
     }
 

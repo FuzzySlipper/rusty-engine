@@ -40,7 +40,7 @@ to force a rerun.
 | `Perception` | Query reusable visibility facts; the product retains AI and awareness policy. |
 | `WorldOrigin` | Prepare, inspect, and commit world-origin rebases. |
 | `Voxel` | Read and mutate Engine-owned voxel state: edits, residency (optionally rebuilt off the update, [deferred residency](world-streaming-contract.md#residency-and-edits-apply-in-place)), densities and brush edits, implicit field stamps, collision and surface modes per material ([smooth voxel surfaces](smooth-voxel-surfaces.md)). |
-| `VoxelContent` | Admit and inspect reusable voxel content resources, including bounded MagicaVoxel objects and retained object presentations. |
+| `VoxelContent` | Admit and inspect reusable voxel content resources, including voxel objects and retained object presentations. |
 | `VoxelScenePresentation` | Project Engine voxel scenes into retained renderer resources, including GreedyCubes face-directed material selection, distance level of detail for reconstructed chunks, and scatter: Engine-placed instanced grass and clutter on the ground around the camera ([smooth-voxel-surfaces.md](smooth-voxel-surfaces.md#scatter)). |
 | `Heightfield` | Draw a product-sampled height field as clipmap rings of tiles about a camera or a point, in the scene or the backdrop: the product samples heights, linear colours or terrain layer weights and material indices when asked (`HeightfieldStreamer` samples on worker threads); the Engine meshes, draws, geomorphs and picks the ground ([heightfield terrain](heightfield-terrain.md)). The same height function collides through `Spatial`. |
 | `Vegetation` | Grow grass, plants and placed things in tiles about a camera over product-sampled ground, independent of voxel residency: the product samples heights, ground classes, cover and placement records when asked (`VegetationStreamer` samples on worker threads) and chooses layers' meshes, densities, reach and budgets; the Engine keeps the tiles, places copies within budgets and draws them as retained instanced patches ([vegetation fields](vegetation-fields.md)). |
@@ -264,18 +264,16 @@ animated source, a general mesh renderer, or an arbitrary browser surface.
 
 ### Direct microvoxel object path
 
-For a small standalone voxel object, use
-`VoxelContent.AdmitMagicaVoxelObject`, inspect its copied palette/object facts,
+For a small standalone voxel object, load its voxel-object artifact with
+`VoxelContent.LoadObjectFromContent`, inspect its copied object facts,
 then `ProjectObject` with one ordinary `Appearance` material binding per
 admitted palette slot. `VoxelObjectPresentation` retains the Engine-owned
 object projection; update its frame/transform/visibility through the generated
-service and dispose it when finished. The MagicaVoxel path admits
-bounded v150 model data and its default greedy surface emits axis-aligned face
-normals. A roughness-1 ordinary material is sufficient for a matte microvoxel
+service and dispose it when finished. The default greedy surface emits
+axis-aligned face normals. A roughness-1 ordinary material is sufficient for a matte microvoxel
 presentation; no voxel-specific shader or downstream renderer is involved.
 
-This is an object path, not a general scene importer. Source format, size,
-voxel, frame, mesh, and material limits still apply, and every palette slot
+This is an object path, not a general scene importer. Size, voxel, frame, mesh, and material limits still apply, and every palette slot
 must be bound (a slot bound twice takes its last binding). If a product needs a presentation or resource mechanism that
 the generated services cannot express, file the narrow Engine request and
 stop at that boundary rather than inventing C#, TypeScript, or browser
