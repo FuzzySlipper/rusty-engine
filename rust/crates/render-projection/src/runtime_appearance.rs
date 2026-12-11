@@ -1209,7 +1209,6 @@ mod tests {
     }
 
     fn animated_mesh() -> AnimatedMeshAsset {
-        let hash = format!("sha256:{}", "a".repeat(64));
         AnimatedMeshAsset {
             asset: "mesh-animation/character".to_string(),
             runtime_format: AnimatedMeshRuntimeFormat::Glb,
@@ -1230,7 +1229,7 @@ mod tests {
                         parent: Some("Root".to_owned()),
                     },
                 ],
-                bind_rest_hash: hash,
+                bind_rest: Vec::new(),
                 bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
                 root_convention: AnimationRootConvention::InPlace,
                 root_joint_id: "Root".to_owned(),

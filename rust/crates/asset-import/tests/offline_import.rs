@@ -281,14 +281,9 @@ fn animated_glb_produces_deterministic_runtime_resource_descriptor_and_provenanc
         ["idle", "run", "jump"]
     );
     assert_eq!(descriptor.default_clip.as_deref(), Some("idle"));
-    assert_eq!(
-        descriptor
-            .rig
-            .as_ref()
-            .map(|rig| rig.bind_rest_hash.as_str()),
-        Some("sha256:2e004c1c044c1e473e86227610b2057a81a03ef175a529058a027605bfb4a6f9"),
-        "must match the canonical Three.js decode of this admitted GLB",
-    );
+    // The rig's rest matrices are held in the process, not written.
+    let rig = descriptor.rig.as_ref().expect("a named skin rig");
+    assert_eq!((rig.joints.len(), rig.bind_rest.len()), (45, 0));
     assert_eq!(
         descriptor.embedded_material_slots,
         vec![render_model::AnimatedMeshEmbeddedMaterialSlot {

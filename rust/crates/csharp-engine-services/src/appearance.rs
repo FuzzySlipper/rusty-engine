@@ -21,8 +21,8 @@ pub(crate) use animation_pose::{
 pub(crate) use characters::tests::{characters_content_for_test, portrait_for_test};
 
 use crate::render_resources::{
-    CsharpRenderResource, CsharpRenderResourceKind, GeneratedMeshes, RenderResourceImports,
-    RenderResourceRegistry,
+    warn_on_admission, CsharpRenderResource, CsharpRenderResourceKind, GeneratedMeshes,
+    RenderResourceImports, RenderResourceRegistry,
 };
 use csharp_engine_abi::*;
 use render_model::*;
@@ -6310,29 +6310,67 @@ impl RuntimeAppearanceBridge {
                 "animation clip-pack has no importer-derived named skin rig",
             )
         })?;
+        // Both bindings bind a pack's channels to the primary's nodes by name
+        // (`animation_pose::asset_clips`), never by joint index, so a
+        // mismatch cannot read out of range: it is reported, and the pack
+        // binds. A primary joint the pack does not animate stays at rest. The
+        // early return above makes this once per pack and primary.
         match binding {
             AnimationClipPackBinding::Rig if !primary_rig.is_clip_compatible_with(&pack_rig) => {
-                return Err(CsharpEngineServicesError::new(
+                warn_on_admission(
+                    self.diagnostics_sink.as_ref(),
                     "CSHARP_ANIMATION_CLIP_PACK_RIG",
-                    "primary animated mesh and clip-pack importer-derived rig signatures differ",
-                ));
+                    format!(
+                        "clip pack `{}` binds to `{}` by rig, but their importer-derived rig signatures differ",
+                        pack.path(),
+                        primary.path()
+                    ),
+                );
             }
             AnimationClipPackBinding::JointNames => {
-                if let Some(missing) = primary_rig
+                let missing = primary_rig
                     .joints
                     .iter()
-                    .find(|joint| !pack_rig.joints.iter().any(|named| named.id == joint.id))
-                {
-                    return Err(CsharpEngineServicesError::new(
+                    .filter(|joint| !pack_rig.joints.iter().any(|named| named.id == joint.id))
+                    .map(|joint| format!("`{}`", joint.id))
+                    .collect::<Vec<_>>();
+                if !missing.is_empty() {
+                    warn_on_admission(
+                        self.diagnostics_sink.as_ref(),
                         "CSHARP_ANIMATION_CLIP_PACK_RIG",
                         format!(
-                            "the clip pack does not name the primary's joint `{}`",
-                            missing.id
+                            "clip pack `{}` does not name {} of `{}`'s joints, which stay at rest: {}",
+                            pack.path(),
+                            missing.len(),
+                            primary.path(),
+                            missing.join(", ")
                         ),
-                    ));
+                    );
                 }
             }
             AnimationClipPackBinding::Rig => {}
+        }
+        // A pack clip whose id the primary already plays (its own or an
+        // earlier pack's) replaces it: `animation_pose::asset_clips` keys
+        // clips by id, own clips first and then each pack in association
+        // order, so the last association's clip of an id plays.
+        let shared = pack_mesh
+            .clips
+            .iter()
+            .filter(|clip| mesh_clip_ids(&primary_mesh).any(|id| id == clip.id))
+            .map(|clip| format!("`{}`", clip.id))
+            .collect::<Vec<_>>();
+        if !shared.is_empty() {
+            warn_on_admission(
+                self.diagnostics_sink.as_ref(),
+                "CSHARP_ANIMATION_CLIP_PACK_CLIP_ID",
+                format!(
+                    "clip pack `{}` carries clips `{}` already plays, and the pack's play in their place: {}",
+                    pack.path(),
+                    primary.path(),
+                    shared.join(", ")
+                ),
+            );
         }
         let clip_pack = AnimationClipPack {
             asset,
@@ -6351,12 +6389,6 @@ impl RuntimeAppearanceBridge {
         };
         let mut assembled = primary_mesh;
         assembled.clip_packs.push(clip_pack);
-        assembled.validate().map_err(|error| {
-            CsharpEngineServicesError::new(
-                "CSHARP_ANIMATION_CLIP_PACK_ASSOCIATION",
-                format!("clip-pack association is incompatible with the primary animated mesh: {error:?}"),
-            )
-        })?;
 
         let staged = self.staged_mut()?;
         // Animated appearances and graphs are what hold an animated mesh.
@@ -16382,10 +16414,138 @@ fn shade(surface: Surface) -> vec4<f32> {
             .any(|op| matches!(op, RenderDiff::CreateAnimatedMeshInstance { .. })));
     }
 
+    /// A clip pack that lacks two of the primary's leaf joints binds by joint
+    /// names with one warning naming them, and its clips leave those joints
+    /// at rest. A pack whose rig differs binds by rig with one warning.
+    #[test]
+    fn a_clip_pack_missing_leaf_joints_binds_with_one_warning_and_leaves_them_at_rest() {
+        const CHARACTER_GLB: &[u8] = include_bytes!(
+            "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
+        );
+        // The pack is the character with its two toe joints renamed (same
+        // length, so the GLB's chunk sizes hold): it lacks `LeftToes` and
+        // `RightToes`, which its `run` clip turns in the character's own.
+        let mut pack_glb = CHARACTER_GLB.to_vec();
+        for (from, to) in [
+            (&b"\"LeftToes\""[..], &b"\"LeftToeZ\""[..]),
+            (&b"\"RightToes\""[..], &b"\"RightToeZ\""[..]),
+        ] {
+            let at = pack_glb
+                .windows(from.len())
+                .position(|window| window == from)
+                .expect("the joint is named once");
+            pack_glb[at..at + to.len()].copy_from_slice(to);
+        }
+        let mut content = BTreeMap::new();
+        content.insert(
+            "primary.glb".to_owned(),
+            crate::ContentBytes::from(CHARACTER_GLB),
+        );
+        content.insert("pack.glb".to_owned(), crate::ContentBytes::from(pack_glb));
+        let utf8 = |bytes: &'static [u8]| NativeUtf8Slice {
+            bytes: bytes.as_ptr(),
+            len: bytes.len(),
+        };
+        let open = |bridge: &mut RuntimeAppearanceBridge| {
+            bridge.begin_call();
+            let primary = bridge
+                .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
+                    path: utf8(b"primary.glb"),
+                    deferred: false,
+                })
+                .expect("the primary is admitted");
+            let pack = bridge
+                .open_animation_clip_pack(&NativeAnimationClipPackResourceRequest {
+                    path: utf8(b"pack.glb"),
+                })
+                .expect("the pack is admitted");
+            NativeAnimationClipPackAssociationRequest {
+                primary_mesh: primary,
+                clip_pack: pack,
+                producer: utf8(b"fixture"),
+                license: utf8(b"CC0-1.0"),
+            }
+        };
+        let warnings = |sink: &RuntimeDiagnosticsSink| {
+            sink.snapshot()
+                .events
+                .iter()
+                .filter(|event| event.code() == "CSHARP_ANIMATION_CLIP_PACK_RIG")
+                .map(|event| event.message().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        let mut bridge =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content.clone());
+        bridge.bind_diagnostics_sink(sink.clone());
+        let associate = open(&mut bridge);
+        for _ in 0..2 {
+            bridge
+                .associate_clip_pack(&associate, AnimationClipPackBinding::JointNames)
+                .expect("the pack binds");
+        }
+        let published = warnings(&sink);
+        assert_eq!(published.len(), 1, "{published:?}");
+        assert!(published[0].contains("2 of") && published[0].contains("`LeftToes`, `RightToes`"));
+
+        let primary = bridge.resource(associate.primary_mesh.value).unwrap();
+        let pack = bridge.resource(associate.clip_pack.value).unwrap();
+        let mesh = primary.animated_mesh().unwrap();
+        assert_eq!(mesh.clip_packs.len(), 1);
+        let model = ::animation_pose::PoseModel::decode(mesh, primary.bytes(), |identity| {
+            (identity == pack.identity()).then_some(pack.bytes())
+        })
+        .expect("the primary poses with its pack");
+        let world = Transform::default();
+        let rest = model.rest(&world);
+        let sampled = model
+            .sample(
+                &[::animation_pose::ClipSample {
+                    clip: "run",
+                    time: 0.5,
+                    normalized: true,
+                    weight: 1.0,
+                }],
+                &AnimatedMeshPose::default(),
+                &world,
+            )
+            .unwrap();
+        let joints = &mesh.rig.as_ref().unwrap().joints;
+        let index = |id: &str| joints.iter().position(|joint| joint.id == id).unwrap();
+        // A joint's transform in its parent's frame (to float noise through
+        // the chain above it).
+        let local = |pose: &[render_model::PosedJoint], id: &str| {
+            let parent = joints[index(id)].parent.as_deref().unwrap();
+            ::animation_pose::transform_matrix(&pose[index(parent)].model).inverse()
+                * ::animation_pose::transform_matrix(&pose[index(id)].model)
+        };
+        for toe in ["LeftToes", "RightToes"] {
+            assert!(
+                local(&sampled, toe).abs_diff_eq(local(&rest, toe), 1e-4),
+                "{toe} stays at rest"
+            );
+        }
+        assert!(
+            !local(&sampled, "LeftFoot").abs_diff_eq(local(&rest, "LeftFoot"), 1e-2),
+            "the pack's run turns the foot"
+        );
+
+        // By rig, the renamed joints make the signatures differ: it binds,
+        // with one warning.
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        bridge.bind_diagnostics_sink(sink.clone());
+        let associate = open(&mut bridge);
+        bridge
+            .associate_animation_clip_pack(&associate)
+            .expect("the pack binds by rig");
+        assert_eq!(warnings(&sink).len(), 1);
+    }
+
     /// A clip pack on a skeleton of other bone lengths binds to a splat
-    /// figure by joint names, not by rig, and its clips can be fitted until
-    /// an appearance holds the figure; the splat multiplier is validated
-    /// and published.
+    /// figure by joint names, and its clips can be fitted until an appearance
+    /// holds the figure; the splat multiplier is validated and published.
     #[test]
     fn a_clip_pack_binds_by_joint_names_and_fits_a_clip() {
         const FIGURE: &[u8] =
@@ -16418,10 +16578,6 @@ fn shade(surface: Surface) -> vec4<f32> {
             producer: utf8(b"fixture"),
             license: utf8(b"CC0-1.0"),
         };
-        let refused = bridge
-            .associate_animation_clip_pack(&associate)
-            .expect_err("the arm lengths differ, so the rigs do");
-        assert_eq!(refused.code(), "CSHARP_ANIMATION_CLIP_PACK_RIG");
         bridge
             .associate_clip_pack(&associate, AnimationClipPackBinding::JointNames)
             .expect("the pack names every joint of the figure");
@@ -17430,21 +17586,61 @@ fn shade(surface: Surface) -> vec4<f32> {
                 len: license.len(),
             },
         };
-        let collision = bridge
-            .associate_animation_clip_pack(&associate)
-            .expect_err("same clip identities must remain incompatible");
-        assert_eq!(collision.code(), "CSHARP_ANIMATION_CLIP_PACK_ASSOCIATION");
-        assert!(bridge
-            .resource(primary.value)
-            .expect("primary resource")
-            .animated_mesh()
-            .expect("primary descriptor")
-            .clip_packs
-            .is_empty());
+        // A pack whose clip ids the primary already plays binds, with one
+        // warning naming them; its clips play in their place.
+        {
+            let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+            let content = ["primary.glb", "pack.glb"]
+                .map(|path| (path.to_owned(), crate::ContentBytes::from(CHARACTER_GLB)))
+                .into_iter()
+                .collect();
+            let mut colliding =
+                RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+            colliding.bind_diagnostics_sink(sink.clone());
+            colliding.begin_call();
+            let primary = colliding
+                .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
+                    path: NativeUtf8Slice {
+                        bytes: primary_path.as_ptr(),
+                        len: primary_path.len(),
+                    },
+                    deferred: false,
+                })
+                .unwrap();
+            let pack = colliding
+                .open_animation_clip_pack(&NativeAnimationClipPackResourceRequest {
+                    path: NativeUtf8Slice {
+                        bytes: pack_path.as_ptr(),
+                        len: pack_path.len(),
+                    },
+                })
+                .unwrap();
+            for _ in 0..2 {
+                colliding
+                    .associate_animation_clip_pack(&NativeAnimationClipPackAssociationRequest {
+                        primary_mesh: primary,
+                        clip_pack: pack,
+                        ..associate
+                    })
+                    .expect("a pack sharing clip ids binds");
+            }
+            let warnings = sink
+                .snapshot()
+                .events
+                .iter()
+                .filter(|event| event.code() == "CSHARP_ANIMATION_CLIP_PACK_CLIP_ID")
+                .map(|event| event.message().to_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].ends_with("`idle`, `run`, `jump`"),
+                "{warnings:?}"
+            );
+        }
 
         // The repository has no second compatible animated GLB fixture with
-        // different clips. Keep the exercised successful association typed and
-        // in-memory after proving the real admitted GLBs reject their overlap.
+        // different clips: the pack's clips are renamed in memory so its
+        // clips add to the primary's.
         bridge
             .staged
             .as_mut()

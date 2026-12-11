@@ -119,8 +119,10 @@ packs together have no limit.
 
 A clip pack is a GLB that carries a skeleton and clips. It needs no mesh:
 export the skeleton's nodes and its skin (joint names and inverse binds)
-with the clips, and leave out meshes and materials. Its skeleton must match
-the character's: the same joint names, parents and rest pose. A pack on a
+with the clips, and leave out meshes and materials. Its skeleton matches
+the character's: the same joint names, parents and rest pose (a pack whose
+rig differs still binds, with one `CSHARP_ANIMATION_CLIP_PACK_RIG`
+warning). A pack on a
 skeleton with the same joint names and rest rotations but other bone
 lengths, or wrapped in nodes of its own, binds by joint names instead
 ([splat characters](splat-characters.md#posing)).
@@ -144,6 +146,9 @@ in turn; the first association keeps its producer and licence.
 association order. `ClipPack` is 0 for the body's own clips and otherwise the
 pack's position from 1. Playback names any of these clips by id, and clip
 layers name them by their index in this list (`AnimationClips.IndexOf`).
+A pack clip whose id the body already plays, its own or an earlier pack's,
+plays in its place: the last association's clip of an id wins, and one
+`CSHARP_ANIMATION_CLIP_PACK_CLIP_ID` warning names the shared ids.
 `fixtures/csharp-animation-layers` associates a skeleton-only pack and plays
 its clips as layers.
 

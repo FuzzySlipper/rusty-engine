@@ -314,7 +314,8 @@ skeleton: every joint the character has, and many it does not, at the
 canonical rest translations. `AssociateAnimationClipPackByJointNames`
 binds such a pack:
 
-- the pack names every joint of the character;
+- a joint of the character the pack does not name stays at rest, and one
+  `CSHARP_ANIMATION_CLIP_PACK_RIG` warning names those joints;
 - rotation channels apply as authored;
 - a translation channel applies only where it moves, so the character
   keeps its own bone lengths;
@@ -323,8 +324,9 @@ binds such a pack:
   joints, and into the character's: a Z-up export's armature turned
   +90° about x binds as its Y-up clip.
 
-`AssociateAnimationClipPack` would refuse the pack, since its rig is not
-the character's.
+`AssociateAnimationClipPack` binds the pack too, with one
+`CSHARP_ANIMATION_CLIP_PACK_RIG` warning that its rig is not the
+character's, but applies its channels as authored, bone lengths included.
 
 **Pelvis fit.** A clip's pelvis (or `Hips`) translation is authored for
 the clip's own legs. `FitAnimationClipTranslation` fits one joint's

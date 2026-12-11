@@ -28,9 +28,9 @@ use parahuman_core::{
     WornMaterialEntry, EXPRESSION_NAMES,
 };
 use render_model::{
-    animation_rig_fingerprint, AnimatedMeshEmbeddedMaterialSlot, AnimationBindRestConvention,
-    AnimationRigFingerprintJoint, AnimationRigJoint, AnimationRigSignature,
-    AnimationRootConvention, MeshBoundsDescriptor, TextureEncoding,
+    animation_rig_bind_rest, AnimatedMeshEmbeddedMaterialSlot, AnimationBindRestConvention,
+    AnimationRigJoint, AnimationRigRestJoint, AnimationRigSignature, AnimationRootConvention,
+    MeshBoundsDescriptor, TextureEncoding,
 };
 
 use super::*;
@@ -401,9 +401,8 @@ fn rig_signature(rig: &FittedRig) -> AnimationRigSignature {
     for j in 0..n {
         let id = rig.joint_ids[j].clone();
         let parent = rig.joint_parents[j].map(|p| rig.joint_ids[usize::from(p)].clone());
-        fingerprint_joints.push(AnimationRigFingerprintJoint {
+        fingerprint_joints.push(AnimationRigRestJoint {
             id: id.clone(),
-            parent: parent.clone(),
             local_rest_matrix: compose_rig_local_matrix(
                 rig.local_translations[j],
                 rig.local_rotations[j],
@@ -422,11 +421,9 @@ fn rig_signature(rig: &FittedRig) -> AnimationRigSignature {
         .first()
         .cloned()
         .expect("a fitted rig has a structural root");
-    let bind_rest_hash =
-        animation_rig_fingerprint(&fingerprint_joints).expect("fitted rig matrices are finite");
     AnimationRigSignature {
         joints,
-        bind_rest_hash,
+        bind_rest: animation_rig_bind_rest(&fingerprint_joints),
         bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
         root_convention: AnimationRootConvention::InPlace,
         root_joint_id,

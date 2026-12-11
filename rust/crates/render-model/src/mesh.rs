@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{validate_asset_id, RenderAssetError, RenderAssetKind, RenderMetadata, Transform};
 
@@ -1005,16 +1004,21 @@ pub struct AnimationClipDescriptor {
 
 /// A semantic signature for direct clip playback against a particular rig.
 ///
-/// This is deliberately a declared, hash-addressable fact rather than a loose
-/// "humanoid" label. `asset-import` derives and validates it once at admission
-/// and decides clip-pack compatibility with it; the asset validators and
+/// This is deliberately a declared fact rather than a loose "humanoid" label.
+/// `asset-import` derives it once at admission, and clip-pack compatibility is
+/// decided with it; the asset validators and
 /// renderer backends bind by its joint identities (skin joint node names) and
 /// do not re-validate it (see `docs/architecture.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnimationRigSignature {
     pub joints: Vec<AnimationRigJoint>,
-    pub bind_rest_hash: String,
+    /// Each joint's local rest and inverse-bind matrices, column-major and
+    /// rounded to millionths, in joint-id order ([`animation_rig_bind_rest`]):
+    /// what [`Self::is_clip_compatible_with`] compares beside the joints. It is
+    /// held in the process and not serialized.
+    #[serde(skip)]
+    pub bind_rest: Vec<[i64; 32]>,
     pub bind_rest_convention: AnimationBindRestConvention,
     pub root_convention: AnimationRootConvention,
     pub root_joint_id: String,
@@ -1125,7 +1129,7 @@ impl AnimationRigSignature {
     /// loaded first would make clip binding order-dependent.
     pub fn is_clip_compatible_with(&self, other: &Self) -> bool {
         self.joints == other.joints
-            && self.bind_rest_hash == other.bind_rest_hash
+            && self.bind_rest == other.bind_rest
             && self.bind_rest_convention == other.bind_rest_convention
             && self.root_convention == other.root_convention
             && self.root_joint_id == other.root_joint_id
@@ -1152,101 +1156,35 @@ pub struct AnimationRigJoint {
     pub parent: Option<String>,
 }
 
-/// One importer/renderer decoded joint used to derive the canonical
-/// `bind_rest_hash`. Matrices are column-major local-rest and inverse-bind
-/// values exactly as they cross the GLB boundary.
+/// One importer/renderer decoded joint's rest: column-major local-rest and
+/// inverse-bind matrices exactly as they cross the GLB boundary.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AnimationRigFingerprintJoint {
+pub struct AnimationRigRestJoint {
     pub id: String,
-    pub parent: Option<String>,
     pub local_rest_matrix: [f64; 16],
     pub inverse_bind_matrix: [f64; 16],
 }
 
-/// Canonical SHA-256 of a rig's joints, the `bind_rest_hash` that decides
-/// clip compatibility. The canonical form is a JSON array of
-/// `[id, parent, local rest…, inverse bind…]` rows sorted by joint id, with
-/// every matrix value rounded to six decimals. Stored signatures and golden
-/// data depend on this exact form, so it must not change.
-pub fn animation_rig_fingerprint(
-    joints: &[AnimationRigFingerprintJoint],
-) -> Result<String, AnimationRigSignatureError> {
-    let mut ordered = joints.to_vec();
+/// A rig's `bind_rest`: each joint's local rest then inverse-bind matrix, in
+/// joint-id order, every value rounded to millionths so two exports of one rig
+/// that differ below that compare equal.
+pub fn animation_rig_bind_rest(joints: &[AnimationRigRestJoint]) -> Vec<[i64; 32]> {
+    let mut ordered = joints.iter().collect::<Vec<_>>();
     ordered.sort_by(|left, right| left.id.cmp(&right.id));
-    let mut ids = BTreeSet::new();
-    let mut canonical = String::from("[");
-    for (index, joint) in ordered.iter().enumerate() {
-        if !valid_joint_id(&joint.id)
-            || !ids.insert(joint.id.as_str())
-            || joint
-                .parent
-                .as_ref()
-                .is_some_and(|parent| !valid_joint_id(parent))
-            || joint
-                .local_rest_matrix
-                .iter()
-                .chain(joint.inverse_bind_matrix.iter())
-                .any(|value| !value.is_finite() || value.abs() >= 1e21)
-        {
-            return Err(AnimationRigSignatureError::Invalid);
-        }
-        if index != 0 {
-            canonical.push(',');
-        }
-        canonical.push('[');
-        push_json_string(&mut canonical, &joint.id);
-        canonical.push(',');
-        match &joint.parent {
-            Some(parent) => push_json_string(&mut canonical, parent),
-            None => canonical.push_str("null"),
-        }
-        for value in joint
-            .local_rest_matrix
-            .iter()
-            .chain(joint.inverse_bind_matrix.iter())
-        {
-            canonical.push(',');
-            push_renderer_rounded_number(&mut canonical, *value)?;
-        }
-        canonical.push(']');
-    }
-    canonical.push(']');
-    Ok(format!("sha256:{:x}", Sha256::digest(canonical.as_bytes())))
-}
-
-fn push_json_string(output: &mut String, value: &str) {
-    // Joint identities are exact authored glTF node names. Preserve punctuation
-    // and Unicode through the canonical JSON escaping.
-    output.push_str(&serde_json::to_string(value).expect("serializing a string cannot fail"));
-}
-
-fn push_renderer_rounded_number(
-    output: &mut String,
-    value: f64,
-) -> Result<(), AnimationRigSignatureError> {
-    // Six decimals in shortest form (no trailing zeros or point). The GLB import surface is
-    // finite f32-derived affine data, so this fixed decimal form is exact in
-    // the admitted range and avoids a platform-dependent generic float
-    // serializer.
-    let rounded = (value * 1_000_000.0).round() / 1_000_000.0;
-    if !rounded.is_finite() || rounded.abs() >= 1e21 {
-        return Err(AnimationRigSignatureError::Invalid);
-    }
-    if rounded == 0.0 {
-        output.push('0');
-    } else if rounded.fract() == 0.0 {
-        output.push_str(&format!("{rounded:.0}"));
-    } else {
-        let mut decimal = format!("{rounded:.6}");
-        while decimal.ends_with('0') {
-            decimal.pop();
-        }
-        if decimal.ends_with('.') {
-            decimal.pop();
-        }
-        output.push_str(&decimal);
-    }
-    Ok(())
+    ordered
+        .into_iter()
+        .map(|joint| {
+            std::array::from_fn(|index| {
+                let value = if index < 16 {
+                    joint.local_rest_matrix[index]
+                } else {
+                    joint.inverse_bind_matrix[index - 16]
+                };
+                // A saturating cast: a non-finite value compares as written.
+                (value * 1_000_000.0).round() as i64
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2410,35 +2348,36 @@ mod tests {
     }
 
     #[test]
-    fn animation_rig_fingerprint_matches_the_canonical_golden() {
+    fn rig_bind_rest_is_in_joint_id_order_and_rounded_to_millionths() {
         let identity = [
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         ];
         let mut root_a_rest = identity;
         root_a_rest[12] = 0.123_456_74_f32 as f64;
-        root_a_rest[13] = -0.765_432_2_f32 as f64;
-        let mut root_b_inverse_bind = identity;
-        root_b_inverse_bind[12] = -1.234_567_8_f32 as f64;
-        root_b_inverse_bind[13] = 0.333_333_34_f32 as f64;
-        let fingerprint = animation_rig_fingerprint(&[
-            AnimationRigFingerprintJoint {
-                id: "RootB".to_owned(),
-                parent: None,
-                local_rest_matrix: identity,
-                inverse_bind_matrix: root_b_inverse_bind,
-            },
-            AnimationRigFingerprintJoint {
-                id: "RootA".to_owned(),
-                parent: None,
-                local_rest_matrix: root_a_rest,
-                inverse_bind_matrix: identity,
-            },
-        ])
-        .expect("finite named matrices are canonicalizable");
-        assert_eq!(
-            fingerprint,
-            "sha256:7d1cd48c239af954230c7eb699b1255577ef1ce709f9b9d22a74b6249a20592f"
-        );
+        let rest = |a_rest| {
+            animation_rig_bind_rest(&[
+                AnimationRigRestJoint {
+                    id: "RootB".to_owned(),
+                    local_rest_matrix: identity,
+                    inverse_bind_matrix: identity,
+                },
+                AnimationRigRestJoint {
+                    id: "RootA".to_owned(),
+                    local_rest_matrix: a_rest,
+                    inverse_bind_matrix: identity,
+                },
+            ])
+        };
+        let bind_rest = rest(root_a_rest);
+        assert_eq!(bind_rest[0][12], 123_457);
+        assert_eq!(bind_rest[1][12], 0);
+        assert_eq!(bind_rest[0][0], 1_000_000);
+        let mut below_a_millionth = root_a_rest;
+        below_a_millionth[12] += 1e-8;
+        assert_eq!(rest(below_a_millionth), bind_rest);
+        let mut moved = root_a_rest;
+        moved[12] += 1e-3;
+        assert_ne!(rest(moved), bind_rest);
     }
 
     #[test]
@@ -2454,8 +2393,7 @@ mod tests {
                     parent: None,
                 },
             ],
-            bind_rest_hash:
-                "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            bind_rest: Vec::new(),
             bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
             root_convention: AnimationRootConvention::InPlace,
             root_joint_id: "RootB".to_owned(),
@@ -2468,7 +2406,6 @@ mod tests {
 
     #[test]
     fn clip_compatibility_ignores_asset_specific_authored_pose_channels() {
-        let hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let primary = AnimationRigSignature {
             joints: vec![
                 AnimationRigJoint {
@@ -2480,7 +2417,7 @@ mod tests {
                     parent: None,
                 },
             ],
-            bind_rest_hash: hash.to_owned(),
+            bind_rest: Vec::new(),
             bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
             root_convention: AnimationRootConvention::InPlace,
             root_joint_id: "RootA".to_owned(),
@@ -2605,7 +2542,7 @@ mod tests {
                     id: "Root".to_owned(),
                     parent: None,
                 }],
-                bind_rest_hash: hash.clone(),
+                bind_rest: Vec::new(),
                 bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
                 root_convention: AnimationRootConvention::InPlace,
                 root_joint_id: "Root".to_owned(),

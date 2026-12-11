@@ -3284,7 +3284,7 @@ mod joint_attachment_tests {
                     id: "Hand".into(),
                     parent: None,
                 }],
-                bind_rest_hash: format!("sha256:{}", "a".repeat(64)),
+                bind_rest: Vec::new(),
                 bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
                 root_convention: AnimationRootConvention::InPlace,
                 root_joint_id: "Hand".into(),

@@ -8,10 +8,10 @@ use core_assets::{AssetHash, AssetId, AssetKind};
 use gltf::buffer::Source as BufferSource;
 use gltf::image::Source as ImageSource;
 use render_model::{
-    animation_rig_fingerprint, AnimatedMeshAsset, AnimatedMeshEmbeddedMaterialSlot,
+    animation_rig_bind_rest, AnimatedMeshAsset, AnimatedMeshEmbeddedMaterialSlot,
     AnimatedMeshRuntimeFormat, AnimationBindRestConvention, AnimationClipDescriptor,
-    AnimationRigFingerprintJoint, AnimationRigJoint, AnimationRigSignature,
-    AnimationRootConvention, MeshBoundsDescriptor,
+    AnimationRigJoint, AnimationRigRestJoint, AnimationRigSignature, AnimationRootConvention,
+    MeshBoundsDescriptor,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -314,7 +314,7 @@ fn import_glb(
     ) = if let Some(measured) = crate::splat_glb::measure(parsed) {
         // Gaussian splats: no triangles to measure or voxelize, no materials.
         // A skinned one names its rig, for clip packs and joint reads.
-        let rig = match derive_clipless_rig_signature(&json_document, parsed) {
+        let rig = match derive_clipless_rig_signature(&json_document, parsed, trusted) {
             Ok(rig) => rig,
             Err(message) => {
                 diagnostics.push(ImportDiagnostic::warning(
@@ -431,9 +431,9 @@ fn import_glb(
             .map(|channel| channel.timestamps_microseconds.len() as u64)
             .sum::<u64>();
         let rig = if clipless {
-            derive_clipless_rig_signature(&json_document, parsed)
+            derive_clipless_rig_signature(&json_document, parsed, trusted)
         } else {
-            derive_animation_rig_signature(&model, &json_document)
+            derive_animation_rig_signature(&model, &json_document, trusted)
         };
         let rig = match rig {
             Ok(Some(rig)) => Some(rig),
@@ -633,6 +633,7 @@ fn skinned_meshes(parsed: &ParsedGltf<'_>) -> bool {
 fn derive_animation_rig_signature(
     model: &voxel_convert::ImportedAnimatedModel,
     root: &serde_json::Value,
+    trusted: bool,
 ) -> Result<Option<AnimationRigSignature>, String> {
     if model.skins.is_empty() {
         return Ok(None);
@@ -647,7 +648,7 @@ fn derive_animation_rig_signature(
     let raw_nodes = root
         .get("nodes")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "GLB has no node table for renderer rig fingerprinting".to_owned())?;
+        .ok_or_else(|| "GLB has no node table for its rig signature".to_owned())?;
     let local_rests = raw_nodes
         .iter()
         .enumerate()
@@ -695,7 +696,7 @@ fn derive_animation_rig_signature(
         .iter()
         .map(|(name, node)| (*node, name.clone()))
         .collect::<BTreeMap<_, _>>();
-    let mut fingerprint_joints = Vec::with_capacity(joint_nodes.len());
+    let mut rest_joints = Vec::with_capacity(joint_nodes.len());
     let mut joints = Vec::with_capacity(joint_nodes.len());
     for node_index in &joint_nodes {
         let node = scene_nodes[node_index];
@@ -708,9 +709,8 @@ fn derive_animation_rig_signature(
             .get(node_index)
             .copied()
             .ok_or_else(|| format!("skin joint node {node_index} has no inverse-bind matrix"))?;
-        fingerprint_joints.push(AnimationRigFingerprintJoint {
+        rest_joints.push(AnimationRigRestJoint {
             id: id.clone(),
-            parent: parent.clone(),
             local_rest_matrix: *local_rests.get(node_index).ok_or_else(|| {
                 format!("skin joint node {node_index} is absent from the GLB transform table")
             })?,
@@ -811,12 +811,9 @@ fn derive_animation_rig_signature(
     } else {
         AnimationRootConvention::AuthoredRootTranslation
     };
-    let bind_rest_hash = animation_rig_fingerprint(&fingerprint_joints).map_err(|_| {
-        "named skin joint matrices cannot produce the canonical renderer fingerprint".to_owned()
-    })?;
     let signature = AnimationRigSignature {
         joints,
-        bind_rest_hash,
+        bind_rest: animation_rig_bind_rest(&rest_joints),
         bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
         root_convention,
         root_joint_id,
@@ -824,9 +821,12 @@ fn derive_animation_rig_signature(
         designated_motion_root_ids,
         authored_pose_translation_joint_ids,
     };
-    signature.validate().map_err(|_| {
-        "derived named skin joint forest is not a valid renderer rig signature".to_owned()
-    })?;
+    // A trusted GLB's derived signature is not checked.
+    if !trusted {
+        signature.validate().map_err(|_| {
+            "derived named skin joint forest is not a valid renderer rig signature".to_owned()
+        })?;
+    }
     Ok(Some(signature))
 }
 
@@ -837,6 +837,7 @@ fn derive_animation_rig_signature(
 fn derive_clipless_rig_signature(
     root: &serde_json::Value,
     parsed: &ParsedGltf<'_>,
+    trusted: bool,
 ) -> Result<Option<AnimationRigSignature>, String> {
     let document = &parsed.document;
     if document.skins().next().is_none() {
@@ -845,7 +846,7 @@ fn derive_clipless_rig_signature(
     let raw_nodes = root
         .get("nodes")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "GLB has no node table for renderer rig fingerprinting".to_owned())?;
+        .ok_or_else(|| "GLB has no node table for its rig signature".to_owned())?;
     let mut parents = vec![None; document.nodes().count()];
     for node in document.nodes() {
         for child in node.children() {
@@ -899,15 +900,14 @@ fn derive_clipless_rig_signature(
         }
         ids.insert(node, name);
     }
-    let mut fingerprint_joints = Vec::with_capacity(ids.len());
+    let mut rest_joints = Vec::with_capacity(ids.len());
     let mut joints = Vec::with_capacity(ids.len());
     for (&node, id) in &ids {
         let parent = parents[node]
             .filter(|parent| ids.contains_key(parent))
             .map(|parent| ids[&parent].clone());
-        fingerprint_joints.push(AnimationRigFingerprintJoint {
+        rest_joints.push(AnimationRigRestJoint {
             id: id.clone(),
-            parent: parent.clone(),
             local_rest_matrix: three_local_rest_matrix(&raw_nodes[node])?,
             inverse_bind_matrix: inverse_binds[&node],
         });
@@ -926,12 +926,9 @@ fn derive_clipless_rig_signature(
         .first()
         .cloned()
         .ok_or_else(|| "the named skin joint forest has no structural root".to_owned())?;
-    let bind_rest_hash = animation_rig_fingerprint(&fingerprint_joints).map_err(|_| {
-        "named skin joint matrices cannot produce the canonical renderer fingerprint".to_owned()
-    })?;
     let signature = AnimationRigSignature {
         joints,
-        bind_rest_hash,
+        bind_rest: animation_rig_bind_rest(&rest_joints),
         bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
         root_convention: AnimationRootConvention::InPlace,
         root_joint_id,
@@ -939,20 +936,22 @@ fn derive_clipless_rig_signature(
         designated_motion_root_ids: Vec::new(),
         authored_pose_translation_joint_ids: Vec::new(),
     };
-    signature.validate().map_err(|_| {
-        "derived named skin joint forest is not a valid renderer rig signature".to_owned()
-    })?;
+    // A trusted GLB's derived signature is not checked.
+    if !trusted {
+        signature.validate().map_err(|_| {
+            "derived named skin joint forest is not a valid renderer rig signature".to_owned()
+        })?;
+    }
     Ok(Some(signature))
 }
 
-/// A joint node's local rest matrix, in the canonical form the rig fingerprint
+/// A joint node's local rest matrix, in the form the rig signature
 /// quantizes. Authored TRS is composed from the raw JSON components in f64.
 /// An authored matrix is decomposed to TRS and composed again, so both forms
 /// go through the same compose. The glTF reader's eager f32 matrix is not
-/// used: hashing it directly can cross a six-decimal boundary even for the
-/// same GLB. The rig signature (`bind_rest_hash`) depends on this exact
-/// derivation, including the order of floating-point operations, so it must
-/// not change.
+/// used: rounding it directly can cross a six-decimal boundary even for the
+/// same GLB. The rig signature's `bind_rest` compares this derivation,
+/// including the order of floating-point operations, between assets.
 fn three_local_rest_matrix(node: &serde_json::Value) -> Result<[f64; 16], String> {
     let node = node
         .as_object()
