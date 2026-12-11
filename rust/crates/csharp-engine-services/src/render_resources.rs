@@ -389,8 +389,10 @@ impl CsharpRenderResource {
     }
 
     /// An animated GLB, retained as `bytes`: a self-contained GLB, decoded as
-    /// `parsed` and named by `identity` (64 lowercase hexadecimal digits, its
-    /// content's SHA-256). Runtime content is trusted, so it is only decoded.
+    /// `parsed` and named by `identity`, its content identity's digest or an
+    /// Engine-made `engine-glb-closure-<n>` (an asset id segment: lowercase
+    /// letters, digits and single hyphens). Runtime content is trusted, so it
+    /// is only decoded.
     fn admit_animated_mesh(
         path: String,
         bytes: ContentBytes,
@@ -2370,15 +2372,17 @@ fn import_trusted_glb_closure(
         }
         Cow::Owned(packed) => {
             drop(root);
+            // Engine-made bytes get a unique name, not a digest; the import
+            // cache, which holds the root and each dependency, decides reuse.
+            static NEXT_CLOSURE: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
+            let name = format!(
+                "engine-glb-closure-{}",
+                NEXT_CLOSURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let bytes = ContentBytes::from(packed);
-            let identity = crate::content::ContentIdentity::default().content_hash(&bytes);
             let parsed = ParsedGlb::decode(&bytes).map_err(closure_error)?;
-            CsharpRenderResource::admit_animated_mesh(
-                path,
-                bytes.clone(),
-                &parsed,
-                render_model::content_name(&identity),
-            )?
+            CsharpRenderResource::admit_animated_mesh(path, bytes.clone(), &parsed, &name)?
         }
     };
     Ok(ImportedAnimatedClosure {
@@ -3116,6 +3120,14 @@ pub(crate) mod tests {
         files.insert("texture.png".to_owned(), ContentBytes::from(RGBA_PNG));
         let changed = imports.animated(content(&files), false).unwrap();
         assert!(!changed.shared_bytes().same(&kept.shared_bytes()));
+        // The packed closure is Engine-made bytes, named from a counter: the
+        // fresh admission gets a new name, not the digest of equal bytes.
+        assert!(
+            kept.identity().contains("engine-glb-closure-"),
+            "{}",
+            kept.identity()
+        );
+        assert_ne!(changed.identity(), kept.identity());
         files.remove("texture.png");
         assert!(imports.animated(content(&files), false).is_err());
     }
