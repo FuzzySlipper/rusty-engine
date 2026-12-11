@@ -274,6 +274,50 @@ impl SceneValidationReport {
     }
 }
 
+/// What admitting a trusted scene cannot go on without: every parent a node
+/// of the scene, no parent cycle, and every spawn marker one of its
+/// markers. Admission reads parents and markers by id and composes
+/// transforms up the parent chain; [`validate_scene`] checks the rest, for
+/// tools.
+pub fn validate_scene_structure(document: &FlatSceneDocument) -> SceneValidationReport {
+    let known = document
+        .nodes
+        .iter()
+        .map(|node| node.id)
+        .collect::<BTreeSet<_>>();
+    let markers = document
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            SceneNodeKind::Marker(marker) => Some(marker.marker_id.as_str()),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let mut errors = Vec::new();
+    for node in &document.nodes {
+        if let Some(parent) = node.parent.filter(|parent| !known.contains(parent)) {
+            errors.push(SceneValidationError::UnknownParent {
+                node: node.id,
+                parent,
+            });
+        }
+        if let SceneNodeKind::EntityInstance(instance) = &node.kind {
+            if let Some(marker_id) = instance
+                .spawn_marker_id
+                .as_deref()
+                .filter(|marker_id| !markers.contains(marker_id))
+            {
+                errors.push(SceneValidationError::UnknownSpawnMarker {
+                    node: node.id,
+                    marker_id: marker_id.to_string(),
+                });
+            }
+        }
+    }
+    detect_cycles(document, &known, &mut errors);
+    SceneValidationReport { errors }
+}
+
 pub fn validate_scene(document: &FlatSceneDocument) -> SceneValidationReport {
     let mut errors = Vec::new();
     if !(1..=CURRENT_SCENE_SCHEMA_VERSION).contains(&document.schema_version) {

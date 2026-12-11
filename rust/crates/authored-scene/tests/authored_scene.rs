@@ -544,6 +544,47 @@ fn asset_version_and_hash_pins_are_checked_before_admission() {
         .any(|error| matches!(error, SceneReferenceError::AssetHashMismatch { .. })));
 }
 
+/// A trusted scene is refused only where admission could not go on: a
+/// parent outside the scene, a parent cycle, or a spawn marker it lacks,
+/// whatever its id's grammar.
+#[test]
+fn admission_refuses_only_what_it_cannot_compose() {
+    let refused = |edit: fn(&mut FlatSceneDocument)| {
+        let mut document = complete_document();
+        edit(&mut document);
+        let error = SceneAdmissionPlan::prepare(&mut document, &complete_context()).unwrap_err();
+        let SceneAdmissionError::InvalidScene(report) = error else {
+            panic!("expected a structural refusal, got {error:?}")
+        };
+        report.errors
+    };
+    assert!(matches!(
+        refused(|document| document.nodes[1].parent = Some(SceneNodeId::new(99)))[..],
+        [SceneValidationError::UnknownParent { .. }]
+    ));
+    assert!(matches!(
+        refused(|document| document.nodes[0].parent = Some(SceneNodeId::new(2)))[..],
+        [SceneValidationError::Cycle { .. }]
+    ));
+    assert!(matches!(
+        refused(|document| {
+            let SceneNodeKind::EntityInstance(instance) = &mut document.nodes[3].kind else {
+                unreachable!()
+            };
+            instance.spawn_marker_id = Some("Not A Stable Id".into());
+        })[..],
+        [SceneValidationError::UnknownSpawnMarker { .. }]
+    ));
+    // A value a tool would refuse is admitted.
+    let mut document = complete_document();
+    document.nodes[0].transform.scale = Vec3::new(0.0, 1.0, 1.0);
+    document.nodes[0].metadata.label = Some(" ".into());
+    assert!(!validate_scene(&document).is_valid());
+    assert!(SceneAdmissionPlan::prepare(&mut document, &complete_context()).is_ok());
+}
+
+/// A tool refuses a node whose asset pin is not a declared dependency; a
+/// trusted scene is admitted as written.
 #[test]
 fn node_asset_pins_must_match_the_declared_dependency_exactly() {
     let mut document = simple_document();
@@ -554,14 +595,11 @@ fn node_asset_pins_must_match_the_declared_dependency_exactly() {
     );
     document.nodes[1].kind = SceneNodeKind::StaticMesh(mismatched);
 
-    let before = document.clone();
-    let error = SceneAdmissionPlan::prepare(&mut document, &complete_context()).unwrap_err();
-    assert!(matches!(error, SceneAdmissionError::InvalidScene(_)));
     assert!(validate_scene(&document)
         .errors
         .iter()
         .any(|error| matches!(error, SceneValidationError::MissingAssetDependency { .. })));
-    assert_eq!(document, before);
+    assert!(SceneAdmissionPlan::prepare(&mut document, &complete_context()).is_ok());
 }
 
 #[test]

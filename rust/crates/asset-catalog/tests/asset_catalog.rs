@@ -21,7 +21,6 @@ fn admission_report(catalog: &AssetCatalog) -> CatalogValidationReport {
     match AdmittedAssetCatalog::admit(catalog.clone()) {
         Ok(_) => CatalogValidationReport::default(),
         Err(CatalogAdmissionError::Validation(report)) => report,
-        Err(error) => panic!("unexpected admission error: {error:?}"),
     }
 }
 
@@ -490,10 +489,7 @@ fn strict_reopen_keeps_the_admitted_identity() {
     let entries = source.entries.as_ptr();
     let admitted = AdmittedAssetCatalog::admit(source).unwrap();
     assert_eq!(admitted.catalog().entries.as_ptr(), entries);
-    let reopened = AdmittedAssetCatalog::reopen(admitted.canonical_json()).unwrap();
-    assert_eq!(reopened, admitted);
-    assert!(admitted.canonical_hash().starts_with("sha256:"));
-    assert_eq!(reopened.canonical_hash(), admitted.canonical_hash());
+    assert_eq!(reopen(&admitted), admitted);
 
     let mut invalid = surface_catalog();
     invalid
@@ -508,7 +504,12 @@ fn strict_reopen_keeps_the_admitted_identity() {
         .find(|entry| entry.id.as_str() == "texture/voxel-atlas")
         .unwrap()
         .version = 4;
-    assert!(AdmittedAssetCatalog::admit(invalid).is_err());
+    assert!(AdmittedAssetCatalog::admit(invalid.clone()).is_err());
+    // A running product's catalog is trusted and admitted as written.
+    assert_eq!(
+        AdmittedAssetCatalog::trusted(invalid.clone()).catalog(),
+        &invalid.canonical()
+    );
 }
 
 #[test]
@@ -613,8 +614,7 @@ fn surface_references_are_dependencies_without_being_listed_twice() {
         DependencyGraph::build(admitted.catalog()).dependents_of(&id("texture/voxel-atlas")),
         [id("material/atlas-stone"), id("sprite-sheet/voxel-atlas")]
     );
-    let reopened = AdmittedAssetCatalog::reopen(admitted.canonical_json()).unwrap();
-    assert_eq!(reopened.canonical_hash(), admitted.canonical_hash());
+    assert_eq!(reopen(&admitted), admitted);
     let resolved = admitted
         .catalog()
         .render_material(&id("material/repeating-stone"))
@@ -848,4 +848,10 @@ fn voxel_material_resolution_falls_back_only_for_visuals() {
     );
     assert_eq!(report.unresolved.len(), 1);
     assert!(!report.is_collision_safe());
+}
+
+/// An admitted catalog encoded, decoded and admitted again.
+fn reopen(admitted: &AdmittedAssetCatalog) -> AdmittedAssetCatalog {
+    let text = asset_catalog::encode_catalog(admitted.catalog()).unwrap();
+    AdmittedAssetCatalog::admit(asset_catalog::decode_catalog(&text).unwrap()).unwrap()
 }

@@ -4,8 +4,8 @@ use core_assets::{AssetId, AssetKind};
 use core_ids::{PrefabId, PrefabPartId};
 
 use crate::{
-    PrefabDefinition, PrefabOverride, PrefabOverrideValue, PrefabPartSource,
-    PrefabRegistryValidationContext, PrefabTransform, ValidatedPrefabRegistry,
+    AdmittedPrefabRegistry, PrefabDefinition, PrefabOverride, PrefabOverrideValue,
+    PrefabPartSource, PrefabRegistryValidationContext, PrefabTransform,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,7 +53,7 @@ impl std::error::Error for PrefabResolutionError {}
 /// Resolves the authored base/variant plus instance-local overrides into one
 /// explicit composition. It does not allocate entities or mutate live state.
 pub fn resolve_prefab(
-    registry: &ValidatedPrefabRegistry,
+    registry: &AdmittedPrefabRegistry,
     prefab: PrefabId,
     instance_overrides: &[PrefabOverride],
 ) -> Result<ResolvedPrefab, PrefabResolutionError> {
@@ -115,7 +115,9 @@ pub fn resolve_prefab(
             });
         }
     }
-    // Registry admission validated the variant's overrides against its base.
+    // A variant override whose role its base lacks, or whose part it
+    // removes, applies to nothing; `write_override` changes only what the
+    // part's source kind has.
     for item in variant_overrides {
         if let Some(part) = roles
             .get(item.target_role.as_str())
@@ -143,7 +145,7 @@ pub fn resolve_prefab(
 }
 
 /// Admitted registries keep their definitions in identity order.
-fn definition(registry: &ValidatedPrefabRegistry, id: PrefabId) -> Option<&PrefabDefinition> {
+fn definition(registry: &AdmittedPrefabRegistry, id: PrefabId) -> Option<&PrefabDefinition> {
     let definitions = &registry.as_registry().definitions;
     definitions
         .binary_search_by_key(&id.raw(), |definition| definition.id.raw())

@@ -2,9 +2,9 @@ use core_ids::{PrefabId, PrefabPartId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    PrefabDefinition, PrefabOverride, PrefabOverrideValue, PrefabPart, PrefabPartRoleBinding,
-    PrefabPartSource, PrefabRegistry, PrefabRegistryValidationContext, PrefabTransform,
-    PrefabVariantDelta, ValidatedPrefabRegistry,
+    AdmittedPrefabRegistry, PrefabDefinition, PrefabOverride, PrefabOverrideValue, PrefabPart,
+    PrefabPartRoleBinding, PrefabPartSource, PrefabRegistry, PrefabRegistryValidationContext,
+    PrefabTransform, PrefabVariantDelta,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +119,7 @@ struct StoredTransform {
 }
 
 pub fn encode_prefab_registry(
-    registry: &ValidatedPrefabRegistry,
+    registry: &AdmittedPrefabRegistry,
 ) -> Result<String, PrefabCodecError> {
     let stored = StoredRegistry::from(registry.as_registry());
     let mut encoded = serde_json::to_string_pretty(&stored)
@@ -128,23 +128,13 @@ pub fn encode_prefab_registry(
     Ok(encoded)
 }
 
+/// Decode and check a registry, as a tool does.
 pub fn decode_prefab_registry(
     input: &str,
     context: &PrefabRegistryValidationContext,
-) -> Result<ValidatedPrefabRegistry, PrefabCodecError> {
-    let mut deserializer = serde_json::Deserializer::from_str(input);
-    let stored: StoredRegistry =
-        serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
-            let path = error.path().to_string();
-            PrefabCodecError::new(
-                if path.is_empty() { "$" } else { path.as_str() },
-                error.inner().to_string(),
-            )
-        })?;
-    deserializer
-        .end()
-        .map_err(|error| PrefabCodecError::new("$", error.to_string()))?;
-    ValidatedPrefabRegistry::new(stored.into(), context).map_err(|report| {
+) -> Result<AdmittedPrefabRegistry, PrefabCodecError> {
+    let registry = decode_prefab_registry_unvalidated(input)?;
+    AdmittedPrefabRegistry::new(registry, context).map_err(|report| {
         let first = report.diagnostics.first();
         PrefabCodecError::new(
             first.map_or("$", |diagnostic| diagnostic.path.as_str()),
@@ -157,6 +147,23 @@ pub fn decode_prefab_registry(
             ),
         )
     })
+}
+
+/// Decode a registry without checking its definitions, for trusted content.
+pub fn decode_prefab_registry_unvalidated(input: &str) -> Result<PrefabRegistry, PrefabCodecError> {
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    let stored: StoredRegistry =
+        serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
+            let path = error.path().to_string();
+            PrefabCodecError::new(
+                if path.is_empty() { "$" } else { path.as_str() },
+                error.inner().to_string(),
+            )
+        })?;
+    deserializer
+        .end()
+        .map_err(|error| PrefabCodecError::new("$", error.to_string()))?;
+    Ok(stored.into())
 }
 
 impl From<&PrefabRegistry> for StoredRegistry {

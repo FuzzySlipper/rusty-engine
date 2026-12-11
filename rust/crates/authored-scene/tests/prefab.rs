@@ -82,7 +82,7 @@ fn prefab_variant_codec_validation_and_resolution_preserve_typed_behavior() {
             ],
         }),
     };
-    let validated = ValidatedPrefabRegistry::new(
+    let validated = AdmittedPrefabRegistry::new(
         PrefabRegistry {
             schema_version: PREFAB_REGISTRY_SCHEMA_VERSION,
             definitions: vec![variant, base_prefab()],
@@ -161,7 +161,7 @@ fn prefab_cycles_and_unsafe_removals_are_classified() {
 
 #[test]
 fn instance_overrides_fail_closed_before_resolved_composition_changes() {
-    let registry = ValidatedPrefabRegistry::new(
+    let registry = AdmittedPrefabRegistry::new(
         PrefabRegistry {
             schema_version: 1,
             definitions: vec![base_prefab()],

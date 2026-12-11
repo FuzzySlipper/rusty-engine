@@ -31,19 +31,22 @@ pub use model::{
     SceneNode, SceneNodeKind, SceneNodeRecord, SceneTree, CURRENT_SCENE_SCHEMA_VERSION,
 };
 pub use prefab::{
-    validate_prefab_registry, PrefabDefinition, PrefabDiagnostic, PrefabDiagnosticCode,
-    PrefabInstanceRecord, PrefabOverride, PrefabOverrideValue, PrefabPart, PrefabPartReference,
-    PrefabPartRoleBinding, PrefabPartSource, PrefabRegistry, PrefabRegistryValidationContext,
-    PrefabTransform, PrefabValidationReport, PrefabVariantDelta, ValidatedPrefabRegistry,
+    validate_prefab_registry, AdmittedPrefabRegistry, PrefabDefinition, PrefabDiagnostic,
+    PrefabDiagnosticCode, PrefabInstanceRecord, PrefabOverride, PrefabOverrideValue, PrefabPart,
+    PrefabPartReference, PrefabPartRoleBinding, PrefabPartSource, PrefabRegistry,
+    PrefabRegistryValidationContext, PrefabTransform, PrefabValidationReport, PrefabVariantDelta,
     PREFAB_DEFINITION_SCHEMA_VERSION, PREFAB_REGISTRY_SCHEMA_VERSION,
 };
-pub use prefab_codec::{decode_prefab_registry, encode_prefab_registry, PrefabCodecError};
+pub use prefab_codec::{
+    decode_prefab_registry, decode_prefab_registry_unvalidated, encode_prefab_registry,
+    PrefabCodecError,
+};
 pub use prefab_resolution::{
     resolve_prefab, PrefabResolutionError, ResolvedPrefab, ResolvedPrefabPart,
 };
 pub use validation::{
-    composed_world_transforms, validate_scene, SceneDiagnostic, SceneValidationError,
-    SceneValidationReport, TransformInvalid,
+    composed_world_transforms, validate_scene, validate_scene_structure, SceneDiagnostic,
+    SceneValidationError, SceneValidationReport, TransformInvalid,
 };
 
 pub use entity_state::{EntityTransform as SceneTransform, Quat};

@@ -732,7 +732,6 @@ pub struct NativeAuthoredVoxelSurfaceReadout {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAuthoredCatalogReadoutResult {
-    pub canonical_hash: NativeUtf8Slice,
     pub entry_count: u32,
     pub entries: *const NativeAuthoredCatalogEntryReadout,
     pub entries_len: usize,

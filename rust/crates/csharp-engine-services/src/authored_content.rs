@@ -1,18 +1,18 @@
 use std::{collections::BTreeMap, ffi::c_void};
 
 use asset_catalog::{
-    AdmittedAssetCatalog, AssetCatalog, AssetContext, AtlasInset, AtlasPadding,
-    AtlasRegionDefinition, CatalogAdmissionError, CatalogDiagnostic, CatalogEntry,
-    CatalogResolveError, FallbackOutcome, FallbackVisual, MaterialAuthority, MaterialDefinition,
-    MaterialStyle, RenderMaterial, ResolvedVoxelSurface, ResolvedVoxelSurfaceMapping,
-    StructuralClass, TextureDefinition, TextureFilter, TextureWrap, UvStrategy, VoxelAlphaMode,
-    VoxelAtlasDefinition, VoxelSurfaceBinding, VoxelSurfaceMapping, VoxelSurfaceResolutionError,
+    decode_catalog, AdmittedAssetCatalog, AssetCatalog, AssetContext, AtlasInset, AtlasPadding,
+    AtlasRegionDefinition, CatalogEntry, CatalogResolveError, FallbackOutcome, FallbackVisual,
+    MaterialAuthority, MaterialDefinition, MaterialStyle, RenderMaterial, ResolvedVoxelSurface,
+    ResolvedVoxelSurfaceMapping, StructuralClass, TextureDefinition, TextureFilter, TextureWrap,
+    UvStrategy, VoxelAlphaMode, VoxelAtlasDefinition, VoxelSurfaceBinding, VoxelSurfaceMapping,
+    VoxelSurfaceResolutionError,
 };
 use authored_scene::{
-    decode_prefab_registry, resolve_prefab as resolve_prefab_owner, PrefabDefinition,
-    PrefabDiagnostic, PrefabOverride, PrefabOverrideValue, PrefabPart, PrefabPartRoleBinding,
-    PrefabPartSource, PrefabRegistry, PrefabRegistryValidationContext, PrefabTransform,
-    PrefabVariantDelta, ValidatedPrefabRegistry,
+    decode_prefab_registry_unvalidated, resolve_prefab as resolve_prefab_owner,
+    AdmittedPrefabRegistry, PrefabDefinition, PrefabOverride, PrefabOverrideValue, PrefabPart,
+    PrefabPartRoleBinding, PrefabPartSource, PrefabRegistry, PrefabRegistryValidationContext,
+    PrefabTransform, PrefabVariantDelta,
 };
 use authored_scene::{
     decode_scene_unvalidated, AvailableSceneAsset, FlatSceneDocument, NodeMetadata,
@@ -38,7 +38,7 @@ pub(crate) struct RuntimeAuthoredContentBridge {
     operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     /// Backing of the latest borrowed authored-content result.
     borrowed: crate::operation_diagnostics::BorrowedResult,
-    prefab_registries: BTreeMap<u64, ValidatedPrefabRegistry>,
+    prefab_registries: BTreeMap<u64, AdmittedPrefabRegistry>,
     next_prefab_registry: u64,
     scene_plans: BTreeMap<u64, ScenePlanOwner>,
     next_scene_plan: u64,
@@ -97,7 +97,7 @@ fn admits_prefab_registry_content_inside_the_owner() {
         [] as [String; 0],
     );
     let encoded = authored_scene::encode_prefab_registry(
-        &ValidatedPrefabRegistry::new(source, &source_context).unwrap(),
+        &AdmittedPrefabRegistry::new(source, &source_context).unwrap(),
     )
     .unwrap();
     let mut resources = BTreeMap::new();
@@ -197,7 +197,6 @@ struct CatalogBacking {
     voxel_atlases: Vec<NativeAuthoredVoxelAtlasReadout>,
     atlas_regions: Vec<NativeAuthoredAtlasRegionReadout>,
     voxel_surfaces: Vec<NativeAuthoredVoxelSurfaceReadout>,
-    hash: String,
 }
 struct ResolvedBacking {
     _text: Text,
@@ -261,8 +260,6 @@ struct ScenePlanReadoutBacking {
 }
 #[derive(Debug)]
 enum AuthoredError {
-    Validation(Vec<CatalogDiagnostic>),
-    PrefabValidation(Vec<PrefabDiagnostic>),
     Simple {
         code: &'static str,
         message: String,
@@ -342,10 +339,9 @@ impl RuntimeAuthoredContentBridge {
         dependencies: &[NativeAuthoredCatalogDependencyInput],
     ) -> Result<NativeAuthoredCatalogHandle, AuthoredError> {
         let (values, _) = Self::base_entries(entries, dependencies, false)?;
-        self.retain(
-            AdmittedAssetCatalog::admit(AssetCatalog::from_entries(values))
-                .map_err(admission_error)?,
-        )
+        self.retain(AdmittedAssetCatalog::trusted(AssetCatalog::from_entries(
+            values,
+        )))
     }
     fn base_entries(
         entries: &[NativeAuthoredCatalogEntryInput],
@@ -579,10 +575,9 @@ impl RuntimeAuthoredContentBridge {
                 alpha_mode: voxel_alpha(row.alpha_mode, row.alpha_cutoff)?,
             });
         }
-        self.retain(
-            AdmittedAssetCatalog::admit(AssetCatalog::from_entries(values))
-                .map_err(admission_error)?,
-        )
+        self.retain(AdmittedAssetCatalog::trusted(AssetCatalog::from_entries(
+            values,
+        )))
     }
     fn admit_content(
         &mut self,
@@ -599,7 +594,12 @@ impl RuntimeAuthoredContentBridge {
             .ok_or_else(|| AuthoredError::simple("unknown content reference"))?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| AuthoredError::simple("catalog content was not UTF-8"))?;
-        self.retain(AdmittedAssetCatalog::reopen(text).map_err(admission_error)?)
+        let catalog = decode_catalog(text).map_err(|error| AuthoredError::Simple {
+            code: "AUTHORED_CONTENT_CODEC",
+            message: error.message,
+            source: error.path,
+        })?;
+        self.retain(AdmittedAssetCatalog::trusted(catalog))
     }
     fn prefab_context(
         &self,
@@ -622,7 +622,7 @@ impl RuntimeAuthoredContentBridge {
     }
     fn retain_prefab_registry(
         &mut self,
-        registry: ValidatedPrefabRegistry,
+        registry: AdmittedPrefabRegistry,
     ) -> Result<NativeAuthoredPrefabRegistryHandle, AuthoredError> {
         let value = self.next_prefab_registry;
         self.next_prefab_registry = value + 1;
@@ -690,10 +690,7 @@ impl RuntimeAuthoredContentBridge {
                 .overrides
                 .push(prefab_override(row).map_err(AuthoredError::simple)?);
         }
-        self.retain_prefab_registry(
-            ValidatedPrefabRegistry::new(registry, &context)
-                .map_err(|report| AuthoredError::PrefabValidation(report.diagnostics))?,
-        )
+        self.retain_prefab_registry(AdmittedPrefabRegistry::trusted(registry, &context))
     }
     fn admit_prefab_content(
         &mut self,
@@ -712,13 +709,13 @@ impl RuntimeAuthoredContentBridge {
             .ok_or_else(|| AuthoredError::simple("unknown content reference"))?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| AuthoredError::simple("prefab registry content was not UTF-8"))?;
-        self.retain_prefab_registry(decode_prefab_registry(text, &context).map_err(|error| {
-            AuthoredError::Simple {
+        let registry =
+            decode_prefab_registry_unvalidated(text).map_err(|error| AuthoredError::Simple {
                 code: "AUTHORED_PREFAB_CONTENT",
                 message: error.message,
                 source: error.path,
-            }
-        })?)
+            })?;
+        self.retain_prefab_registry(AdmittedPrefabRegistry::trusted(registry, &context))
     }
     fn read_prefab_registry(
         &mut self,
@@ -1070,7 +1067,7 @@ impl RuntimeAuthoredContentBridge {
         handle: NativeAuthoredCatalogHandle,
     ) -> Option<NativeAuthoredCatalogReadoutResult> {
         let catalog = self.catalogs.get(&handle.value)?;
-        let (backing, result) = catalog_result(catalog.catalog(), catalog.canonical_hash())?;
+        let (backing, result) = catalog_result(catalog.catalog())?;
         self.borrowed.hold(backing);
         Some(result)
     }
@@ -1288,7 +1285,6 @@ impl RuntimeAuthoredContentBridge {
 }
 fn catalog_result(
     catalog: &AssetCatalog,
-    canonical_hash: &str,
 ) -> Option<(CatalogBacking, NativeAuthoredCatalogReadoutResult)> {
     let mut text = Text { values: vec![] };
     let mut dependencies = vec![];
@@ -1301,7 +1297,6 @@ fn catalog_result(
             entry_row(&mut text, entry)
         })
         .collect::<Vec<_>>();
-    let hash = canonical_hash.to_owned();
     let payloads = payload_rows(&mut text, catalog.iter());
     let backing = CatalogBacking {
         _text: text,
@@ -1312,13 +1307,8 @@ fn catalog_result(
         voxel_atlases: payloads.voxel_atlases,
         atlas_regions: payloads.atlas_regions,
         voxel_surfaces: payloads.voxel_surfaces,
-        hash,
     };
     let out = NativeAuthoredCatalogReadoutResult {
-        canonical_hash: NativeUtf8Slice {
-            bytes: backing.hash.as_ptr(),
-            len: backing.hash.len(),
-        },
         entry_count: backing.entries.len() as u32,
         entries: backing.entries.as_ptr(),
         entries_len: backing.entries.len(),
@@ -1793,18 +1783,6 @@ fn native_kind(kind: AssetKind) -> NativeAssetKind {
         AssetKind::VoxelObject => NativeAssetKind::VoxelObject,
         AssetKind::Script => NativeAssetKind::Script,
         AssetKind::Scene => NativeAssetKind::Scene,
-    }
-}
-fn admission_error(error: CatalogAdmissionError) -> AuthoredError {
-    match error {
-        CatalogAdmissionError::Validation(report) => {
-            AuthoredError::Validation(report.diagnostics())
-        }
-        CatalogAdmissionError::Codec(error) => AuthoredError::Simple {
-            code: "AUTHORED_CONTENT_CODEC",
-            message: error.message,
-            source: error.path,
-        },
     }
 }
 fn parse_text(value: NativeUtf8Slice, field: &'static str) -> Result<String, String> {
@@ -2764,14 +2742,6 @@ fn receipt(
     error: AuthoredError,
 ) -> NativeOperationErrorReceipt {
     let facts: Vec<(String, String, String)> = match error {
-        AuthoredError::Validation(values) => values
-            .into_iter()
-            .map(|value| (value.code, value.message, value.path))
-            .collect(),
-        AuthoredError::PrefabValidation(values) => values
-            .into_iter()
-            .map(|value| (value.code.as_str().to_owned(), value.message, value.path))
-            .collect(),
         AuthoredError::Simple {
             code,
             message,
@@ -3734,11 +3704,7 @@ mod tests {
         )
         .with_hash(AssetHash::parse("aabb").unwrap())
         .with_label("Test")]);
-        let canonical = AdmittedAssetCatalog::admit(source)
-            .unwrap()
-            .canonical_json()
-            .as_bytes()
-            .to_vec();
+        let canonical = asset_catalog::encode_catalog(&source).unwrap().into_bytes();
         let mut resources = BTreeMap::new();
         resources.insert(
             "catalog.json".to_owned(),
@@ -3780,7 +3746,6 @@ mod tests {
         );
         assert_eq!(receipt.diagnostics_len, 0);
         let mut readout = NativeAuthoredCatalogReadoutResult {
-            canonical_hash: slice(b""),
             entry_count: 0,
             entries: std::ptr::null(),
             entries_len: 0,
@@ -4188,7 +4153,6 @@ mod tests {
             ABI_OK
         );
         let mut readout = NativeAuthoredCatalogReadoutResult {
-            canonical_hash: slice(b""),
             entry_count: 0,
             entries: std::ptr::null(),
             entries_len: 0,
@@ -4475,26 +4439,31 @@ mod tests {
         assert!(resolved.has_variant);
         assert_eq!(unsafe { (*resolved.parts).transform.translation.x }, 3.0);
         assert!(!unsafe { (*resolved.parts).active });
-        let bad_parts = [NativeAuthoredPrefabPartInput {
+        // A trusted registry is admitted as written: a part naming an asset
+        // the catalog lacks is the tools' to find.
+        let missing_parts = [NativeAuthoredPrefabPartInput {
             source: slice(b"scene/missing"),
             ..parts[0]
         }];
-        let mut rejected = NativeAuthoredPrefabRegistryHandle::default();
+        let mut missing = NativeAuthoredPrefabRegistryHandle::default();
         assert_eq!(
             unsafe {
                 (api.admit_prefab_registry)(
                     api.context,
                     &NativeAuthoredPrefabRegistryAdmitRequest {
-                        parts: bad_parts.as_ptr(),
+                        parts: missing_parts.as_ptr(),
                         ..request
                     },
-                    &mut rejected,
+                    &mut missing,
                     &mut receipt,
                 )
             },
-            0
+            ABI_OK
         );
-        assert_ne!(receipt.diagnostics_len, 0);
+        assert_eq!(
+            unsafe { (api.destroy_prefab_registry)(api.context, missing) },
+            ABI_OK
+        );
         assert_eq!(
             unsafe { (api.destroy_prefab_registry)(api.context, registry) },
             ABI_OK
@@ -4553,7 +4522,7 @@ mod tests {
         let prefab_context = bridge.prefab_context(catalog, &[]).unwrap();
         let registry = bridge
             .retain_prefab_registry(
-                ValidatedPrefabRegistry::new(
+                AdmittedPrefabRegistry::new(
                     PrefabRegistry {
                         schema_version: 1,
                         definitions: vec![],

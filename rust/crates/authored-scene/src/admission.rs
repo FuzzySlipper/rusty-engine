@@ -4,7 +4,7 @@ use core_assets::{AssetHash, AssetId, AssetReference, AssetVersionReq};
 use core_ids::{EntityId, PrefabId, SceneId, SceneNodeId};
 
 use crate::{
-    composed_world_transforms, validate_scene, FlatSceneDocument, SceneBootstrapBindings,
+    composed_world_transforms, validate_scene_structure, FlatSceneDocument, SceneBootstrapBindings,
     SceneEntityReference, SceneLight, SceneNodeKind, SceneTransform, SceneValidationReport,
 };
 
@@ -137,13 +137,16 @@ impl SceneAdmissionPlan {
         Self::prepare_with_base(document, DEFAULT_BASE_ENTITY_ID, resolution)
     }
 
-    /// Validate and canonicalize the caller-owned document once, then derive plan facts.
+    /// Canonicalize the caller-owned, trusted document once, then derive
+    /// plan facts. Only its structure is checked
+    /// ([`validate_scene_structure`]): a scene's values are checked by
+    /// tools ([`crate::validate_scene`]).
     pub fn prepare_with_base(
         document: &mut FlatSceneDocument,
         base_entity: EntityId,
         resolution: &SceneResolutionContext,
     ) -> Result<Self, SceneAdmissionError> {
-        let report = validate_scene(document);
+        let report = validate_scene_structure(document);
         if !report.is_valid() {
             return Err(SceneAdmissionError::InvalidScene(report));
         }

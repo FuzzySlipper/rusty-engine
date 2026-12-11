@@ -301,12 +301,14 @@ impl PrefabValidationReport {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ValidatedPrefabRegistry {
+pub struct AdmittedPrefabRegistry {
     registry: PrefabRegistry,
     validation_context: PrefabRegistryValidationContext,
 }
 
-impl ValidatedPrefabRegistry {
+impl AdmittedPrefabRegistry {
+    /// A registry checked by [`validate_prefab_registry`], as a tool admits
+    /// one.
     pub fn new(
         registry: PrefabRegistry,
         context: &PrefabRegistryValidationContext,
@@ -319,6 +321,15 @@ impl ValidatedPrefabRegistry {
             })
         } else {
             Err(report)
+        }
+    }
+
+    /// A trusted registry, admitted without checking its definitions.
+    /// Resolution reads it by id and part, and goes without what it lacks.
+    pub fn trusted(registry: PrefabRegistry, context: &PrefabRegistryValidationContext) -> Self {
+        Self {
+            registry: registry.canonical(),
+            validation_context: context.clone(),
         }
     }
 
