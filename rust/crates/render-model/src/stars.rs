@@ -5,22 +5,16 @@
 //! The content format is JSON: `{"format": "rusty.stars.v1", "stars": [[x,
 //! y, z, magnitude, r, g, b], ...]}`. `x, y, z` is toward the star in the
 //! catalogue's frame (any length), `magnitude` astronomical (smaller is
-//! brighter) and `r, g, b` its linear colour.
+//! brighter) and `r, g, b` its linear colour. Content is trusted: the file's
+//! extension declares the format, and no value is checked.
 
 use serde::Deserialize;
 
-/// The content format's name.
-pub const STAR_CATALOGUE_FORMAT: &str = "rusty.stars.v1";
-/// The most stars a catalogue may hold.
-pub const MAX_STARS: usize = 65_536;
-/// Magnitudes run within this either side of 0.
+/// A star field's limiting magnitude runs within this either side of 0.
 pub const MAX_STAR_MAGNITUDE: f32 = 30.0;
-/// The largest colour channel.
-pub const MAX_STAR_COLOR: f32 = 16.0;
 
-/// The packed resource's leading bytes, then a little-endian `u32` count and
-/// seven little-endian `f32`s a star: unit direction, magnitude, colour.
-const PACKED_MAGIC: &[u8; 8] = b"RSTARS01";
+/// The packed resource is seven little-endian `f32`s a star: unit
+/// direction, magnitude, colour.
 const STAR_FLOATS: usize = 7;
 
 /// One star: toward it (unit length) in the catalogue's frame, its
@@ -32,68 +26,32 @@ pub struct Star {
     pub color: [f32; 3],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StarCatalogueError {
-    /// Not the JSON format, or the wrong `format` name.
-    Format(String),
-    /// Star `index` has a zero or non-finite direction, a magnitude outside
-    /// `±MAX_STAR_MAGNITUDE` or a colour outside `0..=MAX_STAR_COLOR`.
-    Star(usize),
-    /// More than `MAX_STARS`, or none.
-    Count(usize),
-    /// A packed resource that is not one.
-    Packed,
-}
-
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CatalogueJson {
-    format: String,
     stars: Vec<[f32; STAR_FLOATS]>,
 }
 
-/// Parse and check a catalogue's content, directions made unit length.
-pub fn parse_star_catalogue(bytes: &[u8]) -> Result<Vec<Star>, StarCatalogueError> {
-    let json: CatalogueJson = serde_json::from_slice(bytes)
-        .map_err(|error| StarCatalogueError::Format(error.to_string()))?;
-    if json.format != STAR_CATALOGUE_FORMAT {
-        return Err(StarCatalogueError::Format(format!(
-            "format is `{}`, not `{STAR_CATALOGUE_FORMAT}`",
-            json.format
-        )));
-    }
-    if json.stars.is_empty() || json.stars.len() > MAX_STARS {
-        return Err(StarCatalogueError::Count(json.stars.len()));
-    }
-    json.stars
+/// Parse a catalogue's content, directions made unit length. Its error is
+/// the JSON's: content that does not decode has no stars to read.
+pub fn parse_star_catalogue(bytes: &[u8]) -> Result<Vec<Star>, String> {
+    let json: CatalogueJson = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    Ok(json
+        .stars
         .iter()
-        .enumerate()
-        .map(|(index, [x, y, z, magnitude, r, g, b])| {
+        .map(|[x, y, z, magnitude, r, g, b]| {
             let length = (x * x + y * y + z * z).sqrt();
-            let color = [*r, *g, *b];
-            let valid = length.is_finite()
-                && length > 0.0
-                && magnitude.is_finite()
-                && magnitude.abs() <= MAX_STAR_MAGNITUDE
-                && color
-                    .iter()
-                    .all(|channel| (0.0..=MAX_STAR_COLOR).contains(channel));
-            valid
-                .then_some(Star {
-                    direction: [x / length, y / length, z / length],
-                    magnitude: *magnitude,
-                    color,
-                })
-                .ok_or(StarCatalogueError::Star(index))
+            Star {
+                direction: [x / length, y / length, z / length],
+                magnitude: *magnitude,
+                color: [*r, *g, *b],
+            }
         })
-        .collect()
+        .collect())
 }
 
-/// The packed resource of checked stars.
+/// The packed resource of parsed stars.
 pub fn pack_star_catalogue(stars: &[Star]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(12 + stars.len() * STAR_FLOATS * 4);
-    bytes.extend_from_slice(PACKED_MAGIC);
-    bytes.extend_from_slice(&(stars.len() as u32).to_le_bytes());
+    let mut bytes = Vec::with_capacity(stars.len() * STAR_FLOATS * 4);
     for star in stars {
         for value in star
             .direction
@@ -107,17 +65,9 @@ pub fn pack_star_catalogue(stars: &[Star]) -> Vec<u8> {
     bytes
 }
 
-/// The stars of a packed resource.
-pub fn unpack_star_catalogue(bytes: &[u8]) -> Result<Vec<Star>, StarCatalogueError> {
-    let rest = bytes
-        .strip_prefix(PACKED_MAGIC.as_slice())
-        .ok_or(StarCatalogueError::Packed)?;
-    let (count, rest) = rest.split_at_checked(4).ok_or(StarCatalogueError::Packed)?;
-    let count = u32::from_le_bytes(count.try_into().expect("four bytes")) as usize;
-    if count > MAX_STARS || rest.len() != count * STAR_FLOATS * 4 {
-        return Err(StarCatalogueError::Packed);
-    }
-    Ok(rest
+/// The stars of a packed resource (`pack_star_catalogue`).
+pub fn unpack_star_catalogue(bytes: &[u8]) -> Vec<Star> {
+    bytes
         .as_chunks::<{ STAR_FLOATS * 4 }>()
         .0
         .iter()
@@ -131,7 +81,7 @@ pub fn unpack_star_catalogue(bytes: &[u8]) -> Result<Vec<Star>, StarCatalogueErr
                 color: [value(4), value(5), value(6)],
             }
         })
-        .collect())
+        .collect()
 }
 
 /// A star field drawn in the sky: the stars of the catalogue resource
@@ -186,31 +136,24 @@ mod tests {
         let stars = parse_star_catalogue(json).expect("valid");
         assert_eq!(stars[0].direction, [0.0, 1.0, 0.0]);
         assert_eq!(stars[1].direction, [0.6, 0.0, 0.8]);
-        assert_eq!(
-            unpack_star_catalogue(&pack_star_catalogue(&stars)),
-            Ok(stars)
-        );
+        assert_eq!(unpack_star_catalogue(&pack_star_catalogue(&stars)), stars);
     }
 
+    /// Trusted content: another format name, no stars, and values outside
+    /// any range are read as written; only content that does not decode
+    /// is refused.
     #[test]
-    fn bad_catalogues_are_refused() {
-        let refused = |json: &str| parse_star_catalogue(json.as_bytes()).is_err();
-        assert!(refused(
-            r#"{"format": "other", "stars": [[0, 1, 0, 1, 1, 1, 1]]}"#
-        ));
-        assert!(refused(r#"{"format": "rusty.stars.v1", "stars": []}"#));
-        assert!(refused(
-            r#"{"format": "rusty.stars.v1", "stars": [[0, 0, 0, 1, 1, 1, 1]]}"#
-        ));
-        assert!(refused(
-            r#"{"format": "rusty.stars.v1", "stars": [[0, 1, 0, 99, 1, 1, 1]]}"#
-        ));
-        assert!(refused(
-            r#"{"format": "rusty.stars.v1", "stars": [[0, 1, 0, 1, -1, 1, 1]]}"#
-        ));
+    fn a_catalogue_is_read_as_written() {
+        let read = |json: &str| parse_star_catalogue(json.as_bytes());
         assert_eq!(
-            unpack_star_catalogue(b"RSTARS01\x02\0\0\0"),
-            Err(StarCatalogueError::Packed)
+            read(r#"{"format": "other", "stars": [[0, 1, 0, 99, -1, 20, 1]]}"#).unwrap(),
+            [Star {
+                direction: [0.0, 1.0, 0.0],
+                magnitude: 99.0,
+                color: [-1.0, 20.0, 1.0],
+            }]
         );
+        assert_eq!(read(r#"{"stars": []}"#).unwrap(), []);
+        assert!(read(r#"{"stars": [[0, 1, 0]]}"#).is_err());
     }
 }

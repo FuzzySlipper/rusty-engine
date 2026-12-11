@@ -3228,12 +3228,7 @@ mod tests {
         let packed = services
             .borrowed_renderer_resource(&field.catalogue)
             .expect("catalogue resource");
-        assert_eq!(
-            render_model::unpack_star_catalogue(packed.bytes())
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(render_model::unpack_star_catalogue(packed.bytes()).len(), 2);
 
         // Catalogue 0 takes the field away and frees the resources.
         services.begin_call(binding());

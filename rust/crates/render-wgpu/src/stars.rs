@@ -81,8 +81,7 @@ impl StarField {
         let bytes = resources
             .bytes(&field.catalogue)
             .ok_or_else(|| format!("star catalogue `{}` is not a resource", field.catalogue))?;
-        let stars = unpack_star_catalogue(&bytes)
-            .map_err(|error| format!("star catalogue `{}`: {error:?}", field.catalogue))?;
+        let stars = unpack_star_catalogue(&bytes);
         let values: Vec<f32> = stars
             .iter()
             .flat_map(|star| {

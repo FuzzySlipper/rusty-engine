@@ -334,7 +334,7 @@ impl CsharpRenderResource {
         let stars = render_model::parse_star_catalogue(bytes).map_err(|error| {
             CsharpEngineServicesError::new(
                 "CSHARP_STAR_CATALOGUE",
-                format!("star catalogue `{relative_path}` is not admitted: {error:?}"),
+                format!("star catalogue `{relative_path}` is not admitted: {error}"),
             )
         })?;
         Ok(Self {
@@ -2790,12 +2790,7 @@ pub(crate) mod tests {
                 "json" => {
                     // The packed catalogue is named by its source's identity.
                     assert_eq!(first.identity(), format!("stars/{digest}"));
-                    assert_eq!(
-                        render_model::unpack_star_catalogue(first.bytes())
-                            .unwrap()
-                            .len(),
-                        1
-                    );
+                    assert_eq!(render_model::unpack_star_catalogue(first.bytes()).len(), 1);
                 }
                 "png" => {
                     let texture = first.texture().unwrap();

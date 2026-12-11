@@ -1562,12 +1562,13 @@ engine.CameraView.SetStars(default); // no stars
 ```
 
 - The catalogue is a content file, `*.stars.json`, opened as a renderer
-  resource (`RenderResourceKind.StarCatalogue`). It holds at most 65536
-  stars, each `[x, y, z, magnitude, r, g, b]` under
+  resource (`RenderResourceKind.StarCatalogue`). It holds stars, each
+  `[x, y, z, magnitude, r, g, b]` under
   `{"format": "rusty.stars.v1", "stars": [...]}`: toward the star in the
   catalogue's frame (any length), its astronomical magnitude (smaller is
-  brighter) and its linear colour. The Engine checks it when it is opened
-  and keeps a packed copy for the renderer. A resource the field draws can't
+  brighter) and its linear colour. The Engine reads it as written when it
+  is opened, refusing only JSON without its stars, and keeps a packed copy
+  for the renderer. A resource the field draws can't
   be released until the field stops.
 - `Orientation` turns the catalogue's frame into the world. A product puts
   its pole where its latitude places it and spins the field about it with
