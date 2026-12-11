@@ -553,6 +553,7 @@ pub(super) unsafe extern "C" fn read_bundle_identity(
     context: *mut c_void,
     bundle: NativeContentBundleHandle,
     result: *mut NativeContentSha256,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
     if context.is_null() || result.is_null() {
         return 0;
@@ -561,8 +562,9 @@ pub(super) unsafe extern "C" fn read_bundle_identity(
     let Some(bundle) = bridge.bundles.open.get(&bundle.value) else {
         return 0;
     };
-    let Ok(identity) = bundle.identity() else {
-        return 0;
+    let identity = match bundle.identity() {
+        Ok(identity) => identity,
+        Err(failure) => return refuse(&container_error(&failure), error),
     };
     unsafe { *result = identity };
     ABI_OK
@@ -1065,7 +1067,9 @@ mod tests {
             let bundle = open(&out).unwrap();
             let mut identity = NativeContentSha256::default();
             assert_eq!(
-                unsafe { read_bundle_identity(context, bundle, &mut identity) },
+                unsafe {
+                    read_bundle_identity(context, bundle, &mut identity, std::ptr::null_mut())
+                },
                 ABI_OK
             );
             identities.push(identity);
@@ -1121,6 +1125,28 @@ mod tests {
         );
 
         let packed = fs::read(directory.path().join("walls-false.rpak")).unwrap();
+        // An entry whose recorded SHA-256 is not hex opens; reading the
+        // identity refuses, as the open did before.
+        let opaque = directory.path().join("opaque.rpak");
+        let mut bytes = packed.clone();
+        let offset = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
+        let mut inventory: serde_json::Value = serde_json::from_slice(&bytes[offset..]).unwrap();
+        inventory["entries"][0]["sha256"] = "opaque".into();
+        bytes.truncate(offset);
+        bytes.extend(serde_json::to_vec(&inventory).unwrap());
+        let (len, total) = ((bytes.len() - offset) as u64, bytes.len() as u64);
+        bytes[16..24].copy_from_slice(&len.to_le_bytes());
+        bytes[24..32].copy_from_slice(&total.to_le_bytes());
+        fs::write(&opaque, bytes).unwrap();
+        let bundle = open(&opaque).unwrap();
+        let mut identity = NativeContentSha256::default();
+        let mut receipt: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
+        assert_ne!(
+            unsafe { read_bundle_identity(context, bundle, &mut identity, &mut receipt) },
+            ABI_OK
+        );
+        assert_eq!(diagnostic_code(receipt).0, "PRODUCT_CONTAINER_CORRUPT");
+        assert_eq!(unsafe { destroy_bundle(context, bundle) }, ABI_OK);
         let truncated = directory.path().join("truncated.rpak");
         fs::write(&truncated, &packed[..packed.len() - 10]).unwrap();
         let corrupt = directory.path().join("corrupt.rpak");

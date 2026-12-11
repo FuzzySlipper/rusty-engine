@@ -172,9 +172,14 @@ pub type NativePackContentContainer = unsafe extern "C" fn(
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 /// The bundle's identity: SHA-256 over each file's bundle-relative path and
-/// SHA-256 in path order, from the inventory alone.
-pub type NativeReadContentBundleIdentity =
-    unsafe extern "C" fn(*mut c_void, NativeContentBundleHandle, *mut NativeContentSha256) -> i32;
+/// SHA-256 in path order, from the inventory alone. A container entry whose
+/// recorded SHA-256 is not hex refuses with `PRODUCT_CONTAINER_CORRUPT`.
+pub type NativeReadContentBundleIdentity = unsafe extern "C" fn(
+    *mut c_void,
+    NativeContentBundleHandle,
+    *mut NativeContentSha256,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeDestroyContentBundle =
     unsafe extern "C" fn(*mut c_void, NativeContentBundleHandle) -> i32;
 pub type NativeReadContentBundleFiles = unsafe extern "C" fn(
