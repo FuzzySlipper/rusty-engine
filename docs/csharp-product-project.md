@@ -506,7 +506,8 @@ read, and the decompressed bytes go with the reference or resource that holds
 them. Nothing read is kept for the open container itself, so a product can keep
 a large container open for the whole session and hold only what it is using. `Identity`, also on build
 bundles, is the SHA-256 over each file's path and SHA-256 in path order: it
-follows the files, not how they are stored. A missing file, a truncated one or
+follows the files, not how they are stored. It is built from the inventory,
+reading no file, the first time a product asks for it. A missing file, a truncated one or
 an inventory that cannot be read throws `EngineCallException` with
 `PRODUCT_SOURCE_IO`, `PRODUCT_CONTAINER_TRUNCATED` or
 `PRODUCT_CONTAINER_CORRUPT`, naming the file; the magic is not read. A compressed file that no longer

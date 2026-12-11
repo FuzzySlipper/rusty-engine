@@ -19,6 +19,7 @@ public sealed class ProductContentBundle : IDisposable
     private readonly ContentBundle handle;
     private readonly Dictionary<string, ContentReferenceInfo> files;
     private readonly ReadOnlyMemory<ContentReferenceInfo> entries;
+    private ContentSha256? identity;
     private bool disposed;
 
     internal ProductContentBundle(string id, IContentService service, ContentBundle handle)
@@ -27,7 +28,6 @@ public sealed class ProductContentBundle : IDisposable
         this.service = service;
         this.handle = handle;
         entries = service.ReadBundleFiles(handle);
-        Identity = service.ReadBundleIdentity(handle);
         files = new(StringComparer.Ordinal);
         foreach (var file in entries.Span) files[file.Path] = file;
     }
@@ -75,9 +75,19 @@ public sealed class ProductContentBundle : IDisposable
     /// <summary>
     /// The collection's identity: SHA-256 over each file's bundle-relative path and SHA-256, in
     /// path order. It follows the files, not how they are stored, so a container packed from a
-    /// directory has the identity of a build bundle with the same files.
+    /// directory has the identity of a build bundle with the same files. It is read from the
+    /// Engine the first time it is asked for, so a product that never reads it pays nothing.
     /// </summary>
-    public ContentSha256 Identity { get; }
+    public ContentSha256 Identity
+    {
+        get
+        {
+            if (identity is { } known) return known;
+            ThrowIfDisposed();
+            identity = service.ReadBundleIdentity(handle);
+            return identity.Value;
+        }
+    }
 
     /// <summary>File inventory in Engine UTF-8 path order; accessing it does not copy file bodies.</summary>
     public ReadOnlyMemory<ContentReferenceInfo> Entries { get { ThrowIfDisposed(); return entries; } }

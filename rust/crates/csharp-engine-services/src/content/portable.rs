@@ -68,9 +68,10 @@ fn build(source: AdmittedContent, selected: String) -> Result<Asset, String> {
             &asset.definition
         {
             let full = format!("{directory}{path}");
-            let bytes = source
+            // A bundle member keeps the identity its inventory states.
+            let member = source
                 .files
-                .get(&full)
+                .content(&full, source.transient)
                 .map_err(|refusal| refusal.to_string())?
                 .ok_or_else(|| {
                     format!(
@@ -78,16 +79,7 @@ fn build(source: AdmittedContent, selected: String) -> Result<Asset, String> {
                         source.path, asset.id
                     )
                 })?;
-            members.insert(
-                asset.id.clone(),
-                AdmittedContent {
-                    path: full,
-                    identity: ContentIdentity::default(),
-                    bytes,
-                    transient: source.transient,
-                    files: source.files.clone(),
-                },
-            );
+            members.insert(asset.id.clone(), member);
         }
     }
     Ok(Asset {

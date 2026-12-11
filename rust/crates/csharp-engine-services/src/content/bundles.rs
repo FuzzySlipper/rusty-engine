@@ -19,13 +19,14 @@ pub struct ProductContentBundles {
 }
 
 /// A bundle as admitted: its files by content-relative path, and its
-/// identity, computed once here rather than on every open.
+/// identity, built from the inventory when a product first reads it and
+/// shared by every open.
 #[derive(Debug)]
 struct AdmittedBundle {
     id: String,
     root: String,
     files: Arc<BTreeMap<String, Inventoried>>,
-    identity: NativeContentSha256,
+    identity: Arc<OnceLock<NativeContentSha256>>,
 }
 
 /// Where bundle files are read from: a staged Product, or the content files a
@@ -129,17 +130,11 @@ impl ProductContentBundles {
                         Ok((format!("{prefix}{}", file.path), inventoried))
                     })
                     .collect::<Result<BTreeMap<_, _>, String>>()?;
-                let identity = sha256_words(&collection_identity(
-                    files
-                        .iter()
-                        .map(|(path, file)| (&path[prefix.len()..], file.digest))
-                        .collect(),
-                ));
                 Ok(AdmittedBundle {
                     id: bundle.id,
                     root: bundle.root,
                     files: Arc::new(files),
-                    identity,
+                    identity: Arc::default(),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -167,7 +162,7 @@ impl ProductContentBundles {
     fn load(&self, id: &str) -> Option<OpenBundle> {
         let bundle = self.bundles.iter().find(|b| b.id == id)?;
         Some(OpenBundle {
-            identity: bundle.identity,
+            identity: Arc::clone(&bundle.identity),
             files: Arc::new(BundleFiles::new(Store::Build {
                 source: Arc::clone(self.source.as_ref()?),
                 content_root: self.content_root.clone(),
@@ -301,17 +296,22 @@ impl BundleFiles {
         Ok(Some(bytes))
     }
 
-    /// The file at content path `path` as admitted content, if listed.
-    fn content(
+    /// The file at content path `path` as admitted content, if listed, with
+    /// the identity its inventory states. An entry whose recorded SHA-256 is
+    /// not hex is hashed when its identity is first asked for.
+    pub(super) fn content(
         self: &Arc<Self>,
         path: &str,
     ) -> Result<Option<AdmittedContent>, CsharpEngineServicesError> {
-        let (Some(digest), Some(bytes)) = (self.digest(path), self.bytes(path)?) else {
+        let Some(bytes) = self.bytes(path)? else {
             return Ok(None);
         };
         Ok(Some(AdmittedContent {
             path: path.to_owned(),
-            identity: super::ContentIdentity::known(sha256_words(&digest)),
+            identity: self
+                .digest(path)
+                .map(|digest| super::ContentIdentity::known(sha256_words(&digest)))
+                .unwrap_or_default(),
             bytes,
             transient: false,
             files: super::ContentFiles::Bundle(Arc::clone(self)),
@@ -321,16 +321,35 @@ impl BundleFiles {
 
 /// One open bundle: a build bundle or a container, read on use.
 struct OpenBundle {
-    identity: NativeContentSha256,
+    /// Built on first read: most products never ask for it.
+    identity: Arc<OnceLock<NativeContentSha256>>,
     files: Arc<BundleFiles>,
 }
 
 impl OpenBundle {
-    fn container(container: Container) -> Result<Self, product_container::Error> {
-        Ok(Self {
-            identity: sha256_words(&container.identity()?),
+    fn container(container: Container) -> Self {
+        Self {
+            identity: Arc::default(),
             files: Arc::new(BundleFiles::new(Store::Container(Arc::new(container)))),
-        })
+        }
+    }
+
+    /// [`collection_identity`] over the inventory's path and SHA-256 values;
+    /// no file is read. A container entry whose SHA-256 is not hex refuses.
+    fn identity(&self) -> Result<NativeContentSha256, product_container::Error> {
+        if let Some(identity) = self.identity.get() {
+            return Ok(*identity);
+        }
+        let digest = match &self.files.store {
+            Store::Container(container) => container.identity()?,
+            Store::Build { prefix, files, .. } => collection_identity(
+                files
+                    .iter()
+                    .map(|(path, file)| (&path[prefix.len()..], file.digest))
+                    .collect(),
+            ),
+        };
+        Ok(*self.identity.get_or_init(|| sha256_words(&digest)))
     }
 
     /// Bundle-relative path, SHA-256 and length of every file, in path order.
@@ -487,7 +506,7 @@ pub(super) unsafe extern "C" fn open_container(
         None => Path::new(path).to_owned(),
     };
     let bundle = Container::open(&path)
-        .and_then(OpenBundle::container)
+        .map(OpenBundle::container)
         .map_err(|failure| container_error(&failure));
     let bundle = match bundle {
         Ok(bundle) => bundle,
@@ -542,7 +561,10 @@ pub(super) unsafe extern "C" fn read_bundle_identity(
     let Some(bundle) = bridge.bundles.open.get(&bundle.value) else {
         return 0;
     };
-    unsafe { *result = bundle.identity };
+    let Ok(identity) = bundle.identity() else {
+        return 0;
+    };
+    unsafe { *result = identity };
     ABI_OK
 }
 
@@ -749,7 +771,20 @@ mod tests {
         )
         .unwrap();
         let source = ProductContentBundles::admit(&loose(directory.path()), "").unwrap();
-        let intact = source.load("world").unwrap().identity;
+        let intact = source.load("world").unwrap().identity().unwrap();
+        // The value products compare and keep (Rusty Tales writes it into
+        // saves and computes the same formula over a directory): SHA-256 over
+        // each path, a zero byte and the file's SHA-256, in path order,
+        // computed independently for these three files.
+        assert_eq!(
+            [intact.word0, intact.word1, intact.word2, intact.word3],
+            [
+                0x57d7ed4ff61713bc,
+                0xcf7dbba3496ad169,
+                0x40454aa51425301a,
+                0x9890c62167c03f03
+            ]
+        );
 
         fs::remove_file(root.join("gone.bin")).unwrap();
         fs::write(root.join("same.txt"), b"after, and longer").unwrap();
@@ -768,7 +803,7 @@ mod tests {
             ABI_OK
         );
         let open = &bridge.bundles.open[&bundle.value];
-        assert_eq!(open.identity, intact);
+        assert_eq!(open.identity().unwrap(), intact);
         assert_eq!(
             open.entries()
                 .into_iter()
@@ -940,7 +975,11 @@ mod tests {
         let loose = ProductContentBundles::admit(&loose(directory.path()), "").unwrap();
         for (id, _) in roots {
             let (packed, loose) = (packed.load(id).unwrap(), loose.load(id).unwrap());
-            assert_eq!(packed.identity, loose.identity, "{id}");
+            assert_eq!(
+                packed.identity().unwrap(),
+                loose.identity().unwrap(),
+                "{id}"
+            );
             assert_eq!(packed.entries(), loose.entries(), "{id}");
             for (path, _, _) in loose.entries() {
                 assert_eq!(

@@ -68,6 +68,26 @@ impl ContentFiles {
             Self::Bundle(files) => files.bytes(path),
         }
     }
+
+    /// The file as admitted content, or none when there is no such file. A
+    /// bundle file keeps the identity its inventory states; a snapshot file
+    /// is hashed when its identity is first asked for.
+    fn content(
+        &self,
+        path: &str,
+        transient: bool,
+    ) -> Result<Option<AdmittedContent>, crate::composition::CsharpEngineServicesError> {
+        match self {
+            Self::Snapshot(files) => Ok(files.get(path).map(|bytes| AdmittedContent {
+                path: path.to_owned(),
+                identity: ContentIdentity::default(),
+                bytes: bytes.clone(),
+                transient,
+                files: self.clone(),
+            })),
+            Self::Bundle(files) => files.content(path),
+        }
+    }
 }
 
 #[derive(Clone)]
