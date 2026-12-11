@@ -1,10 +1,4 @@
-//! Voxel families: voxel object assets and instances, and the voxel surface
-//! mapping that voxel scene chunk materials sample through.
-//!
-//! A voxel object asset is a set of meshes and named frames that each select
-//! one mesh; an instance draws its current frame's mesh with the asset's slot
-//! materials and its own overrides. Frames are switched by rebinding the
-//! instance's parts, never by re-uploading geometry.
+//! The voxel surface mapping that voxel scene chunk materials sample through.
 //!
 //! Voxel scene chunks arrive as `ReplaceMeshPayload` on chunk nodes (only
 //! changed chunks) and bind `voxel-material/<slot>` materials;
@@ -13,34 +7,7 @@
 //! coordinates in cells, repeated by the tile scale from the tile origin and
 //! mapped into the texture or its half-texel-inset atlas region.
 
-use std::collections::BTreeMap;
-
-use render_model::{
-    RenderHandle, VoxelObjectRenderAsset, VoxelSurfaceDescriptor, VoxelSurfaceMappingDescriptor,
-};
-
-use crate::resources::{self, ResourceSource};
-use crate::tables::{GpuMesh, NodeKind, Topology};
-use crate::Renderer;
-
-/// One admitted voxel object asset: its uploaded meshes and frame table.
-pub(crate) struct VoxelObjectRow {
-    pub meshes: Vec<GpuMesh>,
-    /// Frame index to mesh index.
-    pub frames: Vec<u32>,
-    pub slots: BTreeMap<u16, String>,
-}
-
-impl VoxelObjectRow {
-    /// The mesh a frame draws; an out-of-range frame draws the first frame.
-    pub fn frame_mesh(&self, frame: u32) -> u32 {
-        self.frames
-            .get(frame as usize)
-            .or_else(|| self.frames.first())
-            .copied()
-            .unwrap_or(0)
-    }
-}
+use render_model::{VoxelSurfaceDescriptor, VoxelSurfaceMappingDescriptor};
 
 /// Voxel surface sampling for the material uniform: `uv` is remapped to
 /// `mix(uv_min, uv_max, fract((uv - tile_origin) / tile_scale))`.
@@ -99,79 +66,6 @@ impl VoxelSurfaceUniform {
             let repeated = scaled - scaled.floor();
             self.uv_min[axis] + (self.uv_max[axis] - self.uv_min[axis]) * repeated
         })
-    }
-}
-
-impl Renderer {
-    pub(crate) fn define_voxel_object(
-        &mut self,
-        asset: &VoxelObjectRenderAsset,
-        resources: &dyn ResourceSource,
-    ) -> Result<(), String> {
-        let mut meshes = Vec::with_capacity(asset.meshes.len());
-        for (index, mesh) in asset.meshes.iter().enumerate() {
-            let mut streams = resources::mesh_streams(&mesh.payload, resources)?;
-            // Voxel object materials draw without vertex colours.
-            streams.colors = None;
-            let mut gpu = self.upload_mesh(
-                &format!("{} mesh {index}", asset.asset),
-                &streams,
-                Topology::Triangles,
-                mesh.payload
-                    .groups
-                    .iter()
-                    .map(|group| (group.material_slot, group.start, group.count))
-                    .collect(),
-                BTreeMap::new(),
-            )?;
-            gpu.texture_space = mesh.payload.texture_space;
-            meshes.push(gpu);
-        }
-        let id = self.tables.names.id(&asset.asset);
-        self.tables.voxel_objects.insert(
-            id,
-            VoxelObjectRow {
-                meshes,
-                frames: asset.frames.iter().map(|frame| frame.mesh).collect(),
-                slots: asset
-                    .material_slots
-                    .iter()
-                    .map(|slot| (slot.slot, slot.material.clone()))
-                    .collect(),
-            },
-        );
-        // Instances created before (or kept across) a redefinition bind the
-        // new meshes.
-        self.rebuild_users(&[id]);
-        Ok(())
-    }
-
-    pub(crate) fn release_voxel_object(&mut self, asset: &str) {
-        if let Some(id) = self.tables.names.get(asset) {
-            self.tables.voxel_objects.remove(id);
-            self.rebuild_users(&[id]);
-        }
-    }
-
-    /// Switch an instance's frame: its parts rebind to that frame's mesh.
-    pub(crate) fn set_voxel_object_frame(
-        &mut self,
-        handle: RenderHandle,
-        frame: u32,
-    ) -> Result<(), String> {
-        let node = self
-            .tables
-            .nodes
-            .get_mut(&handle)
-            .ok_or_else(|| format!("unknown node {}", handle.raw()))?;
-        if let NodeKind::VoxelObject(instance) = &mut node.kind {
-            if instance.frame == frame {
-                return Ok(());
-            }
-            instance.frame = frame;
-        }
-        self.rebuild_parts(handle);
-        Ok(())
     }
 }
 

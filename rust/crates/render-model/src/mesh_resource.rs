@@ -607,7 +607,7 @@ mod tests {
                 colors: None,
                 indices: vec![0, 1, 2].into(),
             },
-            provenance: MeshProvenance::VoxelObject,
+            provenance: MeshProvenance::VoxelChunk,
             layer_weights: None,
             layer_palette: Vec::new(),
             billboard: false,

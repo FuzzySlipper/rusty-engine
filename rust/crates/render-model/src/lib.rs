@@ -22,7 +22,6 @@ mod settings_options;
 mod sprite_batch;
 mod stars;
 mod texture_period;
-mod voxel_object;
 
 pub use assets::*;
 pub use audio_resource::*;
@@ -40,7 +39,6 @@ pub use settings_options::*;
 pub use sprite_batch::*;
 pub use stars::*;
 pub use texture_period::*;
-pub use voxel_object::*;
 
 mod irradiance;
 pub use irradiance::*;

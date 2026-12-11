@@ -53,8 +53,8 @@ survives. Primitives export as unlit materials, retained materials as
 metallic-roughness with metalness 0, and textures embed their PNG bytes.
 `IncludeAnimations` keeps each skinned mesh's skin and every resolved clip, clip
 packs included; without it only the rig at rest is written. Hidden objects are
-exported. Sprites, voxel objects and voxel-surface materials, and ambient
-lights have no glTF counterpart and fail the job, naming the object. Generated meshes
+exported. Sprites, voxel-surface materials and ambient lights have no glTF
+counterpart and fail the job, naming the object. Generated meshes
 remain exportable after the implicit field has been disposed, as long as the
 mesh appearance is retained when the request settles. Reopen output through the
 `Animation.OpenAnimatedMesh` / `CreateAnimatedMeshAppearance` content path

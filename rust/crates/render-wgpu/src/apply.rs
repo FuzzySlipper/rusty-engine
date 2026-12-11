@@ -425,22 +425,6 @@ impl Renderer {
                 );
                 self.create_animated_instance(*handle)?;
             }
-            RenderDiff::CreateVoxelObjectInstance {
-                handle,
-                parent,
-                instance,
-            } => self.insert_node(
-                *handle,
-                *parent,
-                NodePlacement {
-                    local: crate::convert::transform_matrix(&instance.transform),
-                    visible: instance.visible,
-                    layer: RenderLayer::Scene,
-                    shadow_casting: ShadowCasting::Cast,
-                    entity: instance.metadata.source_entity,
-                },
-                NodeKind::VoxelObject(Box::new(instance.clone())),
-            ),
             RenderDiff::CreateSprite {
                 handle,
                 parent,
@@ -778,13 +762,6 @@ impl Renderer {
                     self.tables.dirty_nodes.insert(*handle);
                 }
             }
-            RenderDiff::SetVoxelObjectFrame { handle, frame } => {
-                self.set_voxel_object_frame(*handle, *frame)?
-            }
-            RenderDiff::DefineVoxelObject { asset } => {
-                self.define_voxel_object(asset, resources)?
-            }
-            RenderDiff::ReleaseVoxelObject { asset } => self.release_voxel_object(asset),
             RenderDiff::DefineAnimatedMesh { asset } => {
                 self.define_animated_mesh(asset, resources)?
             }
@@ -1134,49 +1111,6 @@ impl Renderer {
                             },
                             PartRow::new(color, emission),
                         ));
-                    }
-                }
-            }
-            NodeKind::VoxelObject(instance) => {
-                if let Some((object_id, object)) = wanted(
-                    names,
-                    &self.tables.voxel_objects,
-                    &mut used,
-                    &instance.asset,
-                ) {
-                    let index = object.frame_mesh(instance.frame);
-                    if let Some(mesh) = object.meshes.get(index as usize) {
-                        for (slot, start, count) in &mesh.groups {
-                            let material_id = instance
-                                .material_overrides
-                                .iter()
-                                .rfind(|binding| binding.slot == *slot)
-                                .map(|binding| &binding.material)
-                                .or_else(|| object.slots.get(slot));
-                            let (material_ref, color, emission) = match material_id
-                                .and_then(|id| wanted(names, materials, &mut used, id))
-                            {
-                                Some((id, row)) => (
-                                    MaterialRef::Retained(id),
-                                    mul(row.descriptor.color, row.descriptor.texture_tint),
-                                    emission(
-                                        row.descriptor.emission_color,
-                                        row.descriptor.emission_intensity,
-                                    ),
-                                ),
-                                None => (MaterialRef::LitFallback, slot_color(*slot), [0.0; 3]),
-                            };
-                            parts.push((
-                                Part {
-                                    mesh: MeshRef::Voxel(object_id, index),
-                                    first_index: *start,
-                                    index_count: *count,
-                                    material: material_ref,
-                                    wireframe: false,
-                                },
-                                PartRow::new(color, emission),
-                            ));
-                        }
                     }
                 }
             }
@@ -1663,11 +1597,6 @@ impl Renderer {
             MeshRef::Static(asset) => self.tables.static_meshes.get(*asset),
             MeshRef::Payload(handle) => self.tables.payload_meshes.get(handle),
             MeshRef::Builtin(kind) => self.builtins.get(kind),
-            MeshRef::Voxel(asset, index) => self
-                .tables
-                .voxel_objects
-                .get(*asset)
-                .and_then(|object| object.meshes.get(*index as usize)),
             MeshRef::AnimatedRigid(..) | MeshRef::AnimatedSkinned(..) => self.animated_mesh(mesh),
         }
     }
@@ -3642,8 +3571,6 @@ fn op_name(op: &RenderDiff) -> &'static str {
         RenderDiff::ReleaseStaticMesh { .. } => "releaseStaticMesh",
         RenderDiff::DefineAnimatedMesh { .. } => "defineAnimatedMesh",
         RenderDiff::ReleaseAnimatedMesh { .. } => "releaseAnimatedMesh",
-        RenderDiff::DefineVoxelObject { .. } => "defineVoxelObject",
-        RenderDiff::ReleaseVoxelObject { .. } => "releaseVoxelObject",
         RenderDiff::CreateStaticMeshInstance { .. } => "createStaticMeshInstance",
         RenderDiff::CreateAnimatedMeshInstance { .. } => "createAnimatedMeshInstance",
         RenderDiff::CreateScatterPatch { .. } => "createScatterPatch",
@@ -3654,8 +3581,6 @@ fn op_name(op: &RenderDiff) -> &'static str {
         RenderDiff::SetAnimatedMeshPlayback { .. } => "setAnimatedMeshPlayback",
         RenderDiff::SetAnimatedMeshPose { .. } => "setAnimatedMeshPose",
         RenderDiff::SetEvaluatedPose { .. } => "setEvaluatedPose",
-        RenderDiff::CreateVoxelObjectInstance { .. } => "createVoxelObjectInstance",
-        RenderDiff::SetVoxelObjectFrame { .. } => "setVoxelObjectFrame",
         RenderDiff::CreateSprite { .. } => "createSprite",
         RenderDiff::UpdateSprite { .. } => "updateSprite",
     }

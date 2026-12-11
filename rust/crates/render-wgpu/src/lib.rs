@@ -1641,11 +1641,6 @@ impl Renderer {
         };
         self.tables.static_meshes.values().for_each(&mut count);
         self.tables.payload_meshes.values().for_each(&mut count);
-        self.tables
-            .voxel_objects
-            .values()
-            .flat_map(|row| row.meshes.iter())
-            .for_each(&mut count);
         self.for_each_animated_mesh(&mut count);
         memory.static_pool_bytes = self.static_pool.bytes();
         memory
@@ -1688,7 +1683,6 @@ impl Renderer {
             parts: self.tables.parts.meta.iter().flatten().count(),
             lights: self.tables.lights.len(),
             atlases: self.tables.atlases.len(),
-            voxel_objects: self.tables.voxel_objects.len(),
             animated_meshes: self.tables.animated_assets.len(),
             animated_instances: self.tables.animated.len(),
             shadow_layers: self.shadows.layers.len(),
@@ -1741,7 +1735,6 @@ pub struct TableCounts {
     pub parts: usize,
     pub lights: usize,
     pub atlases: usize,
-    pub voxel_objects: usize,
     pub animated_meshes: usize,
     pub animated_instances: usize,
     pub shadow_layers: usize,

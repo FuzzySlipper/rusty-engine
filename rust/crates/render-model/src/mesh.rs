@@ -96,7 +96,6 @@ impl MeshBoundsDescriptor {
 #[serde(rename_all = "camelCase")]
 pub enum MeshProvenance {
     VoxelChunk,
-    VoxelObject,
     StaticAsset,
     #[default]
     Generated,
@@ -458,14 +457,13 @@ impl MeshPayloadDescriptor {
                 }
                 validate_optional_uv_stream(&self.layout, uvs.as_deref())?;
                 validate_optional_color_stream(&self.layout, colors.as_deref())?;
-                if matches!(
-                    self.provenance,
-                    MeshProvenance::VoxelChunk | MeshProvenance::VoxelObject
-                ) && uvs.as_ref().is_some_and(|values| {
-                    values
-                        .iter()
-                        .any(|value| value.abs() > MAX_EXACT_VOXEL_TILE_COORDINATE)
-                }) {
+                if self.provenance == MeshProvenance::VoxelChunk
+                    && uvs.as_ref().is_some_and(|values| {
+                        values
+                            .iter()
+                            .any(|value| value.abs() > MAX_EXACT_VOXEL_TILE_COORDINATE)
+                    })
+                {
                     return Err(MeshDescriptorError::VoxelTileCoordinateOutOfRange);
                 }
                 if indices.len() != self.layout.index_count as usize {
@@ -2521,7 +2519,7 @@ mod tests {
     #[test]
     fn voxel_uv_stream_must_match_layout_length_finiteness_and_exact_range() {
         let mut payload = triangle();
-        payload.provenance = MeshProvenance::VoxelObject;
+        payload.provenance = MeshProvenance::VoxelChunk;
         payload.layout.attributes.push(MeshAttribute {
             name: MeshAttributeName::Uv,
             components: 2,

@@ -21,7 +21,6 @@ enum NodeKind {
     Primitive(RenderNode),
     StaticMesh(StaticMeshInstanceDescriptor),
     AnimatedMesh(AnimatedMeshInstanceDescriptor),
-    VoxelObject(VoxelObjectInstanceDescriptor),
     Sprite(SpriteInstanceDescriptor),
     /// Many sprites drawn as one node; its sprite holds what they share.
     SpriteBatch(SpriteBatchDescriptor),
@@ -38,7 +37,6 @@ impl NodeKind {
             Self::Primitive(node) => Some(&node.transform),
             Self::StaticMesh(instance) => Some(&instance.transform),
             Self::AnimatedMesh(instance) => Some(&instance.transform),
-            Self::VoxelObject(instance) => Some(&instance.transform),
             Self::Sprite(instance) => Some(&instance.transform),
             Self::SpriteBatch(batch) => Some(&batch.sprite.transform),
             Self::PartsRig(rig) => Some(&rig.transform),
@@ -55,7 +53,6 @@ impl NodeKind {
             Self::Primitive(node) => Some(&node.metadata),
             Self::StaticMesh(instance) => Some(&instance.metadata),
             Self::AnimatedMesh(instance) => Some(&instance.metadata),
-            Self::VoxelObject(instance) => Some(&instance.metadata),
             Self::Sprite(instance) => Some(&instance.metadata),
             Self::SpriteBatch(batch) => Some(&batch.sprite.metadata),
             Self::PartsRig(rig) => Some(&rig.metadata),
@@ -135,7 +132,6 @@ struct RetainedGraphics {
     atlases: BTreeMap<String, Arc<SpriteAtlasDescriptor>>,
     static_meshes: BTreeMap<String, Arc<StaticMeshAsset>>,
     animated_meshes: BTreeMap<String, Arc<AnimatedMeshAsset>>,
-    voxel_objects: BTreeMap<String, Arc<VoxelObjectRenderAsset>>,
     parts_rigs: BTreeMap<String, Arc<PartsRigAsset>>,
     sky: Option<SkyBackgroundDescriptor>,
     background_color: Option<[f32; 4]>,
@@ -257,12 +253,11 @@ enum Resource {
     Atlas,
     StaticMesh,
     AnimatedMesh,
-    VoxelObject,
     PartsRig,
 }
 
 impl Resource {
-    const KINDS: usize = 8;
+    const KINDS: usize = 7;
 }
 
 /// The resources a node names.
@@ -274,10 +269,6 @@ fn node_uses(kind: &NodeKind, use_: &mut dyn FnMut(Resource, &str)) {
         ),
         NodeKind::AnimatedMesh(instance) => (
             (Resource::AnimatedMesh, &instance.asset),
-            &instance.material_overrides,
-        ),
-        NodeKind::VoxelObject(instance) => (
-            (Resource::VoxelObject, &instance.asset),
             &instance.material_overrides,
         ),
         NodeKind::Scatter(patch) => (
@@ -395,7 +386,6 @@ fn group_node(node: &PresentationNode) -> PresentationNode {
         NodeKind::Primitive(value) => group!(value, value.layer),
         NodeKind::StaticMesh(value) => group!(value, RenderLayer::Scene),
         NodeKind::AnimatedMesh(value) => group!(value, RenderLayer::Scene),
-        NodeKind::VoxelObject(value) => group!(value, RenderLayer::Scene),
         NodeKind::Sprite(value) => group!(value, value.layer),
         NodeKind::SpriteBatch(batch) => group!(batch.sprite, batch.sprite.layer),
         NodeKind::PartsRig(value) => group!(value, value.layer),
@@ -854,7 +844,6 @@ impl PresentationWorld {
             atlases: live_atlases,
             static_meshes: live_static_meshes,
             animated_meshes: live_animated_meshes,
-            voxel_objects: live_voxel_objects,
             parts_rigs: live_parts_rigs,
             sky,
             background_color,
@@ -921,7 +910,6 @@ impl PresentationWorld {
         // One small plate must not copy or realize every unrelated resource.
         let mut meshes = BTreeSet::new();
         let mut animated = BTreeSet::new();
-        let mut voxels = BTreeSet::new();
         let mut atlases = BTreeSet::new();
         let mut rigs = BTreeSet::new();
         let mut materials = BTreeSet::new();
@@ -934,10 +922,6 @@ impl PresentationWorld {
                 }
                 NodeKind::AnimatedMesh(instance) => {
                     animated.insert(instance.asset.as_str());
-                    &instance.material_overrides
-                }
-                NodeKind::VoxelObject(instance) => {
-                    voxels.insert(instance.asset.as_str());
                     &instance.material_overrides
                 }
                 NodeKind::Scatter(patch) => {
@@ -963,7 +947,6 @@ impl PresentationWorld {
         }
         let static_meshes = pick(live_static_meshes, &meshes);
         let animated_meshes = pick(live_animated_meshes, &animated);
-        let voxel_objects = pick(live_voxel_objects, &voxels);
         let atlases = pick(live_atlases, &atlases);
         let parts_rigs = pick(live_parts_rigs, &rigs);
         let slots = static_meshes
@@ -971,11 +954,6 @@ impl PresentationWorld {
             .flat_map(|asset| &asset.material_slots)
             .chain(
                 animated_meshes
-                    .values()
-                    .flat_map(|asset| &asset.material_slots),
-            )
-            .chain(
-                voxel_objects
                     .values()
                     .flat_map(|asset| &asset.material_slots),
             );
@@ -1026,7 +1004,6 @@ impl PresentationWorld {
                 atlases,
                 static_meshes,
                 animated_meshes,
-                voxel_objects,
                 parts_rigs,
                 sky,
                 background_color,
@@ -1116,13 +1093,6 @@ impl PresentationWorld {
                 .values()
                 .map(|value| value.as_ref().clone())
                 .map(|asset| RenderDiff::DefineAnimatedMesh { asset }),
-        );
-        ops.extend(
-            self.retained
-                .voxel_objects
-                .values()
-                .map(|value| value.as_ref().clone())
-                .map(|asset| RenderDiff::DefineVoxelObject { asset }),
         );
         ops.extend(
             self.retained
@@ -1340,11 +1310,6 @@ impl PresentationWorld {
                     instance
                 },
             },
-            NodeKind::VoxelObject(instance) => RenderDiff::CreateVoxelObjectInstance {
-                handle,
-                parent,
-                instance: instance.clone(),
-            },
             NodeKind::Sprite(sprite) => RenderDiff::CreateSprite {
                 handle,
                 parent,
@@ -1549,11 +1514,6 @@ impl PresentationWorld {
                 parent,
                 instance,
             } => self.insert(*handle, *parent, NodeKind::AnimatedMesh(instance.clone()))?,
-            RenderDiff::CreateVoxelObjectInstance {
-                handle,
-                parent,
-                instance,
-            } => self.insert(*handle, *parent, NodeKind::VoxelObject(instance.clone()))?,
             RenderDiff::CreateSprite {
                 handle,
                 parent,
@@ -1625,9 +1585,6 @@ impl PresentationWorld {
                         update!(value);
                     }
                     NodeKind::AnimatedMesh(value) => {
-                        update!(value);
-                    }
-                    NodeKind::VoxelObject(value) => {
                         update!(value);
                     }
                     NodeKind::Sprite(value) => {
@@ -1761,12 +1718,6 @@ impl PresentationWorld {
                     retained.count(false, |use_| rig_uses(&asset, use_));
                 }
             }
-            RenderDiff::SetVoxelObjectFrame { handle, frame } => {
-                match &mut self.node_mut(*handle)?.kind {
-                    NodeKind::VoxelObject(value) => value.frame = *frame,
-                    _ => return Err(PresentationWorldError::WrongNodeKind(*handle)),
-                }
-            }
             RenderDiff::UpdateSprite {
                 handle,
                 frame,
@@ -1897,23 +1848,6 @@ impl PresentationWorld {
                     .insert(asset.asset.clone(), Arc::new(asset.clone()))
                 {
                     retained.count(false, |use_| slot_uses(&previous.material_slots, use_));
-                }
-            }
-            RenderDiff::DefineVoxelObject { asset } => {
-                let retained = &mut *self.retained;
-                retained.count(true, |use_| slot_uses(&asset.material_slots, use_));
-                if let Some(previous) = retained
-                    .voxel_objects
-                    .insert(asset.asset.clone(), Arc::new(asset.clone()))
-                {
-                    retained.count(false, |use_| slot_uses(&previous.material_slots, use_));
-                }
-            }
-            RenderDiff::ReleaseVoxelObject { asset } => {
-                let retained = &mut *self.retained;
-                retained.release_unused(Resource::VoxelObject, asset)?;
-                if let Some(asset) = retained.voxel_objects.remove(asset) {
-                    retained.count(false, |use_| slot_uses(&asset.material_slots, use_));
                 }
             }
             RenderDiff::SetSkyBackground { background } => {

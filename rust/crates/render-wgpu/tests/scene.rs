@@ -1,6 +1,5 @@
 //! Scene family fixtures (#8784): voxel scene chunks with voxel surface
-//! materials, voxel objects and their frames, batched and culled static
-//! instances, and requested shadows. Same harness, tolerance and blessing as
+//! materials, batched and culled static instances, and requested shadows. Same harness, tolerance and blessing as
 //! `tests/screenshots.rs` (`RENDER_WGPU_BLESS=1` rewrites the references).
 
 mod support;
@@ -229,110 +228,6 @@ fn voxel_scene_chunks_sample_repeat_and_atlas_surfaces_and_replace_only_changed_
         "only the replaced chunk's groups upload"
     );
     assert_screenshot("voxel-surfaces", &pixels);
-}
-
-/// A voxel object asset: a one-cell body (slot 1), and a two-cell body with a
-/// glowing top (slot 2); frames `idle` and `idle-again` share the first mesh.
-fn lantern() -> VoxelObjectRenderAsset {
-    let body = VoxelObjectRenderMesh {
-        payload: box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |_| 1),
-    };
-    let lit = VoxelObjectRenderMesh {
-        payload: box_mesh([-0.5, 0.0, -0.5], [0.5, 2.0, 0.5], |normal| {
-            if normal[1] > 0.5 {
-                2
-            } else {
-                1
-            }
-        }),
-    };
-    VoxelObjectRenderAsset {
-        asset: "voxel-object/lantern".to_owned(),
-        content_hash: "lantern-fixture".to_owned(),
-        meshes: vec![body, lit],
-        frames: ["idle", "lit", "idle-again"]
-            .iter()
-            .zip([0, 1, 0])
-            .map(|(id, mesh)| VoxelObjectRenderFrame {
-                id: (*id).to_owned(),
-                mesh,
-            })
-            .collect(),
-        material_slots: vec![
-            MeshMaterialSlot {
-                slot: 1,
-                material: "material/lantern-body".to_owned(),
-            },
-            MeshMaterialSlot {
-                slot: 2,
-                material: "material/lantern-glow".to_owned(),
-            },
-        ],
-    }
-}
-
-fn voxel_object(handle: u64, frame: u32, x: f32, overrides: Vec<MeshMaterialSlot>) -> RenderDiff {
-    RenderDiff::CreateVoxelObjectInstance {
-        handle: RenderHandle::new(handle),
-        parent: None,
-        instance: VoxelObjectInstanceDescriptor {
-            asset: "voxel-object/lantern".to_owned(),
-            frame,
-            transform: transform([x, 0.0, -4.0], 25.0, [1.0; 3]),
-            visible: true,
-            material_overrides: overrides,
-            metadata: RenderMetadata::default(),
-        },
-    }
-}
-
-#[test]
-fn voxel_objects_draw_their_frame_mesh_and_switch_frames_without_uploading_geometry() {
-    let mut harness = Harness::new(RendererOptions::default());
-    let mut glow = material("material/lantern-glow", [1.0, 0.8, 0.3, 1.0], None);
-    glow.emission_color = [1.0, 0.7, 0.2];
-    glow.emission_intensity = 1.5;
-    harness.apply(vec![
-        RenderDiff::DefineMaterial {
-            material: material("material/lantern-body", [0.35, 0.3, 0.28, 1.0], None),
-        },
-        RenderDiff::DefineMaterial { material: glow },
-        RenderDiff::DefineMaterial {
-            material: material("material/lantern-alt", [0.2, 0.35, 0.6, 1.0], None),
-        },
-        RenderDiff::DefineVoxelObject { asset: lantern() },
-        voxel_object(1, 0, -2.4, Vec::new()),
-        voxel_object(2, 1, -0.8, Vec::new()),
-        voxel_object(
-            3,
-            0,
-            0.8,
-            vec![MeshMaterialSlot {
-                slot: 1,
-                material: "material/lantern-alt".to_owned(),
-            }],
-        ),
-        voxel_object(4, 2, 2.4, Vec::new()),
-    ]);
-    let view = camera([0.0, 3.6, 0.5], 0.0, -35.0);
-    let (first, _) = harness.render(&view);
-    // Lanterns 1 and 4 (frames sharing mesh 0) batch; 2 draws its three
-    // groups (sides, glowing top, sides); 3 overrides its body material.
-    assert_eq!((first.draws, first.instances), (5, 6));
-
-    harness.apply(vec![RenderDiff::SetVoxelObjectFrame {
-        handle: RenderHandle::new(1),
-        frame: 1,
-    }]);
-    let (switched, pixels) = harness.render(&view);
-    assert_eq!(
-        switched.parts_uploaded, 3,
-        "lantern 1 rebinds to three parts"
-    );
-    // Lantern 1 now batches with each of lantern 2's groups.
-    assert_eq!((switched.draws, switched.instances), (5, 8));
-    assert_eq!(harness.renderer.table_counts().voxel_objects, 1);
-    assert_screenshot("voxel-objects", &pixels);
 }
 
 #[test]

@@ -11,7 +11,6 @@
 //! | `parts` | `PartId` (dense) | one drawable (node, mesh group, material), its GPU `PartRow`, and its draw state (class, batch key, bounds, visibility, layer) | derived from nodes |
 //! | `atlases` | atlas name id (`names`) | retained descriptor and its texture's name id | `DefineSpriteAtlas` / `ReleaseSpriteAtlas` |
 //! | `names` | asset or texture id | dense name id, assigned at apply | any op naming an atlas or sprite texture |
-//! | `voxel_objects` | voxel object asset id | uploaded meshes, frame-to-mesh table, slot materials | `DefineVoxelObject` / `ReleaseVoxelObject` |
 //! | `animated_assets` | animated mesh asset id | decoded GLB (nodes, skins, rest pose), uploaded unskinned primitives, GLB materials and textures | `DefineAnimatedMesh` / `ReleaseAnimatedMesh` |
 //! | `animated` | `RenderHandle` | the evaluated pose it draws, skinned vertex buffers | `CreateAnimatedMeshInstance`, `SetEvaluatedPose`, `SetAnimatedMeshInspection` |
 //! | `environment` | (single) | background colour or equirectangular sky (with blend) | `SetBackgroundColor` / `SetSkyBackground` |
@@ -35,10 +34,9 @@
 //!
 //! | `sprites` | `RenderHandle` | membership: the nodes of kind `Sprite` and `PartsRig` (`effects.rs`) | `CreateSprite`, `CreatePartsRig`, `Destroy` (subtree) |
 //!
-//! Animated meshes, voxel objects and sprites are nodes (they take part in the
-//! hierarchy, transforms and visibility) whose kind a family module realizes;
-//! their descriptors wait in the node row until then. Voxel objects are
-//! realized (`voxel.rs`): a node draws its current frame's mesh.
+//! Animated meshes and sprites are nodes (they take part in the hierarchy,
+//! transforms and visibility) whose kind a family module realizes; their
+//! descriptors wait in the node row until then.
 //!
 //! Draw lists (`batch.rs`) read the dense part state only: parts sharing a
 //! batch key draw as one instanced run.
@@ -55,11 +53,10 @@ use render_model::{
     AnimatedMeshInstanceDescriptor, FogDescriptor, Geometry, LightDescriptor, Material,
     MaterialInstanceParameters, RenderHandle, RenderLayer, RenderMaterialDescriptor, ShadowCasting,
     SkyBackgroundDescriptor, SpriteAtlasDescriptor, SpriteInstanceDescriptor,
-    ToneMappingDescriptor, VoxelObjectInstanceDescriptor,
+    ToneMappingDescriptor,
 };
 
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
-use crate::voxel::VoxelObjectRow;
 
 pub(crate) struct GpuTexture {
     /// The base level, for sky, sprites, particles and any other sampling
@@ -397,8 +394,6 @@ pub(crate) enum MeshRef {
     Static(u32),
     Payload(RenderHandle),
     Builtin(Builtin),
-    /// A voxel object asset's mesh (by index).
-    Voxel(u32, u32),
     /// An animated asset's unskinned primitive: (asset, mesh, primitive).
     AnimatedRigid(u32, u32, u32),
     /// An instance's CPU-skinned primitive: (instance, GLB node, primitive).
@@ -449,7 +444,6 @@ pub(crate) enum NodeKind {
     },
     Light(LightDescriptor),
     AnimatedMesh(Box<AnimatedMeshInstanceDescriptor>),
-    VoxelObject(Box<VoxelObjectInstanceDescriptor>),
     Sprite(Box<SpriteRow>),
     /// A parts rig (`parts_rigs.rs`): drawn by the effects family as sprites
     /// are.
@@ -1092,7 +1086,6 @@ pub(crate) struct Tables {
     /// Indexed by the atlas name's id in `names`.
     pub atlases: Slots<AtlasRow>,
     pub names: Names,
-    pub voxel_objects: Slots<VoxelObjectRow>,
     pub animated_assets: Slots<AnimatedAssetRow>,
     /// Indexed by the parts rig asset name's id in `names`.
     pub parts_rigs: Slots<crate::parts_rigs::PartsRigAssetRow>,
@@ -1194,7 +1187,6 @@ impl Tables {
             parts: Parts::default(),
             atlases: Slots::default(),
             names: Names::default(),
-            voxel_objects: Slots::default(),
             animated_assets: Slots::default(),
             parts_rigs: Slots::default(),
             animated: HashMap::new(),

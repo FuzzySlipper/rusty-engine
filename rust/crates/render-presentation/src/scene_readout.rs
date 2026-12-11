@@ -123,7 +123,6 @@ pub enum SceneObjectDescription<'a> {
     Primitive(&'a RenderNode),
     StaticMesh(&'a StaticMeshInstanceDescriptor),
     AnimatedMesh(&'a AnimatedMeshInstanceDescriptor),
-    VoxelObject(&'a VoxelObjectInstanceDescriptor),
     Sprite(&'a SpriteInstanceDescriptor),
     SpriteBatch(&'a SpriteBatchDescriptor),
     PartsRig(&'a PartsRigInstanceDescriptor),
@@ -206,7 +205,6 @@ impl PresentationWorld {
                 NodeKind::Primitive(value) => SceneObjectDescription::Primitive(value),
                 NodeKind::StaticMesh(value) => SceneObjectDescription::StaticMesh(value),
                 NodeKind::AnimatedMesh(value) => SceneObjectDescription::AnimatedMesh(value),
-                NodeKind::VoxelObject(value) => SceneObjectDescription::VoxelObject(value),
                 NodeKind::Sprite(value) => SceneObjectDescription::Sprite(value),
                 NodeKind::SpriteBatch(value) => SceneObjectDescription::SpriteBatch(value),
                 NodeKind::PartsRig(value) => SceneObjectDescription::PartsRig(value),
@@ -278,12 +276,6 @@ impl PresentationWorld {
             "animatedMesh",
             users(Resource::AnimatedMesh),
             retained.animated_meshes.keys(),
-        );
-        list(
-            &mut resources,
-            "voxelObject",
-            users(Resource::VoxelObject),
-            retained.voxel_objects.keys(),
         );
         list(
             &mut resources,
@@ -360,13 +352,6 @@ impl PresentationWorld {
             NodeKind::AnimatedMesh(instance) => (
                 retained
                     .animated_meshes
-                    .get(&instance.asset)
-                    .map_or(&[], |asset| &asset.material_slots[..]),
-                &instance.material_overrides,
-            ),
-            NodeKind::VoxelObject(instance) => (
-                retained
-                    .voxel_objects
                     .get(&instance.asset)
                     .map_or(&[], |asset| &asset.material_slots[..]),
                 &instance.material_overrides,
@@ -526,7 +511,6 @@ fn kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::Primitive(_) => "primitive",
         NodeKind::StaticMesh(_) => "staticMesh",
         NodeKind::AnimatedMesh(_) => "animatedMesh",
-        NodeKind::VoxelObject(_) => "voxelObject",
         NodeKind::Sprite(_) => "sprite",
         NodeKind::SpriteBatch(_) => "spriteBatch",
         NodeKind::PartsRig(_) => "partsRig",
@@ -543,7 +527,7 @@ fn layer(kind: &NodeKind) -> RenderLayer {
         NodeKind::Sprite(sprite) => sprite.layer,
         NodeKind::SpriteBatch(batch) => batch.sprite.layer,
         NodeKind::PartsRig(rig) => rig.layer,
-        NodeKind::VoxelObject(_) | NodeKind::Light(_) | NodeKind::Scatter(_) => RenderLayer::Scene,
+        NodeKind::Light(_) | NodeKind::Scatter(_) => RenderLayer::Scene,
     }
 }
 
@@ -552,7 +536,6 @@ fn visible(kind: &NodeKind) -> Option<bool> {
         NodeKind::Primitive(node) => Some(node.visible),
         NodeKind::StaticMesh(instance) => Some(instance.visible),
         NodeKind::AnimatedMesh(instance) => Some(instance.visible),
-        NodeKind::VoxelObject(instance) => Some(instance.visible),
         NodeKind::Sprite(sprite) => Some(sprite.visible),
         NodeKind::SpriteBatch(batch) => Some(batch.sprite.visible),
         NodeKind::PartsRig(rig) => Some(rig.visible),
@@ -564,7 +547,6 @@ fn resource(kind: &NodeKind) -> Option<&str> {
     match kind {
         NodeKind::StaticMesh(instance) => Some(&instance.asset),
         NodeKind::AnimatedMesh(instance) => Some(&instance.asset),
-        NodeKind::VoxelObject(instance) => Some(&instance.asset),
         NodeKind::Sprite(sprite) => Some(&sprite.asset),
         NodeKind::SpriteBatch(batch) => Some(&batch.sprite.asset),
         NodeKind::Scatter(patch) => Some(&patch.asset),
@@ -785,11 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn voxel_objects_and_payload_chunks_read_the_materials_they_draw() {
-        let slot = |slot: u16, material: &str| MeshMaterialSlot {
-            slot,
-            material: material.to_owned(),
-        };
+    fn payload_chunks_read_the_materials_they_draw() {
         let mut payload = super::super::tests::static_mesh("mesh/chunk").payload;
         payload.groups = vec![
             MeshGroupDescriptor {
@@ -804,19 +782,6 @@ mod tests {
             },
         ];
         payload.layer_palette = vec![2, 5];
-        let voxel =
-            |handle: u64, overrides: Vec<MeshMaterialSlot>| RenderDiff::CreateVoxelObjectInstance {
-                handle: RenderHandle::new(handle),
-                parent: None,
-                instance: VoxelObjectInstanceDescriptor {
-                    asset: "voxel-object/barrel".to_owned(),
-                    frame: 0,
-                    transform: Transform::IDENTITY,
-                    visible: true,
-                    material_overrides: overrides,
-                    metadata: RenderMetadata::default(),
-                },
-            };
         let mut world = PresentationWorld::default();
         world
             .apply(RenderFrameDiff::from_ops(vec![
@@ -832,22 +797,6 @@ mod tests {
                         serde_json::json!({ "flatShading": true }),
                     ),
                 },
-                RenderDiff::DefineVoxelObject {
-                    asset: VoxelObjectRenderAsset {
-                        asset: "voxel-object/barrel".to_owned(),
-                        content_hash: "hash".to_owned(),
-                        meshes: vec![VoxelObjectRenderMesh {
-                            payload: payload.clone(),
-                        }],
-                        frames: vec![VoxelObjectRenderFrame {
-                            id: "idle".to_owned(),
-                            mesh: 0,
-                        }],
-                        material_slots: vec![slot(0, "material/wood"), slot(1, "material/wood")],
-                    },
-                },
-                voxel(1, Vec::new()),
-                voxel(2, vec![slot(1, "material/iron")]),
                 create(3, None, Geometry::Cube, Transform::IDENTITY),
                 RenderDiff::ReplaceMeshPayload {
                     handle: RenderHandle::new(3),
@@ -875,22 +824,6 @@ mod tests {
                 })
                 .collect()
         };
-        // The asset's slots, untouched.
-        assert_eq!(
-            read(1),
-            [
-                (0, "material/wood".to_owned(), false, vec!["UNLIT"], vec![]),
-                (1, "material/wood".to_owned(), false, vec!["UNLIT"], vec![]),
-            ]
-        );
-        // One slot overridden, the other the asset's.
-        assert_eq!(
-            read(2),
-            [
-                (0, "material/wood".to_owned(), false, vec!["UNLIT"], vec![]),
-                (1, "material/iron".to_owned(), true, vec![], vec![]),
-            ]
-        );
         // A payload's groups draw their slot materials, narrowed to its
         // palette; slot 4 has none defined.
         assert_eq!(

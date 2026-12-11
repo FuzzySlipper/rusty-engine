@@ -4,7 +4,6 @@ use crate::{
     AnimatedMeshAsset, AnimatedMeshPlaybackCommand, LightDescriptor, MaterialInstanceParameters,
     MeshPayloadDescriptor, RenderMaterialDescriptor, ShaderDescriptor, SpriteAtlasDescriptor,
     SpriteInstanceDescriptor, StaticMeshAsset, StaticMeshInstanceDescriptor, TextureDescriptor,
-    VoxelObjectInstanceDescriptor, VoxelObjectRenderAsset,
 };
 
 /// Authored camera-relative sky presentation.
@@ -1809,12 +1808,6 @@ pub enum RenderDiff {
     ReleaseAnimatedMesh {
         asset: String,
     },
-    DefineVoxelObject {
-        asset: VoxelObjectRenderAsset,
-    },
-    ReleaseVoxelObject {
-        asset: String,
-    },
     CreateStaticMeshInstance {
         handle: RenderHandle,
         parent: Option<RenderHandle>,
@@ -1875,15 +1868,6 @@ pub enum RenderDiff {
     SetEvaluatedPose {
         handle: RenderHandle,
         pose: crate::EvaluatedPose,
-    },
-    CreateVoxelObjectInstance {
-        handle: RenderHandle,
-        parent: Option<RenderHandle>,
-        instance: VoxelObjectInstanceDescriptor,
-    },
-    SetVoxelObjectFrame {
-        handle: RenderHandle,
-        frame: u32,
     },
     CreateSprite {
         handle: RenderHandle,
@@ -1961,11 +1945,6 @@ impl RenderFrameDiff {
             let payloads: Vec<&mut crate::MeshPayloadDescriptor> = match op {
                 RenderDiff::ReplaceMeshPayload { payload, .. } => vec![payload],
                 RenderDiff::DefineStaticMesh { asset } => vec![&mut asset.payload],
-                RenderDiff::DefineVoxelObject { asset } => asset
-                    .meshes
-                    .iter_mut()
-                    .map(|mesh| &mut mesh.payload)
-                    .collect(),
                 // Listed so that a new op carrying a payload is added here.
                 RenderDiff::SetParentJoint { .. }
                 | RenderDiff::SetMorphFocus { .. }
@@ -2021,7 +2000,6 @@ impl RenderFrameDiff {
                 | RenderDiff::ReleaseStaticMesh { .. }
                 | RenderDiff::DefineAnimatedMesh { .. }
                 | RenderDiff::ReleaseAnimatedMesh { .. }
-                | RenderDiff::ReleaseVoxelObject { .. }
                 | RenderDiff::CreateStaticMeshInstance { .. }
                 | RenderDiff::CreateAnimatedMeshInstance { .. }
                 | RenderDiff::CreateScatterPatch { .. }
@@ -2032,8 +2010,6 @@ impl RenderFrameDiff {
                 | RenderDiff::SetAnimatedMeshPlayback { .. }
                 | RenderDiff::SetAnimatedMeshPose { .. }
                 | RenderDiff::SetEvaluatedPose { .. }
-                | RenderDiff::CreateVoxelObjectInstance { .. }
-                | RenderDiff::SetVoxelObjectFrame { .. }
                 | RenderDiff::CreateSprite { .. }
                 | RenderDiff::CreateSpriteBatch { .. }
                 | RenderDiff::UpdateSprite { .. }

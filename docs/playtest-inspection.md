@@ -184,7 +184,7 @@ carries the world `revision` it read.
 - `engine.scene.object HANDLE` adds the committed description (the node's
   descriptor as published), material override and instance parameters, the
   pose controls in force on an animated mesh, and the child handles. A mesh's
-  or voxel object's `materials` lists each slot as committed (the asset's
+  `materials` lists each slot as committed (the asset's
   material, or the instance's override over it), and a primitive drawing a
   replaced payload lists its groups' `voxel-material/N` slots with the
   payload's `layerPalette`. Each has its retained material, the standard
@@ -195,7 +195,7 @@ carries the world `revision` it read.
   `engine.renderer.camera` observer is the renderer's, not the product's, so
   `engine.renderer.presentation` reports it instead.
 - `engine.scene.resources` lists the committed descriptors (textures, shaders,
-  materials, atlases, meshes, voxel objects) with how many users name each,
+  materials, atlases, meshes) with how many users name each,
   and the admitted resource bodies with their kind and size in bytes.
 
 Limits of a reading:

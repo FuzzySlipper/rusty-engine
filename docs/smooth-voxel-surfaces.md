@@ -83,7 +83,7 @@ For rock and other curved ground, give the material a nonzero
 `TriplanarSharpness` (`AuthoredMaterialAppearanceRequest`, or
 `MaterialRequest` for a mesh). The shader then samples the texture, and its
 normal map, from three axis planes in each face direction's texture basis,
-over absolute cells (object cells on a voxel object), and blends them by
+over absolute cells, and blends them by
 the surface normal: weights are |normal| to the sharpness, so 1 blends widely
 and larger values keep each plane longer, nearer box projection; 4 is a
 reasonable start. There is no seam, at the price of three samples per map, in

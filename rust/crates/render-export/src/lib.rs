@@ -13,8 +13,7 @@
 //! keep their skins and every resolved clip.
 //!
 //! Some nodes fail the job, naming the node, where glTF has no counterpart:
-//! sprites, parts rigs, voxel-surface materials and voxel objects, and
-//! ambient lights.
+//! sprites, parts rigs, voxel-surface materials, and ambient lights.
 //! Hidden nodes are exported too.
 //! No GPU is involved: the geometry, decoding and slot colours come from
 //! render-wgpu's CPU-side vocabulary (`render_wgpu::cpu`), so the export
@@ -101,7 +100,6 @@ enum Kind {
         asset: String,
         overrides: BTreeMap<u16, String>,
     },
-    VoxelObject,
     Sprite,
     PartsRig,
     Light(LightDescriptor),
@@ -202,17 +200,6 @@ impl Frozen {
                         asset: instance.asset.clone(),
                         overrides: overrides(&instance.material_overrides),
                     },
-                ),
-                RenderDiff::CreateVoxelObjectInstance {
-                    handle,
-                    parent,
-                    instance,
-                } => (
-                    *handle,
-                    *parent,
-                    instance.transform,
-                    instance.metadata.label.clone(),
-                    Kind::VoxelObject,
                 ),
                 RenderDiff::CreateSprite {
                     handle,
@@ -631,12 +618,6 @@ impl<'a> Writer<'a> {
             Kind::AnimatedMesh { asset, overrides } => {
                 self.animated(handle, index, asset, overrides, &node.parameters)?;
                 None
-            }
-            Kind::VoxelObject => {
-                return Err(format!(
-                    "exportGlb: voxel object {} draws with voxel surface materials, which glTF cannot represent",
-                    handle.raw()
-                ))
             }
             Kind::Sprite => {
                 return Err(format!(
