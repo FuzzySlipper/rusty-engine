@@ -10,7 +10,7 @@ use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 use crate::content::{ContentBytes, RetainedContent};
 use asset_import::{
     admit_glb_source, import_trusted_animated_glb, AnimatedGlbImportOutcome, GlbSourceClosure,
-    GltfResource, ParsedGlb, SourceUri,
+    GltfResource, ParsedGlb, ResourceUris, SourceUri,
 };
 use csharp_engine_abi::{
     NativeMeshMaterialBinding, NativeMeshPartitionHandle, NativeMeshPartitionPartRequest,
@@ -2368,30 +2368,36 @@ fn import_trusted_glb_closure(
         )
     };
     let root = ParsedGlb::decode(root_bytes).map_err(closure_error)?;
-    let resource_uris = root.relative_resource_uris().map_err(closure_error)?;
+    let resource_uris = root
+        .relative_resource_uris(ResourceUris::AsWritten)
+        .map_err(closure_error)?;
     let directory = root_path
         .rsplit_once('/')
         .map_or("", |(directory, _)| directory);
-    let dependencies = resource_uris
-        .iter()
-        .map(|uri| {
-            let content_path = if directory.is_empty() {
-                uri.clone()
-            } else {
-                format!("{directory}/{uri}")
-            };
-            let bytes = content.files.get(&content_path)?.ok_or_else(|| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_ANIMATION_GLB_CLOSURE",
-                    format!("animated GLB dependency `{content_path}` is missing"),
-                )
-            })?;
-            Ok((content_path, bytes))
-        })
-        .collect::<Result<Vec<_>, CsharpEngineServicesError>>()?;
+    // A URI is looked up as written beside the root, among the product's
+    // content files only. One that names no file is left out: a missing
+    // buffer refuses in the packer, and a missing image draws the
+    // renderer's fallback.
+    let mut found_uris = Vec::new();
+    let mut dependencies = Vec::new();
+    let mut missing = Vec::new();
+    for uri in resource_uris {
+        let content_path = if directory.is_empty() {
+            uri.clone()
+        } else {
+            format!("{directory}/{uri}")
+        };
+        match content.files.get(&content_path)? {
+            Some(bytes) => {
+                found_uris.push(uri);
+                dependencies.push((content_path, bytes));
+            }
+            None => missing.push(content_path),
+        }
+    }
     let packed = admit_glb_source(&GlbSourceClosure {
         root: &root,
-        resources: resource_uris
+        resources: found_uris
             .into_iter()
             .zip(&dependencies)
             .map(|(uri, (_, bytes))| GltfResource {
@@ -2399,8 +2405,23 @@ fn import_trusted_glb_closure(
                 bytes: Cow::Borrowed(&bytes[..]),
             })
             .collect(),
+        uris: ResourceUris::AsWritten,
     })
     .map_err(closure_error)?;
+    // The packer refused any missing buffer, so what is left are images.
+    if let (false, Some(sink)) = (missing.is_empty(), diagnostics) {
+        // A warning must not fail the admission it describes.
+        let _ = sink.publish(RuntimeDiagnosticEvent::new(
+            RuntimeDiagnosticSeverity::Warning,
+            RuntimeDiagnosticDisposition::Accepted,
+            "render-resources",
+            "CSHARP_ANIMATION_GLB_MISSING_IMAGE",
+            format!(
+                "animated GLB `{root_path}` names images that are not in the content, which draw the renderer's fallback: {}",
+                missing.join(", ")
+            ),
+        ));
+    }
     let path = format!("content/{root_path}");
     let resource = match packed {
         Cow::Borrowed(_) => {
@@ -3220,8 +3241,12 @@ pub(crate) mod tests {
             kept.identity()
         );
         assert_ne!(changed.identity(), kept.identity());
+        // Without it the image draws the renderer's fallback, from a fresh
+        // admission rather than either earlier one.
         files.remove("texture.png");
-        assert!(imports.animated(content(&files), false).is_err());
+        let without = imports.animated(content(&files), false).unwrap();
+        assert!(!without.shared_bytes().same(&changed.shared_bytes()));
+        assert_ne!(without.identity(), changed.identity());
     }
 
     const MATERIAL: NativeMaterialHandle = NativeMaterialHandle { value: 1 };

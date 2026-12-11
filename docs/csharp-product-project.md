@@ -429,8 +429,12 @@ resolve it while its owning bundle is open. Cross-bundle dependencies are
 explicit product composition: open the required bundles and pass their content
 references to the typed services. A reference also retains its source
 collection's immutable dependency context: GLB companion images/buffers resolve
-relative to that GLB inside the same bundle. Opening an unrelated bundle cannot
-change resolution. After admission, the Engine resource retains its own payload
+relative to that GLB inside the same bundle. A companion URI is looked up as
+written, after percent-decoding, among that bundle's content files and no
+others. A missing image draws the renderer's white fallback, with one
+`CSHARP_ANIMATION_GLB_MISSING_IMAGE` warning per GLB naming each missing
+image. A missing buffer refuses with `CSHARP_ANIMATION_GLB_CLOSURE`. Opening
+an unrelated bundle cannot change resolution. After admission, the Engine resource retains its own payload
 and does not need the source reference or bundle. Appearance keeps imported
 results for the current service lifetime so repeated opens of the same admitted
 source avoid decoding, packing and hashing again. Reuse checks immutable buffer

@@ -17163,7 +17163,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             .unwrap();
         assert!(asset_import::ParsedGlb::parse(packed.bytes())
             .unwrap()
-            .relative_resource_uris()
+            .relative_resource_uris(asset_import::ResourceUris::AsWritten)
             .unwrap()
             .is_empty());
         assert_ne!(packed.bytes(), external.as_slice());
@@ -17290,10 +17290,19 @@ fn shade(surface: Surface) -> vec4<f32> {
         let external = external_image_glb(CHARACTER, "texture.png");
         let external_reference = admit(&mut content, &external);
         let mut external_content = content.retained_content(external_reference).unwrap();
-        // The missing companion cannot resolve from the previous model.
-        assert!(bridge
+        // The missing companion does not resolve from the previous model:
+        // the image stays a URI, which draws the renderer's fallback.
+        let fallback = bridge
             .admit_animated_mesh(external_content.clone(), false)
-            .is_err());
+            .unwrap();
+        assert_eq!(
+            asset_import::ParsedGlb::parse(bridge.resource(fallback.value).unwrap().bytes())
+                .unwrap()
+                .relative_resource_uris(asset_import::ResourceUris::AsWritten)
+                .unwrap(),
+            ["texture.png"]
+        );
+        bridge.destroy_resource(fallback).unwrap();
         external_content.files = crate::content::ContentFiles::snapshot(BTreeMap::from([(
             "texture.png".into(),
             crate::ContentBytes::from(RGBA_PNG),
@@ -17303,7 +17312,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             bridge.resource(external_resource.value).unwrap().bytes()
         )
         .unwrap()
-        .relative_resource_uris()
+        .relative_resource_uris(asset_import::ResourceUris::AsWritten)
         .unwrap()
         .is_empty());
         assert!(bridge.imports.cached("live.glb").is_none());
@@ -17372,7 +17381,7 @@ fn shade(surface: Surface) -> vec4<f32> {
     }
 
     #[test]
-    fn animated_external_image_closure_missing_or_wrong_case_is_fail_atomic() {
+    fn animated_external_image_closure_missing_image_draws_its_fallback_and_warns() {
         const CHARACTER_GLB: &[u8] = include_bytes!(
             "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
         );
@@ -17382,16 +17391,19 @@ fn shade(surface: Surface) -> vec4<f32> {
             "actors/character.glb".to_owned(),
             crate::ContentBytes::from(external.as_slice()),
         );
+        // Looked up as written, so the other case is not the same file.
         content_resources.insert(
             "actors/textures/character.png".to_owned(),
             crate::ContentBytes::from(RGBA_PNG),
         );
         let mut bridge =
             RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
         let resource_path = b"actors/character.glb";
 
         bridge.begin_call();
-        let error = bridge
+        let resource = bridge
             .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
                 path: NativeUtf8Slice {
                     bytes: resource_path.as_ptr(),
@@ -17399,11 +17411,24 @@ fn shade(surface: Surface) -> vec4<f32> {
                 },
                 deferred: false,
             })
-            .expect_err("dependency lookup preserves authored case");
-        assert_eq!(error.code(), "CSHARP_ANIMATION_GLB_CLOSURE");
-        let staged = bridge.staged.as_ref().unwrap();
-        assert!(staged.state.render_resources.is_empty());
-        assert!(staged.outputs.is_empty());
+            .expect("a missing image is admitted");
+        // The image stays a URI, which the renderer decodes to its fallback.
+        assert_eq!(
+            asset_import::ParsedGlb::parse(bridge.resource(resource.value).unwrap().bytes())
+                .unwrap()
+                .relative_resource_uris(asset_import::ResourceUris::AsWritten)
+                .unwrap(),
+            ["Textures/character.png"]
+        );
+        let warnings: Vec<_> = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_ANIMATION_GLB_MISSING_IMAGE")
+            .map(|event| event.message().to_owned())
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("actors/Textures/character.png"));
     }
 
     #[test]

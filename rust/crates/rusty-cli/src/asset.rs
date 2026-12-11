@@ -7,7 +7,7 @@ use std::{borrow::Cow, path::Path};
 
 use asset_import::{
     admit_glb_source, import_animated_glb_asset, import_parsed_animated_glb_asset,
-    GlbSourceClosure, ImportContext, ImportDiagnostic, ParsedGlb, SourceUri,
+    GlbSourceClosure, ImportContext, ImportDiagnostic, ParsedGlb, ResourceUris, SourceUri,
 };
 use serde_json::{json, Value};
 
@@ -19,6 +19,7 @@ pub(crate) fn check_glb(file_name: &str, bytes: Vec<u8>) -> (bool, Vec<ImportDia
         let packed = admit_glb_source(&GlbSourceClosure {
             root: &root,
             resources: Vec::new(),
+            uris: ResourceUris::Canonical,
         })?;
         Ok((root, packed))
     });

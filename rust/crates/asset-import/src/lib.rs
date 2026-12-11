@@ -29,7 +29,7 @@ pub use artifact::{
 pub use diagnostic::{ImportCode, ImportDiagnostic, ImportSeverity};
 pub use gltf_package::{
     admit_glb_source, admit_gltf_source, gltf_relative_resource_uris, GlbSourceClosure,
-    GltfResource, GltfSourceClosure, PackedGltfSource, ParsedGlb,
+    GltfResource, GltfSourceClosure, PackedGltfSource, ParsedGlb, ResourceUris,
 };
 pub use importer::{import, import_with_context, ImportContext, ImportOutcome, ImportedAssets};
 pub use manifest::{

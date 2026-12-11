@@ -27,6 +27,30 @@ pub struct GltfSourceClosure {
 pub struct GlbSourceClosure<'r, 'a> {
     pub root: &'r ParsedGlb<'a>,
     pub resources: Vec<GltfResource<'a>>,
+    pub uris: ResourceUris,
+}
+
+/// How a closure's resource URIs are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceUris {
+    /// The tool importer's rules: a URI must be a canonical relative path
+    /// inside the project, and the closure must hold every resource.
+    Canonical,
+    /// A running product's trusted content. A URI is taken as written,
+    /// percent-decoded where it decodes, and looked up by its owner. An
+    /// image the closure does not hold stays a URI in the packed GLB, so the
+    /// renderer draws its fallback; a missing buffer still refuses, as there
+    /// is no geometry to read without it.
+    AsWritten,
+}
+
+impl ResourceUris {
+    fn resolve(self, uri: &str, path: &str) -> Result<String, ImportDiagnostic> {
+        match self {
+            Self::Canonical => canonical_resource_uri(uri, path),
+            Self::AsWritten => Ok(percent_decode(uri).unwrap_or_else(|| uri.to_owned())),
+        }
+    }
 }
 
 /// A binary GLB root decoded once: its bytes and document, with the BIN
@@ -69,8 +93,11 @@ impl<'a> ParsedGlb<'a> {
 
     /// The canonical relative resources the root references. Its embedded
     /// BIN chunk remains part of the root and is not returned here.
-    pub fn relative_resource_uris(&self) -> Result<Vec<String>, ImportDiagnostic> {
-        relative_resource_uris(&self.gltf)
+    pub fn relative_resource_uris(
+        &self,
+        uris: ResourceUris,
+    ) -> Result<Vec<String>, ImportDiagnostic> {
+        relative_resource_uris(&self.gltf, uris)
     }
 }
 
@@ -87,18 +114,21 @@ pub struct PackedGltfSource {
 /// Data URIs stay inside the root document and are deliberately omitted.
 pub fn gltf_relative_resource_uris(root_json: &[u8]) -> Result<Vec<String>, ImportDiagnostic> {
     let parsed = parse_root(root_json)?;
-    relative_resource_uris(&parsed)
+    relative_resource_uris(&parsed, ResourceUris::Canonical)
 }
 
-fn relative_resource_uris(parsed: &ParsedGltf<'_>) -> Result<Vec<String>, ImportDiagnostic> {
+fn relative_resource_uris(
+    parsed: &ParsedGltf<'_>,
+    uris: ResourceUris,
+) -> Result<Vec<String>, ImportDiagnostic> {
     let mut authored_by_canonical = BTreeMap::<String, String>::new();
     for (path, uri) in document_resource_uris(parsed) {
         if uri.starts_with("data:") {
             continue;
         }
-        let canonical = canonical_resource_uri(uri, &path)?;
+        let canonical = uris.resolve(uri, &path)?;
         if let Some(previous) = authored_by_canonical.insert(canonical.clone(), uri.to_owned()) {
-            if previous != uri {
+            if previous != uri && uris == ResourceUris::Canonical {
                 return Err(error(
                     ImportCode::MalformedSource,
                     path,
@@ -117,8 +147,8 @@ fn relative_resource_uris(parsed: &ParsedGltf<'_>) -> Result<Vec<String>, Import
 /// it into the Engine's existing self-contained GLB runtime contract.
 pub fn admit_gltf_source(source: &GltfSourceClosure) -> Result<PackedGltfSource, ImportDiagnostic> {
     let parsed = parse_root(&source.root_json)?;
-    let expected_uris = relative_resource_uris(&parsed)?;
-    let resources = validate_resources(&source.resources)?;
+    let expected_uris = relative_resource_uris(&parsed, ResourceUris::Canonical)?;
+    let resources = validate_resources(&source.resources, ResourceUris::Canonical)?;
     let supplied_uris = resources.keys().cloned().collect::<Vec<_>>();
     if expected_uris != supplied_uris {
         let missing = expected_uris
@@ -184,6 +214,7 @@ pub fn admit_gltf_source(source: &GltfSourceClosure) -> Result<PackedGltfSource,
                 &format!("source.buffers[{}].uri", buffer.index()),
                 &resources,
                 DataKind::Buffer,
+                ResourceUris::Canonical,
             )?,
         };
         if bytes.len() != buffer.length() {
@@ -203,7 +234,13 @@ pub fn admit_gltf_source(source: &GltfSourceClosure) -> Result<PackedGltfSource,
     }
 
     rewrite_buffer_views(root_object, &buffer_offsets)?;
-    embed_uri_images(root_object, &parsed, &resources, &mut packed_bin)?;
+    embed_uri_images(
+        root_object,
+        &parsed,
+        &resources,
+        &mut packed_bin,
+        ResourceUris::Canonical,
+    )?;
     let packed_length = packed_bin.len();
     root_object.insert(
         "buffers".to_owned(),
@@ -240,9 +277,12 @@ pub fn admit_glb_source<'a>(
     source: &GlbSourceClosure<'_, 'a>,
 ) -> Result<Cow<'a, [u8]>, ImportDiagnostic> {
     let parsed = &source.root.gltf;
-    let expected_uris = relative_resource_uris(parsed)?;
-    let resources = validate_resources(&source.resources)?;
-    require_exact_resources(&expected_uris, &resources)?;
+    let uris = source.uris;
+    let resources = validate_resources(&source.resources, uris)?;
+    if uris == ResourceUris::Canonical {
+        let expected_uris = relative_resource_uris(parsed, uris)?;
+        require_exact_resources(&expected_uris, &resources)?;
+    }
 
     // Preserve already packed sources exactly, but normalize embedded data URIs
     // through the same resource packer used for declared companions.
@@ -292,11 +332,14 @@ pub fn admit_glb_source<'a>(
                     "retain one embedded BIN buffer and use relative resources for any others",
                 ));
             }
+            // Without its buffer there is no geometry to read, so a missing
+            // one refuses in either mode.
             BufferSource::Uri(uri) => resolve_uri_bytes(
                 uri,
                 &format!("source.buffers[{}].uri", buffer.index()),
                 &resources,
                 DataKind::Buffer,
+                uris,
             )?,
         };
         if matches!(buffer.source(), BufferSource::Uri(_)) && bytes.len() != buffer.length() {
@@ -324,7 +367,7 @@ pub fn admit_glb_source<'a>(
     }
 
     rewrite_buffer_views(root_object, &buffer_offsets)?;
-    embed_uri_images(root_object, parsed, &resources, &mut packed_bin)?;
+    embed_uri_images(root_object, parsed, &resources, &mut packed_bin, uris)?;
     root_object.insert(
         "buffers".to_owned(),
         Value::Array(vec![Value::Object(Map::from_iter([(
@@ -461,9 +504,15 @@ fn document_resource_uris<'p>(parsed: &'p ParsedGltf<'_>) -> Vec<(String, &'p st
 
 fn validate_resources<'a>(
     resources: &'a [GltfResource<'_>],
+    uris: ResourceUris,
 ) -> Result<BTreeMap<String, &'a [u8]>, ImportDiagnostic> {
     let mut result = BTreeMap::new();
     for (index, resource) in resources.iter().enumerate() {
+        if uris == ResourceUris::AsWritten {
+            // The owner looked each one up by the URI it was given.
+            result.insert(resource.uri.clone(), resource.bytes.as_ref());
+            continue;
+        }
         let canonical =
             canonical_resource_uri(&resource.uri, &format!("source.resources[{index}].uri"))?;
         if canonical != resource.uri {
@@ -570,11 +619,12 @@ fn resolve_uri_bytes<'a>(
     path: &str,
     resources: &BTreeMap<String, &'a [u8]>,
     kind: DataKind,
+    uris: ResourceUris,
 ) -> Result<Cow<'a, [u8]>, ImportDiagnostic> {
     if uri.starts_with("data:") {
         return decode_data_uri(uri, path, kind).map(|(_, bytes)| Cow::Owned(bytes));
     }
-    let canonical = canonical_resource_uri(uri, path)?;
+    let canonical = uris.resolve(uri, path)?;
     resources
         .get(&canonical)
         .map(|bytes| Cow::Borrowed(*bytes))
@@ -660,6 +710,7 @@ fn embed_uri_images(
     parsed: &ParsedGltf<'_>,
     resources: &BTreeMap<String, &[u8]>,
     packed_bin: &mut Vec<u8>,
+    uris: ResourceUris,
 ) -> Result<(), ImportDiagnostic> {
     for image in parsed.document.images() {
         let ImageSource::Uri { uri, mime_type } = image.source() else {
@@ -670,7 +721,12 @@ fn embed_uri_images(
             let (mime, bytes) = decode_data_uri(uri, &path, DataKind::Image)?;
             (mime, Cow::Owned(bytes))
         } else {
-            let canonical = canonical_resource_uri(uri, &path)?;
+            let canonical = uris.resolve(uri, &path)?;
+            if uris == ResourceUris::AsWritten && !resources.contains_key(&canonical) {
+                // Left as a URI, the image decodes to nothing and the
+                // renderer samples its white fallback; the owner warns.
+                continue;
+            }
             // The image's declared `mimeType` names its kind; a document that
             // declares none is read by the resource's extension.
             let declared = mime_type.or_else(|| image_mime(&canonical)).ok_or_else(|| {

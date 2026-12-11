@@ -690,6 +690,67 @@ fn binary_glb_closure_packs_external_image_and_admits_embedded_clips() {
     assert_eq!(clips, ["idle", "run", "jump"]);
 }
 
+/// A running product's closure takes URIs as written: an image it does not
+/// hold stays a URI, which the renderer decodes to its white fallback, and a
+/// missing buffer still refuses, as there is no geometry without it.
+#[test]
+fn an_as_written_glb_closure_leaves_a_missing_image_and_refuses_a_missing_buffer() {
+    let external_character = rewrite_glb_json(ANIMATED_GLB, |root| {
+        let image = root["images"][0].as_object_mut().unwrap();
+        image.remove("bufferView");
+        image.remove("mimeType");
+        image.insert(
+            "uri".to_owned(),
+            serde_json::Value::String("../Textures/character%20skin.png".to_owned()),
+        );
+    });
+    let root = ParsedGlb::parse(&external_character).unwrap();
+    assert_eq!(
+        root.relative_resource_uris(ResourceUris::AsWritten)
+            .unwrap(),
+        ["../Textures/character skin.png"]
+    );
+    let packed = admit_glb_source(&GlbSourceClosure {
+        root: &root,
+        resources: Vec::new(),
+        uris: ResourceUris::AsWritten,
+    })
+    .expect("a missing image is admitted")
+    .into_owned();
+    assert_eq!(
+        ParsedGlb::parse(&packed)
+            .unwrap()
+            .relative_resource_uris(ResourceUris::AsWritten)
+            .unwrap(),
+        ["../Textures/character skin.png"]
+    );
+    let imported = import_trusted_animated_glb(
+        &SourceUri::RelativePath("content/actors/character.glb".to_owned()),
+        &ParsedGlb::decode(&packed).unwrap(),
+        &"0".repeat(64),
+    );
+    assert!(imported.assets.is_some(), "{:?}", imported.diagnostics);
+
+    let external_buffer = test_glb(
+        r#"{
+          "asset":{"version":"2.0"},
+          "buffers":[
+            {"byteLength":4},
+            {"uri":"actor.bin","byteLength":4}
+          ]
+        }"#,
+        &[0; 4],
+    );
+    let root = ParsedGlb::parse(&external_buffer).unwrap();
+    let error = admit_glb_source(&GlbSourceClosure {
+        root: &root,
+        resources: Vec::new(),
+        uris: ResourceUris::AsWritten,
+    })
+    .expect_err("a missing buffer refuses");
+    assert_eq!(error.code, ImportCode::ExternalResource);
+}
+
 #[test]
 fn glb_closure_keeps_basisu_and_dds_required_extensions_outside_the_admitted_contract() {
     for extension in ["KHR_texture_basisu", "MSFT_texture_dds"] {
@@ -2267,12 +2328,13 @@ fn admit_glb(root: &[u8], resources: Vec<GltfResource<'_>>) -> Result<Vec<u8>, I
     admit_glb_source(&GlbSourceClosure {
         root: &root,
         resources,
+        uris: ResourceUris::Canonical,
     })
     .map(|packed| packed.into_owned())
 }
 
 fn relative_uris(root: &[u8]) -> Result<Vec<String>, ImportDiagnostic> {
-    ParsedGlb::parse(root)?.relative_resource_uris()
+    ParsedGlb::parse(root)?.relative_resource_uris(ResourceUris::Canonical)
 }
 
 #[test]
