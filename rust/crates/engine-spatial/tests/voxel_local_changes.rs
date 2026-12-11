@@ -344,6 +344,11 @@ fn assert_reconstructed_meshes_match(scene: &VoxelCollisionScene, context: &str)
             .collect::<Vec<_>>()
     };
     assert_eq!(meshes(scene), meshes(&fresh), "{context}");
+    assert_eq!(
+        scene.multi_loop_cells(),
+        fresh.multi_loop_cells(),
+        "{context}"
+    );
 }
 
 fn solid_slab(mode: SurfaceMode) -> VoxelCollisionScene {
@@ -431,6 +436,13 @@ fn assert_same_scene(deferred: &VoxelCollisionScene, sync: &VoxelCollisionScene,
             .collect::<Vec<_>>()
     };
     assert_eq!(meshes(deferred), meshes(sync), "{context}");
+    for scene in [deferred, sync] {
+        let summed: u64 = scene
+            .mesh_chunks()
+            .map(|chunk| u64::from(chunk.multi_loop_cells))
+            .sum();
+        assert_eq!(scene.multi_loop_cells(), summed, "{context}");
+    }
     assert_eq!(
         deferred.collider_chunk_count(),
         sync.collider_chunk_count(),

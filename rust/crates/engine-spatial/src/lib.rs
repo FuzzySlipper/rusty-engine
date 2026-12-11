@@ -320,6 +320,9 @@ pub struct VoxelCollisionScene {
     noncollidable_materials: BTreeSet<u16>,
     /// Shared so an unchanged chunk's mesh is never copied.
     mesh_chunks: BTreeMap<ChunkCoord, Arc<VoxelMeshChunk>>,
+    /// The sum of `mesh_chunks`' `multi_loop_cells`, kept as meshes are
+    /// installed and removed.
+    multi_loop_cells: u64,
     mesh_options: SurfaceMeshOptions,
     mesh_update: VoxelChunkMeshUpdate,
     /// Process-unique identity of this scene's chunk meshes. Every build
@@ -670,6 +673,10 @@ impl VoxelCollisionScene {
             .map(|(coordinate, _)| coordinate.to_array())
             .collect();
         let rebuilt_chunks = mesh_chunks.len();
+        let multi_loop_cells = mesh_chunks
+            .values()
+            .map(|chunk| u64::from(chunk.multi_loop_cells))
+            .sum();
         let projection = CollisionProjection::build(&VoxelWorld::new(grid));
         let mut scene = Self {
             projection,
@@ -679,6 +686,7 @@ impl VoxelCollisionScene {
             solid_voxel_count,
             noncollidable_materials: BTreeSet::new(),
             mesh_chunks,
+            multi_loop_cells,
             mesh_update: VoxelChunkMeshUpdate {
                 source_revision: revisions.source,
                 previous_mesh_state: None,
@@ -717,6 +725,11 @@ impl VoxelCollisionScene {
 
     pub fn solid_voxel_count(&self) -> usize {
         self.solid_voxel_count
+    }
+
+    /// Dual-contouring cells pinched to one vertex across every chunk mesh.
+    pub fn multi_loop_cells(&self) -> u64 {
+        self.multi_loop_cells
     }
 
     pub fn voxel_size(&self) -> f64 {
@@ -1731,12 +1744,18 @@ impl VoxelCollisionScene {
                 Some(mesh) => {
                     // Built before a world-origin rebase, it goes where this
                     // frame places it.
-                    self.mesh_chunks.insert(coordinate, placed_in(grid, mesh));
+                    self.multi_loop_cells += u64::from(mesh.multi_loop_cells);
+                    if let Some(replaced) =
+                        self.mesh_chunks.insert(coordinate, placed_in(grid, mesh))
+                    {
+                        self.multi_loop_cells -= u64::from(replaced.multi_loop_cells);
+                    }
                     rebuilt_chunks += 1;
                     rebuilt.push(coordinate);
                 }
                 None => {
-                    if self.mesh_chunks.remove(&coordinate).is_some() {
+                    if let Some(removed) = self.mesh_chunks.remove(&coordinate) {
+                        self.multi_loop_cells -= u64::from(removed.multi_loop_cells);
                         removed_chunks += 1;
                     }
                 }
