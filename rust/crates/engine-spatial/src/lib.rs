@@ -153,9 +153,9 @@ pub use voxel_primitive::{
     VoxelPrimitiveMaterial, VoxelPrimitiveRequest,
 };
 pub use voxel_residency::{
-    DeferredChunkRebuild, ResidentVoxelChunk, VoxelChunkContentHash, VoxelChunkIdentity,
-    VoxelChunkPayload, VoxelChunkResidencyApplyError, VoxelChunkResidencyOperation,
-    VoxelChunkResidencyReceipt, VoxelChunkResidencyRejection, VoxelChunkResidencyService,
+    DeferredChunkRebuild, ResidentVoxelChunk, VoxelChunkIdentity, VoxelChunkPayload,
+    VoxelChunkResidencyApplyError, VoxelChunkResidencyOperation, VoxelChunkResidencyReceipt,
+    VoxelChunkResidencyRejection, VoxelChunkResidencyService,
 };
 pub use voxel_template::{
     VoxelTemplate, VoxelTemplateEditService, VoxelTemplateError, VoxelTemplateRequest,

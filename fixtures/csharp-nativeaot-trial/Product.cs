@@ -305,7 +305,7 @@ public sealed class Product : IEngineProduct
         VoxelChunkReadout exercisedChunk = _engine.Voxel.ReadChunk(new VoxelChunkReadRequest(
             _spatial,
             new VoxelChunkIdentity(0, 0, 0)));
-        Require(exercisedChunk.Present && exercisedChunk.SolidVoxelCount == 1,
+        Require(exercisedChunk.Present,
             "voxel chunk readout did not describe the edited resident chunk");
         NavigationReplaceReceipt hostNavigation = _engine.Spatial.ReplaceNavigation(new NavigationReplaceRequest(
             _spatial,

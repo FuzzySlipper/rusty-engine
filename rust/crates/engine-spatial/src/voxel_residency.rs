@@ -58,21 +58,6 @@ impl From<VoxelChunkIdentity> for ChunkCoord {
     }
 }
 
-/// Deterministic hash of one chunk's dimensions and complete local contents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct VoxelChunkContentHash(u64);
-
-impl VoxelChunkContentHash {
-    pub const fn new(raw: u64) -> Self {
-        Self(raw)
-    }
-
-    pub const fn raw(self) -> u64 {
-        self.0
-    }
-}
-
 /// Complete dense local authority in X-fastest, then Y, then Z order.
 ///
 /// Slot zero is empty. Every other slot names a semantic-neutral material entry.
@@ -140,14 +125,6 @@ impl VoxelChunkResidencyOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResidentVoxelChunk {
     pub chunk: VoxelChunkIdentity,
-    pub content_hash: VoxelChunkContentHash,
-    pub solid_voxel_count: usize,
-}
-
-impl ResidentVoxelChunk {
-    pub const fn is_empty(self) -> bool {
-        self.solid_voxel_count == 0
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,14 +233,16 @@ impl VoxelChunkResidencyService {
         scene
             .voxel_world
             .get(identity.to_chunk_coord())
-            .map(|chunk| resident_chunk_readout(identity, chunk))
+            .map(|_| ResidentVoxelChunk { chunk: identity })
     }
 
     pub fn resident_chunks(scene: &VoxelCollisionScene) -> Vec<ResidentVoxelChunk> {
         scene
             .voxel_world
             .resident_chunks()
-            .map(|(coordinate, chunk)| resident_chunk_readout(coordinate.into(), chunk))
+            .map(|(coordinate, _)| ResidentVoxelChunk {
+                chunk: coordinate.into(),
+            })
             .collect()
     }
 
@@ -811,18 +790,6 @@ fn validate_chunk_identity(
         }
     }
     Ok(())
-}
-
-fn resident_chunk_readout(identity: VoxelChunkIdentity, chunk: &VoxelChunk) -> ResidentVoxelChunk {
-    ResidentVoxelChunk {
-        chunk: identity,
-        content_hash: chunk_content_hash(chunk),
-        solid_voxel_count: chunk.iter().filter(|(_, value)| value.is_solid()).count(),
-    }
-}
-
-fn chunk_content_hash(chunk: &VoxelChunk) -> VoxelChunkContentHash {
-    VoxelChunkContentHash::new(chunk.content_hash().0)
 }
 
 #[cfg(test)]

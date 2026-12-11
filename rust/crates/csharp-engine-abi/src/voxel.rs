@@ -81,8 +81,6 @@ pub struct NativeVoxelChunkReadRequest {
 pub struct NativeVoxelChunkReadout {
     pub present: bool,
     pub chunk: NativeVoxelChunkIdentity,
-    pub content_hash: u64,
-    pub solid_voxel_count: u64,
 }
 
 #[repr(u32)]

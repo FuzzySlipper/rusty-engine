@@ -143,9 +143,7 @@ fn empty_chunks_are_resident_without_mesh_payloads() {
 
     assert_eq!(receipt.admitted, [chunk]);
     assert_eq!(receipt.rebuilt_mesh_chunks, 0);
-    assert!(VoxelChunkResidencyService::resident_chunk(&scene, chunk)
-        .unwrap()
-        .is_empty());
+    assert!(VoxelChunkResidencyService::resident_chunk(&scene, chunk).is_some());
     assert_eq!(scene.resident_chunk_count(), 1);
     assert!(scene.mesh_chunks().len() == 0);
 }

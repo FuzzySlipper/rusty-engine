@@ -900,8 +900,6 @@ fn native_chunk_readout(chunk: engine_spatial::ResidentVoxelChunk) -> NativeVoxe
     NativeVoxelChunkReadout {
         present: true,
         chunk: native_chunk(chunk.chunk.to_array()),
-        content_hash: chunk.content_hash.raw(),
-        solid_voxel_count: chunk.solid_voxel_count as u64,
     }
 }
 
