@@ -1,10 +1,12 @@
-//! Deferred preparation (#10693). A texture or static mesh defined
-//! `deferred` is decoded and uploaded on a worker rather than in the call
+//! Deferred preparation (#10693). A texture, static mesh or animated mesh
+//! defined `deferred` is decoded (and a texture or static mesh uploaded) on
+//! a worker rather than in the call
 //! that defines it, and taken in at the start of a later
 //! [`Renderer::apply`](crate::Renderer::apply): a committed call, so every
 //! reading of the scene shows it from the same call on. Until then what
-//! draws it waits: a node naming a mesh being prepared, or a material
-//! sampling a texture being prepared, draws nothing (`rebuild_parts`).
+//! draws it waits: a node naming a mesh being prepared, an animated
+//! instance of an animated mesh being prepared, or a material sampling a
+//! texture being prepared, draws nothing (`rebuild_parts`).
 //!
 //! A product shader's variants are made here too, always (`variants.rs`):
 //! what draws one draws nothing until it is taken in.
@@ -16,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
 
-use render_model::{StaticMeshAsset, TextureDescriptor};
+use render_model::{AnimatedMeshAsset, StaticMeshAsset, TextureDescriptor};
 
 use crate::probes::Thumb;
 use crate::tables::{GpuMesh, GpuTexture};
@@ -29,6 +31,7 @@ const MAX_WORKERS: usize = 4;
 pub(crate) enum Definition {
     Texture(TextureDescriptor),
     Mesh(Box<StaticMeshAsset>),
+    Animated(Box<AnimatedMeshAsset>),
     /// A product shader's variant: these features in these passes.
     Variant {
         features: crate::shaders::Features,
@@ -44,6 +47,8 @@ pub(crate) enum Prepared {
         texture: Box<GpuTexture>,
     },
     Mesh(Box<GpuMesh>),
+    /// An animated mesh's GLB, decoded; it is uploaded as it is taken in.
+    Animated(Box<crate::glb::GlbModel>),
     Variant(Box<crate::variants::MadeVariant>),
 }
 

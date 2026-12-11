@@ -768,18 +768,23 @@ the font is disposed.
 
 ### Deferred textures and meshes
 
-A texture opened with `Graphics.OpenResourceFromContent` and a mesh created
-with `Graphics.CreateStaticMeshFromContentReference` are decoded and uploaded
-in the call that publishes them. A world that brings many in at once, such as a
-location arriving in a streaming window, can set `Deferred` on either request
-instead. The renderer then decodes the PNG, reads the mesh's streams and uploads
-both on its own workers, off the update. It takes them in at the start of a
+A texture opened with `Graphics.OpenResourceFromContent`, a mesh created
+with `Graphics.CreateStaticMeshFromContentReference` and an animated mesh
+opened with `Animation.OpenAnimatedMesh` or `OpenAnimatedMeshFromContent` are
+decoded and uploaded in the call that publishes them. A world that brings many
+in at once, such as a location arriving in a streaming window, can set
+`Deferred` on any of these requests instead. The renderer then decodes the PNG
+or GLB, reads the mesh's streams and uploads them on its own workers, off the
+update. It takes them in at the start of a
 later product call, so the window, the stream and a capture all show them from
 the same call on.
 
 Until then, whatever draws them draws nothing. An object whose static mesh is
 being prepared is not drawn, and neither is an object with a material that
-samples a texture being prepared. Nothing appears half-built or with a fallback
+samples a texture being prepared, nor an instance of an animated mesh being
+prepared. The Engine still imports a deferred animated mesh in the call, so
+its clips, joints and morph targets read, and its instances animate and pose,
+at once; only drawing waits. Nothing appears half-built or with a fallback
 colour. Other users of a texture still being prepared, such as a sky, a sprite
 or a decal, draw as they would before it was defined.
 
@@ -817,7 +822,9 @@ bool drawn = engine.Graphics.ReadResourcePreparation().CompletedBatch >= batch;
   world again.
 - `PendingResources`: the deferred textures and meshes the renderer had not
   taken in as of the start of this call, and the deferred mesh partitions still
-  being cut ([deferred partitions](csharp-lifecycle.md#runtime-generated-geometry)).
+  being cut ([deferred partitions](csharp-lifecycle.md#runtime-generated-geometry))
+  and character bodies still being built
+  ([parahuman characters](parahuman-characters.md#bodies)).
 - `FailedResources`: those that could not be prepared, for example a PNG that
   does not decode. The renderer's skipped ops name why, and whatever draws a
   failed resource draws as it would for one the renderer could not realize.

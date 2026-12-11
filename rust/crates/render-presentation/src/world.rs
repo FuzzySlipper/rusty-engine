@@ -3292,6 +3292,7 @@ mod joint_attachment_tests {
                 designated_motion_root_ids: vec![],
                 authored_pose_translation_joint_ids: vec![],
             }),
+            deferred: false,
         };
         let mut world = PresentationWorld::default();
         let initial = RenderFrameDiff::from_ops(vec![

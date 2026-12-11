@@ -153,6 +153,11 @@ pub struct NativeAnimationRealizationFact {
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAnimatedMeshResourceRequest {
     pub path: NativeUtf8Slice,
+    /// The renderer decodes and uploads the mesh off the update, and its
+    /// instances draw once it is ready: it joins this call's preparation
+    /// batch (`NativeResourcePreparationReadout`). The Engine still
+    /// imports it in the call, so it is read, animated and posed at once.
+    pub deferred: bool,
 }
 
 /// A separately-addressed immutable GLB containing animation clips. The

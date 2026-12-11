@@ -48,6 +48,20 @@ impl<'a> ParsedGlb<'a> {
         })
     }
 
+    /// Decodes a GLB the Engine wrote itself, such as a character body,
+    /// without the checks [`Self::parse`] makes.
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, ImportDiagnostic> {
+        let gltf = voxel_convert::decode_gltf_document(bytes).map_err(|failure| {
+            error(
+                ImportCode::InvalidContainer,
+                "source",
+                format!("undecodable binary glTF 2.0 source: {failure}"),
+                "write a binary glTF 2.0 document",
+            )
+        })?;
+        Ok(Self { bytes, gltf })
+    }
+
     pub fn bytes(&self) -> &'a [u8] {
         self.bytes
     }

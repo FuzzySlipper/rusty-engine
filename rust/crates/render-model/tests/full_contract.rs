@@ -159,6 +159,7 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
             min: [-0.5, 0.0, -0.5],
             max: [0.5, 2.0, 0.5],
         },
+        deferred: false,
     };
     let playback = AnimatedMeshPlaybackCommand::Sample {
         clip: "idle".to_string(),

@@ -3,9 +3,15 @@
 //! A bundle is read once from product content and shared by every body built
 //! from it. A body is assembled from its recipe, fitted to the rest of the
 //! clip pack it names, written as a skinned GLB and admitted as an animated
-//! mesh, the one form every reading of the scene decodes. Composited skin
-//! textures are kept by their compositor inputs, so a crowd drawn from a
-//! small catalog composites each texture once.
+//! mesh, the one form every reading of the scene decodes. The Engine wrote
+//! the GLB, so it is named by its bundle and key rather than hashed, and
+//! only decoded, not checked as product content is. Composited skin textures are kept by
+//! their compositor inputs, so a crowd drawn from a small catalog composites
+//! each texture once, and a bundle keeps the bodies it built last.
+//!
+//! A deferred body builds on a worker. Its mesh handle is reserved at once
+//! and refused until a later call takes the built body in; its creating
+//! call's preparation batch completes once the renderer has prepared it.
 //!
 //! A body's wardrobe is part of its GLB, each piece's material carrying its
 //! factors alone. The bundle owns one Engine material per worn piece, with
@@ -13,7 +19,7 @@
 //! crowd shares each piece's texture rather than carrying a copy per body.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use parahuman::{
     face_compose::encode_png_rgba, fit_rest, skin_texture_key, worn_material_pieces,
@@ -27,44 +33,233 @@ use super::*;
 /// How many composited skin textures a bundle keeps.
 const KEPT_SKIN_TEXTURES: usize = 64;
 
+/// How many built bodies a bundle keeps: creating one of them again (a
+/// respawn, a level of detail swapped back) takes it as it is.
+const KEPT_BODIES: usize = 16;
+
 /// How far a clip rig's frames above its root joint, or its joints' scale,
 /// may be from identity for a body to fit it.
 const RIG_FRAME_TOLERANCE: f32 = 1e-3;
 
-/// The bundles the product opened, by handle.
+/// The bundles the product opened, by handle, and the bodies building off
+/// the update.
 #[derive(Default)]
 pub(crate) struct CharacterLibrary {
     bundles: BTreeMap<u64, OpenBundle>,
     next: u64,
+    builds: Vec<BodyBuild>,
+    /// Bodies taken in, by their creating call's preparation batch and the
+    /// batch their mesh was defined with, until the renderer has prepared
+    /// that one.
+    settling: Vec<(u64, u64)>,
+    failed_builds: u64,
+}
+
+/// A deferred body building on a worker for its reserved mesh.
+struct BodyBuild {
+    bundle: u64,
+    mesh: u64,
+    /// The creating call's preparation batch.
+    batch: u64,
+    key: BodyKey,
+    worker: std::thread::JoinHandle<Result<BuiltBody, CsharpEngineServicesError>>,
 }
 
 struct OpenBundle {
     bundle: Arc<ParahumanBundle>,
-    /// Composited skin PNGs by `skin_texture_key`, oldest first.
-    skin_textures: VecDeque<(u64, Arc<[u8]>)>,
+    /// Composited skin PNGs by `skin_texture_key`, oldest first; shared with
+    /// the builds running off the call.
+    skin_textures: Arc<Mutex<VecDeque<(u64, Arc<[u8]>)>>>,
+    /// Bodies built from it, by what they were built from, oldest first.
+    bodies: VecDeque<(BodyKey, BuiltBody)>,
+    /// Each worn piece's texture as an 8-bit RGBA PNG, `None` for a piece
+    /// without one the bundle decodes; shared with the builds.
+    piece_pngs: PiecePngs,
 }
 
-impl OpenBundle {
-    fn skin_texture(
-        &mut self,
-        recipe: &CharacterRecipe,
-        size: u32,
-    ) -> Result<Arc<[u8]>, CsharpEngineServicesError> {
-        let key = skin_texture_key(recipe, size);
-        if let Some((_, png)) = self.skin_textures.iter().find(|(kept, _)| *kept == key) {
-            return Ok(Arc::clone(png));
-        }
-        let texture = self
-            .bundle
-            .compose_skin(recipe, size)
-            .map_err(|error| character_error("CSHARP_CHARACTERS_SKIN", error.to_string()))?;
-        let png: Arc<[u8]> = encode_png_rgba(texture.width, texture.height, &texture.rgba).into();
-        if self.skin_textures.len() == KEPT_SKIN_TEXTURES {
-            self.skin_textures.pop_front();
-        }
-        self.skin_textures.push_back((key, Arc::clone(&png)));
-        Ok(png)
+type PiecePngs = Arc<Mutex<BTreeMap<usize, Option<Arc<[u8]>>>>>;
+
+/// What a body is built from, beside its bundle: equal keys build equal
+/// bodies.
+#[derive(Clone, PartialEq)]
+struct BodyKey {
+    recipe: u64,
+    lod: Lod,
+    /// The clip pack's content identity.
+    rest: String,
+    skin_texture_size: u32,
+    nearest: bool,
+}
+
+impl BodyKey {
+    /// The identity of a body built from the bundle open as `bundle` with
+    /// this key, as the 64 lowercase hexadecimal digits a resource identity
+    /// takes: the key, compressed.
+    fn identity(&self, bundle: u64) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"parahuman-body/1");
+        hash.update(bundle.to_le_bytes());
+        hash.update(self.recipe.to_le_bytes());
+        hash.update([self.lod as u8, u8::from(self.nearest)]);
+        hash.update(self.skin_texture_size.to_le_bytes());
+        hash.update(self.rest.as_bytes());
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
+}
+
+/// Everything a body is built from, owned, so it builds off the call.
+struct BodyOrder {
+    /// The body's identity ([`BodyKey::identity`]).
+    identity: String,
+    bundle: Arc<ParahumanBundle>,
+    skin_textures: Arc<Mutex<VecDeque<(u64, Arc<[u8]>)>>>,
+    piece_pngs: PiecePngs,
+    recipe: CharacterRecipe,
+    lod: Lod,
+    /// The clip pack's body, whose rest the body is fitted to.
+    rest: crate::ContentBytes,
+    skin_texture_size: u32,
+    nearest: bool,
+}
+
+/// A body built and imported, not yet admitted to a call.
+#[derive(Clone)]
+struct BuiltBody {
+    resource: CsharpRenderResource,
+    /// The bundle's piece behind each of the GLB's materials `1 + i`.
+    pieces: Vec<usize>,
+    height: f32,
+    hips_scale: f32,
+    recipe_key: u64,
+}
+
+/// A skin texture as a PNG, kept or composited.
+fn skin_texture(
+    bundle: &ParahumanBundle,
+    kept: &Mutex<VecDeque<(u64, Arc<[u8]>)>>,
+    recipe: &CharacterRecipe,
+    size: u32,
+) -> Result<Arc<[u8]>, CsharpEngineServicesError> {
+    let key = skin_texture_key(recipe, size);
+    let lock = || kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, png)) = lock().iter().find(|(kept, _)| *kept == key) {
+        return Ok(Arc::clone(png));
+    }
+    let texture = bundle
+        .compose_skin(recipe, size)
+        .map_err(|error| character_error("CSHARP_CHARACTERS_SKIN", error.to_string()))?;
+    let png: Arc<[u8]> = encode_png_rgba(texture.width, texture.height, &texture.rgba).into();
+    let mut kept = lock();
+    if kept.len() == KEPT_SKIN_TEXTURES {
+        kept.pop_front();
+    }
+    kept.push_back((key, Arc::clone(&png)));
+    Ok(png)
+}
+
+/// A worn piece's texture as an 8-bit RGBA PNG, kept or made.
+fn piece_png(bundle: &ParahumanBundle, kept: &PiecePngs, index: usize) -> Option<Arc<[u8]>> {
+    let lock = || kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(png) = lock().get(&index) {
+        return png.clone();
+    }
+    let png: Option<Arc<[u8]>> = bundle.wardrobe_pieces[index]
+        .material
+        .texture
+        .as_ref()
+        .and_then(|image| rgba_png(&image.bytes))
+        .map(Into::into);
+    lock().insert(index, png.clone());
+    png
+}
+
+/// Builds and imports a body, on whichever thread creates it.
+fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError> {
+    #[cfg(test)]
+    crate::appearance::CHARACTER_BODY_BUILDS.with(|count| count.set(count.get() + 1));
+    let skin = match order.skin_texture_size {
+        0 => None,
+        size => Some(skin_texture(
+            &order.bundle,
+            &order.skin_textures,
+            &order.recipe,
+            size,
+        )?),
+    };
+    let mut character = order
+        .bundle
+        .assemble(
+            &order.recipe,
+            AssembleOptions {
+                lod: order.lod,
+                // Faces draw close up; a Low body's face is a few
+                // triangles.
+                build_expressions: order.lod == Lod::Medium,
+                compose_skin_size: None,
+            },
+        )
+        .map_err(|error| character_error("CSHARP_CHARACTERS_BODY", error.to_string()))?;
+    let (target, pack_hips) = clip_rig_rest(&order.rest)?;
+    let rig = fit_rest(&mut character.body, &character.skinning, &target)
+        .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error.to_string()))?;
+    rig.repose_worn(&mut character.wardrobe);
+    let face = character
+        .expressions
+        .take()
+        .map(|expressions| rig.fit_face(expressions, &character.skinning))
+        .transpose()
+        .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error.to_string()))?;
+    let surface = match &skin {
+        Some(png) => BodySurface::Texture {
+            png,
+            nearest: order.nearest,
+        },
+        None => BodySurface::Color(linear_color(
+            order.recipe.param_str("style.skinTone", "#d8a584"),
+        )),
+    };
+    let glb = write_body_glb(
+        &character.body,
+        &character.skinning,
+        &rig,
+        surface,
+        &character.wardrobe,
+        &order.bundle.wardrobe_pieces,
+        false,
+        face.as_ref(),
+    );
+    let path = format!(
+        "parahuman/bodies/{:016x}-{}.glb",
+        character.recipe_hash,
+        match order.lod {
+            Lod::Low => "low",
+            Lod::Medium => "medium",
+        }
+    );
+    // The Engine wrote it: named by what it was made from, not hashed or
+    // checked as product content is.
+    let resource = CsharpRenderResource::admit_engine_animated_mesh(
+        format!("content/{path}"),
+        crate::ContentBytes::from(glb),
+        &order.identity,
+    )?;
+    // The pieces' textures, for the bundle's materials of them.
+    let pieces = worn_material_pieces(&character.wardrobe);
+    for &piece in &pieces {
+        piece_png(&order.bundle, &order.piece_pngs, piece);
+    }
+    let landmarks = &character.landmarks;
+    Ok(BuiltBody {
+        resource,
+        pieces,
+        height: landmarks.bounds_max[1] - landmarks.bounds_min[1],
+        hips_scale: rig.root_height() / pack_hips,
+        recipe_key: character.recipe_hash,
+    })
 }
 
 /// `png` as an 8-bit RGBA PNG: as it is when it is one, else decoded and
@@ -144,7 +339,9 @@ impl RuntimeAppearanceBridge {
             handle,
             OpenBundle {
                 bundle: Arc::new(bundle),
-                skin_textures: VecDeque::new(),
+                piece_pngs: Default::default(),
+                skin_textures: Default::default(),
+                bodies: VecDeque::new(),
             },
         );
         Ok(NativeCharacterBundleHandle { value: handle })
@@ -211,10 +408,12 @@ impl RuntimeAppearanceBridge {
         let surface = &piece.material;
         // Engine textures are 8-bit RGBA PNGs; a piece's image is turned into
         // one once per bundle.
-        let texture = match surface.texture.as_ref().and_then(|image| {
-            let png = rgba_png(&image.bytes)?;
-            Some((image, png))
-        }) {
+        let png = self
+            .characters
+            .bundles
+            .get(&bundle)
+            .and_then(|open| piece_png(&open.bundle, &open.piece_pngs, index));
+        let texture = match surface.texture.as_ref().zip(png) {
             Some((image, png)) => {
                 let path = format!(
                     "parahuman/bundle-{bundle}/wardrobe/{}/{}.png",
@@ -333,12 +532,11 @@ impl RuntimeAppearanceBridge {
         Ok(result)
     }
 
-    /// The rest of `pack`'s Mixamo joints, in the frames its clips set them
-    /// in, and its `mixamorig:Hips` rest height.
-    fn clip_rig_rest(
+    /// The body of `pack`, an admitted clip pack, and its identity.
+    fn clip_pack(
         &self,
         pack: NativeRenderResourceHandle,
-    ) -> Result<(Vec<TargetJoint>, f32), CsharpEngineServicesError> {
+    ) -> Result<(crate::ContentBytes, String), CsharpEngineServicesError> {
         let resource = self.resource(pack.value)?;
         if resource.kind() != CsharpRenderResourceKind::AnimationClipPack {
             return Err(character_error(
@@ -346,44 +544,52 @@ impl RuntimeAppearanceBridge {
                 "a body is fitted to an admitted animation clip pack",
             ));
         }
-        let rig = ::animation_pose::Rig::decode(resource.bytes())
-            .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error))?;
-        let (joints, above) = rig.rest_joints();
-        let identity_rotation = |q: [f32; 4]| (q[3].abs() - 1.0).abs() < RIG_FRAME_TOLERANCE;
-        let unit_scale = |s: [f32; 3]| s.iter().all(|v| (v - 1.0).abs() < RIG_FRAME_TOLERANCE);
-        if !identity_rotation(above.rotation) || !unit_scale(above.scale) {
-            return Err(character_error(
-                "CSHARP_CHARACTERS_REST",
-                "the clip pack's skeleton hangs from a turned or scaled frame; a body fits a rig whose root joint is in model space",
-            ));
-        }
-        if let Some(scaled) = joints.iter().find(|joint| !unit_scale(joint.scale)) {
-            return Err(character_error(
-                "CSHARP_CHARACTERS_REST",
-                format!("the clip pack's joint `{}` is scaled at rest", scaled.name),
-            ));
-        }
-        let hips = joints
-            .iter()
-            .find(|joint| joint.name == "mixamorig:Hips")
-            .map(|joint| joint.translation[1])
-            .ok_or_else(|| {
-                character_error(
-                    "CSHARP_CHARACTERS_REST",
-                    "the clip pack has no `mixamorig:Hips` joint",
-                )
-            })?;
-        let target = joints
-            .into_iter()
-            .map(|joint| TargetJoint {
-                name: joint.name,
-                translation: joint.translation,
-                rotation: joint.rotation,
-            })
-            .collect();
-        Ok((target, hips))
+        Ok((resource.shared_bytes(), resource.content_hash().to_owned()))
     }
+}
 
+/// The rest of a clip pack's Mixamo joints, in the frames its clips set
+/// them in, and its `mixamorig:Hips` rest height.
+fn clip_rig_rest(pack: &[u8]) -> Result<(Vec<TargetJoint>, f32), CsharpEngineServicesError> {
+    let rig = ::animation_pose::Rig::decode(pack)
+        .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error))?;
+    let (joints, above) = rig.rest_joints();
+    let identity_rotation = |q: [f32; 4]| (q[3].abs() - 1.0).abs() < RIG_FRAME_TOLERANCE;
+    let unit_scale = |s: [f32; 3]| s.iter().all(|v| (v - 1.0).abs() < RIG_FRAME_TOLERANCE);
+    if !identity_rotation(above.rotation) || !unit_scale(above.scale) {
+        return Err(character_error(
+            "CSHARP_CHARACTERS_REST",
+            "the clip pack's skeleton hangs from a turned or scaled frame; a body fits a rig whose root joint is in model space",
+        ));
+    }
+    if let Some(scaled) = joints.iter().find(|joint| !unit_scale(joint.scale)) {
+        return Err(character_error(
+            "CSHARP_CHARACTERS_REST",
+            format!("the clip pack's joint `{}` is scaled at rest", scaled.name),
+        ));
+    }
+    let hips = joints
+        .iter()
+        .find(|joint| joint.name == "mixamorig:Hips")
+        .map(|joint| joint.translation[1])
+        .ok_or_else(|| {
+            character_error(
+                "CSHARP_CHARACTERS_REST",
+                "the clip pack has no `mixamorig:Hips` joint",
+            )
+        })?;
+    let target = joints
+        .into_iter()
+        .map(|joint| TargetJoint {
+            name: joint.name,
+            translation: joint.translation,
+            rotation: joint.rotation,
+        })
+        .collect();
+    Ok((target, hips))
+}
+
+impl RuntimeAppearanceBridge {
     fn create_character_body(
         &mut self,
         request: NativeCharacterBodyRequest,
@@ -398,79 +604,277 @@ impl RuntimeAppearanceBridge {
                 format!("the recipe is not a parahuman/1 recipe: {error}"),
             )
         })?;
-        let (target, pack_hips) = self.clip_rig_rest(request.rest_from)?;
         let lod = match request.lod {
             NativeCharacterLod::Low => Lod::Low,
             NativeCharacterLod::Medium => Lod::Medium,
         };
+        let (rest, rest_identity) = self.clip_pack(request.rest_from)?;
+        let key = BodyKey {
+            recipe: recipe.cache_key(),
+            lod,
+            rest: rest_identity,
+            skin_texture_size: request.skin_texture_size,
+            nearest: request.nearest,
+        };
         let open = self.character_bundle(request.bundle)?;
-        let bundle = Arc::clone(&open.bundle);
-        let skin = match request.skin_texture_size {
-            0 => None,
-            size => Some(open.skin_texture(&recipe, size)?),
+        let identity = key.identity(request.bundle.value);
+        let kept = open
+            .bodies
+            .iter()
+            .find(|(kept, _)| *kept == key)
+            .map(|(_, body)| body.clone());
+        if let Some(body) = kept {
+            return self.admit_body(request.bundle, body, request.deferred);
+        }
+        let open = self.character_bundle(request.bundle)?;
+        let order = BodyOrder {
+            identity,
+            bundle: Arc::clone(&open.bundle),
+            skin_textures: Arc::clone(&open.skin_textures),
+            piece_pngs: Arc::clone(&open.piece_pngs),
+            recipe,
+            lod,
+            rest,
+            skin_texture_size: request.skin_texture_size,
+            nearest: request.nearest,
         };
-        let mut character = bundle
-            .assemble(
-                &recipe,
-                AssembleOptions {
-                    lod,
-                    // Faces draw close up; a Low body's face is a few
-                    // triangles.
-                    build_expressions: lod == Lod::Medium,
-                    compose_skin_size: None,
-                },
-            )
-            .map_err(|error| character_error("CSHARP_CHARACTERS_BODY", error.to_string()))?;
-        let rig = fit_rest(&mut character.body, &character.skinning, &target)
-            .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error.to_string()))?;
-        rig.repose_worn(&mut character.wardrobe);
-        let face = character
-            .expressions
-            .take()
-            .map(|expressions| rig.fit_face(expressions, &character.skinning))
-            .transpose()
-            .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error.to_string()))?;
-        let surface = match &skin {
-            Some(png) => BodySurface::Texture {
-                png,
-                nearest: request.nearest,
-            },
-            None => BodySurface::Color(linear_color(recipe.param_str("style.skinTone", "#d8a584"))),
+        if request.deferred {
+            return self.build_body_deferred(request.bundle, key, order);
+        }
+        let body = build_body(&order)?;
+        self.keep_body(request.bundle.value, key, &body);
+        self.admit_body(request.bundle, body, false)
+    }
+
+    /// Keeps a built body in its bundle, if it is open.
+    fn keep_body(&mut self, bundle: u64, key: BodyKey, body: &BuiltBody) {
+        let Some(open) = self.characters.bundles.get_mut(&bundle) else {
+            return;
         };
-        let glb = write_body_glb(
-            &character.body,
-            &character.skinning,
-            &rig,
-            surface,
-            &character.wardrobe,
-            &bundle.wardrobe_pieces,
-            false,
-            face.as_ref(),
-        );
-        let path = format!(
-            "parahuman/bodies/{:016x}-{}.glb",
-            character.recipe_hash,
-            match lod {
-                Lod::Low => "low",
-                Lod::Medium => "medium",
+        if open.bodies.iter().any(|(kept, _)| *kept == key) {
+            return;
+        }
+        if open.bodies.len() == KEPT_BODIES {
+            open.bodies.pop_front();
+        }
+        open.bodies.push_back((key, body.clone()));
+    }
+
+    /// Reserves the body's mesh and builds it on a worker, with this call's
+    /// preparation batch; a body of the same identity already open or
+    /// building is that one.
+    fn build_body_deferred(
+        &mut self,
+        bundle: NativeCharacterBundleHandle,
+        key: BodyKey,
+        order: BodyOrder,
+    ) -> Result<NativeCharacterBody, CsharpEngineServicesError> {
+        self.join_preparation_batch()?;
+        let batch = self.preparation_batch();
+        let state = &mut self.staged_mut()?.state;
+        let (mesh, fresh) = state
+            .render_resources
+            .reserve(&format!("animated-mesh-resource/{}", order.identity))?;
+        if !fresh {
+            return self.read_character_body(NativeRenderResourceHandle { value: mesh });
+        }
+        let worker = std::thread::Builder::new()
+            .name("rusty-character-body".to_owned())
+            .spawn(move || {
+                crate::worker_priority::below_normal();
+                build_body(&order)
+            });
+        let worker = match worker {
+            Ok(worker) => worker,
+            Err(error) => {
+                self.staged_mut()?
+                    .state
+                    .render_resources
+                    .release_reserved(mesh);
+                return Err(character_error(
+                    "CSHARP_CHARACTERS_BODY",
+                    format!("no worker thread to build the body: {error}"),
+                ));
             }
-        );
-        let bytes = crate::ContentBytes::from(glb);
-        let content = crate::content::RetainedContent {
-            path: path.clone(),
-            identity: Default::default(),
-            bytes: bytes.clone(),
-            transient: true,
-            files: crate::content::ContentFiles::snapshot(BTreeMap::from([(path, bytes)])),
         };
-        let mesh = self.admit_animated_mesh(content)?;
+        let recipe_key = key.recipe;
+        self.characters.builds.push(BodyBuild {
+            bundle: bundle.value,
+            mesh,
+            batch,
+            key,
+            worker,
+        });
+        Ok(NativeCharacterBody {
+            mesh: NativeRenderResourceHandle { value: mesh },
+            ready: false,
+            height: 0.0,
+            hips_scale: 0.0,
+            recipe_key,
+        })
+    }
+
+    /// Takes in the bodies built since the last call, without waiting for
+    /// any still building: each fills its reserved mesh, unless that was
+    /// released, and is kept by its bundle.
+    pub(crate) fn take_in_character_bodies(&mut self) {
+        let drawn = self
+            .renderer_preparation
+            .map(|renderer| renderer.completed_batch);
+        self.characters
+            .settling
+            .retain(|(_, defined)| drawn.is_some_and(|drawn| drawn < *defined));
+        if self.characters.builds.is_empty() || self.staged.is_none() {
+            return;
+        }
+        let (finished, building): (Vec<_>, Vec<_>) = std::mem::take(&mut self.characters.builds)
+            .into_iter()
+            .partition(|build| build.worker.is_finished());
+        self.characters.builds = building;
+        for build in finished {
+            let built = build.worker.join().unwrap_or_else(|_| {
+                Err(character_error(
+                    "CSHARP_CHARACTERS_BODY",
+                    "the worker building the body panicked",
+                ))
+            });
+            let filled = built.and_then(|body| {
+                self.keep_body(build.bundle, build.key, &body);
+                self.fill_body(build.bundle, build.mesh, body)
+            });
+            match filled {
+                Ok(true) => {
+                    if drawn.is_some() {
+                        let defined = self.preparation_batch();
+                        self.characters.settling.push((build.batch, defined));
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.characters.failed_builds += 1;
+                    if let Ok(call) = self.staged_mut() {
+                        call.state.render_resources.fail(build.mesh, error);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Puts a built body under its reserved mesh, defined off the update.
+    /// False when the mesh is no longer waiting for it.
+    fn fill_body(
+        &mut self,
+        bundle: u64,
+        mesh: u64,
+        body: BuiltBody,
+    ) -> Result<bool, CsharpEngineServicesError> {
+        let mut resource = body.resource.clone();
+        resource.defer();
+        if !self
+            .staged_mut()?
+            .state
+            .render_resources
+            .fill(mesh, resource)
+        {
+            return Ok(false);
+        }
+        self.define_deferred_animated_mesh(mesh)?;
+        self.bind_body(bundle, NativeRenderResourceHandle { value: mesh }, &body)?;
+        Ok(true)
+    }
+
+    /// The oldest preparation batch a character body is still building or
+    /// settling for, how many are building, and how many builds failed.
+    pub(crate) fn character_bodies_preparing(&self) -> (Option<u64>, u32, u64) {
+        let library = &self.characters;
+        let drawn = self
+            .renderer_preparation
+            .map(|renderer| renderer.completed_batch);
+        let settling = library
+            .settling
+            .iter()
+            .filter(|(_, defined)| drawn.is_some_and(|drawn| drawn < *defined))
+            .map(|(batch, _)| *batch);
+        let oldest = library
+            .builds
+            .iter()
+            .map(|build| build.batch)
+            .chain(settling)
+            .min();
+        (oldest, library.builds.len() as u32, library.failed_builds)
+    }
+
+    /// A body by its mesh: built or still building.
+    fn read_character_body(
+        &self,
+        mesh: NativeRenderResourceHandle,
+    ) -> Result<NativeCharacterBody, CsharpEngineServicesError> {
+        let state = self.staged_ref().map_or(&self.state, |call| &call.state);
+        if let Some(body) = state.character_bodies.get(&mesh.value) {
+            return Ok(*body);
+        }
+        if state.render_resources.is_preparing(mesh.value) {
+            let recipe_key = self
+                .characters
+                .builds
+                .iter()
+                .find(|build| build.mesh == mesh.value)
+                .map_or(0, |build| build.key.recipe);
+            return Ok(NativeCharacterBody {
+                mesh,
+                ready: false,
+                height: 0.0,
+                hips_scale: 0.0,
+                recipe_key,
+            });
+        }
+        state.render_resources.resource(mesh.value)?;
+        Err(character_error(
+            "CSHARP_CHARACTERS_BODY",
+            "the mesh is not a character body",
+        ))
+    }
+
+    /// Admits a built body to the call, its worn pieces drawing with the
+    /// bundle's materials.
+    fn admit_body(
+        &mut self,
+        bundle: NativeCharacterBundleHandle,
+        body: BuiltBody,
+        deferred: bool,
+    ) -> Result<NativeCharacterBody, CsharpEngineServicesError> {
+        let mesh = self.admit_imported_animated_mesh(body.resource.clone(), deferred)?;
+        self.bind_body(bundle.value, mesh, &body)
+    }
+
+    /// A body's mesh drawing its worn pieces with the bundle's materials,
+    /// when the bundle is still open, and readable as a body.
+    fn bind_body(
+        &mut self,
+        bundle: u64,
+        mesh: NativeRenderResourceHandle,
+        body: &BuiltBody,
+    ) -> Result<NativeCharacterBody, CsharpEngineServicesError> {
+        let built = NativeCharacterBody {
+            mesh,
+            ready: true,
+            height: body.height,
+            hips_scale: body.hips_scale,
+            recipe_key: body.recipe_key,
+        };
+        self.staged_mut()?
+            .state
+            .character_bodies
+            .insert(mesh.value, built);
+        let Some(open) = self.characters.bundles.get(&bundle) else {
+            return Ok(built);
+        };
+        let wardrobe = Arc::clone(&open.bundle);
         // The GLB's material `1 + i` is piece `pieces[i]`; the admitted
         // asset says which embedded slot each GLB material became.
-        let pieces = worn_material_pieces(&character.wardrobe);
-        let mut defaults = Vec::with_capacity(pieces.len());
-        for (i, &piece) in pieces.iter().enumerate() {
-            let material =
-                self.piece_material(request.bundle.value, piece, &bundle.wardrobe_pieces[piece])?;
+        let mut defaults = Vec::with_capacity(body.pieces.len());
+        for (i, &piece) in body.pieces.iter().enumerate() {
+            let material = self.piece_material(bundle, piece, &wardrobe.wardrobe_pieces[piece])?;
             let source = u16::try_from(1 + i).expect("a body wears few pieces");
             let slot = self
                 .resource(mesh.value)?
@@ -492,13 +896,7 @@ impl RuntimeAppearanceBridge {
                 .animated_default_materials
                 .insert(mesh.value, defaults);
         }
-        let landmarks = &character.landmarks;
-        Ok(NativeCharacterBody {
-            mesh,
-            height: landmarks.bounds_max[1] - landmarks.bounds_min[1],
-            hips_scale: rig.root_height() / pack_hips,
-            recipe_key: character.recipe_hash,
-        })
+        Ok(built)
     }
 }
 
@@ -584,6 +982,17 @@ unsafe extern "C" fn create_body(
         respond(context, result, |bridge| {
             bridge.create_character_body(request)
         })
+    })
+}
+
+unsafe extern "C" fn read_body(
+    context: *mut c_void,
+    mesh: NativeRenderResourceHandle,
+    result: *mut NativeCharacterBody,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        respond(context, result, |bridge| bridge.read_character_body(mesh))
     })
 }
 
@@ -747,6 +1156,7 @@ pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeCharactersApi {
         close_bundle,
         generate_recipe,
         create_body,
+        read_body,
         set_portrait,
         clear_portrait,
     }
@@ -873,6 +1283,7 @@ pub(super) mod tests {
             rest_from,
             skin_texture_size: 0,
             nearest: false,
+            deferred: false,
         }
     }
 
@@ -904,6 +1315,217 @@ pub(super) mod tests {
                 AnimationClipPackBinding::JointNames,
             )
             .expect("the body rests as the pack does");
+    }
+
+    /// A body created again (a respawn, a level of detail swapped back) is
+    /// the one its bundle kept, even after its mesh was released; any
+    /// difference in what it is built from builds another.
+    #[test]
+    fn a_body_created_again_is_the_one_its_bundle_kept() {
+        let builds = || crate::appearance::CHARACTER_BODY_BUILDS.with(std::cell::Cell::get);
+        let mut bridge = bridge("");
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let recipe = recipe(&mut bridge, bundle);
+        let before = builds();
+        let first = bridge
+            .create_character_body(body(bundle, &recipe, pack))
+            .expect("a body");
+        bridge.destroy_resource(first.mesh).expect("released");
+        bridge.end_call();
+        bridge.begin_call();
+        let again = bridge
+            .create_character_body(body(bundle, &recipe, pack))
+            .expect("the kept body");
+        assert_eq!(builds() - before, 1, "built once");
+        assert_eq!(
+            (again.height, again.hips_scale, again.recipe_key),
+            (first.height, first.hips_scale, first.recipe_key)
+        );
+        let low = bridge
+            .create_character_body(NativeCharacterBodyRequest {
+                lod: NativeCharacterLod::Low,
+                ..body(bundle, &recipe, pack)
+            })
+            .expect("a low body");
+        assert_ne!(low.mesh.value, again.mesh.value);
+        assert_eq!(builds() - before, 2, "another level of detail builds");
+    }
+
+    #[test]
+    fn a_built_body_admits_as_its_product_import_measures_it_without_its_hash() {
+        let mut bridge = bridge("");
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let recipe = recipe(&mut bridge, bundle);
+        let created = bridge
+            .create_character_body(body(bundle, &recipe, pack))
+            .expect("a body");
+        let engine = bridge.resource(created.mesh.value).unwrap();
+        let product = CsharpRenderResource::admit_animated_mesh_for_test(
+            engine.path().to_owned(),
+            crate::ContentBytes::from(engine.bytes().to_vec()),
+        );
+        let (engine, product) = (
+            engine.animated_mesh().unwrap(),
+            product.animated_mesh().unwrap(),
+        );
+        assert_ne!(
+            engine.content_hash, product.content_hash,
+            "named, not hashed"
+        );
+        assert!(engine.embedded_material_slots.len() > 1, "skin and pieces");
+        assert_eq!(
+            engine.embedded_material_slots,
+            product.embedded_material_slots
+        );
+        assert_eq!(engine.rig, product.rig);
+        assert_eq!(engine.default_clip, product.default_clip);
+        for (engine, product) in [
+            (engine.bounds.min, product.bounds.min),
+            (engine.bounds.max, product.bounds.max),
+        ] {
+            for (engine, product) in engine.into_iter().zip(product) {
+                assert!((engine - product).abs() < 1e-5, "{engine} {product}");
+            }
+        }
+    }
+
+    /// Waits for the bodies building and takes them in with the next call.
+    fn take_in_built(bridge: &mut RuntimeAppearanceBridge) {
+        while !bridge
+            .characters
+            .builds
+            .iter()
+            .all(|build| build.worker.is_finished())
+        {
+            std::thread::yield_now();
+        }
+        bridge.end_call();
+        bridge.begin_call();
+    }
+
+    #[test]
+    fn a_deferred_body_builds_off_the_call_and_its_mesh_waits_until_it_is_ready() {
+        let mut bridge = bridge("");
+        bridge.ingest_renderer_preparation(Some(crate::RendererPreparation {
+            completed_batch: 0,
+            pending: 0,
+            failed: 0,
+        }));
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let recipe = recipe(&mut bridge, bundle);
+        let deferred = NativeCharacterBodyRequest {
+            deferred: true,
+            ..body(bundle, &recipe, pack)
+        };
+        let building = bridge.create_character_body(deferred).expect("a body");
+        assert!(!building.ready);
+        assert_eq!((building.height, building.hips_scale), (0.0, 0.0));
+        let read = bridge.read_character_body(building.mesh).unwrap();
+        assert!(!read.ready);
+        assert_eq!(read.recipe_key, building.recipe_key);
+        let preparation = bridge.resource_preparation();
+        assert_eq!(
+            (preparation.last_batch, preparation.completed_batch),
+            (1, 0)
+        );
+        assert_eq!(preparation.pending_resources, 1);
+        let refused = bridge
+            .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest {
+                resource: building.mesh,
+            })
+            .unwrap_err();
+        assert_eq!(refused.code(), "CSHARP_CHARACTERS_BODY_PREPARING");
+        let again = bridge
+            .create_character_body(deferred)
+            .expect("the same body");
+        assert_eq!(again.mesh.value, building.mesh.value, "one body building");
+
+        take_in_built(&mut bridge);
+        let built = bridge.read_character_body(building.mesh).unwrap();
+        assert!(built.ready);
+        assert!(built.height > 1.0 && built.hips_scale > 0.0);
+        assert_eq!(built.recipe_key, building.recipe_key);
+        let shown = bridge
+            .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest {
+                resource: building.mesh,
+            })
+            .expect("a built body shows");
+        // Defined off the update, with a later batch: the creating batch
+        // completes once the renderer has prepared it.
+        let defined = bridge.preparation_batch();
+        assert!(defined > 1);
+        let call = bridge.take_staged_call();
+        assert!(call.render_ops().into_iter().any(|op| matches!(
+            op,
+            RenderDiff::DefineAnimatedMesh { asset } if asset.deferred
+        )));
+        bridge.commit(call);
+        bridge.begin_call();
+        let preparation = bridge.resource_preparation();
+        assert_eq!(preparation.completed_batch, 0);
+        assert_eq!(preparation.pending_resources, 0);
+        bridge.ingest_renderer_preparation(Some(crate::RendererPreparation {
+            completed_batch: defined,
+            pending: 0,
+            failed: 0,
+        }));
+        assert_eq!(bridge.resource_preparation().completed_batch, defined);
+
+        // Two owners, both released.
+        bridge.destroy_appearance(shown).expect("disposed");
+        bridge.destroy_resource(building.mesh).expect("one");
+        bridge.destroy_resource(building.mesh).expect("the other");
+        assert!(bridge.read_character_body(building.mesh).is_err());
+    }
+
+    #[test]
+    fn a_deferred_body_released_while_building_is_kept_by_its_bundle() {
+        let mut bridge = bridge("");
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let recipe = recipe(&mut bridge, bundle);
+        let deferred = NativeCharacterBodyRequest {
+            deferred: true,
+            ..body(bundle, &recipe, pack)
+        };
+        let building = bridge.create_character_body(deferred).expect("a body");
+        bridge
+            .destroy_resource(building.mesh)
+            .expect("released at once");
+        let refused = bridge.read_character_body(building.mesh).unwrap_err();
+        assert_eq!(refused.code(), "CSHARP_RENDER_RESOURCE_HANDLE");
+        take_in_built(&mut bridge);
+        assert!(bridge.resource(building.mesh.value).is_err(), "not filled");
+        assert_eq!(bridge.resource_preparation().completed_batch, 1);
+        let kept = bridge
+            .create_character_body(deferred)
+            .expect("the kept body");
+        assert!(kept.ready, "kept: ready at once");
+        assert_ne!(kept.mesh.value, building.mesh.value);
+    }
+
+    #[test]
+    fn a_failed_body_refuses_its_mesh_with_the_failure_until_released() {
+        let mut registry = crate::render_resources::RenderResourceRegistry::default();
+        let (handle, fresh) = registry.reserve("animated-mesh-resource/x").unwrap();
+        assert!(fresh);
+        assert_eq!(
+            registry.resource(handle).unwrap_err().code(),
+            "CSHARP_CHARACTERS_BODY_PREPARING"
+        );
+        registry.fail(handle, character_error("CSHARP_CHARACTERS_BODY", "broken"));
+        assert_eq!(
+            registry.resource(handle).unwrap_err().code(),
+            "CSHARP_CHARACTERS_BODY"
+        );
+        assert!(registry.release_reserved(handle));
+        assert_eq!(
+            registry.resource(handle).unwrap_err().code(),
+            "CSHARP_RENDER_RESOURCE_HANDLE"
+        );
     }
 
     #[test]

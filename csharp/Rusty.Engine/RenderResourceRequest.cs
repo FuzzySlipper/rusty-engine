@@ -30,6 +30,28 @@ public readonly partial record struct RenderResourceContentRequest
         : this(content, filter, wrap, colorSpace, shaderKeywords, false) { }
 }
 
+public readonly partial record struct AnimatedMeshResourceRequest
+{
+    /// <summary>An animated mesh the renderer prepares in the call.</summary>
+    public AnimatedMeshResourceRequest(string path)
+        : this(path, false) { }
+}
+
+public readonly partial record struct AnimationContentRequest
+{
+    /// <summary>An animated mesh the renderer prepares in the call, or a clip pack.</summary>
+    public AnimationContentRequest(ContentReference content)
+        : this(content, false) { }
+}
+
+public readonly partial record struct CharacterBodyRequest
+{
+    /// <summary>A body built in the call, ready when it returns.</summary>
+    public CharacterBodyRequest(CharacterBundleHandle bundle, ReadOnlyMemory<byte> recipe, CharacterLod lod,
+        RenderResource restFrom, uint skinTextureSize, bool nearest)
+        : this(bundle, recipe, lod, restFrom, skinTextureSize, nearest, false) { }
+}
+
 public readonly partial record struct StaticMeshContentReferenceRequest
 {
     /// <summary>A static mesh uploaded in the call.</summary>

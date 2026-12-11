@@ -1005,8 +1005,8 @@ internal static class EngineTestHostChecks
     });
 
     // A mesh without morph targets names none and takes weights it leaves at
-    // rest; a portrait needs a body with facial expressions, and clearing
-    // one where none plays changes nothing.
+    // rest; a portrait needs a body with facial expressions, clearing one
+    // where none plays changes nothing, and it is not a character body.
     private static void MorphWeights(EngineTestHost host) => host.Call(engine =>
     {
         const ulong ObjectId = 11510;
@@ -1018,6 +1018,7 @@ internal static class EngineTestHostChecks
         ExpectRefusal(() => engine.Animation.SetMorphWeights(new(instance, new[] { float.NaN })), "CSHARP_ANIMATION_POSE");
         ExpectRefusal(() => engine.Characters.SetPortrait(new(instance, CharacterMood.Happy, default, .5f, true)),
             "CSHARP_CHARACTERS_PORTRAIT");
+        ExpectRefusal(() => engine.Characters.ReadBody(resource), "CSHARP_CHARACTERS_BODY");
         engine.Characters.ClearPortrait(instance);
         instance.Dispose();
         body.Dispose();

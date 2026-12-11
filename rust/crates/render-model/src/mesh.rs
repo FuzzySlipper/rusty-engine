@@ -1409,6 +1409,10 @@ pub struct AnimatedMeshAsset {
     pub embedded_material_slots: Vec<AnimatedMeshEmbeddedMaterialSlot>,
     pub material_slots: Vec<MeshMaterialSlot>,
     pub bounds: MeshBoundsDescriptor,
+    /// Decoded and uploaded off the thread that defines it: its instances
+    /// draw once it is ready (`render_wgpu`'s deferred preparation).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
 }
 
 impl AnimatedMeshAsset {

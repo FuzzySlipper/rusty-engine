@@ -329,11 +329,51 @@ impl Renderer {
     ) -> Result<(), String> {
         let identity = resource_identity("animated-mesh-resource", asset.content_hash.as_deref())
             .ok_or_else(|| format!("{} has no content hash", asset.asset))?;
+        if asset.deferred {
+            // The worker decodes the GLB, the bulk of defining it: from the
+            // resource when the source shares it, else from the call's copy.
+            let held = match crate::resources::held_resource(Some(&identity), resources) {
+                Some(shared) => crate::resources::Held::Shared(shared),
+                None => crate::resources::Held::Copied(
+                    resources
+                        .bytes(&identity)
+                        .ok_or_else(|| format!("resource {identity} is not available"))?
+                        .into_owned(),
+                ),
+            };
+            self.preparation.start(
+                asset.asset.clone(),
+                crate::prepare::Definition::Animated(Box::new(asset.clone())),
+                Box::new(move || {
+                    let model = match held {
+                        crate::resources::Held::Shared(shared) => {
+                            let bytes = shared
+                                .bytes(&identity)
+                                .ok_or_else(|| format!("resource {identity} is not available"))?;
+                            glb::decode(&bytes, false)?
+                        }
+                        crate::resources::Held::Copied(bytes) => glb::decode(&bytes, false)?,
+                    };
+                    Ok(crate::prepare::Prepared::Animated(Box::new(model)))
+                }),
+            );
+            return Ok(());
+        }
+        self.preparation.forget(&asset.asset);
         let bytes = resources
             .bytes(&identity)
             .ok_or_else(|| format!("resource {identity} is not available"))?;
         let model = glb::decode(&bytes, false)?;
+        self.install_animated_mesh(asset, model)
+    }
 
+    /// Take in a decoded animated mesh: upload it and its materials, and
+    /// its live instances, those defined before it included, draw it.
+    pub(crate) fn install_animated_mesh(
+        &mut self,
+        asset: &AnimatedMeshAsset,
+        model: GlbModel,
+    ) -> Result<(), String> {
         // Decoding is done and nothing below fails: retire the previous
         // definition now, before its asset-derived texture and material ids
         // are reused, so its cleanup cannot remove the replacements.
@@ -698,6 +738,7 @@ impl Renderer {
     }
 
     pub(crate) fn release_animated_mesh(&mut self, asset: &str) {
+        self.preparation.forget(asset);
         self.release_animated_mesh_resources(asset);
         if let Some(slot) = self.tables.names.get(asset) {
             for handle in self.instances_of(slot) {

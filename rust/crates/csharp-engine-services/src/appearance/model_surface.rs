@@ -259,6 +259,7 @@ mod tests {
                     bytes: path.as_ptr(),
                     len: path.len(),
                 },
+                deferred: false,
             })
             .unwrap();
         // Moved 10 along x and doubled: the grip cube spans x 9..11, y 1..3,
@@ -453,6 +454,7 @@ mod tests {
                 bytes: PATH.as_ptr(),
                 len: PATH.len(),
             },
+            deferred: false,
         };
         let first = bridge.open_animated_mesh(&request).unwrap();
         let context: *mut c_void = (&mut bridge as *mut RuntimeAppearanceBridge).cast();
@@ -498,6 +500,7 @@ mod tests {
                     bytes: path.as_ptr(),
                     len: path.len(),
                 },
+                deferred: false,
             })
             .unwrap();
         let placement = NativeTransform {

@@ -993,6 +993,7 @@ pub(crate) fn character_for_test(
                 bytes: path.as_ptr(),
                 len: path.len(),
             },
+            deferred: false,
         })
         .expect("admitted animated GLB");
     let joints = bridge.read_animation_joints(resource).expect("rig joints");
@@ -1605,6 +1606,7 @@ mod tests {
         let resource = bridge
             .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
                 path: utf8("body.glb"),
+                deferred: false,
             })
             .unwrap();
         let pack = bridge
@@ -1799,6 +1801,7 @@ mod tests {
             let resource = bridge
                 .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
                     path: utf8("body.glb"),
+                    deferred: false,
                 })
                 .unwrap();
             let pack = bridge
@@ -1900,6 +1903,7 @@ mod tests {
                         bytes: path.as_ptr(),
                         len: path.len(),
                     },
+                    deferred: false,
                 })
                 .expect("admitted animated GLB")
         };
@@ -1973,6 +1977,7 @@ mod tests {
                     bytes: path.as_ptr(),
                     len: path.len(),
                 },
+                deferred: false,
             })
             .expect("admitted animated GLB");
         let joints = joint_index(&mut bridge, resource);

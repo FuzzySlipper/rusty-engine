@@ -16,16 +16,7 @@ pub struct ParsedGltf<'a> {
 /// every schema/index error and every other unsupported requirement still fails.
 pub fn parse_gltf_document(source: &[u8]) -> Result<ParsedGltf<'_>, gltf::Error> {
     use gltf::json::validation::{Error, Validate};
-    let (json, blob) = if source.starts_with(b"glTF") {
-        let glb = gltf::binary::Glb::from_slice(source)?;
-        (gltf::json::Root::from_slice(&glb.json)?, glb.bin)
-    } else {
-        (gltf::json::Root::from_slice(source)?, None)
-    };
-    let parsed = ParsedGltf {
-        document: gltf::Document::from_json_without_validation(json),
-        blob,
-    };
+    let parsed = decode_gltf_document(source)?;
     let root = parsed.document.as_json();
     let missing_registry_entries = root
         .extensions_required
@@ -57,4 +48,19 @@ pub fn parse_gltf_document(source: &[u8]) -> Result<ParsedGltf<'_>, gltf::Error>
     } else {
         Err(gltf::Error::Validation(errors))
     }
+}
+
+/// Decodes a document the Engine wrote itself, such as a character body,
+/// without validating it.
+pub fn decode_gltf_document(source: &[u8]) -> Result<ParsedGltf<'_>, gltf::Error> {
+    let (json, blob) = if source.starts_with(b"glTF") {
+        let glb = gltf::binary::Glb::from_slice(source)?;
+        (gltf::json::Root::from_slice(&glb.json)?, glb.bin)
+    } else {
+        (gltf::json::Root::from_slice(source)?, None)
+    };
+    Ok(ParsedGltf {
+        document: gltf::Document::from_json_without_validation(json),
+        blob,
+    })
 }

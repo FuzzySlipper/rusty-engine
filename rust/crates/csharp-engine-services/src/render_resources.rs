@@ -9,8 +9,9 @@ use crate::appearance::{
 use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 use crate::content::{ContentBytes, RetainedContent};
 use asset_import::{
-    admit_glb_source, import_animated_glb_asset, import_parsed_animated_glb_asset,
-    GlbSourceClosure, GltfResource, ImportContext, ParsedGlb, SourceUri,
+    admit_glb_source, import_animated_glb_asset, import_engine_animated_glb,
+    import_parsed_animated_glb_asset, AnimatedGlbImportOutcome, GlbSourceClosure, GltfResource,
+    ImportContext, ParsedGlb, SourceUri,
 };
 use csharp_engine_abi::{
     NativeMeshMaterialBinding, NativeMeshPartitionHandle, NativeMeshPartitionPartRequest,
@@ -368,6 +369,40 @@ impl CsharpRenderResource {
             }
             None => import_animated_glb_asset(&uri, &bytes, &ImportContext::default()),
         };
+        Self::from_animated_import(path, bytes, outcome)
+    }
+
+    /// An animated GLB admitted as product content is.
+    #[cfg(test)]
+    pub(crate) fn admit_animated_mesh_for_test(path: String, bytes: ContentBytes) -> Self {
+        Self::admit_animated_mesh(path, bytes, None).expect("an animated GLB")
+    }
+
+    /// A GLB the Engine wrote, such as a character body, named by
+    /// `identity` (64 lowercase hexadecimal digits) for what made it: only
+    /// decoded, neither hashed nor checked as product content is.
+    pub(crate) fn admit_engine_animated_mesh(
+        path: String,
+        bytes: ContentBytes,
+        identity: &str,
+    ) -> Result<Self, CsharpEngineServicesError> {
+        let relative_path = path
+            .strip_prefix("content/")
+            .expect("renderer path retains content prefix");
+        let uri = SourceUri::RelativePath(relative_path.to_owned());
+        let parsed = ParsedGlb::decode(&bytes).map_err(|diagnostic| {
+            CsharpEngineServicesError::new("CSHARP_ANIMATION_GLB_ADMISSION", diagnostic.message)
+        })?;
+        let outcome = import_engine_animated_glb(&uri, &parsed, identity);
+        drop(parsed);
+        Self::from_animated_import(path, bytes, outcome)
+    }
+
+    fn from_animated_import(
+        path: String,
+        bytes: ContentBytes,
+        outcome: AnimatedGlbImportOutcome,
+    ) -> Result<Self, CsharpEngineServicesError> {
         let imported = outcome.assets.ok_or_else(|| {
             let detail = outcome
                 .diagnostics
@@ -436,9 +471,14 @@ impl CsharpRenderResource {
     pub(crate) fn texture(&self) -> Option<&TextureDescriptor> {
         self.texture.as_ref()
     }
-    /// Has the renderer prepare a texture off the update
-    /// (`TextureDescriptor::deferred`); false for other resources.
+    /// Has the renderer prepare a texture or animated mesh off the update
+    /// (`TextureDescriptor::deferred`, `AnimatedMeshAsset::deferred`);
+    /// false for other resources.
     pub(crate) fn defer(&mut self) -> bool {
+        if let Some(mesh) = self.animated_mesh.as_mut() {
+            mesh.deferred = true;
+            return true;
+        }
         self.texture
             .as_mut()
             .map(|texture| texture.deferred = true)
@@ -597,6 +637,16 @@ pub(crate) struct RenderResourceRegistry {
     /// their last holder. [`Self::take_unowned`] looks only at these, so a
     /// release costs the released resources, not every live holder.
     unheld: Vec<u64>,
+    /// Handles given out before their resource exists: a character body
+    /// building off the update, by its asset identity, or the error its
+    /// build failed with.
+    reserved: BTreeMap<u64, Reservation>,
+}
+
+#[derive(Clone)]
+struct Reservation {
+    identity: String,
+    failed: Option<CsharpEngineServicesError>,
 }
 
 impl RenderResourceRegistry {
@@ -680,12 +730,102 @@ impl RenderResourceRegistry {
                     "invalid resource handle",
                 )
             })?;
-        self.entries.get(&index).ok_or_else(|| {
-            CsharpEngineServicesError::new(
+        self.entries.get(&index).ok_or_else(|| match self.reserved.get(&handle) {
+            Some(Reservation {
+                failed: Some(error),
+                ..
+            }) => error.clone(),
+            Some(_) => CsharpEngineServicesError::new(
+                "CSHARP_CHARACTERS_BODY_PREPARING",
+                "the character body is still being built: `Characters.ReadBody` says when it is ready",
+            ),
+            None => CsharpEngineServicesError::new(
                 "CSHARP_RENDER_RESOURCE_HANDLE",
                 "unknown resource handle",
-            )
+            ),
         })
+    }
+
+    /// A handle for the resource with this asset identity before it exists,
+    /// with one releasable owner: the live or reserved one, or a fresh
+    /// reservation (`true`), which [`Self::fill`] or [`Self::fail`] ends.
+    pub(crate) fn reserve(
+        &mut self,
+        identity: &str,
+    ) -> Result<(u64, bool), CsharpEngineServicesError> {
+        if let Some(handle) = self.identities.get(identity).copied() {
+            self.acquire_owner(handle)?;
+            return Ok((handle, false));
+        }
+        let handle = self.allocate()?;
+        self.next += 1;
+        self.identities.insert(identity.to_owned(), handle);
+        self.reserved.insert(
+            handle,
+            Reservation {
+                identity: identity.to_owned(),
+                failed: None,
+            },
+        );
+        self.acquire_owner(handle)?;
+        Ok((handle, true))
+    }
+
+    /// Whether `handle` is reserved and not yet filled or failed.
+    pub(crate) fn is_preparing(&self, handle: u64) -> bool {
+        self.reserved
+            .get(&handle)
+            .is_some_and(|reservation| reservation.failed.is_none())
+    }
+
+    /// Puts the resource built for a reserved handle under it. False when
+    /// the handle is no longer reserved: released, or filled already.
+    pub(crate) fn fill(&mut self, handle: u64, resource: CsharpRenderResource) -> bool {
+        match self.reserved.get(&handle) {
+            Some(reservation)
+                if reservation.failed.is_none()
+                    && reservation.identity == resource.asset_identity() => {}
+            _ => return false,
+        }
+        self.reserved.remove(&handle);
+        self.insert(handle, resource);
+        true
+    }
+
+    /// The build for a reserved handle failed: its uses are refused with
+    /// `error` until it is released.
+    pub(crate) fn fail(&mut self, handle: u64, error: CsharpEngineServicesError) {
+        if let Some(reservation) = self.reserved.get_mut(&handle) {
+            reservation.failed = Some(error);
+        }
+    }
+
+    /// Releases one owner of a reserved handle; the last forgets it. False
+    /// when it is not reserved.
+    pub(crate) fn release_reserved(&mut self, handle: u64) -> bool {
+        let Some(reservation) = self.reserved.get(&handle) else {
+            return false;
+        };
+        match self.open_counts.get(&handle).copied() {
+            Some(count) if count > 1 => {
+                self.open_counts.insert(handle, count - 1);
+            }
+            _ => {
+                self.identities.remove(&reservation.identity);
+                self.reserved.remove(&handle);
+                self.open_counts.remove(&handle);
+            }
+        }
+        true
+    }
+
+    fn allocate(&self) -> Result<u64, CsharpEngineServicesError> {
+        Ok(u64::try_from(self.next).map_err(|_| {
+            CsharpEngineServicesError::new(
+                "CSHARP_RENDER_RESOURCE_HANDLE",
+                "renderer resource handle overflowed",
+            )
+        })? + 1)
     }
 
     /// The imported descriptor of a live animated resource, which clip-pack
@@ -707,16 +847,22 @@ impl RenderResourceRegistry {
         resource: CsharpRenderResource,
     ) -> Result<u64, CsharpEngineServicesError> {
         if let Some(handle) = self.identities.get(resource.asset_identity()).copied() {
+            // A body building for it takes this one, built here.
+            if self.is_preparing(handle) {
+                self.fill(handle, resource);
+            }
             return Ok(handle);
         }
-        let handle = u64::try_from(self.next).map_err(|_| {
-            CsharpEngineServicesError::new(
-                "CSHARP_RENDER_RESOURCE_HANDLE",
-                "renderer resource handle overflowed",
-            )
-        })? + 1;
+        let handle = self.allocate()?;
+        self.next += 1;
         self.identities
             .insert(resource.asset_identity().to_owned(), handle);
+        self.insert(handle, resource);
+        Ok(handle)
+    }
+
+    /// Puts `resource` in `handle`'s slot, its identity already recorded.
+    fn insert(&mut self, handle: u64, resource: CsharpRenderResource) {
         Arc::make_mut(&mut self.bodies.0)
             .entry(resource.identity().to_owned())
             .or_insert_with(|| ResourceBody {
@@ -732,10 +878,8 @@ impl RenderResourceRegistry {
             CsharpRenderResourceKind::AnimationClipPack => self.clip_packs += 1,
             _ => {}
         }
-        self.entries.insert(self.next, resource);
-        self.next += 1;
+        self.entries.insert((handle - 1) as usize, resource);
         self.unheld.push(handle);
-        Ok(handle)
     }
 
     /// Stages a resource and gives the caller one releasable owner of it.
@@ -749,7 +893,9 @@ impl RenderResourceRegistry {
     }
 
     fn acquire_owner(&mut self, handle: u64) -> Result<(), CsharpEngineServicesError> {
-        if !self.entries.contains_key(&resource_slot(handle)?) {
+        if !self.entries.contains_key(&resource_slot(handle)?)
+            && !self.reserved.contains_key(&handle)
+        {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_RENDER_RESOURCE_HANDLE",
                 "unknown resource handle",

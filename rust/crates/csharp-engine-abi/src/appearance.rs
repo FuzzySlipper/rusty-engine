@@ -1282,6 +1282,9 @@ pub struct NativeRenderResourceContentRequest {
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAnimationContentRequest {
     pub content: NativeContentReferenceHandle,
+    /// As in `NativeAnimatedMeshResourceRequest`. Ignored for clip packs,
+    /// which draw nothing.
+    pub deferred: bool,
 }
 
 #[repr(C)]

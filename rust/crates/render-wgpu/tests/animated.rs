@@ -2014,3 +2014,46 @@ fn a_moved_severed_piece_moves_by_its_placement() {
         "{matching} of {pieces} moving pixels move as the whole character does"
     );
 }
+
+/// A deferred animated mesh is decoded on the preparation workers: its
+/// instance, created in the same call, draws nothing and the readout counts
+/// it pending until a later call takes it in, and from then it draws as one
+/// defined at once does.
+#[test]
+fn a_deferred_animated_mesh_draws_once_its_decode_is_taken_in() {
+    const PATH: &str = "csharp-joint-attachments/content/body.glb";
+    let view = character_view();
+    let mut immediate = Harness::new(RendererOptions::default());
+    let body = admit(&mut immediate, PATH);
+    immediate.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        },
+        animated(BODY, None, &body, Transform::IDENTITY, None),
+    ]);
+    let (_, drawn) = immediate.render(&view);
+
+    let mut deferred = Harness::new(RendererOptions::default());
+    let (_, empty) = deferred.render(&view);
+    deferred.settle = false;
+    let body = admit(&mut deferred, PATH);
+    deferred.renderer.set_preparation_batch(1);
+    deferred.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: AnimatedMeshAsset {
+                deferred: true,
+                ..body.clone()
+            },
+        },
+        animated(BODY, None, &body, Transform::IDENTITY, None),
+    ]);
+    let readout = deferred.renderer.preparation_readout();
+    assert_eq!((readout.pending, readout.completed_batch), (1, 0));
+    let (_, waiting) = deferred.render(&view);
+    assert!(waiting == empty, "nothing draws before it is taken in");
+    assert!(deferred.renderer.settle_prepared().is_empty());
+    let readout = deferred.renderer.preparation_readout();
+    assert_eq!((readout.pending, readout.completed_batch), (0, 1));
+    let (_, ready) = deferred.render(&view);
+    assert!(ready == drawn, "taken in, it draws as one defined at once");
+}

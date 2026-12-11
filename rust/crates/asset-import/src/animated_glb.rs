@@ -183,7 +183,7 @@ pub fn import_animated_glb_asset(
     source: &[u8],
     context: &ImportContext,
 ) -> AnimatedGlbImportOutcome {
-    import_glb(source_uri, source, None, context)
+    import_glb(source_uri, source, None, context, None)
 }
 
 /// [`import_animated_glb_asset`] of a GLB the caller already parsed, such as
@@ -193,22 +193,54 @@ pub fn import_parsed_animated_glb_asset(
     source: &ParsedGlb<'_>,
     context: &ImportContext,
 ) -> AnimatedGlbImportOutcome {
-    import_glb(source_uri, source.bytes(), Some(&source.gltf), context)
+    import_glb(
+        source_uri,
+        source.bytes(),
+        Some(&source.gltf),
+        context,
+        None,
+    )
 }
 
-/// `parsed`, when given, is `source` decoded.
+/// Imports a GLB the Engine wrote itself, such as a character body, decoded
+/// with [`ParsedGlb::decode`]. What made it names it: `identity`, 64
+/// lowercase hexadecimal digits (a SHA-256 of what it was made from), stands
+/// for its content digest, so its bytes are not hashed. Neither it nor the
+/// descriptor made from it is checked as a product's is, and a GLB without
+/// clips of its own is not decoded further: its bounds are its primitives'
+/// declared `POSITION` bounds, its material slots the materials they use.
+pub fn import_engine_animated_glb(
+    source_uri: &SourceUri,
+    source: &ParsedGlb<'_>,
+    identity: &str,
+) -> AnimatedGlbImportOutcome {
+    import_glb(
+        source_uri,
+        source.bytes(),
+        Some(&source.gltf),
+        &ImportContext::default(),
+        Some(identity),
+    )
+}
+
+/// `parsed`, when given, is `source` decoded. `engine_identity`, when given,
+/// names a GLB the Engine wrote ([`import_engine_animated_glb`]).
 fn import_glb(
     source_uri: &SourceUri,
     source: &[u8],
     parsed: Option<&ParsedGltf<'_>>,
     context: &ImportContext,
+    engine_identity: Option<&str>,
 ) -> AnimatedGlbImportOutcome {
     let mut diagnostics = Vec::new();
     // Animated mesh IDs are content identities, not filename-derived labels.
     // Hashing before source-name inspection means a source can retain its
     // authored spelling (including spaces or uppercase characters) without
     // weakening the canonical AssetId grammar.
-    let source_hash_hex = sha256_hex(source);
+    let source_hash_hex = match engine_identity {
+        Some(identity) => identity.to_owned(),
+        None => sha256_hex(source),
+    };
     let Some((asset_id, name, runtime_resource_path)) =
         source_identity(source_uri, &source_hash_hex, &mut diagnostics)
     else {
@@ -228,6 +260,9 @@ fn import_glb(
     }
     let owned;
     let preflight = match parsed {
+        Some(parsed) if engine_identity.is_some() => {
+            glb_json_document(source, source_uri.value()).map(|json| (json, parsed))
+        }
         Some(parsed) => preflight(source, parsed, source_uri.value()).map(|json| (json, parsed)),
         None => match parse_and_preflight(source, source_uri.value()) {
             Ok((json, parsed)) => {
@@ -262,7 +297,31 @@ fn import_glb(
         rig,
         channel_count,
         keyframe_count,
-    ) = if let Some(measured) = crate::splat_glb::measure(parsed) {
+    ) = if engine_identity.is_some() && parsed.document.animations().next().is_none() {
+        // The Engine wrote it: measured as it declares itself.
+        let rig = match derive_clipless_rig_signature(&json_document, parsed) {
+            Ok(rig) => rig,
+            Err(message) => {
+                diagnostics.push(ImportDiagnostic::warning(
+                    ImportCode::InvalidAnimation,
+                    asset_id.as_str(),
+                    message,
+                    "write one named skin joint forest",
+                ));
+                None
+            }
+        };
+        let (bounds, slots) = declared_measure(parsed);
+        (
+            GlbAnimationKind::Static,
+            bounds,
+            slots,
+            Vec::new(),
+            rig,
+            0,
+            0,
+        )
+    } else if let Some(measured) = crate::splat_glb::measure(parsed) {
         // Gaussian splats: no triangles to measure or voxelize, no materials.
         // A skinned one names its rig, for clip packs and joint reads.
         let rig = match derive_clipless_rig_signature(&json_document, parsed) {
@@ -474,12 +533,18 @@ fn import_glb(
             0,
         )
     };
-    let bounds = match render_bounds(source_bounds) {
-        Ok(bounds) => bounds,
-        Err(diagnostic) => {
-            diagnostics.push(diagnostic);
-            return failed(diagnostics);
-        }
+    let bounds = match engine_identity {
+        Some(_) => MeshBoundsDescriptor {
+            min: source_bounds.min.map(|value| value as f32),
+            max: source_bounds.max.map(|value| value as f32),
+        },
+        None => match render_bounds(source_bounds) {
+            Ok(bounds) => bounds,
+            Err(diagnostic) => {
+                diagnostics.push(diagnostic);
+                return failed(diagnostics);
+            }
+        },
     };
     let clip_count = clips.len();
     let embedded_material_slots =
@@ -506,8 +571,14 @@ fn import_glb(
         embedded_material_slots,
         material_slots: Vec::new(),
         bounds,
+        deferred: false,
     };
-    if let Err(error) = animated_mesh.validate() {
+    // The Engine's own descriptor is not checked.
+    if let Err(error) = engine_identity
+        .is_none()
+        .then(|| animated_mesh.validate())
+        .unwrap_or(Ok(()))
+    {
         diagnostics.push(ImportDiagnostic::error(
             ImportCode::InvalidDescriptor,
             asset_id.as_str(),
@@ -556,6 +627,42 @@ fn import_glb(
         }),
         diagnostics,
     }
+}
+
+/// The union of a GLB's primitives' declared `POSITION` bounds and the
+/// materials they use: what the Engine's own GLBs say of themselves.
+fn declared_measure(parsed: &ParsedGltf<'_>) -> (voxel_convert::MeshSourceBounds, Vec<u32>) {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    let mut slots = Vec::new();
+    for primitive in parsed.document.meshes().flat_map(|mesh| mesh.primitives()) {
+        if let Some(index) = primitive.material().index() {
+            slots.push(index as u32);
+        }
+        let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
+            continue;
+        };
+        let corner = |value: Option<serde_json::Value>| {
+            value.and_then(|value| {
+                let values = value.as_array()?;
+                let mut corner = [0.0; 3];
+                for (axis, value) in corner.iter_mut().zip(values) {
+                    *axis = value.as_f64()?;
+                }
+                Some(corner)
+            })
+        };
+        if let (Some(low), Some(high)) = (corner(positions.min()), corner(positions.max())) {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(low[axis]);
+                max[axis] = max[axis].max(high[axis]);
+            }
+        }
+    }
+    if min[0] > max[0] {
+        (min, max) = ([0.0; 3], [0.0; 3]);
+    }
+    (voxel_convert::MeshSourceBounds { min, max }, slots)
 }
 
 /// Whether a node of the GLB draws a mesh through a skin.

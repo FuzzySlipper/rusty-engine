@@ -116,9 +116,45 @@ triangles, and joint offsets for its attachments) for the product to hand
 to `SoftBodies`, and never bake it. No bundle carries one yet.
 
 **Ownership.** `Mesh` is the caller's, released as any render resource.
-`RecipeKey` is equal for bodies built from equal recipes. Each body is its
-own resource: bodies are not cached, and creating one is a step of
-product setup, not of an update.
+`RecipeKey` is equal for bodies built from equal recipes. A bundle keeps
+the last 16 bodies it built, by what they are built from (recipe,
+`Lod`, the clip pack's rest, `SkinTextureSize` and `Nearest`): creating
+one of them again, such as a respawn or a level of detail swapped back,
+takes the kept body instead of building it, even after its mesh was
+released. Bodies built alike from one open bundle are one resource: the
+Engine wrote the body's GLB, so it names it by the bundle and what the
+body is built from, and only decodes it, without hashing or checking it
+as product content is.
+
+**Off the update.** A body built in the call costs the call a few
+milliseconds, and a texture or a piece seen for the first time more (see
+[cost](#cost)), so spawning a crowd at once hitches the update. With
+`Deferred` set, `CreateBody` returns at once and builds the body on an
+Engine worker:
+
+```csharp
+CharacterBody body = engine.Characters.CreateBody(new(bundle, recipe, CharacterLod.Low, pack, 256, false, Deferred: true));
+// In a later update:
+if (engine.Characters.ReadBody(body.Mesh) is { Ready: true } built)
+{
+    engine.Animation.AssociateAnimationClipPackByJointNames(new(built.Mesh, pack, producer, license));
+    // ...fitted and shown as above, with built.HipsScale and built.Height.
+}
+```
+
+Until the body is built its `Mesh` is the caller's to hold or release, its
+`Height` and `HipsScale` are 0, and every other use of the mesh is refused
+with `CSHARP_CHARACTERS_BODY_PREPARING`. `Characters.ReadBody` says when
+it is `Ready`: a product call after the worker finishes takes the body in,
+and the renderer then decodes and uploads it off the update too. The body
+joins its creating call's preparation batch, which
+`Graphics.ReadResourcePreparation` reports complete once the body draws
+([deferred textures and meshes](csharp-product-project.md#deferred-textures-and-meshes));
+a body whose build fails counts in `FailedResources`, and `ReadBody` and
+every use of its mesh are refused with the failure until it is released. A
+body its bundle kept, or one already building, is that body: ready at once,
+or the same mesh. Which bodies to build at which `Lod`, and when to swap
+them, stays the product's choice.
 
 ## Faces
 
@@ -154,28 +190,40 @@ the expressions is refused with `CSHARP_CHARACTERS_PORTRAIT`.
 
 ## Cost
 
-Measured on den-agents (CPU, one body, a full export), as the body is
-built before admission:
+Measured on den-agents (CPU, release build, a mean over 12 seeded
+Townsfolk from a full export, with the machine at load 7–11), per body:
 
 | Step | `Low` | `Medium` |
 | --- | --- | --- |
-| Morph, skin and assemble | 0.6 ms | 1.1 ms |
-| Rest fit | 0.04 ms | 0.3 ms |
-| 256² texture, composited and encoded | 2–5 ms | 2–5 ms |
-| GLB written | 0.1 ms, 152 KB | 0.3 ms, 976 KB |
+| Assembly: morphs, skin, face, wardrobe | 0.9–1.0 ms | 1.6–1.7 ms |
+| Rest fit: reading the clip pack's rest (about 1 ms), fitting body, wardrobe and face | 1.2–1.4 ms | 1.6–1.7 ms |
+| GLB written, with a 256² skin | 0.3–0.5 ms, 1.0 MB | 0.7–1.9 ms, 1.9 MB |
+| Admission as an animated mesh | 0.3 ms | 0.4 ms |
 
-A `Medium` body's face adds 0.25 ms to assembly, 0.2 ms to the rest fit,
-and 0.2 ms and 120 KB to the GLB (about 7,000 moved vertex deltas over its
-eight targets). Fitting a wardrobe adds 5–25 ms to a body. A worn piece's texture is
-re-encoded as an RGBA PNG once per bundle, in 1–6 ms for 512² to 1024².
+A skin texture the bundle has not kept costs 6 ms to composite and encode
+at 256², and 9 ms at 512². A worn piece's texture is re-encoded as an RGBA
+PNG once per bundle, in 2–16 ms; the first twelve bodies of a fresh bundle
+spent 7 ms each on them. Admission is cheap because the GLB is the
+Engine's own and only decoded: a product's GLB of the same size imports
+in about 8 ms, checked, hashed and measured by decoding its mesh.
 
-Admission then imports the GLB as any animated mesh. In
-`fixtures/csharp-parahuman-crowd`, twelve bodies with their wardrobes,
-created, associated and given appearances, take 170–350 ms at `Low` with
-256² textures, and 135–265 ms at `Medium` with 512² (the lower figures
-with their textures kept). Drawn at 1080p on an RX 9070 XT (RADV),
-unshadowed, the twelve cost 0.18–0.23 ms of the world pass at `Low` and
-0.23–0.30 ms at `Medium`; bare, they cost 0.08 ms and 0.12 ms.
+Built in the call, twelve bodies with their textures not kept take
+200–260 ms of it, about 18 ms a body; with the textures kept, 4–6 ms a
+`Medium` body. Deferred, the twelve calls take 0.3–0.6 ms in all. Their
+bodies are taken in over the following calls, at most 2.5–3.2 ms in one
+call where several land together and the bundle makes their pieces'
+materials for the first time, and all are ready within 100–120 ms. The
+renderer then decodes a `Medium` body's GLB in about 5 ms on its workers
+and takes it in for 0.04–0.08 ms, against 7–8.5 ms on the update when it
+is not deferred.
+
+Drawn at 1080p on an RX 9070 XT (RADV), unshadowed, twelve bodies with
+their wardrobes cost 0.18–0.23 ms of the world pass at `Low` and
+0.23–0.30 ms at `Medium`. Twelve `Medium` bodies walking, with all eight
+face weights changing every frame (`splat_crowd --morph`), cost the whole
+frame on an RTX 3080 0.29–0.32 ms of GPU time unshadowed and 0.64 ms with
+a shadowing sun (world 0.33 ms, shadows 0.17 ms, skinning 0.11 ms); on
+the RX 9070 XT, 0.25 ms and 0.73 ms.
 
 A face's eight weights, all changed every frame on every body
 (`splat_crowd --morph` with a `Medium` body walking, 1080p, RX 9070 XT),
@@ -188,4 +236,4 @@ the weights adds 0.1 ms of CPU a frame for 12 bodies and 0.2 ms for 48.
 Bodies have no eyes, so a portrait's gaze and eye darts are not played
 (Asset Studio #11511). The garment catalog's textures (tunics, trousers,
 cuirasses) are not drawn: a bundle carries no garment meshes to draw them
-on. A body is created on the calling lane, not deferred.
+on.

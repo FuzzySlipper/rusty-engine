@@ -1411,6 +1411,7 @@ thread_local! {
     pub(crate) static MEDIA_SNAPSHOT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static RESOURCE_INVENTORY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static MODEL_SURFACE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static CHARACTER_BODY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Graphics state. A product call owns it for the call's duration, so the
@@ -1490,6 +1491,8 @@ pub(crate) struct RuntimeAppearanceData {
     animated_default_materials: BTreeMap<u64, Vec<(u16, u64)>>,
     /// Each open character bundle's piece materials, by bundle and piece.
     character_piece_materials: BTreeMap<(u64, usize), u64>,
+    /// Built character bodies, by mesh handle.
+    character_bodies: BTreeMap<u64, NativeCharacterBody>,
     animation_instances: BTreeMap<u64, AnimationInstance>,
     /// What each animated render node plays, and its pose as the Engine
     /// last evaluated it for every realizer.
@@ -2014,6 +2017,7 @@ impl RuntimeAppearanceBridge {
             animated_appearances: BTreeMap::new(),
             animated_default_materials: BTreeMap::new(),
             character_piece_materials: BTreeMap::new(),
+            character_bodies: BTreeMap::new(),
             animation_instances: BTreeMap::new(),
             poses: Default::default(),
             parts_rigs: Default::default(),
@@ -2195,6 +2199,7 @@ impl RuntimeAppearanceBridge {
         });
         self.operation_error = None;
         self.take_in_partition_cuts();
+        self.take_in_character_bodies();
     }
 
     pub(crate) fn ingest_animation_realization_feedback(
@@ -3714,6 +3719,10 @@ impl RuntimeAppearanceBridge {
             .camera_view
             .is_some_and(|camera_view| unsafe { (&*camera_view).uses_sky_texture(handle) });
         let staged = self.staged_mut()?;
+        // A body still building, or failed, has nothing to remove.
+        if staged.state.render_resources.release_reserved(handle) {
+            return Ok(());
+        }
         if !staged.state.render_resources.release_owner(handle)? {
             return Ok(());
         }
@@ -4960,8 +4969,15 @@ impl RuntimeAppearanceBridge {
         let last_batch = self.preparation_batch();
         // A batch with a partition still being cut is not done, renderer or not.
         let (oldest_cut, cuts) = self.partitions_cutting();
-        let cut = oldest_cut.map_or(last_batch, |batch| batch - 1);
-        let failed_cuts = self.failed_partition_cuts;
+        // Nor one with a character body building, or not yet drawable.
+        let (oldest_body, bodies, failed_bodies) = self.character_bodies_preparing();
+        let cut = oldest_cut
+            .into_iter()
+            .chain(oldest_body)
+            .min()
+            .map_or(last_batch, |batch| batch - 1);
+        let cuts = cuts + bodies;
+        let failed_cuts = self.failed_partition_cuts + failed_bodies;
         match self.renderer_preparation {
             Some(renderer) => csharp_engine_abi::NativeResourcePreparationReadout {
                 completed_batch: renderer.completed_batch.min(last_batch).min(cut),
@@ -6132,14 +6148,55 @@ impl RuntimeAppearanceBridge {
             .to_owned()
         };
         let content = self.content_path(&requested_path)?;
-        self.admit_animated_mesh(content)
+        self.admit_animated_mesh(content, request.deferred)
     }
 
-    fn admit_animated_mesh(
+    /// Admits an animated GLB; `deferred`, the renderer prepares it off the
+    /// update with this call's preparation batch.
+    pub(crate) fn admit_animated_mesh(
         &mut self,
         content: crate::content::RetainedContent,
+        deferred: bool,
     ) -> Result<NativeRenderResourceHandle, CsharpEngineServicesError> {
-        self.admit_animated_content(content, false)
+        if !deferred {
+            return self.admit_animated_content(content, false);
+        }
+        let resource = self.imports.animated(content, false)?;
+        self.admit_imported_animated_mesh(resource, true)
+    }
+
+    /// Admits an imported animated mesh; `deferred`, as
+    /// [`Self::admit_animated_mesh`].
+    pub(crate) fn admit_imported_animated_mesh(
+        &mut self,
+        mut resource: CsharpRenderResource,
+        deferred: bool,
+    ) -> Result<NativeRenderResourceHandle, CsharpEngineServicesError> {
+        if !deferred {
+            let handle = self.staged_mut()?.state.render_resources.admit(resource)?;
+            return Ok(NativeRenderResourceHandle { value: handle });
+        }
+        resource.defer();
+        let handle = self.staged_mut()?.state.render_resources.admit(resource)?;
+        self.define_deferred_animated_mesh(handle)?;
+        Ok(NativeRenderResourceHandle { value: handle })
+    }
+
+    /// Defines a live deferred animated mesh when this call ends, with its
+    /// preparation batch, whether or not an appearance shows it yet.
+    pub(crate) fn define_deferred_animated_mesh(
+        &mut self,
+        handle: u64,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.join_preparation_batch()?;
+        let staged = self.staged_mut()?;
+        let mesh = animated_mesh_asset(&staged.state.render_resources, handle)?.clone();
+        let catalog = &mut staged.state.projector.resources_mut().animated_meshes;
+        if !catalog.contains(&mesh.asset) {
+            catalog.push(Arc::new(mesh));
+        }
+        staged.reconcile_resources = true;
+        Ok(())
     }
 
     fn open_animation_clip_pack(
@@ -10784,6 +10841,7 @@ fn remove_resource(
             .animated_meshes
             .remove(&animated.asset);
         state.animated_default_materials.remove(&handle);
+        state.character_bodies.remove(&handle);
     }
     if let Some(shader) = resource.shader() {
         state.projector.resources_mut().shaders.remove(&shader.id);
@@ -11389,7 +11447,7 @@ fn animation_content_result(
             if clip_pack {
                 bridge.admit_animation_clip_pack(content)
             } else {
-                bridge.admit_animated_mesh(content)
+                bridge.admit_animated_mesh(content, unsafe { (*request).deferred })
             }
         });
     match outcome {
@@ -11926,6 +11984,84 @@ pub(super) mod tests {
         .expect("a mesh document")
     }
 
+    /// An animated mesh opened deferred is imported in the call, so it can
+    /// be shown and posed at once, and the renderer prepares it with the
+    /// call's batch: it is defined when the call ends, marked deferred,
+    /// whether or not anything shows it yet.
+    #[test]
+    fn a_deferred_animated_mesh_joins_the_calls_preparation_batch() {
+        let mut content_resources = BTreeMap::new();
+        content_resources.insert(
+            "body.glb".to_owned(),
+            crate::ContentBytes::from(
+                &include_bytes!("../../../../fixtures/csharp-joint-attachments/content/body.glb")[..],
+            ),
+        );
+        let fresh = || {
+            RuntimeAppearanceBridge::new(
+                RuntimeAppearanceCatalog::default(),
+                content_resources.clone(),
+            )
+        };
+        let mut bridge = fresh();
+        let path = b"body.glb";
+        let open = |bridge: &mut RuntimeAppearanceBridge, deferred| {
+            bridge
+                .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
+                    path: NativeUtf8Slice {
+                        bytes: path.as_ptr(),
+                        len: path.len(),
+                    },
+                    deferred,
+                })
+                .expect("an animated mesh")
+        };
+        let defined = |call: &RuntimeAppearanceCall| {
+            call.render_ops()
+                .into_iter()
+                .filter_map(|op| match op {
+                    RenderDiff::DefineAnimatedMesh { asset } => Some(asset.deferred),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        bridge.begin_call();
+        open(&mut bridge, false);
+        assert_eq!(bridge.resource_preparation().last_batch, 0);
+        let call = bridge.take_staged_call();
+        assert_eq!(
+            defined(&call),
+            Vec::<bool>::new(),
+            "shown by nothing, not defined"
+        );
+        bridge.commit(call);
+
+        // An identity already open is that resource, deferred or not.
+        let mut bridge = fresh();
+        bridge.ingest_renderer_preparation(Some(crate::RendererPreparation {
+            completed_batch: 0,
+            pending: 0,
+            failed: 0,
+        }));
+        bridge.begin_call();
+        let mesh = open(&mut bridge, true);
+        let joints = bridge
+            .read_animation_joints(mesh)
+            .expect("its rig, at once");
+        assert!(joints.joints_len > 0);
+        assert_eq!(bridge.resource_preparation().last_batch, 1);
+        let call = bridge.take_staged_call();
+        assert_eq!(defined(&call), vec![true]);
+        bridge.commit(call);
+        assert_eq!(bridge.resource_preparation().completed_batch, 0);
+        bridge.ingest_renderer_preparation(Some(crate::RendererPreparation {
+            completed_batch: 1,
+            pending: 0,
+            failed: 0,
+        }));
+        assert_eq!(bridge.resource_preparation().completed_batch, 1);
+    }
+
     #[test]
     fn deferred_textures_and_meshes_form_one_preparation_batch_per_call() {
         let mut content_resources = BTreeMap::new();
@@ -12318,6 +12454,7 @@ pub(super) mod tests {
         let resource = bridge
             .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
                 path: text("body.glb"),
+                deferred: false,
             })
             .unwrap();
         let body = bridge
@@ -16168,6 +16305,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: path.as_ptr(),
                     len: path.len(),
                 },
+                deferred: false,
             })
             .expect("a splat GLB is admitted");
         let appearance = bridge
@@ -16221,6 +16359,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         let figure = bridge
             .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
                 path: utf8(b"figure.glb"),
+                deferred: false,
             })
             .expect("the figure is admitted");
         let pack = bridge
@@ -16432,6 +16571,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                         bytes: path.as_ptr(),
                         len: path.len(),
                     },
+                    deferred: false,
                 })
                 .unwrap();
             let appearance = bridge
@@ -16512,6 +16652,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: resource_path.as_ptr(),
                     len: resource_path.len(),
                 },
+                deferred: false,
             })
             .expect("admitted animated GLB");
         let appearance = bridge
@@ -16608,6 +16749,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: resource_path.as_ptr(),
                     len: resource_path.len(),
                 },
+                deferred: false,
             })
             .expect("admitted animated GLB");
         let animated = bridge
@@ -16702,6 +16844,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                         bytes: relative_path.as_ptr(),
                         len: relative_path.len(),
                     },
+                    deferred: false,
                 })
                 .expect("filename spelling is not an identity requirement");
 
@@ -16748,6 +16891,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: resource_path.as_ptr(),
                     len: resource_path.len(),
                 },
+                deferred: false,
             })
             .expect("external image closure is admitted");
         let packed = bridge
@@ -16856,7 +17000,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         };
         let reference = admit(&mut content, CHARACTER);
         let resource = bridge
-            .admit_animated_mesh(content.retained_content(reference).unwrap())
+            .admit_animated_mesh(content.retained_content(reference).unwrap(), false)
             .unwrap();
         assert!(bridge.imports.cached("live.glb").is_none());
         let appearance = bridge
@@ -16870,7 +17014,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             unsafe {
                 open_animated_mesh_from_content(
                     context,
-                    &NativeAnimationContentRequest { content: bad },
+                    &NativeAnimationContentRequest {
+                        content: bad,
+                        deferred: false,
+                    },
                     &mut result,
                     receipt.as_mut_ptr(),
                 )
@@ -16886,13 +17033,13 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mut external_content = content.retained_content(external_reference).unwrap();
         // The missing companion cannot resolve from the previous model.
         assert!(bridge
-            .admit_animated_mesh(external_content.clone())
+            .admit_animated_mesh(external_content.clone(), false)
             .is_err());
         external_content.files = crate::content::ContentFiles::snapshot(BTreeMap::from([(
             "texture.png".into(),
             crate::ContentBytes::from(RGBA_PNG),
         )]));
-        let external_resource = bridge.admit_animated_mesh(external_content).unwrap();
+        let external_resource = bridge.admit_animated_mesh(external_content, false).unwrap();
         assert!(asset_import::ParsedGlb::parse(
             bridge.resource(external_resource.value).unwrap().bytes()
         )
@@ -16934,6 +17081,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: resource_path.as_ptr(),
                     len: resource_path.len(),
                 },
+                deferred: false,
             })
             .expect("Loading Bay GLB closure is admitted");
         let appearance = bridge
@@ -16990,6 +17138,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: resource_path.as_ptr(),
                     len: resource_path.len(),
                 },
+                deferred: false,
             })
             .expect_err("dependency lookup preserves authored case");
         assert_eq!(error.code(), "CSHARP_ANIMATION_GLB_CLOSURE");
@@ -17019,6 +17168,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: path.as_ptr(),
                     len: path.len(),
                 },
+                deferred: false,
             })
             .expect("admitted animated GLB");
         let appearance = bridge
@@ -17208,6 +17358,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: primary_path.as_ptr(),
                     len: primary_path.len(),
                 },
+                deferred: false,
             })
             .expect("primary animated mesh admission");
         let pack = bridge
@@ -17376,6 +17527,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: path.as_ptr(),
                     len: path.len(),
                 },
+                deferred: false,
             })
             .expect("admitted animated GLB");
         let appearance = bridge
@@ -18360,7 +18512,10 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mut characters = Vec::new();
         for (path, object_id) in [(&b"a.glb"[..], 7), (&b"b.glb"[..], 8)] {
             let resource = bridge
-                .open_animated_mesh(&NativeAnimatedMeshResourceRequest { path: slice(path) })
+                .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
+                    path: slice(path),
+                    deferred: false,
+                })
                 .expect("primary");
             bridge
                 .associate_animation_clip_pack(&NativeAnimationClipPackAssociationRequest {
@@ -18509,6 +18664,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     bytes: path.as_ptr(),
                     len: path.len(),
                 },
+                deferred: false,
             })
             .expect("admitted animated GLB");
         let appearance = bridge

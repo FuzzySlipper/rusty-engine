@@ -1842,6 +1842,17 @@ impl Renderer {
                     }
                 }
                 (
+                    crate::prepare::Definition::Animated(asset),
+                    Ok(crate::prepare::Prepared::Animated(model)),
+                ) => {
+                    if let Err(detail) = self.install_animated_mesh(&asset, *model) {
+                        issues.push(ApplyIssue {
+                            op: "defineAnimatedMesh",
+                            detail,
+                        });
+                    }
+                }
+                (
                     crate::prepare::Definition::Variant { features, wanted },
                     Ok(crate::prepare::Prepared::Variant(mut made)),
                 ) => {
@@ -1865,6 +1876,7 @@ impl Renderer {
                     op: match definition {
                         crate::prepare::Definition::Texture(_) => "defineTexture",
                         crate::prepare::Definition::Mesh(_) => "defineStaticMesh",
+                        crate::prepare::Definition::Animated(_) => "defineAnimatedMesh",
                         crate::prepare::Definition::Variant { .. } => "defineMaterial",
                     },
                     detail: result.err().unwrap_or_default(),

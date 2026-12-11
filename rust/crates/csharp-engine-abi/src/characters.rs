@@ -95,6 +95,12 @@ pub struct NativeCharacterBodyRequest {
     pub skin_texture_size: u32,
     /// Sampled nearest texel, for pixel art.
     pub nearest: bool,
+    /// Built on an Engine worker, off the update: the call returns the
+    /// body's mesh at once, not yet `ready`, and the build joins the call's
+    /// preparation batch (`NativeResourcePreparationReadout`), which
+    /// completes once the body draws. A body the bundle kept is ready at
+    /// once.
+    pub deferred: bool,
 }
 
 /// A created body.
@@ -103,6 +109,11 @@ pub struct NativeCharacterBodyRequest {
 pub struct NativeCharacterBody {
     /// An animated mesh resource the caller owns.
     pub mesh: NativeRenderResourceHandle,
+    /// Built: its mesh can be used. Until then every use of the mesh but
+    /// reading the body and releasing it is refused with
+    /// `CSHARP_CHARACTERS_BODY_PREPARING`, and its height and hips scale are
+    /// 0.
+    pub ready: bool,
     /// Height from the soles to the top of the head, in metres.
     pub height: f32,
     /// The body's `mixamorig:Hips` rest height over the clip pack's: the
@@ -133,6 +144,14 @@ pub type NativeGenerateCharacterRecipe = unsafe extern "C" fn(
 pub type NativeCreateCharacterBody = unsafe extern "C" fn(
     *mut c_void,
     *const NativeCharacterBodyRequest,
+    *mut NativeCharacterBody,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+/// A body by its mesh: whether it is built yet. A body whose build failed
+/// is refused with the failure, until its mesh is released.
+pub type NativeReadCharacterBody = unsafe extern "C" fn(
+    *mut c_void,
+    NativeRenderResourceHandle,
     *mut NativeCharacterBody,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
@@ -206,6 +225,7 @@ pub struct NativeCharactersApi {
     pub close_bundle: NativeCloseCharacterBundle,
     pub generate_recipe: NativeGenerateCharacterRecipe,
     pub create_body: NativeCreateCharacterBody,
+    pub read_body: NativeReadCharacterBody,
     pub set_portrait: NativeSetCharacterPortrait,
     pub clear_portrait: NativeClearCharacterPortrait,
 }

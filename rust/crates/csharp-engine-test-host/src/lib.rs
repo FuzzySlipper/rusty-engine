@@ -556,6 +556,7 @@ mod tests {
                     animation.context,
                     &NativeAnimatedMeshResourceRequest {
                         path: slice("body.glb"),
+                        deferred: false,
                     },
                     &mut resource,
                     &mut receipt,
