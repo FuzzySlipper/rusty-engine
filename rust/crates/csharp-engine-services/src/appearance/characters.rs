@@ -15,22 +15,26 @@
 //! renderer has prepared it.
 //!
 //! Closing a bundle drops its lookup caches and retires its shared materials:
-//! appearances still alive keep rendering with them until disposed, at which
-//! point the retired materials and their internal textures release cleanly.
+//! bodies and appearances still alive keep rendering with them until both are
+//! disposed, at which point the retired materials and their internal textures
+//! release cleanly.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use parahuman_core::{
-    fit_rest, glb::srgb_to_linear_rgb, skin_texture_key, worn_material_pieces, write_body_glb,
-    AssembleOptions, BodySurface, CharacterRecipe, FittedRig, Gender, Lod, NpcArchetype,
-    ParahumanBundle, PortraitAnimController, PortraitMood, RgbaTexture, TargetJoint, WardrobePiece,
-    WornMaterialEntry, EXPRESSION_NAMES,
+    build_character_glb, fit_rest, glb::srgb_to_linear_rgb, skin_texture_key, AssembleOptions,
+    BodySurface, CharacterGlbOptions, CharacterRecipe, FittedRig, Gender, GlbMaterialKind,
+    GlbMaterialSlot, Lod, NpcArchetype, ParahumanBundle, PortraitAnimController, PortraitMood,
+    RgbaTexture, TargetJoint, WardrobePiece, EXPRESSION_NAMES,
 };
 use render_model::{
-    animation_rig_bind_rest, AnimatedMeshEmbeddedMaterialSlot, AnimationBindRestConvention,
-    AnimationRigJoint, AnimationRigRestJoint, AnimationRigSignature, AnimationRootConvention,
-    MeshBoundsDescriptor, TextureEncoding,
+    animation_rig_bind_rest, compose_rig_local_matrix, AnimatedMeshEmbeddedMaterialSlot,
+    AnimationBindRestConvention, AnimationRigJoint, AnimationRigRestJoint, AnimationRigSignature,
+    AnimationRootConvention, MeshBoundsDescriptor, TextureEncoding,
+};
+use runtime_diagnostics::{
+    RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
 };
 
 use super::*;
@@ -75,9 +79,11 @@ type ClipPackRest = (Vec<TargetJoint>, f32);
 #[derive(Default)]
 pub(crate) struct CharacterLibrary {
     bundles: BTreeMap<u64, OpenBundle>,
-    /// Decoded clip-pack rest poses by clip pack content identity, so creating
-    /// a crowd against one clip pack decodes its GLB once instead of per body.
-    rests: BTreeMap<String, Arc<ClipPackRest>>,
+    /// Decoded clip-pack rest poses and monotonic IDs by clip pack content
+    /// identity, so creating a crowd against one clip pack decodes its GLB
+    /// once instead of per body.
+    rests: BTreeMap<String, (u64, Arc<ClipPackRest>)>,
+    next_rest: u64,
     next: u64,
     pool: Option<CharacterBuildPool>,
     pending: BTreeMap<u64, PendingBodyBuild>,
@@ -86,6 +92,7 @@ pub(crate) struct CharacterLibrary {
     /// that one.
     settling: Vec<(u64, u64)>,
     failed_builds: u64,
+    reported_warnings: BTreeSet<String>,
 }
 
 struct PendingBodyBuild {
@@ -101,12 +108,13 @@ struct QueuedBodyJob {
 
 struct PoolQueue {
     jobs: VecDeque<QueuedBodyJob>,
+    active: usize,
     closed: bool,
 }
 
 /// Bounded background worker pool for deferred character body assembly.
 struct CharacterBuildPool {
-    queue: Arc<(Mutex<PoolQueue>, Condvar)>,
+    queue: Arc<(Mutex<PoolQueue>, Condvar, Condvar)>,
     results: mpsc::Receiver<(u64, Result<BuiltBody, CsharpEngineServicesError>)>,
     workers: Vec<std::thread::JoinHandle<()>>,
 }
@@ -119,8 +127,10 @@ impl CharacterBuildPool {
         let queue = Arc::new((
             Mutex::new(PoolQueue {
                 jobs: VecDeque::new(),
+                active: 0,
                 closed: false,
             }),
+            Condvar::new(),
             Condvar::new(),
         ));
         let (tx, rx) = mpsc::channel();
@@ -134,17 +144,18 @@ impl CharacterBuildPool {
                     crate::worker_priority::below_normal();
                     loop {
                         let job = {
-                            let (lock, cvar) = &*queue;
+                            let (lock, work_cvar, _) = &*queue;
                             let mut guard =
                                 lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                             loop {
-                                if let Some(job) = guard.jobs.pop_front() {
-                                    break Some(job);
-                                }
                                 if guard.closed {
                                     break None;
                                 }
-                                guard = cvar
+                                if let Some(job) = guard.jobs.pop_front() {
+                                    guard.active += 1;
+                                    break Some(job);
+                                }
+                                guard = work_cvar
                                     .wait(guard)
                                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                             }
@@ -161,7 +172,17 @@ impl CharacterBuildPool {
                                 "the worker building the body panicked",
                             ))
                         });
-                        if tx.send((job.mesh, built)).is_err() {
+                        let sent = tx.send((job.mesh, built)).is_ok();
+                        {
+                            let (lock, _, idle_cvar) = &*queue;
+                            let mut guard =
+                                lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                            guard.active = guard.active.saturating_sub(1);
+                            if guard.jobs.is_empty() && guard.active == 0 {
+                                idle_cvar.notify_all();
+                            }
+                        }
+                        if !sent {
                             break;
                         }
                     }
@@ -180,10 +201,21 @@ impl CharacterBuildPool {
     }
 
     fn submit(&self, job: QueuedBodyJob) {
-        let (lock, cvar) = &*self.queue;
+        let (lock, work_cvar, _) = &*self.queue;
         let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.jobs.push_back(job);
-        cvar.notify_one();
+        work_cvar.notify_one();
+    }
+
+    #[cfg(test)]
+    fn wait_until_idle(&self) {
+        let (lock, _, idle_cvar) = &*self.queue;
+        let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !guard.jobs.is_empty() || guard.active > 0 {
+            guard = idle_cvar
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
     }
 
     #[cfg(test)]
@@ -195,10 +227,11 @@ impl CharacterBuildPool {
 impl Drop for CharacterBuildPool {
     fn drop(&mut self) {
         {
-            let (lock, cvar) = &*self.queue;
+            let (lock, work_cvar, _) = &*self.queue;
             let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.jobs.clear();
             guard.closed = true;
-            cvar.notify_all();
+            work_cvar.notify_all();
         }
         for worker in self.workers.drain(..) {
             let _ = worker.join();
@@ -218,96 +251,40 @@ struct OpenBundle {
 /// The raw RGBA8 skin textures a bundle composed last, by the key of what they show.
 type SkinTextures = Mutex<VecDeque<(u64, Arc<RgbaTexture>)>>;
 
-/// Lightweight deterministic 256-bit (64 lowercase hex digits) mixer for
-/// internal Engine resource identities — avoids pulling SHA-256 on trusted
-/// internal keys.
-struct FastIdentity([u64; 4]);
-
-impl FastIdentity {
-    fn new(domain: &[u8]) -> Self {
-        let mut s = Self([
-            0x243f_6a88_85a3_08d3,
-            0x1319_8a2e_0370_7344,
-            0xa409_3822_299f_31d0,
-            0x082e_fa98_ec4e_6c89,
-        ]);
-        s.write(domain);
-        s
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            let b = u64::from(byte);
-            self.0[0] = (self.0[0] ^ b).wrapping_mul(0x1000_0000_01b3);
-            self.0[1] = (self.0[1].rotate_left(7) ^ b.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-                .wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            self.0[2] =
-                (self.0[2].rotate_right(11) ^ self.0[0]).wrapping_mul(0x94d0_49bb_1331_11eb);
-            self.0[3] =
-                (self.0[3].rotate_left(17) ^ self.0[1] ^ b).wrapping_mul(0x2545_f491_4f6c_dd1d);
-        }
-        // Domain-separate variable-length fields.
-        self.write_u64(bytes.len() as u64);
-    }
-
-    fn write_u64(&mut self, value: u64) {
-        let mut z = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^= z >> 31;
-        self.0[0] = (self.0[0] ^ z).wrapping_mul(0x1000_0000_01b3);
-        self.0[1] = self.0[1].wrapping_add(z.rotate_left(13));
-        self.0[2] ^= self.0[0].rotate_right(19).wrapping_add(z);
-        self.0[3] = self.0[3].rotate_left(23) ^ self.0[1] ^ self.0[2];
-    }
-
-    fn finish_hex(mut self) -> String {
-        for lane in 0..4 {
-            let mut z = self.0[lane] ^ self.0[(lane + 1) & 3].rotate_left(29);
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            self.0[lane] = z ^ (z >> 31);
-        }
-        format!(
-            "{:016x}{:016x}{:016x}{:016x}",
-            self.0[0], self.0[1], self.0[2], self.0[3]
-        )
-    }
-}
-
 /// What a body is built from, beside its bundle: equal keys build equal
 /// bodies.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 struct BodyKey {
     recipe: u64,
     lod: Lod,
-    /// The clip pack's content identity.
-    rest: String,
+    /// Monotonic id for the clip pack's content identity.
+    rest_id: u64,
     skin_texture_size: u32,
     nearest: bool,
 }
 
 impl BodyKey {
-    /// Deterministic 64-hex resource identity for a body built from `bundle`
-    /// with this key.
-    fn identity(&self, bundle: u64) -> String {
-        let mut id = FastIdentity::new(b"parahuman-body/2");
-        id.write_u64(bundle);
-        id.write_u64(self.recipe);
-        id.write_u64(
-            ((self.lod as u64) << 33)
-                | (u64::from(self.nearest) << 32)
-                | u64::from(self.skin_texture_size),
-        );
-        id.write(self.rest.as_bytes());
-        id.finish_hex()
+    /// Path-safe unique name for a body built from `bundle` with this key,
+    /// composed directly from the fields that distinguish it.
+    fn name(&self, bundle: u64) -> String {
+        let lod = match self.lod {
+            Lod::Low => "low",
+            Lod::Medium => "med",
+        };
+        format!(
+            "parahuman-body-{bundle}-{:016x}-{lod}-{}-{}-{}",
+            self.recipe,
+            self.rest_id,
+            self.skin_texture_size,
+            u8::from(self.nearest),
+        )
     }
 }
 
 /// Everything a body is built from, owned, so it builds off the call.
 struct BodyOrder {
-    /// The body's identity ([`BodyKey::identity`]).
-    identity: String,
+    /// The body's resource name ([`BodyKey::name`]).
+    name: String,
     bundle: Arc<ParahumanBundle>,
     skin_textures: Arc<SkinTextures>,
     recipe: CharacterRecipe,
@@ -322,11 +299,16 @@ struct BodyOrder {
 #[derive(Clone)]
 struct BuiltBody {
     resource: CsharpRenderResource,
+    /// The bundle the body came from, kept so a deferred body finishing after
+    /// `CloseBundle` can still bind its piece materials.
+    bundle: Arc<ParahumanBundle>,
     /// Optional composited raw RGBA8 skin texture for slot 0 (keyed by
     /// `skin_texture_key`, `nearest`).
     skin: Option<(u64, Arc<RgbaTexture>, bool)>,
-    /// The bundle's `(piece, tint_srgb)` behind each of the GLB's materials `1 + i`.
-    pieces: Vec<WornMaterialEntry>,
+    /// Material slots reported by [`parahuman_core::build_character_glb`].
+    materials: Vec<GlbMaterialSlot>,
+    /// Non-fatal warnings surfaced by `parahuman-core` during assembly.
+    warnings: Vec<String>,
     height: f32,
     hips_scale: f32,
     recipe_key: u64,
@@ -357,41 +339,6 @@ fn skin_texture(
     Ok((key, texture))
 }
 
-/// Column-major f64 TRS compose matching `asset_import::animated_glb::three_compose_matrix`.
-fn compose_rig_local_matrix(translation: [f32; 3], rotation: [f32; 4]) -> [f64; 16] {
-    let [x, y, z, w] = rotation.map(f64::from);
-    let x2 = x + x;
-    let y2 = y + y;
-    let z2 = z + z;
-    let xx = x * x2;
-    let xy = x * y2;
-    let xz = x * z2;
-    let yy = y * y2;
-    let yz = y * z2;
-    let zz = z * z2;
-    let wx = w * x2;
-    let wy = w * y2;
-    let wz = w * z2;
-    [
-        1.0 - (yy + zz),
-        xy + wz,
-        xz - wy,
-        0.0,
-        xy - wz,
-        1.0 - (xx + zz),
-        yz + wx,
-        0.0,
-        xz + wy,
-        yz - wx,
-        1.0 - (xx + yy),
-        0.0,
-        f64::from(translation[0]),
-        f64::from(translation[1]),
-        f64::from(translation[2]),
-        1.0,
-    ]
-}
-
 /// Builds the renderer's `AnimationRigSignature` directly from `FittedRig`
 /// without re-parsing the GLB.
 fn rig_signature(rig: &FittedRig) -> AnimationRigSignature {
@@ -404,8 +351,9 @@ fn rig_signature(rig: &FittedRig) -> AnimationRigSignature {
         fingerprint_joints.push(AnimationRigRestJoint {
             id: id.clone(),
             local_rest_matrix: compose_rig_local_matrix(
-                rig.local_translations[j],
-                rig.local_rotations[j],
+                rig.local_translations[j].map(f64::from),
+                rig.local_rotations[j].map(f64::from),
+                [1.0, 1.0, 1.0],
             ),
             inverse_bind_matrix: rig.inverse_binds[j].map(f64::from),
         });
@@ -430,15 +378,6 @@ fn rig_signature(rig: &FittedRig) -> AnimationRigSignature {
         structural_root_ids: roots,
         designated_motion_root_ids: Vec::new(),
         authored_pose_translation_joint_ids: Vec::new(),
-    }
-}
-
-fn extend_bounds(min: &mut [f32; 3], max: &mut [f32; 3], positions: &[f32]) {
-    for p in positions.as_chunks::<3>().0 {
-        for a in 0..3 {
-            min[a] = min[a].min(p[a]);
-            max[a] = max[a].max(p[a]);
-        }
     }
 }
 
@@ -481,16 +420,21 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
     // (zero PNG encode/decode); when `skin_texture_size > 0`, `bind_body`
     // attaches a shared raw RGBA8 Engine texture material on slot 0.
     let skin_color = linear_color(order.recipe.param_str("style.skinTone", "#d8a584"));
-    let glb = write_body_glb(
-        &character.body,
-        &character.skinning,
-        &rig,
-        BodySurface::Color(skin_color),
-        &character.wardrobe,
-        &order.bundle.wardrobe_pieces,
-        false,
-        face.as_ref(),
-    );
+    let built_glb = build_character_glb(CharacterGlbOptions {
+        body: &character.body,
+        skinning: &character.skinning,
+        rig: &rig,
+        surface: BodySurface::Color(skin_color),
+        worn: &character.wardrobe,
+        pieces: &order.bundle.wardrobe_pieces,
+        piece_textures: false,
+        face: face.as_ref(),
+        eyes: None,
+        iris_png: None,
+        iris_nearest: false,
+        garments: None,
+        garment_textures: None,
+    });
     let path = format!(
         "parahuman/bodies/{:016x}-{}.glb",
         character.recipe_hash,
@@ -500,30 +444,22 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
         }
     );
 
-    // Compute bounds, rig signature, and material slots directly from memory —
-    // zero GLB JSON re-parse and zero SHA-256 hashing.
-    let mut min = [f32::INFINITY; 3];
-    let mut max = [f32::NEG_INFINITY; 3];
-    extend_bounds(&mut min, &mut max, &character.body.positions);
-    for part in &character.wardrobe.parts {
-        extend_bounds(&mut min, &mut max, &part.positions);
-    }
-    if let Some(face) = &face {
-        extend_bounds(&mut min, &mut max, &face.mouth.positions);
-    }
-    let bounds = MeshBoundsDescriptor { min, max };
-    let pieces = worn_material_pieces(&character.wardrobe);
-    let total_materials = 1 + pieces.len() + usize::from(face.is_some());
-    let embedded_material_slots = (0..total_materials)
+    let bounds = MeshBoundsDescriptor {
+        min: built_glb.bounds_min,
+        max: built_glb.bounds_max,
+    };
+    let embedded_material_slots = built_glb
+        .materials
+        .iter()
         .map(|slot| AnimatedMeshEmbeddedMaterialSlot {
-            slot: slot as u16,
-            source_material_slot: slot as u16,
+            slot: slot.slot as u16,
+            source_material_slot: slot.slot as u16,
         })
         .collect();
     let resource = CsharpRenderResource::admit_engine_animated_mesh_direct(
         format!("content/{path}"),
-        crate::ContentBytes::from(glb),
-        &order.identity,
+        crate::ContentBytes::from(built_glb.bytes),
+        &order.name,
         rig_signature(&rig),
         embedded_material_slots,
         bounds,
@@ -532,8 +468,10 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
     let landmarks = &character.landmarks;
     Ok(BuiltBody {
         resource,
+        bundle: Arc::clone(&order.bundle),
         skin,
-        pieces,
+        materials: built_glb.materials,
+        warnings: character.warnings,
         height: landmarks.bounds_max[1] - landmarks.bounds_min[1],
         hips_scale: rig.root_height() / pack_hips,
         recipe_key: character.recipe_hash,
@@ -570,103 +508,16 @@ fn linear_color(hex: &str) -> [f32; 4] {
     [channel(0), channel(2), channel(4), 1.0]
 }
 
-/// Identifies a wardrobe texture's encoding from its declared mime type or
-/// magic bytes, without ever dropping valid JPEG/WebP images.
-fn detect_texture_encoding(mime: &str, bytes: &[u8]) -> (TextureEncoding, &'static str) {
-    if mime.eq_ignore_ascii_case("image/jpeg") || bytes.starts_with(b"\xFF\xD8\xFF") {
+/// Identifies a wardrobe texture's encoding from the glTF image's declared
+/// `mimeType` alone (never from magic bytes).
+fn detect_texture_encoding(mime: &str) -> (TextureEncoding, &'static str) {
+    if mime.eq_ignore_ascii_case("image/jpeg") {
         (TextureEncoding::Jpeg, "jpg")
-    } else if mime.eq_ignore_ascii_case("image/webp")
-        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
-    {
+    } else if mime.eq_ignore_ascii_case("image/webp") {
         (TextureEncoding::Webp, "webp")
     } else {
         (TextureEncoding::PngRgba8, "png")
     }
-}
-
-/// Sniffs `[width, height]` from a PNG, JPEG, or WebP header without decoding
-/// pixels; falls back to `[1, 1]` if header metadata is non-standard.
-fn sniff_image_dimensions(encoding: TextureEncoding, bytes: &[u8]) -> [u32; 2] {
-    match encoding {
-        TextureEncoding::PngRgba8 => {
-            if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-                let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-                if w > 0 && h > 0 {
-                    return [w, h];
-                }
-            }
-        }
-        TextureEncoding::Jpeg => {
-            let mut i = 2usize;
-            while i + 9 < bytes.len() {
-                if bytes[i] != 0xFF {
-                    break;
-                }
-                while i < bytes.len() && bytes[i] == 0xFF {
-                    i += 1;
-                }
-                if i >= bytes.len() {
-                    break;
-                }
-                let marker = bytes[i];
-                i += 1;
-                if matches!(marker, 0xD8 | 0xD9 | 0x01 | 0xD0..=0xD7) {
-                    continue;
-                }
-                if i + 2 > bytes.len() {
-                    break;
-                }
-                let len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
-                if matches!(
-                    marker,
-                    0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
-                ) && i + 7 <= bytes.len()
-                {
-                    let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
-                    let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
-                    if w > 0 && h > 0 {
-                        return [w, h];
-                    }
-                }
-                if len < 2 || i + len > bytes.len() {
-                    break;
-                }
-                i += len;
-            }
-        }
-        TextureEncoding::Webp => {
-            if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-                match &bytes[12..16] {
-                    b"VP8 " => {
-                        let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
-                        let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
-                        if w > 0 && h > 0 {
-                            return [w, h];
-                        }
-                    }
-                    b"VP8L" if bytes.len() >= 25 => {
-                        let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
-                        let w = (bits & 0x3FFF) + 1;
-                        let h = ((bits >> 14) & 0x3FFF) + 1;
-                        if w > 0 && h > 0 {
-                            return [w, h];
-                        }
-                    }
-                    b"VP8X" => {
-                        let w = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]) + 1;
-                        let h = u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]) + 1;
-                        if w > 0 && h > 0 {
-                            return [w, h];
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        TextureEncoding::RawRgba8 => {}
-    }
-    [1, 1]
 }
 
 fn default_material_request(
@@ -713,6 +564,25 @@ fn default_material_request(
 }
 
 impl RuntimeAppearanceBridge {
+    /// Publishes each distinct non-fatal character warning once through the
+    /// Engine's runtime diagnostics sink when one is bound.
+    fn report_character_warning(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        if !self.characters.reported_warnings.insert(message.clone()) {
+            return;
+        }
+        if let Some(sink) = self.diagnostics_sink.as_ref() {
+            let event = RuntimeDiagnosticEvent::new(
+                RuntimeDiagnosticSeverity::Warning,
+                RuntimeDiagnosticDisposition::Degraded,
+                "characters",
+                "CSHARP_CHARACTERS_WARNING",
+                message,
+            );
+            let _ = sink.publish(event);
+        }
+    }
+
     fn open_character_bundle(
         &mut self,
         request: NativeCharacterBundleRequest,
@@ -742,6 +612,9 @@ impl RuntimeAppearanceBridge {
                 format!("`{path}` is not a parahuman-data/1 bundle the Engine reads: {error}"),
             )
         })?;
+        for warning in &bundle.warnings {
+            self.report_character_warning(warning.clone());
+        }
         self.characters.next += 1;
         let handle = self.characters.next;
         self.characters.bundles.insert(
@@ -756,8 +629,8 @@ impl RuntimeAppearanceBridge {
     }
 
     /// Closes a bundle and drops its lookup caches. Shared skin and wardrobe
-    /// materials still referenced by live appearances remain alive until those
-    /// appearances are disposed, then release automatically; materials already
+    /// materials still referenced by live bodies or appearances remain alive
+    /// until both are disposed, then release automatically; materials already
     /// unreferenced are destroyed immediately.
     fn close_character_bundle(
         &mut self,
@@ -779,13 +652,6 @@ impl RuntimeAppearanceBridge {
             .character_piece_textures
             .retain(|&(b, _), _| b != bundle.value);
         if !retiring.is_empty() {
-            let retired_set: BTreeSet<u64> = retiring.iter().copied().collect();
-            for defaults in state.animated_default_materials.values_mut() {
-                defaults.retain(|(_, mat)| !retired_set.contains(mat));
-            }
-            state
-                .animated_default_materials
-                .retain(|_, defaults| !defaults.is_empty());
             state.retired_character_materials.extend(retiring);
         }
         reap_retired_character_materials(state);
@@ -809,14 +675,22 @@ impl RuntimeAppearanceBridge {
             skin_key,
             nearest,
         };
-        if let Some(&material) = self.staged_ref()?.state.character_materials.get(&key) {
-            return Ok(material);
+        let bundle_open = self.characters.bundles.contains_key(&bundle);
+        if bundle_open {
+            if let Some(&material) = self.staged_ref()?.state.character_materials.get(&key) {
+                return Ok(material);
+            }
         }
-        let mut id = FastIdentity::new(b"parahuman-skin/1");
-        id.write_u64(bundle);
-        id.write_u64(skin_key);
-        id.write_u64(u64::from(nearest));
-        let identity_hex = id.finish_hex();
+        if texture.width == 0 || texture.height == 0 {
+            return Err(character_error(
+                "CSHARP_CHARACTERS_SKIN",
+                "skin texture must have nonzero width and height",
+            ));
+        }
+        let name = format!(
+            "parahuman-skin-{bundle}-{skin_key:016x}-{}",
+            if nearest { "n" } else { "l" }
+        );
         let filter = if nearest {
             NativeTextureFilter::Nearest
         } else {
@@ -825,7 +699,7 @@ impl RuntimeAppearanceBridge {
         let resource = CsharpRenderResource::admit_engine_texture(
             format!("content/parahuman/bundle-{bundle}/skin/{skin_key:016x}.rgba8"),
             crate::ContentBytes::from(texture.rgba.clone()),
-            &identity_hex,
+            &name,
             [texture.width, texture.height],
             TextureEncoding::RawRgba8,
             filter,
@@ -843,10 +717,12 @@ impl RuntimeAppearanceBridge {
             white, tex_handle, white, 0.8, 0.0, false,
         ))?;
         let material = self.install_material(built).value;
-        self.staged_mut()?
-            .state
-            .character_materials
-            .insert(key, material);
+        let state = &mut self.staged_mut()?.state;
+        if bundle_open {
+            state.character_materials.insert(key, material);
+        } else {
+            state.retired_character_materials.insert(material);
+        }
         Ok(material)
     }
 
@@ -865,18 +741,23 @@ impl RuntimeAppearanceBridge {
             index,
             tint_srgb,
         };
-        if let Some(&material) = self.staged_ref()?.state.character_materials.get(&key) {
-            return Ok(material);
+        let bundle_open = self.characters.bundles.contains_key(&bundle);
+        if bundle_open {
+            if let Some(&material) = self.staged_ref()?.state.character_materials.get(&key) {
+                return Ok(material);
+            }
         }
         let surface = &piece.material;
         let texture = match &surface.texture {
             Some(image) => {
-                let existing = self
-                    .staged_ref()?
-                    .state
-                    .character_piece_textures
-                    .get(&(bundle, index))
-                    .copied()
+                let existing = bundle_open
+                    .then(|| {
+                        self.staged_ref()
+                            .ok()
+                            .and_then(|s| s.state.character_piece_textures.get(&(bundle, index)))
+                            .copied()
+                    })
+                    .flatten()
                     .filter(|&handle| {
                         self.staged_ref()
                             .ok()
@@ -885,14 +766,16 @@ impl RuntimeAppearanceBridge {
                 if let Some(handle) = existing {
                     handle
                 } else {
-                    let (encoding, ext) = detect_texture_encoding(&image.mime_type, &image.bytes);
-                    let dimensions = sniff_image_dimensions(encoding, &image.bytes);
-                    let mut id = FastIdentity::new(b"parahuman-piece/1");
-                    id.write_u64(bundle);
-                    id.write_u64(index as u64);
-                    id.write(piece.slot.as_bytes());
-                    id.write(piece.id.as_bytes());
-                    let identity_hex = id.finish_hex();
+                    let (encoding, ext) = detect_texture_encoding(&image.mime_type);
+                    let dimensions = render_model::encoded_image_dimensions(encoding, &image.bytes)
+                        .unwrap_or_else(|error| {
+                            self.report_character_warning(format!(
+                                "wardrobe piece `{}/{}` texture header unreadable: {error}",
+                                piece.slot, piece.id
+                            ));
+                            [0, 0]
+                        });
+                    let name = format!("parahuman-piece-{bundle}-{index}");
                     let filter = if image.nearest {
                         NativeTextureFilter::NearestMipmapped
                     } else {
@@ -904,7 +787,7 @@ impl RuntimeAppearanceBridge {
                             piece.slot, piece.id
                         ),
                         crate::ContentBytes::from(image.bytes.as_slice()),
-                        &identity_hex,
+                        &name,
                         dimensions,
                         encoding,
                         filter,
@@ -912,46 +795,55 @@ impl RuntimeAppearanceBridge {
                         NativeTextureColorSpace::Srgb,
                     );
                     let handle = self.staged_mut()?.state.render_resources.stage(resource)?;
-                    self.staged_mut()?
-                        .state
-                        .character_piece_textures
-                        .insert((bundle, index), handle);
+                    if bundle_open {
+                        self.staged_mut()?
+                            .state
+                            .character_piece_textures
+                            .insert((bundle, index), handle);
+                    }
                     handle
                 }
             }
             None => 0,
         };
-        let [r, g, b, a] = surface.base_color;
-        let tint = match tint_srgb {
+        let white = NativeColor {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        // Beard tint replaces `base_color` RGB directly (preserving alpha),
+        // matching Asset Studio's `mat.color.set(tintHex)` and `glb.rs`.
+        let color = match tint_srgb {
             Some(rgb) => {
-                let [tr, tg, tb] = srgb_to_linear_rgb(rgb);
+                let [r, g, b] = srgb_to_linear_rgb(rgb);
                 NativeColor {
-                    r: tr,
-                    g: tg,
-                    b: tb,
-                    a: 1.0,
+                    r,
+                    g,
+                    b,
+                    a: surface.base_color[3],
                 }
             }
-            None => NativeColor {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 1.0,
-            },
+            None => {
+                let [r, g, b, a] = surface.base_color;
+                NativeColor { r, g, b, a }
+            }
         };
         let built = self.build_material(default_material_request(
-            NativeColor { r, g, b, a },
+            color,
             texture,
-            tint,
+            white,
             surface.roughness,
             surface.metallic,
             surface.double_sided,
         ))?;
         let material = self.install_material(built).value;
-        self.staged_mut()?
-            .state
-            .character_materials
-            .insert(key, material);
+        let state = &mut self.staged_mut()?.state;
+        if bundle_open {
+            state.character_materials.insert(key, material);
+        } else {
+            state.retired_character_materials.insert(material);
+        }
         Ok(material)
     }
 
@@ -997,11 +889,11 @@ impl RuntimeAppearanceBridge {
     }
 
     /// The decoded rest pose and `mixamorig:Hips` height of `pack`, cached by
-    /// the pack's content identity.
+    /// the pack's content identity alongside its monotonic rest id.
     fn clip_pack_rest(
         &mut self,
         pack: NativeRenderResourceHandle,
-    ) -> Result<(Arc<ClipPackRest>, String), CsharpEngineServicesError> {
+    ) -> Result<(Arc<ClipPackRest>, u64), CsharpEngineServicesError> {
         let resource = self.resource(pack.value)?;
         if resource.kind() != CsharpRenderResourceKind::AnimationClipPack {
             return Err(character_error(
@@ -1010,14 +902,16 @@ impl RuntimeAppearanceBridge {
             ));
         }
         let identity = resource.content_hash().to_owned();
-        if let Some(cached) = self.characters.rests.get(&identity) {
-            return Ok((Arc::clone(cached), identity));
+        if let Some((rest_id, cached)) = self.characters.rests.get(&identity) {
+            return Ok((Arc::clone(cached), *rest_id));
         }
         let decoded = Arc::new(clip_rig_rest(resource.bytes())?);
+        self.characters.next_rest += 1;
+        let rest_id = self.characters.next_rest;
         self.characters
             .rests
-            .insert(identity.clone(), Arc::clone(&decoded));
-        Ok((decoded, identity))
+            .insert(identity, (rest_id, Arc::clone(&decoded)));
+        Ok((decoded, rest_id))
     }
 }
 
@@ -1032,11 +926,10 @@ fn clip_rig_rest(pack: &[u8]) -> Result<ClipPackRest, CsharpEngineServicesError>
         .iter()
         .find(|joint| joint.name == "mixamorig:Hips")
         .map(|joint| joint.translation[1])
-        .filter(|y| y.is_finite() && *y > 1e-4)
         .ok_or_else(|| {
             character_error(
                 "CSHARP_CHARACTERS_REST",
-                "the clip pack has no usable `mixamorig:Hips` joint",
+                "the clip pack has no `mixamorig:Hips` joint",
             )
         })?;
     let target = joints
@@ -1069,16 +962,16 @@ impl RuntimeAppearanceBridge {
             NativeCharacterLod::Low => Lod::Low,
             NativeCharacterLod::Medium => Lod::Medium,
         };
-        let (rest, rest_identity) = self.clip_pack_rest(request.rest_from)?;
+        let (rest, rest_id) = self.clip_pack_rest(request.rest_from)?;
         let key = BodyKey {
             recipe: recipe.cache_key(),
             lod,
-            rest: rest_identity,
+            rest_id,
             skin_texture_size: request.skin_texture_size,
             nearest: request.nearest,
         };
         let open = self.character_bundle(request.bundle)?;
-        let identity = key.identity(request.bundle.value);
+        let name = key.name(request.bundle.value);
         let kept = open
             .bodies
             .iter()
@@ -1089,7 +982,7 @@ impl RuntimeAppearanceBridge {
         }
         let open = self.character_bundle(request.bundle)?;
         let order = BodyOrder {
-            identity,
+            name,
             bundle: Arc::clone(&open.bundle),
             skin_textures: Arc::clone(&open.skin_textures),
             recipe,
@@ -1134,7 +1027,7 @@ impl RuntimeAppearanceBridge {
         let state = &mut self.staged_mut()?.state;
         let (mesh, fresh) = state
             .render_resources
-            .reserve(&format!("animated-mesh-resource/{}", order.identity))?;
+            .reserve(&format!("animated-mesh-resource/{}", order.name))?;
         if !fresh {
             return self.read_character_body(NativeRenderResourceHandle { value: mesh });
         }
@@ -1307,14 +1200,18 @@ impl RuntimeAppearanceBridge {
         self.bind_body(bundle.value, mesh, &body)
     }
 
-    /// A body's mesh drawing its skin (slot 0) and worn pieces (slots 1..N)
-    /// with the bundle's shared materials when the bundle is still open.
+    /// Binds a body's mesh to its skin and worn-piece materials from the
+    /// `BuiltGlb` material table (even if its bundle closed while a deferred
+    /// build was in flight), and surfaces any assembly warnings.
     fn bind_body(
         &mut self,
         bundle: u64,
         mesh: NativeRenderResourceHandle,
         body: &BuiltBody,
     ) -> Result<NativeCharacterBody, CsharpEngineServicesError> {
+        for warning in &body.warnings {
+            self.report_character_warning(warning.clone());
+        }
         let built = NativeCharacterBody {
             mesh,
             ready: true,
@@ -1326,36 +1223,29 @@ impl RuntimeAppearanceBridge {
             .state
             .character_bodies
             .insert(mesh.value, built);
-        let Some(open) = self.characters.bundles.get(&bundle) else {
-            return Ok(built);
-        };
-        let wardrobe = Arc::clone(&open.bundle);
-        let mut defaults = Vec::with_capacity(body.pieces.len() + usize::from(body.skin.is_some()));
-        if let Some((skin_key, skin_tex, nearest)) = &body.skin {
-            let material = self.skin_material(bundle, *skin_key, skin_tex, *nearest)?;
-            defaults.push((0, material));
-        }
-        // The GLB's material `1 + i` is `pieces[i]`; slot equals source slot.
-        for (i, &entry) in body.pieces.iter().enumerate() {
-            let material = self.piece_material(
-                bundle,
-                entry.piece,
-                entry.tint_srgb,
-                &wardrobe.wardrobe_pieces[entry.piece],
-            )?;
-            let source = u16::try_from(1 + i).expect("a body wears few pieces");
-            let slot = self
-                .resource(mesh.value)?
-                .animated_mesh()
-                .and_then(|asset| {
-                    asset
-                        .embedded_material_slots
-                        .iter()
-                        .find(|slot| slot.source_material_slot == source)
-                })
-                .map(|slot| slot.slot);
-            if let Some(slot) = slot {
-                defaults.push((slot, material));
+        let mut defaults = Vec::with_capacity(body.materials.len());
+        for slot in &body.materials {
+            let slot_index = u16::try_from(slot.slot).expect("a body has few material slots");
+            match &slot.kind {
+                GlbMaterialKind::Skin => {
+                    if let Some((skin_key, skin_tex, nearest)) = &body.skin {
+                        let material = self.skin_material(bundle, *skin_key, skin_tex, *nearest)?;
+                        defaults.push((slot_index, material));
+                    }
+                }
+                GlbMaterialKind::WardrobePiece { piece, tint_srgb } => {
+                    let material = self.piece_material(
+                        bundle,
+                        *piece,
+                        *tint_srgb,
+                        &body.bundle.wardrobe_pieces[*piece],
+                    )?;
+                    defaults.push((slot_index, material));
+                }
+                GlbMaterialKind::Mouth
+                | GlbMaterialKind::EyeSclera
+                | GlbMaterialKind::EyeIris
+                | GlbMaterialKind::Garment { .. } => {}
             }
         }
         if !defaults.is_empty() {
@@ -1764,14 +1654,22 @@ pub(super) mod tests {
         let created = bridge
             .create_character_body(body(bundle, &recipe, pack))
             .expect("the body is admitted");
+        let resource = bridge.resource(created.mesh.value).unwrap();
+        assert_eq!(resource.kind(), CsharpRenderResourceKind::AnimatedMesh);
+        let rig = resource.animated_mesh().unwrap().rig.as_ref().unwrap();
         assert_eq!(
-            bridge.resource(created.mesh.value).unwrap().kind(),
-            CsharpRenderResourceKind::AnimatedMesh
+            rig.joints.len(),
+            24,
+            "synthetic body carries 22 Mixamo joints plus LeftEye/RightEye"
         );
+        assert!(rig.joints.iter().any(|j| j.id == "mixamorig:LeftEye"));
+        assert!(rig.joints.iter().any(|j| j.id == "mixamorig:RightEye"));
         assert!(
             created.height > 1.0 && created.hips_scale > 0.0,
             "{created:?}"
         );
+        // The 22-joint clip pack lacks eye joints; JointNames binds the 22 body
+        // joints and leaves the eyes at rest.
         bridge
             .associate_clip_pack(
                 &NativeAnimationClipPackAssociationRequest {
@@ -1782,9 +1680,26 @@ pub(super) mod tests {
                 },
                 AnimationClipPackBinding::JointNames,
             )
-            .expect("the body rests as the pack does");
+            .expect("the 24-joint body binds the 22-joint clip pack by joint names");
+        let shown = appearance(&mut bridge, created.mesh);
+        let instance = bridge
+            .create_animation_instance(NativeAnimationInstanceRequest {
+                appearance: shown,
+                object_id: 42,
+            })
+            .expect("animation instance on 24-joint body");
+        let fact = super::super::tests::appearance_fact(shown);
+        unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
+        let mut world = render_presentation::PresentationWorld::default();
+        let call = bridge.take_staged_call();
+        super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.25);
+        bridge.begin_call();
+        bridge.destroy_animation_instance(instance).unwrap();
     }
 
+    /// A body created again (a respawn, a level of detail swapped back) is
+    /// the one its bundle kept, even after its mesh was released; any
+    /// difference in what it is built from builds another.
     #[test]
     fn a_body_created_again_is_the_one_its_bundle_kept() {
         let builds = || crate::appearance::CHARACTER_BODY_BUILDS.with(std::cell::Cell::get);
@@ -1856,15 +1771,13 @@ pub(super) mod tests {
         }
     }
 
-    /// Waits for all queued deferred bodies to complete and takes them in.
+    /// Waits for the bodies building and takes them in with the next call.
     fn take_in_built(bridge: &mut RuntimeAppearanceBridge) {
-        while !bridge.characters.pending.is_empty() {
-            bridge.end_call();
-            bridge.begin_call();
-            if !bridge.characters.pending.is_empty() {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
+        if let Some(pool) = &bridge.characters.pool {
+            pool.wait_until_idle();
         }
+        bridge.end_call();
+        bridge.begin_call();
     }
 
     #[test]
@@ -1915,6 +1828,8 @@ pub(super) mod tests {
                 resource: building.mesh,
             })
             .expect("a built body shows");
+        // Defined off the update, with a later batch: the creating batch
+        // completes once the renderer has prepared it.
         let defined = bridge.preparation_batch();
         assert!(defined > 1);
         let call = bridge.take_staged_call();
@@ -1934,6 +1849,7 @@ pub(super) mod tests {
         }));
         assert_eq!(bridge.resource_preparation().completed_batch, defined);
 
+        // Two owners, both released.
         bridge.destroy_appearance(shown).expect("disposed");
         bridge.destroy_resource(building.mesh).expect("one");
         bridge.destroy_resource(building.mesh).expect("the other");
@@ -1997,7 +1913,7 @@ pub(super) mod tests {
         assert_eq!(refused.code(), "CSHARP_RENDER_RESOURCE_HANDLE");
         take_in_built(&mut bridge);
         assert!(bridge.resource(building.mesh.value).is_err(), "not filled");
-        assert!(bridge.resource_preparation().completed_batch >= 1);
+        assert_eq!(bridge.resource_preparation().completed_batch, 1);
         let kept = bridge
             .create_character_body(deferred)
             .expect("the kept body");
@@ -2182,17 +2098,46 @@ pub(super) mod tests {
 
     #[test]
     fn non_png_wardrobe_piece_textures_are_admitted_without_dropping() {
-        // Minimal valid 1x1 JPEG (SOI + APP0 + SOF0 1x1 + EOI) — tests magic/mime admission.
-        let fake_jpeg: Vec<u8> = vec![
-            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x04, 0x00, 0x08, 0x01, 0x01, 0x11,
-            0x00, 0xFF, 0xD9,
+        // Real 4x2 JPEG encoded by Pillow (decodable end-to-end by jpeg_decoder).
+        const REAL_JPEG_4X2: &[u8] = &[
+            255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0,
+            67, 0, 8, 6, 6, 7, 6, 5, 8, 7, 7, 7, 9, 9, 8, 10, 12, 20, 13, 12, 11, 11, 12, 25, 18,
+            19, 15, 20, 29, 26, 31, 30, 29, 26, 28, 28, 32, 36, 46, 39, 32, 34, 44, 35, 28, 28, 40,
+            55, 41, 44, 48, 49, 52, 52, 52, 31, 39, 57, 61, 56, 50, 60, 46, 51, 52, 50, 255, 219,
+            0, 67, 1, 9, 9, 9, 12, 11, 12, 24, 13, 13, 24, 50, 33, 28, 33, 50, 50, 50, 50, 50, 50,
+            50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+            50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+            255, 192, 0, 17, 8, 0, 2, 0, 4, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0, 31, 0, 0,
+            1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 255,
+            196, 0, 181, 16, 0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125, 1, 2, 3, 0, 4, 17,
+            5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177,
+            193, 21, 82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40,
+            41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87,
+            88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121,
+            122, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153,
+            154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184,
+            185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215,
+            216, 217, 218, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 241, 242, 243, 244,
+            245, 246, 247, 248, 249, 250, 255, 196, 0, 31, 1, 0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0,
+            0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 255, 196, 0, 181, 17, 0, 2, 1, 2, 4,
+            4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119, 0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97,
+            113, 19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240, 21, 98, 114,
+            209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38, 39, 40, 41, 42, 53, 54, 55, 56,
+            57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101,
+            102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133,
+            134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164,
+            165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195,
+            196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226,
+            227, 228, 229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250,
+            255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63, 0, 179, 69, 20, 87, 204, 159, 80, 127,
+            255, 217,
         ];
-        // Minimal valid VP8X 16x12 WebP header.
-        let mut fake_webp = Vec::new();
-        fake_webp
-            .extend_from_slice(b"RIFF\x16\x00\x00\x00WEBPVP8X\x0A\x00\x00\x00\x00\x00\x00\x00");
-        fake_webp.extend_from_slice(&[15, 0, 0]); // width - 1 = 15 -> 16
-        fake_webp.extend_from_slice(&[11, 0, 0]); // height - 1 = 11 -> 12
+        // Real 3x2 lossless WebP (decodable end-to-end by image_webp).
+        const REAL_WEBP_3X2: &[u8] = &[
+            0x52, 0x49, 0x46, 0x46, 0x1e, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+            0x38, 0x4c, 0x11, 0x00, 0x00, 0x00, 0x2f, 0x02, 0x40, 0x00, 0x00, 0x07, 0x50, 0x8f,
+            0x22, 0x17, 0xa5, 0xff, 0x81, 0x88, 0xe8, 0x7f, 0x00, 0x00,
+        ];
 
         let patch_piece_image = |glb: &[u8], image_bytes: &[u8], mime: &str| -> Vec<u8> {
             let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
@@ -2245,11 +2190,11 @@ pub(super) mod tests {
         let hair_glb = files["people/parahuman/wardrobe/hair/box.glb"].clone();
         files.insert(
             "people/parahuman/wardrobe/boots/box.glb".to_owned(),
-            patch_piece_image(&boots_glb, &fake_jpeg, "image/jpeg").into(),
+            patch_piece_image(&boots_glb, REAL_JPEG_4X2, "image/jpeg").into(),
         );
         files.insert(
             "people/parahuman/wardrobe/hair/box.glb".to_owned(),
-            patch_piece_image(&hair_glb, &fake_webp, "image/webp").into(),
+            patch_piece_image(&hair_glb, REAL_WEBP_3X2, "image/webp").into(),
         );
 
         let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
@@ -2282,11 +2227,11 @@ pub(super) mod tests {
             })
             .collect();
         assert!(
-            encodings.contains(&(TextureEncoding::Jpeg, 8, 4)),
+            encodings.contains(&(TextureEncoding::Jpeg, 4, 2)),
             "JPEG piece texture must not be silently dropped: {encodings:?}"
         );
         assert!(
-            encodings.contains(&(TextureEncoding::Webp, 16, 12)),
+            encodings.contains(&(TextureEncoding::Webp, 3, 2)),
             "WebP piece texture must not be silently dropped: {encodings:?}"
         );
     }
@@ -2385,6 +2330,7 @@ pub(super) mod tests {
         let first = bridge
             .create_character_body(body(bundle, &recipe, pack))
             .unwrap();
+        // Another body: the same wardrobe on a darker skin.
         let mut darker = CharacterRecipe::from_bytes(&recipe).unwrap();
         darker
             .params
@@ -2393,6 +2339,17 @@ pub(super) mod tests {
             .create_character_body(body(bundle, &serde_json::to_vec(&darker).unwrap(), pack))
             .unwrap();
         assert_ne!(first.mesh, second.mesh);
+
+        // Also queue a deferred body with skin texture before closing the bundle
+        // to verify it still binds its materials if it finishes after CloseBundle.
+        let deferred = bridge
+            .create_character_body(NativeCharacterBodyRequest {
+                deferred: true,
+                skin_texture_size: 32,
+                ..body(bundle, &recipe, pack)
+            })
+            .unwrap();
+        assert!(!deferred.ready);
 
         let shown = appearance(&mut bridge, first.mesh);
         let also = appearance(&mut bridge, second.mesh);
@@ -2429,7 +2386,7 @@ pub(super) mod tests {
         with_skin.sort_unstable();
         assert_eq!(bound(&bridge, shown), with_skin);
 
-        // CloseBundle succeeds immediately even while appearances are wearing pieces!
+        // CloseBundle succeeds immediately even while bodies & appearances are live!
         bridge
             .close_character_bundle(bundle)
             .expect("CloseBundle must succeed while appearances are live");
@@ -2437,32 +2394,96 @@ pub(super) mod tests {
         assert!(state.character_materials.is_empty());
         assert!(
             pieces.iter().all(|m| state.materials.contains_key(m)),
-            "retired materials stay alive while appearances reference them"
+            "retired materials stay alive while bodies/appearances reference them"
         );
         assert!(
             textures
                 .iter()
                 .all(|texture| state.render_resources.get(*texture).is_some()),
-            "retired piece textures stay alive while appearances reference them"
+            "retired piece textures stay alive while bodies/appearances reference them"
         );
 
-        // Disposing the first appearance still keeps them alive for `also`.
-        bridge.destroy_appearance(shown).unwrap();
-        let state = &bridge.staged_ref().unwrap().state;
-        assert!(pieces.iter().all(|m| state.materials.contains_key(m)));
+        // Creating a NEW appearance on an existing body AFTER CloseBundle still
+        // binds the exact same wardrobe/skin materials (never drops to 0).
+        let late = appearance(&mut bridge, first.mesh);
+        assert_eq!(
+            bound(&bridge, late),
+            pieces,
+            "a new appearance on an existing body keeps its bound materials after CloseBundle"
+        );
 
-        // Disposing the last appearance cleans up retired materials and their internal textures.
+        // Taking in the deferred body AFTER CloseBundle still binds its skin + piece materials.
+        take_in_built(&mut bridge);
+        let built_deferred = bridge.read_character_body(deferred.mesh).unwrap();
+        assert!(built_deferred.ready);
+        let late_deferred = appearance(&mut bridge, deferred.mesh);
+        assert_eq!(
+            bound(&bridge, late_deferred).len(),
+            3,
+            "deferred body finishing after CloseBundle still binds skin + boots + hair"
+        );
+
+        // Disposing appearances alone keeps retired materials alive for live bodies.
+        bridge.destroy_appearance(shown).unwrap();
         bridge.destroy_appearance(also).unwrap();
+        bridge.destroy_appearance(late).unwrap();
+        bridge.destroy_appearance(late_deferred).unwrap();
+        let state = &bridge.staged_ref().unwrap().state;
+        assert!(
+            pieces.iter().all(|m| state.materials.contains_key(m)),
+            "live bodies still hold their default materials"
+        );
+
+        // Disposing the bodies cleans up all retired materials and internal textures.
+        bridge.destroy_resource(first.mesh).unwrap();
+        bridge.destroy_resource(second.mesh).unwrap();
+        bridge.destroy_resource(deferred.mesh).unwrap();
         let state = &bridge.staged_ref().unwrap().state;
         assert!(pieces.iter().all(|m| !state.materials.contains_key(m)));
         assert!(textures
             .iter()
             .all(|texture| state.render_resources.get(*texture).is_none()));
         assert!(state.retired_character_materials.is_empty());
+    }
 
-        // A body outliving its bundle draws its pieces in their factors.
-        let late = appearance(&mut bridge, first.mesh);
-        assert!(bound(&bridge, late).is_empty());
+    #[test]
+    fn parahuman_core_warnings_surface_through_diagnostics_sink() {
+        let mut files = content("");
+        // Alter schema string so bundle load warns instead of refusing.
+        let manifest = String::from_utf8(files["people/parahuman/manifest.json"].to_vec()).unwrap();
+        let warned_manifest = manifest.replace("parahuman-data/1", "parahuman-data/99");
+        files.insert(
+            "people/parahuman/manifest.json".to_owned(),
+            warned_manifest.into_bytes().into(),
+        );
+        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        bridge.begin_call();
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let mut r = CharacterRecipe::from_bytes(&recipe(&mut bridge, bundle)).unwrap();
+        r.wardrobe
+            .insert("hair".to_owned(), "nonexistent-hair".to_owned());
+        let _ = bridge
+            .create_character_body(body(bundle, &serde_json::to_vec(&r).unwrap(), pack))
+            .expect("missing wardrobe piece warns rather than refusing");
+        let events = sink.snapshot().events;
+        assert!(
+            events
+                .iter()
+                .any(|e| e.code() == "CSHARP_CHARACTERS_WARNING"
+                    && e.message().contains("parahuman-data/99")),
+            "bundle schema warning must surface through diagnostics sink: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e.code() == "CSHARP_CHARACTERS_WARNING"
+                    && e.message().contains("nonexistent-hair")),
+            "missing wardrobe piece warning must surface through diagnostics sink: {events:?}"
+        );
     }
 
     /// The morph weights each call sends for `instance`, if any.
@@ -2512,8 +2533,11 @@ pub(super) mod tests {
                 weights_len: weights.len(),
             })
         };
+        // glTF weights may be negative or past 1: they pass as given.
         let own = [0.5, 2.0, -1.0, 0.0];
         weigh(&mut bridge, &own).unwrap();
+        // A snapshot cannot carry a NaN, so it is refused and the last
+        // weights stand.
         for refused in [f32::NAN, f32::INFINITY] {
             let error = weigh(&mut bridge, &[0.5, refused]).unwrap_err();
             assert_eq!(error.code(), "CSHARP_ANIMATION_POSE");
@@ -2532,6 +2556,8 @@ pub(super) mod tests {
             speech_level,
             auto_blink: true,
         };
+        // Calls that advance host time but no world time, as while gameplay
+        // time is held.
         let host = |bridge: &mut RuntimeAppearanceBridge| {
             bridge.begin_call_with_update(
                 None,
@@ -2572,6 +2598,7 @@ pub(super) mod tests {
             "its mouth moves as it talks: {low}..{high}"
         );
 
+        // Silent and without blinks, it holds its mood and is not sent again.
         bridge.begin_call();
         bridge
             .set_character_portrait(&NativeCharacterPortraitRequest {
@@ -2585,15 +2612,18 @@ pub(super) mod tests {
         super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
         host(&mut bridge);
         let call = bridge.take_staged_call();
+        // A call that changes nothing sends nothing.
         assert_eq!(sent_weights(&call), None);
         super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
+        // Cleared, the instance's own weights return.
         bridge.begin_call();
         bridge.clear_character_portrait(instance).unwrap();
         let call = bridge.take_staged_call();
         assert_eq!(sent_weights(&call), Some(own.to_vec()));
         super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
+        // A Low body has no face for a portrait.
         bridge.begin_call();
         let low = bridge
             .create_character_body(NativeCharacterBodyRequest {
@@ -2615,95 +2645,5 @@ pub(super) mod tests {
             })
             .unwrap_err();
         assert_eq!(refused.code(), "CSHARP_CHARACTERS_PORTRAIT");
-    }
-
-    #[test]
-    #[ignore = "local benchmark against PARAHUMAN_DATA_DIR"]
-    fn benchmark_body_creation_against_local_bundle() {
-        let dir = std::path::PathBuf::from(
-            std::env::var("PARAHUMAN_DATA_DIR")
-                .unwrap_or_else(|_| "/home/agent/dev/rusty-parahuman/data".to_owned()),
-        );
-        fn walk(
-            root: &std::path::Path,
-            cur: &std::path::Path,
-            out: &mut BTreeMap<String, crate::ContentBytes>,
-        ) {
-            for entry in std::fs::read_dir(cur).unwrap() {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(root, &path, out);
-                } else {
-                    let rel = path
-                        .strip_prefix(root)
-                        .unwrap()
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    out.insert(
-                        format!("people/parahuman/{rel}"),
-                        std::fs::read(&path).unwrap().into(),
-                    );
-                }
-            }
-        }
-        let mut files = BTreeMap::new();
-        walk(&dir, &dir, &mut files);
-        files.insert("mage.clips.glb".to_owned(), crate::ContentBytes::from(PACK));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
-        bridge.begin_call();
-        let t_open = std::time::Instant::now();
-        let bundle = open(&mut bridge);
-        let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
-        let pack = pack(&mut bridge);
-        let recipes: Vec<Vec<u8>> = (1..=12u64)
-            .map(|seed| {
-                let held = bridge
-                    .generate_character_recipe(NativeCharacterRecipeRequest {
-                        bundle,
-                        seed,
-                        archetype: NativeNpcArchetype::Townsfolk,
-                        gender: NativeCharacterGender::Seeded,
-                    })
-                    .unwrap();
-                unsafe { std::slice::from_raw_parts(held.bytes, held.len) }.to_vec()
-            })
-            .collect();
-
-        for (label, lod) in [
-            ("Low", NativeCharacterLod::Low),
-            ("Medium", NativeCharacterLod::Medium),
-        ] {
-            let t_cold = std::time::Instant::now();
-            let mut total_bytes = 0usize;
-            for r in &recipes {
-                let created = bridge
-                    .create_character_body(NativeCharacterBodyRequest {
-                        lod,
-                        skin_texture_size: 256,
-                        ..body(bundle, r, pack)
-                    })
-                    .unwrap();
-                total_bytes += bridge.resource(created.mesh.value).unwrap().bytes().len();
-            }
-            let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
-            let t_cached = std::time::Instant::now();
-            for r in &recipes {
-                let _ = bridge
-                    .create_character_body(NativeCharacterBodyRequest {
-                        lod,
-                        skin_texture_size: 256,
-                        ..body(bundle, r, pack)
-                    })
-                    .unwrap();
-            }
-            let cached_ms = t_cached.elapsed().as_secs_f64() * 1000.0;
-            eprintln!(
-                "BENCH open={open_ms:.1}ms {label}: cold_12={cold_ms:.1}ms ({:.2}ms/body) cached_12={cached_ms:.2}ms ({:.3}ms/body) avg_glb={:.1}KB",
-                cold_ms / 12.0,
-                cached_ms / 12.0,
-                total_bytes as f64 / 12.0 / 1024.0
-            );
-        }
     }
 }

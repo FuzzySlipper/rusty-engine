@@ -964,7 +964,11 @@ fn three_local_rest_matrix(node: &serde_json::Value) -> Result<[f64; 16], String
     if let Some(matrix) = node.get("matrix") {
         let matrix = json_number_array::<16>(matrix, "matrix")?;
         let (translation, rotation, scale) = three_decompose_matrix(matrix);
-        return Ok(three_compose_matrix(translation, rotation, scale));
+        return Ok(render_model::compose_rig_local_matrix(
+            translation,
+            rotation,
+            scale,
+        ));
     }
     let translation = match node.get("translation") {
         Some(value) => json_number_array::<3>(value, "translation")?,
@@ -978,7 +982,11 @@ fn three_local_rest_matrix(node: &serde_json::Value) -> Result<[f64; 16], String
         Some(value) => json_number_array::<3>(value, "scale")?,
         None => [1.0, 1.0, 1.0],
     };
-    Ok(three_compose_matrix(translation, rotation, scale))
+    Ok(render_model::compose_rig_local_matrix(
+        translation,
+        rotation,
+        scale,
+    ))
 }
 
 fn json_number_array<const N: usize>(
@@ -1003,43 +1011,6 @@ fn json_number_array<const N: usize>(
     parsed
         .try_into()
         .map_err(|_| format!("GLB node {field} must contain {N} numeric values"))
-}
-
-/// Column-major TRS compose: scale, then rotation by the quaternion
-/// `[x, y, z, w]`, then translation.
-fn three_compose_matrix(translation: [f64; 3], rotation: [f64; 4], scale: [f64; 3]) -> [f64; 16] {
-    let [x, y, z, w] = rotation;
-    let x2 = x + x;
-    let y2 = y + y;
-    let z2 = z + z;
-    let xx = x * x2;
-    let xy = x * y2;
-    let xz = x * z2;
-    let yy = y * y2;
-    let yz = y * z2;
-    let zz = z * z2;
-    let wx = w * x2;
-    let wy = w * y2;
-    let wz = w * z2;
-    let [sx, sy, sz] = scale;
-    [
-        (1.0 - (yy + zz)) * sx,
-        (xy + wz) * sx,
-        (xz - wy) * sx,
-        0.0,
-        (xy - wz) * sy,
-        (1.0 - (xx + zz)) * sy,
-        (yz + wx) * sy,
-        0.0,
-        (xz + wy) * sz,
-        (yz - wx) * sz,
-        (1.0 - (xx + yy)) * sz,
-        0.0,
-        translation[0],
-        translation[1],
-        translation[2],
-        1.0,
-    ]
 }
 
 /// Decompose a column-major affine matrix to TRS: translation from the last

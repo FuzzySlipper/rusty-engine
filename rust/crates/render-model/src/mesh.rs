@@ -1165,6 +1165,49 @@ pub struct AnimationRigRestJoint {
     pub inverse_bind_matrix: [f64; 16],
 }
 
+/// Column-major TRS compose: scale, then rotation by the quaternion
+/// `[x, y, z, w]`, then translation. Shared by the GLB importer and the
+/// procedural character builder so both compute identical `local_rest_matrix`
+/// values for [`animation_rig_bind_rest`].
+pub fn compose_rig_local_matrix(
+    translation: [f64; 3],
+    rotation: [f64; 4],
+    scale: [f64; 3],
+) -> [f64; 16] {
+    let [x, y, z, w] = rotation;
+    let x2 = x + x;
+    let y2 = y + y;
+    let z2 = z + z;
+    let xx = x * x2;
+    let xy = x * y2;
+    let xz = x * z2;
+    let yy = y * y2;
+    let yz = y * z2;
+    let zz = z * z2;
+    let wx = w * x2;
+    let wy = w * y2;
+    let wz = w * z2;
+    let [sx, sy, sz] = scale;
+    [
+        (1.0 - (yy + zz)) * sx,
+        (xy + wz) * sx,
+        (xz - wy) * sx,
+        0.0,
+        (xy - wz) * sy,
+        (1.0 - (xx + zz)) * sy,
+        (yz + wx) * sy,
+        0.0,
+        (xz + wy) * sz,
+        (yz - wx) * sz,
+        (1.0 - (xx + yy)) * sz,
+        0.0,
+        translation[0],
+        translation[1],
+        translation[2],
+        1.0,
+    ]
+}
+
 /// A rig's `bind_rest`: each joint's local rest then inverse-bind matrix, in
 /// joint-id order, every value rounded to millionths so two exports of one rig
 /// that differ below that compare equal.

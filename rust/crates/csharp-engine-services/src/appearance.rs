@@ -3748,6 +3748,8 @@ impl RuntimeAppearanceBridge {
             ));
         }
         remove_resource(&mut staged.state, handle)?;
+        reap_retired_character_materials(&mut staged.state);
+        release_unowned_internal_resources(&mut staged.state);
         staged.reconcile_resources = true;
         Ok(())
     }
@@ -10888,8 +10890,9 @@ fn remove_resource(
     Ok(resource)
 }
 
-/// Destroys retired character bundle materials once no appearance still uses
-/// them; their internal textures are then freed by
+/// Destroys retired character bundle materials once neither any live
+/// appearance nor any live character body's default materials still use them;
+/// their internal textures are then freed by
 /// [`release_unowned_internal_resources`].
 fn reap_retired_character_materials(state: &mut RuntimeAppearanceState) -> bool {
     if state.retired_character_materials.is_empty() {
@@ -10899,7 +10902,13 @@ fn reap_retired_character_materials(state: &mut RuntimeAppearanceState) -> bool 
         .retired_character_materials
         .iter()
         .copied()
-        .filter(|material| !state.material_appearances.contains_key(material))
+        .filter(|material| {
+            !state.material_appearances.contains_key(material)
+                && !state
+                    .animated_default_materials
+                    .values()
+                    .any(|defaults| defaults.iter().any(|(_, m)| m == material))
+        })
         .collect();
     if unused.is_empty() {
         return false;

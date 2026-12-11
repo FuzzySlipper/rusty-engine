@@ -21,18 +21,19 @@ export into its content and opens its `manifest.json`; every other file is
 read by the path the manifest gives, relative to it:
 
 - `bone-map.json`, mapping MPFB2 bones onto the Mixamo joints (including
-  optional joints such as `mixamorig:LeftEye`/`RightEye` for #11511);
+  optional eye joints `mixamorig:LeftEye` and `mixamorig:RightEye`);
 - under the manifest's `packsDir`: `mesh.aspack`, `skeleton.aspack`,
-  `targets-macro.aspack`, `targets-detail.aspack`, and `proxy-low.aspack`
-  for `Low` bodies;
+  `targets-macro.aspack`, `targets-detail.aspack`, `proxy-low.aspack`
+  for `Low` bodies, and optionally `garments.aspack` for runtime garment shells;
 - the face index and its layer PNGs (`complexion`, `facial_hair`, `nose`,
   `eyes`, `brows`, `lips`, `irises`), and the garment and wardrobe
   catalogs, where the manifest names them.
 
-A missing or unreadable file refuses `OpenBundle` with
-`CSHARP_CHARACTERS_BUNDLE`, naming the file. The bundle is read once per
-open (about 108–140 ms for a full export on den-agents) and is shared by
-every body built from it until `CloseBundle`.
+A missing or unreadable required file refuses `OpenBundle` with
+`CSHARP_CHARACTERS_BUNDLE`, naming the file. Non-fatal mismatches (such as
+unexpected schema tags or missing optional layers) surface as warnings via
+runtime diagnostics rather than refusing. The bundle is read once per open
+and is shared by every body built from it until `CloseBundle`.
 
 ## Bodies
 
@@ -105,36 +106,37 @@ Asset Studio on the body's own rest:
 - **Bracers** are oriented along rings sampled on the forearm with radial
   clearance and ride the forearm.
 - **Belts** measure the body's actual waist band around `mixamorig:Hips`
-  (2nd–98th percentile X/Z with a snug margin, ready to measure over
-  cuirass/garment layers once #11512 lands).
+  (wrapping over draped garment/cuirass waist surfaces when present, or the
+  bare skin waist ring otherwise).
 - **Beards** anchor to measured face landmarks (chin/jaw/eye/mouth), ride
   `mixamorig:Head`, apply runtime tinting from `faceLayers.facialHairColor`
-  / `style.beardColor` / `style.hairColor` via `texture_tint` while sharing
-  one GPU texture per beard piece, and carry `mouth_open`, `mouth_oh`,
-  `mouth_smile`, and `mouth_frown` morph target deltas on `Medium` bodies
-  so beards move naturally during portrait speech.
+  / `style.beardColor` / `style.hairColor` by replacing the piece material's
+  base colour RGB (preserving alpha) while sharing one GPU texture per beard
+  piece, and carry `mouth_open`, `mouth_oh`, `mouth_smile`, and `mouth_frown`
+  morph target deltas on `Medium` bodies so beards move cleanly with the jaw
+  during portrait speech.
 - **Pauldrons, helmets, and hair** fill boxes about the upper arm or head,
   scaled by height, and ride that joint. Paired pieces are fitted on the
   left and mirrored. A helmet leaves hair off.
 
 A piece's material in the body's GLB carries its factors alone. The bundle
-admits each worn piece's embedded texture (PNG, JPEG, or WebP) as-is once
-per piece without PNG re-encoding or magic-byte dropping, and makes one
-shared Engine material per `(bundle, piece, tint)`. A body's appearance
-takes the bundle's shared skin and piece materials in their slots when
-created; `UpdateAnimatedMeshMaterials` binds over them slot by slot.
-`CloseBundle` always succeeds immediately even while appearances are still
-alive: the bundle's lookup caches drop, live appearances keep rendering
-with their bound materials, and each retired material and its internal
-texture release automatically once the last appearance using it is
-disposed. Bodies outliving their bundle draw new appearances in their GLB
-factors alone.
+admits each worn piece's embedded texture according to its declared glTF
+`mimeType` (PNG, JPEG, or WebP) once per piece, and makes one shared Engine
+material per `(bundle, piece, tint)`. A body's appearance takes the body's
+bound skin and piece materials in their slots when created;
+`UpdateAnimatedMeshMaterials` binds over them slot by slot.
+`CloseBundle` succeeds immediately even while bodies and appearances are
+still alive: the bundle's lookup caches drop, live bodies and appearances
+(including new appearances created on existing bodies and deferred bodies
+finishing after `CloseBundle`) keep rendering with their bound materials,
+and each retired material and its internal texture release automatically
+once both the bodies and appearances referencing it are disposed.
 
-Garment shells are rigid-by-default unless they carry explicit soft-body
-pin metadata (#11512). A piece meant to move as a soft body (e.g. a cloak
-or pinned cloth shell) hands fitted geometry and joint attachments to
-`SoftBodies` (`Surface(...).WithSkin`, `SetSoftBodyJointAttachments`)
-rather than baking rigidly into the body mesh.
+Garment shells bake rigidly with Mixamo skinning by default unless a recipe
+opts specific cloth-capable slots into soft-body output, in which case the
+fitted geometry and joint attachments are handed to `SoftBodies`
+(`Surface(...).WithSkin`, `SetSoftBodyJointAttachments`) rather than baked
+into the body mesh.
 
 **Ownership.** `Mesh` is the caller's, released as any render resource.
 `RecipeKey` is equal for bodies built from equal recipes. A bundle keeps
@@ -210,22 +212,19 @@ the expressions is refused with `CSHARP_CHARACTERS_PORTRAIT`.
 ## Cost
 
 Measured on den-agents (CPU, release build, 12 seeded Townsfolk from the
-full 249-file Roster #01-#11 bundle with 256² skin textures):
+full 306-file export with 256² raw RGBA8 skin textures):
 
-| Scenario | Before (#11523) | After (#11523) |
+| Stage | Time | Output |
 | --- | --- | --- |
-| Bundle open (249 files, 93.3 MB) | 111.4 ms | 108.0 ms |
-| 12 `Low` cold bodies (incl. cold face-layer decode) | 121.9 ms (10.16 ms/body), 1066 KB GLB | 97.6 ms (8.14 ms/body), 964 KB GLB |
-| 12 `Low` cached bodies | 0.18 ms (0.015 ms/body) | 0.15 ms (0.013 ms/body) |
-| 12 `Medium` cold bodies (warm face layers) | 61.4 ms (5.12 ms/body), 1989 KB GLB | 47.6 ms (3.96 ms/body), 1887 KB GLB |
-| 12 `Medium` cached bodies | 0.15 ms (0.012 ms/body) | 0.16 ms (0.013 ms/body) |
+| Bundle open (306 files, 115.25 MB incl. garment shells) | 190.5 ms | Shared across all bodies |
+| Clip-pack rest decode (cached per pack) | 1.36 ms | Reused across crowd |
+| 12 `Low` cold bodies (incl. cold face-layer decode for 6 unique skins) | 133.3 ms (11.11 ms/body: skin 108.2, asm 16.7, fit 3.5, glb 4.8) | ~1,021 KB avg GLB |
+| 12 `Medium` cold bodies (warm skin cache, 8 morph targets + mouth) | 50.4 ms (4.20 ms/body: asm 26.4, fit 8.8, glb 14.9) | ~1,944 KB avg GLB |
 
-Eliminating embedded skin PNG encode/decode, caching clip-pack rest poses
-per pack, admitting Engine-written body GLBs directly from memory (zero
-GLB re-parse, zero SHA-256), and deduplicating raw RGBA8 skin textures on
-slot 0 cut cold `Low` creation by 20%, cold `Medium` creation by 23%, and
-body GLB size by ~102 KB per body, while also removing all per-body skin
-PNG decoding on the renderer worker.
+Skin textures stay raw RGBA8 and deduplicate on slot 0 across matching
+recipes and across `Low`/`Medium` LODs; clip-pack rest poses cache per
+pack; and Engine-written body GLBs admit directly from `BuiltGlb` metadata
+without GLB re-parsing or hashing.
 
 Drawn at 1080p on an RX 9070 XT (RADV), unshadowed, twelve bodies with
 their wardrobes cost 0.18–0.23 ms of the world pass at `Low` and
@@ -243,8 +242,6 @@ the weights adds 0.1 ms of CPU a frame for 12 bodies and 0.2 ms for 48.
 
 ## Not yet
 
-Bodies have no eyeball geometry yet, so a portrait's gaze and eye darts are
-not played (Asset Studio #11511; `fit_rest` already supports optional
-`mixamorig:LeftEye`/`RightEye` joints when present in `bone-map.json`).
-The garment catalog's textures (tunics, trousers, cuirasses) wait on
-garment shell meshes (#11512).
+The `Characters` service does not yet wire `parahuman-core`'s 3D eyeballs,
+portrait gaze/eye-dart bone overrides, or runtime garment shells into the
+Engine renderer draw path.
