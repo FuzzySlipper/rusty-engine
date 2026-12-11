@@ -89,7 +89,6 @@ pub struct NativeVoxelAssetSpatialPublishResult {
     pub chunk_size: u32,
     pub solid_voxel_count: u64,
     pub resident_chunk_count: u64,
-    pub authority_hash: u64,
     pub projection_version: u64,
     pub collision_revision: u64,
     pub mesh_revision: u64,

@@ -343,10 +343,9 @@ pub struct VoxelCollisionScene {
     /// Chunks whose coarse mesh a synchronous change dropped, to be built on
     /// a worker thread ([`DeferredChunkRebuild::coarse`]).
     stale_coarse: BTreeSet<ChunkCoord>,
-    /// Each resident chunk's share of `solid_voxel_count` and
-    /// `authority_hash`, so a chunk that leaves is accounted without walking
-    /// its voxels. A chunk changed voxel by voxel loses its entry.
-    chunk_accounts: BTreeMap<ChunkCoord, (usize, u64)>,
+    /// Each resident chunk's share of `solid_voxel_count`, so a chunk that
+    /// leaves is accounted without walking its voxels.
+    chunk_accounts: BTreeMap<ChunkCoord, usize>,
     source_revision: VoxelSourceRevision,
     /// The source revision the meshes and colliders show while a deferred
     /// residency change rebuilds them (`DeferredChunkRebuild`); `None` when
@@ -356,9 +355,6 @@ pub struct VoxelCollisionScene {
     /// colliders while the caller waited: a deferred rebuild prepared before
     /// one is stale.
     synchronous_state: u64,
-    /// Order-independent sum of every solid voxel's hash, maintained by each
-    /// local change.
-    authority_hash: u64,
     world_origin: WorldOrigin,
     rebase_revision: u64,
 }
@@ -394,7 +390,6 @@ impl std::fmt::Debug for VoxelCollisionScene {
             .field("solid_voxel_count", &self.solid_voxel_count)
             .field("mesh_chunk_count", &self.mesh_chunks.len())
             .field("source_revision", &self.source_revision)
-            .field("authority_hash", &self.authority_hash)
             .field("world_origin", &self.world_origin)
             .field("rebase_revision", &self.rebase_revision)
             .field(
@@ -659,13 +654,11 @@ impl VoxelCollisionScene {
         }
         // Every voxel was validated when it entered `voxel_world`.
         let mut solid_voxel_count = 0usize;
-        let mut authority_hash = 0u64;
         let mut chunk_accounts = BTreeMap::new();
         for (coordinate, chunk) in voxel_world.resident_chunks() {
-            let (count, hash) = chunk_account(grid, coordinate, chunk);
+            let count = chunk_account(chunk);
             solid_voxel_count += count;
-            authority_hash = authority_hash.wrapping_add(hash);
-            chunk_accounts.insert(coordinate, (count, hash));
+            chunk_accounts.insert(coordinate, count);
         }
         let (mesh_chunks, mesh_microseconds) = build_mesh_chunks(&voxel_world, &mesh_options)?;
         let dirty_chunks = voxel_world
@@ -708,7 +701,6 @@ impl VoxelCollisionScene {
             source_revision: revisions.source,
             projected_revision: None,
             synchronous_state: next_mesh_state(),
-            authority_hash,
             world_origin: revisions.world_origin,
             rebase_revision: revisions.rebase,
         };
@@ -1041,10 +1033,6 @@ impl VoxelCollisionScene {
             Some(revision) => revision,
             None => self.source_revision,
         })
-    }
-
-    pub const fn authority_hash(&self) -> u64 {
-        self.authority_hash
     }
 
     pub const fn world_origin(&self) -> WorldOrigin {
@@ -1656,18 +1644,25 @@ impl VoxelCollisionScene {
         chunks
     }
 
-    /// Add (`present`) or remove one solid voxel's share of the count and hash.
-    pub(crate) fn account_voxel(&mut self, voxel: MaterialVoxel, present: bool) {
-        let grid = self.voxel_world.grid();
-        let [x, y, z] = voxel.address;
-        self.chunk_accounts
-            .remove(&grid.voxel_to_chunk(VoxelCoord::new(x, y, z)));
+    /// Count a solid voxel in (`present`) or out at `address`.
+    pub(crate) fn account_voxel(&mut self, address: [i64; 3], present: bool) {
+        let [x, y, z] = address;
+        let chunk = self.chunk_accounts.get_mut(
+            &self
+                .voxel_world
+                .grid()
+                .voxel_to_chunk(VoxelCoord::new(x, y, z)),
+        );
         if present {
             self.solid_voxel_count += 1;
-            self.authority_hash = self.authority_hash.wrapping_add(voxel_hash(voxel));
+            if let Some(count) = chunk {
+                *count += 1;
+            }
         } else {
             self.solid_voxel_count -= 1;
-            self.authority_hash = self.authority_hash.wrapping_sub(voxel_hash(voxel));
+            if let Some(count) = chunk {
+                *count -= 1;
+            }
         }
     }
 
@@ -1678,27 +1673,24 @@ impl VoxelCollisionScene {
         chunk: Option<&VoxelChunk>,
         present: bool,
     ) {
-        let grid = self.voxel_world.grid();
-        // The share a resident chunk was accounted with, unless edited since.
+        // The share a resident chunk was accounted with.
         let cached = (!present)
             .then(|| self.chunk_accounts.remove(&coordinate))
             .flatten();
-        let (count, hash) = match cached {
-            Some(account) => account,
+        let count = match cached {
+            Some(count) => count,
             None => {
                 let Some(chunk) = chunk.or_else(|| self.voxel_world.get(coordinate)) else {
                     return;
                 };
-                chunk_account(grid, coordinate, chunk)
+                chunk_account(chunk)
             }
         };
         if present {
-            self.chunk_accounts.insert(coordinate, (count, hash));
+            self.chunk_accounts.insert(coordinate, count);
             self.solid_voxel_count += count;
-            self.authority_hash = self.authority_hash.wrapping_add(hash);
         } else {
             self.solid_voxel_count -= count;
-            self.authority_hash = self.authority_hash.wrapping_sub(hash);
         }
     }
 
@@ -2245,37 +2237,9 @@ pub(crate) fn coarse_reach(changed: &BTreeSet<ChunkCoord>) -> BTreeSet<ChunkCoor
         .collect()
 }
 
-/// A chunk's share of the solid voxel count and authority hash: the sum of
-/// [`voxel_hash`] over its solid voxels. The sum does not depend on order, so
-/// the walk goes x, then y, then z, and feeds each coordinate into the hash
-/// once for every voxel that shares it.
-fn chunk_account(grid: VoxelGridSpec, coordinate: ChunkCoord, chunk: &VoxelChunk) -> (usize, u64) {
-    let origin = grid.chunk_origin_voxel(coordinate).to_array();
-    let [width, height, depth] = grid.chunk_dims().to_array();
-    let (mut count, mut sum) = (0, 0_u64);
-    for x in 0..width {
-        let mut after_x = FNV_OFFSET;
-        feed_hash(&mut after_x, &(origin[0] + i64::from(x)).to_le_bytes());
-        for y in 0..height {
-            let mut after_y = after_x;
-            feed_hash(&mut after_y, &(origin[1] + i64::from(y)).to_le_bytes());
-            for z in 0..depth {
-                let Some(value) = chunk.get(LocalVoxelCoord { x, y, z }) else {
-                    continue;
-                };
-                let Some(material) = value.material() else {
-                    continue;
-                };
-                let mut hash = after_y;
-                feed_hash(&mut hash, &(origin[2] + i64::from(z)).to_le_bytes());
-                feed_hash(&mut hash, &material.raw().to_le_bytes());
-                feed_hash(&mut hash, &value.state().raw().to_le_bytes());
-                count += 1;
-                sum = sum.wrapping_add(hash);
-            }
-        }
-    }
-    (count, sum)
+/// A chunk's share of the solid voxel count.
+fn chunk_account(chunk: &VoxelChunk) -> usize {
+    chunk.iter().filter(|(_, value)| value.is_solid()).count()
 }
 
 fn material_voxel_at(
@@ -2520,25 +2484,6 @@ fn finalize(value: u64) -> u64 {
     let value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     let value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^ (value >> 31)
-}
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-
-fn voxel_hash(voxel: MaterialVoxel) -> u64 {
-    let mut hash = FNV_OFFSET;
-    for coordinate in voxel.address {
-        feed_hash(&mut hash, &coordinate.to_le_bytes());
-    }
-    feed_hash(&mut hash, &voxel.material_slot.to_le_bytes());
-    feed_hash(&mut hash, &voxel.state.to_le_bytes());
-    hash
-}
-
-fn feed_hash(hash: &mut u64, bytes: &[u8]) {
-    for byte in bytes {
-        *hash ^= u64::from(*byte);
-        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

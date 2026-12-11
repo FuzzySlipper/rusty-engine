@@ -51,8 +51,7 @@ into material IDs. Empty cells have state zero.
 `VoxelEdit.State` and `VoxelReadout.State` provide write and read access. `VoxelResidencyTransaction.States` is either empty (all default)
 or parallel to the complete material-slot array; operations use the same offsets.
 Input arrays are copied before the call returns. State-only changes advance
-source/projection revisions, invalidate affected meshes and participate in chunk
-and authority hashes.
+source/projection revisions and invalidate affected meshes.
 
 GreedyCubes groups only cells with equal material **and state**. It rotates
 texture coordinates and maps geometric faces back to authored local faces.

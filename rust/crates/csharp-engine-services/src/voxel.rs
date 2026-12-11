@@ -34,7 +34,6 @@ impl RuntimeSpatialBridge {
             voxel_size: scene.voxel_size(),
             chunk_size: scene.chunk_size(),
             source_revision: scene.source_revision().raw(),
-            authority_hash: scene.authority_hash(),
             collision_revision: scene.projection_revisions().collision().raw(),
             mesh_revision: scene.projection_revisions().mesh().raw(),
             projection_version: scene.projection_version(),
@@ -350,7 +349,6 @@ impl RuntimeSpatialBridge {
                             revision_before: revision,
                             accepted_revision: revision,
                             solid_voxel_count: scene.solid_voxel_count() as u64,
-                            authority_hash: scene.authority_hash(),
                             ..Default::default()
                         }),
                         Vec::new(),
@@ -596,7 +594,6 @@ fn residency_refusal(
                     retained_count: narrow(retained.len()),
                     resident_chunk_count: scene.resident_chunk_count() as u64,
                     resident_solid_voxel_count: scene.solid_voxel_count() as u64,
-                    authority_hash: scene.authority_hash(),
                     collision_revision: projections.collision().raw(),
                     mesh_revision: projections.mesh().raw(),
                     ..Default::default()
@@ -748,7 +745,6 @@ fn native_density_receipt(
         changed_min: native_address(receipt.changed_min),
         changed_max_inclusive: native_address(receipt.changed_max_inclusive),
         solid_voxel_count: receipt.solid_voxel_count as u64,
-        authority_hash: receipt.authority_hash,
         collision_revision: revisions.collision().raw(),
         mesh_revision: revisions.mesh().raw(),
         dirty_chunk_count: narrow(receipt.dirty_mesh_chunks.len()),
@@ -847,7 +843,6 @@ fn native_edit_receipt(receipt: &engine_spatial::VoxelEditReceipt) -> NativeVoxe
         revision_before: receipt.revision_before.raw(),
         accepted_revision: receipt.accepted_revision.raw(),
         solid_voxel_count: receipt.solid_voxel_count as u64,
-        authority_hash: receipt.authority_hash,
         collision_revision: receipt.projections.collision().raw(),
         mesh_revision: receipt.projections.mesh().raw(),
         changed_voxels: narrow(receipt.fact.changed_voxels),
@@ -881,7 +876,6 @@ fn native_residency_receipt(
         retained_count: narrow(receipt.retained.len()),
         resident_chunk_count: receipt.resident_chunk_count as u64,
         resident_solid_voxel_count: receipt.resident_solid_voxel_count as u64,
-        authority_hash: receipt.authority_hash,
         collision_revision: receipt.projections.collision().raw(),
         mesh_revision: receipt.projections.mesh().raw(),
         dirty_chunk_count: narrow(receipt.dirty_chunks.len()),
@@ -2399,12 +2393,15 @@ mod tests {
                     .map(|hit| hit.voxel)
             })
             .collect();
-        (scene.authority_hash(), meshes, rays)
+        (scene.material_voxels(), meshes, rays)
     }
 
-    /// A scene's authority hash, its chunks' mesh hashes, and the voxels
-    /// rays meet.
-    type Shown = (u64, Vec<([i64; 3], u64)>, Vec<Option<[i64; 3]>>);
+    /// A scene's voxels, its chunks' mesh hashes, and the voxels rays meet.
+    type Shown = (
+        Vec<engine_spatial::MaterialVoxel>,
+        Vec<([i64; 3], u64)>,
+        Vec<Option<[i64; 3]>>,
+    );
 
     /// One update of a stream: the chunks it admits, with their rock, and
     /// those it evicts.

@@ -24,7 +24,6 @@ The worker shares those chunks with the scene rather than copying them; a
 chunk changed while the worker still reads it is copied then, alone. A cube chunk's collider is its collidable voxels merged into boxes.
 Unchanged chunks keep their meshes and collider shapes; a bound Dynamics world
 keeps those colliders too. Nothing copies, hashes or rebuilds the whole scene.
-The authority hash is an order-independent sum maintained per voxel.
 
 An edit receipt breaks its call down: `RebuiltMeshChunks`,
 `MeshMicroseconds` and `ColliderMicroseconds` (summed over chunks, which build

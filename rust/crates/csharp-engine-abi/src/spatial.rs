@@ -164,7 +164,6 @@ pub struct NativeSpatialProjectionReadout {
     pub source_revision: u64,
     pub collision_revision: u64,
     pub projection_version: u64,
-    pub authority_hash: u64,
     pub resident_chunk_count: u64,
     pub collider_chunk_count: u64,
     pub static_mesh_revision: u64,

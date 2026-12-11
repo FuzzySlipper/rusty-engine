@@ -2953,7 +2953,6 @@ fn collision_world_hash(
     let mut hash = 0xcbf29ce484222325u64;
     for value in [
         scene.source_revision().raw(),
-        scene.authority_hash(),
         scene.projection_version(),
         scene.static_mesh_collision_topology_hash_excluding_pose(&moving_instances),
         hash_mesh_instances(mesh_instances),

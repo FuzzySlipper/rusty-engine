@@ -217,7 +217,6 @@ pub struct VoxelEditReceipt {
     pub revision_before: VoxelSourceRevision,
     pub accepted_revision: VoxelSourceRevision,
     pub solid_voxel_count: usize,
-    pub authority_hash: u64,
     pub projections: VoxelProjectionRevisions,
     pub fact: VoxelEditFact,
     pub dirty_mesh_chunks: Vec<[i64; 3]>,
@@ -306,11 +305,8 @@ impl VoxelEditService {
             }
         };
         for change in &changes {
-            if let Some((material_slot, state)) = change.before {
-                scene.account_voxel(material_voxel(change.address, material_slot, state), false);
-            }
-            if let Some((material_slot, state)) = change.after {
-                scene.account_voxel(material_voxel(change.address, material_slot, state), true);
+            if change.before.is_some() != change.after.is_some() {
+                scene.account_voxel(change.address, change.after.is_some());
             }
         }
         scene.publish_local_change(&dirty, rebuild);
@@ -329,7 +325,6 @@ impl VoxelEditService {
             revision_before,
             accepted_revision: scene.source_revision,
             solid_voxel_count: scene.solid_voxel_count,
-            authority_hash: scene.authority_hash,
             projections: scene.projection_revisions(),
             fact: VoxelEditFact {
                 revision: scene.source_revision,
@@ -381,14 +376,6 @@ fn validate_edit(
         }
     }
     Ok(())
-}
-
-fn material_voxel(address: [i64; 3], material_slot: u16, state: u16) -> MaterialVoxel {
-    MaterialVoxel {
-        state,
-        address,
-        material_slot,
-    }
 }
 
 /// Write one cell, creating its chunk when a solid voxel lands outside the

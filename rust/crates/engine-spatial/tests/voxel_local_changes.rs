@@ -81,7 +81,7 @@ fn rebuilt(scene: &VoxelCollisionScene) -> VoxelCollisionScene {
 
 fn assert_same_projections(scene: &VoxelCollisionScene, fresh: &VoxelCollisionScene) {
     assert_eq!(scene.solid_voxel_count(), fresh.solid_voxel_count());
-    assert_eq!(scene.authority_hash(), fresh.authority_hash());
+    assert_eq!(scene.material_voxels(), fresh.material_voxels());
     // The hash is also what a scene built directly from the voxels reports.
     let direct = VoxelCollisionScene::from_material_voxels(
         scene.voxel_size(),
@@ -89,7 +89,7 @@ fn assert_same_projections(scene: &VoxelCollisionScene, fresh: &VoxelCollisionSc
         scene.material_voxels(),
     )
     .unwrap();
-    assert_eq!(scene.authority_hash(), direct.authority_hash());
+    assert_eq!(scene.material_voxels(), direct.material_voxels());
     let meshes = |scene: &VoxelCollisionScene| {
         scene
             .mesh_chunks()
@@ -425,8 +425,8 @@ fn rock(seed: u64) -> VoxelChunkPayload {
 /// Whether `deferred` shows the same voxels, meshes and collision as `sync`.
 fn assert_same_scene(deferred: &VoxelCollisionScene, sync: &VoxelCollisionScene, context: &str) {
     assert_eq!(
-        deferred.authority_hash(),
-        sync.authority_hash(),
+        deferred.material_voxels(),
+        sync.material_voxels(),
         "{context}"
     );
     let meshes = |scene: &VoxelCollisionScene| {
@@ -517,7 +517,7 @@ fn a_deferred_residency_change_installs_what_a_synchronous_one_builds() {
             assert_eq!(receipt.projections.collision(), receipt.revision_before);
             assert_eq!(receipt.projections.mesh(), receipt.revision_before);
             assert_eq!(receipt.rebuilt_mesh_chunks, 0);
-            assert_eq!(deferred.authority_hash(), sync.authority_hash());
+            assert_eq!(deferred.material_voxels(), sync.material_voxels());
             assert_eq!(deferred.mesh_state(), shown, "{context}");
             assert_eq!(deferred.collider_chunk_count(), colliders, "{context}");
             assert!(rebuild.changed_chunks().count() > 0);
@@ -683,8 +683,8 @@ fn assert_coarse_meshes_current(scene: &VoxelCollisionScene, context: &str) {
         VoxelCollisionScene::from_material_voxels(1.0, CHUNK as u32, scene.material_voxels())
             .unwrap();
     assert_eq!(
-        (scene.solid_voxel_count(), scene.authority_hash()),
-        (fresh.solid_voxel_count(), fresh.authority_hash()),
+        scene.solid_voxel_count(),
+        fresh.solid_voxel_count(),
         "{context}"
     );
 }

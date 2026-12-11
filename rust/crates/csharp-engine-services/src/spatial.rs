@@ -1261,7 +1261,6 @@ pub(crate) struct VoxelAssetSpatialPublishFacts {
     pub(crate) chunk_size: u32,
     pub(crate) solid_voxel_count: u64,
     pub(crate) resident_chunk_count: u64,
-    pub(crate) authority_hash: u64,
     pub(crate) projection_version: u64,
     pub(crate) collision_revision: u64,
     pub(crate) mesh_revision: u64,
@@ -1484,10 +1483,13 @@ impl NavigationState {
     }
 
     /// The identity of the voxels volumetric navigation reads: the scene's
-    /// maintained solid-voxel hash.
+    /// source revision with its mesh state, which every scene build takes
+    /// anew, so two scenes at one revision differ.
     fn volumetric_source_hash(&self) -> Option<u64> {
         match &self.source {
-            NavigationSource::VoxelDerived(scene) => Some(scene.authority_hash()),
+            NavigationSource::VoxelDerived(scene) => {
+                Some(scene.source_revision().raw() ^ scene.mesh_state().rotate_left(32))
+            }
             NavigationSource::HostWalkableCells | NavigationSource::CollisionDerived(_) => None,
         }
     }
@@ -2176,7 +2178,6 @@ impl RuntimeSpatialBridge {
             chunk_size: candidate.chunk_size(),
             solid_voxel_count: candidate.solid_voxel_count() as u64,
             resident_chunk_count: candidate.resident_chunk_count() as u64,
-            authority_hash: candidate.authority_hash(),
             projection_version: candidate.projection_version(),
             collision_revision: candidate.projection_revisions().collision().raw(),
             mesh_revision: candidate.projection_revisions().mesh().raw(),
@@ -4027,7 +4028,6 @@ impl RuntimeSpatialBridge {
             source_revision: scene.source_revision().raw(),
             collision_revision: scene.static_mesh_collision_revision(),
             projection_version: scene.projection_version(),
-            authority_hash: scene.authority_hash(),
             resident_chunk_count: scene.resident_chunk_count() as u64,
             collider_chunk_count: scene.collider_chunk_count() as u64,
             static_mesh_revision: scene.static_mesh_collision_revision(),

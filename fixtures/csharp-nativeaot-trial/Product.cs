@@ -216,8 +216,7 @@ public sealed class Product : IEngineProduct
             "directional voxel material mapping did not retain the +Y override");
         SpatialProjectionReadout sharedVoxelProjection = _engine.Spatial.ReadProjection(
             new SpatialProjectionReadRequest(_spatial));
-        Require(sharedVoxelProjection.SourceRevision == voxelEdit.AcceptedRevision
-            && sharedVoxelProjection.AuthorityHash == voxelEdit.AuthorityHash,
+        Require(sharedVoxelProjection.SourceRevision == voxelEdit.AcceptedRevision,
             "spatial projection did not observe the canonical voxel authority");
         VoxelEditReceipt noChangeVoxelEdit = _engine.Voxel.ApplyEdits(new VoxelEditTransaction(
             _spatial,
@@ -592,8 +591,7 @@ public sealed class Product : IEngineProduct
 
         SpatialProjectionReadout admittedProjection = _engine.Spatial.ReadProjection(
             new SpatialProjectionReadRequest(session));
-        Require(admittedProjection.SourceRevision == admitted.AcceptedRevision
-            && admittedProjection.AuthorityHash == admitted.AuthorityHash,
+        Require(admittedProjection.SourceRevision == admitted.AcceptedRevision,
             "generated spatial projection did not expose the admitted voxel authority");
 
         Vector3 origin = new(12.5f, 3.5f, 7.5f);
@@ -628,8 +626,7 @@ public sealed class Product : IEngineProduct
         Require(beforeClear.Present && beforeClear.Address == address && beforeClear.MaterialSlot == 1,
             "generated Voxel.Read did not resolve the picked solid cell");
         VoxelSceneReadout beforeClearScene = _engine.Voxel.ReadScene(new VoxelSceneReadRequest(session));
-        Require(beforeClearScene.SourceRevision == admitted.AcceptedRevision
-            && beforeClearScene.AuthorityHash == admitted.AuthorityHash,
+        Require(beforeClearScene.SourceRevision == admitted.AcceptedRevision,
             "generated Voxel.ReadScene did not retain the pick revision and authority");
 
         VoxelEditReceipt cleared = _engine.Voxel.ApplyEdits(new VoxelEditTransaction(
@@ -645,9 +642,7 @@ public sealed class Product : IEngineProduct
         SpatialProjectionReadout afterClearProjection = _engine.Spatial.ReadProjection(
             new SpatialProjectionReadRequest(session));
         Require(afterClearScene.SourceRevision == cleared.AcceptedRevision
-            && afterClearScene.AuthorityHash == cleared.AuthorityHash
-            && afterClearProjection.SourceRevision == cleared.AcceptedRevision
-            && afterClearProjection.AuthorityHash == cleared.AuthorityHash,
+            && afterClearProjection.SourceRevision == cleared.AcceptedRevision,
             "generated Spatial and Voxel authority facts diverged after clearing the picked cell");
     }
 
@@ -669,8 +664,7 @@ public sealed class Product : IEngineProduct
             "generated residency admission did not publish the sparse canonical voxel");
         SpatialProjectionReadout admittedProjection = _engine.Spatial.ReadProjection(
             new SpatialProjectionReadRequest(session));
-        Require(admittedProjection.SourceRevision == admitted.AcceptedRevision
-            && admittedProjection.AuthorityHash == admitted.AuthorityHash,
+        Require(admittedProjection.SourceRevision == admitted.AcceptedRevision,
             "generated spatial projection did not retain streamed voxel authority");
 
         SpatialHit cast = _engine.Spatial.CastRay(new SpatialRaycastRequest(
@@ -699,8 +693,7 @@ public sealed class Product : IEngineProduct
             && beforeClear.Address == solid && beforeClear.MaterialSlot == 1,
             "generated Spatial.PickVoxel named a cell absent from canonical Voxel.Read");
         VoxelSceneReadout beforeClearScene = _engine.Voxel.ReadScene(new VoxelSceneReadRequest(session));
-        Require(beforeClearScene.SourceRevision == admitted.AcceptedRevision
-            && beforeClearScene.AuthorityHash == admitted.AuthorityHash,
+        Require(beforeClearScene.SourceRevision == admitted.AcceptedRevision,
             "generated Voxel.Read did not share the streamed pick source revision");
 
         VoxelEditReceipt cleared = _engine.Voxel.ApplyEdits(new VoxelEditTransaction(

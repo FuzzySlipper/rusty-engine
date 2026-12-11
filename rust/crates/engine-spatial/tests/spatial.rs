@@ -314,7 +314,6 @@ fn edit_rebuilds_collision_and_mesh_then_removal_is_reversible() {
     let mut scene = fixture.scene;
     let baseline_voxels = scene.material_voxels().to_vec();
     let baseline_mesh = scene.mesh_chunks().cloned().collect::<Vec<_>>();
-    let baseline_hash = scene.authority_hash();
     assert_eq!(
         scene
             .raycast([1.5, 1.5, 6.5], [1.0, 0.0, 0.0], 16.0)
@@ -361,7 +360,6 @@ fn edit_rebuilds_collision_and_mesh_then_removal_is_reversible() {
 
     assert_eq!(restored.accepted_revision.raw(), 2);
     assert_eq!(scene.material_voxels(), baseline_voxels);
-    assert_eq!(scene.authority_hash(), baseline_hash);
     assert_eq!(
         scene.mesh_chunks().cloned().collect::<Vec<_>>(),
         baseline_mesh
@@ -375,7 +373,6 @@ fn rejected_edit_leaves_authority_and_every_projection_unchanged() {
     let mut scene = fixture.scene;
     let before_voxels = scene.material_voxels().to_vec();
     let before_mesh = scene.mesh_chunks().cloned().collect::<Vec<_>>();
-    let before_hash = scene.authority_hash();
     let before_revision = scene.source_revision();
     let invalid = [
         VoxelEdit::Clear { address: [1, 1, 1] },
@@ -396,7 +393,7 @@ fn rejected_edit_leaves_authority_and_every_projection_unchanged() {
         scene.mesh_chunks().cloned().collect::<Vec<_>>(),
         before_mesh
     );
-    assert_eq!(scene.authority_hash(), before_hash);
+    assert_eq!(scene.material_voxels(), before_voxels);
     assert_eq!(scene.source_revision(), before_revision);
 }
 
@@ -427,7 +424,7 @@ fn accepted_edit_order_does_not_change_authority_receipt_or_projections() {
 
     assert_eq!(left_receipt, right_receipt);
     assert_eq!(left.material_voxels(), right.material_voxels());
-    assert_eq!(left.authority_hash(), right.authority_hash());
+    assert_eq!(left.material_voxels(), right.material_voxels());
     assert_eq!(
         left.mesh_chunks().cloned().collect::<Vec<_>>(),
         right.mesh_chunks().cloned().collect::<Vec<_>>()

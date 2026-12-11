@@ -2,9 +2,9 @@ use core_space::Direction6;
 use engine_spatial::*;
 
 #[test]
-fn state_only_edit_changes_hash_and_mesh_and_inverse_edits_restore_it() {
+fn state_only_edit_changes_voxels_and_mesh_and_inverse_edits_restore_them() {
     let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[0, 0, 0]]).unwrap();
-    let old_hash = scene.authority_hash();
+    let old_voxels = scene.material_voxels();
     let old_mesh = scene.mesh_chunks().cloned().collect::<Vec<_>>()[0].content_hash;
     let state = (17 << 2) | 1;
     VoxelEditService::apply(
@@ -17,7 +17,7 @@ fn state_only_edit_changes_hash_and_mesh_and_inverse_edits_restore_it() {
     )
     .unwrap();
     assert_eq!(scene.material_voxels()[0].state, state);
-    assert_ne!(scene.authority_hash(), old_hash);
+    assert_ne!(scene.material_voxels(), old_voxels);
     assert_ne!(
         scene.mesh_chunks().cloned().collect::<Vec<_>>()[0].content_hash,
         old_mesh
@@ -26,7 +26,7 @@ fn state_only_edit_changes_hash_and_mesh_and_inverse_edits_restore_it() {
         .groups
         .iter()
         .all(|g| g.state == state));
-    let stated_hash = scene.authority_hash();
+    let stated_voxels = scene.material_voxels();
     // The product owns undo: it applies the inverse edits itself.
     VoxelEditService::apply(
         &mut scene,
@@ -37,7 +37,7 @@ fn state_only_edit_changes_hash_and_mesh_and_inverse_edits_restore_it() {
         }],
     )
     .unwrap();
-    assert_eq!(scene.authority_hash(), old_hash);
+    assert_eq!(scene.material_voxels(), old_voxels);
     VoxelEditService::apply(&mut scene, &[VoxelEdit::Clear { address: [0, 0, 0] }]).unwrap();
     VoxelEditService::apply(
         &mut scene,
@@ -49,7 +49,7 @@ fn state_only_edit_changes_hash_and_mesh_and_inverse_edits_restore_it() {
     )
     .unwrap();
     assert_eq!(scene.material_voxels()[0].state, state);
-    assert_eq!(scene.authority_hash(), stated_hash);
+    assert_eq!(scene.material_voxels(), stated_voxels);
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn residency_preserves_states_and_rejects_invalid_empty_cell_state() {
     );
     let mut invalid = VoxelChunkPayload::new([2; 3], vec![0; 8]);
     invalid.states = vec![1; 8];
-    let before = scene.authority_hash();
+    let before = scene.material_voxels();
     assert!(VoxelChunkResidencyService::apply(
         &mut scene,
         &[VoxelChunkResidencyOperation::Admit {
@@ -129,14 +129,14 @@ fn residency_preserves_states_and_rejects_invalid_empty_cell_state() {
         }]
     )
     .is_err());
-    assert_eq!(scene.authority_hash(), before);
+    assert_eq!(scene.material_voxels(), before);
     assert_eq!(scene.resident_chunk_count(), 1);
 }
 
 #[test]
 fn invalid_state_is_rejected_without_publication() {
     let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[0, 0, 0]]).unwrap();
-    let hash = scene.authority_hash();
+    let voxels = scene.material_voxels();
     assert!(VoxelEditService::apply(
         &mut scene,
         &[VoxelEdit::SetState {
@@ -146,5 +146,5 @@ fn invalid_state_is_rejected_without_publication() {
         }]
     )
     .is_err());
-    assert_eq!(scene.authority_hash(), hash);
+    assert_eq!(scene.material_voxels(), voxels);
 }

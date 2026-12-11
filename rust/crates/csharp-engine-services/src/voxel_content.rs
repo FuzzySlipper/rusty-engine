@@ -137,7 +137,6 @@ impl RuntimeVoxelContentBridge {
             chunk_size: facts.chunk_size,
             solid_voxel_count: facts.solid_voxel_count,
             resident_chunk_count: facts.resident_chunk_count,
-            authority_hash: facts.authority_hash,
             projection_version: facts.projection_version,
             collision_revision: facts.collision_revision,
             mesh_revision: facts.mesh_revision,
@@ -548,7 +547,6 @@ mod tests {
         );
         assert_eq!(after.source_revision, before.source_revision);
         assert_eq!(after.solid_voxel_count, before.solid_voxel_count);
-        assert_eq!(after.authority_hash, before.authority_hash);
 
         assert_eq!(
             unsafe { (api.destroy_asset)(api.context, asset_handle) },
@@ -630,7 +628,6 @@ mod tests {
         assert_eq!(result.revision_after, 0);
         assert_eq!(result.solid_voxel_count, 1);
         assert_eq!(result.resident_chunk_count, 1);
-        assert_ne!(result.authority_hash, 0);
         assert_eq!(result.palette_len, 1);
         let palette_row = unsafe { &*result.palette };
         assert_eq!(palette_row.material_slot, 1);
@@ -660,7 +657,6 @@ mod tests {
         );
         assert_eq!(scene.solid_voxel_count, result.solid_voxel_count);
         assert_eq!(scene.resident_chunk_count, result.resident_chunk_count);
-        assert_eq!(scene.authority_hash, result.authority_hash);
         assert_eq!(scene.mesh_revision, result.mesh_revision);
 
         let before_rejected = scene;

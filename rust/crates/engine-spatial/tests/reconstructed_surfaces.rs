@@ -305,7 +305,7 @@ fn a_stamp_of_sampled_distances_applies_as_the_brush_it_samples() {
                 Some((
                     receipt.changed_voxels,
                     receipt.solidity_changes,
-                    receipt.authority_hash,
+                    receipt.solid_voxel_count,
                 ))
             }
             Err(VoxelDensityApplyError::Rejected(VoxelDensityRejection::NoChanges)) => None,
@@ -347,6 +347,11 @@ fn a_stamp_of_sampled_distances_applies_as_the_brush_it_samples() {
             }],
         ));
         assert_eq!(stamp, brush, "{operation:?}");
+        assert_eq!(
+            stamped.material_voxels(),
+            brushed.material_voxels(),
+            "{operation:?}"
+        );
         if !matches!(operation, VoxelDensityOperation::Smooth { .. }) {
             assert!(brush.is_some(), "{operation:?} changes the slope");
         }

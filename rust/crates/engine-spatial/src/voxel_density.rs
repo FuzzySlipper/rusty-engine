@@ -27,7 +27,7 @@ pub struct StampCrossing {
 }
 
 use crate::voxel_edit::{validate_voxel_address, validate_voxel_material_slot};
-use crate::{CollisionSceneError, MaterialVoxel, VoxelCollisionScene, VoxelSourceRevision};
+use crate::{CollisionSceneError, VoxelCollisionScene, VoxelSourceRevision};
 
 /// Voxels beyond a brush's bounds whose density a union or subtraction still
 /// lowers or raises, so the surface near the brush is placed exactly.
@@ -277,7 +277,6 @@ pub struct VoxelDensityReceipt {
     pub changed_min: [i64; 3],
     pub changed_max_inclusive: [i64; 3],
     pub solid_voxel_count: usize,
-    pub authority_hash: u64,
     pub dirty_mesh_chunks: Vec<[i64; 3]>,
     pub rebuilt_mesh_chunks: usize,
     pub reused_mesh_chunks: usize,
@@ -569,14 +568,8 @@ impl VoxelDensityEditService {
             }
         };
         for (address, before, after) in &changes {
-            if before.material == after.material {
-                continue;
-            }
-            if let Some(material_slot) = before.material {
-                scene.account_voxel(material_voxel(*address, material_slot), false);
-            }
-            if let Some(material_slot) = after.material {
-                scene.account_voxel(material_voxel(*address, material_slot), true);
+            if before.material.is_some() != after.material.is_some() {
+                scene.account_voxel(*address, after.material.is_some());
             }
         }
         scene.publish_local_change(&dirty, rebuild);
@@ -599,7 +592,6 @@ impl VoxelDensityEditService {
             changed_min: bound(i64::min),
             changed_max_inclusive: bound(i64::max),
             solid_voxel_count: scene.solid_voxel_count,
-            authority_hash: scene.authority_hash,
             dirty_mesh_chunks: update.dirty_chunks.clone(),
             rebuilt_mesh_chunks: update.rebuilt_chunks,
             reused_mesh_chunks: update.reused_chunks,
@@ -845,14 +837,6 @@ fn most_common(materials: impl Iterator<Item = u16>) -> Option<u16> {
             left_count.cmp(right_count).then_with(|| right.cmp(left))
         })
         .map(|(material, _)| material)
-}
-
-fn material_voxel(address: [i64; 3], material_slot: u16) -> MaterialVoxel {
-    MaterialVoxel {
-        state: 0,
-        address,
-        material_slot,
-    }
 }
 
 fn voxel_center(scene: &VoxelCollisionScene, address: [i64; 3]) -> [f64; 3] {

@@ -926,7 +926,7 @@ internal static class EngineTestHostChecks
                     hits.Append(hit.Present ? hit.VoxelY : -1).Append(',');
                 }
             VoxelSceneReadout scene = engine.Voxel.ReadScene(new(session));
-            return $"{scene.AuthorityHash}:{scene.ColliderChunkCount}:{hits}";
+            return $"{scene.SolidVoxelCount}:{scene.ColliderChunkCount}:{hits}";
         }
         // Calls begin until the deferred session's collision shows its voxels.
         void Built()

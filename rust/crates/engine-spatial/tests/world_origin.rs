@@ -186,7 +186,7 @@ fn a_prepare_may_exclude_roots_outside_the_envelope_instead_of_refusing() {
 fn rebase_keeps_voxel_nav_trigger_and_static_mesh_continuous() {
     let (mut origin, mut scene) = fixture();
     let source_revision = scene.source_revision();
-    let authority_hash = scene.authority_hash();
+    let voxels = scene.material_voxels();
     let mut triggers = TriggerVolumeSystem::new([KinematicTriggerDefinition::new(
         TRIGGER,
         "test.zone",
@@ -216,7 +216,7 @@ fn rebase_keeps_voxel_nav_trigger_and_static_mesh_continuous() {
     assert_eq!(scene.world_origin(), receipt.origin_after);
     assert_eq!(scene.rebase_revision(), receipt.revision_after);
     assert_eq!(scene.source_revision(), source_revision);
-    assert_eq!(scene.authority_hash(), authority_hash);
+    assert_eq!(scene.material_voxels(), voxels);
     let affected = prepared.affected_transforms();
     assert_eq!(affected[0].entity, TRIGGER);
     assert_eq!(affected[0].transform.translation, Vec3::new(4.0, 1.0, 0.0));

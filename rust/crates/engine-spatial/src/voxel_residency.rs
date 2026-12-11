@@ -199,7 +199,6 @@ pub struct VoxelChunkResidencyReceipt {
     pub dirty_chunks: Vec<VoxelChunkIdentity>,
     pub resident_chunk_count: usize,
     pub resident_solid_voxel_count: usize,
-    pub authority_hash: u64,
     pub projections: VoxelProjectionRevisions,
     pub rebuilt_mesh_chunks: usize,
     pub reused_mesh_chunks: usize,
@@ -674,7 +673,6 @@ fn receipt(
             .collect(),
         resident_chunk_count: scene.resident_chunk_count(),
         resident_solid_voxel_count: scene.solid_voxel_count,
-        authority_hash: scene.authority_hash,
         projections: scene.projection_revisions(),
         rebuilt_mesh_chunks: if rebuilt { update.rebuilt_chunks } else { 0 },
         reused_mesh_chunks: if rebuilt {
@@ -796,27 +794,6 @@ fn validate_chunk_identity(
 mod tests {
     use super::*;
     use svc_mesh::{SurfaceMeshOptions, SurfaceMode};
-
-    #[test]
-    fn a_chunks_account_is_the_sum_of_its_voxels_hashes() {
-        let voxels: Vec<_> = (0..8_i64)
-            .flat_map(|x| (0..8).flat_map(move |y| (0..8).map(move |z| [x, y, z])))
-            .filter(|[x, y, z]| (x * 7 + y * 3 + z * 5) % 4 != 0)
-            .map(|[x, y, z]| crate::MaterialVoxel {
-                state: ((x + z) % 3) as u16,
-                address: [x - 8, y + 16, z - 3 * 8],
-                material_slot: 1 + (y % 2) as u16,
-            })
-            .collect();
-        let scene = VoxelCollisionScene::from_material_voxels(1.0, 8, voxels.clone()).unwrap();
-        let expected = voxels.iter().fold(0_u64, |sum, voxel| {
-            sum.wrapping_add(crate::voxel_hash(*voxel))
-        });
-        assert_eq!(
-            (scene.solid_voxel_count(), scene.authority_hash()),
-            (voxels.len(), expected)
-        );
-    }
 
     #[test]
     fn a_worker_snapshot_shares_chunks_and_keeps_them_through_an_edit() {

@@ -347,7 +347,11 @@ fn one_transaction_meshes_each_chunk_once_and_slices_draw_the_same_world() {
         for operation in &operations {
             apply(&mut sliced, std::slice::from_ref(operation)).unwrap();
         }
-        assert_eq!(sliced.authority_hash(), whole.authority_hash(), "{mode:?}");
+        assert_eq!(
+            sliced.material_voxels(),
+            whole.material_voxels(),
+            "{mode:?}"
+        );
         for chunk in &chunks {
             assert_eq!(
                 sliced.mesh_chunk(chunk.to_array()),
