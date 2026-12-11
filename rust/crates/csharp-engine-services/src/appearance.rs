@@ -1676,6 +1676,10 @@ pub(crate) struct RuntimeAppearanceCall {
     host_seconds: f64,
     /// This call opened a deferred resource: `state.preparation_batch` is its.
     preparation_batched: bool,
+    /// Caller handles released this call while the sky, a moon, the star
+    /// field or the decal atlas named them: the camera view republishes
+    /// those without them when the call ends.
+    pub(crate) sky_released: Vec<u64>,
 }
 
 impl RuntimeAppearanceCall {
@@ -1820,42 +1824,42 @@ impl RuntimeAppearanceCall {
         &self,
         request: csharp_engine_abi::NativeDecalAtlasRequest,
     ) -> Result<
-        (Vec<TextureDescriptor>, render_model::DecalAtlasDescriptor),
+        Option<(Vec<TextureDescriptor>, render_model::DecalAtlasDescriptor)>,
         CsharpEngineServicesError,
     > {
-        let texture = |reference: csharp_engine_abi::NativeRenderResourceReference| {
-            self.state
-                .render_resources
-                .resource(reference.value)
-                .ok()
-                .and_then(|resource| resource.texture().cloned())
-                .ok_or_else(|| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_DECAL_ATLAS",
-                        "a decal atlas, its normals and its emission must be texture resources",
-                    )
-                })
+        // A texture released under the atlas resolves to none: the atlas goes
+        // without its normals or emission, and without its colour the decals
+        // go undrawn.
+        let texture = |reference: csharp_engine_abi::NativeRenderResourceReference| match self
+            .state
+            .render_resources
+            .caller_owned(reference.value)
+        {
+            None => Ok(None),
+            Some(resource) => resource.texture().cloned().map(Some).ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_DECAL_ATLAS",
+                    "a decal atlas, its normals and its emission must be texture resources",
+                )
+            }),
         };
-        let color = texture(request.color)?;
-        let optional =
-            |reference: csharp_engine_abi::NativeRenderResourceReference| match reference.value {
-                0 => Ok(None),
-                _ => texture(reference).map(Some),
-            };
-        let normals = optional(request.normals)?;
-        let emission = optional(request.emission)?;
+        let Some(color) = texture(request.color)? else {
+            return Ok(None);
+        };
+        let normals = texture(request.normals)?;
+        let emission = texture(request.emission)?;
         let atlas = render_model::DecalAtlasDescriptor {
             color: color.id.clone(),
             normals: normals.as_ref().map(|texture| texture.id.clone()),
             emission: emission.as_ref().map(|texture| texture.id.clone()),
         };
-        Ok((
+        Ok(Some((
             std::iter::once(color)
                 .chain(normals)
                 .chain(emission)
                 .collect(),
             atlas,
-        ))
+        )))
     }
 
     pub(crate) fn image_effect(
@@ -1917,10 +1921,10 @@ impl RuntimeAppearanceCall {
         &self,
         texture: NativeRenderResourceReference,
     ) -> Result<Option<TextureDescriptor>, CsharpEngineServicesError> {
-        if texture.value == 0 {
+        // None, or released under the moon: it draws white.
+        let Some(resource) = self.state.render_resources.caller_owned(texture.value) else {
             return Ok(None);
-        }
-        let resource = self.state.render_resources.resource(texture.value)?;
+        };
         if resource.kind() != CsharpRenderResourceKind::Texture {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_MOON",
@@ -1933,22 +1937,28 @@ impl RuntimeAppearanceCall {
     pub(crate) fn star_field(
         &self,
         request: csharp_engine_abi::NativeStarsRequest,
-    ) -> Result<(Option<TextureDescriptor>, render_model::StarsDescriptor), CsharpEngineServicesError>
-    {
-        let catalogue = self
+    ) -> Result<
+        Option<(Option<TextureDescriptor>, render_model::StarsDescriptor)>,
+        CsharpEngineServicesError,
+    > {
+        // A catalogue released under the field takes the field away; a
+        // released band leaves the stars without it.
+        let Some(catalogue) = self
             .state
             .render_resources
-            .resource(request.catalogue.value)?;
+            .caller_owned(request.catalogue.value)
+        else {
+            return Ok(None);
+        };
         if catalogue.kind() != CsharpRenderResourceKind::StarCatalogue {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_STARS",
                 "a star field's catalogue must be a resource opened from a .stars.json file",
             ));
         }
-        let band = match request.band.value {
-            0 => None,
-            band => {
-                let resource = self.state.render_resources.resource(band)?;
+        let band = match self.state.render_resources.caller_owned(request.band.value) {
+            None => None,
+            Some(resource) => {
                 if resource.kind() != CsharpRenderResourceKind::Texture {
                     return Err(CsharpEngineServicesError::new(
                         "CSHARP_STARS",
@@ -1968,21 +1978,24 @@ impl RuntimeAppearanceCall {
             band_strength: request.band_strength,
             twinkle: request.twinkle,
         };
-        Ok((band, stars))
+        Ok(Some((band, stars)))
     }
 
+    /// A sky background's texture, or none once it is released.
     pub(crate) fn texture_descriptor(
         &self,
         handle: u64,
-    ) -> Result<TextureDescriptor, CsharpEngineServicesError> {
-        let resource = self.state.render_resources.resource(handle)?;
+    ) -> Result<Option<TextureDescriptor>, CsharpEngineServicesError> {
+        let Some(resource) = self.state.render_resources.caller_owned(handle) else {
+            return Ok(None);
+        };
         if resource.kind() != CsharpRenderResourceKind::Texture {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_SKY_TEXTURE",
                 "sky background requires a selected texture resource",
             ));
         }
-        resource.texture().cloned().ok_or_else(|| {
+        resource.texture().cloned().map(Some).ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_SKY_TEXTURE",
                 "sky background texture descriptor is not retained",
@@ -2262,6 +2275,7 @@ impl RuntimeAppearanceBridge {
             clock: self.presentation_clock,
             host_seconds,
             preparation_batched: false,
+            sky_released: Vec::new(),
         });
         self.operation_error = None;
         self.take_in_partition_cuts();
@@ -3814,10 +3828,26 @@ impl RuntimeAppearanceBridge {
             return Ok(());
         }
         if sky_uses_resource {
-            return Err(CsharpEngineServicesError::new(
+            // The sky names the caller's handles. Released, whether or not an
+            // Engine holder keeps the resource alive, it resolves to none,
+            // and the camera view republishes what named it when the call
+            // ends: the sky draws without it from this call on.
+            let name = staged
+                .state
+                .render_resources
+                .resource(handle)?
+                .asset_identity()
+                .to_owned();
+            warn_released_in_use(
+                sink.as_ref(),
+                "appearance",
                 "CSHARP_RENDER_RESOURCE_IN_USE",
-                "clear the sky background or star field that uses this resource before releasing it",
-            ));
+                format!(
+                    "renderer resource `{name}` is released while the sky, a moon, the star \
+                     field or the decal atlas uses it; they draw without it"
+                ),
+            );
+            staged.sky_released.push(handle);
         }
         if let Some(owner) = resource_live_owner(&staged.state, handle) {
             // The caller's ownership ends now; the resource lives on for its
@@ -16159,10 +16189,12 @@ fn shade(surface: Surface) -> vec4<f32> {
     }
 
     #[test]
-    fn render_resource_release_waits_for_the_staged_or_retained_sky() {
+    fn render_resource_release_under_the_retained_sky_warns_and_goes_ahead() {
         let mut content = BTreeMap::new();
         content.insert("sky.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
         let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
         let mut camera = crate::camera_view::RuntimeCameraViewBridge::new();
         bridge.bind_camera_view(&camera);
 
@@ -16186,28 +16218,16 @@ fn shade(surface: Surface) -> vec4<f32> {
         camera.commit(call);
 
         bridge.begin_call();
-        assert_eq!(
-            bridge.destroy_resource(sky.handle).unwrap_err().code(),
-            "CSHARP_RENDER_RESOURCE_IN_USE"
-        );
-        bridge.end_call();
-
-        camera.begin_call();
-        let clear = NativeClearSkyBackgroundRequest::default();
-        assert_eq!(
-            unsafe {
-                crate::camera_view::clear_sky_background(
-                    (&mut camera as *mut crate::camera_view::RuntimeCameraViewBridge).cast(),
-                    &clear,
-                    std::ptr::null_mut(),
-                )
-            },
-            ABI_OK
-        );
-        let call = camera.take_staged_call().unwrap();
-        camera.commit(call);
-        bridge.begin_call();
         bridge.destroy_resource(sky.handle).unwrap();
+        assert!(bridge.resource(sky.handle.value).is_err());
+        let warnings = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_RENDER_RESOURCE_IN_USE")
+            .count();
+        assert_eq!(warnings, 1);
+        bridge.end_call();
     }
 
     fn triangle_mesh_document() -> StaticMeshAsset {

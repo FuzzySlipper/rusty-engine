@@ -986,7 +986,11 @@ impl EngineServiceSet {
         if let Some(error) = calls.appearance.release_error.take() {
             return Err(error);
         }
-        // Sky resources are owned and admitted by Appearance.
+        // Sky resources are owned and admitted by Appearance; what names one
+        // the product released this call goes out again without it.
+        calls
+            .camera_view
+            .restage_released_textures(&calls.appearance.sky_released);
         let mut sky_frame = crate::camera_view::environment_frame(
             &calls.camera_view,
             &calls.appearance,
@@ -2082,12 +2086,21 @@ mod tests {
             ABI_OK,
             "camera staging cannot inspect Appearance-owned handles"
         );
-        let error = match services.finish_call() {
-            Ok(_) => panic!("unknown texture must fail atomically"),
-            Err(error) => error,
-        };
-        assert_eq!(error.code(), "CSHARP_RENDER_RESOURCE_HANDLE");
-        let _ = services.finish_call();
+        // A sky naming a texture the Engine does not hold draws the default
+        // sky, as one released under it does.
+        let mut call = services
+            .finish_call()
+            .expect("an unknown sky texture is not an error");
+        assert!(!call
+            .take_output()
+            .frames
+            .iter()
+            .any(|frame| frame.ops.iter().any(|op| matches!(
+                op,
+                render_model::RenderDiff::SetSkyBackground {
+                    background: Some(_)
+                }
+            ))));
 
         services.begin_call(binding());
         let api = services.api();
@@ -2134,6 +2147,131 @@ mod tests {
             cleared_output.frames[0].ops.as_slice(),
             [render_model::RenderDiff::SetSkyBackground { background: None }]
         ));
+    }
+
+    /// A sky texture something else still holds: released by the product,
+    /// the sky drops it in that call, and the holder's release frees it
+    /// later without the committed sky ever naming it.
+    #[test]
+    fn a_held_sky_texture_released_leaves_the_sky_in_the_same_call() {
+        let mut services = EngineServiceSet::new(
+            parse_runtime_appearance_catalog(None).expect("default catalog"),
+            BTreeMap::from([(
+                "sky.png".to_owned(),
+                crate::ContentBytes::from(crate::appearance::tests::RGBA_PNG),
+            )]),
+            None,
+            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
+        )
+        .expect("service set");
+        let mut world = render_presentation::PresentationWorld::default();
+        let mut finish = |services: &mut EngineServiceSet| {
+            let mut call = services.finish_call().expect("call");
+            let ops: Vec<_> = call
+                .take_output()
+                .frames
+                .into_iter()
+                .inspect(|frame| {
+                    world.apply(frame.clone()).expect("the world applies it");
+                })
+                .flat_map(|frame| frame.ops)
+                .collect();
+            ops
+        };
+        services.begin_call(binding());
+        let api = services.api();
+        let mut texture = NativeRenderResourceInfo::default();
+        assert_eq!(
+            unsafe {
+                (api.graphics.open_resource)(
+                    api.graphics.context,
+                    &crate::appearance::tests::resource_request("sky.png"),
+                    &mut texture,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        let frames = [NativeSpriteAtlasFrame {
+            frame_id: 1,
+            uv_min: NativeVec2::default(),
+            uv_max: NativeVec2 { x: 1.0, y: 1.0 },
+            has_size: false,
+            size: NativeVec2::default(),
+        }];
+        let mut atlas = NativeSpriteAtlasHandle::default();
+        assert_eq!(
+            unsafe {
+                (api.graphics.create_sprite_atlas)(
+                    api.graphics.context,
+                    &NativeSpriteAtlasCreateRequest {
+                        texture: texture.handle,
+                        frames: frames.as_ptr(),
+                        frames_len: frames.len(),
+                    },
+                    &mut atlas,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        assert_eq!(
+            unsafe {
+                (api.camera_view.set_sky_background)(
+                    api.camera_view.context,
+                    texture.handle,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        finish(&mut services);
+
+        services.begin_call(binding());
+        let api = services.api();
+        assert_eq!(
+            unsafe {
+                (api.graphics.destroy_resource)(
+                    api.graphics.context,
+                    texture.handle,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        let ops = finish(&mut services);
+        assert!(
+            ops.contains(&render_model::RenderDiff::SetSkyBackground { background: None }),
+            "{ops:?}"
+        );
+        assert!(!ops
+            .iter()
+            .any(|op| matches!(op, render_model::RenderDiff::ReleaseTexture { .. })));
+
+        services.begin_call(binding());
+        let api = services.api();
+        assert_eq!(
+            unsafe {
+                (api.graphics.destroy_sprite_atlas)(
+                    api.graphics.context,
+                    atlas,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        let ops = finish(&mut services);
+        assert!(
+            !ops.iter()
+                .any(|op| matches!(op, render_model::RenderDiff::SetSkyBackground { .. })),
+            "{ops:?}"
+        );
+        assert!(!world.snapshot().frame.ops.iter().any(|op| matches!(
+            op,
+            render_model::RenderDiff::SetSkyBackground {
+                background: Some(_)
+            }
+        )));
     }
 
     #[test]
@@ -2638,8 +2776,8 @@ mod tests {
     }
 
     #[test]
-    fn a_moons_texture_is_defined_once_and_held_while_it_draws() {
-        use crate::operation_diagnostics::{empty_receipt, receipt_codes};
+    fn a_moons_texture_is_defined_once_and_a_moon_released_under_draws_white() {
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
         let mut services = EngineServiceSet::new(
             parse_runtime_appearance_catalog(None).unwrap(),
             BTreeMap::from([(
@@ -2647,7 +2785,7 @@ mod tests {
                 crate::ContentBytes::from(crate::appearance::tests::RGBA_PNG),
             )]),
             None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
+            sink.clone(),
         )
         .unwrap();
         services.begin_call(binding());
@@ -2697,15 +2835,6 @@ mod tests {
             );
         };
         set(request(1, 0.0));
-        // In use, the texture is not released.
-        let mut refusal = empty_receipt();
-        assert_eq!(
-            unsafe {
-                (api.graphics.destroy_resource)(api.graphics.context, info.handle, &mut refusal)
-            },
-            0
-        );
-        assert_eq!(receipt_codes(&refusal), ["CSHARP_RENDER_RESOURCE_IN_USE"]);
         let mut call = services.finish_call().expect("moon call");
         let ops = call.take_output().frames[0].ops.clone();
         let Some(render_model::RenderDiff::SetMoon {
@@ -2742,7 +2871,67 @@ mod tests {
             moon: Some(moon), ..
         } if moon.texture.as_ref() == Some(&texture)));
 
-        // Radiance 0 clears its own slot and frees the texture.
+        // Released while the moon draws with it, the texture goes with a
+        // warning, and the release call itself publishes the moon
+        // untextured; the next update moves it untextured.
+        services.begin_call(binding());
+        let api = services.api();
+        assert_eq!(
+            unsafe {
+                (api.graphics.destroy_resource)(
+                    api.graphics.context,
+                    info.handle,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        let warnings: Vec<_> = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_RENDER_RESOURCE_IN_USE")
+            .map(|event| event.message().to_owned())
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains(&texture), "{warnings:?}");
+        let mut call = services.finish_call().expect("released");
+        let ops: Vec<_> = call
+            .take_output()
+            .frames
+            .iter()
+            .flat_map(|frame| frame.ops.clone())
+            .collect();
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, render_model::RenderDiff::SetMoon {
+                slot: 1,
+                moon: Some(moon),
+            } if moon.texture.is_none())),
+            "{ops:?}"
+        );
+        services.begin_call(binding());
+        let api = services.api();
+        assert_eq!(
+            unsafe {
+                (api.camera_view.set_moon)(
+                    api.camera_view.context,
+                    &request(1, 0.75),
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        let mut call = services.finish_call().expect("an update after the release");
+        let ops = call.take_output().frames[0].ops.clone();
+        assert!(
+            matches!(&ops[..], [render_model::RenderDiff::SetMoon {
+                moon: Some(moon), ..
+            }] if moon.texture.is_none()),
+            "{ops:?}"
+        );
+
+        // Radiance 0 clears its own slot.
         services.begin_call(binding());
         let api = services.api();
         let off = NativeMoonRequest {
@@ -2752,16 +2941,6 @@ mod tests {
         assert_eq!(
             unsafe {
                 (api.camera_view.set_moon)(api.camera_view.context, &off, std::ptr::null_mut())
-            },
-            ABI_OK
-        );
-        assert_eq!(
-            unsafe {
-                (api.graphics.destroy_resource)(
-                    api.graphics.context,
-                    info.handle,
-                    std::ptr::null_mut(),
-                )
             },
             ABI_OK
         );
@@ -3197,17 +3376,6 @@ mod tests {
             assert_eq!(set(refused, &mut refusal), 0);
             assert_eq!(receipt_codes(&refusal), ["CSHARP_STARS"]);
         }
-        // In use, the catalogue and the band are not released.
-        for resource in [stars.handle, band.handle] {
-            let mut refusal = empty_receipt();
-            assert_eq!(
-                unsafe {
-                    (api.graphics.destroy_resource)(api.graphics.context, resource, &mut refusal)
-                },
-                0
-            );
-            assert_eq!(receipt_codes(&refusal), ["CSHARP_RENDER_RESOURCE_IN_USE"]);
-        }
         let mut call = services.finish_call().expect("stars call");
         let ops = call.take_output().frames[0].ops.clone();
         let Some(render_model::RenderDiff::SetStars { stars: Some(field) }) = ops.last() else {
@@ -3223,7 +3391,38 @@ mod tests {
             .expect("catalogue resource");
         assert_eq!(render_model::unpack_star_catalogue(packed.bytes()).len(), 2);
 
-        // Catalogue 0 takes the field away and frees the resources.
+        // Released under the field, the band goes, and the release call
+        // itself publishes the stars without it; with the catalogue released
+        // too, the field goes.
+        let released = |services: &mut EngineServiceSet, resource| {
+            services.begin_call(binding());
+            let api = services.api();
+            assert_eq!(
+                unsafe {
+                    (api.graphics.destroy_resource)(
+                        api.graphics.context,
+                        resource,
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+            let mut call = services.finish_call().expect("the release");
+            let ops = call.take_output().frames[0].ops.clone();
+            ops.into_iter()
+                .rev()
+                .find_map(|op| match op {
+                    render_model::RenderDiff::SetStars { stars } => Some(stars),
+                    _ => None,
+                })
+                .expect("the field is published")
+        };
+        let field = released(&mut services, band.handle).expect("the stars draw");
+        assert_eq!(field.band, None);
+        assert_eq!(field.limiting_magnitude, 5.0);
+        assert_eq!(released(&mut services, stars.handle), None);
+
+        // Catalogue 0 takes the field away.
         services.begin_call(binding());
         let api = services.api();
         let off: NativeStarsRequest = unsafe { std::mem::zeroed() };
@@ -3233,20 +3432,7 @@ mod tests {
             },
             ABI_OK
         );
-        assert_eq!(
-            unsafe {
-                (api.graphics.destroy_resource)(
-                    api.graphics.context,
-                    stars.handle,
-                    std::ptr::null_mut(),
-                )
-            },
-            ABI_OK
-        );
-        let mut call = services.finish_call().expect("off");
-        assert!(call.take_output().frames[0]
-            .ops
-            .contains(&render_model::RenderDiff::SetStars { stars: None }));
+        services.finish_call().expect("off");
     }
 
     #[test]
@@ -3845,19 +4031,6 @@ mod tests {
             },
             ABI_OK
         );
-        // In use, the atlas is not released.
-        let mut refusal = empty_receipt();
-        assert_eq!(
-            unsafe {
-                (api.graphics.destroy_resource)(
-                    api.graphics.context,
-                    atlas_info.handle,
-                    &mut refusal,
-                )
-            },
-            0
-        );
-        assert_eq!(receipt_codes(&refusal), ["CSHARP_RENDER_RESOURCE_IN_USE"]);
         assert_eq!(
             set(decal_request(1, 0.0, 0.0), std::ptr::null_mut()),
             ABI_OK
@@ -6457,20 +6630,22 @@ mod tests {
             let mut refusal = empty_receipt();
             let status =
                 (api.graphics.destroy_appearance)(api.graphics.context, appearance, &mut refusal);
-            let appearance_codes = codes(status, &refusal);
-            let mut refusal = empty_receipt();
-            let status =
-                (api.graphics.destroy_resource)(api.graphics.context, texture.handle, &mut refusal);
-            [appearance_codes, codes(status, &refusal)]
+            codes(status, &refusal)
         };
 
         services.begin_call(binding());
+        assert_eq!(dispose(&services.api()), ["CSHARP_APPEARANCE_IN_USE"]);
+        // The sky's texture releases under it, with a warning.
+        let api = services.api();
         assert_eq!(
-            dispose(&services.api()),
-            [
-                ["CSHARP_APPEARANCE_IN_USE"],
-                ["CSHARP_RENDER_RESOURCE_IN_USE"]
-            ]
+            unsafe {
+                (api.graphics.destroy_resource)(
+                    api.graphics.context,
+                    texture.handle,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
         );
         services.finish_call().expect("refused call");
 
@@ -6479,7 +6654,7 @@ mod tests {
             .appearance
             .presentation_destroy_ghost_plate(ghost)
             .expect("the retired ghost plate is still the product's to dispose");
-        assert_eq!(dispose(&services.api()), [Vec::<String>::new(), Vec::new()]);
+        assert_eq!(dispose(&services.api()), Vec::<String>::new());
         services.finish_call().expect("shutdown call");
     }
 }

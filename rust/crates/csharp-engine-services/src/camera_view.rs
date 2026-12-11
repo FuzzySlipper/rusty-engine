@@ -129,6 +129,78 @@ impl StagedMoon {
     }
 }
 
+impl RuntimeCameraViewCall {
+    /// Republishes, as they are, the sky background, moons, star field and
+    /// decal atlas that name a caller handle released this call. Each
+    /// resolves the released texture to none, so the committed sky never
+    /// names a texture the Engine let go.
+    pub(crate) fn restage_released_textures(&mut self, released: &[u64]) {
+        if released.is_empty() {
+            return;
+        }
+        let names = |handle: u64| released.contains(&handle);
+        let state = &self.state;
+        let background = match state.background {
+            CameraBackground::Sky(id) => names(id),
+            CameraBackground::Blend { first, second, .. } => names(first) || names(second),
+            _ => false,
+        };
+        if background && self.background.is_none() {
+            self.background = Some(state.background);
+        }
+        if let Some(stars) = state.stars {
+            if (names(stars.catalogue.value) || names(stars.band.value)) && self.stars.is_none() {
+                self.stars = Some(Some(stars));
+            }
+        }
+        if let Some(atlas) = state.decal_atlas {
+            let named = [atlas.color, atlas.normals, atlas.emission]
+                .iter()
+                .any(|texture| names(texture.value));
+            if named && self.decal_atlas.is_none() {
+                self.decal_atlas = Some(Some(atlas));
+            }
+        }
+        for (slot, moon) in state.moons.iter().enumerate() {
+            let Some(request) = moon else {
+                continue;
+            };
+            if names(request.texture.value)
+                && !self.moons.iter().any(|staged| staged.slot as usize == slot)
+            {
+                self.moons.push(StagedMoon {
+                    slot: request.slot,
+                    moon: Some(moon_descriptor(request)),
+                    texture: request.texture,
+                    define: false,
+                });
+            }
+        }
+    }
+}
+
+/// The moon a request draws, without its texture, which resolves when the
+/// call finishes.
+fn moon_descriptor(request: &NativeMoonRequest) -> render_model::MoonDescriptor {
+    render_model::MoonDescriptor {
+        direction: [
+            request.direction.x,
+            request.direction.y,
+            request.direction.z,
+        ],
+        radius_degrees: request.radius_degrees,
+        color: [request.color.x, request.color.y, request.color.z],
+        radiance: request.radiance,
+        phase: request.phase.clamp(0.0, 1.0),
+        earthshine: request.earthshine.clamp(0.0, 1.0),
+        halo: request.halo,
+        light_intensity: request.light_intensity,
+        texture: None,
+        uv_min: [request.uv_min.x, request.uv_min.y],
+        uv_max: [request.uv_max.x, request.uv_max.y],
+    }
+}
+
 pub(crate) struct RuntimeCameraViewCall {
     state: CameraState,
     /// Whether a camera change this call publishes the composition.
@@ -422,8 +494,6 @@ impl RuntimeCameraViewBridge {
         Ok(())
     }
 
-    /// Appearance resource release must observe a sky selected earlier in the
-    /// same product callback as well as the committed retained selection.
     /// A live camera as the call leaves it, as realizers are given it.
     pub(crate) fn renderer_camera(&self, camera: u64) -> Option<RendererCompositionCamera> {
         let state = self
@@ -435,6 +505,9 @@ impl RuntimeCameraViewBridge {
         Some(composition_camera(String::new(), entry))
     }
 
+    /// Whether the sky, a moon, the star field or the decal atlas, as staged
+    /// in this call or retained, names `resource`, so its release warns and
+    /// republishes what named it.
     pub(crate) fn uses_sky_texture(&self, resource: u64) -> bool {
         let state = self
             .staged
@@ -1079,23 +1152,7 @@ impl RuntimeCameraViewBridge {
     }
 
     fn set_moon(&mut self, request: NativeMoonRequest) -> Result<(), CsharpEngineServicesError> {
-        let moon = render_model::MoonDescriptor {
-            direction: [
-                request.direction.x,
-                request.direction.y,
-                request.direction.z,
-            ],
-            radius_degrees: request.radius_degrees,
-            color: [request.color.x, request.color.y, request.color.z],
-            radiance: request.radiance,
-            phase: request.phase.clamp(0.0, 1.0),
-            earthshine: request.earthshine.clamp(0.0, 1.0),
-            halo: request.halo,
-            light_intensity: request.light_intensity,
-            texture: None,
-            uv_min: [request.uv_min.x, request.uv_min.y],
-            uv_max: [request.uv_max.x, request.uv_max.y],
-        };
+        let moon = moon_descriptor(&request);
         let slot = request.slot as usize;
         if slot >= render_model::MOON_SLOTS {
             return Err(CsharpEngineServicesError::new(
@@ -2200,13 +2257,15 @@ pub(crate) fn environment_frame(
     }
     if let Some(request) = call.stars {
         let stars = match request {
-            Some(request) => {
-                let (band, stars) = appearance.star_field(request)?;
-                if let Some(texture) = band {
-                    operations.push(RenderDiff::DefineTexture { texture });
+            Some(request) => match appearance.star_field(request)? {
+                Some((band, stars)) => {
+                    if let Some(texture) = band {
+                        operations.push(RenderDiff::DefineTexture { texture });
+                    }
+                    Some(stars)
                 }
-                Some(stars)
-            }
+                None => None,
+            },
             None => None,
         };
         operations.push(RenderDiff::SetStars { stars });
@@ -2264,15 +2323,17 @@ pub(crate) fn environment_frame(
     }
     if let Some(request) = call.decal_atlas {
         let atlas = match request {
-            Some(request) => {
-                let (textures, atlas) = appearance.decal_atlas(request)?;
-                operations.extend(
-                    textures
-                        .into_iter()
-                        .map(|texture| RenderDiff::DefineTexture { texture }),
-                );
-                Some(atlas)
-            }
+            Some(request) => match appearance.decal_atlas(request)? {
+                Some((textures, atlas)) => {
+                    operations.extend(
+                        textures
+                            .into_iter()
+                            .map(|texture| RenderDiff::DefineTexture { texture }),
+                    );
+                    Some(atlas)
+                }
+                None => None,
+            },
             None => None,
         };
         operations.push(RenderDiff::SetDecalAtlas { atlas });
@@ -2314,17 +2375,23 @@ fn background_operations(
     appearance: &RuntimeAppearanceCall,
     operations: &mut Vec<RenderDiff>,
 ) -> Result<(), CsharpEngineServicesError> {
+    // A panorama released under the sky resolves to none: a blend shows
+    // the one left, and with neither the default sky draws.
+    let panorama = |texture: render_model::TextureDescriptor, operations: &mut Vec<RenderDiff>| {
+        let identity = texture.id.clone();
+        operations.push(RenderDiff::DefineTexture { texture });
+        identity
+    };
     match change {
         CameraBackground::Sky(handle) => {
-            let texture = appearance.texture_descriptor(handle)?;
-            let identity = texture.id.clone();
-            operations.push(RenderDiff::DefineTexture { texture });
-            operations.push(RenderDiff::SetSkyBackground {
-                background: Some(SkyBackgroundDescriptor {
-                    texture: identity,
-                    blend: None,
-                }),
-            });
+            let background =
+                appearance
+                    .texture_descriptor(handle)?
+                    .map(|texture| SkyBackgroundDescriptor {
+                        texture: panorama(texture, operations),
+                        blend: None,
+                    });
+            operations.push(RenderDiff::SetSkyBackground { background });
         }
         CameraBackground::Blend {
             first,
@@ -2333,18 +2400,21 @@ fn background_operations(
         } => {
             let first = appearance.texture_descriptor(first)?;
             let second = appearance.texture_descriptor(second)?;
-            let background = SkyBackgroundDescriptor {
-                texture: first.id.clone(),
-                blend: Some(render_model::SkyBackgroundBlend {
-                    texture: second.id.clone(),
-                    amount,
+            let background = match (first, second) {
+                (Some(first), Some(second)) => Some(SkyBackgroundDescriptor {
+                    texture: panorama(first, operations),
+                    blend: Some(render_model::SkyBackgroundBlend {
+                        texture: panorama(second, operations),
+                        amount,
+                    }),
                 }),
+                (Some(left), None) | (None, Some(left)) => Some(SkyBackgroundDescriptor {
+                    texture: panorama(left, operations),
+                    blend: None,
+                }),
+                (None, None) => None,
             };
-            operations.push(RenderDiff::DefineTexture { texture: first });
-            operations.push(RenderDiff::DefineTexture { texture: second });
-            operations.push(RenderDiff::SetSkyBackground {
-                background: Some(background),
-            });
+            operations.push(RenderDiff::SetSkyBackground { background });
         }
         CameraBackground::Color(color) => operations.push(RenderDiff::SetBackgroundColor { color }),
         CameraBackground::Default => {

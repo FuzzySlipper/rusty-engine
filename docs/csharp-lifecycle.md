@@ -460,11 +460,12 @@ remain:
   refuse, a sprite playback stops advancing, and a scatter draws nothing
   for it;
 - an audio clip's retained voices keep playing, and updates still move them
-  and set their levels; playing the clip anew refuses.
+  and set their levels; playing the clip anew refuses;
+- a sky panorama, moon, star or decal atlas texture goes from the sky in the
+  call that releases it, even while something else still holds it.
 
-Releasing an animation instance a controller drives, an appearance the
-published scene shows, or a texture the sky uses is still refused with its
-`*_IN_USE` code.
+Releasing an animation instance a controller drives, or an appearance the
+published scene shows, is still refused with its `*_IN_USE` code.
 
 Changing an appearance in place, such as its
 materials or sprite frame, updates the objects showing it without republishing

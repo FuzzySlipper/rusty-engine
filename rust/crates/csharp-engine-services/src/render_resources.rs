@@ -788,6 +788,16 @@ impl RenderResourceRegistry {
             .get(&usize::try_from(handle.checked_sub(1)?).ok()?)
     }
 
+    /// A live resource the caller still owns: the camera view's sky names
+    /// resources by the caller's handles, and drops one the caller released
+    /// even while an Engine holder keeps it alive.
+    pub(crate) fn caller_owned(&self, handle: u64) -> Option<&CsharpRenderResource> {
+        self.open_counts
+            .contains_key(&handle)
+            .then(|| self.get(handle))
+            .flatten()
+    }
+
     /// The live resource with this asset identity.
     pub(crate) fn by_asset_identity(&self, identity: &str) -> Option<&CsharpRenderResource> {
         self.get(*self.identities.get(identity)?)

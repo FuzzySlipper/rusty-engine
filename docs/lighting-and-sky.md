@@ -1484,9 +1484,14 @@ presentation state like the rest of the camera view.
 
 `SetSkyBackground(texture)` selects a single panorama;
 `SetBackgroundColor` selects an opaque clear color; `ClearSkyBackground` returns
-to the Engine default. Selecting one replaces the other. Both selected blend
-textures stay live until the selection changes; clear the sky before releasing
-them. The Engine owns GPU lifetime and panorama orientation.
+to the Engine default. Selecting one replaces the other. A panorama released
+while selected goes, with a `CSHARP_RENDER_RESOURCE_IN_USE` warning: the call
+that releases it republishes the sky without it, a blend showing the panorama
+left and a sky with none the Engine default, even while a material or atlas
+still holds the texture. A moon's, the star field's and the decal
+atlas's textures release the same way: the moon draws white, the stars lose
+their band or, without their catalogue, go, and the decals lose their normals
+or emission or, without their colour, go. The Engine owns GPU lifetime and panorama orientation.
 
 ## The moon
 
