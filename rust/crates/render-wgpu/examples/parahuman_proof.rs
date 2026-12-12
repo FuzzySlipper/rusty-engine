@@ -231,7 +231,7 @@ fn decode_png_rgba(path: &Path) -> Option<(Vec<u8>, usize, usize)> {
         png::ColorType::Rgba => bytes.to_vec(),
         png::ColorType::Rgb => {
             let mut out = Vec::with_capacity(w * h * 4);
-            for rgb in bytes.chunks_exact(3) {
+            for rgb in bytes.as_chunks::<3>().0 {
                 out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
             out
@@ -246,7 +246,7 @@ fn compose_2x2(tiles: [&[u8]; 4], tile: usize) -> (Vec<u8>, u32, u32) {
     let w = tile * 2 + gap;
     let h = tile * 2 + gap;
     let mut out = vec![0u8; w * h * 4];
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[28, 32, 38, 255]);
     }
     blit(&mut out, w, tiles[0], tile, tile, 0, 0);
@@ -268,7 +268,7 @@ fn compose_side_by_side(
     let h = lh.max(rh);
     let w = lw + gap + rw;
     let mut out = vec![0u8; w * h * 4];
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[240, 180, 40, 255]);
     }
     blit(&mut out, w, left, lw, lh, 0, 0);
