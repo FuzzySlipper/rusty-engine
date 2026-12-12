@@ -15,6 +15,8 @@ use super::easing::Easing;
 const TAU: f32 = std::f32::consts::TAU;
 const IDENTITY_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const ONE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// The most iterations whose markers one advance crosses.
+pub const MAX_CROSSED_ITERATIONS: u32 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TweenChannel {
@@ -104,13 +106,19 @@ impl TweenSegment {
                 if self.channel == TweenChannel::Translation {
                     let height = 4.0 * p * (1.0 - p);
                     for axis in 0..3 {
-                        value[axis] += arc[axis] * height;
+                        // In f64: a finite value plus its arc can pass f32.
+                        value[axis] = narrow(
+                            f64::from(value[axis]) + f64::from(arc[axis]) * f64::from(height),
+                        );
                     }
                 }
                 value
             }
             TweenShape::Punch { frequency } => {
-                let swing = (TAU * frequency * p).sin() * (1.0 - eased);
+                // In f64: in f32, `TAU * frequency` is infinite past ~5.4e37
+                // and its sine (or `inf * 0` at the start) NaN.
+                let turns = f64::from(TAU) * f64::from(frequency) * f64::from(p);
+                let swing = turns.sin() as f32 * (1.0 - eased);
                 if rotation {
                     rotate_toward(self.from, self.to, swing)
                 } else {
@@ -119,13 +127,20 @@ impl TweenSegment {
             }
             TweenShape::Shake { frequency, seed } => {
                 let fade = 1.0 - eased;
-                let at = (local_seconds - self.start_seconds).max(0.0) * frequency;
+                // In f64: in f32 a large finite time or frequency overflows
+                // to infinity (or `inf * 0`), and noise of that is NaN.
+                let at = (f64::from(local_seconds) - f64::from(self.start_seconds)).max(0.0)
+                    * f64::from(frequency);
                 if rotation {
                     return rotate_toward(self.from, self.to, noise(seed, 0, at) * fade);
                 }
+                // In f64, as `lerp`: in f32 `to - from` of finite values
+                // overflows (and is NaN at the end, where `fade` is 0).
+                let fade = f64::from(fade);
                 std::array::from_fn(|axis| {
-                    self.from[axis]
-                        + (self.to[axis] - self.from[axis]) * noise(seed, axis as u32, at) * fade
+                    let from = f64::from(self.from[axis]);
+                    let reach = f64::from(self.to[axis]) - from;
+                    narrow(from + reach * f64::from(noise(seed, axis as u32, at)) * fade)
                 })
             }
             TweenShape::Spline { before, after } => {
@@ -153,13 +168,16 @@ pub enum TweenRepeat {
 }
 
 /// What a timeline's checks found. A start, duration or value that is not
-/// finite is refused: it samples a NaN or infinite offset into the object's
-/// retained transform or colour, written again every call while the tween
-/// plays. The rest is taken and only perceived (`TweenDefinition::new`).
+/// finite, or a finite start and duration that end at +infinity, is
+/// refused: it samples a NaN or infinite offset into the object's retained
+/// transform or colour, written again every call while the tween plays.
+/// The rest is taken and only perceived (`TweenDefinition::new`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TweenDefinitionError {
-    /// A start or duration is not finite (refused) or is negative (taken:
-    /// a negative duration steps, a negative start began before 0).
+    /// A start or duration is not finite, or together they end at
+    /// +infinity (refused); or a start or duration is negative (taken: a
+    /// negative duration steps, a negative start began before 0, and an end
+    /// at -infinity lies before 0).
     InvalidTime { segment: usize },
     /// A value is not finite (refused), or a rotation has no length (taken
     /// as no rotation).
@@ -182,8 +200,9 @@ pub struct TweenDefinition {
 impl TweenDefinition {
     /// Rotations are normalized; one with no length is no rotation.
     /// Markers after the iteration end never fire. Refused where a start,
-    /// duration or value is not finite; otherwise the timeline and the first
-    /// thing perceived and taken as given, to warn of.
+    /// duration or value is not finite, or a start and duration end at
+    /// +infinity; otherwise the timeline and the first thing perceived and
+    /// taken as given, to warn of.
     pub fn new(
         mut segments: Vec<TweenSegment>,
         markers: Vec<TweenMarker>,
@@ -193,7 +212,12 @@ impl TweenDefinition {
         let mut perceived = None;
         for (index, segment) in segments.iter_mut().enumerate() {
             let times = [segment.start_seconds, segment.duration_seconds];
-            if !times.iter().all(|value| value.is_finite()) {
+            // A finite start and duration can overflow to an end at
+            // +infinity: an infinite iteration samples NaN offsets. (An end
+            // at -infinity lies before 0 and is drawn as before.)
+            if !times.iter().all(|value| value.is_finite())
+                || segment.end_seconds() == f32::INFINITY
+            {
                 return Err(TweenDefinitionError::InvalidTime { segment: index });
             }
             if times.iter().any(|value| *value < 0.0) {
@@ -302,7 +326,11 @@ impl TweenDefinition {
             Some(count) if elapsed >= length * f64::from(count) => (count - 1, length),
             _ => {
                 let iteration = (elapsed.max(0.0) / length).floor();
-                (iteration as u32, elapsed - iteration * length)
+                // Far into a timeline that plays forever, rounding puts this
+                // outside the iteration, past `f32::MAX` (infinite as f32,
+                // a NaN shake) once elapsed is near 1e54.
+                let local = (elapsed - iteration * length).clamp(0.0, length);
+                (iteration as u32, local)
             }
         };
         let local = local as f32;
@@ -347,36 +375,59 @@ impl TweenDefinition {
     /// as `(marker_id, iteration)` in time order. A marker at 0 is crossed
     /// by the first advance. A yoyo's reversed iterations cross their markers
     /// in reverse, and a marker where playback turns is crossed once, by the
-    /// iteration that reaches it.
-    pub fn crossings(&self, from: f64, to: f64, crossed: &mut Vec<(u64, u32)>) {
+    /// iteration that reaches it. One advance crosses the markers of at most
+    /// its last `MAX_CROSSED_ITERATIONS` iterations; true when that left
+    /// earlier iterations' markers uncrossed.
+    pub fn crossings(&self, from: f64, to: f64, crossed: &mut Vec<(u64, u32)>) -> bool {
         let length = f64::from(self.iteration_seconds);
         if self.markers.is_empty() || to <= from || length <= 0.0 {
-            return;
+            return false;
         }
         let last = self.iterations().map_or(u32::MAX, |count| count - 1);
-        let first_iteration = (from / length).floor() as u32;
         let last_iteration = ((to / length).floor() as u32).min(last);
+        // A tiny iteration repeating forever would otherwise visit and push
+        // up to `u32::MAX` iterations' markers in one advance: a hang or OOM.
+        let reached = (from / length).floor() as u32;
+        let first_iteration =
+            reached.max(last_iteration.saturating_sub(MAX_CROSSED_ITERATIONS - 1));
+        // Where in the advance a marker is crossed in an iteration, if it is.
+        let crossing = |iteration: u32, marker: &TweenMarker| {
+            let time = f64::from(marker.time_seconds);
+            if time > length {
+                return None;
+            }
+            let reversed = self.yoyo && iteration % 2 == 1;
+            let into = if reversed { length - time } else { time };
+            // The previous iteration ended on this point.
+            if self.yoyo && iteration > 0 && into == 0.0 {
+                return None;
+            }
+            let at = f64::from(iteration) * length + into;
+            ((at > from || (at == 0.0 && from == 0.0)) && at <= to).then_some(at)
+        };
         let mut found = Vec::new();
         for iteration in first_iteration..=last_iteration {
             for marker in &self.markers {
-                let time = f64::from(marker.time_seconds);
-                if time > length {
-                    continue;
-                }
-                let reversed = self.yoyo && iteration % 2 == 1;
-                let into = if reversed { length - time } else { time };
-                // The previous iteration ended on this point.
-                if self.yoyo && iteration > 0 && into == 0.0 {
-                    continue;
-                }
-                let at = f64::from(iteration) * length + into;
-                if (at > from || (at == 0.0 && from == 0.0)) && at <= to {
+                if let Some(at) = crossing(iteration, marker) {
                     found.push((at, marker.marker_id, iteration));
                 }
             }
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         crossed.extend(found.into_iter().map(|(_, id, iteration)| (id, iteration)));
+        // Whether a skipped iteration would have crossed a marker, from at
+        // most five of them. Each lies wholly inside the advance but the
+        // first, so a marker within its iteration crosses alike in every
+        // one of a parity; one at a negative time crosses in a run of each
+        // parity's iterations that reaches the last skipped (forward) or the
+        // first after `reached` (a yoyo's reversed ones).
+        let early = reached..first_iteration.min(reached.saturating_add(3));
+        let late = first_iteration.saturating_sub(2).max(reached)..first_iteration;
+        early.chain(late).any(|iteration| {
+            self.markers
+                .iter()
+                .any(|marker| crossing(iteration, marker).is_some())
+        })
     }
 }
 
@@ -398,31 +449,34 @@ impl TweenOffset {
         tint: ONE,
     };
 
-    /// This offset followed by `next`.
+    /// This offset followed by `next`. Sums and products in f64, held at
+    /// the largest finite f32 (as `apply`, `tint` and `between`): in f32 they
+    /// overflow on finite extremes, an infinite offset in the object's
+    /// transform, colour and retained state.
     pub fn then(&self, next: &Self) -> Self {
         Self {
             translation: std::array::from_fn(|axis| {
-                self.translation[axis] + next.translation[axis]
+                sum(self.translation[axis], next.translation[axis])
             }),
             rotation: quat_mul(self.rotation, next.rotation),
-            scale: std::array::from_fn(|axis| self.scale[axis] * next.scale[axis]),
-            tint: std::array::from_fn(|axis| self.tint[axis] * next.tint[axis]),
+            scale: std::array::from_fn(|axis| product(self.scale[axis], next.scale[axis])),
+            tint: std::array::from_fn(|axis| product(self.tint[axis], next.tint[axis])),
         }
     }
 
     pub fn apply(&self, published: &Transform) -> Transform {
         Transform {
             translation: std::array::from_fn(|axis| {
-                published.translation[axis] + self.translation[axis]
+                sum(published.translation[axis], self.translation[axis])
             }),
             rotation: normalize(quat_mul(published.rotation, self.rotation))
                 .unwrap_or(published.rotation),
-            scale: std::array::from_fn(|axis| published.scale[axis] * self.scale[axis]),
+            scale: std::array::from_fn(|axis| product(published.scale[axis], self.scale[axis])),
         }
     }
 
     pub fn tint(&self, color: [f32; 4]) -> [f32; 4] {
-        std::array::from_fn(|channel| color[channel] * self.tint[channel])
+        std::array::from_fn(|channel| product(color[channel], self.tint[channel]))
     }
 
     /// The offset that shows `presented` over `published`. A zero published
@@ -430,7 +484,7 @@ impl TweenOffset {
     pub fn between(presented: &Transform, published: &Transform, tint: [f32; 4]) -> Self {
         Self {
             translation: std::array::from_fn(|axis| {
-                presented.translation[axis] - published.translation[axis]
+                sum(presented.translation[axis], -published.translation[axis])
             }),
             rotation: normalize(quat_mul(
                 quat_conjugate(published.rotation),
@@ -441,7 +495,7 @@ impl TweenOffset {
                 if published.scale[axis] == 0.0 {
                     1.0
                 } else {
-                    presented.scale[axis] / published.scale[axis]
+                    narrow(f64::from(presented.scale[axis]) / f64::from(published.scale[axis]))
                 }
             }),
             tint,
@@ -473,18 +527,43 @@ impl TweenOffset {
     }
 }
 
-fn lerp(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
-    std::array::from_fn(|index| from[index] + (to[index] - from[index]) * t)
+/// An f64 sample back in f32, past whose range it holds at the largest
+/// finite value rather than turning infinite.
+fn narrow(value: f64) -> f32 {
+    value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
 }
 
+fn sum(a: f32, b: f32) -> f32 {
+    narrow(f64::from(a) + f64::from(b))
+}
+
+fn product(a: f32, b: f32) -> f32 {
+    narrow(f64::from(a) * f64::from(b))
+}
+
+/// In f64: in f32, `to - from` of finite values overflows (-3e38 to 3e38),
+/// infinite, and NaN at `t` 0.
+fn lerp(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
+    let t = f64::from(t);
+    std::array::from_fn(|index| {
+        let from = f64::from(from[index]);
+        narrow(from + (f64::from(to[index]) - from) * t)
+    })
+}
+
+/// In f64, as `lerp`: its weighted sums of finite points overflow f32.
 fn catmull_rom(p0: [f32; 4], p1: [f32; 4], p2: [f32; 4], p3: [f32; 4], t: f32) -> [f32; 4] {
+    let t = f64::from(t);
     let t2 = t * t;
     let t3 = t2 * t;
     std::array::from_fn(|index| {
-        0.5 * (2.0 * p1[index]
-            + (p2[index] - p0[index]) * t
-            + (2.0 * p0[index] - 5.0 * p1[index] + 4.0 * p2[index] - p3[index]) * t2
-            + (3.0 * p1[index] - p0[index] - 3.0 * p2[index] + p3[index]) * t3)
+        let [p0, p1, p2, p3] = [p0, p1, p2, p3].map(|point| f64::from(point[index]));
+        narrow(
+            0.5 * (2.0 * p1
+                + (p2 - p0) * t
+                + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3),
+        )
     })
 }
 
@@ -530,9 +609,9 @@ fn rotate_toward(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
 }
 
 /// Smooth value noise in `[-1, 1]` along `at`, one stream per seed and axis.
-fn noise(seed: u32, axis: u32, at: f32) -> f32 {
+fn noise(seed: u32, axis: u32, at: f64) -> f32 {
     let lattice = at.floor();
-    let fraction = at - lattice;
+    let fraction = (at - lattice) as f32;
     let smooth = fraction * fraction * (3.0 - 2.0 * fraction);
     let value = |index: i64| {
         let mut hash = (u64::from(seed) << 32 | u64::from(axis))
@@ -546,7 +625,9 @@ fn noise(seed: u32, axis: u32, at: f32) -> f32 {
     };
     let index = lattice as i64;
     let a = value(index);
-    a + (value(index + 1) - a) * smooth
+    // Wraps: `lattice` saturates to `i64::MAX` past ~9.2e18, and `+ 1`
+    // would overflow (a debug panic).
+    a + (value(index.wrapping_add(1)) - a) * smooth
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -562,6 +643,15 @@ pub enum TweenState {
     Playing,
     Paused,
     Completed,
+}
+
+/// What one advance did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TweenAdvance {
+    pub completed: bool,
+    /// It crossed more than `MAX_CROSSED_ITERATIONS` iterations, and a
+    /// marker an earlier one would have crossed was not.
+    pub markers_dropped: bool,
 }
 
 /// One playing tween: its timeline, clock and position.
@@ -611,9 +701,9 @@ impl TweenPlayback {
         world_seconds: f64,
         realtime_seconds: f64,
         crossed: &mut Vec<(u64, u32)>,
-    ) -> bool {
+    ) -> TweenAdvance {
         if self.state != TweenState::Playing {
-            return false;
+            return TweenAdvance::default();
         }
         let seconds = match self.clock {
             TweenClock::World => world_seconds,
@@ -624,14 +714,18 @@ impl TweenPlayback {
         if let Some(total) = total {
             next = next.min(total);
         }
-        self.definition
+        let markers_dropped = self
+            .definition
             .crossings(self.elapsed_seconds, next, crossed);
         self.elapsed_seconds = next;
-        if total.is_some_and(|total| next >= total) {
+        let completed = total.is_some_and(|total| next >= total);
+        if completed {
             self.state = TweenState::Completed;
-            return true;
         }
-        false
+        TweenAdvance {
+            completed,
+            markers_dropped,
+        }
     }
 
     pub fn pause(&mut self) {

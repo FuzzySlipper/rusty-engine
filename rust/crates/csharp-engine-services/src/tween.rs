@@ -123,14 +123,15 @@ impl TweenTime {
 /// Advances every playing tween by `admitted_seconds` of steps plus the
 /// clock's change in owed world time, and its host seconds. An update
 /// reports the events raised since the last; a call without one keeps its
-/// events for the next.
+/// events for the next. True when a tween crossed more iterations than one
+/// advance reports the markers of (`MAX_CROSSED_ITERATIONS`).
 pub(crate) fn advance(
     state: &mut crate::appearance::RuntimeAppearanceState,
     owed: &mut f64,
     admitted_seconds: f64,
     clock: TweenTime,
     update: bool,
-) {
+) -> bool {
     // The owed time is followed whether or not tweens play, so one started
     // between steps counts from where it started.
     let owed_before = *owed;
@@ -140,7 +141,7 @@ pub(crate) fn advance(
     // Read first: a call with no tweens does not write the shared state.
     let idle = &state.tweens;
     if idle.tweens.is_empty() && idle.pending_events.is_empty() && idle.events.is_empty() {
-        return;
+        return false;
     }
     let tweens = &mut state.tweens;
     if update {
@@ -151,12 +152,15 @@ pub(crate) fn advance(
     let realtime_seconds = clock.host_seconds;
     let mut crossed = Vec::new();
     let mut raised = Vec::new();
+    let mut dropped = false;
     for (handle, tween) in &mut tweens.tweens {
         let before = tween.playback.elapsed_seconds();
         crossed.clear();
-        let completed = tween
+        let advanced = tween
             .playback
             .advance(world_seconds, realtime_seconds, &mut crossed);
+        let completed = advanced.completed;
+        dropped |= advanced.markers_dropped;
         for &(marker_id, iteration) in &crossed {
             raised.push(NativeTweenEvent {
                 tween: NativeTweenHandle { value: *handle },
@@ -178,6 +182,7 @@ pub(crate) fn advance(
     } else {
         tweens.pending_events.extend(raised);
     }
+    dropped
 }
 
 /// Whether any tween plays, so a host observation without an update still
@@ -612,9 +617,7 @@ fn definition(
 /// Seconds after a tween's start, and the negative time perceived. One
 /// that is not finite is refused: a seek stores NaN as it is, and a tween
 /// that plays forever sought to infinity shows NaN, a NaN transform held
-/// while it plays. (A finite time so far into a tween that plays forever
-/// that its place in the iteration overflows `f32` still shows NaN on a
-/// shake; that is not guarded.) A negative time is sought to the start.
+/// while it plays. A negative time is sought to the start.
 fn elapsed_seconds(seconds: f64) -> Result<(f64, Option<f64>), CsharpEngineServicesError> {
     if !seconds.is_finite() {
         return Err(tween_error(

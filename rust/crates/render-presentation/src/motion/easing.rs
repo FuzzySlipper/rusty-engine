@@ -77,11 +77,10 @@ impl Easing {
                 let count = count.max(1) as f32;
                 (t * count).floor() / count
             }
-            Self::Spring { stiffness, damping } => spring(
-                stiffness,
-                damping,
-                t * spring_settle_seconds(stiffness, damping),
-            ),
+            Self::Spring { stiffness, damping } => {
+                let (omega, zeta) = spring_parameters(stiffness, damping);
+                spring(omega, zeta, f64::from(t) * settle_seconds(omega, zeta)) as f32
+            }
         }
     }
 }
@@ -175,29 +174,38 @@ fn cubic_bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
 }
 
 /// Seconds a unit-mass spring with this stiffness and damping takes to come
-/// within 0.1% of its target. Non-positive values fall back to a stiff,
-/// critically damped spring.
+/// within 0.1% of its target, held at the largest finite f32. Non-positive
+/// values fall back to a stiff, critically damped spring.
 pub fn spring_settle_seconds(stiffness: f32, damping: f32) -> f32 {
-    const BISECTION_STEPS: usize = 40;
     let (omega, zeta) = spring_parameters(stiffness, damping);
+    settle_seconds(omega, zeta).min(f64::from(f32::MAX)) as f32
+}
+
+// The spring is solved in f64: in f32, finite parameters far apart (stiffness
+// 1 with damping 1e20, or stiffness 1e-40 with damping 1) overflow `ζ²` or
+// the settle time to infinity and sample NaN for every progress in (0, 1).
+
+fn settle_seconds(omega: f64, zeta: f64) -> f64 {
+    const BISECTION_STEPS: usize = 40;
+    let residual = f64::from(SPRING_SETTLE_RESIDUAL);
     // Up to critical damping |1 - x(t)| <= e^(-ζωt)(1 + ζωt), which is exact
     // at ζ = 1; an overdamped spring's own distance decreases monotonically.
-    let remaining = |t: f32| {
+    let remaining = |t: f64| {
         if zeta <= 1.0 {
             let decay = zeta * omega * t;
             (-decay).exp() * (1.0 + decay)
         } else {
-            1.0 - spring(stiffness, damping, t)
+            1.0 - spring(omega, zeta, t)
         }
     };
     let mut high = 1.0 / omega;
-    while remaining(high) > SPRING_SETTLE_RESIDUAL {
+    while remaining(high) > residual {
         high *= 2.0;
     }
     let mut low = 0.0;
     for _ in 0..BISECTION_STEPS {
         let middle = 0.5 * (low + high);
-        if remaining(middle) > SPRING_SETTLE_RESIDUAL {
+        if remaining(middle) > residual {
             low = middle;
         } else {
             high = middle;
@@ -206,23 +214,26 @@ pub fn spring_settle_seconds(stiffness: f32, damping: f32) -> f32 {
     high
 }
 
-fn spring_parameters(stiffness: f32, damping: f32) -> (f32, f32) {
-    const FALLBACK_STIFFNESS: f32 = 200.0;
+/// The natural frequency ω and damping ratio ζ.
+fn spring_parameters(stiffness: f32, damping: f32) -> (f64, f64) {
+    const FALLBACK_STIFFNESS: f64 = 200.0;
     let stiffness = if stiffness > 0.0 {
-        stiffness
+        f64::from(stiffness)
     } else {
         FALLBACK_STIFFNESS
     };
     let omega = stiffness.sqrt();
-    let damping = if damping > 0.0 { damping } else { 2.0 * omega };
+    let damping = if damping > 0.0 {
+        f64::from(damping)
+    } else {
+        2.0 * omega
+    };
     (omega, damping / (2.0 * omega))
 }
 
-/// Position at `seconds` of a unit-mass spring released at rest from 0
+/// Position at `t` seconds of a unit-mass spring released at rest from 0
 /// toward 1.
-fn spring(stiffness: f32, damping: f32, seconds: f32) -> f32 {
-    let (omega, zeta) = spring_parameters(stiffness, damping);
-    let t = seconds;
+fn spring(omega: f64, zeta: f64, t: f64) -> f64 {
     let offset = if zeta < 1.0 {
         let damped = omega * (1.0 - zeta * zeta).sqrt();
         (-zeta * omega * t).exp()
@@ -232,7 +243,8 @@ fn spring(stiffness: f32, damping: f32, seconds: f32) -> f32 {
     } else {
         let root = (zeta * zeta - 1.0).sqrt();
         let fast = -omega * (zeta + root);
-        let slow = -omega * (zeta - root);
+        // ζ - root, which cancels to 0 for a large ζ, is 1 / (ζ + root).
+        let slow = -omega / (zeta + root);
         (fast * (slow * t).exp() - slow * (fast * t).exp()) / (fast - slow)
     };
     1.0 - offset

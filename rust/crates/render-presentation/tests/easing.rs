@@ -239,3 +239,18 @@ fn springs_settle_by_their_reported_time_and_underdamped_ones_overshoot() {
     assert!(spring_settle_seconds(400.0, 40.0) < spring_settle_seconds(100.0, 20.0));
     assert!(spring_settle_seconds(0.0, -1.0).is_finite());
 }
+
+#[test]
+fn springs_of_finite_parameters_far_apart_sample_finite() {
+    // In f32, ζ² (stiffness 1, damping 1e20) or the settle time (stiffness
+    // 1e-40, damping 1; damping 1e-40) overflowed: NaN for every progress
+    // between 0 and 1.
+    for (stiffness, damping) in [(1.0, 1.0e20), (1.0e-40, 1.0), (1.0, 1.0e-40), (3.0e38, 1.0)] {
+        let curve = Easing::Spring { stiffness, damping };
+        for step in 1..10 {
+            let value = curve.sample(step as f32 / 10.0);
+            assert!(value.is_finite(), "{curve:?} at {step}: {value}");
+        }
+        assert!(spring_settle_seconds(stiffness, damping).is_finite());
+    }
+}

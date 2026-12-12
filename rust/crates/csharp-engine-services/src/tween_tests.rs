@@ -958,3 +958,52 @@ fn a_tint_on_an_object_with_no_colour_plays_as_given_and_is_warned_of_once() {
         .collect::<Vec<_>>();
     assert_eq!(codes, ["CSHARP_TWEEN_TINT"]);
 }
+
+#[test]
+fn markers_past_the_iterations_one_advance_reports_are_warned_of_once() {
+    let (mut bridge, _) = published_cube();
+    let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+        .expect("diagnostics sink");
+    bridge.bind_diagnostics_sink(sink.clone());
+    bridge.begin_call();
+    // A microsecond iteration repeating forever crosses ~250 000 iterations
+    // in a quarter-second step.
+    let blink = NativeTweenSegment {
+        duration_seconds: 1.0e-6,
+        ..hop()
+    };
+    let marker = NativeTweenMarker {
+        marker_id: 5,
+        time_seconds: 0.0,
+    };
+    bridge
+        .tween_start(&NativeTweenStartRequest {
+            forever: true,
+            ..request(
+                &[blink],
+                &[marker],
+                NativeTweenClock::World,
+                NativeTweenStart::Replace,
+            )
+        })
+        .unwrap();
+    bridge.end_call();
+    let warned = |sink: &runtime_diagnostics::RuntimeDiagnosticsSink| {
+        sink.snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_TWEEN_DEFINITION")
+            .count()
+    };
+    assert_eq!(warned(&sink), 0);
+    for _ in 0..2 {
+        bridge.begin_update_call(update(1, STEP_SECONDS));
+        let markers = events(&mut bridge);
+        assert_eq!(
+            markers.len(),
+            render_presentation::MAX_CROSSED_ITERATIONS as usize
+        );
+        bridge.end_call();
+    }
+    assert_eq!(warned(&sink), 1, "warned once, when the bound bit");
+}

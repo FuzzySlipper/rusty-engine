@@ -77,7 +77,10 @@ published object or starts anything.
 `Yoyo` plays every second iteration backwards. A marker is reported each
 iteration the timeline passes its time, backwards ones included, so it fires
 when the pose passes it; a marker where a yoyo turns is reported once. A
-marker at 0 is reported by the first update.
+marker at 0 is reported by the first update. Each advance (every update,
+and every call that moves tweens between updates) crosses the markers of at
+most its last 1024 iterations, and warns once (`CSHARP_TWEEN_DEFINITION`)
+when an earlier one's marker goes unreported.
 
 `Tweens` builds common timelines: `HopFrom`, `Breathe`, `PunchScale`,
 `Shake`, `Flash` and `FadeIn`. Each returns an ordinary request for `with`
@@ -122,14 +125,15 @@ changes. `TweenSegment` has `Move`, `Hop`, `Rotate`, `Scale`, `Tint`,
   iteration. An ended tween, or a handle never started, reads as `Ended`
   and needs no release.
 - `Start`, `Sample` and a seek refuse a start, duration, value or elapsed
-  time that is not finite (`CSHARP_TWEEN_DEFINITION`): it would show a NaN
-  or infinite pose. The rest is played as given and warned of once per code
-  in the runtime diagnostics: a negative start or duration (the segment
-  began before 0, or steps), a rotation with no length (no rotation), a
-  marker time that is not finite (it never fires) or negative (it fires
-  that long before each iteration after the first begins, reported with
-  that iteration; in a yoyo's reversed iterations, that long after one
-  ends), and a negative elapsed time (the start), all as
+  time that is not finite, or a start and duration that end at +infinity
+  (`CSHARP_TWEEN_DEFINITION`): it would show a NaN or infinite pose. The
+  rest is played as given and warned of once per code in the runtime
+  diagnostics: a negative start or duration (the segment began before 0,
+  or steps; one ending at -infinity lies before 0), a rotation with no
+  length (no rotation), a marker time that is not finite (it never fires)
+  or negative (it fires that long before each iteration after the first
+  begins, reported with that iteration; in a yoyo's reversed iterations,
+  that long after one ends), and a negative elapsed time (the start), all as
   `CSHARP_TWEEN_DEFINITION`; a tween of an object not in the published
   scene, which ends at once and reads as `Ended` (`CSHARP_TWEEN_OBJECT`);
   and a tint on an object with no colour to change, such as a mesh, which

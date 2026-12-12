@@ -434,23 +434,26 @@ fn playback_follows_its_own_clock_and_reports_completion() {
     let mut realtime = TweenPlayback::new(definition(vec![hop()]), TweenClock::Realtime);
     let mut crossed = Vec::new();
     // A held world: no world seconds, host time moves.
-    assert!(!world.advance(0.0, 0.1, &mut crossed));
-    assert!(!realtime.advance(0.0, 0.1, &mut crossed));
+    assert!(!world.advance(0.0, 0.1, &mut crossed).completed);
+    assert!(!realtime.advance(0.0, 0.1, &mut crossed).completed);
     assert_eq!(
         (world.elapsed_seconds(), realtime.elapsed_seconds()),
         (0.0, 0.1)
     );
     world.pause();
-    assert!(!world.advance(1.0, 1.0, &mut crossed));
+    assert!(!world.advance(1.0, 1.0, &mut crossed).completed);
     assert_eq!(world.state(), TweenState::Paused);
     world.resume();
     assert!(
-        world.advance(1.0, 0.0, &mut crossed),
+        world.advance(1.0, 0.0, &mut crossed).completed,
         "completes on the advance past its end"
     );
     assert_eq!(world.state(), TweenState::Completed);
     assert_eq!(world.elapsed_seconds(), f64::from(0.4_f32));
-    assert!(!world.advance(1.0, 1.0, &mut crossed), "completes once");
+    assert!(
+        !world.advance(1.0, 1.0, &mut crossed).completed,
+        "completes once"
+    );
     assert_eq!(world.offset(), TweenOffset::IDENTITY);
     realtime.complete();
     assert_eq!(realtime.state(), TweenState::Completed);
@@ -497,7 +500,7 @@ fn seeking_shows_the_pose_an_advance_by_that_time_shows() {
     playback.pause();
     playback.seek(0.5);
     crossed.clear();
-    assert!(!playback.advance(1.0, 1.0, &mut crossed));
+    assert!(!playback.advance(1.0, 1.0, &mut crossed).completed);
     assert_eq!(
         (playback.state(), playback.elapsed_seconds()),
         (TweenState::Paused, 0.5)
@@ -514,7 +517,7 @@ fn seeking_shows_the_pose_an_advance_by_that_time_shows() {
     assert_eq!(playback.elapsed_seconds(), 0.0);
     playback.seek(5.0);
     assert_eq!(playback.elapsed_seconds(), f64::from(0.6_f32) * 2.0);
-    assert!(playback.advance(0.0, 0.0, &mut crossed));
+    assert!(playback.advance(0.0, 0.0, &mut crossed).completed);
     playback.seek(0.1);
     assert_eq!(
         playback.state(),
@@ -631,4 +634,219 @@ fn times_and_values_that_are_not_finite_are_refused_and_negative_times_perceived
             .1,
         None
     );
+}
+
+fn shake_segment(frequency: f32, duration_seconds: f32) -> TweenSegment {
+    TweenSegment {
+        shape: TweenShape::Shake { frequency, seed: 3 },
+        ..segment(
+            TweenChannel::Translation,
+            0.0,
+            duration_seconds,
+            [0.0; 4],
+            [1.0, 1.0, 1.0, 0.0],
+        )
+    }
+}
+
+#[test]
+fn a_shake_whose_noise_runs_past_i64_or_f32_stays_finite() {
+    // 5e29 noise steps saturate the lattice to i64::MAX (its `+ 1` once
+    // overflowed); 1.5e39 overflowed the f32 product to infinity (NaN).
+    for (frequency, duration, at) in [(1.0e30, 1.0, 0.5), (3.0e38, 10.0, 5.0)] {
+        let shake = definition(vec![shake_segment(frequency, duration)]);
+        let value = shake.sample(at).translation;
+        assert!(value.iter().all(|value| value.is_finite()), "{value:?}");
+    }
+}
+
+#[test]
+fn a_shake_playing_forever_sought_far_ahead_stays_finite() {
+    // Rounding at 3e60 put the place in the iteration near 3.6e44: infinite
+    // as f32, a NaN shake.
+    let (shake, _) = TweenDefinition::new(
+        vec![shake_segment(20.0, 0.3)],
+        Vec::new(),
+        TweenRepeat::Forever,
+        false,
+    )
+    .unwrap();
+    let mut playback = TweenPlayback::new(shake, TweenClock::World);
+    playback.seek(3.0e60);
+    let value = playback.offset().translation;
+    assert!(value.iter().all(|value| value.is_finite()), "{value:?}");
+}
+
+#[test]
+fn a_start_and_duration_ending_past_f32_are_refused() {
+    let base = segment(TweenChannel::Scale, 3.0e38, 3.0e38, [1.0; 4], [2.0; 4]);
+    assert_eq!(
+        TweenDefinition::new(vec![base], Vec::new(), TweenRepeat::Count(1), false),
+        Err(TweenDefinitionError::InvalidTime { segment: 0 })
+    );
+    // An end at -infinity lies before 0: taken, as it always drew.
+    let before = segment(TweenChannel::Scale, -3.0e38, -1.0e38, [1.0; 4], [2.0; 4]);
+    let (timeline, perceived) =
+        TweenDefinition::new(vec![before], Vec::new(), TweenRepeat::Count(1), false).unwrap();
+    assert_eq!(
+        perceived,
+        Some(TweenDefinitionError::InvalidTime { segment: 0 })
+    );
+    let scale = timeline.sample(0.0).scale;
+    assert!(scale.iter().all(|value| value.is_finite()), "{scale:?}");
+}
+
+#[test]
+fn one_advance_crosses_the_markers_of_at_most_its_last_iterations() {
+    // A nanosecond iteration repeating forever crossed about 1e9 iterations'
+    // markers in one second's advance.
+    let (tween, _) = TweenDefinition::new(
+        vec![segment(
+            TweenChannel::Scale,
+            0.0,
+            1.0e-9,
+            [1.0; 4],
+            [2.0; 4],
+        )],
+        vec![TweenMarker {
+            marker_id: 4,
+            time_seconds: 0.0,
+        }],
+        TweenRepeat::Forever,
+        false,
+    )
+    .unwrap();
+    let mut crossed = Vec::new();
+    assert!(tween.crossings(0.0, 1.0, &mut crossed), "markers dropped");
+    assert_eq!(crossed.len(), MAX_CROSSED_ITERATIONS as usize);
+    let last = (1.0 / f64::from(tween.iteration_seconds())).floor() as u32;
+    assert_eq!(crossed.last(), Some(&(4, last)));
+    assert_eq!(
+        crossed.first(),
+        Some(&(4, last - (MAX_CROSSED_ITERATIONS - 1)))
+    );
+    // Within the bound nothing is dropped.
+    crossed.clear();
+    assert!(!tween.crossings(1.0, 1.0 + 1.0e-7, &mut crossed));
+    assert!(!crossed.is_empty());
+    // Past it, a marker is dropped only where a skipped iteration would have
+    // crossed one: not one after the iteration end (it never fires), but one
+    // at a negative time, firing five iterations early, in a yoyo too.
+    let marked = |time_seconds: f32, yoyo: bool| {
+        TweenDefinition::new(
+            vec![segment(
+                TweenChannel::Scale,
+                0.0,
+                1.0e-9,
+                [1.0; 4],
+                [2.0; 4],
+            )],
+            vec![TweenMarker {
+                marker_id: 4,
+                time_seconds,
+            }],
+            TweenRepeat::Forever,
+            yoyo,
+        )
+        .unwrap()
+        .0
+    };
+    crossed.clear();
+    assert!(!marked(1.0, false).crossings(0.0, 1.0, &mut crossed));
+    assert!(crossed.is_empty());
+    for yoyo in [false, true] {
+        assert!(marked(-5.0e-9, yoyo).crossings(0.0, 1.0, &mut crossed));
+    }
+}
+
+#[test]
+fn tweens_splines_and_punches_between_finite_extremes_stay_finite() {
+    // `to - from` of -3e38 and 3e38 overflowed f32 (NaN at progress 0, and
+    // a shake's `inf * 0` at its end); catmull-rom's weighted sums likewise;
+    // a punch's `TAU * frequency` passed f32 above ~5.4e37 (its sine NaN); a
+    // hop's arc added past f32.
+    let low = [-3.0e38, -3.0e38, -3.0e38, 0.0];
+    let high = [3.0e38, 3.0e38, 3.0e38, 0.0];
+    let base = segment(TweenChannel::Translation, 0.0, 1.0, low, high);
+    for segment in [
+        base,
+        TweenSegment {
+            easing: Easing::Ease(EaseFamily::Back, EaseMode::Out),
+            ..base
+        },
+        TweenSegment {
+            shape: TweenShape::Tween {
+                arc: [3.0e38, 3.0e38, 3.0e38],
+            },
+            from: high,
+            ..base
+        },
+        TweenSegment {
+            shape: TweenShape::Spline {
+                before: high,
+                after: low,
+            },
+            ..base
+        },
+        TweenSegment {
+            shape: TweenShape::Punch { frequency: 1.0e38 },
+            ..base
+        },
+        TweenSegment {
+            shape: TweenShape::Shake {
+                frequency: 20.0,
+                seed: 1,
+            },
+            ..base
+        },
+    ] {
+        let tween = definition(vec![segment]);
+        for at in [0.0, 0.3, 0.5, 1.0] {
+            let value = tween.sample(at).translation;
+            assert!(
+                value.iter().all(|value| value.is_finite()),
+                "{segment:?} at {at}: {value:?}"
+            );
+        }
+    }
+    // Composed, applied, tinting and recovered, an offset at the extremes
+    // stays finite: f32 sums and products overflowed to infinity.
+    let extreme = TweenOffset {
+        translation: [3.0e38; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [3.0e38; 3],
+        tint: [3.0e38; 4],
+    };
+    let published = Transform {
+        translation: [3.0e38; 3],
+        scale: [3.0e38; 3],
+        ..Transform::IDENTITY
+    };
+    let composed = extreme.then(&extreme);
+    let applied = extreme.apply(&published);
+    let tinted = extreme.tint([3.0e38; 4]);
+    let recovered = TweenOffset::between(
+        &Transform {
+            translation: [-3.0e38; 3],
+            scale: [3.0e38; 3],
+            ..Transform::IDENTITY
+        },
+        &Transform {
+            translation: [3.0e38; 3],
+            scale: [1.0e-30; 3],
+            ..Transform::IDENTITY
+        },
+        [1.0; 4],
+    );
+    let values = composed
+        .translation
+        .iter()
+        .chain(&composed.scale)
+        .chain(&composed.tint)
+        .chain(&applied.translation)
+        .chain(&applied.scale)
+        .chain(&tinted)
+        .chain(&recovered.translation)
+        .chain(&recovered.scale);
+    assert!(values.copied().all(f32::is_finite));
 }

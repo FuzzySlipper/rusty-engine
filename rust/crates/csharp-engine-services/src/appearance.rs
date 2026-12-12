@@ -2380,13 +2380,22 @@ impl RuntimeAppearanceBridge {
             let admitted_seconds = admitted_update.as_ref().map_or(0.0, |facts| {
                 facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
             });
-            crate::tween::advance(
+            let dropped = crate::tween::advance(
                 &mut state,
                 &mut self.tween_owed_seconds,
                 admitted_seconds,
                 clock,
                 admitted_update.is_some(),
             );
+            if dropped {
+                self.request_warnings.warn("CSHARP_TWEEN_DEFINITION", || {
+                    format!(
+                        "a tween crossed more than {} iterations in one advance: only the last {} report their markers",
+                        render_presentation::MAX_CROSSED_ITERATIONS,
+                        render_presentation::MAX_CROSSED_ITERATIONS
+                    )
+                });
+            }
         }
         if admitted_update.is_some() {
             parts_rigs::begin_update(&mut state);
