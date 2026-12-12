@@ -214,11 +214,32 @@ fn an_eviction_leaves_its_neighbours_as_they_were() {
     assert!(!scene.has_collider_chunk(evicted));
     assert_eq!(hits(&scene), hits_before);
 
-    // Admitted again, its neighbours remesh against it: the scene is the one
-    // built from its voxels in one pass.
+    // Admitted again, here as air, its neighbours remesh against it: their
+    // kept borders open and the scene is the one built in one pass.
+    let air = VoxelChunkPayload::new([CHUNK as u32; 3], vec![0; volume]);
     VoxelChunkResidencyService::apply(
         &mut scene,
-        &[VoxelChunkResidencyOperation::Admit { chunk, payload }],
+        &[VoxelChunkResidencyOperation::Admit {
+            chunk,
+            payload: air,
+        }],
+    )
+    .unwrap();
+    let opened = meshes(&scene);
+    for neighbour in [[0, 0, 1], [2, 0, 1], [1, 0, 0], [1, 0, 2]] {
+        let mesh = |list: &[([i64; 3], u64)]| {
+            list.iter()
+                .find(|(coordinate, _)| *coordinate == neighbour)
+                .map(|(_, hash)| *hash)
+        };
+        assert_ne!(mesh(&opened), mesh(&kept), "{neighbour:?} kept its border");
+    }
+    assert_same_projections(&scene, &rebuilt(&scene));
+
+    // Its own voxels again: the scene it was built as.
+    VoxelChunkResidencyService::apply(
+        &mut scene,
+        &[VoxelChunkResidencyOperation::Replace { chunk, payload }],
     )
     .unwrap();
     assert_eq!(meshes(&scene), before);
