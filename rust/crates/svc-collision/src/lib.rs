@@ -1744,15 +1744,7 @@ impl CollisionProjection {
         // A span covering more chunk cells than there are colliders is
         // cheaper to answer by scanning the colliders inside it, as character
         // queries do; a far or unbounded box then costs the resident count.
-        let cells = [
-            (span.min.x, span.max.x),
-            (span.min.y, span.max.y),
-            (span.min.z, span.max.z),
-        ]
-        .into_iter()
-        .map(|(low, high)| (high as f64 - low as f64).max(0.0))
-        .product::<f64>();
-        let hit = if cells <= self.chunks.len() as f64 {
+        let hit = if span_cells(span) <= self.chunks.len() as f64 {
             span.iter()
                 .filter_map(|chunk| self.chunks.get(&chunk))
                 .any(&mut overlaps)
@@ -1772,6 +1764,21 @@ impl CollisionProjection {
                 pose.translation.z,
             ))
     }
+}
+
+/// How many chunk cells `span` covers. Each axis's count is taken exactly
+/// before it is widened: chunk coordinates past 2^53 lose their difference
+/// in f64, and a far box's one-chunk axis read as 0 cells would walk every
+/// chunk cell of its other axes (2^61 for a box 2e38 tall), never returning.
+fn span_cells(span: ChunkRegion) -> f64 {
+    [
+        (span.min.x, span.max.x),
+        (span.min.y, span.max.y),
+        (span.min.z, span.max.z),
+    ]
+    .into_iter()
+    .map(|(low, high)| (i128::from(high) - i128::from(low)).max(0) as f64)
+    .product()
 }
 
 /// Merge one chunk's voxels into boxes: each grows along X, then whole rows
@@ -2939,6 +2946,35 @@ mod tests {
             elapsed < std::time::Duration::from_millis(250),
             "far box queries took {elapsed:?}"
         );
+    }
+
+    /// A finite box past the lattice's end on one axis is one chunk thick
+    /// there, at chunk coordinates whose difference f64 cannot hold; its
+    /// wide axes are still answered from the resident chunks.
+    #[test]
+    fn a_box_one_far_chunk_thick_does_not_walk_its_wide_axes() {
+        let world = world_with(ChunkCoord::new(0, 0, 0), &[LocalVoxelCoord::new(2, 2, 2)]);
+        let projection = CollisionProjection::build(&world);
+        let (min, max) = (
+            WorldPos::new(2.0e38, -1.0e38, 0.0),
+            WorldPos::new(3.0e38, 1.0e38, 1.0),
+        );
+        let span = projection.chunk_span(min, max);
+        let far = span.min.x;
+        assert_eq!(span.max.x - far, 1, "saturated at the lattice's end");
+        assert!(far > 1 << 53);
+        let tall = (i128::from(span.max.y) - i128::from(span.min.y)) as f64;
+        assert_eq!(span_cells(span), tall);
+        assert_eq!(
+            span_cells(ChunkRegion::new(
+                ChunkCoord::new(far, 0, 0),
+                ChunkCoord::new(far + 1, 2, 3),
+            )),
+            6.0
+        );
+        // These walked 2^61 chunk cells and never returned.
+        assert!(!projection.aabb_overlaps_solid(min, max));
+        assert!(!projection.axis_swept_aabb_overlaps_solid(min, max, WorldVec::new(0.0, 0.0, 1.0)));
     }
 
     /// `contact` answers in world space already: the point is on the
