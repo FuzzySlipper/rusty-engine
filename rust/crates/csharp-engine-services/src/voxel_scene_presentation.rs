@@ -1250,7 +1250,7 @@ fn project_presentations(
         };
         for slot in slots {
             if presentation.unbound_warned.insert(*slot) {
-                crate::render_resources::warn_on_admission(
+                crate::diagnostics::warn_on_admission(
                     state.diagnostics.as_ref(),
                     "CSHARP_VOXEL_SCENE_PRESENTATION_UNBOUND_SLOT",
                     format!(

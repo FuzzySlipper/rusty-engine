@@ -20,9 +20,10 @@ pub(crate) use animation_pose::{
 #[cfg(test)]
 pub(crate) use characters::tests::{characters_content_for_test, portrait_for_test};
 
+use crate::diagnostics::warn_on_admission;
 use crate::render_resources::{
-    warn_on_admission, CsharpRenderResource, CsharpRenderResourceKind, GeneratedMeshes,
-    RenderResourceImports, RenderResourceRegistry,
+    CsharpRenderResource, CsharpRenderResourceKind, GeneratedMeshes, RenderResourceImports,
+    RenderResourceRegistry,
 };
 use csharp_engine_abi::*;
 use render_model::*;
@@ -3794,14 +3795,20 @@ impl RuntimeAppearanceBridge {
         shader_keywords: &[String],
         deferred: bool,
     ) -> Result<NativeRenderResourceInfo, CsharpEngineServicesError> {
-        let mut resource =
+        let (mut resource, warning) =
             self.imports
                 .file(content, filter, wrap, color_space, shader_keywords)?;
         let deferred = deferred && resource.defer();
         if deferred {
             self.join_preparation_batch()?;
         }
+        let sink = self.diagnostics_sink.clone();
         let state = &mut self.staged_mut()?.state;
+        // Its warning is published once, when the body is first staged; a
+        // re-open shares the staged asset and says nothing new.
+        if let Some(warning) = warning.filter(|_| !state.render_resources.is_staged(&resource)) {
+            warn_on_admission(sink.as_ref(), warning.code, warning.message);
+        }
         let handle = state.render_resources.admit(resource)?;
         let info = state.render_resources.info(handle)?;
         if deferred {

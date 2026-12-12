@@ -8,6 +8,7 @@ use crate::appearance::{
 };
 use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 use crate::content::{ContentBytes, RetainedContent};
+use crate::diagnostics::{warn_on_admission, AdmissionWarning};
 use asset_import::{
     admit_glb_source, import_trusted_animated_glb, AnimatedGlbImportOutcome, GlbSourceClosure,
     GltfResource, ParsedGlb, ResourceUris, SourceUri,
@@ -944,6 +945,12 @@ impl RenderResourceRegistry {
         resource.animated_mesh.as_mut()
     }
 
+    /// Whether an identical live asset is already staged, so staging this
+    /// one shares its handle.
+    pub(crate) fn is_staged(&self, resource: &CsharpRenderResource) -> bool {
+        self.identities.contains_key(resource.asset_identity())
+    }
+
     /// Stages a resource under the handle of an identical live asset, or a
     /// fresh one.
     pub(crate) fn stage(
@@ -1172,26 +1179,6 @@ impl render_presentation::PresentationAssetLookup for RenderResourceRegistry {
     }
 }
 
-/// Runtime content is trusted, so a cheap sniff of a body's leading bytes
-/// that disagrees with its kind is reported, not refused: admission goes on,
-/// and a wrong body fails where it is decoded.
-pub(crate) fn warn_on_admission(
-    diagnostics: Option<&RuntimeDiagnosticsSink>,
-    code: &'static str,
-    message: String,
-) {
-    if let Some(sink) = diagnostics {
-        // A warning must not fail the admission it describes.
-        let _ = sink.publish(RuntimeDiagnosticEvent::new(
-            RuntimeDiagnosticSeverity::Warning,
-            RuntimeDiagnosticDisposition::Accepted,
-            "content",
-            code,
-            message,
-        ));
-    }
-}
-
 fn resource_slot(handle: u64) -> Result<usize, CsharpEngineServicesError> {
     usize::try_from(handle.checked_sub(1).ok_or_else(|| {
         CsharpEngineServicesError::new("CSHARP_RENDER_RESOURCE_HANDLE", "invalid resource handle")
@@ -1269,7 +1256,9 @@ impl RenderResourceImports {
     }
 
     /// Admits a PNG texture, packed mesh, WOFF2 font, WGSL shader or star
-    /// catalogue by its extension, under the content's identity.
+    /// catalogue by its extension, under the content's identity. A warning
+    /// about the body comes back with it, for the caller to publish when it
+    /// first stages the resource, not on every open of it.
     pub(crate) fn file(
         &mut self,
         content: RetainedContent,
@@ -1277,7 +1266,8 @@ impl RenderResourceImports {
         wrap: NativeTextureWrap,
         color_space: NativeTextureColorSpace,
         shader_keywords: &[String],
-    ) -> Result<CsharpRenderResource, CsharpEngineServicesError> {
+    ) -> Result<(CsharpRenderResource, Option<AdmissionWarning>), CsharpEngineServicesError> {
+        let mut warning = None;
         let relative_path = content.path;
         let bytes = content.bytes;
         let browser_path = format!("content/{relative_path}");
@@ -1292,11 +1282,12 @@ impl RenderResourceImports {
                     &bytes,
                 )
                 .unwrap_or_else(|error| {
-                    warn_on_admission(
-                        self.diagnostics.as_ref(),
-                        "RENDER_RESOURCE_TEXTURE_HEADER",
-                        format!("`{relative_path}` has no PNG header the decoder can read: {error}"),
-                    );
+                    warning = Some(AdmissionWarning {
+                        code: "RENDER_RESOURCE_TEXTURE_HEADER",
+                        message: format!(
+                            "`{relative_path}` has no PNG header the decoder can read: {error}"
+                        ),
+                    });
                     [0, 0]
                 });
                 Ok(CsharpRenderResource::admit_texture(
@@ -1341,6 +1332,7 @@ impl RenderResourceImports {
                 ),
             )),
         }
+        .map(|resource| (resource, warning))
     }
 
     /// Packs a static mesh JSON document into one mesh resource, or admits a
@@ -2931,13 +2923,15 @@ pub(crate) mod tests {
         imports: &mut RenderResourceImports,
         content: RetainedContent,
     ) -> Result<CsharpRenderResource, CsharpEngineServicesError> {
-        imports.file(
-            content,
-            NativeTextureFilter::Nearest,
-            NativeTextureWrap::Clamp,
-            NativeTextureColorSpace::Srgb,
-            &[],
-        )
+        imports
+            .file(
+                content,
+                NativeTextureFilter::Nearest,
+                NativeTextureWrap::Clamp,
+                NativeTextureColorSpace::Srgb,
+                &[],
+            )
+            .map(|(resource, _)| resource)
     }
 
     fn static_mesh_fixture(name: &str) -> Vec<u8> {

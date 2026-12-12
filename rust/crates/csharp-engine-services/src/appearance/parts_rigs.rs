@@ -753,6 +753,7 @@ impl RuntimeAppearanceBridge {
                 &[],
             )?);
         }
+        let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
         let state = &mut staged.state;
         state.parts_rigs.next_rig += 1;
@@ -760,7 +761,11 @@ impl RuntimeAppearanceBridge {
         let asset = format!("parts-rig/native-{handle}");
         let mut held = BTreeSet::new();
         let mut textures = Vec::with_capacity(pages.len());
-        for (index, resource) in pages.into_iter().enumerate() {
+        for (index, (resource, warning)) in pages.into_iter().enumerate() {
+            if let Some(warning) = warning.filter(|_| !state.render_resources.is_staged(&resource))
+            {
+                crate::diagnostics::warn_on_admission(sink.as_ref(), warning.code, warning.message);
+            }
             let texture = sprite_texture_descriptor(
                 &resource,
                 format!("texture/parts-rig-{handle}-{index}"),

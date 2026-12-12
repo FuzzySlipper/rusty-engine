@@ -1416,6 +1416,47 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn a_body_warning_is_published_when_the_resource_is_first_staged_not_per_open() {
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = EngineServiceSet::new(
+            parse_runtime_appearance_catalog(None).unwrap(),
+            BTreeMap::from([(
+                "broken.png".to_owned(),
+                crate::ContentBytes::from(&b"not a png"[..]),
+            )]),
+            None,
+            sink.clone(),
+        )
+        .unwrap();
+        services.begin_call(binding());
+        let api = services.api();
+        let open = || {
+            let mut texture = NativeRenderResourceInfo::default();
+            assert_eq!(
+                unsafe {
+                    (api.graphics.open_resource)(
+                        api.graphics.context,
+                        &crate::appearance::tests::resource_request("broken.png"),
+                        &mut texture,
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+            texture
+        };
+        let (first, second) = (open(), open());
+        assert_eq!(first.handle.value, second.handle.value);
+        let warnings = sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "RENDER_RESOURCE_TEXTURE_HEADER")
+            .count();
+        assert_eq!(warnings, 1, "one warning for one staged body");
+    }
+
+    #[test]
     fn settlement_builds_no_effect_or_media_baseline_until_a_snapshot_reads_it() {
         use crate::appearance::{
             GRAPHICS_SNAPSHOT_READS, MEDIA_SNAPSHOT_READS, RESOURCE_INVENTORY_READS,

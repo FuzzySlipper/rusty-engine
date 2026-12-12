@@ -42,6 +42,35 @@ pub(crate) fn publish_recoverable_once(
     let _ = sink.publish(event);
 }
 
+/// What admission perceived about trusted content and goes on past: a body
+/// that disagrees with its kind, a rig that does not match. Runtime content
+/// is trusted, so it is reported, not refused; a wrong body fails where it
+/// is decoded.
+pub(crate) struct AdmissionWarning {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+}
+
+/// Publishes one admission warning to the runtime diagnostics, which the
+/// session log and playtest warning capture read. Every service that warns
+/// of what it admits goes through here.
+pub(crate) fn warn_on_admission(
+    diagnostics: Option<&RuntimeDiagnosticsSink>,
+    code: &'static str,
+    message: String,
+) {
+    if let Some(sink) = diagnostics {
+        // A warning must not fail the admission it describes.
+        let _ = sink.publish(RuntimeDiagnosticEvent::new(
+            RuntimeDiagnosticSeverity::Warning,
+            RuntimeDiagnosticDisposition::Accepted,
+            "content",
+            code,
+            message,
+        ));
+    }
+}
+
 impl RuntimeDiagnosticsBridge {
     pub(crate) fn new(sink: RuntimeDiagnosticsSink) -> Self {
         Self {
