@@ -30,10 +30,7 @@ use render_model::{
     MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, StaticMeshAsset, TextureDescriptor,
     TextureEncoding, TextureFilter, TextureWrap, MAX_MESH_RESOURCE_BYTES,
 };
-use runtime_diagnostics::{
-    RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
-    RuntimeDiagnosticsSink,
-};
+use runtime_diagnostics::RuntimeDiagnosticsSink;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -2362,6 +2359,22 @@ fn import_animated_glb_closure(
     })
 }
 
+/// `uri` beside `directory`, with its empty, `.` and `..` segments resolved,
+/// or `None` if it climbs above the content root.
+fn beside(directory: &str, uri: &str) -> Option<String> {
+    let mut segments = Vec::new();
+    for segment in directory.split('/').chain(uri.split('/')) {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop()?;
+            }
+            segment => segments.push(segment),
+        }
+    }
+    Some(segments.join("/"))
+}
+
 fn import_trusted_glb_closure(
     content: &crate::content::RetainedContent,
     diagnostics: Option<&RuntimeDiagnosticsSink>,
@@ -2383,18 +2396,18 @@ fn import_trusted_glb_closure(
     let directory = root_path
         .rsplit_once('/')
         .map_or("", |(directory, _)| directory);
-    // A URI is looked up as written beside the root, among the product's
-    // content files only. One that names no file is left out: a missing
-    // buffer refuses in the packer, and a missing image draws the
+    // A URI is looked up as written beside the root, its `.` and `..`
+    // segments resolved, among the product's content files only. One that
+    // names no file, or climbs above the content root, is left out: a
+    // missing buffer refuses in the packer, and a missing image draws the
     // renderer's fallback.
     let mut found_uris = Vec::new();
     let mut dependencies = Vec::new();
     let mut missing = Vec::new();
     for uri in resource_uris {
-        let content_path = if directory.is_empty() {
-            uri.clone()
-        } else {
-            format!("{directory}/{uri}")
+        let Some(content_path) = beside(directory, &uri) else {
+            missing.push(uri);
+            continue;
         };
         match content.files.get(&content_path)? {
             Some(bytes) => {
@@ -2418,18 +2431,26 @@ fn import_trusted_glb_closure(
     })
     .map_err(closure_error)?;
     // The packer refused any missing buffer, so what is left are images.
-    if let (false, Some(sink)) = (missing.is_empty(), diagnostics) {
-        // A warning must not fail the admission it describes.
-        let _ = sink.publish(RuntimeDiagnosticEvent::new(
-            RuntimeDiagnosticSeverity::Warning,
-            RuntimeDiagnosticDisposition::Accepted,
-            "render-resources",
+    if !missing.is_empty() {
+        warn_on_admission(
+            diagnostics,
             "CSHARP_ANIMATION_GLB_MISSING_IMAGE",
             format!(
                 "animated GLB `{root_path}` names images that are not in the content, which draw the renderer's fallback: {}",
                 missing.join(", ")
             ),
-        ));
+        );
+    }
+    let undeclared = root.undeclared_images();
+    if !undeclared.is_empty() {
+        warn_on_admission(
+            diagnostics,
+            "CSHARP_ANIMATION_GLB_IMAGE_KIND",
+            format!(
+                "animated GLB `{root_path}` names images with no mimeType and no .png, .jpg or .jpeg extension, which draw the renderer's fallback: {}",
+                undeclared.join(", ")
+            ),
+        );
     }
     let path = format!("content/{root_path}");
     let resource = match packed {
@@ -2885,6 +2906,69 @@ pub(crate) mod tests {
             .map(|event| event.code().to_owned())
             .collect::<Vec<_>>();
         assert!(codes.is_empty(), "{codes:?}");
+    }
+
+    /// A companion URI is resolved beside the GLB, `..` included; an image
+    /// whose kind nothing declares draws the fallback and is reported, and
+    /// the GLB is admitted either way.
+    #[test]
+    fn a_closure_resolves_dot_dot_companions_and_reports_an_undeclared_image() {
+        let png = ContentBytes::from(crate::appearance::tests::RGBA_PNG);
+        let in_content = |root: Vec<u8>| RetainedContent {
+            path: "actors/character.glb".to_owned(),
+            identity: Default::default(),
+            bytes: ContentBytes::from(root),
+            transient: true,
+            files: crate::content::ContentFiles::supplied(BTreeMap::from([
+                ("textures/skin.png".to_owned(), png.clone()),
+                ("textures/skin.tex".to_owned(), png.clone()),
+            ])),
+        };
+        let sink =
+            RuntimeDiagnosticsSink::new(runtime_diagnostics::RuntimeDiagnosticsConfig::default())
+                .unwrap();
+        let codes = || {
+            sink.snapshot()
+                .events
+                .iter()
+                .map(|event| event.code().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        let packed = import_animated_glb_closure(
+            &in_content(external_image_glb(CHARACTER_GLB, "../textures/./skin.png")),
+            Some(&sink),
+        )
+        .expect("the companion is found");
+        assert_eq!(
+            packed
+                .dependencies
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            ["textures/skin.png"]
+        );
+        assert!(codes().is_empty(), "{:?}", codes());
+
+        import_animated_glb_closure(
+            &in_content(external_image_glb(CHARACTER_GLB, "../textures/skin.tex")),
+            Some(&sink),
+        )
+        .expect("an undeclared image is admitted");
+        assert_eq!(codes(), ["CSHARP_ANIMATION_GLB_IMAGE_KIND"]);
+
+        import_animated_glb_closure(
+            &in_content(external_image_glb(CHARACTER_GLB, "../../outside.png")),
+            Some(&sink),
+        )
+        .expect("an image above the content root is missing");
+        assert_eq!(
+            codes(),
+            [
+                "CSHARP_ANIMATION_GLB_IMAGE_KIND",
+                "CSHARP_ANIMATION_GLB_MISSING_IMAGE"
+            ]
+        );
     }
 
     #[test]

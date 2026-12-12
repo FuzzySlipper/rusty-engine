@@ -441,10 +441,14 @@ explicit product composition: open the required bundles and pass their content
 references to the typed services. A reference also retains its source
 collection's immutable dependency context: GLB companion images/buffers resolve
 relative to that GLB inside the same bundle. A companion URI is looked up as
-written, after percent-decoding, among that bundle's content files and no
-others. A missing image draws the renderer's white fallback, with one
+written, after percent-decoding and with its `.` and `..` segments resolved,
+among that bundle's content files and no others. A missing image, including
+one above the content root, draws the renderer's white fallback, with one
 `CSHARP_ANIMATION_GLB_MISSING_IMAGE` warning per GLB naming each missing
-image. A missing buffer refuses with `CSHARP_ANIMATION_GLB_CLOSURE`. Opening
+image. So does an image with no `mimeType` and no `.png`, `.jpg` or `.jpeg`
+extension, whose kind nothing declares, with one
+`CSHARP_ANIMATION_GLB_IMAGE_KIND` warning. A missing buffer refuses with
+`CSHARP_ANIMATION_GLB_CLOSURE`. Opening
 an unrelated bundle cannot change resolution. After admission, the Engine resource retains its own payload
 and does not need the source reference or bundle. Appearance keeps imported
 results for the current service lifetime so repeated opens of the same admitted

@@ -99,6 +99,28 @@ impl<'a> ParsedGlb<'a> {
     ) -> Result<Vec<String>, ImportDiagnostic> {
         relative_resource_uris(&self.gltf, uris)
     }
+
+    /// The external images, as written and percent-decoded, whose kind
+    /// nothing declares: no `mimeType` and no `.png`, `.jpg` or `.jpeg`
+    /// extension. A running product's closure (`ResourceUris::AsWritten`)
+    /// leaves them as URIs, so they draw the renderer's fallback as a
+    /// missing image does, for the owner to report.
+    pub fn undeclared_images(&self) -> Vec<String> {
+        self.gltf
+            .document
+            .images()
+            .filter_map(|image| match image.source() {
+                ImageSource::Uri {
+                    uri,
+                    mime_type: None,
+                } if !uri.starts_with("data:") => {
+                    let written = percent_decode(uri).unwrap_or_else(|| uri.to_owned());
+                    image_mime(&written).is_none().then_some(written)
+                }
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -722,18 +744,25 @@ fn embed_uri_images(
             (mime, Cow::Owned(bytes))
         } else {
             let canonical = uris.resolve(uri, &path)?;
-            if uris == ResourceUris::AsWritten && !resources.contains_key(&canonical) {
-                // Left as a URI, the image decodes to nothing and the
-                // renderer samples its white fallback; the owner warns.
+            let declared = mime_type.or_else(|| image_mime(&canonical));
+            if uris == ResourceUris::AsWritten
+                && (declared.is_none() || !resources.contains_key(&canonical))
+            {
+                // Left as a URI, an image the closure does not hold, or one
+                // whose kind nothing declares, decodes to nothing and the
+                // renderer samples its white fallback; the owner warns
+                // (`ParsedGlb::undeclared_images`).
                 continue;
             }
             // The image's declared `mimeType` names its kind; a document that
             // declares none is read by the resource's extension.
-            let declared = mime_type.or_else(|| image_mime(&canonical)).ok_or_else(|| {
+            let declared = declared.ok_or_else(|| {
                 error(
                     ImportCode::UnsupportedFeature,
                     path.clone(),
-                    format!("image resource `{canonical}` declares no MIME type and is not PNG or JPEG"),
+                    format!(
+                        "image resource `{canonical}` declares no MIME type and is not PNG or JPEG"
+                    ),
                     "declare the image's mimeType, or use a .png, .jpg, or .jpeg image resource",
                 )
             })?;

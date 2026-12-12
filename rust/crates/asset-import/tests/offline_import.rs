@@ -694,7 +694,7 @@ fn binary_glb_closure_packs_external_image_and_admits_embedded_clips() {
 /// hold stays a URI, which the renderer decodes to its white fallback, and a
 /// missing buffer still refuses, as there is no geometry without it.
 #[test]
-fn an_as_written_glb_closure_leaves_a_missing_image_and_refuses_a_missing_buffer() {
+fn an_as_written_glb_closure_leaves_a_missing_or_undeclared_image_and_refuses_a_missing_buffer() {
     let external_character = rewrite_glb_json(ANIMATED_GLB, |root| {
         let image = root["images"][0].as_object_mut().unwrap();
         image.remove("bufferView");
@@ -730,6 +730,45 @@ fn an_as_written_glb_closure_leaves_a_missing_image_and_refuses_a_missing_buffer
         &"0".repeat(64),
     );
     assert!(imported.assets.is_some(), "{:?}", imported.diagnostics);
+
+    // An image the closure holds but whose kind nothing declares (no
+    // `mimeType`, no `.png`/`.jpg`/`.jpeg` extension) is left as a URI too,
+    // and named for its owner to report. The tool's rules still refuse it.
+    let undeclared = rewrite_glb_json(ANIMATED_GLB, |root| {
+        let image = root["images"][0].as_object_mut().unwrap();
+        image.remove("bufferView");
+        image.remove("mimeType");
+        image.insert(
+            "uri".to_owned(),
+            serde_json::Value::String("skin.tex".to_owned()),
+        );
+    });
+    let root = ParsedGlb::parse(&undeclared).unwrap();
+    assert_eq!(root.undeclared_images(), ["skin.tex"]);
+    let held = || {
+        vec![GltfResource {
+            uri: "skin.tex".to_owned(),
+            bytes: (&b"an image"[..]).into(),
+        }]
+    };
+    let packed = admit_glb_source(&GlbSourceClosure {
+        root: &root,
+        resources: held(),
+        uris: ResourceUris::AsWritten,
+    })
+    .expect("an undeclared image is admitted")
+    .into_owned();
+    assert_eq!(
+        ParsedGlb::parse(&packed)
+            .unwrap()
+            .relative_resource_uris(ResourceUris::AsWritten)
+            .unwrap(),
+        ["skin.tex"]
+    );
+    assert_eq!(
+        admit_glb(&undeclared, held()).unwrap_err().code,
+        ImportCode::UnsupportedFeature
+    );
 
     let external_buffer = test_glb(
         r#"{
