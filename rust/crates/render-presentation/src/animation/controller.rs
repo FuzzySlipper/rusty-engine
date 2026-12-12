@@ -593,8 +593,12 @@ fn resolve_motion(
                 }
             };
             let clamped = value.clamp(*minimum_milli, *maximum_milli);
-            let numerator = i64::from(clamped - minimum_milli) * i64::from(BLEND_WEIGHT_SCALE);
-            let denominator = i64::from(maximum_milli - minimum_milli);
+            // In i64: a range wider than i32 (minimum near i32::MIN, maximum
+            // near i32::MAX) would overflow the differences. The quotient is
+            // from 0 to BLEND_WEIGHT_SCALE.
+            let numerator =
+                (i64::from(clamped) - i64::from(*minimum_milli)) * i64::from(BLEND_WEIGHT_SCALE);
+            let denominator = i64::from(*maximum_milli) - i64::from(*minimum_milli);
             let blend_weight_milli = i32::try_from(numerator / denominator)
                 .expect("validated fixed-point blend fits i32");
             Ok(ResolvedAnimationMotion {

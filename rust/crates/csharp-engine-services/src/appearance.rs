@@ -6775,12 +6775,13 @@ impl RuntimeAppearanceBridge {
             diffuse_wrap: request.diffuse_wrap,
             transparency: request.transparency,
         };
-        if let Some(refusal) = appearance.refusal() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_SPLAT_APPEARANCE",
-                refusal,
-            ));
-        }
+        let mut appearance = appearance;
+        let perceived = appearance.validate().map_err(|refusal| {
+            CsharpEngineServicesError::new("CSHARP_SPLAT_APPEARANCE", refusal)
+        })?;
+        // At -1 the wrapped light divides 0 by 0 into the colour history, and
+        // below it turns the facing over.
+        appearance.diffuse_wrap = appearance.diffuse_wrap.clamp(0.0, 1.0);
         let staged = self.staged_mut()?;
         let identity = staged
             .state
@@ -6794,31 +6795,37 @@ impl RuntimeAppearanceBridge {
                 )
             })?;
         match staged.state.projector.appearance_mut(&identity) {
-            Some(Appearance::AnimatedMesh { splat, .. }) => {
-                *splat = appearance;
-                Ok(())
+            Some(Appearance::AnimatedMesh { splat, .. }) => *splat = appearance,
+            _ => {
+                return Err(CsharpEngineServicesError::new(
+                    "CSHARP_ANIMATED_MESH_APPEARANCE",
+                    "a splat appearance requires an animated mesh appearance",
+                ))
             }
-            _ => Err(CsharpEngineServicesError::new(
-                "CSHARP_ANIMATED_MESH_APPEARANCE",
-                "a splat appearance requires an animated mesh appearance",
-            )),
         }
+        if let Some(perceived) = perceived {
+            self.request_warnings.warn("CSHARP_SPLAT_APPEARANCE", || {
+                format!("{perceived}; the splats are drawn as given")
+            });
+        }
+        Ok(())
     }
 
     fn set_splat_group_tint(
         &mut self,
         request: &NativeSplatGroupTintRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let tint = render_model::SplatGroupTint {
+        let mut tint = render_model::SplatGroupTint {
             group: request.group,
             target: [request.target.r, request.target.g, request.target.b],
             weight: request.weight,
         };
-        let refused =
-            |message: &str| CsharpEngineServicesError::new("CSHARP_SPLAT_GROUP_TINT", message);
-        if let Some(refusal) = tint.refusal() {
-            return Err(refused(refusal));
-        }
+        let perceived = tint.validate().map_err(|message| {
+            CsharpEngineServicesError::new("CSHARP_SPLAT_GROUP_TINT", message)
+        })?;
+        // A huge one would mix the colour past any finite value.
+        tint.target = tint.target.map(|value| value.clamp(0.0, 1.0));
+        tint.weight = tint.weight.clamp(0.0, 1.0);
         let tints = &mut self
             .staged_mut()?
             .state
@@ -6831,18 +6838,30 @@ impl RuntimeAppearanceBridge {
                 )
             })?
             .splat_groups;
+        let mut perceived = perceived.map(str::to_owned);
         match tints.iter().position(|held| held.group == tint.group) {
             Some(at) if tint.weight == 0.0 => {
                 tints.remove(at);
             }
             Some(at) => tints[at] = tint,
             None if tint.weight == 0.0 => {}
-            None if tints.len() < render_model::SPLAT_GROUP_TINTS_MAX => tints.push(tint),
             None => {
-                return Err(refused(
-                    "an instance tints at most 8 Gaussian groups at once; clear one with weight 0 first",
-                ))
+                // The renderer draws the first 8; groups are at most 255.
+                if tints.len() >= render_model::SPLAT_GROUP_TINTS_MAX {
+                    perceived.get_or_insert_with(|| {
+                        format!(
+                            "an instance tints at most {} Gaussian groups at once; group {} is held but not drawn until one is cleared",
+                            render_model::SPLAT_GROUP_TINTS_MAX,
+                            tint.group
+                        )
+                    });
+                }
+                tints.push(tint);
             }
+        }
+        if let Some(perceived) = perceived {
+            self.request_warnings
+                .warn("CSHARP_SPLAT_GROUP_TINT", || perceived);
         }
         Ok(())
     }
@@ -7153,12 +7172,6 @@ impl RuntimeAppearanceBridge {
             )?
         }
         .to_owned();
-        if request.version == 0 {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_ANIMATION_GRAPH",
-                "animation graph version must be non-zero",
-            ));
-        }
         let resource = self.resource(request.resource.value)?;
         if resource.kind() != CsharpRenderResourceKind::AnimatedMesh {
             return Err(CsharpEngineServicesError::new(
@@ -7486,12 +7499,6 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeAnimationControllerCreateRequest,
     ) -> Result<NativeAnimationControllerHandle, CsharpEngineServicesError> {
-        if request.tick_duration_millis == 0 {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_ANIMATION_TICK_DURATION",
-                "animation controller tick duration must be non-zero",
-            ));
-        }
         let staged = self.staged_mut()?;
         let graph = staged
             .state
@@ -7565,6 +7572,10 @@ impl RuntimeAppearanceBridge {
         .map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_ANIMATION_GRAPH", error.to_string())
         })?;
+        let held = catalog
+            .perceived()
+            .first()
+            .map(|diagnostic| format!("{}: {}", diagnostic.path, diagnostic.message));
         let mut service = AnimationControllerService::new(catalog);
         service
             .attach(instance.object_id, graph.definition.graph_id.clone())
@@ -7598,6 +7609,17 @@ impl RuntimeAppearanceBridge {
                 detached: None,
             },
         );
+        if let Some(held) = held {
+            self.request_warnings.warn("CSHARP_ANIMATION_GRAPH", || {
+                format!("{held}; the clip is held or played backwards")
+            });
+        }
+        if request.tick_duration_millis == 0 {
+            self.request_warnings
+                .warn("CSHARP_ANIMATION_TICK_DURATION", || {
+                    "an animation controller's tick duration of 0 holds its clock".to_owned()
+                });
+        }
         Ok(NativeAnimationControllerHandle { value: handle })
     }
 
@@ -7861,7 +7883,7 @@ impl RuntimeAppearanceBridge {
             NativeAnimationPlaybackKind::Pause => AnimatedMeshPlaybackCommand::Pause,
             NativeAnimationPlaybackKind::Resume => AnimatedMeshPlaybackCommand::Resume,
         };
-        command.validate().map_err(|error| {
+        let perceived = command.validate().map_err(|error| {
             CsharpEngineServicesError::new(
                 "CSHARP_ANIMATION_PLAYBACK",
                 format!("invalid playback command: {error:?}"),
@@ -7900,7 +7922,13 @@ impl RuntimeAppearanceBridge {
         }
         instance.direct_playback = Some(command);
         instance.pending_playback = true;
-        self.flush_direct_playback(request.instance.value)
+        self.flush_direct_playback(request.instance.value)?;
+        if let Some(perceived) = perceived {
+            self.request_warnings.warn("CSHARP_ANIMATION_PLAYBACK", || {
+                format!("the playback command plays as given: {perceived:?}")
+            });
+        }
+        Ok(())
     }
 
     fn flush_direct_playback(
@@ -17456,14 +17484,45 @@ fn shade(surface: Surface) -> vec4<f32> {
             diffuse_wrap: 0.0,
             transparency: 0.5,
         };
+        // A value that is not finite, a grid past 16 pixels and a palette
+        // past 256 colours are refused; the rest draws as given, with one
+        // warning.
+        let many = vec![palette[0]; 257];
         for refused in [
-            splat(-1.0),
+            splat(f32::NAN),
             NativeSplatAppearanceRequest {
-                pixel_grid: 0,
+                pose_rate: f32::INFINITY,
+                ..splat(1.0)
+            },
+            NativeSplatAppearanceRequest {
+                close_bias: f32::NAN,
                 ..splat(1.0)
             },
             NativeSplatAppearanceRequest {
                 pixel_grid: 17,
+                ..splat(1.0)
+            },
+            NativeSplatAppearanceRequest {
+                palette: many.as_ptr(),
+                palette_len: many.len(),
+                ..splat(1.0)
+            },
+            NativeSplatAppearanceRequest {
+                transparency: f32::NAN,
+                ..splat(1.0)
+            },
+        ] {
+            assert_eq!(
+                bridge.set_splat_appearance(&refused).unwrap_err().code(),
+                "CSHARP_SPLAT_APPEARANCE"
+            );
+        }
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        for drawn in [
+            splat(-1.0),
+            NativeSplatAppearanceRequest {
+                pixel_grid: 0,
                 ..splat(1.0)
             },
             NativeSplatAppearanceRequest {
@@ -17484,10 +17543,6 @@ fn shade(surface: Surface) -> vec4<f32> {
                 ..splat(1.0)
             },
             NativeSplatAppearanceRequest {
-                surface_bias: -0.01,
-                ..splat(1.0)
-            },
-            NativeSplatAppearanceRequest {
                 surface_bias: 0.6,
                 ..splat(1.0)
             },
@@ -17497,23 +17552,19 @@ fn shade(surface: Surface) -> vec4<f32> {
                 ..splat(1.0)
             },
             NativeSplatAppearanceRequest {
-                diffuse_wrap: 1.5,
-                ..splat(1.0)
-            },
-            NativeSplatAppearanceRequest {
                 transparency: 1.5,
                 ..splat(1.0)
             },
-            NativeSplatAppearanceRequest {
-                transparency: f32::NAN,
-                ..splat(1.0)
-            },
         ] {
-            assert_eq!(
-                bridge.set_splat_appearance(&refused).unwrap_err().code(),
-                "CSHARP_SPLAT_APPEARANCE"
-            );
+            bridge.set_splat_appearance(&drawn).unwrap();
         }
+        let codes: Vec<String> = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect();
+        assert_eq!(codes, ["CSHARP_SPLAT_APPEARANCE"], "one warning");
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
         let call = bridge.take_staged_call();

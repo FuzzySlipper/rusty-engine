@@ -129,7 +129,7 @@ fn validated_catalog() -> ValidatedAnimationCatalog {
 }
 
 #[test]
-fn catalog_rejects_invalid_graphs_speeds_and_asset_identity_drift() {
+fn catalog_rejects_invalid_graphs_and_perceives_held_speeds() {
     let mut ambiguous = catalog();
     ambiguous.graphs[0].transitions[1].priority = 0;
     let error = validate_animation_catalog(ambiguous, &assets()).unwrap_err();
@@ -192,14 +192,17 @@ fn catalog_rejects_invalid_graphs_speeds_and_asset_identity_drift() {
             speed_milli: -1,
         },
     ] {
-        let mut invalid_speed = catalog();
-        invalid_speed.graphs[0].states[0].motion = motion;
-        let error = validate_animation_catalog(invalid_speed, &assets()).unwrap_err();
-        assert!(error
-            .diagnostics
+        // A speed at or below 0 holds or reverses the clip: perceived, and
+        // the catalog validates.
+        let mut held = catalog();
+        held.graphs[0].states[0].motion = motion;
+        let validated = validate_animation_catalog(held, &assets()).expect("a held clip plays");
+        assert!(validated
+            .perceived()
             .iter()
             .any(|item| item.code == AnimationCatalogDiagnosticCode::InvalidPlaybackSpeed));
     }
+    assert!(validated_catalog().perceived().is_empty());
 }
 
 #[test]
@@ -262,6 +265,30 @@ fn controller_resolves_blends_and_transition_timing_deterministically() {
         }
     );
     assert_eq!(controller.state(1).unwrap().controller_tick, 3);
+}
+
+#[test]
+fn a_blend_across_the_whole_i32_range_resolves() {
+    let mut wide = catalog();
+    for state in &mut wide.graphs[0].states {
+        if let AnimationMotionDefinition::LinearBlend {
+            minimum_milli,
+            maximum_milli,
+            ..
+        } = &mut state.motion
+        {
+            (*minimum_milli, *maximum_milli) = (i32::MIN, i32::MAX);
+        }
+    }
+    let wide = validate_animation_catalog(wide, &assets()).expect("wide blend validates");
+    let mut controller = AnimationControllerService::new(wide);
+    controller.attach(1, "hero.locomotion").unwrap();
+    controller.set_float(1, "speed", i32::MAX).unwrap();
+    let started = controller.tick(1, 1).unwrap().state.unwrap();
+    assert_eq!(
+        started.transition.unwrap().target_motion.blend_weight_milli,
+        1_000
+    );
 }
 
 #[test]

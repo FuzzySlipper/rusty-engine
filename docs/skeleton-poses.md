@@ -46,7 +46,8 @@ name. A joint's position in that list is the index pose controls and joint
 reads use; `Parent` is its parent's index, or `uint.MaxValue` for a root. The
 names are the exact authored glTF names, as for
 [joint attachments](portable-assets.md#mesh-to-joint-attachments). A GLB
-without a skin has no joints, and pose controls on it are refused.
+without a skin has no joints, and pose controls on it do nothing, with a
+`CSHARP_ANIMATION_POSE` warning.
 A mesh's skin has no joint limit of its own: a vertex names its joints in
 16 bits, so a skin can hold up to 65,536 joints, and cloth or hair bones
 added to a 14-bone rig cost a palette row each. Gaussian splats are the
@@ -206,9 +207,16 @@ clip's weight channels are not played.
 `SetPose` replaces the instance's whole set of controls. Write it every update
 while it changes, as with any other appearance fact; an unchanged set is not
 sent again. Empty lists clear it, and disposing the instance clears what it
-left on its object. A joint index outside the rig, an IK chain that does not
-descend, or a value out of range is refused with `CSHARP_ANIMATION_POSE`, and
-the previous controls stay.
+left on its object. An IK joint index outside the rig, and any value that is
+not finite (a weight, layer time, IK target or pole, twist share, or override
+rotation, translation or scale), are refused with `CSHARP_ANIMATION_POSE`,
+and the previous controls stay: a snapshot could not carry it, and a NaN
+joint is carried by a ragdoll's drive into its bodies.
+Anything else is evaluated as given, with one `CSHARP_ANIMATION_POSE`
+warning: a weight outside 0 to 1 is clamped, an override, twist or layer
+mask joint outside the rig does nothing, an IK chain that does not descend
+turns the joints it names, and IK in `Local` space takes its target in model
+space.
 
 The Engine evaluates each animated instance's pose once, as each call
 settles, at the time the call reached (`animation-pose`'s `AnimatedScene`,

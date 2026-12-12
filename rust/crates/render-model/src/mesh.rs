@@ -1658,21 +1658,19 @@ pub struct SplatGroupTint {
 }
 
 impl SplatGroupTint {
-    /// Why a tint is refused: group 0 (no group), or a target or weight
-    /// outside 0 to 1. A weight of 0 is the request that clears a tint.
-    pub fn refusal(&self) -> Option<&'static str> {
-        if self.group == 0 {
-            return Some("splat Gaussian groups are 1 to 255; 0 is no group");
+    /// Refuses a target or weight that is not finite: the tinted colour is
+    /// shaded and kept in temporal history. Returns what it perceived
+    /// beyond that: a target or weight outside 0 to 1, which the service
+    /// clamps (a huge one would mix the colour past any finite value). A
+    /// weight of 0 is the request that clears a tint; a tint on group 0
+    /// matches no Gaussian.
+    pub fn validate(&self) -> Result<Option<&'static str>, &'static str> {
+        let values = || self.target.iter().chain([&self.weight]);
+        if !values().all(|value| value.is_finite()) {
+            return Err("a splat group tint's target and weight are finite");
         }
-        if !self
-            .target
-            .iter()
-            .chain([&self.weight])
-            .all(|value| (0.0..=1.0).contains(value))
-        {
-            return Some("a splat group tint's target and weight are from 0 to 1");
-        }
-        None
+        Ok((!values().all(|value| (0.0..=1.0).contains(value)))
+            .then_some("a splat group tint's target and weight are from 0 to 1: they are clamped"))
     }
 }
 
@@ -1770,73 +1768,67 @@ impl SplatAppearance {
         self.transparency > 0.0
     }
 
-    /// Why it is refused: a multiplier that is not finite or is negative, a
-    /// pixel grid past its most or with a coverage outside (0, 1], or a
-    /// palette past its most, without a grid, or with a colour that is not
-    /// finite or is negative, a pose rate that is not finite or is
-    /// negative, or a light floor, diffuse wrap or transparency outside 0
-    /// to 1.
-    pub fn refusal(&self) -> Option<&'static str> {
+    /// Refuses a value that is not finite: the shaded colour is kept in
+    /// temporal history, and the look in the retained scene and its
+    /// snapshot. Refuses a pixel grid past 16 pixels (the layer shader
+    /// walks the grid's square for each pixel) and a palette past 256
+    /// colours (the grid buffer holds 256: a larger write is a wgpu error).
+    /// Returns what it perceived beyond that, which draws as given: a
+    /// negative multiplier or palette colour, a grid coverage outside
+    /// (0, 1], a negative pose rate (posed every frame), a light floor or
+    /// transparency outside 0 to 1, a diffuse wrap outside 0 to 1 (the
+    /// service clamps it: at -1 the wrapped light divides 0 by 0, and below
+    /// it turns the facing over), and a surface or close bias outside 0 to
+    /// 0.5 metres. A palette without a grid is not read,
+    /// and fade or close curves whose far is not above their near are off.
+    pub fn validate(&self) -> Result<Option<&'static str>, &'static str> {
         if !self
             .multiplier
             .iter()
-            .all(|value| value.is_finite() && *value >= 0.0)
+            .chain(self.palette.iter().flatten())
+            .chain([
+                &self.pixel_coverage,
+                &self.pose_rate,
+                &self.light_floor,
+                &self.fade_near,
+                &self.fade_far,
+                &self.surface_bias,
+                &self.close_near,
+                &self.close_far,
+                &self.close_bias,
+                &self.diffuse_wrap,
+                &self.transparency,
+            ])
+            .all(|value| value.is_finite())
         {
-            return Some("a splat multiplier is finite and not negative");
+            return Err("a splat appearance's values are finite");
         }
-        if self.pixel_grid > crate::PARTS_RIG_PIXEL_GRID_MAX
-            || (self.pixel_grid > 0 && !(self.pixel_coverage > 0.0 && self.pixel_coverage <= 1.0))
+        if self.pixel_grid > crate::PARTS_RIG_PIXEL_GRID_MAX {
+            return Err("a splat pixel grid is at most 16 pixels");
+        }
+        if self.palette.len() > crate::PARTS_RIG_PALETTE_MAX {
+            return Err("a splat palette has at most 256 colours");
+        }
+        let unit = |value: f32| (0.0..=1.0).contains(&value);
+        let bias = |value: f32| (0.0..=SPLAT_SURFACE_BIAS_MAX).contains(&value);
+        Ok(if self.multiplier.iter().any(|value| *value < 0.0) {
+            Some("a splat multiplier is not negative")
+        } else if self.pixel_grid > 0 && !(self.pixel_coverage > 0.0 && self.pixel_coverage <= 1.0)
         {
-            return Some(
-                "a splat pixel grid is at most 16 pixels, its coverage above 0 and at most 1",
-            );
-        }
-        if self.palette.len() > crate::PARTS_RIG_PALETTE_MAX
-            || (!self.palette.is_empty() && self.pixel_grid == 0)
-            || self
-                .palette
-                .iter()
-                .flatten()
-                .any(|value| !(value.is_finite() && *value >= 0.0))
-        {
-            return Some(
-                "a splat palette has at most 256 finite, non-negative colours and needs a pixel grid",
-            );
-        }
-        if !(self.pose_rate.is_finite() && self.pose_rate >= 0.0) {
-            return Some("a splat pose rate is finite and not negative");
-        }
-        if !(0.0..=1.0).contains(&self.light_floor) {
-            return Some("a splat light floor is from 0 to 1");
-        }
-        if !(0.0..=1.0).contains(&self.diffuse_wrap) {
-            return Some("a splat diffuse wrap is from 0 to 1");
-        }
-        if !(0.0..=1.0).contains(&self.transparency) {
-            return Some("a splat transparency is from 0 to 1");
-        }
-        if !(self.fade_near.is_finite()
-            && self.fade_near >= 0.0
-            && self.fade_far.is_finite()
-            && self.fade_far >= 0.0)
-            || (self.fade_far > 0.0 && self.fade_far <= self.fade_near)
-        {
-            return Some("a splat distance fade takes finite non-negative near and far metres, with far above near (or 0 to disable)");
-        }
-        if !((0.0..=SPLAT_SURFACE_BIAS_MAX).contains(&self.surface_bias)
-            && (0.0..=SPLAT_SURFACE_BIAS_MAX).contains(&self.close_bias))
-        {
-            return Some("a splat surface bias and close bias are from 0 to 0.5 metres");
-        }
-        if !(self.close_near.is_finite()
-            && self.close_near >= 0.0
-            && self.close_far.is_finite()
-            && self.close_far >= 0.0)
-            || (self.close_far > 0.0 && self.close_far <= self.close_near)
-        {
-            return Some("a splat close curve takes finite non-negative near and far metres, with far above near (or 0 to disable)");
-        }
-        None
+            Some("a splat pixel grid's coverage is above 0 and at most 1")
+        } else if self.palette.iter().flatten().any(|value| *value < 0.0) {
+            Some("a splat palette colour is not negative")
+        } else if self.pose_rate < 0.0 {
+            Some("a splat pose rate is not negative")
+        } else if !unit(self.diffuse_wrap) {
+            Some("a splat diffuse wrap is from 0 to 1: it is clamped")
+        } else if !(unit(self.light_floor) && unit(self.transparency)) {
+            Some("a splat light floor and transparency are from 0 to 1")
+        } else if !(bias(self.surface_bias) && bias(self.close_bias)) {
+            Some("a splat surface bias and close bias are from 0 to 0.5 metres")
+        } else {
+            None
+        })
     }
 }
 
@@ -1922,94 +1914,74 @@ pub struct AnimatedMeshClipPose {
 }
 
 impl AnimatedMeshPlaybackCommand {
-    pub fn validate(&self) -> Result<(), AnimatedMeshPlaybackError> {
+    /// Refuses a value that is not finite: a speed, weight, start time, fade
+    /// or held sample time. It would stay in the retained timeline and its
+    /// snapshot baseline (a later `Play` of the same clip without a restart
+    /// carries a speed or start time on after the product has fixed it),
+    /// and a NaN weight makes the sampled joints NaN, which a ragdoll's
+    /// drive carries into the physics state. Returns what it perceived
+    /// beyond that, which plays as given: a speed at or below 0 (held or
+    /// backwards), a weight outside 0 to 1, a negative start time
+    /// (wrapped), a negative fade (no fade), and a held sample outside 0 to
+    /// 1 (clamped to the clip's end keys). A clip name is looked up where
+    /// the command is applied. `SamplePose` and the start offset are the
+    /// Engine's own.
+    pub fn validate(&self) -> Result<Option<AnimatedMeshPlaybackError>, AnimatedMeshPlaybackError> {
+        let fade = |fade: &Option<f32>| match fade {
+            Some(value) if !value.is_finite() => Err(AnimatedMeshPlaybackError::InvalidFade),
+            Some(value) if *value < 0.0 => Ok(Some(AnimatedMeshPlaybackError::InvalidFade)),
+            _ => Ok(None),
+        };
         match self {
             Self::Play {
-                clip,
                 speed,
                 weight,
                 fade_seconds,
-                start_offset_seconds,
                 start_normalized_time,
                 ..
             } => {
-                if clip.trim().is_empty() {
-                    return Err(AnimatedMeshPlaybackError::EmptyClip);
-                }
-                if !speed.is_finite() || *speed <= 0.0 {
+                if !speed.is_finite() {
                     return Err(AnimatedMeshPlaybackError::InvalidSpeed);
                 }
-                if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
+                if !weight.is_finite() {
                     return Err(AnimatedMeshPlaybackError::InvalidWeight);
                 }
-                if start_offset_seconds.is_some_and(|value| !value.is_finite() || value < 0.0) {
-                    return Err(AnimatedMeshPlaybackError::InvalidStartOffset);
-                }
-                if !start_normalized_time.is_finite() || *start_normalized_time < 0.0 {
+                if !start_normalized_time.is_finite() {
                     return Err(AnimatedMeshPlaybackError::InvalidNormalizedTime);
                 }
-                validate_fade(*fade_seconds)
+                let faded = fade(fade_seconds)?;
+                Ok(if *speed <= 0.0 {
+                    Some(AnimatedMeshPlaybackError::InvalidSpeed)
+                } else if !(0.0..=1.0).contains(weight) {
+                    Some(AnimatedMeshPlaybackError::InvalidWeight)
+                } else if *start_normalized_time < 0.0 {
+                    Some(AnimatedMeshPlaybackError::InvalidNormalizedTime)
+                } else {
+                    faded
+                })
             }
-            Self::Stop { fade_seconds } => validate_fade(*fade_seconds),
+            Self::Stop { fade_seconds } => fade(fade_seconds),
             Self::Sample {
-                clip,
-                normalized_time,
+                normalized_time, ..
             } => {
-                if clip.trim().is_empty() {
-                    return Err(AnimatedMeshPlaybackError::EmptyClip);
-                }
-                if !normalized_time.is_finite() || !(0.0..=1.0).contains(normalized_time) {
+                if !normalized_time.is_finite() {
                     return Err(AnimatedMeshPlaybackError::InvalidNormalizedTime);
                 }
-                Ok(())
+                Ok((!(0.0..=1.0).contains(normalized_time))
+                    .then_some(AnimatedMeshPlaybackError::InvalidNormalizedTime))
             }
-            Self::SamplePose { clips } => validate_animated_mesh_pose(clips),
-            Self::Pause | Self::Resume => Ok(()),
+            Self::SamplePose { .. } | Self::Pause | Self::Resume => Ok(None),
         }
     }
-}
-
-fn validate_animated_mesh_pose(
-    clips: &[AnimatedMeshClipPose],
-) -> Result<(), AnimatedMeshPlaybackError> {
-    // The renderer blends the weights as a weighted average and mixes a
-    // total below 1 toward the rest pose (render-wgpu `animated.rs`), so they
-    // need not sum to 1.
-    if clips.is_empty() {
-        return Err(AnimatedMeshPlaybackError::InvalidPose);
-    }
-    let mut names = BTreeSet::new();
-    for clip in clips {
-        if clip.clip.trim().is_empty() || !names.insert(&clip.clip) {
-            return Err(AnimatedMeshPlaybackError::InvalidPose);
-        }
-        if !clip.time_seconds.is_finite() || clip.time_seconds < 0.0 {
-            return Err(AnimatedMeshPlaybackError::InvalidPose);
-        }
-        if !clip.weight.is_finite() || clip.weight < 0.0 {
-            return Err(AnimatedMeshPlaybackError::InvalidPose);
-        }
-    }
-    Ok(())
-}
-
-fn validate_fade(fade: Option<f32>) -> Result<(), AnimatedMeshPlaybackError> {
-    if fade.is_some_and(|value| !value.is_finite() || value < 0.0) {
-        return Err(AnimatedMeshPlaybackError::InvalidFade);
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnimatedMeshPlaybackError {
-    EmptyClip,
     InvalidSpeed,
     InvalidWeight,
     InvalidFade,
-    InvalidStartOffset,
     InvalidTimelineTime,
     InvalidNormalizedTime,
-    InvalidPose,
 }
 
 /// Canonical retained state for direct animated-mesh playback. It turns
@@ -2632,37 +2604,35 @@ mod tests {
     }
 
     #[test]
-    fn exact_held_sample_requires_a_named_finite_unit_time() {
-        let valid = AnimatedMeshPlaybackCommand::Sample {
+    fn a_held_sample_outside_the_clip_is_perceived_and_held_at_its_end() {
+        let sample = |normalized_time| AnimatedMeshPlaybackCommand::Sample {
             clip: "idle".to_owned(),
-            normalized_time: 0.0,
+            normalized_time,
         };
-        assert_eq!(valid.validate(), Ok(()));
-        assert_eq!(
-            AnimatedMeshPlaybackCommand::Sample {
-                clip: "idle".to_owned(),
-                normalized_time: 1.0,
-            }
-            .validate(),
-            Ok(())
-        );
-        for normalized_time in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+        assert_eq!(sample(0.0).validate(), Ok(None));
+        assert_eq!(sample(1.0).validate(), Ok(None));
+        for normalized_time in [-0.01, 1.01] {
             assert_eq!(
-                AnimatedMeshPlaybackCommand::Sample {
-                    clip: "idle".to_owned(),
-                    normalized_time,
-                }
-                .validate(),
+                sample(normalized_time).validate(),
+                Ok(Some(AnimatedMeshPlaybackError::InvalidNormalizedTime))
+            );
+        }
+        for normalized_time in [f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                sample(normalized_time).validate(),
                 Err(AnimatedMeshPlaybackError::InvalidNormalizedTime)
             );
         }
+        let stop = |fade| AnimatedMeshPlaybackCommand::Stop {
+            fade_seconds: Some(fade),
+        };
         assert_eq!(
-            AnimatedMeshPlaybackCommand::Sample {
-                clip: "  ".to_owned(),
-                normalized_time: 0.5,
-            }
-            .validate(),
-            Err(AnimatedMeshPlaybackError::EmptyClip)
+            stop(-1.0).validate(),
+            Ok(Some(AnimatedMeshPlaybackError::InvalidFade))
+        );
+        assert_eq!(
+            stop(f32::INFINITY).validate(),
+            Err(AnimatedMeshPlaybackError::InvalidFade)
         );
     }
 
@@ -2679,13 +2649,17 @@ mod tests {
             start_normalized_time,
             start_paused: false,
         };
-        for start in [f32::NAN, f32::INFINITY, -0.01] {
+        for start in [f32::NAN, f32::INFINITY] {
             assert_eq!(
                 play(start, true).validate(),
                 Err(AnimatedMeshPlaybackError::InvalidNormalizedTime)
             );
         }
-        assert_eq!(play(1.37, true).validate(), Ok(()));
+        assert_eq!(
+            play(-0.01, true).validate(),
+            Ok(Some(AnimatedMeshPlaybackError::InvalidNormalizedTime))
+        );
+        assert_eq!(play(1.37, true).validate(), Ok(None));
 
         let mut timeline = AnimatedMeshPlaybackTimeline::default();
         timeline.apply_command(&play(0.37, true), 1.0).unwrap();

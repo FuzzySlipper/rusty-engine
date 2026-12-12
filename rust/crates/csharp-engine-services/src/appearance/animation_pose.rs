@@ -183,7 +183,7 @@ impl RuntimeAppearanceBridge {
         };
         let twists =
             unsafe { borrowed_slice(request.twists, request.twists_len, "animation pose twists")? };
-        let pose = AnimatedMeshPose {
+        let mut pose = AnimatedMeshPose {
             clip_layers: Vec::new(),
             two_bone_ik: two_bone_ik
                 .iter()
@@ -229,8 +229,13 @@ impl RuntimeAppearanceBridge {
             cuts: Vec::new(),
             morph_weights: Default::default(),
         };
-        pose.validate()
+        let perceived = pose
+            .validate()
             .map_err(|error| pose_error(format!("invalid pose: {error:?}")))?;
+        pose.clamp_weights();
+        let mut warning = perceived.map(|error| {
+            format!("the pose is evaluated with its weights clamped to 0 to 1: {error:?}")
+        });
         let state = &mut *self.staged_mut()?.state;
         let instance = state
             .animation_instances
@@ -242,32 +247,57 @@ impl RuntimeAppearanceBridge {
                 )
             })?;
         if pose.controls() {
-            let rig = instance_rig(state, instance)
-                .ok_or_else(|| pose_error("pose controls need a skinned animated mesh"))?;
-            let parents = rig_parents(&rig.joints);
-            let joints = parents.len() as u32;
-            let named = pose
-                .two_bone_ik
-                .iter()
-                .flat_map(|ik| [ik.root, ik.mid, ik.end])
-                .chain(pose.overrides.iter().map(|joint| joint.joint))
-                .chain(
-                    pose.twists
+            match instance_rig(state, instance) {
+                // Every control names a joint the evaluation skips.
+                None => {
+                    warning.get_or_insert_with(|| {
+                        "pose controls on a mesh without a skinned rig do nothing".to_owned()
+                    });
+                }
+                Some(rig) => {
+                    let parents = rig_parents(&rig.joints);
+                    let joints = parents.len() as u32;
+                    // `descends` walks `parents` from each IK joint.
+                    if let Some(joint) = pose
+                        .two_bone_ik
                         .iter()
-                        .flat_map(|twist| [twist.joint, twist.from, twist.to]),
-                );
-            if let Some(joint) = named.into_iter().find(|joint| *joint >= joints) {
-                return Err(pose_error(format!(
-                    "joint {joint} is outside the rig's {joints} joints"
-                )));
-            }
-            if let Some(ik) = pose.two_bone_ik.iter().find(|ik| {
-                !descends(&parents, ik.mid, ik.root) || !descends(&parents, ik.end, ik.mid)
-            }) {
-                return Err(pose_error(format!(
-                    "IK joint {} must descend from {} and {} from {}",
-                    ik.mid, ik.root, ik.end, ik.mid
-                )));
+                        .flat_map(|ik| [ik.root, ik.mid, ik.end])
+                        .find(|joint| *joint >= joints)
+                    {
+                        return Err(pose_error(format!(
+                            "IK joint {joint} is outside the rig's {joints} joints"
+                        )));
+                    }
+                    // Evaluation skips a joint the rig does not have.
+                    if let Some(joint) = pose
+                        .overrides
+                        .iter()
+                        .map(|joint| joint.joint)
+                        .chain(
+                            pose.twists
+                                .iter()
+                                .flat_map(|twist| [twist.joint, twist.from, twist.to]),
+                        )
+                        .find(|joint| *joint >= joints)
+                    {
+                        warning.get_or_insert_with(|| {
+                            format!(
+                                "joint {joint} is outside the rig's {joints} joints; its control does nothing"
+                            )
+                        });
+                    }
+                    // A chain that does not descend solves to some pose.
+                    if let Some(ik) = pose.two_bone_ik.iter().find(|ik| {
+                        !descends(&parents, ik.mid, ik.root) || !descends(&parents, ik.end, ik.mid)
+                    }) {
+                        warning.get_or_insert_with(|| {
+                            format!(
+                                "IK joint {} does not descend from {} or {} from {}; the chain is solved as given",
+                                ik.mid, ik.root, ik.end, ik.mid
+                            )
+                        });
+                    }
+                }
             }
         }
         state
@@ -275,6 +305,10 @@ impl RuntimeAppearanceBridge {
             .get_mut(&request.instance.value)
             .expect("checked above")
             .pose = pose;
+        if let Some(message) = warning {
+            self.request_warnings
+                .warn("CSHARP_ANIMATION_POSE", || message);
+        }
         Ok(())
     }
 
@@ -309,6 +343,7 @@ impl RuntimeAppearanceBridge {
         .ok_or_else(|| pose_error("clip layers need an animated mesh"))?;
         let clips: Vec<&str> = mesh_clips(mesh).map(|(_, clip)| clip.id.as_str()).collect();
         let joints = mesh.rig.as_ref().map_or(0, |rig| rig.joints.len());
+        let mut warning = None;
         let clip_layers = layers
             .iter()
             .map(|layer| {
@@ -324,11 +359,14 @@ impl RuntimeAppearanceBridge {
                     .checked_add(layer.joint_weights_len as usize)
                     .and_then(|end| weights.get(start..end))
                     .ok_or_else(|| pose_error("a layer's joint weights lie outside the list"))?;
+                // Sampling skips a joint the rig does not have.
                 if let Some(joint) = mask.iter().find(|joint| joint.joint as usize >= joints) {
-                    return Err(pose_error(format!(
-                        "joint {} is outside the rig's {joints} joints",
-                        joint.joint
-                    )));
+                    warning.get_or_insert_with(|| {
+                        format!(
+                            "joint {} is outside the rig's {joints} joints; its weight does nothing",
+                            joint.joint
+                        )
+                    });
                 }
                 Ok(ClipLayer {
                     clip: (*clip).to_owned(),
@@ -351,17 +389,30 @@ impl RuntimeAppearanceBridge {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        AnimatedMeshPose {
-            clip_layers: clip_layers.clone(),
+        let mut checked = AnimatedMeshPose {
+            clip_layers,
             ..AnimatedMeshPose::default()
-        }
-        .validate()
-        .map_err(|error| pose_error(format!("invalid clip layers: {error:?}")))?;
+        };
+        let perceived = checked
+            .validate()
+            .map_err(|error| pose_error(format!("invalid clip layers: {error:?}")))?;
+        checked.clamp_weights();
         state
             .animation_instances
             .get_mut(&request.instance.value)
             .expect("checked above")
-            .clip_layers = clip_layers;
+            .clip_layers = checked.clip_layers;
+        if let Some(message) = perceived
+            .map(|error| {
+                format!(
+                    "the clip layers are sampled with their weights clamped to 0 to 1: {error:?}"
+                )
+            })
+            .or(warning)
+        {
+            self.request_warnings
+                .warn("CSHARP_ANIMATION_POSE", || message);
+        }
         Ok(())
     }
 
@@ -389,9 +440,9 @@ impl RuntimeAppearanceBridge {
         Ok(result)
     }
 
-    /// Replaces an instance's morph target weights as given, at any finite
-    /// value (glTF weights may be negative or past 1). A NaN or infinite
-    /// weight is refused: a snapshot cannot carry it.
+    /// Replaces an instance's morph target weights as given (glTF weights
+    /// may be negative or past 1). A NaN or infinite weight is refused: it
+    /// would stay in the retained pose and its scene snapshot.
     pub(super) fn set_animation_morph_weights(
         &mut self,
         request: &NativeAnimationMorphWeightsRequest,
@@ -1528,7 +1579,8 @@ mod tests {
         let continued = sampled(&mut bridge, &current(instance)).unwrap();
         assert!(same(&continued, &at_37), "run continues");
 
-        for malformed in [f32::NAN, f32::INFINITY, -0.01] {
+        // A non-finite start would be carried on by a later continued play.
+        for malformed in [f32::NAN, f32::INFINITY] {
             let refused = bridge
                 .set_animation_playback(&play(instance, "run", true, None, malformed))
                 .unwrap_err();
@@ -2022,13 +2074,26 @@ mod tests {
             twists: std::ptr::null(),
             twists_len: 0,
         };
-        let backwards = [ik(hand, forearm, arm)];
-        let refused = bridge
-            .set_animation_pose(&request(&backwards))
-            .expect_err("a chain that does not descend is refused");
-        assert!(refused.to_string().contains("must descend"), "{refused}");
         let outside = [ik(arm, forearm, 9_999)];
         assert!(bridge.set_animation_pose(&request(&outside)).is_err());
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        let backwards = [ik(hand, forearm, arm)];
+        bridge
+            .set_animation_pose(&request(&backwards))
+            .expect("a chain that does not descend is solved as given");
+        let warned: Vec<String> = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| format!("{}: {}", event.code(), event.message()))
+            .collect();
+        assert!(
+            warned.len() == 1
+                && warned[0].starts_with("CSHARP_ANIMATION_POSE")
+                && warned[0].contains("does not descend"),
+            "{warned:?}"
+        );
 
         let chain = [ik(arm, forearm, hand)];
         bridge
@@ -2093,8 +2158,8 @@ mod tests {
     }
 
     /// A group tint is held on its instance, sent as the call settles only
-    /// when it changed, refused past the cap, and cleared from a target the
-    /// instance leaves.
+    /// when it changed, held with a warning past the cap, and cleared from a
+    /// target the instance leaves.
     #[test]
     fn splat_group_tints_are_held_sent_when_they_change_capped_and_cleared() {
         let mut content_resources = BTreeMap::new();
@@ -2127,15 +2192,24 @@ mod tests {
                 })
                 .collect()
         };
-        for refused in [tint(0, 1.0), tint(1, 1.5), tint(1, f32::NAN)] {
-            let error = bridge.set_splat_group_tint(&refused).unwrap_err();
-            assert_eq!(error.code(), "CSHARP_SPLAT_GROUP_TINT");
-        }
+        let error = bridge.set_splat_group_tint(&tint(1, f32::NAN)).unwrap_err();
+        assert_eq!(error.code(), "CSHARP_SPLAT_GROUP_TINT");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        // A weight past 1 is clamped to 1; the loop below replaces it.
+        bridge.set_splat_group_tint(&tint(1, 1.5)).unwrap();
         for group in 1..=8 {
             bridge.set_splat_group_tint(&tint(group, 0.5)).unwrap();
         }
-        let capped = bridge.set_splat_group_tint(&tint(9, 0.5)).unwrap_err();
-        assert_eq!(capped.code(), "CSHARP_SPLAT_GROUP_TINT");
+        // A ninth is held, and drawn once one before it clears.
+        bridge.set_splat_group_tint(&tint(9, 0.5)).unwrap();
+        let codes: Vec<String> = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect();
+        assert_eq!(codes, ["CSHARP_SPLAT_GROUP_TINT"], "one warning");
         // A held group changes and clears; a cleared one frees its place.
         bridge.set_splat_group_tint(&tint(8, 1.0)).unwrap();
         bridge.set_splat_group_tint(&tint(1, 0.0)).unwrap();

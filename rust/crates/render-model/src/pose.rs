@@ -265,101 +265,109 @@ pub struct PlacedJoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnimatedMeshPoseError {
     InvalidWeight,
+    InvalidTime,
     InvalidRotation,
     InvalidTranslation,
-    /// A negative or non-finite joint scale.
     InvalidScale,
-    /// An IK constraint in `Local` space.
+    /// An IK constraint in `Local` space: its target is taken in model
+    /// space.
     IkSpace,
-    /// IK joints that are not three distinct joints.
-    IkJoints,
-    /// A twist measured from a joint to itself, or with a non-finite share.
+    /// A twist with a non-finite share.
     InvalidTwist,
     InvalidTarget,
-    InvalidTime,
 }
 
 impl AnimatedMeshPose {
-    pub fn validate(&self) -> Result<(), AnimatedMeshPoseError> {
-        let weight = |value: f32| value.is_finite() && (0.0..=1.0).contains(&value);
-        for layer in &self.clip_layers {
-            if !weight(layer.weight)
-                || !layer.joint_weights.iter().all(|joint| weight(joint.weight))
-            {
+    /// Refuses a value that is not finite: a weight, layer time, IK target
+    /// or pole, twist share, or override rotation, translation or scale.
+    /// It would stay in the retained pose and its scene snapshot (which
+    /// writes it as `null` and cannot read it back), and a NaN joint is
+    /// aimed at by a ragdoll's drive (`svc-collision` `drive_ragdoll`), so
+    /// it reaches the physics state. Returns what it perceived beyond that,
+    /// which evaluates as given: a weight outside 0 to 1 (clamped by
+    /// [`Self::clamp_weights`]) or IK in `Local` space (its target is taken
+    /// in model space). The
+    /// rest evaluates as given without a word: a zero rotation is the
+    /// identity, a negative scale mirrors, and a repeated IK joint or a
+    /// twist from a joint to itself does nothing. Placed layers are the
+    /// Engine's own (a ragdoll's).
+    pub fn validate(&self) -> Result<Option<AnimatedMeshPoseError>, AnimatedMeshPoseError> {
+        let finite = |values: &[f32]| values.iter().all(|value| value.is_finite());
+        let mut perceived = None;
+        let mut weight = |value: f32| {
+            if !value.is_finite() {
                 return Err(AnimatedMeshPoseError::InvalidWeight);
             }
-            if !layer.time.is_finite() || !layer.reference_time.is_finite() {
-                return Err(AnimatedMeshPoseError::InvalidTime);
+            if !(0.0..=1.0).contains(&value) {
+                perceived.get_or_insert(AnimatedMeshPoseError::InvalidWeight);
+            }
+            Ok(())
+        };
+        for layer in &self.clip_layers {
+            weight(layer.weight)?;
+            for joint in &layer.joint_weights {
+                weight(joint.weight)?;
             }
         }
         for ik in &self.two_bone_ik {
-            if !weight(ik.weight) {
-                return Err(AnimatedMeshPoseError::InvalidWeight);
-            }
-            if ik.space == PoseSpace::Local {
-                return Err(AnimatedMeshPoseError::IkSpace);
-            }
-            if ik.root == ik.mid || ik.mid == ik.end || ik.root == ik.end {
-                return Err(AnimatedMeshPoseError::IkJoints);
-            }
-            if !ik
-                .target
-                .iter()
-                .chain(&ik.pole)
-                .all(|value| value.is_finite())
-            {
+            weight(ik.weight)?;
+        }
+        for joint in &self.overrides {
+            weight(joint.weight)?;
+        }
+        if !self
+            .clip_layers
+            .iter()
+            .all(|layer| finite(&[layer.time, layer.reference_time]))
+        {
+            return Err(AnimatedMeshPoseError::InvalidTime);
+        }
+        for ik in &self.two_bone_ik {
+            if !(finite(&ik.target) && finite(&ik.pole)) {
                 return Err(AnimatedMeshPoseError::InvalidTarget);
             }
-        }
-        for layer in &self.layers {
-            if !weight(layer.weight) {
-                return Err(AnimatedMeshPoseError::InvalidWeight);
-            }
-            for joint in &layer.joints {
-                let length = joint
-                    .rotation
-                    .iter()
-                    .map(|value| value * value)
-                    .sum::<f32>();
-                if !length.is_finite() || length < 1e-12 {
-                    return Err(AnimatedMeshPoseError::InvalidRotation);
-                }
-                if !joint.translation.iter().all(|value| value.is_finite()) {
-                    return Err(AnimatedMeshPoseError::InvalidTranslation);
-                }
+            if ik.space == PoseSpace::Local {
+                perceived.get_or_insert(AnimatedMeshPoseError::IkSpace);
             }
         }
-        if self
-            .twists
-            .iter()
-            .any(|twist| twist.from == twist.to || !twist.share.is_finite())
-        {
+        if self.twists.iter().any(|twist| !twist.share.is_finite()) {
             return Err(AnimatedMeshPoseError::InvalidTwist);
         }
         for joint in &self.overrides {
-            if !weight(joint.weight) {
-                return Err(AnimatedMeshPoseError::InvalidWeight);
-            }
-            if let Some(rotation) = joint.rotation {
-                let length = rotation.iter().map(|value| value * value).sum::<f32>();
-                if !length.is_finite() || length < 1e-12 {
-                    return Err(AnimatedMeshPoseError::InvalidRotation);
-                }
+            if joint.rotation.is_some_and(|rotation| !finite(&rotation)) {
+                return Err(AnimatedMeshPoseError::InvalidRotation);
             }
             if joint
                 .translation
-                .is_some_and(|translation| !translation.iter().all(|value| value.is_finite()))
+                .is_some_and(|translation| !finite(&translation))
             {
                 return Err(AnimatedMeshPoseError::InvalidTranslation);
             }
-            if joint
-                .scale
-                .is_some_and(|scale| !scale.is_finite() || scale < 0.0)
-            {
+            if joint.scale.is_some_and(|scale| !scale.is_finite()) {
                 return Err(AnimatedMeshPoseError::InvalidScale);
             }
         }
-        Ok(())
+        Ok(perceived)
+    }
+
+    /// Clamps its weights to 0 to 1, after [`Self::validate`] perceived
+    /// them: a huge finite weight extrapolates the joints past any finite
+    /// value, which a ragdoll's drive would carry into its bodies.
+    pub fn clamp_weights(&mut self) {
+        let clamp = |weight: &mut f32| *weight = weight.clamp(0.0, 1.0);
+        for layer in &mut self.clip_layers {
+            clamp(&mut layer.weight);
+            layer
+                .joint_weights
+                .iter_mut()
+                .for_each(|joint| clamp(&mut joint.weight));
+        }
+        self.two_bone_ik
+            .iter_mut()
+            .for_each(|ik| clamp(&mut ik.weight));
+        self.overrides
+            .iter_mut()
+            .for_each(|joint| clamp(&mut joint.weight));
     }
 
     /// Whether evaluating this pose reads the instance's world placement.
@@ -414,11 +422,11 @@ mod tests {
         };
         assert_eq!(
             pose(vec![joint(PoseSpace::Local, true)], vec![]).validate(),
-            Ok(())
+            Ok(None)
         );
         assert_eq!(
             pose(vec![joint(PoseSpace::World, true)], vec![]).validate(),
-            Ok(())
+            Ok(None)
         );
         let ik = TwoBoneIkConstraint {
             root: 0,
@@ -431,7 +439,8 @@ mod tests {
         };
         assert_eq!(
             pose(vec![], vec![ik.clone()]).validate(),
-            Err(AnimatedMeshPoseError::IkSpace)
+            Ok(Some(AnimatedMeshPoseError::IkSpace)),
+            "Local IK is solved toward a model-space target, with a warning"
         );
         let repeated = TwoBoneIkConstraint {
             space: PoseSpace::Model,
@@ -439,8 +448,74 @@ mod tests {
             ..ik
         };
         assert_eq!(
-            pose(vec![], vec![repeated]).validate(),
-            Err(AnimatedMeshPoseError::IkJoints)
+            pose(vec![], vec![repeated.clone()]).validate(),
+            Ok(None),
+            "a repeated joint is degenerate and solves to nothing"
         );
+    }
+
+    #[test]
+    fn ranges_are_perceived_and_non_finite_values_refused() {
+        let pose = |overrides: Vec<JointOverride>| AnimatedMeshPose {
+            overrides,
+            ..AnimatedMeshPose::default()
+        };
+        let over = |weight, scale, rotation| JointOverride {
+            weight,
+            scale,
+            rotation,
+            ..joint(PoseSpace::Local, false)
+        };
+        assert_eq!(
+            pose(vec![over(1.5, None, None)]).validate(),
+            Ok(Some(AnimatedMeshPoseError::InvalidWeight))
+        );
+        assert_eq!(
+            pose(vec![over(f32::NAN, None, None)]).validate(),
+            Err(AnimatedMeshPoseError::InvalidWeight)
+        );
+        assert_eq!(
+            pose(vec![over(1.0, Some(-1.0), Some([0.0; 4]))]).validate(),
+            Ok(None),
+            "a mirrored scale and a zero rotation evaluate as given"
+        );
+        assert_eq!(
+            pose(vec![JointOverride {
+                translation: Some([f32::NAN, 0.0, 0.0]),
+                ..over(1.0, None, None)
+            }])
+            .validate(),
+            Err(AnimatedMeshPoseError::InvalidTranslation)
+        );
+        assert_eq!(
+            pose(vec![over(1.0, Some(f32::INFINITY), None)]).validate(),
+            Err(AnimatedMeshPoseError::InvalidScale)
+        );
+        assert_eq!(
+            pose(vec![over(1.0, None, Some([f32::NAN, 0.0, 0.0, 1.0]))]).validate(),
+            Err(AnimatedMeshPoseError::InvalidRotation)
+        );
+        let layer = AnimatedMeshPose {
+            clip_layers: vec![ClipLayer {
+                clip: "walk".to_owned(),
+                time: f32::NAN,
+                normalized: false,
+                weight: 1.0,
+                blend: ClipLayerBlend::default(),
+                reference_time: 0.0,
+                joint_weights: Vec::new(),
+            }],
+            ..AnimatedMeshPose::default()
+        };
+        assert_eq!(layer.validate(), Err(AnimatedMeshPoseError::InvalidTime));
+
+        let mut huge = pose(vec![over(3e38, None, None), over(-2.0, None, None)]);
+        assert_eq!(
+            huge.validate(),
+            Ok(Some(AnimatedMeshPoseError::InvalidWeight))
+        );
+        huge.clamp_weights();
+        let weights: Vec<f32> = huge.overrides.iter().map(|joint| joint.weight).collect();
+        assert_eq!(weights, [1.0, 0.0]);
     }
 }

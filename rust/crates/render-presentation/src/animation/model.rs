@@ -209,9 +209,16 @@ pub struct ValidatedAnimationCatalog {
     source: AnimationCatalog,
     pub(crate) graphs: BTreeMap<String, ValidatedGraph>,
     assets: BTreeMap<String, AnimationClipAsset>,
+    perceived: Vec<AnimationCatalogDiagnostic>,
 }
 
 impl ValidatedAnimationCatalog {
+    /// What validation perceived and let through: a playback speed at or
+    /// below 0, which holds its clip or plays it backwards.
+    pub fn perceived(&self) -> &[AnimationCatalogDiagnostic] {
+        &self.perceived
+    }
+
     pub fn source(&self) -> &AnimationCatalog {
         &self.source
     }
@@ -312,14 +319,6 @@ pub fn validate_animation_catalog(
                 "graph id is duplicated",
             );
         }
-        if graph.version == 0 {
-            diagnostic(
-                &mut diagnostics,
-                AnimationCatalogDiagnosticCode::InvalidId,
-                format!("{path}.version"),
-                "graph version must be non-zero",
-            );
-        }
         let Some(asset) = clip_assets.get(&graph.asset_id) else {
             diagnostic(
                 &mut diagnostics,
@@ -335,11 +334,17 @@ pub fn validate_animation_catalog(
         }
     }
 
+    // A speed at or below 0 holds the clip or plays it backwards.
+    let (perceived, diagnostics): (Vec<_>, Vec<_>) =
+        diagnostics.into_iter().partition(|diagnostic| {
+            diagnostic.code == AnimationCatalogDiagnosticCode::InvalidPlaybackSpeed
+        });
     if diagnostics.is_empty() {
         Ok(ValidatedAnimationCatalog {
             source: catalog,
             graphs: validated_graphs,
             assets: clip_assets,
+            perceived,
         })
     } else {
         Err(AnimationCatalogValidationError { diagnostics })

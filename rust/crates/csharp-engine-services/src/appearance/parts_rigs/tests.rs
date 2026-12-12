@@ -538,10 +538,22 @@ fn an_additive_track_layers_over_the_base_in_every_view() {
     );
     assert_eq!(
         bridge
-            .play_parts_rig(layer(1, "b", 1.5))
+            .play_parts_rig(layer(1, "b", f32::NAN))
             .unwrap_err()
             .code(),
-        "CSHARP_PARTS_RIG_VALUE"
+        "CSHARP_PARTS_RIG_VALUE",
+        "a NaN alpha would stay in the rig's physics"
+    );
+    assert_eq!(
+        bridge
+            .play_parts_rig(NativePartsRigPlayRequest {
+                crossfade_seconds: f32::INFINITY,
+                ..layer(1, "b", 0.6)
+            })
+            .unwrap_err()
+            .code(),
+        "CSHARP_PARTS_RIG_VALUE",
+        "an endless crossfade would never retire"
     );
     bridge.play_parts_rig(layer(1, "b", 0.6)).unwrap();
     end(&mut bridge, &mut world, 0.0);
@@ -557,6 +569,16 @@ fn an_additive_track_layers_over_the_base_in_every_view() {
         (0.0, 0.6, true)
     );
     assert!(!read_track(&bridge, 2).playing);
+
+    // A negative speed holds the rig: run backwards, its crossfades would
+    // never finish.
+    bridge
+        .play_parts_rig(NativePartsRigPlayRequest {
+            speed: -2.0,
+            ..play("a", 0.0, 2.0)
+        })
+        .unwrap();
+    assert_eq!(read(&bridge).speed, 0.0);
 
     // A higher track's play leaves the speed track 0 set; its alpha moves
     // the pose.

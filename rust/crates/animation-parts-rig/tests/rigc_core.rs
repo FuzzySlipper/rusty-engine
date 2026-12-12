@@ -539,6 +539,22 @@ fn a_moving_rig_swings_its_hair_and_it_settles() {
     );
 }
 
+/// A huge advance (a track at a huge speed) takes at most a bounded number
+/// of physics steps and poses finite.
+#[test]
+fn a_huge_advance_steps_its_physics_a_bounded_number_of_times() {
+    let rig = Rig::from_json(&fixture("physics.model.json")).unwrap();
+    let link = rig.find_bone("h1").unwrap();
+    let mut player = Player::new(&rig);
+    let mut pose = Pose::default();
+    player.advance(&rig, 0.0, &mut pose);
+    for delta in [1e9, 3.4e38] {
+        player.advance(&rig, delta, &mut pose);
+        let b = &pose.bones[link];
+        assert!(b.a.is_finite() && b.c.is_finite());
+    }
+}
+
 /// Wind blows the hair the way it is set, against its gravity, and a calm
 /// lets it hang.
 #[test]

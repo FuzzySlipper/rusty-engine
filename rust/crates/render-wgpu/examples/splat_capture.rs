@@ -211,7 +211,7 @@ fn arguments() -> Result<Arguments, String> {
                     })
                 };
                 let tint = parsed().ok_or("--tint is GROUP:RRGGBB:WEIGHT")?;
-                if let Some(refusal) = tint.refusal() {
+                if let Err(refusal) | Ok(Some(refusal)) = tint.validate() {
                     return Err(format!("--tint {text}: {refusal}"));
                 }
                 arguments.tints.push(tint);

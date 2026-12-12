@@ -263,7 +263,11 @@ track's clip fires its events. Draw order and sequence frames follow track
   authored), which all its tracks share; a play on a higher track leaves it.
   Every view's rig must have the clip. `new PartsRigPlayRequest(id, clip)`
   loops a clip on track 0; `PartsRigPlayRequest.Layer(id, track, clip,
-  alpha, additive)` layers one.
+  alpha, additive)` layers one. An `Alpha`, `Speed` or crossfade that is not
+  finite is refused with `CSHARP_PARTS_RIG_VALUE` (the rig's physics would
+  keep it, or the crossfade would never end). An `Alpha` outside 0 to 1 is
+  clamped, a negative `Speed` is taken as 0 (the rig holds) and a negative
+  crossfade finishes at once, each with one warning of that code.
 - `SetTrackAlpha`: change how strongly a track's clip applies while it
   plays; a clip it fades from keeps its own. Refused when the track plays
   nothing.

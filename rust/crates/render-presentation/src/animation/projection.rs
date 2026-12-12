@@ -11,8 +11,8 @@ use crate::{
 };
 
 use super::{
-    AnimationControllerState, AnimationTransitionFact, AnimationTransitionFactMoment,
-    AnimationTransitionState, ResolvedAnimationMotion, BLEND_WEIGHT_SCALE,
+    AnimationControllerState, AnimationTransitionFact, AnimationTransitionState,
+    ResolvedAnimationMotion, BLEND_WEIGHT_SCALE,
 };
 
 const MAX_ANIMATION_DIAGNOSTICS: usize = 128;
@@ -283,16 +283,12 @@ pub enum AnimationProjectionOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AnimationProjectionDiagnosticCode {
-    InvalidDescriptor,
     DuplicateController,
     UnknownHandle,
     UnknownController,
     UnknownTarget,
     AssetMissing,
     AssetKindMismatch,
-    ClipMissing,
-    InvalidBlendWeight,
-    InvalidTransition,
     HandleExhausted,
     UnavailableHost,
     IncompatibleRig,
@@ -657,93 +653,17 @@ impl AnimationProjector {
     }
 }
 
+/// Looks up the descriptor's target and asset. Its values are the Engine's
+/// own: the controller service built them from a validated graph.
 fn validate_descriptor(
     assets: &impl PresentationAssetLookup,
     targets: &impl RenderTargetLookup,
     descriptor: &AnimationProjectionDescriptor,
 ) -> Result<(), AnimationProjectionDiagnosticCode> {
-    if descriptor.asset.is_empty()
-        || descriptor.identity.is_empty()
-        || descriptor.tick_duration_millis == 0
-        || descriptor.controller.graph_id.is_empty()
-        || descriptor.controller.graph_version == 0
-        || descriptor.controller.state_id.is_empty()
-        || !descriptor.controller.phase_seconds.is_finite()
-        || descriptor.controller.phase_seconds < 0.0
-    {
-        return Err(AnimationProjectionDiagnosticCode::InvalidDescriptor);
-    }
     if !targets.contains_render_target(descriptor.target) {
         return Err(AnimationProjectionDiagnosticCode::UnknownTarget);
     }
-    verify_asset(assets, &descriptor.asset, RenderAssetKind::AnimatedMesh)
-        .map_err(asset_diagnostic)?;
-    validate_motion(&descriptor.controller.motion)?;
-    if descriptor.controller.clip_phases.len() > 4
-        || descriptor.controller.clip_phases.iter().any(|phase| {
-            phase.clip.is_empty() || !phase.time_seconds.is_finite() || phase.time_seconds < 0.0
-        })
-        || descriptor
-            .controller
-            .clip_phases
-            .windows(2)
-            .any(|pair| pair[0].clip >= pair[1].clip)
-    {
-        return Err(AnimationProjectionDiagnosticCode::InvalidDescriptor);
-    }
-    if let Some(transition) = &descriptor.controller.transition {
-        if transition.transition_id.is_empty()
-            || transition.from_state_id != descriptor.controller.state_id
-            || transition.to_state_id.is_empty()
-            || transition.duration_ticks == 0
-            || transition.elapsed_ticks >= transition.duration_ticks
-        {
-            return Err(AnimationProjectionDiagnosticCode::InvalidTransition);
-        }
-        validate_motion(&transition.target_motion)?;
-    }
-    if let Some(fact) = &descriptor.controller.transition_fact {
-        validate_fact(fact, descriptor.controller.transition.as_ref())?;
-    }
-    Ok(())
-}
-
-fn validate_motion(
-    motion: &ResolvedAnimationMotion,
-) -> Result<(), AnimationProjectionDiagnosticCode> {
-    if motion.clip_a.is_empty()
-        || motion.speed_milli <= 0
-        || motion.clip_b.as_ref().is_some_and(|clip| clip.is_empty())
-    {
-        return Err(AnimationProjectionDiagnosticCode::ClipMissing);
-    }
-    if !(0..=BLEND_WEIGHT_SCALE).contains(&motion.blend_weight_milli)
-        || (motion.clip_b.is_none() && motion.blend_weight_milli != 0)
-    {
-        return Err(AnimationProjectionDiagnosticCode::InvalidBlendWeight);
-    }
-    Ok(())
-}
-
-fn validate_fact(
-    fact: &AnimationTransitionFact,
-    active: Option<&AnimationTransitionState>,
-) -> Result<(), AnimationProjectionDiagnosticCode> {
-    if fact.transition_id.is_empty()
-        || fact.from_state_id.is_empty()
-        || fact.to_state_id.is_empty()
-        || (fact.moment == AnimationTransitionFactMoment::Started
-            && !active.is_some_and(|transition| {
-                transition.transition_id == fact.transition_id
-                    && transition.from_state_id == fact.from_state_id
-                    && transition.to_state_id == fact.to_state_id
-                    && transition.duration_ticks == fact.duration_ticks
-            }))
-        || (fact.moment == AnimationTransitionFactMoment::Completed && active.is_some())
-    {
-        return Err(AnimationProjectionDiagnosticCode::InvalidTransition);
-    }
-    Ok(())
+    verify_asset(assets, &descriptor.asset, RenderAssetKind::AnimatedMesh).map_err(asset_diagnostic)
 }
 
 fn asset_diagnostic(error: PresentationAssetError) -> AnimationProjectionDiagnosticCode {
@@ -770,9 +690,6 @@ fn operation_target(op: &AnimationProjectionOp) -> Option<RenderHandle> {
 
 const fn diagnostic_message(code: AnimationProjectionDiagnosticCode) -> &'static str {
     match code {
-        AnimationProjectionDiagnosticCode::InvalidDescriptor => {
-            "animation projection descriptor is invalid"
-        }
         AnimationProjectionDiagnosticCode::DuplicateController => {
             "entity already has an animation projection"
         }
@@ -788,15 +705,6 @@ const fn diagnostic_message(code: AnimationProjectionDiagnosticCode) -> &'static
         AnimationProjectionDiagnosticCode::AssetMissing => "animated mesh is unavailable",
         AnimationProjectionDiagnosticCode::AssetKindMismatch => {
             "animation asset has the wrong resource kind"
-        }
-        AnimationProjectionDiagnosticCode::ClipMissing => {
-            "animation motion references an invalid clip"
-        }
-        AnimationProjectionDiagnosticCode::InvalidBlendWeight => {
-            "animation blend weight is invalid"
-        }
-        AnimationProjectionDiagnosticCode::InvalidTransition => {
-            "animation transition projection is invalid"
         }
         AnimationProjectionDiagnosticCode::HandleExhausted => {
             "animation projection handles are exhausted"

@@ -155,6 +155,11 @@ impl Physics {
     }
 }
 
+/// The most fixed steps one advance takes: 10 seconds at rig-c's default
+/// 60 per second, where a spring has long settled (the oracle rigs' hair
+/// settles in 4), at a cost of a few hundred multiplies per constraint.
+const MAX_STEPS: f64 = 600.0;
+
 /// `u` held to `±q`, as rig-c compares: NaN passes, and a negative `q`
 /// gives `q` for any `u` above it.
 fn held(u: f64, q: f64) -> f64 {
@@ -194,7 +199,11 @@ pub(crate) fn step(
     // The previous step's interpolation weight, before this one's time is
     // added: the rotation and the scale-only inertia read the pose as shown.
     let shown = (1.0 - s.remaining / p.step).max(0.0);
-    s.remaining += delta;
+    // Time past MAX_STEPS steps is dropped: the springs have settled long
+    // before it, and a huge advance (a track played at a huge speed) would
+    // otherwise step without end, its remainder too large for a step to
+    // lessen.
+    s.remaining = (s.remaining + delta).min(MAX_STEPS * p.step);
     s.last_time = run.time;
     let (bx, by) = (w.x, w.y);
     let [wind_x, wind_y] = run.wind;

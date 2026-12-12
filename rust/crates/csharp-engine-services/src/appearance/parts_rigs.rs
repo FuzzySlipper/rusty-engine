@@ -687,28 +687,65 @@ fn bone_channel(channel: NativePartsRigBoneChannel) -> BoneChannel {
     }
 }
 
-/// A track's alpha: from 0 to 1, as rig-c's mixer defines a weight.
-fn alpha(value: f32) -> Result<f64, CsharpEngineServicesError> {
-    if (0.0..=1.0).contains(&value) {
-        Ok(f64::from(value))
-    } else {
-        Err(parts_rig_error(
+/// A track's alpha, from 0 to 1 as rig-c's mixer defines a weight. One that
+/// is not finite is refused: it makes the rig's bone values NaN, and its
+/// physics constraints keep them (`physics.rs` offsets and velocities).
+/// Outside 0 to 1 it is clamped, and `perceived`: a huge one would
+/// extrapolate the bones past any finite value.
+fn alpha(
+    value: f32,
+    perceived: &mut Option<&'static str>,
+) -> Result<f64, CsharpEngineServicesError> {
+    if !value.is_finite() {
+        return Err(parts_rig_error(
             "CSHARP_PARTS_RIG_VALUE",
-            "a track's alpha must be from 0 to 1",
-        ))
+            "a track's alpha must be finite",
+        ));
     }
+    if !(0.0..=1.0).contains(&value) {
+        perceived.get_or_insert("a track's alpha is from 0 to 1: it is clamped");
+    }
+    Ok(f64::from(value.clamp(0.0, 1.0)))
 }
 
-/// A finite, non-negative number: seconds, or a speed.
-fn not_negative(value: f32, what: &str) -> Result<f64, CsharpEngineServicesError> {
-    if value.is_finite() && value >= 0.0 {
-        Ok(f64::from(value))
-    } else {
-        Err(parts_rig_error(
+/// A track's speed. One that is not finite is refused: the rig's physics
+/// steps its remaining time in fixed steps until it is spent, which an
+/// infinite time never is, and a NaN one stays in the rig's clocks. A
+/// negative one is taken as 0, holding the rig, and `perceived`: the mixer
+/// would run its crossfades backwards, never finishing them.
+fn speed(
+    value: f32,
+    perceived: &mut Option<&'static str>,
+) -> Result<f64, CsharpEngineServicesError> {
+    if !value.is_finite() {
+        return Err(parts_rig_error(
             "CSHARP_PARTS_RIG_VALUE",
-            format!("{what} must be finite and not negative"),
-        ))
+            "a track's speed must be finite",
+        ));
     }
+    if value < 0.0 {
+        perceived.get_or_insert("a track's speed is not negative: a negative one holds the rig");
+    }
+    Ok(f64::from(value.max(0.0)))
+}
+
+/// A crossfade in seconds. One that is not finite is refused: it would
+/// never finish, so its mixer entry would never retire. A negative one
+/// finishes at once, and is `perceived`.
+fn crossfade(
+    value: f32,
+    perceived: &mut Option<&'static str>,
+) -> Result<f64, CsharpEngineServicesError> {
+    if !value.is_finite() {
+        return Err(parts_rig_error(
+            "CSHARP_PARTS_RIG_VALUE",
+            "a crossfade must be finite",
+        ));
+    }
+    if value < 0.0 {
+        perceived.get_or_insert("a crossfade is not negative: a negative one finishes at once");
+    }
+    Ok(f64::from(value))
 }
 
 /// Page `name` of the model document at `path`: a file beside it.
@@ -1043,10 +1080,11 @@ impl RuntimeAppearanceBridge {
         let clip =
             unsafe { borrowed_utf8(request.clip.bytes, request.clip.len, "parts rig clip")? }
                 .to_owned();
-        let crossfade = not_negative(request.crossfade_seconds, "crossfade")?;
-        let speed = not_negative(request.speed, "speed")?;
+        let mut perceived = None;
+        let crossfade = crossfade(request.crossfade_seconds, &mut perceived)?;
+        let speed = speed(request.speed, &mut perceived)?;
         let layer = Layer {
-            alpha: alpha(request.alpha)?,
+            alpha: alpha(request.alpha, &mut perceived)?,
             additive: request.additive,
         };
         self.staged_mut()?.state.parts_rigs.play(
@@ -1059,31 +1097,47 @@ impl RuntimeAppearanceBridge {
             },
             layer,
             speed,
-        )
+        )?;
+        self.warn_parts_rig_value(perceived);
+        Ok(())
     }
 
     fn stop_parts_rig(
         &mut self,
         request: NativePartsRigStopRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let crossfade = not_negative(request.crossfade_seconds, "crossfade")?;
+        let mut perceived = None;
+        let crossfade = crossfade(request.crossfade_seconds, &mut perceived)?;
         self.staged_mut()?.state.parts_rigs.stop(
             request.object_id,
             request.track as usize,
             crossfade,
-        )
+        )?;
+        self.warn_parts_rig_value(perceived);
+        Ok(())
     }
 
     fn set_parts_rig_track_alpha(
         &mut self,
         request: NativePartsRigTrackAlphaRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let alpha = alpha(request.alpha)?;
+        let mut perceived = None;
+        let alpha = alpha(request.alpha, &mut perceived)?;
         self.staged_mut()?.state.parts_rigs.set_track_alpha(
             request.object_id,
             request.track as usize,
             alpha,
-        )
+        )?;
+        self.warn_parts_rig_value(perceived);
+        Ok(())
+    }
+
+    /// Warns once of a track value taken as it says.
+    fn warn_parts_rig_value(&mut self, perceived: Option<&'static str>) {
+        if let Some(perceived) = perceived {
+            self.request_warnings
+                .warn("CSHARP_PARTS_RIG_VALUE", || perceived.to_owned());
+        }
     }
 
     fn set_parts_rig_skin(

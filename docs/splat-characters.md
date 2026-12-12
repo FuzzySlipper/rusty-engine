@@ -357,7 +357,11 @@ figure's forward), positive for the left arm, negative for the right.
 
 **Colour multiplier.** `SetSplatAppearance` scales an appearance's splat
 colour in linear light, as a stand-in for lighting: (1, 1, 1) draws them as
-baked, lower for a figure in shade.
+baked, lower for a figure in shade. A value that is not finite, a
+`PixelGrid` past 16 and a `Palette` past 256 colours are refused with
+`CSHARP_SPLAT_APPEARANCE`. A `DiffuseWrap` outside 0 to 1 is clamped (at -1
+its falloff divides 0 by 0), and any other value outside its range draws as
+given, each with one warning of that code.
 
 Posed bounds (the inspection bounds fact) hold each joint's Gaussians moved
 by that joint.
@@ -382,9 +386,11 @@ engine.Animation.SetSplatGroupTint(new(townsman, 1, skin, blink));
 - **Held.** The tint holds until changed, and is sent to the renderer only
   when it changes. A product may set it on every update. `Weight` 0 clears
   it.
-- **Limit.** An instance tints at most 8 groups at once. A ninth is
-  refused until one is cleared. Group 0, and a `Target` or `Weight` outside
-  0 to 1, are refused.
+- **Limit.** An instance draws at most 8 tinted groups at once. A ninth is
+  held and drawn once one before it is cleared, with a
+  `CSHARP_SPLAT_GROUP_TINT` warning. A `Target` or `Weight` that is not
+  finite is refused; one outside 0 to 1 is clamped, with the same
+  warning. Group 0 is no group, and its tint matches no Gaussian.
 - **Cost.** The group rides in the unused byte of each Gaussian's resident
   albedo word, so it adds no memory. Only a tinted instance reads it, and
   then a few compares per Gaussian against the instance's table. 32

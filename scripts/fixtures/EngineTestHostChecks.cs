@@ -1001,7 +1001,8 @@ internal static class EngineTestHostChecks
     // the next: the csharp-ragdoll fixture's fall (its bones, links and hit)
     // runs headless, falls, rests on the floor and reads back (#10223).
     // A splat appearance's Transparency: 0 draws the figure as it is, above 0
-    // see-through and 1 not at all; NaN or outside 0 to 1 is refused.
+    // see-through and 1 not at all; outside 0 to 1 draws as given with a
+    // warning, and NaN is refused.
     private static void SplatTransparency(EngineTestHost host) => host.Call(engine =>
     {
         const float Ghost = .5f;
@@ -1012,8 +1013,8 @@ internal static class EngineTestHostChecks
         engine.Animation.SetSplatAppearance(ghost);
         engine.Animation.SetSplatAppearance(ghost with { Transparency = 0 });
         engine.Animation.SetSplatAppearance(ghost with { Transparency = 1 });
-        ExpectRefusal(() => engine.Animation.SetSplatAppearance(ghost with { Transparency = 1.5f }), "CSHARP_SPLAT_APPEARANCE");
-        ExpectRefusal(() => engine.Animation.SetSplatAppearance(ghost with { Transparency = -.1f }), "CSHARP_SPLAT_APPEARANCE");
+        engine.Animation.SetSplatAppearance(ghost with { Transparency = 1.5f });
+        engine.Animation.SetSplatAppearance(ghost with { Transparency = -.1f });
         ExpectRefusal(() => engine.Animation.SetSplatAppearance(ghost with { Transparency = float.NaN }), "CSHARP_SPLAT_APPEARANCE");
         body.Dispose();
         resource.Dispose();

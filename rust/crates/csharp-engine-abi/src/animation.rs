@@ -418,8 +418,8 @@ pub struct NativeAnimationInstanceRequest {
 /// `Play` starts its clip at `normalized_time`, a fraction of the clip's
 /// length (0 or more) that a looping clip wraps, also when it cross-fades in;
 /// 0 starts at the beginning. Playing the clip already playing without
-/// `restart` continues it where it is. A `normalized_time` that is not finite,
-/// or is below 0, is refused.
+/// `restart` continues it where it is. A `normalized_time` that is not finite
+/// is refused; one below 0 wraps, with a warning.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAnimationPlaybackRequest {
