@@ -7,7 +7,10 @@
 //! Usage:
 //!   cargo run --release -p csharp-engine-services --example parahuman_bench -- \
 //!       /path/to/parahuman-data \
-//!       fixtures/csharp-cloak-comparison/content/mage.clips.glb
+//!       fixtures/csharp-cloak-comparison/content/mage.clips.glb [--medium-first]
+//!
+//! The first synchronous LOD composes the 12 skin textures both LODs share;
+//! the second reuses them. `--medium-first` swaps the order.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -413,11 +416,50 @@ fn destroy_resources(api: &NativeEngineApi, handles: &[NativeRenderResourceHandl
     }
 }
 
+/// One LOD's 12 bodies cold (each associated with the clip pack by joint
+/// names), released, then the same 12 again from the body cache.
+fn sync_pass(
+    api: &NativeEngineApi,
+    bundle: NativeCharacterBundleHandle,
+    pack: NativeRenderResourceHandle,
+    recipes: &[Vec<u8>],
+    lod: NativeCharacterLod,
+) -> (f64, f64) {
+    let (cold_ms, cold_bodies) = create_bodies_sync(api, bundle, pack, recipes, lod);
+    for b in &cold_bodies {
+        let assoc_req = NativeAnimationClipPackAssociationRequest {
+            primary_mesh: b.mesh,
+            clip_pack: pack,
+            producer: utf8("bench"),
+            license: utf8("CC0-1.0"),
+        };
+        let mut assoc_err = empty_err();
+        // SAFETY: `api` points to a live `EngineServiceSet` inside an active call.
+        assert_eq!(
+            unsafe {
+                (api.animation.associate_animation_clip_pack_by_joint_names)(
+                    api.animation.context,
+                    &assoc_req,
+                    &mut assoc_err,
+                )
+            },
+            1,
+            "associate_animation_clip_pack_by_joint_names failed"
+        );
+    }
+    let cold_handles: Vec<_> = cold_bodies.iter().map(|b| b.mesh).collect();
+    destroy_resources(api, &cold_handles);
+    let (cached_ms, cached_bodies) = create_bodies_sync(api, bundle, pack, recipes, lod);
+    let cached_handles: Vec<_> = cached_bodies.iter().map(|b| b.mesh).collect();
+    destroy_resources(api, &cached_handles);
+    (cold_ms, cached_ms)
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() < 2 {
         eprintln!(
-            "usage: parahuman_bench <bundle-dir> <clips.glb>\n\
+            "usage: parahuman_bench <bundle-dir> <clips.glb> [--medium-first]\n\
              example: cargo run --release -p csharp-engine-services --example parahuman_bench -- \
              ../rusty-parahuman/data fixtures/csharp-cloak-comparison/content/mage.clips.glb"
         );
@@ -425,6 +467,7 @@ fn main() {
     }
     let bundle_dir = PathBuf::from(&args[0]);
     let clips_path = PathBuf::from(&args[1]);
+    let medium_first = args.get(2).is_some_and(|flag| flag == "--medium-first");
     let load_before = read_loadavg();
 
     let mut content = BTreeMap::new();
@@ -506,59 +549,39 @@ fn main() {
             .map(AsRef::<[u8]>::as_ref)
     })
     .expect("core bundle");
-    let core_low = measure_core_split(&core_bundle, &rig, &recipes_sync, Lod::Low, true);
-    let core_med = measure_core_split(&core_bundle, &rig, &recipes_sync, Lod::Medium, false);
+    let (core_low, core_med) = if medium_first {
+        let med = measure_core_split(&core_bundle, &rig, &recipes_sync, Lod::Medium, true);
+        let low = measure_core_split(&core_bundle, &rig, &recipes_sync, Lod::Low, false);
+        (low, med)
+    } else {
+        let low = measure_core_split(&core_bundle, &rig, &recipes_sync, Lod::Low, true);
+        let med = measure_core_split(&core_bundle, &rig, &recipes_sync, Lod::Medium, false);
+        (low, med)
+    };
 
-    // 1. Low cold -> associate by joint names (verify 0 warnings) -> release -> Low cached
-    let (low_cold_ms, low_cold_bodies) =
-        create_bodies_sync(&api, bundle, pack, &recipes_sync, NativeCharacterLod::Low);
-    for b in &low_cold_bodies {
-        let assoc_req = NativeAnimationClipPackAssociationRequest {
-            primary_mesh: b.mesh,
-            clip_pack: pack,
-            producer: utf8("bench"),
-            license: utf8("CC0-1.0"),
-        };
-        let mut assoc_err = empty_err();
-        // SAFETY: `api` points to a live `EngineServiceSet` inside an active call.
-        assert_eq!(
-            unsafe {
-                (api.animation.associate_animation_clip_pack_by_joint_names)(
-                    api.animation.context,
-                    &assoc_req,
-                    &mut assoc_err,
-                )
-            },
-            1,
-            "associate_animation_clip_pack_by_joint_names failed"
+    // 1-2. Each LOD cold (associated by joint names, verifying 0 warnings),
+    // released, then cached; the first composes the shared skins.
+    let ((low_cold_ms, low_cached_ms), (med_cold_ms, med_cached_ms)) = if medium_first {
+        let med = sync_pass(
+            &api,
+            bundle,
+            pack,
+            &recipes_sync,
+            NativeCharacterLod::Medium,
         );
-    }
-    let low_cold_handles: Vec<_> = low_cold_bodies.iter().map(|b| b.mesh).collect();
-    destroy_resources(&api, &low_cold_handles);
-    let (low_cached_ms, low_cached_bodies) =
-        create_bodies_sync(&api, bundle, pack, &recipes_sync, NativeCharacterLod::Low);
-    let low_cached_handles: Vec<_> = low_cached_bodies.iter().map(|b| b.mesh).collect();
-    destroy_resources(&api, &low_cached_handles);
-
-    // 2. Medium cold (warm skin cache from Low) -> release -> Medium cached
-    let (med_cold_ms, med_cold_bodies) = create_bodies_sync(
-        &api,
-        bundle,
-        pack,
-        &recipes_sync,
-        NativeCharacterLod::Medium,
-    );
-    let med_cold_handles: Vec<_> = med_cold_bodies.iter().map(|b| b.mesh).collect();
-    destroy_resources(&api, &med_cold_handles);
-    let (med_cached_ms, med_cached_bodies) = create_bodies_sync(
-        &api,
-        bundle,
-        pack,
-        &recipes_sync,
-        NativeCharacterLod::Medium,
-    );
-    let med_cached_handles: Vec<_> = med_cached_bodies.iter().map(|b| b.mesh).collect();
-    destroy_resources(&api, &med_cached_handles);
+        let low = sync_pass(&api, bundle, pack, &recipes_sync, NativeCharacterLod::Low);
+        (low, med)
+    } else {
+        let low = sync_pass(&api, bundle, pack, &recipes_sync, NativeCharacterLod::Low);
+        let med = sync_pass(
+            &api,
+            bundle,
+            pack,
+            &recipes_sync,
+            NativeCharacterLod::Medium,
+        );
+        (low, med)
+    };
 
     // 3. Low deferred (12 fresh seeds, bounded worker pool)
     let (low_def_queue_ms, low_def_wall_ms, low_def_handles) = measure_deferred(
@@ -589,7 +612,16 @@ fn main() {
     let load_after = read_loadavg();
     let core_low_total =
         core_low.skin_ms + core_low.assemble_ms + core_low.fit_ms + core_low.glb_ms;
-    let core_med_total = core_med.assemble_ms + core_med.fit_ms + core_med.glb_ms;
+    let core_med_total =
+        core_med.skin_ms + core_med.assemble_ms + core_med.fit_ms + core_med.glb_ms;
+    println!(
+        "Order: {}",
+        if medium_first {
+            "Medium first"
+        } else {
+            "Low first"
+        }
+    );
 
     println!(
         "Load avg: before=[{load_before}] after=[{load_after}] | workers: {workers} | diagnostics events: {diag_warnings}"
@@ -625,8 +657,9 @@ fn main() {
         low_def_wall_ms,
     );
     println!(
-        "12 Medium core split: {:7.2} ms (warm skin, asm {:.1}, fit {:.1}, glb {:.1} | avg {:.0} KB)",
+        "12 Medium core split: {:7.2} ms (skin {:.1}, asm {:.1}, fit {:.1}, glb {:.1} | avg {:.0} KB)",
         core_med_total,
+        core_med.skin_ms,
         core_med.assemble_ms,
         core_med.fit_ms,
         core_med.glb_ms,

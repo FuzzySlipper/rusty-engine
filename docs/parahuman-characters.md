@@ -279,39 +279,66 @@ the expressions is refused with `CSHARP_CHARACTERS_PORTRAIT`.
 
 ## Cost
 
-Measured on den-agents (CPU, release build, load average ~20 at measurement
-time, 12 seeded characters across all four archetypes from the full 366-file
-`parahuman-data/1` export with 256² raw RGBA8 skin textures and
-`mage.clips.glb` via the Engine's `Characters` service):
+Measured on den-agents (i7-12700K, release build, six runs with no other
+builds or product hosts, load average 4.0–4.4; ranges span the runs).
+Twelve seeded characters across all four archetypes come from the full
+439-file export with 256² raw RGBA8 skin textures, 128² irises, eyes and
+textured garment shells, and `mage.clips.glb`, all through the Engine's
+`Characters` service:
 
 ```sh
 cargo run --release -p csharp-engine-services --example parahuman_bench -- \
-  <bundle-dir> fixtures/csharp-cloak-comparison/content/mage.clips.glb
+  <bundle-dir> fixtures/csharp-cloak-comparison/content/mage.clips.glb [--medium-first]
 ```
+
+A body's skin texture is shared by its `Low` and `Medium` builds, so the
+first build of a recipe composes it (about 80 ms for 12 skins, 6.7 ms a
+body) and the other LOD reuses it. The bench builds `Low` first unless
+given `--medium-first`; three runs went each way.
 
 | Stage | Time | Split / Notes |
 | --- | --- | --- |
-| `OpenBundle` (366 manifest files, 133.8 MB) | ~159 ms | Shared across all bodies until `CloseBundle` |
-| `OpenAnimationClipPack` (`mage.clips.glb`) | ~5.3 ms | Decoded rest pose cached per clip pack |
-| 12 `Low` cold (full `CreateBody`: `parahuman-core` + Engine `RawRgba8` skin/wardrobe material & mesh admission) | ~132.6 ms (11.1 ms/body) | `parahuman-core` 127.8 ms (skin 90.3, asm 21.5, fit 4.0, glb 12.1; avg 1,319 KB GLB) + Engine admission 4.8 ms |
-| 12 `Low` cached (bundle 16-body cache hit) | ~0.22 ms (0.019 ms/body) | Same 12 recipes after releasing prior meshes |
-| 12 `Low` deferred (4-worker pool, fresh seeds) | ~0.29 ms on update thread (0.024 ms/body); ~68.7 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
-| 12 `Medium` cold (full `CreateBody`, warm skin cache + 8 morph targets + mouth) | ~78.9 ms (6.6 ms/body) | `parahuman-core` 56.5 ms (asm 27.1, fit 12.2, glb 17.2; avg 2,244 KB GLB) + Engine admission 22.4 ms |
-| 12 `Medium` cached (bundle 16-body cache hit) | ~0.17 ms (0.015 ms/body) | Same 12 recipes after releasing prior meshes |
-| 12 `Medium` deferred (4-worker pool, fresh seeds) | ~0.20 ms on update thread (0.017 ms/body); ~75.3 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
+| `OpenBundle` (439 manifest files, 159.6 MB) | 156–162 ms | Shared across all bodies until `CloseBundle` |
+| `OpenAnimationClipPack` (`mage.clips.glb`) | 4.5–5.2 ms | Decoded rest pose cached per clip pack |
+| 12 `Low` cold, composing their skins | 119–128 ms (10.0–10.6 ms/body) | `parahuman-core` 111–112 ms (skin 81, asm 19–20, fit 3.5, glb 7–8; avg 1,412 KB GLB) + Engine admission and materials 7–17 ms |
+| 12 `Low` cold, skins already composed | 31–33 ms (2.6–2.7 ms/body) | `parahuman-core` 26–29 ms (asm 17–18, fit 3.5, glb 5–6) + Engine admission and materials 3–7 ms |
+| 12 `Low` cached (bundle 16-body cache hit) | 0.18–0.24 ms (0.015–0.020 ms/body) | Same 12 recipes after releasing prior meshes |
+| 12 `Low` deferred (4-worker pool, fresh seeds) | 0.30–0.33 ms on update thread; 54–58 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
+| 12 `Medium` cold, composing their skins (8 morph targets + mouth) | 145–149 ms (12.1–12.4 ms/body) | `parahuman-core` 135–137 ms (skin 80–81, asm 30, fit 8.6–8.8, glb 16–18; avg 2,481 KB GLB) + Engine admission and materials 8–13 ms |
+| 12 `Medium` cold, skins already composed | 60–62 ms (5.0–5.2 ms/body) | `parahuman-core` 52–54 ms (asm 28–29, fit 8.7–9.5, glb 14–16) + Engine admission and materials 8–10 ms |
+| 12 `Medium` cached (bundle 16-body cache hit) | 0.19–0.22 ms (0.016–0.018 ms/body) | Same 12 recipes after releasing prior meshes |
+| 12 `Medium` deferred (4-worker pool, fresh seeds) | 0.14–0.25 ms on update thread; 60–64 ms wall to all 12 ready | Queues off-thread; `ReadBody` takes bodies in as workers finish |
 
 Skin textures stay raw RGBA8 and deduplicate on slot 0 across matching
 recipes and across `Low`/`Medium` LODs; clip-pack rest poses cache per
 pack; and Engine-written body GLBs admit directly from `BuiltGlb` metadata
 without GLB re-parsing or hashing.
 
-Drawn at 1080p on an RX 9070 XT (RADV), unshadowed, twelve bodies with
-their wardrobes cost 0.18–0.23 ms of the world pass at `Low` and
-0.23–0.30 ms at `Medium`. Twelve `Medium` bodies walking, with all eight
-face weights changing every frame (`splat_crowd --morph`), cost the whole
-frame on an RTX 3080 0.29–0.32 ms of GPU time unshadowed and 0.64 ms with
-a shadowing sun (world 0.33 ms, shadows 0.17 ms, skinning 0.11 ms); on
-the RX 9070 XT, 0.25 ms and 0.73 ms.
+The crowd fixture's twelve walking bodies, drawn fullscreen at 1080p in
+`rusty dev --output window` on an RX 9070 XT (RADV) with
+`RustyEngineProductSceneShadows` enabled so the sun casts, cost these GPU
+pass medians (`engine.renderer`, two runs each):
+
+| Pass | `Low` | `Medium` |
+| --- | --- | --- |
+| Skinning | 0.56–0.65 ms | 0.64 ms |
+| World | 0.41–0.44 ms | 0.49 ms |
+| Shadows | 0.28 ms | 0.42 ms |
+
+Each body is skinned as one compute dispatch per primitive, about 6 µs
+each here whatever its size, so skinning follows the primitive count more
+than the vertex count. Eyes (iris and sclera) and the two garment shells a
+body usually wears add four primitives to its five (`Low`) or six
+(`Medium`), and 14–15% to its vertices. The same twelve bodies drawn
+without them, in the same scene, cost 0.37–0.43 ms of skinning at `Low`
+and 0.44 ms at `Medium`, 0.37 ms and 0.43–0.47 ms of world pass, and
+0.25 ms and 0.36 ms of shadows. Twelve `Medium` bodies without eyes or garment shells,
+walking, with all eight face weights changing every frame
+(`splat_crowd --morph`), cost the whole frame on an RTX 3080 0.29–0.32 ms
+of GPU time unshadowed and 0.64 ms with a shadowing sun (world 0.33 ms,
+shadows 0.17 ms, skinning 0.11 ms); on the RX 9070 XT, 0.25 ms and
+0.73 ms. Its crowd is one GLB, so its bodies share rest data and each
+primitive is one dispatch for all twelve.
 
 A face's eight weights, all changed every frame on every body
 (`splat_crowd --morph` with a `Medium` body walking, 1080p, RX 9070 XT),
