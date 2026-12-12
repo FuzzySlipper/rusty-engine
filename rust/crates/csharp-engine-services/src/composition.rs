@@ -514,6 +514,7 @@ impl EngineServiceSet {
             crate::water_field::RuntimeWaterFieldBridge::new(spatial.collision_source());
         let mut camera_view = Box::new(RuntimeCameraViewBridge::new());
         camera_view.bind_spatial(spatial.collision_source());
+        camera_view.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut appearance = crate::appearance::create(catalog.0, content_resources.clone());
         appearance.bind_camera_view(&camera_view);
         appearance.bind_diagnostics_sink(diagnostics_sink.clone());

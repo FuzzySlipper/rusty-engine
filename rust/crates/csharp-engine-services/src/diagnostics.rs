@@ -71,6 +71,29 @@ pub(crate) fn warn_on_admission(
     }
 }
 
+/// What a service perceived about a trusted product request and went on
+/// past: a value outside the range it documents, which it uses as given or
+/// clamps as it would anyway. Each code is warned once for the session,
+/// since a product sends the same request every update and a warning is a
+/// flushed write.
+#[derive(Default)]
+pub(crate) struct RequestWarnings {
+    sink: Option<RuntimeDiagnosticsSink>,
+    warned: BTreeSet<&'static str>,
+}
+
+impl RequestWarnings {
+    pub(crate) fn bind(&mut self, sink: RuntimeDiagnosticsSink) {
+        self.sink = Some(sink);
+    }
+
+    pub(crate) fn warn(&mut self, code: &'static str, message: impl FnOnce() -> String) {
+        if self.warned.insert(code) {
+            warn_on_admission(self.sink.as_ref(), code, message());
+        }
+    }
+}
+
 impl RuntimeDiagnosticsBridge {
     pub(crate) fn new(sink: RuntimeDiagnosticsSink) -> Self {
         Self {

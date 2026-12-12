@@ -318,6 +318,7 @@ pub(crate) struct RuntimeCameraViewBridge {
     viewport_anchors: render_host_contracts::RendererViewportAnchors,
     staged: Option<RuntimeCameraViewCall>,
     operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
+    warnings: crate::diagnostics::RequestWarnings,
 }
 
 impl RuntimeCameraViewBridge {
@@ -349,6 +350,7 @@ impl RuntimeCameraViewBridge {
             viewport_anchors: BTreeMap::new(),
             staged: None,
             operation_diagnostics: Default::default(),
+            warnings: Default::default(),
             backdrop_links: BTreeMap::new(),
             backdrop_emitted: BTreeMap::new(),
             spatial: None,
@@ -357,6 +359,21 @@ impl RuntimeCameraViewBridge {
 
     pub(crate) fn bind_spatial(&mut self, spatial: crate::spatial::SpatialCollisionSource) {
         self.spatial = Some(spatial);
+    }
+
+    pub(crate) fn bind_diagnostics_sink(
+        &mut self,
+        sink: runtime_diagnostics::RuntimeDiagnosticsSink,
+    ) {
+        self.warnings.bind(sink);
+    }
+
+    /// Warns of what a change's checks perceived, once that change is
+    /// applied: a refused change warns of nothing.
+    fn warn_perceived(&mut self, perceived: Perceived) {
+        for (code, message) in perceived {
+            self.warnings.warn(code, || message);
+        }
     }
 
     /// The backdrop links this call set or cleared, applied, then every
@@ -577,7 +594,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         descriptor: NativeCameraDescriptor,
     ) -> Result<NativeCameraHandle, CsharpEngineServicesError> {
-        validate_descriptor(&descriptor)?;
+        let perceived = validate_descriptor(&descriptor)?;
         let staged = self.staged_mut()?;
         let handle = staged.state.next_camera;
         staged.state.next_camera = handle + 1;
@@ -591,6 +608,7 @@ impl RuntimeCameraViewBridge {
             },
         );
         // No view names the new camera yet, so the composition is unchanged.
+        self.warn_perceived(perceived);
         Ok(NativeCameraHandle { value: handle })
     }
 
@@ -598,7 +616,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeCameraUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        validate_descriptor(&request.descriptor)?;
+        let perceived = validate_descriptor(&request.descriptor)?;
         let staged = self.staged_mut()?;
         let camera = staged
             .state
@@ -613,6 +631,7 @@ impl RuntimeCameraViewBridge {
         camera.motion = None;
         staged.state.patch_camera(request.camera.value);
         staged.composition_changed = true;
+        self.warn_perceived(perceived);
         Ok(())
     }
 
@@ -620,8 +639,8 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeCameraSampleRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        validate_descriptor(&request.descriptor)?;
-        let motion = sample_motion(request)?;
+        let mut perceived = validate_descriptor(&request.descriptor)?;
+        let motion = sample_motion(request, &mut perceived)?;
         let staged = self.staged_mut()?;
         let camera = staged
             .state
@@ -641,6 +660,7 @@ impl RuntimeCameraViewBridge {
         camera.descriptor = request.descriptor;
         staged.state.patch_camera(request.camera.value);
         staged.composition_changed = true;
+        self.warn_perceived(perceived);
         Ok(())
     }
 
@@ -648,7 +668,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeCameraReplaceRequest,
     ) -> Result<NativeCameraHandle, CsharpEngineServicesError> {
-        validate_descriptor(&request.replacement)?;
+        let perceived = validate_descriptor(&request.replacement)?;
         let staged = self.staged_mut()?;
         let state = &mut staged.state;
         if !state.cameras.contains_key(&request.camera.value) {
@@ -682,6 +702,7 @@ impl RuntimeCameraViewBridge {
         }
         state.rebuild_composition();
         staged.composition_changed = true;
+        self.warn_perceived(perceived);
         Ok(NativeCameraHandle { value: replacement })
     }
 
@@ -725,10 +746,14 @@ impl RuntimeCameraViewBridge {
         };
         let rendered = composition_target(handle, target);
         rendered.validate().map_err(target_descriptor_error)?;
-        state.composition.check_target_budget(handle, &rendered)?;
+        let over_budget = state.composition.over_target_budget(handle, &rendered);
         state.targets.insert(handle, target);
         state.patch_target(handle, rendered);
         staged.composition_changed = true;
+        if let Some(error) = over_budget {
+            self.warnings
+                .warn("CSHARP_CAMERA_COMPOSITION", || composition_warning(error));
+        }
         Ok(())
     }
 
@@ -753,9 +778,9 @@ impl RuntimeCameraViewBridge {
         let rendered = composition_target(handle, target);
         rendered.validate().map_err(target_descriptor_error)?;
         // The replacement takes the old target's place in every view.
-        state
+        let over_budget = state
             .composition
-            .check_target_budget(request.target.value, &rendered)?;
+            .over_target_budget(request.target.value, &rendered);
         state.next_target = next_target;
         state.targets.remove(&request.target.value);
         state.targets.insert(handle, target);
@@ -772,6 +797,10 @@ impl RuntimeCameraViewBridge {
         }
         state.rebuild_composition();
         staged.composition_changed = true;
+        if let Some(error) = over_budget {
+            self.warnings
+                .warn("CSHARP_CAMERA_COMPOSITION", || composition_warning(error));
+        }
         Ok(replacement)
     }
 
@@ -835,30 +864,45 @@ impl RuntimeCameraViewBridge {
                 ));
             }
         }
-        // The cameras and targets were checked when they entered; the
-        // product's viewports and orders, and the targets' budget
-        // together, are checked here.
+        // The cameras and targets were checked when they entered. A
+        // non-finite viewport is refused, as it escapes the renderer's clamp
+        // to its surface; any other viewport outside its range, and the
+        // targets' budget together, are perceived here, and the renderer
+        // draws them clamped or allocates them anyway.
         let composition =
             RetainedComposition::build(&state.cameras, &state.targets, views, presentations);
-        composition
-            .views
-            .iter()
-            .try_for_each(RendererCompositionView::validate)
-            .and_then(|()| {
-                composition
-                    .presentations
-                    .iter()
-                    .try_for_each(RendererCompositionPresentation::validate)
-            })
-            .and_then(|()| {
-                render_host_contracts::validate_target_pixels(composition.targets.values())
-            })
-            .map_err(composition_error)?;
+        let mut perceived = None;
+        for viewport in composition.views.iter().map(|view| &view.viewport).chain(
+            composition
+                .presentations
+                .iter()
+                .map(|presentation| &presentation.destination.viewport),
+        ) {
+            match viewport.validate() {
+                Ok(()) => {}
+                Err(error) if error.refuses() => {
+                    return Err(CsharpEngineServicesError::new(
+                        "CSHARP_CAMERA_COMPOSITION",
+                        format!("a composition viewport must be finite: {error:?}"),
+                    ));
+                }
+                Err(error) => {
+                    perceived.get_or_insert(error);
+                }
+            }
+        }
+        let perceived = perceived.or_else(|| {
+            render_host_contracts::validate_target_pixels(composition.targets.values()).err()
+        });
         state.views = views.to_vec();
         state.presentations = presentations.to_vec();
         state.active_camera = None;
         state.composition = composition;
         staged.composition_changed = true;
+        if let Some(error) = perceived {
+            self.warnings
+                .warn("CSHARP_CAMERA_COMPOSITION", || composition_warning(error));
+        }
         Ok(())
     }
 
@@ -1961,15 +2005,15 @@ impl RetainedComposition {
             .or_insert_with(|| composition_target(handle, targets[&handle]))
     }
 
-    /// Refuses `rendered` in place of target `handle` when the targets the
-    /// composition names would no longer fit the pixel budget together.
-    fn check_target_budget(
+    /// Whether the targets the composition names would no longer fit the
+    /// pixel budget together with `rendered` in place of target `handle`.
+    fn over_target_budget(
         &self,
         handle: u64,
         rendered: &RendererCompositionTarget,
-    ) -> Result<(), CsharpEngineServicesError> {
+    ) -> Option<render_host_contracts::RendererHostContractError> {
         if !self.targets.contains_key(&handle) {
-            return Ok(());
+            return None;
         }
         render_host_contracts::validate_target_pixels(self.targets.iter().map(|(named, target)| {
             if *named == handle {
@@ -1978,7 +2022,7 @@ impl RetainedComposition {
                 target
             }
         }))
-        .map_err(composition_error)
+        .err()
     }
 
     fn renderer(&self) -> RendererViewComposition {
@@ -2081,13 +2125,30 @@ fn viewport(value: NativeCameraViewport) -> RendererViewport {
     }
 }
 
+/// The motion a camera sample asks for. A non-finite time is refused: the
+/// motion history interpolates between sample times, and an infinite one
+/// makes the presented pose NaN, which persists in temporal history and auto
+/// exposure. A negative time and a delay that is not finite and positive
+/// are taken as given, to warn of: the history then holds an earlier pose
+/// (an infinite or NaN delay holds the first) rather than drawing a wrong
+/// one.
 fn sample_motion(
     request: NativeCameraSampleRequest,
+    perceived: &mut Perceived,
 ) -> Result<Option<RendererCameraMotion>, CsharpEngineServicesError> {
-    if !request.sample_time_seconds.is_finite() || request.sample_time_seconds < 0.0 {
+    if !request.sample_time_seconds.is_finite() {
         return Err(CsharpEngineServicesError::new(
             "CSHARP_CAMERA_SAMPLE_TIME",
-            "camera sample time must be finite and non-negative",
+            "camera sample time must be finite",
+        ));
+    }
+    if request.sample_time_seconds < 0.0 {
+        perceived.push((
+            "CSHARP_CAMERA_SAMPLE_TIME",
+            format!(
+                "camera sample time {} is negative",
+                request.sample_time_seconds
+            ),
         ));
     }
     let interpolation = match request.interpolation {
@@ -2096,9 +2157,12 @@ fn sample_motion(
         NativeCameraInterpolation::Pose => RendererCameraInterpolation::Pose,
     };
     if !request.delay_seconds.is_finite() || request.delay_seconds <= 0.0 {
-        return Err(CsharpEngineServicesError::new(
+        perceived.push((
             "CSHARP_CAMERA_SAMPLE_DELAY",
-            "interpolated camera delay must be finite and positive",
+            format!(
+                "interpolated camera delay {} is not finite and positive",
+                request.delay_seconds
+            ),
         ));
     }
     Ok(Some(RendererCameraMotion {
@@ -2111,29 +2175,58 @@ fn sample_motion(
     }))
 }
 
+/// What a change's checks perceived and went on past, each with the code
+/// its one warning carries.
+type Perceived = Vec<(&'static str, String)>;
+
 /// Checks a product camera where it enters, by the renderer's rules for the
-/// composition camera and the active view it may become.
+/// composition camera and the active view it may become: refused where the
+/// renderer would break on it, otherwise what was perceived, to warn of.
 fn validate_descriptor(
     descriptor: &NativeCameraDescriptor,
-) -> Result<(), CsharpEngineServicesError> {
+) -> Result<Perceived, CsharpEngineServicesError> {
     let viewmodel_fov = descriptor.viewmodel_fov_y_degrees;
-    if !(viewmodel_fov.is_finite() && (0.0..180.0).contains(&viewmodel_fov)) {
+    // A viewmodel field of view infinite once the renderer narrows it to
+    // `f32` makes a NaN viewmodel projection; a NaN or one at or below 0
+    // keeps the camera's own.
+    if (viewmodel_fov as f32).is_infinite() {
         return Err(CsharpEngineServicesError::new(
             "CSHARP_CAMERA_DESCRIPTOR",
-            "the viewmodel field of view must be 0 (the camera's own) or between 0 and 180 degrees",
+            "the viewmodel field of view must be finite",
         ));
     }
     let (pose, basis, projection) = camera_facts(descriptor);
-    pose.validate()
-        .and_then(|()| basis.map_or(Ok(()), |basis| basis.validate()))
-        .and_then(|()| projection.validate())
-        .and_then(|()| viewport(descriptor.viewport).validate())
-        .map_err(|error| {
-            CsharpEngineServicesError::new(
-                "CSHARP_CAMERA_DESCRIPTOR",
-                format!("camera descriptor is invalid: {error:?}"),
-            )
-        })
+    let mut perceived = None;
+    for check in [
+        pose.validate(),
+        basis.map_or(Ok(()), |basis| basis.validate()),
+        projection.validate(),
+        viewport(descriptor.viewport).validate(),
+    ] {
+        match check {
+            Ok(()) => {}
+            Err(error) if error.refuses() => {
+                return Err(CsharpEngineServicesError::new(
+                    "CSHARP_CAMERA_DESCRIPTOR",
+                    format!("camera descriptor is invalid: {error:?}"),
+                ));
+            }
+            Err(error) => {
+                perceived.get_or_insert_with(|| {
+                    format!("camera descriptor is drawn clamped: {error:?}")
+                });
+            }
+        }
+    }
+    if !(0.0..180.0).contains(&viewmodel_fov) {
+        perceived.get_or_insert_with(|| {
+            format!("the viewmodel field of view {viewmodel_fov} is outside 0 (the camera's own) to 180 degrees")
+        });
+    }
+    Ok(perceived
+        .map(|message| ("CSHARP_CAMERA_DESCRIPTOR", message))
+        .into_iter()
+        .collect())
 }
 
 fn target_descriptor_error(
@@ -2145,13 +2238,8 @@ fn target_descriptor_error(
     )
 }
 
-fn composition_error(
-    error: render_host_contracts::RendererHostContractError,
-) -> CsharpEngineServicesError {
-    CsharpEngineServicesError::new(
-        "CSHARP_CAMERA_COMPOSITION",
-        format!("camera composition is invalid: {error:?}"),
-    )
+fn composition_warning(error: render_host_contracts::RendererHostContractError) -> String {
+    format!("camera composition is drawn clamped or over budget: {error:?}")
 }
 
 /// The call's background, fog, tone mapping, bloom, auto exposure, colour
@@ -3842,15 +3930,7 @@ mod tests {
     #[test]
     fn a_refused_change_leaves_the_cameras_and_the_published_composition_as_they_were() {
         let mut bridge = RuntimeCameraViewBridge::new();
-        // Half the composition's pixel budget, wider than it is tall.
-        let largest = NativeCameraTargetDescriptor {
-            width: 4_096,
-            height: 1_024,
-            ..target_descriptor()
-        };
-        // One target at the largest size leaves room for the small ones
-        // but not for a second at the largest size.
-        let (cameras, targets) = split_scene(&mut bridge, largest);
+        let (cameras, _) = split_scene(&mut bridge, target_descriptor());
 
         bridge.begin_call();
         bridge
@@ -3901,47 +3981,35 @@ mod tests {
 
         let mut invalid = camera_descriptor(FULL);
         invalid.pose.position.x = f32::NAN;
-        let refusals: [(&str, &str, Result<(), CsharpEngineServicesError>); 3] = [
+        let mut infinite_far = camera_descriptor(FULL);
+        infinite_far.projection.far = f64::INFINITY;
+        let mut planes_met = camera_descriptor(FULL);
+        planes_met.projection.far = planes_met.projection.near * (1.0 + 1e-12);
+        for (refused, descriptor) in [
+            ("a non-finite pose", invalid),
+            ("an infinite far plane", infinite_far),
+            ("planes that meet as f32", planes_met),
             (
-                "a non-finite pose",
-                "CSHARP_CAMERA_DESCRIPTOR",
-                bridge.update(NativeCameraUpdateRequest {
-                    camera: cameras[0],
-                    descriptor: invalid,
+                "a NaN viewport",
+                camera_descriptor(NativeCameraViewport {
+                    x: f64::NAN,
+                    ..FULL
                 }),
             ),
-            (
-                "a viewport off the surface",
+        ] {
+            assert_eq!(
+                bridge
+                    .update(NativeCameraUpdateRequest {
+                        camera: cameras[0],
+                        descriptor,
+                    })
+                    .expect_err(refused)
+                    .code(),
                 "CSHARP_CAMERA_DESCRIPTOR",
-                bridge.update_sample(sample_request(
-                    cameras[1],
-                    camera_descriptor(NativeCameraViewport { x: 0.5, ..FULL }),
-                    NativeCameraInterpolation::Pose,
-                    false,
-                )),
-            ),
-            (
-                "a second target at the largest size",
-                "CSHARP_CAMERA_COMPOSITION",
-                bridge.update_target(NativeCameraTargetUpdateRequest {
-                    target: targets[1],
-                    descriptor: largest,
-                }),
-            ),
-        ];
-        for (refused, code, result) in refusals {
-            assert_eq!(result.expect_err(refused).code(), code, "{refused}");
+                "{refused}"
+            );
             unchanged(&bridge, refused);
         }
-        let replaced = bridge.replace_target(NativeCameraTargetReplaceRequest {
-            target: targets[2],
-            replacement: largest,
-        });
-        assert_eq!(
-            replaced.expect_err("replacement over budget").code(),
-            "CSHARP_CAMERA_COMPOSITION"
-        );
-        unchanged(&bridge, "a replacement target over the budget");
         assert_eq!(
             bridge
                 .create_target(NativeCameraTargetDescriptor {
@@ -3953,28 +4021,34 @@ mod tests {
             "CSHARP_CAMERA_TARGET_DESCRIPTOR"
         );
         unchanged(&bridge, "an empty target");
-        for (refused, view) in [
-            (
-                "a view off the surface",
-                NativeCameraCompositionView {
-                    camera: cameras[0],
-                    target: NativeCameraTargetReference::default(),
-                    viewport: NativeCameraViewport { width: 0.0, ..FULL },
-                    order: 0,
-                },
-            ),
-            (
-                "a view of a dead target",
-                NativeCameraCompositionView {
-                    camera: cameras[0],
-                    target: NativeCameraTargetReference { value: 99 },
-                    viewport: FULL,
-                    order: 0,
-                },
-            ),
-        ] {
-            let views = [view];
-            unsafe {
+        let views = [NativeCameraCompositionView {
+            camera: cameras[0],
+            target: NativeCameraTargetReference { value: 99 },
+            viewport: FULL,
+            order: 0,
+        }];
+        unsafe {
+            bridge
+                .set_composition(&NativeCameraCompositionRequest {
+                    views: views.as_ptr(),
+                    views_len: views.len(),
+                    presentations: std::ptr::null(),
+                    presentations_len: 0,
+                })
+                .expect_err("a view of a dead target");
+        }
+        unchanged(&bridge, "a view of a dead target");
+        let views = [NativeCameraCompositionView {
+            camera: cameras[0],
+            target: NativeCameraTargetReference::default(),
+            viewport: NativeCameraViewport {
+                width: f64::INFINITY,
+                ..FULL
+            },
+            order: 0,
+        }];
+        unsafe {
+            assert_eq!(
                 bridge
                     .set_composition(&NativeCameraCompositionRequest {
                         views: views.as_ptr(),
@@ -3982,10 +4056,12 @@ mod tests {
                         presentations: std::ptr::null(),
                         presentations_len: 0,
                     })
-                    .expect_err(refused);
-            }
-            unchanged(&bridge, refused);
+                    .expect_err("an infinite view")
+                    .code(),
+                "CSHARP_CAMERA_COMPOSITION"
+            );
         }
+        unchanged(&bridge, "an infinite view");
         bridge
             .set_active(NativeCameraHandle { value: 99 })
             .expect_err("a dead camera");
@@ -4013,25 +4089,70 @@ mod tests {
     }
 
     #[test]
-    fn refused_target_update_keeps_prior_descriptor_and_composition() {
+    fn a_perceived_camera_request_is_drawn_as_given_and_warned_of_once_per_code() {
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
         let mut bridge = RuntimeCameraViewBridge::new();
-        bridge.begin_call();
-        let full = NativeCameraViewport {
-            x: 0.0,
-            y: 0.0,
-            width: 1.0,
-            height: 1.0,
+        bridge.bind_diagnostics_sink(sink.clone());
+        // Half the composition's pixel budget, wider than it is tall.
+        let largest = NativeCameraTargetDescriptor {
+            width: 4_096,
+            height: 1_024,
+            ..target_descriptor()
         };
-        let camera = bridge.create(camera_descriptor(full)).expect("camera");
-        let targets = [(); 3].map(|()| bridge.create_target(target_descriptor()).expect("target"));
-        let views = targets.map(|target| NativeCameraCompositionView {
-            camera,
-            target: NativeCameraTargetReference {
-                value: target.value,
-            },
-            viewport: full,
+        let (cameras, targets) = split_scene(&mut bridge, largest);
+        bridge.begin_call();
+        let off_surface = NativeCameraViewport { x: 0.5, ..FULL };
+        for _ in 0..2 {
+            bridge
+                .update_sample(sample_request(
+                    cameras[1],
+                    camera_descriptor(off_surface),
+                    NativeCameraInterpolation::Pose,
+                    false,
+                ))
+                .expect("a viewport off the surface is drawn clamped");
+        }
+        assert_eq!(
+            staged_state(&bridge).cameras[&cameras[1].value]
+                .descriptor
+                .viewport
+                .x,
+            0.5
+        );
+        bridge
+            .update_target(NativeCameraTargetUpdateRequest {
+                target: targets[1],
+                descriptor: largest,
+            })
+            .expect("a second target at the largest size is allocated over the budget");
+        assert_eq!(
+            staged_state(&bridge).composition.renderer().targets[1].width,
+            largest.width
+        );
+        bridge
+            .replace_target(NativeCameraTargetReplaceRequest {
+                target: targets[2],
+                replacement: largest,
+            })
+            .expect("a replacement over the budget");
+        let state = staged_state(&bridge);
+        assert!(!state.targets.contains_key(&targets[2].value));
+        assert_eq!(
+            state
+                .targets
+                .values()
+                .filter(|target| target.descriptor.width == largest.width)
+                .count(),
+            3,
+            "the first, the update and the replacement"
+        );
+        let views = [NativeCameraCompositionView {
+            camera: cameras[0],
+            target: NativeCameraTargetReference::default(),
+            viewport: NativeCameraViewport { width: 0.0, ..FULL },
             order: 0,
-        });
+        }];
         unsafe {
             bridge
                 .set_composition(&NativeCameraCompositionRequest {
@@ -4040,45 +4161,20 @@ mod tests {
                     presentations: std::ptr::null(),
                     presentations_len: 0,
                 })
-                .expect("three referenced targets");
+                .expect("an empty view is drawn a pixel wide");
         }
-        let initial = bridge.take_staged_call().expect("initial composition");
-        bridge.commit(initial);
-
-        bridge.begin_call();
-        // Half the composition's pixel budget, wider than it is tall.
-        let largest = NativeCameraTargetDescriptor {
-            width: 4_096,
-            height: 1_024,
-            ..target_descriptor()
-        };
-        bridge
-            .update_target(NativeCameraTargetUpdateRequest {
-                target: targets[0],
-                descriptor: largest,
-            })
-            .expect("one large target fits the pixel budget");
-        bridge
-            .update_target(NativeCameraTargetUpdateRequest {
-                target: targets[1],
-                descriptor: largest,
-            })
-            .expect_err("a second large target exceeds the pixel budget");
-        let mut staged = bridge
-            .take_staged_call()
-            .expect("refusal does not fail the call");
-        let retained = &staged.state.targets[&targets[1].value];
-        assert_eq!(retained.descriptor.width, target_descriptor().width);
-        assert_eq!(retained.revision, 1);
-        let composition = staged.take_composition().expect("accepted update output");
-        assert_eq!(composition.targets.len(), 3);
+        assert_eq!(staged_state(&bridge).views[0].viewport.width, 0.0);
+        let codes = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect::<Vec<_>>();
         assert_eq!(
-            composition.targets[1].width,
-            target_descriptor().width,
-            "the refused target keeps its size"
+            codes,
+            ["CSHARP_CAMERA_DESCRIPTOR", "CSHARP_CAMERA_COMPOSITION"],
+            "one warning per code"
         );
-        bridge.commit(staged);
-        assert_eq!(bridge.snapshot_composition(), composition);
     }
 
     #[test]
@@ -4174,8 +4270,11 @@ mod tests {
     }
 
     #[test]
-    fn sampled_camera_rejects_invalid_timeline_math() {
+    fn sampled_camera_takes_invalid_timeline_math_as_given_and_warns() {
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
         let mut bridge = RuntimeCameraViewBridge::new();
+        bridge.bind_diagnostics_sink(sink.clone());
         bridge.begin_call();
         let descriptor = camera_descriptor(NativeCameraViewport {
             x: 0.0,
@@ -4190,23 +4289,58 @@ mod tests {
             NativeCameraInterpolation::Position,
             false,
         );
-        invalid_time.sample_time_seconds = f64::NAN;
-        assert_eq!(
-            bridge
-                .update_sample(invalid_time)
-                .expect_err("invalid time")
-                .code(),
-            "CSHARP_CAMERA_SAMPLE_TIME"
+        // A refused sample changes nothing and warns of nothing: neither an
+        // infinite time, which would make the presented pose NaN, nor a
+        // dead camera, whatever else it perceived.
+        for time in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            invalid_time.sample_time_seconds = time;
+            assert_eq!(
+                bridge
+                    .update_sample(invalid_time)
+                    .expect_err("non-finite time")
+                    .code(),
+                "CSHARP_CAMERA_SAMPLE_TIME"
+            );
+        }
+        let mut dead = sample_request(
+            NativeCameraHandle { value: 99 },
+            camera_descriptor(NativeCameraViewport { x: 0.5, ..FULL }),
+            NativeCameraInterpolation::Pose,
+            false,
         );
+        dead.sample_time_seconds = -1.0;
+        dead.delay_seconds = 0.0;
+        assert_eq!(
+            bridge.update_sample(dead).expect_err("dead camera").code(),
+            "CSHARP_CAMERA_HANDLE"
+        );
+        assert!(staged_state(&bridge).cameras[&camera.value]
+            .motion
+            .is_none());
+        assert!(
+            sink.snapshot().events.is_empty(),
+            "a refusal warns of nothing"
+        );
+        invalid_time.sample_time_seconds = -1.0;
+        bridge.update_sample(invalid_time).expect("negative time");
         let mut invalid_delay =
             sample_request(camera, descriptor, NativeCameraInterpolation::Pose, false);
         invalid_delay.delay_seconds = 0.0;
+        bridge.update_sample(invalid_delay).expect("zero delay");
+        let motion = staged_state(&bridge).cameras[&camera.value]
+            .motion
+            .clone()
+            .expect("motion");
+        assert_eq!(motion.delay_seconds, 0.0);
+        let codes = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect::<Vec<_>>();
         assert_eq!(
-            bridge
-                .update_sample(invalid_delay)
-                .expect_err("invalid delay")
-                .code(),
-            "CSHARP_CAMERA_SAMPLE_DELAY"
+            codes,
+            ["CSHARP_CAMERA_SAMPLE_TIME", "CSHARP_CAMERA_SAMPLE_DELAY"]
         );
     }
 
@@ -4611,13 +4745,27 @@ mod viewmodel_field_of_view {
 
     #[test]
     fn the_viewmodel_field_of_view_reaches_the_composition_camera_within_its_range() {
-        validate_descriptor(&descriptor(0.0)).expect("0 keeps the camera's own");
+        assert!(validate_descriptor(&descriptor(0.0))
+            .expect("0 keeps the camera's own")
+            .is_empty());
         let camera = composition_camera("eye".to_owned(), &entry(0.0));
         assert_eq!(camera.viewmodel_fov_y_degrees, 0.0);
-        validate_descriptor(&descriptor(35.0)).expect("within range");
+        assert!(validate_descriptor(&descriptor(35.0))
+            .expect("within range")
+            .is_empty());
         let camera = composition_camera("eye".to_owned(), &entry(35.0));
         assert_eq!(camera.viewmodel_fov_y_degrees, 35.0);
-        for refused in [180.0, -1.0, f64::NAN] {
+        for perceived in [180.0, -1.0, f64::NAN] {
+            assert_eq!(
+                validate_descriptor(&descriptor(perceived))
+                    .expect("drawn with the camera's own or as given")
+                    .len(),
+                1,
+                "{perceived}"
+            );
+        }
+        // 1e39 is finite as an f64 and infinite as the f32 the renderer draws.
+        for refused in [f64::INFINITY, 1e39] {
             let error = validate_descriptor(&descriptor(refused)).unwrap_err();
             assert_eq!(error.code(), "CSHARP_CAMERA_DESCRIPTOR", "{refused}");
         }

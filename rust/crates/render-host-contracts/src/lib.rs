@@ -234,12 +234,31 @@ pub struct RendererViewComposition {
 // Whoever admits a fact checks it with these where it enters: the C# camera
 // service checks a product's camera, target or view once, not the whole
 // composition after each change.
+//
+// A product's camera is trusted. These refuse only what would break the
+// renderer: a non-finite or degenerate pose or projection makes a non-finite
+// view or projection matrix, which persists in temporal history and auto
+// exposure after the product fixes it and spoils the light clusters'
+// ln(far / near) and the shadow cascades for the whole view (InvalidNumber),
+// a non-finite viewport edge escapes the renderer's clamp to its surface and
+// makes a scissor rectangle past it (InvalidNumber), and a target extent
+// outside 1..=MAX_RENDERER_TARGET_DIMENSION is a wgpu texture validation
+// error (InvalidDimension); each wgpu validation error panics. Anything else
+// they perceive the renderer draws as given, clamping a viewport to its
+// surface and substituting an axis for a zero one, so the service warns and
+// goes on (OutOfRange, LimitExceeded).
+
+/// Finite once the renderer narrows it to `f32`, as it draws: a finite
+/// `f64` past `f32::MAX` becomes infinite there.
+fn drawn_finite(value: f64) -> bool {
+    (value as f32).is_finite()
+}
 
 impl RendererCameraPose {
     pub fn validate(&self) -> Result<(), RendererHostContractError> {
-        if self.position.into_iter().all(f64::is_finite)
-            && self.pitch_degrees.is_finite()
-            && self.yaw_degrees.is_finite()
+        if self.position.into_iter().all(drawn_finite)
+            && drawn_finite(self.pitch_degrees)
+            && drawn_finite(self.yaw_degrees)
         {
             Ok(())
         } else {
@@ -251,18 +270,15 @@ impl RendererCameraPose {
 impl RendererCameraBasis {
     pub fn validate(&self) -> Result<(), RendererHostContractError> {
         let values = self.forward.into_iter().chain(self.right).chain(self.up);
-        if values.clone().all(f64::is_finite)
-            && self
-                .forward
-                .into_iter()
-                .map(|value| value * value)
-                .sum::<f64>()
-                > f64::EPSILON
-            && self.up.into_iter().map(|value| value * value).sum::<f64>() > f64::EPSILON
-        {
+        if !values.clone().all(drawn_finite) {
+            return Err(RendererHostContractError::InvalidNumber);
+        }
+        let length = |axis: [f64; 3]| axis.into_iter().map(|value| value * value).sum::<f64>();
+        // The renderer looks down -Z and takes +X across for a zero axis.
+        if length(self.forward) > f64::EPSILON && length(self.up) > f64::EPSILON {
             Ok(())
         } else {
-            Err(RendererHostContractError::InvalidNumber)
+            Err(RendererHostContractError::OutOfRange)
         }
     }
 }
@@ -281,26 +297,40 @@ impl RendererCameraProjection {
                 far,
             } => (vertical_size, near, far),
         };
-        if measure.is_finite()
-            && measure > 0.0
+        // As the renderer narrows them to `f32`, where planes a hair apart
+        // in `f64` meet and divide by zero.
+        let (measure, near, far) = (measure as f32, near as f32, far as f32);
+        if !(measure.is_finite()
+            && measure != 0.0
             && near.is_finite()
             && near > 0.0
             && far.is_finite()
-            && far > near
+            && far > near)
         {
+            return Err(RendererHostContractError::InvalidNumber);
+        }
+        // A negative field of view or height draws the view mirrored.
+        if measure > 0.0 {
             Ok(())
         } else {
-            Err(RendererHostContractError::InvalidNumber)
+            Err(RendererHostContractError::OutOfRange)
         }
     }
 }
 
 impl RendererViewport {
+    /// The renderer clamps a viewport to its surface, with at least one pixel
+    /// each way, so one outside 0..1 or empty is drawn clamped. A
+    /// non-finite edge escapes that clamp (`min` and `max` pass over NaN) and
+    /// makes a scissor rectangle past the surface, a wgpu validation error.
     pub fn validate(&self) -> Result<(), RendererHostContractError> {
-        if [self.x, self.y, self.width, self.height]
+        if ![self.x, self.y, self.width, self.height]
             .into_iter()
-            .all(f64::is_finite)
-            && self.x >= 0.0
+            .all(drawn_finite)
+        {
+            return Err(RendererHostContractError::InvalidNumber);
+        }
+        if self.x >= 0.0
             && self.y >= 0.0
             && self.width > 0.0
             && self.height > 0.0
@@ -309,14 +339,13 @@ impl RendererViewport {
         {
             Ok(())
         } else {
-            Err(RendererHostContractError::InvalidNumber)
+            Err(RendererHostContractError::OutOfRange)
         }
     }
 }
 
 impl RendererCompositionTarget {
     pub fn validate(&self) -> Result<(), RendererHostContractError> {
-        validate_identifier(&self.id)?;
         if self.width == 0
             || self.height == 0
             || self.width > MAX_RENDERER_TARGET_DIMENSION
@@ -329,7 +358,7 @@ impl RendererCompositionTarget {
 }
 
 /// The offscreen targets one composition names fit the renderer's pixel
-/// budget together.
+/// budget together. Over it, they are allocated anyway.
 pub fn validate_target_pixels<'a>(
     targets: impl IntoIterator<Item = &'a RendererCompositionTarget>,
 ) -> Result<(), RendererHostContractError> {
@@ -345,39 +374,23 @@ pub fn validate_target_pixels<'a>(
     Ok(())
 }
 
-impl RendererCompositionView {
-    pub fn validate(&self) -> Result<(), RendererHostContractError> {
-        validate_identifier(&self.id)?;
-        validate_identifier(&self.camera_id)?;
-        self.viewport.validate()?;
-        if let RendererViewTarget::Offscreen { target_id, .. } = &self.target {
-            validate_identifier(target_id)?;
-        }
-        Ok(())
-    }
-}
-
-impl RendererCompositionPresentation {
-    pub fn validate(&self) -> Result<(), RendererHostContractError> {
-        validate_identifier(&self.id)?;
-        validate_identifier(&self.source_target_id)?;
-        self.destination.viewport.validate()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RendererHostContractError {
+    /// Perceived: the renderer goes on past it.
     LimitExceeded,
-    InvalidIdentifier,
+    /// Perceived: the renderer goes on past it.
+    OutOfRange,
+    /// Refused: a non-finite view or projection matrix.
     InvalidNumber,
+    /// Refused: a wgpu texture extent.
     InvalidDimension,
 }
 
-fn validate_identifier(value: &str) -> Result<(), RendererHostContractError> {
-    if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
-        Err(RendererHostContractError::InvalidIdentifier)
-    } else {
-        Ok(())
+impl RendererHostContractError {
+    /// Whether the renderer would break on what was perceived, so the
+    /// request is refused rather than warned of.
+    pub fn refuses(&self) -> bool {
+        matches!(self, Self::InvalidNumber | Self::InvalidDimension)
     }
 }
 
