@@ -326,17 +326,8 @@ impl RuntimePersistenceBridge {
                 payload: pending.payload.to_vec(),
             }));
         }
-        let blob = match read_blob(path, key) {
-            Err(error)
-                if cache
-                    && matches!(
-                        error.code(),
-                        "CSHARP_PERSISTENCE_CONTAINER_MALFORMED"
-                            | "CSHARP_PERSISTENCE_CONTAINER_UNRECOGNIZED"
-                    ) =>
-            {
-                None
-            }
+        let blob = match read_blob(path, key, cache) {
+            Err(error) if cache && error.code() == "CSHARP_PERSISTENCE_CONTAINER_MALFORMED" => None,
             read => read?,
         };
         self.known.insert(
@@ -804,11 +795,17 @@ fn matches_guard(guard: NativePersistenceRevisionGuard, expected: u64, current: 
     }
 }
 
-/// Reads the stored container for `key`, in either layout. A file that is
-/// neither, including a retired layout, is refused, never migrated; a
-/// truncated or overlong container, or a cache blob whose CRC disagrees, is
-/// malformed. Neither is changed.
-fn read_blob(path: &Path, key: &str) -> Result<Option<PersistenceBlob>, CsharpEngineServicesError> {
+/// Reads the stored container for `key` in its store's layout: the cache
+/// layout in a cache store, the durable one otherwise. The Engine wrote the
+/// file, so its leading magic is not read. A truncated or overlong container,
+/// or a cache blob whose CRC disagrees, is malformed and left unchanged; so
+/// is a file in the other store's layout, whose header then disagrees with
+/// its length.
+fn read_blob(
+    path: &Path,
+    key: &str,
+    cache: bool,
+) -> Result<Option<PersistenceBlob>, CsharpEngineServicesError> {
     let io = |error: std::io::Error| {
         io_error(format!("reading persistence key `{key}` failed: {error}"))
     };
@@ -823,20 +820,7 @@ fn read_blob(path: &Path, key: &str) -> Result<Option<PersistenceBlob>, CsharpEn
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io(error)),
     };
-    let magic = &bytes[..bytes.len().min(HEADER_MAGIC.len())];
-    let header_len = if magic == HEADER_MAGIC {
-        HEADER_LEN
-    } else if magic == CACHE_MAGIC {
-        CACHE_HEADER_LEN
-    } else {
-        let header = String::from_utf8_lossy(magic).escape_debug().to_string();
-        return Err(CsharpEngineServicesError::new(
-            "CSHARP_PERSISTENCE_CONTAINER_UNRECOGNIZED",
-            format!(
-                "persistence key `{key}` is not an RSP2 or RSC1 container (it starts with \"{header}\"); the Engine does not migrate other layouts, so discard or convert the file"
-            ),
-        ));
-    };
+    let header_len = if cache { CACHE_HEADER_LEN } else { HEADER_LEN };
     if bytes.len() < header_len {
         return Err(malformed("the header is truncated"));
     }
@@ -931,7 +915,7 @@ mod tests {
         bytes.extend_from_slice(b"short");
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(
-            read_blob(&path, "corrupt").unwrap_err().code(),
+            read_blob(&path, "corrupt", false).unwrap_err().code(),
             "CSHARP_PERSISTENCE_CONTAINER_MALFORMED"
         );
     }
@@ -1276,14 +1260,18 @@ mod tests {
             ABI_OK
         );
         assert!(!reopened.blobs[&blob.value].present);
-        assert!(read_blob(&root.path().join("campaign/other"), "other")
-            .unwrap()
-            .is_some());
         assert!(
-            read_blob(&root.path().join("elsewhere/nested/slot"), "nested/slot")
+            read_blob(&root.path().join("campaign/other"), "other", false)
                 .unwrap()
                 .is_some()
         );
+        assert!(read_blob(
+            &root.path().join("elsewhere/nested/slot"),
+            "nested/slot",
+            false
+        )
+        .unwrap()
+        .is_some());
         // Invalid paths and unreadable/corrupt storage cannot produce a success receipt.
         fs::write(root.path().join("campaign/broken"), b"invalid header").unwrap();
         for key in ["../escape", "broken", "nested"] {
@@ -1313,7 +1301,7 @@ mod tests {
     }
 
     #[test]
-    fn retired_malformed_and_unreadable_storage_are_refused_with_codes_and_left_untouched() {
+    fn malformed_and_unreadable_storage_are_refused_with_codes_and_left_untouched() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};
         fn utf8(value: &str) -> NativeUtf8Slice {
             NativeUtf8Slice {
@@ -1350,8 +1338,8 @@ mod tests {
         }
         fs::create_dir(scope.join("directory")).unwrap();
         let expected = [
-            ("retired", "CSHARP_PERSISTENCE_CONTAINER_UNRECOGNIZED"),
-            ("tiny", "CSHARP_PERSISTENCE_CONTAINER_UNRECOGNIZED"),
+            ("retired", "CSHARP_PERSISTENCE_CONTAINER_MALFORMED"),
+            ("tiny", "CSHARP_PERSISTENCE_CONTAINER_MALFORMED"),
             ("truncated-header", "CSHARP_PERSISTENCE_CONTAINER_MALFORMED"),
             ("short-payload", "CSHARP_PERSISTENCE_CONTAINER_MALFORMED"),
             ("trailing-payload", "CSHARP_PERSISTENCE_CONTAINER_MALFORMED"),
@@ -1658,7 +1646,7 @@ mod tests {
                 (4, 4, 0, 0)
             );
             assert!(bridge.pending.is_empty());
-            let stored = read_blob(&root.path().join("chunks/a"), "a")
+            let stored = read_blob(&root.path().join("chunks/a"), "a", false)
                 .unwrap()
                 .unwrap();
             assert_eq!((stored.revision, stored.payload), (5, b"last".to_vec()));
@@ -1830,6 +1818,40 @@ mod tests {
                 );
             }
             assert!(!root.path().join("world/doomed").exists());
+        }
+
+        #[test]
+        fn a_store_reads_its_own_layout_whatever_the_file_begins_with() {
+            let root = tempfile::tempdir().unwrap();
+            let mut bridge = RuntimePersistenceBridge::new(Some(root.path().to_path_buf()));
+            let durable = open(&mut bridge, "slots", false);
+            let cache = open(&mut bridge, "chunks", true);
+            save_key(&mut bridge, durable, "slot", ANY, b"durable", false);
+            save_key(&mut bridge, cache, "chunk", ANY, b"cached", false);
+            // The leading magic is not read: a durable file whose magic is
+            // gone still loads.
+            let slot = root.path().join("slots/slot");
+            let mut bytes = fs::read(&slot).unwrap();
+            bytes[..4].copy_from_slice(b"XXXX");
+            fs::write(&slot, &bytes).unwrap();
+            let mut bridge = RuntimePersistenceBridge::new(Some(root.path().to_path_buf()));
+            let durable = open(&mut bridge, "slots", false);
+            assert_eq!(
+                load_key(&mut bridge, durable, "slot").unwrap(),
+                (1, b"durable".to_vec())
+            );
+            // A file in the other store's layout disagrees with its header:
+            // a durable store refuses a cache blob, and a cache store reads a
+            // durable file as absent.
+            let as_durable = open(&mut bridge, "chunks", false);
+            assert!(load_key(&mut bridge, as_durable, "chunk")
+                .unwrap_err()
+                .starts_with("CSHARP_PERSISTENCE_CONTAINER_MALFORMED"));
+            let as_cache = open(&mut bridge, "slots", true);
+            assert_eq!(
+                load_key(&mut bridge, as_cache, "slot").unwrap(),
+                (0, Vec::new())
+            );
         }
 
         #[test]

@@ -476,13 +476,13 @@ version. Storage owns only its file layout marker and revision; specialized code
 
 A stored file the Engine cannot read or write is an expected refusal, not a fault.
 `ProductStateStore<T>` throws `PersistenceStorageException`, whose `Failure` is
-`UnrecognizedContainer` (neither the RSP2 nor the RSC1 layout), `MalformedContainer` (a header that disagrees with its payload, or a cache blob whose CRC disagrees) or
-`Io`. Catch it to report the save or load; the file, its revision and the store
+`MalformedContainer` (not a container in its store's layout: a header that
+disagrees with its payload, a cache blob whose CRC disagrees, or a file in
+another layout) or `Io`. Catch it to report the save or load; the file, its revision and the store
 are unchanged, and other keys keep working. The Engine never migrates an old
 layout: discard the file or convert it with a product tool. The direct Persistence
 service throws `EngineCallException` with the diagnostic codes
-`CSHARP_PERSISTENCE_CONTAINER_UNRECOGNIZED`, `CSHARP_PERSISTENCE_CONTAINER_MALFORMED`
-and `CSHARP_PERSISTENCE_IO`.
+`CSHARP_PERSISTENCE_CONTAINER_MALFORMED` and `CSHARP_PERSISTENCE_IO`.
 
 `ProductStateStore<T>.Delete(key, guard, expectedRevision)` and the direct
 `Persistence.Delete(PersistenceDeleteRequest)` durably remove one scoped key.
@@ -538,9 +538,10 @@ the payload, so a blob whose data did not all reach the disk is never read.
 In a cache store a damaged blob, torn, truncated or not a container at all,
 reads as absent: `Load` reports it absent, a save with an `Absent` or `Any`
 guard replaces it, and a delete removes it and reports `Missing`, so the
-cache regenerates the key as it would a missing one. A durable store reads
-the cache layout too but refuses a damaged blob of either layout and leaves
-it as it is.
+cache regenerates the key as it would a missing one. A store reads its own
+layout, chosen when it is opened, not from the file's leading bytes. A durable
+store refuses a damaged blob, or one in the cache layout, and leaves it as it
+is.
 
 
 `StatsComponentCapture.Capture` reads a component's selected stat/track values as plain
