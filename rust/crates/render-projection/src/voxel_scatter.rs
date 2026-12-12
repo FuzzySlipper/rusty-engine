@@ -59,52 +59,70 @@ pub const MAX_SCATTER_DENSITY: f32 = 64.0;
 /// boundary does not rebuild it.
 pub const SCATTER_HYSTERESIS: f64 = 1.1;
 
+/// What a scatter's check found: refused, or perceived and taken as given.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VoxelScatterError {
-    Mesh,
+    /// Finite and above `MAX_SCATTER_DENSITY` (refused), or not above 0 or
+    /// not finite (taken: nothing grows).
     Density,
+    /// A radius or fade not finite (refused); a radius not above 0, or a
+    /// fade negative or not below the radius (taken: compared against).
     Distances,
+    /// A scale not finite (refused), or not above 0 or a minimum above the
+    /// maximum (taken).
     Scale,
+    /// A tint not finite (refused) or negative (taken).
     Tint,
+    /// A slope limit outside 0 to 90 degrees (taken: compared against).
     Slope,
+    /// An alignment not finite (refused) or outside 0 to 1 (taken).
     Align,
 }
 
 impl VoxelScatter {
-    pub fn validate(&self) -> Result<(), VoxelScatterError> {
-        render_model::validate_asset_id(&self.mesh, render_model::RenderAssetKind::StaticMesh)
-            .map_err(|_| VoxelScatterError::Mesh)?;
-        if !(self.density > 0.0 && self.density <= MAX_SCATTER_DENSITY) {
+    /// Refused where growing it would not end or a copy would be drawn
+    /// with non-finite values: a finite density above `MAX_SCATTER_DENSITY`
+    /// (`svc_mesh::scatter::surface_points` visits every grid cell of a
+    /// triangle's footprint, a count that grows with the density however
+    /// few spots it keeps; an infinite one grows nothing there); a radius or
+    /// fade that is not finite (the selection passes' `smoothstep` over the
+    /// fade band gives a NaN copy scale every frame); and a scale, tint or
+    /// alignment that is not finite (the copies' retained rows). Otherwise
+    /// what was perceived and is taken as given.
+    pub fn validate(&self) -> Result<Option<VoxelScatterError>, VoxelScatterError> {
+        if self.density > MAX_SCATTER_DENSITY && self.density.is_finite() {
             return Err(VoxelScatterError::Density);
         }
-        let reach = self.radius.is_finite() && self.radius > 0.0;
-        let fade = self.fade.is_finite() && self.fade >= 0.0 && self.fade < self.radius;
-        if !(reach && fade) {
-            return Err(VoxelScatterError::Distances);
-        }
-        if !(self
-            .scale
-            .iter()
-            .all(|value| value.is_finite() && *value > 0.0)
-            && self.scale[0] <= self.scale[1])
-        {
+        if !self.scale.iter().all(|value| value.is_finite()) {
             return Err(VoxelScatterError::Scale);
         }
-        if !self
-            .tints
-            .iter()
-            .flatten()
-            .all(|value| value.is_finite() && *value >= 0.0)
-        {
+        if !self.tints.iter().flatten().all(|value| value.is_finite()) {
             return Err(VoxelScatterError::Tint);
         }
-        if !(0.0..=90.0).contains(&self.slope_limit_degrees) {
-            return Err(VoxelScatterError::Slope);
-        }
-        if !(0.0..=1.0).contains(&self.align) {
+        if !self.align.is_finite() {
             return Err(VoxelScatterError::Align);
         }
-        Ok(())
+        if !(self.radius.is_finite() && self.fade.is_finite()) {
+            return Err(VoxelScatterError::Distances);
+        }
+        let reach = self.radius > 0.0;
+        let fade = self.fade >= 0.0 && self.fade < self.radius;
+        let perceived = if !(self.density > 0.0 && self.density.is_finite()) {
+            Some(VoxelScatterError::Density)
+        } else if !(reach && fade) {
+            Some(VoxelScatterError::Distances)
+        } else if !(self.scale.iter().all(|value| *value > 0.0) && self.scale[0] <= self.scale[1]) {
+            Some(VoxelScatterError::Scale)
+        } else if self.tints.iter().flatten().any(|value| *value < 0.0) {
+            Some(VoxelScatterError::Tint)
+        } else if !(0.0..=90.0).contains(&self.slope_limit_degrees) {
+            Some(VoxelScatterError::Slope)
+        } else if !(0.0..=1.0).contains(&self.align) {
+            Some(VoxelScatterError::Align)
+        } else {
+            None
+        };
+        Ok(perceived)
     }
 
     fn fade_band(&self) -> ScatterFade {
@@ -809,6 +827,78 @@ mod tests {
             shadow_casting: ShadowCasting::None,
             maximum_instances: 100_000,
             seed: 11,
+        }
+    }
+
+    #[test]
+    fn a_scatter_is_refused_only_where_growing_it_would_not_end_or_leave_non_finite_rows() {
+        assert_eq!(grass().validate(), Ok(None));
+        for refused in [
+            VoxelScatter {
+                density: 100.0,
+                ..grass()
+            },
+            VoxelScatter {
+                scale: [f32::NAN, 1.0],
+                ..grass()
+            },
+            VoxelScatter {
+                tints: [[f32::INFINITY; 3], [1.0; 3]],
+                ..grass()
+            },
+            VoxelScatter {
+                align: f32::NAN,
+                ..grass()
+            },
+            VoxelScatter {
+                radius: f32::INFINITY,
+                ..grass()
+            },
+            VoxelScatter {
+                fade: f32::NAN,
+                ..grass()
+            },
+        ] {
+            assert!(refused.validate().is_err(), "{refused:?}");
+        }
+        for (taken, perceived) in [
+            (
+                VoxelScatter {
+                    density: f32::INFINITY,
+                    ..grass()
+                },
+                VoxelScatterError::Density,
+            ),
+            (
+                VoxelScatter {
+                    fade: 20.0,
+                    ..grass()
+                },
+                VoxelScatterError::Distances,
+            ),
+            (
+                VoxelScatter {
+                    scale: [1.2, 0.8],
+                    ..grass()
+                },
+                VoxelScatterError::Scale,
+            ),
+            (
+                VoxelScatter {
+                    slope_limit_degrees: 120.0,
+                    ..grass()
+                },
+                VoxelScatterError::Slope,
+            ),
+            (
+                VoxelScatter {
+                    align: 1.5,
+                    ..grass()
+                },
+                VoxelScatterError::Align,
+            ),
+        ] {
+            assert_eq!(taken.validate(), Ok(Some(perceived)));
         }
     }
 

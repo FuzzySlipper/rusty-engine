@@ -128,6 +128,7 @@ pub(crate) struct RuntimeVegetationBridge {
     appearance: Option<*mut RuntimeAppearanceBridge>,
     operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     borrowed: BorrowedResult,
+    warnings: crate::diagnostics::RequestWarnings,
 }
 
 impl RuntimeVegetationBridge {
@@ -142,7 +143,15 @@ impl RuntimeVegetationBridge {
             appearance: None,
             operation_diagnostics: Default::default(),
             borrowed: Default::default(),
+            warnings: Default::default(),
         }
+    }
+
+    pub(crate) fn bind_diagnostics_sink(
+        &mut self,
+        sink: runtime_diagnostics::RuntimeDiagnosticsSink,
+    ) {
+        self.warnings.bind(sink);
     }
 
     pub(crate) fn bind_appearance(&mut self, appearance: &mut RuntimeAppearanceBridge) {
@@ -251,7 +260,7 @@ impl RuntimeVegetationBridge {
         let focus = focus_of(request.focus)?;
         let staged = self.staged_mut()?;
         let value = staged.state.next;
-        staged
+        let perceived = staged
             .state
             .tiles
             .create(
@@ -266,7 +275,7 @@ impl RuntimeVegetationBridge {
             )
             .map_err(|_| {
                 refused(
-                    "a vegetation field's tile and scale are finite and above 0, with 1 to 256 cells a side",
+                    "a vegetation field's tile is finite and above 0, with 1 to 256 cells a side, and its scale finite",
                 )
             })?;
         staged.state.next += 1;
@@ -281,6 +290,11 @@ impl RuntimeVegetationBridge {
                 layers: BTreeMap::new(),
             },
         );
+        if perceived.is_some() {
+            self.warnings.warn("CSHARP_VEGETATION", || {
+                format!("a vegetation field's scale {scale} is not above 0: it draws as given")
+            });
+        }
         Ok(NativeVegetationFieldHandle { value })
     }
 
@@ -368,7 +382,7 @@ impl RuntimeVegetationBridge {
         operations: Vec<RenderDiff>,
     ) -> Result<NativeVegetationReadout, CsharpEngineServicesError> {
         let layer = retained_layer.layer();
-        layer
+        let perceived = layer
             .validate()
             .map_err(|error| refused(format!("the vegetation layer is invalid: {error:?}")))?;
         let appearance = self.appearance_mut()?;
@@ -397,7 +411,13 @@ impl RuntimeVegetationBridge {
                 appearance.hold_for_scatter(held, false)?;
             }
         }
-        self.readout(field)
+        let readout = self.readout(field)?;
+        if let Some(error) = perceived {
+            self.warnings.warn("CSHARP_VEGETATION", || {
+                format!("the vegetation layer is taken as given: {error:?}")
+            });
+        }
+        Ok(readout)
     }
 
     fn set_layer(
@@ -607,7 +627,7 @@ impl RuntimeVegetationBridge {
                 .collect(),
         };
         let (_, tiles) = self.retained(request.field)?;
-        let accepted = tiles
+        let (accepted, perceived) = tiles
             .commit(
                 request.field.value,
                 (request.x, request.z),
@@ -615,6 +635,11 @@ impl RuntimeVegetationBridge {
                 content,
             )
             .map_err(vegetation_refusal)?;
+        if perceived.is_some() {
+            self.warnings.warn("CSHARP_VEGETATION", || {
+                "a vegetation record's scale is not above 0: its copy draws as given".to_owned()
+            });
+        }
         Ok(NativeVegetationCommitReceipt { accepted })
     }
 
@@ -786,17 +811,16 @@ fn native_readout(readout: VegetationReadout, colliders: u64) -> NativeVegetatio
 fn vegetation_refusal(error: VegetationError) -> CsharpEngineServicesError {
     refused(match error {
         VegetationError::Layout => {
-            "a vegetation tile is finite and above 0 metres, with 1 to 256 cells a side".to_owned()
+            "a vegetation tile is finite and above 0 metres, with 1 to 256 cells a side, and its \
+             scale finite"
+                .to_owned()
         }
         VegetationError::Field => "the vegetation field does not live".to_owned(),
         VegetationError::SampleCount { expected, actual } => format!(
             "a tile has {expected} heights (tile cells + 3, squared) or grounds and cover \
              (tile cells + 1, squared), not {actual}"
         ),
-        VegetationError::Streams => "a vegetation tile has no colours or layer weights".to_owned(),
-        VegetationError::Value => "heights are finite or NaN, cover 0 to 1, ground classes 0 to \
-             63, and records finite with a scale above 0"
-            .to_owned(),
+        VegetationError::Value => "heights are finite or NaN, and records finite".to_owned(),
         VegetationError::Handle(error) => format!("vegetation node: {error:?}"),
     })
 }

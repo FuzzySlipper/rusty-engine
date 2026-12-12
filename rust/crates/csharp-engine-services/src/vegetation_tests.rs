@@ -16,11 +16,15 @@ fn binding() -> RuntimeUiRuntimeBinding {
 }
 
 fn services() -> EngineServiceSet {
+    services_with(RuntimeDiagnosticsSink::new(Default::default()).unwrap())
+}
+
+fn services_with(sink: RuntimeDiagnosticsSink) -> EngineServiceSet {
     EngineServiceSet::new(
         parse_runtime_appearance_catalog(None).expect("default catalog"),
         BTreeMap::new(),
         None,
-        RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
+        sink,
     )
     .expect("service set")
 }
@@ -493,8 +497,9 @@ fn a_field_asks_for_tiles_places_its_layers_on_workers_and_redoes_only_edited_ti
 }
 
 #[test]
-fn refuses_a_bad_layer_and_a_dead_field() {
-    let mut services = services();
+fn refuses_a_runaway_layer_and_a_dead_field_and_takes_a_band_past_the_reach() {
+    let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+    let mut services = services_with(sink.clone());
     services.begin_call(binding());
     let api = services.api();
     let paint = material(&api);
@@ -502,17 +507,34 @@ fn refuses_a_bad_layer_and_a_dead_field() {
     let field = create(&api, 0.0, 0.0);
     let vegetation = &api.vegetation;
     let mut readout = NativeVegetationReadout::default();
-    let mut bad = layer(
+    // A near band past the reach is taken as given (warned of); a density
+    // past 64 a square metre would place without bound and is refused.
+    let mut unfitting = layer(
         field,
         GRASS,
         look,
         NativeOptionalMaterial { material: paint },
         1.0,
     );
-    bad.near = 28.0;
+    unfitting.near = 28.0;
     let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
+    for _ in 0..2 {
+        assert_eq!(
+            unsafe {
+                (vegetation.set_layer)(vegetation.context, unfitting, &mut readout, &mut error)
+            },
+            ABI_OK
+        );
+    }
+    let runaway = layer(
+        field,
+        GRASS,
+        look,
+        NativeOptionalMaterial { material: paint },
+        100.0,
+    );
     assert_ne!(
-        unsafe { (vegetation.set_layer)(vegetation.context, bad, &mut readout, &mut error) },
+        unsafe { (vegetation.set_layer)(vegetation.context, runaway, &mut readout, &mut error) },
         ABI_OK
     );
     assert_ne!(
@@ -527,6 +549,14 @@ fn refuses_a_bad_layer_and_a_dead_field() {
         ABI_OK
     );
     let _ = ops(&mut services);
+    // The band past the reach is warned of once, the refusal not at all.
+    let warned = sink
+        .snapshot()
+        .events
+        .iter()
+        .filter(|event| event.code() == "CSHARP_VEGETATION")
+        .count();
+    assert_eq!(warned, 1);
 }
 
 #[test]

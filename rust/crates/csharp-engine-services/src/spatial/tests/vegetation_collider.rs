@@ -93,9 +93,12 @@ fn grown() -> VegetationFields {
             cover: None,
             records,
         };
-        assert!(fields
-            .commit(FIELD, (request.x, request.z), request.revision, content)
-            .unwrap());
+        assert!(
+            fields
+                .commit(FIELD, (request.x, request.z), request.revision, content)
+                .unwrap()
+                .0
+        );
     }
     for _ in 0..1_000 {
         fields.settle(FIELD, [0.0; 3], focus).unwrap();
@@ -326,4 +329,33 @@ fn a_tree_placed_again_replaces_its_collider_and_one_unchanged_is_not_sent_again
             .revision(),
         revision
     );
+}
+
+#[test]
+fn a_copy_whose_collider_has_no_size_stands_as_nothing_and_the_rest_stand() {
+    let fields = grown();
+    let (mut bridge, session) = session();
+    let mut wanted = fields.colliders(FIELD, None).unwrap().1;
+    let ((layer, tile), tree) = wanted[0].clone();
+    // The tree's tile also holds a record of no scale, and another layer of
+    // no height stands there: each is taken as given and warned of where it
+    // was asked for. Their cylinders would have no size, which the
+    // collision service refuses with the whole batch.
+    let mut placed = tree.copies.to_vec();
+    placed.push(render_projection::VegetationColliderCopy {
+        foot: [8.0, FLOOR, 8.0],
+        scale: 0.0,
+    });
+    wanted[0].1.copies = placed.into();
+    let mut flat = tree.clone();
+    flat.collider.height = 0.0;
+    wanted.push(((layer + 1, tile), flat));
+    let mut shapeless = tree;
+    shapeless.collider.radius = f32::NAN;
+    wanted.push(((layer + 2, tile), shapeless));
+    stand(&mut bridge, session, &wanted);
+    assert_eq!(copies(&bridge, session), 1, "the tree alone stands");
+    // Wanted no more, nothing is left behind.
+    stand(&mut bridge, session, &[]);
+    assert_eq!(copies(&bridge, session), 0);
 }

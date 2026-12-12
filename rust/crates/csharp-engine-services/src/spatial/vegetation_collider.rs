@@ -111,10 +111,23 @@ impl SpatialSession {
             let collider = tile.collider;
             let mut ids = Vec::with_capacity(tile.copies.len());
             for copy in tile.copies.iter() {
+                let size = f64::from(copy.scale) * scale;
+                let extent = [collider.radius, collider.height, collider.radius]
+                    .map(|axis| f64::from(axis) * size);
+                // A copy whose cylinder has no size (a zero or non-finite
+                // collider, copy or field scale, taken as given and warned
+                // of where it was asked for) stands as nothing: the
+                // collision service refuses a degenerate instance with the
+                // whole batch.
+                if !extent
+                    .iter()
+                    .all(|value| value.is_finite() && value.abs() > f64::EPSILON)
+                {
+                    continue;
+                }
                 stands.next += 1;
                 let id = CYLINDER + stands.next;
                 ids.push(id);
-                let size = f64::from(copy.scale) * scale;
                 let [x, y, z] = copy.foot.map(f64::from);
                 batch.instances.push(StaticMeshColliderInstance {
                     id: StaticMeshInstanceId(id),
@@ -126,11 +139,7 @@ impl SpatialSession {
                             place[2] + (tile.origin[1] + z) * scale,
                         ],
                         rotation: [0.0, 0.0, 0.0, 1.0],
-                        scale: [
-                            f64::from(collider.radius) * size,
-                            f64::from(collider.height) * size,
-                            f64::from(collider.radius) * size,
-                        ],
+                        scale: extent,
                     },
                 });
             }

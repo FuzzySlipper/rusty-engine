@@ -132,6 +132,7 @@ pub(crate) struct RuntimeVoxelScenePresentationBridge {
     update_attribution: RuntimeUpdateAttribution,
     operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     borrowed: crate::operation_diagnostics::BorrowedResult,
+    warnings: crate::diagnostics::RequestWarnings,
 }
 
 impl RuntimeVoxelScenePresentationBridge {
@@ -153,10 +154,12 @@ impl RuntimeVoxelScenePresentationBridge {
             update_attribution: RuntimeUpdateAttribution::default(),
             operation_diagnostics: Default::default(),
             borrowed: Default::default(),
+            warnings: Default::default(),
         }
     }
 
     pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
+        self.warnings.bind(sink.clone());
         self.state.diagnostics = Some(sink);
     }
 
@@ -494,13 +497,15 @@ impl RuntimeVoxelScenePresentationBridge {
         self.retained_session(request.presentation)?;
         // SAFETY: generated C# pins this bounded typed array for the direct
         // callback; the slots are copied before returning.
-        let slots = unsafe { borrowed_slice(request.slots, request.slots_len, "scatter slots")? }
+        let named = unsafe { borrowed_slice(request.slots, request.slots_len, "scatter slots")? };
+        // A slot past the limit is no material's: it is dropped, and a
+        // scatter that named only such slots grows nothing.
+        let slots: BTreeSet<u16> = named
             .iter()
-            .map(|slot| {
-                u16::try_from(*slot)
-                    .map_err(|_| refusal(format!("scatter slot {slot} exceeds the slot limit")))
-            })
-            .collect::<Result<BTreeSet<u16>, _>>()?;
+            .filter_map(|slot| u16::try_from(*slot).ok())
+            .collect();
+        let unmatched = named.iter().find(|slot| u16::try_from(**slot).is_err());
+        let nowhere = slots.is_empty() && !named.is_empty();
         let appearance = self.appearance_mut()?;
         let (mesh, mesh_slots) = appearance.scatter_mesh(request.appearance)?;
         let (mut material, textures, shader) =
@@ -516,7 +521,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 })
                 .collect(),
             slots,
-            density: request.density,
+            density: if nowhere { 0.0 } else { request.density },
             radius: request.radius,
             fade: request.fade,
             scale: [request.scale_min, request.scale_max],
@@ -538,9 +543,15 @@ impl RuntimeVoxelScenePresentationBridge {
             maximum_instances: request.maximum_instances,
             seed: (u64::from(request.seed) << 32) | u64::from(request.scatter),
         };
-        scatter
+        let perceived = scatter
             .validate()
-            .map_err(|error| refusal(format!("scatter request is invalid: {error:?}")))?;
+            .map_err(|error| refusal(format!("scatter request is invalid: {error:?}")))?
+            .map(|error| format!("scatter request is taken as given: {error:?}"));
+        let perceived = unmatched
+            .map(|slot| {
+                format!("scatter slot {slot} exceeds the slot limit: no ground of it grows")
+            })
+            .or(perceived);
         let appearance = self.appearance_mut()?;
         appearance.hold_for_scatter(request.appearance.value, true)?;
         let spatial = self.spatial.clone();
@@ -577,6 +588,9 @@ impl RuntimeVoxelScenePresentationBridge {
         if let Some(replaced) = replaced {
             self.appearance_mut()?
                 .hold_for_scatter(replaced.appearance, false)?;
+        }
+        if let Some(message) = perceived {
+            self.warnings.warn("CSHARP_VOXEL_SCENE_SCATTER", || message);
         }
         Ok(readout)
     }
@@ -2492,6 +2506,45 @@ mod tests {
             2
         );
         bridge.commit_call(call);
+
+        // A scatter naming only slots past the limit grows nothing, and is
+        // warned of once.
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        let nowhere = [70_000u32];
+        let nowhere = NativeVoxelSceneScatterRequest {
+            slots: nowhere.as_ptr(),
+            slots_len: nowhere.len(),
+            ..request
+        };
+        bridge.begin_call();
+        for _ in 0..2 {
+            bridge.set_scatter(&nowhere).unwrap();
+        }
+        let mut call = bridge.take_staged_call().unwrap();
+        bridge
+            .settle_level_of_detail(&mut call, standing([28.0, 3.0, 4.0]))
+            .unwrap();
+        assert!(patches(&call.frames).is_empty());
+        bridge.commit_call(call);
+        bridge.begin_call();
+        bridge
+            .remove_scatter(&NativeVoxelSceneScatterRemoval {
+                presentation,
+                scatter: 3,
+            })
+            .unwrap();
+        let call = bridge.take_staged_call().unwrap();
+        bridge.commit_call(call);
+        assert_eq!(
+            sink.snapshot()
+                .events
+                .iter()
+                .filter(|event| event.code() == "CSHARP_VOXEL_SCENE_SCATTER")
+                .count(),
+            1
+        );
         assert_eq!(
             unsafe {
                 crate::appearance::destroy_appearance(

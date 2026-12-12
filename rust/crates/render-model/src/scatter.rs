@@ -8,10 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    validate_asset_id, MeshMaterialSlot, MeshMaterialSlotError, RenderAssetError, RenderAssetKind,
-    ShadowCasting,
-};
+use crate::{MeshMaterialSlot, ShadowCasting};
 
 /// The most copies one patch may hold.
 pub const MAX_SCATTER_PATCH_INSTANCES: usize = 65_536;
@@ -114,223 +111,134 @@ pub struct ScatterPatchDescriptor {
     pub thinning: ScatterThinning,
 }
 
+/// What a layer's levels and thinning were found to be: refused, or
+/// perceived and drawn as given, levels and points past the most ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScatterPatchError {
-    Asset(RenderAssetError),
-    MaterialSlot(MeshMaterialSlotError),
-    TooManyInstances {
-        instances: usize,
-        limit: usize,
-    },
-    InvalidInstance {
-        index: usize,
-    },
-    InvalidFade,
-    /// Too many levels, starts not increasing past the band, or a band not
-    /// finite and at least 0.
+    /// A start or band not finite (refused); too many levels, starts not
+    /// increasing past the band, or a negative band (taken).
     InvalidLods,
-    /// Too many points, distances not increasing, shares outside (0, 1], or
-    /// a maximum scale below 1.
+    /// A distance or share not finite (refused); too many points, distances
+    /// not increasing or shares outside (0, 1] (taken).
     InvalidThinning,
 }
 
-impl ScatterPatchDescriptor {
-    pub fn validate(&self) -> Result<(), ScatterPatchError> {
-        validate_asset_id(&self.asset, RenderAssetKind::StaticMesh)
-            .map_err(ScatterPatchError::Asset)?;
-        crate::mesh::validate_slots(&self.material_overrides)
-            .map_err(ScatterPatchError::MaterialSlot)?;
-        if self.instances.len() > MAX_SCATTER_PATCH_INSTANCES {
-            return Err(ScatterPatchError::TooManyInstances {
-                instances: self.instances.len(),
-                limit: MAX_SCATTER_PATCH_INSTANCES,
-            });
-        }
-        if let Some(index) = self.instances.iter().position(|instance| !instance.valid()) {
-            return Err(ScatterPatchError::InvalidInstance { index });
-        }
-        let ScatterFade {
-            start,
-            end,
-            near_start,
-            near_end,
-        } = self.fade;
-        let distances = [start, end, near_start, near_end];
-        if !distances
-            .iter()
-            .all(|value| value.is_finite() && *value >= 0.0)
-            || (end > 0.0 && end <= start)
-            || (near_end > 0.0 && near_end < near_start)
-            || (end > 0.0 && near_end > 0.0 && near_end > start)
-        {
-            return Err(ScatterPatchError::InvalidFade);
-        }
-        validate_detail(&self.lods, self.lod_band, &self.thinning)
-    }
-}
-
-/// Whether levels of detail and thinning are well formed (`ScatterPatchDescriptor::validate`).
+/// Levels of detail and thinning, checked where they enter. Refused where
+/// a band, start, thinning distance or share is not finite: the selection
+/// passes blend the crossfade over the band and scale a kept copy by
+/// `inverseSqrt(share)` between interpolated distances, so a non-finite
+/// one gives a NaN copy transform every frame, the ray-traced instances'
+/// included. Otherwise what is perceived, drawn as given: a start or
+/// distance out of order is only compared against, a share outside (0, 1]
+/// thins or keeps, and the renderer reads at most `MAX_SCATTER_LODS`
+/// levels and `MAX_SCATTER_THINNING_POINTS` points and a maximum scale of
+/// at least 1.
 pub fn validate_detail(
     lods: &[ScatterLod],
     band: f32,
     thinning: &ScatterThinning,
-) -> Result<(), ScatterPatchError> {
-    for lod in lods {
-        validate_asset_id(&lod.asset, RenderAssetKind::StaticMesh)
-            .map_err(ScatterPatchError::Asset)?;
-        crate::mesh::validate_slots(&lod.material_overrides)
-            .map_err(ScatterPatchError::MaterialSlot)?;
-    }
-    let mut floor = band;
-    let starts_rise = lods.iter().all(|lod| {
-        let rises = lod.start.is_finite() && lod.start > floor;
-        floor = lod.start + band;
-        rises
-    });
-    if lods.len() > MAX_SCATTER_LODS || !(band.is_finite() && band >= 0.0) || !starts_rise {
+) -> Result<Option<ScatterPatchError>, ScatterPatchError> {
+    if !(band.is_finite() && lods.iter().all(|lod| lod.start.is_finite())) {
         return Err(ScatterPatchError::InvalidLods);
     }
-    let mut last = -1.0;
-    let points_rise = thinning.points.iter().all(|&[distance, share]| {
-        let rises = distance.is_finite() && distance > last;
-        last = distance;
-        rises && share > 0.0 && share <= 1.0
-    });
-    if !thinning.is_empty()
-        && (thinning.points.len() > MAX_SCATTER_THINNING_POINTS
-            || !points_rise
-            || !(thinning.max_scale.is_finite() && thinning.max_scale >= 1.0))
+    if !thinning
+        .points
+        .iter()
+        .flatten()
+        .all(|value| value.is_finite())
     {
         return Err(ScatterPatchError::InvalidThinning);
     }
-    Ok(())
-}
-
-impl ScatterInstance {
-    fn valid(&self) -> bool {
-        let length = self
-            .rotation
-            .iter()
-            .map(|value| value * value)
-            .sum::<f32>()
-            .sqrt();
-        self.translation.iter().all(|value| value.is_finite())
-            && self.rotation.iter().all(|value| value.is_finite())
-            && (length - 1.0).abs() <= 1.0e-3
-            && self.scale.is_finite()
-            && self.scale > 0.0
-            && self
-                .tint
-                .iter()
-                .all(|value| value.is_finite() && *value >= 0.0)
-            && (0.0..=1.0).contains(&self.rank)
+    let mut floor = band;
+    let starts_rise = lods.iter().all(|lod| {
+        let rises = lod.start > floor;
+        floor = lod.start + band;
+        rises
+    });
+    if lods.len() > MAX_SCATTER_LODS || band < 0.0 || !starts_rise {
+        return Ok(Some(ScatterPatchError::InvalidLods));
     }
+    let mut last = -1.0;
+    let points_rise = thinning.points.iter().all(|&[distance, share]| {
+        let rises = distance > last;
+        last = distance;
+        rises && share > 0.0 && share <= 1.0
+    });
+    if thinning.points.len() > MAX_SCATTER_THINNING_POINTS || !points_rise {
+        return Ok(Some(ScatterPatchError::InvalidThinning));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn patch() -> ScatterPatchDescriptor {
-        ScatterPatchDescriptor {
-            asset: "mesh/grass".into(),
-            material_overrides: Vec::new(),
-            instances: vec![ScatterInstance {
-                translation: [1.0, 2.0, 3.0],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                scale: 1.0,
-                tint: [1.0; 3],
-                rank: 0.5,
-            }],
-            fade: ScatterFade {
-                start: 20.0,
-                end: 30.0,
-                ..ScatterFade::default()
-            },
-            shadow_casting: ShadowCasting::None,
-            lods: Vec::new(),
-            lod_band: 0.0,
-            thinning: ScatterThinning::default(),
-        }
-    }
-
     #[test]
-    fn a_patch_admits_unit_rotations_positive_scales_and_an_ordered_fade() {
-        assert_eq!(patch().validate(), Ok(()));
-        let mut bad = patch();
-        bad.instances[0].rotation = [0.0, 0.0, 0.0, 2.0];
-        assert_eq!(
-            bad.validate(),
-            Err(ScatterPatchError::InvalidInstance { index: 0 })
-        );
-        let mut bad = patch();
-        bad.instances[0].scale = 0.0;
-        assert!(bad.validate().is_err());
-        let mut bad = patch();
-        bad.fade = ScatterFade {
-            start: 30.0,
-            end: 20.0,
-            ..ScatterFade::default()
-        };
-        assert_eq!(bad.validate(), Err(ScatterPatchError::InvalidFade));
-        let mut near = patch();
-        near.fade.near_start = 4.0;
-        near.fade.near_end = 6.0;
-        assert_eq!(near.validate(), Ok(()));
-        near.fade.near_end = 25.0;
-        assert_eq!(near.validate(), Err(ScatterPatchError::InvalidFade));
-        near.fade.near_end = 3.0;
-        assert_eq!(near.validate(), Err(ScatterPatchError::InvalidFade));
-        let mut whole = patch();
-        whole.fade = ScatterFade::default();
-        assert_eq!(whole.validate(), Ok(()));
-        let json = serde_json::to_string(&patch()).unwrap();
-        assert_eq!(
-            serde_json::from_str::<ScatterPatchDescriptor>(&json).unwrap(),
-            patch()
-        );
-    }
-
-    #[test]
-    fn levels_rise_past_their_band_and_thinning_keeps_a_share() {
+    fn levels_rising_past_their_band_and_thinning_keeping_a_share_are_well_formed() {
         let lod = |start: f32| ScatterLod {
             asset: "mesh/grass-far".into(),
             material_overrides: Vec::new(),
             start,
             impostor: false,
         };
-        let mut levels = patch();
-        levels.lods = vec![lod(10.0), lod(20.0)];
-        levels.lod_band = 4.0;
-        assert_eq!(levels.validate(), Ok(()));
-        levels.lods = vec![lod(10.0), lod(13.0)];
-        assert_eq!(levels.validate(), Err(ScatterPatchError::InvalidLods));
-        levels.lods = vec![lod(3.0)];
-        assert_eq!(levels.validate(), Err(ScatterPatchError::InvalidLods));
-        levels.lods = vec![lod(10.0), lod(20.0), lod(30.0), lod(40.0)];
-        assert_eq!(levels.validate(), Err(ScatterPatchError::InvalidLods));
-
-        let mut thinned = patch();
-        thinned.thinning = ScatterThinning {
-            points: vec![[20.0, 1.0], [60.0, 0.25]],
+        let none = ScatterThinning::default();
+        assert_eq!(
+            validate_detail(&[lod(10.0), lod(20.0)], 4.0, &none),
+            Ok(None)
+        );
+        for lods in [
+            vec![lod(10.0), lod(13.0)],
+            vec![lod(3.0)],
+            vec![lod(10.0), lod(20.0), lod(30.0), lod(40.0)],
+        ] {
+            assert_eq!(
+                validate_detail(&lods, 4.0, &none),
+                Ok(Some(ScatterPatchError::InvalidLods))
+            );
+        }
+        let thinning = |points: Vec<[f32; 2]>| ScatterThinning {
+            points,
             max_scale: 2.0,
         };
-        assert_eq!(thinned.validate(), Ok(()));
-        thinned.thinning.points = vec![[60.0, 0.25], [20.0, 1.0]];
-        assert_eq!(thinned.validate(), Err(ScatterPatchError::InvalidThinning));
-        thinned.thinning.points = vec![[20.0, 0.0]];
-        assert_eq!(thinned.validate(), Err(ScatterPatchError::InvalidThinning));
-        thinned.thinning.points = vec![[20.0, 0.5]];
-        thinned.thinning.max_scale = 0.5;
-        assert_eq!(thinned.validate(), Err(ScatterPatchError::InvalidThinning));
+        assert_eq!(
+            validate_detail(&[], 0.0, &thinning(vec![[20.0, 1.0], [60.0, 0.25]])),
+            Ok(None)
+        );
+        for points in [vec![[60.0, 0.25], [20.0, 1.0]], vec![[20.0, 0.0]]] {
+            assert_eq!(
+                validate_detail(&[], 0.0, &thinning(points)),
+                Ok(Some(ScatterPatchError::InvalidThinning))
+            );
+        }
+        // Not finite, a band, start, distance or share would make a NaN copy
+        // transform: refused.
+        assert_eq!(
+            validate_detail(&[lod(10.0)], f32::INFINITY, &none),
+            Err(ScatterPatchError::InvalidLods)
+        );
+        assert_eq!(
+            validate_detail(&[lod(f32::NAN)], 0.0, &none),
+            Err(ScatterPatchError::InvalidLods)
+        );
+        for points in [vec![[f32::INFINITY, 0.5]], vec![[20.0, f32::NAN]]] {
+            assert_eq!(
+                validate_detail(&[], 0.0, &thinning(points)),
+                Err(ScatterPatchError::InvalidThinning)
+            );
+        }
+    }
 
-        let mut ranked = patch();
-        ranked.instances[0].rank = 1.5;
-        assert!(ranked.validate().is_err());
-        // A patch from before ranks and levels reads as before.
+    #[test]
+    fn a_patch_from_before_ranks_and_levels_reads_as_before() {
         let old = r#"{"asset":"mesh/grass","materialOverrides":[],"instances":[{"translation":[0,0,0],"rotation":[0,0,0,1],"scale":1,"tint":[1,1,1]}]}"#;
         let read: ScatterPatchDescriptor = serde_json::from_str(old).unwrap();
         assert_eq!(read.instances[0].rank, 0.0);
         assert!(read.lods.is_empty() && read.thinning.is_empty());
+        let json = serde_json::to_string(&read).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ScatterPatchDescriptor>(&json).unwrap(),
+            read
+        );
     }
 }

@@ -115,7 +115,7 @@ are sampled:
   fastest; NaN is no ground. The extra ring gives normals that match across
   tile edges.
 - `Grounds`: a ground class (0 to 63) per vertex, `(TileCells + 1)²`; class 0
-  when empty.
+  when empty. A class past 63 is no layer's ground.
 - `Cover`: a weight 0 to 1 per vertex, `(TileCells + 1)²`: the share of every
   layer's spots kept there (1 when empty). It thins a biome edge or a trodden
   yard without a hard line.
@@ -123,6 +123,23 @@ are sampled:
   tile's origin, the world y, a yaw and a scale. Precomputed world-generation
   tiles stream through here, read when their tile is asked for and never all
   held at once.
+
+Requests are trusted. A field's tiles and scale, a layer and a tile's samples
+are refused (`CSHARP_VEGETATION`) only where placing them would not end, a
+stream would be read past its end, or a copy would be drawn with a non-finite
+value: a tile size that is not finite and above 0, a density above 64 copies
+a square metre, an infinite reach, a fade, near band, level start, level band,
+thinning distance or share, scale, tint or alignment that is not finite,
+heights, grounds or cover of another count, an infinite height, or a record
+that is not finite. (A huge finite reach against a small tile is not refused
+and asks for that many tiles.) Anything else out of range is drawn as given
+and warned of once in the runtime diagnostics with the same code: a field
+scale not above 0, a negative density, fades and near bands that do not fit
+the reach, a scale or tint out of order or not above 0, a slope or alignment
+out of range, levels or thinning out of order or past their counts (the
+renderer reads the first three and four), a collider that is not finite and
+above 0, and a record of no scale. A copy whose collider would have no size
+(a zero or non-finite collider, copy or field scale) stands as no collider.
 
 Samples for a revision that is no longer the tile's are ignored
 (`Accepted: false`). `Invalidate(rectangle)` asks again for every held tile

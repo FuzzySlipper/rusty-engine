@@ -398,8 +398,13 @@ each copy's colour is drawn between), `SlopeLimitDegrees` (35 by default),
 `Align` (0 stands copies upright, 1 along the ground's normal),
 `CastsShadows` (off by default), `MaximumInstances` and `Seed`. `scatter` is the
 product's key: setting it again replaces that scatter, and
-`RemoveScatter(new(presentation, scatter))` removes its copies. The Engine owns
-the rest:
+`RemoveScatter(new(presentation, scatter))` removes its copies.
+`SetScatter` refuses (`CSHARP_VOXEL_SCENE_SCATTER`) only a finite density
+above 64 copies a square metre and a radius, fade, scale, tint or alignment
+that is not finite; anything else out of range grows as given and is warned
+of once in the runtime diagnostics with the same code (an infinite density,
+like one not above 0, grows nothing), and a slot past 65535 is no
+material's. The Engine owns the rest:
 
 - **Where.** On every full-resolution chunk within the radius, the Engine
   samples the chunk's drawn triangles: a jittered grid over the ground in

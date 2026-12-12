@@ -95,9 +95,12 @@ fn fill(
     fields.settle(FIELD, [0.0; 3], Some(focus)).unwrap();
     for request in fields.requests(FIELD, 0) {
         let content = sampled(&request, &height);
-        assert!(fields
-            .commit(FIELD, (request.x, request.z), request.revision, content)
-            .unwrap());
+        assert!(
+            fields
+                .commit(FIELD, (request.x, request.z), request.revision, content)
+                .unwrap()
+                .0
+        );
     }
     settle_placed(fields, [0.0; 3], Some(focus))
 }
@@ -269,9 +272,12 @@ fn an_edit_samples_and_places_again_only_the_tiles_it_touches() {
     assert!(waiting.is_empty());
     assert_eq!(fields.readout(FIELD).unwrap().pending_tiles, 1);
     let content = sampled(&requests[0], |x, _| if x < 24.0 { 3.0 } else { 2.0 });
-    assert!(fields
-        .commit(FIELD, (1, 0), requests[0].revision, content)
-        .unwrap());
+    assert!(
+        fields
+            .commit(FIELD, (1, 0), requests[0].revision, content)
+            .unwrap()
+            .0
+    );
     // Placed on a worker: until it lands, the tile draws what it had.
     let placing = fields.settle(FIELD, [0.0; 3], None).unwrap();
     assert!(placing.is_empty(), "{placing:?}");
@@ -299,19 +305,25 @@ fn a_commit_for_an_old_revision_is_ignored() {
     let request = fields.requests(FIELD, 1)[0];
     fields.invalidate(FIELD, [0.0, 0.0], [1.0, 1.0]).unwrap();
     let content = sampled(&request, |_, _| 2.0);
-    assert!(!fields
-        .commit(
-            FIELD,
-            (request.x, request.z),
-            request.revision,
-            content.clone()
-        )
-        .unwrap());
+    assert!(
+        !fields
+            .commit(
+                FIELD,
+                (request.x, request.z),
+                request.revision,
+                content.clone()
+            )
+            .unwrap()
+            .0
+    );
     let renewed = fields.requests(FIELD, 1)[0];
     assert_ne!(renewed.revision, request.revision);
-    assert!(fields
-        .commit(FIELD, (renewed.x, renewed.z), renewed.revision, content)
-        .unwrap());
+    assert!(
+        fields
+            .commit(FIELD, (renewed.x, renewed.z), renewed.revision, content)
+            .unwrap()
+            .0
+    );
 }
 
 #[test]
@@ -417,18 +429,24 @@ fn a_placement_for_samples_replaced_while_it_was_placed_is_dropped() {
     fields.invalidate(FIELD, [1.0, 1.0], [2.0, 2.0]).unwrap();
     let request = fields.requests(FIELD, 0)[0];
     let high = sampled(&request, |_, _| 3.0);
-    assert!(fields
-        .commit(FIELD, (0, 0), request.revision, high)
-        .unwrap());
+    assert!(
+        fields
+            .commit(FIELD, (0, 0), request.revision, high)
+            .unwrap()
+            .0
+    );
     fields.settle(FIELD, [0.0; 3], None).unwrap();
     // Sampled again while the first placement is on a worker: only the
     // latest samples' copies land.
     fields.invalidate(FIELD, [1.0, 1.0], [2.0, 2.0]).unwrap();
     let request = fields.requests(FIELD, 0)[0];
     let higher = sampled(&request, |_, _| 4.0);
-    assert!(fields
-        .commit(FIELD, (0, 0), request.revision, higher)
-        .unwrap());
+    assert!(
+        fields
+            .commit(FIELD, (0, 0), request.revision, higher)
+            .unwrap()
+            .0
+    );
     let operations = settle_placed(&mut fields, [0.0; 3], None);
     let created = patches(&operations);
     assert_eq!(created.len(), 1);
@@ -617,24 +635,89 @@ fn removing_a_layer_or_the_field_removes_what_it_drew() {
 }
 
 #[test]
-fn refuses_bad_layers_and_samples() {
-    assert_eq!(
-        VegetationLayer {
-            near: 30.0,
-            near_fade: 8.0,
-            ..grass()
-        }
-        .validate(),
-        Err(VegetationLayerError::Distances)
-    );
-    assert_eq!(
+fn refuses_layers_and_samples_only_where_placing_would_not_end_or_break() {
+    assert_eq!(grass().validate(), Ok(None));
+    for refused in [
         VegetationLayer {
             density: 100.0,
             ..grass()
-        }
-        .validate(),
-        Err(VegetationLayerError::Density)
-    );
+        },
+        VegetationLayer {
+            density: f32::INFINITY,
+            ..grass()
+        },
+        VegetationLayer {
+            reach: f32::INFINITY,
+            ..grass()
+        },
+        VegetationLayer {
+            scale: [0.8, f32::NAN],
+            ..grass()
+        },
+        VegetationLayer {
+            align: f32::NAN,
+            ..grass()
+        },
+        // A fade or thinning that is not finite would draw NaN copies.
+        VegetationLayer {
+            fade: f32::INFINITY,
+            ..grass()
+        },
+        VegetationLayer {
+            near_fade: f32::NAN,
+            ..grass()
+        },
+        VegetationLayer {
+            thinning: ScatterThinning {
+                points: vec![[20.0, 1.0], [f32::INFINITY, 0.5]],
+                max_scale: 2.0,
+            },
+            ..grass()
+        },
+    ] {
+        assert!(refused.validate().is_err(), "{refused:?}");
+    }
+    for (taken, perceived) in [
+        (
+            VegetationLayer {
+                near: 30.0,
+                near_fade: 8.0,
+                ..grass()
+            },
+            VegetationLayerError::Distances,
+        ),
+        (
+            VegetationLayer {
+                density: -1.0,
+                ..grass()
+            },
+            VegetationLayerError::Density,
+        ),
+        (
+            VegetationLayer {
+                tints: [[-0.5; 3], [1.0; 3]],
+                ..grass()
+            },
+            VegetationLayerError::Tint,
+        ),
+        (
+            VegetationLayer {
+                lods: vec![
+                    ScatterLod {
+                        asset: "mesh/grass-far".into(),
+                        material_overrides: Vec::new(),
+                        start: 10.0,
+                        impostor: false,
+                    };
+                    4
+                ],
+                ..grass()
+            },
+            VegetationLayerError::Detail,
+        ),
+    ] {
+        assert_eq!(taken.validate(), Ok(Some(perceived)));
+    }
     let mut fields = fields(1_000);
     fields
         .settle(FIELD, [0.0; 3], Some([8.0, 2.0, 8.0]))
@@ -647,11 +730,37 @@ fn refuses_bad_layers_and_samples() {
         Err(VegetationError::SampleCount { .. })
     ));
     let mut content = sampled(&request, |_, _| 2.0);
-    content.samples.materials = Some(vec![64; 81]);
+    content.records = vec![VegetationRecord {
+        layer: GRASS,
+        position: [1.0, f32::NAN, 1.0],
+        yaw: 0.0,
+        scale: 1.0,
+    }];
     assert_eq!(
         fields.commit(FIELD, (request.x, request.z), request.revision, content),
         Err(VegetationError::Value)
     );
+    // A ground class past 63 is no layer's, a cover past 1 keeps every
+    // spot and a record of no scale is perceived: the tile is taken.
+    let mut content = sampled(&request, |_, _| 2.0);
+    content.samples.materials = Some(vec![64; 81]);
+    content.cover = Some(vec![1.5; 81]);
+    content.records = vec![VegetationRecord {
+        layer: GRASS,
+        position: [1.0, 2.0, 1.0],
+        yaw: 0.0,
+        scale: 0.0,
+    }];
+    assert_eq!(
+        fields.commit(FIELD, (request.x, request.z), request.revision, content),
+        Ok((true, Some(VegetationError::Value)))
+    );
+    let operations = settle_placed(&mut fields, [0.0; 3], Some([8.0, 2.0, 8.0]));
+    let copies: usize = patches(&operations)
+        .iter()
+        .map(|patch| patch.instances.len())
+        .sum();
+    assert_eq!(copies, 1, "the record alone");
 }
 
 #[test]
@@ -893,17 +1002,17 @@ fn a_backdrop_field_roots_in_the_backdrop_scaled_and_gives_its_bands_in_layer_un
     let points = &patch.thinning.points;
     assert!((points[0][0] - 0.01).abs() < 1e-6 && (points[1][0] - 0.03).abs() < 1e-6);
     assert_eq!((points[1][1], patch.thinning.max_scale), (0.5, 2.0));
-    // A scale that is not above 0 leaves no field to draw.
-    assert!(fields
-        .create(
-            2,
-            VegetationLayout {
-                scale: 0.0,
-                ..layout()
-            },
-            1
-        )
-        .is_err());
+    // A scale that is not above 0 is taken and perceived; one that is not
+    // finite is refused.
+    for (scale, created) in [
+        (0.0, Ok(Some(VegetationError::Layout))),
+        (f64::NAN, Err(VegetationError::Layout)),
+    ] {
+        assert_eq!(
+            fields.create(2, VegetationLayout { scale, ..layout() }, 1),
+            created
+        );
+    }
 }
 
 /// Every patch a field draws, by tile and layer: its generations and the
@@ -1189,7 +1298,7 @@ fn a_colliding_layer_keeps_its_placed_copies_within_its_collider_reach() {
 }
 
 #[test]
-fn a_collider_is_upright_finite_and_above_zero() {
+fn a_collider_not_finite_and_above_zero_is_perceived() {
     for collider in [
         VegetationCollider {
             radius: 0.0,
@@ -1213,7 +1322,7 @@ fn a_collider_is_upright_finite_and_above_zero() {
                 ..grass()
             }
             .validate(),
-            Err(VegetationLayerError::Collider)
+            Ok(Some(VegetationLayerError::Collider))
         );
     }
 }

@@ -62,9 +62,6 @@ pub const VEGETATION_HYSTERESIS: f64 = 1.1;
 /// within it.
 pub const VEGETATION_SELECTION_STEP: f64 = 1.0 / 16.0;
 
-/// Ground classes are 0 to 63: a layer's `grounds` holds a bit for each.
-pub const VEGETATION_GROUND_CLASSES: u32 = 64;
-
 /// The most copies per square metre a layer may ask for.
 pub const MAX_VEGETATION_DENSITY: f32 = 64.0;
 
@@ -95,7 +92,7 @@ pub struct VegetationLayer {
     pub shadow_casting: ShadowCasting,
     /// Copies per square metre of ground; 0 grows only placement records.
     pub density: f32,
-    /// The ground classes it grows on, a bit each.
+    /// The ground classes (0 to 63) it grows on, a bit each.
     pub grounds: u64,
     /// Ground steeper than this many degrees grows nothing.
     pub slope_limit_degrees: f32,
@@ -162,67 +159,96 @@ pub struct VegetationColliderTile {
     pub copies: Arc<[VegetationColliderCopy]>,
 }
 
+/// What a layer's check found: refused, or perceived and taken as given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VegetationLayerError {
-    Mesh,
+    /// Above `MAX_VEGETATION_DENSITY` (refused), or negative or NaN (taken:
+    /// it grows only placement records).
     Density,
+    /// A reach, fade or near band not finite (refused); a reach not above
+    /// 0, or a fade or near band negative or not fitting within the reach
+    /// (taken: compared against).
     Distances,
+    /// A scale not finite (refused), or not above 0 or a minimum above the
+    /// maximum (taken).
     Scale,
+    /// A tint not finite (refused) or negative (taken).
     Tint,
+    /// A slope limit outside 0 to 90 degrees (taken: compared against).
     Slope,
+    /// An alignment not finite (refused) or outside 0 to 1 (taken).
     Align,
+    /// Levels or thinning not finite (refused), or out of order or past
+    /// their counts (taken; `render_model::validate_detail`).
     Detail,
+    /// A collider size not finite and above 0 (taken: the spatial session
+    /// refuses the collision batch it is in).
     Collider,
 }
 
 impl VegetationLayer {
-    pub fn validate(&self) -> Result<(), VegetationLayerError> {
-        render_model::validate_asset_id(&self.mesh, render_model::RenderAssetKind::StaticMesh)
-            .map_err(|_| VegetationLayerError::Mesh)?;
-        if !(0.0..=MAX_VEGETATION_DENSITY).contains(&self.density) {
+    /// Refused where placing would run without end or a copy would be
+    /// drawn with non-finite values: a density above
+    /// `MAX_VEGETATION_DENSITY` (`place` visits every spot of a tile, a
+    /// count that grows with the density however few it keeps); an
+    /// infinite reach, which the settle's tile loop spans as the whole
+    /// saturated i64 range (a huge finite reach against a small tile is
+    /// still a vast loop, and is not guarded here); a fade or near band that
+    /// is not finite (the selection passes' `smoothstep` over it gives a NaN
+    /// copy scale every frame); levels or thinning that are not finite
+    /// (`render_model::validate_detail`); and a scale, tint or alignment
+    /// that is not finite (the copies' retained rows). Otherwise what was
+    /// perceived and is taken as given.
+    pub fn validate(&self) -> Result<Option<VegetationLayerError>, VegetationLayerError> {
+        if self.density > MAX_VEGETATION_DENSITY {
             return Err(VegetationLayerError::Density);
         }
-        let distances = [self.reach, self.fade, self.near, self.near_fade];
-        if !distances
+        if ![self.reach, self.fade, self.near, self.near_fade]
             .iter()
-            .all(|value| value.is_finite() && *value >= 0.0)
+            .all(|value| value.is_finite())
+        {
+            return Err(VegetationLayerError::Distances);
+        }
+        let detail = render_model::validate_detail(&self.lods, self.lod_band, &self.thinning)
+            .map_err(|_| VegetationLayerError::Detail)?;
+        if !self.scale.iter().all(|value| value.is_finite()) {
+            return Err(VegetationLayerError::Scale);
+        }
+        if !self.tints.iter().flatten().all(|value| value.is_finite()) {
+            return Err(VegetationLayerError::Tint);
+        }
+        if !self.align.is_finite() {
+            return Err(VegetationLayerError::Align);
+        }
+        let distances = [self.reach, self.fade, self.near, self.near_fade];
+        let perceived = if self.density.is_nan() || self.density < 0.0 {
+            Some(VegetationLayerError::Density)
+        } else if distances.iter().any(|value| *value < 0.0)
             || self.reach <= 0.0
             || self.fade >= self.reach
             || self.near + self.near_fade > self.reach - self.fade
         {
-            return Err(VegetationLayerError::Distances);
-        }
-        if !(self
-            .scale
-            .iter()
-            .all(|value| value.is_finite() && *value > 0.0)
-            && self.scale[0] <= self.scale[1])
-        {
-            return Err(VegetationLayerError::Scale);
-        }
-        if !self
-            .tints
-            .iter()
-            .flatten()
-            .all(|value| value.is_finite() && *value >= 0.0)
-        {
-            return Err(VegetationLayerError::Tint);
-        }
-        if !(0.0..=90.0).contains(&self.slope_limit_degrees) {
-            return Err(VegetationLayerError::Slope);
-        }
-        if !(0.0..=1.0).contains(&self.align) {
-            return Err(VegetationLayerError::Align);
-        }
-        render_model::validate_detail(&self.lods, self.lod_band, &self.thinning)
-            .map_err(|_| VegetationLayerError::Detail)?;
-        if let Some(collider) = self.collider {
-            let sizes = [collider.radius, collider.height, collider.reach];
-            if !sizes.iter().all(|value| value.is_finite() && *value > 0.0) {
-                return Err(VegetationLayerError::Collider);
-            }
-        }
-        Ok(())
+            Some(VegetationLayerError::Distances)
+        } else if !(self.scale.iter().all(|value| *value > 0.0) && self.scale[0] <= self.scale[1]) {
+            Some(VegetationLayerError::Scale)
+        } else if self.tints.iter().flatten().any(|value| *value < 0.0) {
+            Some(VegetationLayerError::Tint)
+        } else if !(0.0..=90.0).contains(&self.slope_limit_degrees) {
+            Some(VegetationLayerError::Slope)
+        } else if !(0.0..=1.0).contains(&self.align) {
+            Some(VegetationLayerError::Align)
+        } else if detail.is_some() {
+            Some(VegetationLayerError::Detail)
+        } else if self.collider.is_some_and(|collider| {
+            ![collider.radius, collider.height, collider.reach]
+                .iter()
+                .all(|value| value.is_finite() && *value > 0.0)
+        }) {
+            Some(VegetationLayerError::Collider)
+        } else {
+            None
+        };
+        Ok(perceived)
     }
 
     /// The fade bands in layer units, `units` to a field unit.
@@ -270,7 +296,8 @@ pub struct VegetationTileContent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VegetationError {
-    /// Tile size not finite and above 0, or cells outside 1 to 256.
+    /// Tile size not finite and above 0, cells outside 1 to 256, or a
+    /// scale not finite (refused); a scale not above 0 (taken).
     Layout,
     /// The field does not live.
     Field,
@@ -279,10 +306,8 @@ pub enum VegetationError {
         expected: usize,
         actual: usize,
     },
-    /// A tile carried colours or layer weights, which vegetation reads not.
-    Streams,
-    /// A height infinite, a cover outside 0 to 1, a ground class over 63
-    /// or a record not finite or not of positive scale.
+    /// A height infinite or a record not finite (refused), or a record not
+    /// of positive scale (taken).
     Value,
     Handle(HandleAllocationError),
 }
@@ -614,17 +639,19 @@ impl Default for VegetationFields {
 }
 
 impl VegetationFields {
+    /// Refused where the tile size is not finite and above 0 (the tiles
+    /// about the focus are found by dividing by it, and
+    /// `HeightfieldLayout::new` refuses it), the cells are outside 1 to 256,
+    /// or the scale is not finite (it is the root's retained transform).
+    /// A scale not above 0 is taken as given and perceived: the field
+    /// draws mirrored or not at all.
     pub fn create(
         &mut self,
         field: u64,
         layout: VegetationLayout,
         placements_per_settle: u32,
-    ) -> Result<(), VegetationError> {
-        if !(layout.tile_size.is_finite()
-            && layout.tile_size > 0.0
-            && layout.scale.is_finite()
-            && layout.scale > 0.0)
-        {
+    ) -> Result<Option<VegetationError>, VegetationError> {
+        if !layout.scale.is_finite() {
             return Err(VegetationError::Layout);
         }
         let heightfield = HeightfieldLayout::new(
@@ -659,7 +686,7 @@ impl VegetationFields {
                 collision: BTreeMap::new(),
             },
         );
-        Ok(())
+        Ok((layout.scale <= 0.0).then_some(VegetationError::Layout))
     }
 
     /// Remove a field and everything it draws.
@@ -774,22 +801,23 @@ impl VegetationFields {
             .collect()
     }
 
-    /// Take a tile's samples; false when `revision` is not the tile's now.
+    /// Take a tile's samples, and what was perceived in them; false when
+    /// `revision` is not the tile's now (and nothing is perceived).
     pub fn commit(
         &mut self,
         field: u64,
         (x, z): (i64, i64),
         revision: u32,
         content: VegetationTileContent,
-    ) -> Result<bool, VegetationError> {
+    ) -> Result<(bool, Option<VegetationError>), VegetationError> {
         let retained = self.field(field)?;
-        validate(&retained.heightfield, &content)?;
+        let perceived = validate(&retained.heightfield, &content)?;
         let generation = retained.generation();
         let Some(tile) = retained.tiles.get_mut(&(x, z)) else {
-            return Ok(false);
+            return Ok((false, None));
         };
         if tile.revision != revision || tile.current {
-            return Ok(false);
+            return Ok((false, None));
         }
         let VegetationTileContent {
             samples,
@@ -825,7 +853,7 @@ impl VegetationFields {
         }));
         tile.current = true;
         retained.changed = true;
-        Ok(true)
+        Ok((true, perceived))
     }
 
     /// Every tile overlapping the rectangle (world x, z) is sampled again;
@@ -1863,14 +1891,17 @@ fn run(job: PlacementJob, finished: &mpsc::Sender<Placed>) {
     });
 }
 
+/// Refused where placing would index past a stream's end (heights,
+/// classes or cover of another count), or a record or height would put a
+/// non-finite value in a copy's retained row. A record of a scale not above
+/// 0 is taken and perceived: its copy is mirrored or not drawn. A ground
+/// class past 63 is no layer's (`place`), and a cover outside 0 to 1 thins
+/// as the nearer end does.
 fn validate(
     layout: &HeightfieldLayout,
     content: &VegetationTileContent,
-) -> Result<(), VegetationError> {
+) -> Result<Option<VegetationError>, VegetationError> {
     let samples = &content.samples;
-    if samples.colors.is_some() || samples.layer_weights.is_some() {
-        return Err(VegetationError::Streams);
-    }
     samples.validate(layout).map_err(|error| match error {
         svc_mesh::heightfield::TileSamplesError::HeightCount { expected, actual }
         | svc_mesh::heightfield::TileSamplesError::StreamCount { expected, actual } => {
@@ -1878,14 +1909,6 @@ fn validate(
         }
         _ => VegetationError::Value,
     })?;
-    if samples
-        .materials
-        .iter()
-        .flatten()
-        .any(|class| *class >= VEGETATION_GROUND_CLASSES)
-    {
-        return Err(VegetationError::Value);
-    }
     if let Some(cover) = &content.cover {
         let expected = layout.side().pow(2);
         if cover.len() != expected {
@@ -1894,19 +1917,19 @@ fn validate(
                 actual: cover.len(),
             });
         }
-        if !cover.iter().all(|weight| (0.0..=1.0).contains(weight)) {
-            return Err(VegetationError::Value);
-        }
     }
     if !content.records.iter().all(|record| {
         record.position.iter().all(|value| value.is_finite())
             && record.yaw.is_finite()
             && record.scale.is_finite()
-            && record.scale > 0.0
     }) {
         return Err(VegetationError::Value);
     }
-    Ok(())
+    Ok(content
+        .records
+        .iter()
+        .any(|record| record.scale <= 0.0)
+        .then_some(VegetationError::Value))
 }
 
 /// A layer's copies on a tile, x and z from the tile's origin and y the
@@ -1955,7 +1978,11 @@ fn place(
                 }
                 let at = vertex(local_z) * side + vertex(local_x);
                 let class = samples.materials.as_ref().map_or(0, |classes| classes[at]);
-                if layer.grounds & (1 << class) == 0 {
+                // A class past 63 is no layer's ground.
+                if 1u64
+                    .checked_shl(class)
+                    .is_none_or(|ground| layer.grounds & ground == 0)
+                {
                     continue;
                 }
                 if let Some(cover) = &content.cover {

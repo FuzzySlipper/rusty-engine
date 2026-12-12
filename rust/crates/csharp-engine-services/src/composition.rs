@@ -508,8 +508,9 @@ impl EngineServiceSet {
         voxel_scene_presentation.bind_diagnostics_sink(diagnostics_sink.clone());
         let heightfield =
             crate::heightfield::RuntimeHeightfieldBridge::new(spatial.collision_source());
-        let vegetation =
+        let mut vegetation =
             crate::vegetation::RuntimeVegetationBridge::new(spatial.collision_source());
+        vegetation.bind_diagnostics_sink(diagnostics_sink.clone());
         let water_field =
             crate::water_field::RuntimeWaterFieldBridge::new(spatial.collision_source());
         let mut camera_view = Box::new(RuntimeCameraViewBridge::new());
