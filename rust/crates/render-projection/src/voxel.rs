@@ -1952,7 +1952,8 @@ mod tests {
         );
         assert!(!projector.level_of_detail_changed(&land(&scene)));
 
-        // Evicting it rebuilds chunk 2's coarse mesh the same way.
+        // Evicting it removes chunk 3 alone: chunk 2 keeps the coarse mesh
+        // it had beside it.
         let (_, rebuild) = VoxelChunkResidencyService::apply_deferred(
             &mut scene,
             &[VoxelChunkResidencyOperation::Evict {
@@ -1964,7 +1965,7 @@ mod tests {
         let evicted = projector.project(&land(&scene), &materials).unwrap();
         assert_eq!(
             replaced(&projector, &scene, &evicted.frame),
-            BTreeMap::from([(2, true)])
+            BTreeMap::new()
         );
         assert_eq!(projector.coarse_chunk_count("land"), 1);
     }
