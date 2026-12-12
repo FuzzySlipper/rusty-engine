@@ -16820,66 +16820,109 @@ fn shade(surface: Surface) -> vec4<f32> {
     fn a_call_reconciles_the_resources_it_changed_not_the_whole_catalog() {
         // #9809: every call that changed resources used to validate and diff
         // the whole renderer catalog, so a content mesh created, or disposed,
-        // per call took O(N) each.
-        fn one_per_call(count: usize) -> (std::time::Duration, std::time::Duration) {
-            let mut content_resources = BTreeMap::new();
-            content_resources.insert(
-                "mesh.json".to_owned(),
-                crate::ContentBytes::from(
-                    serde_json::to_vec(&triangle_mesh_document()).expect("mesh JSON"),
-                ),
-            );
-            let mut bridge = RuntimeAppearanceBridge::new(
-                RuntimeAppearanceCatalog::default(),
-                content_resources,
-            );
-            let no_attachments = BTreeMap::new();
-            let mut published = Vec::with_capacity(count);
-            let started = std::time::Instant::now();
-            for index in 0..count {
-                bridge.begin_call();
-                let mesh = bridge
+        // per call took O(N) each. A call is timed on catalogs 8× apart: alike
+        // when it touches what it changed, 8× when it passes over the catalog.
+        // Windows of the same calls alternate between the two catalogs and
+        // the quickest of each is compared, so the tests running beside this
+        // one slow both alike (#11598: timing a whole pass of each size, one
+        // after the other, failed one full-suite run in three to six).
+        const SMALL: usize = 1_000;
+        const LARGE: usize = 8_000;
+        const CALLS: usize = 100;
+        const ROUNDS: usize = 5;
+        /// Linear is 1×; a pass over the catalog per call is 8×.
+        const BOUND: u32 = 4;
+        struct Catalog {
+            bridge: RuntimeAppearanceBridge,
+            published: Vec<(u64, NativeAppearanceHandle)>,
+            next: u64,
+        }
+        impl Catalog {
+            fn new(count: usize) -> Self {
+                let mut content_resources = BTreeMap::new();
+                content_resources.insert(
+                    "mesh.json".to_owned(),
+                    crate::ContentBytes::from(
+                        serde_json::to_vec(&triangle_mesh_document()).expect("mesh JSON"),
+                    ),
+                );
+                let mut catalog = Self {
+                    bridge: RuntimeAppearanceBridge::new(
+                        RuntimeAppearanceCatalog::default(),
+                        content_resources,
+                    ),
+                    published: Vec::with_capacity(count + CALLS),
+                    next: 1,
+                };
+                for _ in 0..count {
+                    catalog.create();
+                }
+                catalog
+            }
+
+            /// One call creating a content mesh and publishing an object
+            /// drawing it.
+            fn create(&mut self) {
+                self.bridge.begin_call();
+                let mesh = self
+                    .bridge
                     .create_static_mesh_from_content(&mesh_content_request())
                     .expect("mesh");
                 let fact = NativeAppearanceFact {
-                    object_id: index as u64 + 1,
+                    object_id: self.next,
                     ..appearance_fact(mesh)
                 };
-                bridge
-                    .stage_changes(&[fact], Some(&[]), &no_attachments)
+                self.next += 1;
+                self.bridge
+                    .stage_changes(&[fact], Some(&[]), &BTreeMap::new())
                     .expect("publish the mesh");
-                bridge.end_call();
-                published.push((fact.object_id, mesh));
+                self.bridge.end_call();
+                self.published.push((fact.object_id, mesh));
             }
-            let created = started.elapsed();
-            let started = std::time::Instant::now();
-            for (object, mesh) in published {
-                bridge.begin_call();
-                bridge
-                    .stage_changes(&[], Some(&[object]), &no_attachments)
+
+            /// One call removing the newest object and disposing its mesh.
+            fn dispose(&mut self) {
+                let (object, mesh) = self.published.pop().expect("a published object");
+                self.bridge.begin_call();
+                self.bridge
+                    .stage_changes(&[], Some(&[object]), &BTreeMap::new())
                     .expect("remove the object");
-                bridge.destroy_appearance(mesh).expect("dispose");
-                bridge.end_call();
+                self.bridge.destroy_appearance(mesh).expect("dispose");
+                self.bridge.end_call();
             }
-            let disposed = started.elapsed();
-            let resources = bridge.state.projector.resources();
-            assert!(resources.static_meshes.is_empty() && resources.materials.is_empty());
-            assert!(bridge.state.render_resources.is_empty());
-            (created, disposed)
+
+            /// `CALLS` creations and as many disposals, leaving the catalog
+            /// its size.
+            fn window(&mut self) -> std::time::Duration {
+                let started = std::time::Instant::now();
+                for _ in 0..CALLS {
+                    self.create();
+                }
+                for _ in 0..CALLS {
+                    self.dispose();
+                }
+                started.elapsed()
+            }
         }
 
-        one_per_call(200);
-        let (few_created, few_disposed) = one_per_call(1_000);
-        let (many_created, many_disposed) = one_per_call(8_000);
-        // Linear is 8×; a pass over the catalog per call is 64×.
+        let (mut small, mut large) = (Catalog::new(SMALL), Catalog::new(LARGE));
+        let (mut quickest_small, mut quickest_large) =
+            (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..ROUNDS {
+            quickest_small = quickest_small.min(small.window());
+            quickest_large = quickest_large.min(large.window());
+        }
         assert!(
-            many_created < few_created * 24,
-            "creating 8,000 took {many_created:?}, 1,000 took {few_created:?}"
+            quickest_large < quickest_small * BOUND,
+            "{CALLS} calls of each kind took {quickest_large:?} on {LARGE} objects, \
+             {quickest_small:?} on {SMALL}"
         );
-        assert!(
-            many_disposed < few_disposed * 24,
-            "disposing 8,000 took {many_disposed:?}, 1,000 took {few_disposed:?}"
-        );
+        while !small.published.is_empty() {
+            small.dispose();
+        }
+        let resources = small.bridge.state.projector.resources();
+        assert!(resources.static_meshes.is_empty() && resources.materials.is_empty());
+        assert!(small.bridge.state.render_resources.is_empty());
     }
 
     #[test]
