@@ -23,7 +23,8 @@ use render_presentation::{
     BillboardAlignment, BillboardAnchor, BillboardContent, BillboardDescriptor,
     BillboardEdgeBehavior, BillboardFontRef, BillboardHandle, BillboardIndicator, BillboardLayer,
     BillboardLayoutPolicy, BillboardLayoutSizing, BillboardMeter, BillboardMeterFillDirection,
-    BillboardOverlapBehavior, BillboardProjectionOp, BillboardTextureRef,
+    BillboardOverlapBehavior, BillboardProjectionOp, BillboardTemplateArgument,
+    BillboardTextureRef,
 };
 
 use crate::camera::CameraMatrices;
@@ -82,10 +83,12 @@ pub(crate) struct Labels {
     /// Target pixels per CSS pixel (`Renderer::set_pixel_ratio`). Labels are
     /// authored in CSS pixels and rasterized at this ratio.
     pixel_ratio: f32,
+    /// The device's `max_texture_dimension_2d`: a label's side in texels.
+    max_extent: u32,
 }
 
-impl Default for Labels {
-    fn default() -> Self {
+impl Labels {
+    pub fn new(max_extent: u32) -> Self {
         Self {
             active: BTreeMap::new(),
             fonts: HashMap::new(),
@@ -93,11 +96,10 @@ impl Default for Labels {
             default_font: None,
             gpu: None,
             pixel_ratio: 1.0,
+            max_extent,
         }
     }
-}
 
-impl Labels {
     pub fn pixel_ratio(&self) -> f32 {
         self.pixel_ratio
     }
@@ -201,18 +203,18 @@ impl Labels {
     ) -> Result<LabelImage, String> {
         let font = self.font(&descriptor.font, resources)?;
         let size = descriptor.height_pixels;
-        let ratio = self.pixel_ratio;
+        let raster = Raster {
+            scale: self.pixel_ratio,
+            max_extent: self.max_extent,
+        };
         match &descriptor.content {
             BillboardContent::Text {
                 fallback_text,
                 arguments,
                 ..
             } => {
-                let mut text = fallback_text.clone();
-                for argument in arguments {
-                    text = text.replace(&format!("{{{}}}", argument.name), &argument.value);
-                }
-                Ok(text_label(&font, size, &text, descriptor, None, ratio))
+                let text = fill_template(fallback_text, arguments);
+                Ok(text_label(&font, size, &text, descriptor, None, raster))
             }
             BillboardContent::Value {
                 fallback_label,
@@ -226,7 +228,7 @@ impl Labels {
                 } else {
                     format!("{fallback_label}: {value} {unit}")
                 };
-                Ok(text_label(&font, size, &text, descriptor, None, ratio))
+                Ok(text_label(&font, size, &text, descriptor, None, raster))
             }
             BillboardContent::Icon {
                 texture,
@@ -240,7 +242,7 @@ impl Labels {
                     fallback_alt,
                     descriptor,
                     Some(&icon),
-                    ratio,
+                    raster,
                 ))
             }
             BillboardContent::Structured { indicator } => {
@@ -254,7 +256,7 @@ impl Labels {
                     icons.insert(texture.identity.clone(), self.icon(texture, resources)?);
                 }
                 Ok(structured_label(
-                    &font, size, indicator, descriptor, &icons, ratio,
+                    &font, size, indicator, descriptor, &icons, raster,
                 ))
             }
         }
@@ -320,6 +322,41 @@ impl Labels {
     }
 }
 
+/// `text` with each `{name}` replaced by the first argument of that name's
+/// value, in one pass over `text`: a value is not searched again, as
+/// replacing argument by argument did, so values holding other arguments'
+/// placeholders cannot grow the text exponentially.
+fn fill_template(text: &str, arguments: &[BillboardTemplateArgument]) -> String {
+    if arguments.is_empty() {
+        return text.to_owned();
+    }
+    let mut filled = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        filled.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        // No `}` after this `{`: none after any later one either.
+        let Some(close) = after.find('}') else {
+            filled.push('{');
+            rest = after;
+            break;
+        };
+        let name = &after[..close];
+        match arguments.iter().find(|argument| argument.name == name) {
+            Some(argument) => {
+                filled.push_str(&argument.value);
+                rest = &after[close + 1..];
+            }
+            None => {
+                filled.push('{');
+                rest = after;
+            }
+        }
+    }
+    filled.push_str(rest);
+    filled
+}
+
 /// Whether two descriptors rasterize to the same image.
 fn same_image(a: &BillboardDescriptor, b: &BillboardDescriptor) -> bool {
     a.content == b.content
@@ -350,16 +387,21 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(width: f32, height: f32, scale: f32) -> Self {
-        let (width, height) = (
-            (width * scale).ceil().max(1.0) as u32,
-            (height * scale).ceil().max(1.0) as u32,
-        );
+    /// A canvas `width` × `height` CSS pixels at `raster.scale`, each side
+    /// at most the device's texture limit: past it the label's upload is a
+    /// wgpu validation panic (and a 1e30 px indicator a canvas of u32::MAX
+    /// columns), so a very long text or a very wide indicator draws what
+    /// fits.
+    fn new(width: f32, height: f32, raster: Raster) -> Self {
+        let side = |length: f32| {
+            ((length * raster.scale).ceil().max(1.0) as u32).min(raster.max_extent.max(1))
+        };
+        let (width, height) = (side(width), side(height));
         Self {
             width,
             height,
-            scale,
-            pixels: vec![[0.0; 4]; (width * height) as usize],
+            scale: raster.scale,
+            pixels: vec![[0.0; 4]; width as usize * height as usize],
         }
     }
 
@@ -381,13 +423,26 @@ impl Canvas {
         if source <= 0.0 {
             return;
         }
-        let pixel = &mut self.pixels[(y as u32 * self.width + x as u32) as usize];
+        let pixel = &mut self.pixels[y as usize * self.width as usize + x as usize];
         let alpha = source + pixel[3] * (1.0 - source);
         for channel in 0..3 {
             pixel[channel] =
                 (color[channel] * source + pixel[channel] * pixel[3] * (1.0 - source)) / alpha;
         }
         pixel[3] = alpha;
+    }
+
+    /// The canvas pixels `rect` (in canvas pixels) covers: columns, rows. A
+    /// rect far wider than the canvas walks only the canvas, not billions of
+    /// pixels that blend nothing.
+    fn covered(&self, rect: Rect) -> (std::ops::Range<i32>, std::ops::Range<i32>) {
+        let span = |start: f32, length: f32, extent: u32| {
+            start.floor().max(0.0) as i32..(start + length).ceil().min(extent as f32) as i32
+        };
+        (
+            span(rect.x, rect.width, self.width),
+            span(rect.y, rect.height, self.height),
+        )
     }
 
     /// Fill a rectangle, rounded by `radius`, antialiased at its edges.
@@ -397,8 +452,9 @@ impl Canvas {
             return;
         }
         let radius = radius.min(rect.width / 2.0).min(rect.height / 2.0).max(0.0);
-        for y in rect.y.floor() as i32..(rect.y + rect.height).ceil() as i32 {
-            for x in rect.x.floor() as i32..(rect.x + rect.width).ceil() as i32 {
+        let (columns, rows) = self.covered(rect);
+        for y in rows {
+            for x in columns.clone() {
                 let coverage = rounded_coverage(rect, radius, x as f32 + 0.5, y as f32 + 0.5);
                 self.blend(x, y, color, coverage);
             }
@@ -415,8 +471,9 @@ impl Canvas {
         let inner = rect.inset(border);
         let inner_radius = (radius - border).max(0.0);
         let outer_radius = radius.min(rect.width / 2.0).min(rect.height / 2.0).max(0.0);
-        for y in rect.y.floor() as i32..(rect.y + rect.height).ceil() as i32 {
-            for x in rect.x.floor() as i32..(rect.x + rect.width).ceil() as i32 {
+        let (columns, rows) = self.covered(rect);
+        for y in rows {
+            for x in columns.clone() {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                 let coverage = rounded_coverage(rect, outer_radius, px, py)
                     - rounded_coverage(inner, inner_radius, px, py);
@@ -442,7 +499,7 @@ impl Canvas {
             );
             let (fx, fy) = (x - x0 as f32, y - y0 as f32);
             let texel = |tx: u32, ty: u32| {
-                let offset = ((ty * image.width + tx) * 4) as usize;
+                let offset = (ty as usize * image.width as usize + tx as usize) * 4;
                 std::array::from_fn::<f32, 4, _>(|c| f32::from(image.rgba[offset + c]) / 255.0)
             };
             let (a, b, c, d) = (texel(x0, y0), texel(x1, y0), texel(x0, y1), texel(x1, y1));
@@ -452,8 +509,9 @@ impl Canvas {
                 top + (bottom - top) * fy
             })
         };
-        for y in rect.y.floor() as i32..(rect.y + rect.height).ceil() as i32 {
-            for x in rect.x.floor() as i32..(rect.x + rect.width).ceil() as i32 {
+        let (columns, rows) = self.covered(rect);
+        for y in rows {
+            for x in columns.clone() {
                 let u = (x as f32 + 0.5 - rect.x) / rect.width * image.width as f32;
                 let v = (y as f32 + 0.5 - rect.y) / rect.height * image.height as f32;
                 if u < 0.0 || v < 0.0 || u > image.width as f32 || v > image.height as f32 {
@@ -525,6 +583,14 @@ impl Canvas {
             rgba,
         }
     }
+}
+
+/// How a label rasterizes: target pixels per CSS pixel and the device's
+/// largest texture side.
+#[derive(Clone, Copy)]
+struct Raster {
+    scale: f32,
+    max_extent: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -603,11 +669,11 @@ fn text_label(
     text: &str,
     descriptor: &BillboardDescriptor,
     icon: Option<&DecodedImage>,
-    scale: f32,
+    raster: Raster,
 ) -> LabelImage {
     let width = text_width(font, size, text);
     let height = LINE_HEIGHT * size;
-    let mut canvas = Canvas::new(width, height, scale);
+    let mut canvas = Canvas::new(width, height, raster);
     let bounds = canvas.bounds();
     canvas.fill_rounded(bounds, LABEL_RADIUS_PIXELS, descriptor.background);
     if let Some(icon) = icon {
@@ -649,7 +715,7 @@ fn structured_label(
     indicator: &BillboardIndicator,
     descriptor: &BillboardDescriptor,
     icons: &HashMap<String, Arc<DecodedImage>>,
-    scale: f32,
+    raster: Raster,
 ) -> LabelImage {
     enum Item<'a> {
         Text(&'a str, Option<&'a DecodedImage>),
@@ -691,7 +757,7 @@ fn structured_label(
         .collect();
     let gaps = spacing * items.len().saturating_sub(1) as f32;
     let height = 2.0 * inset + heights.iter().sum::<f32>() + gaps;
-    let mut canvas = Canvas::new(indicator.width_pixels, height, scale);
+    let mut canvas = Canvas::new(indicator.width_pixels, height, raster);
     let bounds = Rect {
         x: 0.0,
         y: 0.0,
@@ -1395,6 +1461,63 @@ mod tests {
     use super::*;
     use render_presentation::BillboardLocalizedText;
 
+    const UNSCALED: Raster = Raster {
+        scale: 1.0,
+        max_extent: 8192,
+    };
+
+    #[test]
+    fn a_label_wider_than_the_device_limit_draws_what_fits() {
+        let limit = Raster {
+            scale: 2.0,
+            max_extent: 64,
+        };
+        let mut canvas = Canvas::new(1.0e30, 10.0, limit);
+        assert_eq!((canvas.width, canvas.height), (64, 20));
+        // Fills walk the canvas, not 1e30 pixels (that one returns at all),
+        // and a rect past the limit covers all of it.
+        let wide = |width: f32| Rect {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height: 10.0,
+        };
+        canvas.fill_rounded(wide(1.0e30), 0.0, [1.0; 4]);
+        canvas.stroke_rounded(wide(1.0e30), 0.0, [1.0; 4]);
+        canvas.fill_rounded(wide(1000.0), 0.0, [1.0; 4]);
+        assert!(canvas.pixels.iter().all(|pixel| pixel[3] == 1.0));
+        let image = canvas.into_image(1.0);
+        assert_eq!(image.rgba.len(), 64 * 20 * 4);
+    }
+
+    #[test]
+    fn template_values_are_not_searched_for_placeholders() {
+        let argument = |name: &str, value: &str| BillboardTemplateArgument {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        };
+        // Each value names the next twice: replacing argument by argument
+        // doubled the text per argument (2^24 copies here).
+        let arguments: Vec<_> = (0..24)
+            .map(|index| {
+                argument(
+                    &format!("a{index}"),
+                    &format!("{{a{0}}}{{a{0}}}", index + 1),
+                )
+            })
+            .collect();
+        let filled = fill_template("<{a0}>", &arguments);
+        assert!(filled.len() < 64, "{} bytes", filled.len());
+        assert_eq!(filled, "<{a1}{a1}>");
+        let name = [argument("name", "A-7")];
+        assert_eq!(
+            fill_template("Crate {name} {{name}} {missing} {", &name),
+            "Crate A-7 {A-7} {missing} {"
+        );
+        // Opening braces with no closing one are kept as they are.
+        assert_eq!(fill_template("{a {b {c", &name), "{a {b {c");
+    }
+
     #[test]
     fn a_layout_clamp_with_a_nan_or_reversed_range_centres() {
         assert_eq!(clamp(5.0, 0.0, 2.0), 2.0);
@@ -1429,7 +1552,7 @@ mod tests {
             height: 4.0,
         };
         let filled = |meter: &BillboardMeter| {
-            let mut canvas = Canvas::new(10.0, 4.0, 1.0);
+            let mut canvas = Canvas::new(10.0, 4.0, UNSCALED);
             draw_meter(&mut canvas, meter, rect);
             canvas.pixels.iter().filter(|pixel| pixel[3] > 0.0).count()
         };

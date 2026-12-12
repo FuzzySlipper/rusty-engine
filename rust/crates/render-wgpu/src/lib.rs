@@ -1114,7 +1114,7 @@ impl Renderer {
             volumetric_fog,
             image_effect: image_effect::ImageEffect::new(gpu),
             particles: Default::default(),
-            labels: Default::default(),
+            labels: labels::Labels::new(gpu.max_texture_dimension()),
             video: video::Video::new(device),
         };
         for kind in [
