@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use render_model::{
     LightDescriptor, RenderDiff, RenderFrameDiff, RenderHandle, RenderLayer, RenderMetadata,
-    ShadowCasting, TextureDescriptor, Transform,
+    ShaderDescriptor, ShadowCasting, TextureDescriptor, Transform,
 };
 use serde::Deserialize;
 
@@ -262,6 +262,22 @@ impl RuntimeAppearanceProjector {
         self.resources
             .textures
             .insert(texture.id.clone(), texture.clone());
+        true
+    }
+
+    /// Holds a shader its caller defines in the renderer itself, as
+    /// [`Self::hold_defined_texture`] holds a texture.
+    pub fn hold_defined_shader(&mut self, shader: &ShaderDescriptor) -> bool {
+        if self.resources.shaders.contains_key(&shader.id) {
+            return false;
+        }
+        if !self.catalog.resources.shaders.contains(&shader.id) {
+            self.catalog.resources.shaders.push(shader.clone());
+            self.resources_dirty = true;
+        }
+        self.resources
+            .shaders
+            .insert(shader.id.clone(), shader.clone());
         true
     }
 
@@ -1246,10 +1262,11 @@ mod tests {
         );
     }
 
-    /// A texture its caller defined itself is held as the projection's own:
-    /// not defined again, and released when the catalog lets it go.
+    /// A texture or shader its caller defined itself is held as the
+    /// projection's own: not defined again, and released when the catalog
+    /// lets it go.
     #[test]
-    fn a_held_defined_texture_is_released_with_its_catalog_entry() {
+    fn a_held_defined_texture_or_shader_is_released_with_its_catalog_entry() {
         let mut projector = RuntimeAppearanceProjector::new(RuntimeAppearanceCatalog::default());
         assert!(projector.hold_defined_texture(&texture("texture/sky")));
         assert!(!projector.hold_defined_texture(&texture("texture/sky")));
@@ -1262,6 +1279,23 @@ mod tests {
             }]
         );
         assert!(projector.hold_defined_texture(&texture("texture/sky")));
+
+        let shader = ShaderDescriptor {
+            id: "shader/effect".to_owned(),
+            path: "effect.wgsl".to_owned(),
+            source: "fn effect() {}".to_owned(),
+            keywords: Vec::new(),
+        };
+        assert!(projector.hold_defined_shader(&shader));
+        assert!(!projector.hold_defined_shader(&shader));
+        assert!(projector.reconcile().expect("held").ops.is_empty());
+        projector.resources_mut().shaders.remove("shader/effect");
+        assert_eq!(
+            projector.reconcile().expect("released").ops,
+            [RenderDiff::ReleaseShader {
+                id: "shader/effect".to_owned()
+            }]
+        );
     }
 
     fn material() -> RenderMaterialDescriptor {

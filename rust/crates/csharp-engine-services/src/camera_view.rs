@@ -2325,9 +2325,9 @@ pub(crate) fn decal_operations(call: &mut RuntimeCameraViewCall, now: f64) -> Ve
     operations
 }
 
-/// The camera view's environment as the call changed it. Each texture it
-/// names is defined through the projector, so it is released with its
-/// resource.
+/// The camera view's environment as the call changed it. Each texture and
+/// shader it names is defined through the projector, so it is released with
+/// its resource.
 pub(crate) fn environment_frame(
     call: &RuntimeCameraViewCall,
     appearance: &mut RuntimeAppearanceCall,
@@ -2457,7 +2457,7 @@ pub(crate) fn environment_frame(
         let effect = match request {
             Some(request) => {
                 let (shader, textures, effect) = appearance.image_effect(request)?;
-                operations.push(RenderDiff::DefineShader { shader });
+                appearance.define_view_shader(shader, &mut operations);
                 for texture in textures {
                     appearance.define_view_texture(texture, &mut operations);
                 }

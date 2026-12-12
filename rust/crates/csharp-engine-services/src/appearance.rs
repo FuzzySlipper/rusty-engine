@@ -1920,6 +1920,18 @@ impl RuntimeAppearanceCall {
         }
     }
 
+    /// Defines an image effect's shader through the projector, as
+    /// [`Self::define_view_texture`] defines a texture.
+    pub(crate) fn define_view_shader(
+        &mut self,
+        shader: render_model::ShaderDescriptor,
+        operations: &mut Vec<RenderDiff>,
+    ) {
+        if self.state.projector.hold_defined_shader(&shader) {
+            operations.push(RenderDiff::DefineShader { shader });
+        }
+    }
+
     /// The decal atlas's textures, to define, and the atlas naming them.
     pub(crate) fn decal_atlas(
         &self,
@@ -1978,11 +1990,13 @@ impl RuntimeAppearanceCall {
     > {
         let refused =
             |message: &'static str| CsharpEngineServicesError::new("CSHARP_IMAGE_EFFECT", message);
+        // The effect names the caller's handle, as the sky does: a shader the
+        // caller released is refused even while a material still holds it,
+        // so the effect never names a shader the Engine lets go.
         let shader = self
             .state
             .render_resources
-            .resource(request.shader.value)
-            .ok()
+            .caller_owned(request.shader.value)
             .and_then(|resource| resource.shader())
             .ok_or_else(|| {
                 refused("an image effect's shader must be a resource opened from a .wgsl file")

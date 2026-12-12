@@ -2363,6 +2363,12 @@ mod tests {
                 "effect.wgsl".to_owned(),
                 crate::ContentBytes::from(b"fn effect() {}".as_slice()),
             )]);
+            for index in 0..count {
+                content.insert(
+                    format!("effect-{index}.wgsl"),
+                    crate::ContentBytes::from(format!("fn effect_{index}() {{}}").into_bytes()),
+                );
+            }
             // Each file is its own body: a byte after the image's end sets
             // it apart without changing the image.
             let mut body = 0u8;
@@ -2434,6 +2440,21 @@ mod tests {
                     .expect("the world applies it");
                 self.published.extend(frame.ops);
             }
+        }
+
+        /// The shaders the world defines: what a renderer applying the same
+        /// frames holds.
+        fn defined_shaders(&self) -> Vec<String> {
+            self.world
+                .snapshot()
+                .frame
+                .ops
+                .into_iter()
+                .filter_map(|op| match op {
+                    render_model::RenderDiff::DefineShader { shader } => Some(shader.id),
+                    _ => None,
+                })
+                .collect()
         }
 
         /// The textures the world defines: what a renderer applying the
@@ -2588,6 +2609,118 @@ mod tests {
             }));
         assert!(scene.defined_textures().is_empty());
         assert!(scene.world.snapshot().frame.ops.iter().any(untextured));
+    }
+
+    /// A product that swaps its image effect's shader region by region,
+    /// releasing each shader it is done with, leaves the renderer holding
+    /// only the shader it draws: the effect's shader goes with its resource
+    /// (#11616).
+    #[test]
+    fn swapped_image_effect_shaders_are_released_with_their_resources() {
+        const SWAPS: usize = 5;
+        let mut scene = ViewTextureScene::new(SWAPS);
+        let mut previous = None;
+        let mut counts = Vec::new();
+        for swap in 0..SWAPS {
+            scene.services.begin_call(binding());
+            let shader = scene.open(&format!("effect-{swap}.wgsl"));
+            set_image_effect(
+                &mut scene.services,
+                image_effect_request(shader, NativeRenderResourceHandle::default()),
+            );
+            if let Some(previous) = previous.replace(shader) {
+                release(&mut scene.services, previous);
+            }
+            scene.finish();
+            counts.push(scene.defined_shaders().len());
+        }
+        assert_eq!(
+            counts, [1; SWAPS],
+            "shaders the world holds after each swap"
+        );
+
+        // Released under the effect, the shader goes with the effect.
+        scene.services.begin_call(binding());
+        release(&mut scene.services, previous.expect("the last shader"));
+        scene.finish();
+        assert!(scene.defined_shaders().is_empty());
+    }
+
+    /// A shader its product released is refused for an image effect even
+    /// while a material still holds it: the effect follows the caller's
+    /// handle, so it never names a shader released when the material goes
+    /// (#11616).
+    #[test]
+    fn an_image_effect_refuses_a_released_shader_a_material_still_holds() {
+        let mut scene = ViewTextureScene::new(1);
+        scene.services.begin_call(binding());
+        let shader = scene.open("effect-0.wgsl");
+        let white = NativeColor {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        let request = NativeMaterialRequest {
+            texture_scale: NativeVec2::default(),
+            texture_offset: NativeVec2::default(),
+            stochastic_tiling: 0.0,
+            shader: csharp_engine_abi::NativeMaterialShader {
+                shader: view_texture_reference(shader),
+                ..Default::default()
+            },
+            triplanar_sharpness: 0.0,
+            color: white,
+            texture: NativeRenderResourceReference::default(),
+            roughness: 1.0,
+            texture_tint: white,
+            emission_color: NativeVec3::default(),
+            emission_intensity: 0.0,
+            double_sided: false,
+            alpha_mode: NativeMaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            metalness: 0.0,
+            normal_map: NativeRenderResourceReference::default(),
+            normal_scale: 1.0,
+            unlit: false,
+            emission_map: NativeRenderResourceReference::default(),
+            occlusion_map: NativeRenderResourceReference::default(),
+            orm_map: Default::default(),
+            occlusion_strength: 0.0,
+            flat_shading: false,
+            keep_dry: false,
+            sinks_under_snow: false,
+            billboard: Default::default(),
+            wind_bend: 0.0,
+            wind_flutter: 0.0,
+            water: Default::default(),
+            translucent_shadow: false,
+            screen_reflection: 0.0,
+        };
+        let api = scene.services.api();
+        let mut material = NativeMaterialHandle::default();
+        assert_eq!(
+            unsafe {
+                (api.graphics.create_material)(
+                    api.graphics.context,
+                    request,
+                    &mut material,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        release(&mut scene.services, shader);
+        set_image_effect(
+            &mut scene.services,
+            image_effect_request(shader, NativeRenderResourceHandle::default()),
+        );
+        let error = scene
+            .services
+            .finish_call()
+            .err()
+            .expect("the released shader is refused");
+        assert_eq!(error.code(), "CSHARP_IMAGE_EFFECT", "{error:?}");
     }
 
     /// An image effect whose shader is released goes with a warning, alone
