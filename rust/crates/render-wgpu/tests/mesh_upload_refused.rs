@@ -1,6 +1,7 @@
-//! A mesh the device has no room for is refused, on a device that is still
-//! alive (#10272, R10272-1): its upload's out-of-memory or validation error
-//! is the apply issue for that mesh, and nothing panics. Before, the error
+//! A mesh or texture the device has no room for is refused, on a device
+//! that is still alive (#10272, R10272-1; #11549): its upload's
+//! out-of-memory or validation error is the apply issue for that mesh or
+//! texture, and nothing panics. Before, the error
 //! reached the uncaptured-error handler, which panics, and unwound the
 //! realtime scheduler. A device whose buffers hold 1 MiB stands in for one
 //! out of memory: wgpu raises a validation error there, not out of memory,
@@ -95,4 +96,59 @@ fn a_mesh_too_large_for_the_device_is_refused_and_the_frame_draws() {
     ));
     harness.apply(ops);
     assert_ne!(harness.single(&eye), alone, "the strip that fits draws");
+}
+
+/// A raw RGBA8 texture of `width` by `height` (opaque white) with no
+/// identity checks: what the host takes in as written.
+fn raw_texture(id: &str, width: u32, height: u32) -> RenderDiff {
+    let bytes = vec![255u8; width as usize * height as usize * 4];
+    RenderDiff::DefineTexture {
+        texture: TextureDescriptor {
+            id: id.to_owned(),
+            width,
+            height,
+            filter: TextureFilter::Linear,
+            wrap: TextureWrap::Clamp,
+            content_hash: None,
+            version: 1,
+            payload: Some(TexturePayloadDescriptor {
+                encoding: TextureEncoding::RawRgba8,
+                color_space: TextureColorSpace::Srgb,
+                content_hash: id.to_owned(),
+                byte_length: bytes.len() as u32,
+                source: TexturePayloadSource::Inline {
+                    encoded_bytes: bytes,
+                },
+            }),
+            deferred: false,
+        },
+    }
+}
+
+/// #11549: a raw RGBA8 texture with no pixels, and one wider than any
+/// device's textures, are refused, that texture alone, instead of reaching
+/// the uncaptured-error handler, which panics.
+#[test]
+fn a_texture_the_device_cannot_hold_is_refused_alone() {
+    let mut harness = Harness::on(limited(), RendererOptions::default());
+    let delta = harness
+        .world
+        .apply(RenderFrameDiff {
+            publication: None,
+            ops: vec![
+                raw_texture("texture/empty", 0, 4),
+                raw_texture("texture/wide", 65_536, 1),
+                raw_texture("texture/fits", 4, 4),
+            ],
+        })
+        .expect("retained model admits the textures");
+    let issues = harness.renderer.apply(&delta, &harness.resources);
+    let details: Vec<&str> = issues.iter().map(|issue| issue.detail.as_str()).collect();
+    assert_eq!(details.len(), 2, "{details:?}");
+    assert!(details[0].contains("0x4 has no pixels"), "{details:?}");
+    assert!(
+        details[1].contains("texture/wide (65536x1) could not be uploaded"),
+        "{details:?}"
+    );
+    assert_eq!(harness.gpu.lost(), None);
 }

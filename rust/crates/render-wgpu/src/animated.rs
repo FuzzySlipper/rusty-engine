@@ -383,6 +383,13 @@ impl Renderer {
             .map(|index| format!("{label}#texture/{index}"))
             .collect();
         for (id, texture) in textures.iter().zip(&model.textures) {
+            let white = || {
+                crate::apply::upload_rgba_texture(
+                    &self.gpu, id, 1, 1, &[255; 4], true, true, false, false,
+                )
+            };
+            // An image the device cannot hold draws white, as one that did
+            // not decode does.
             let uploaded = match &texture.image {
                 Some(image) => crate::apply::upload_rgba_texture(
                     &self.gpu,
@@ -394,10 +401,12 @@ impl Renderer {
                     texture.nearest,
                     texture.repeat,
                     texture.mipmaps,
-                ),
-                None => crate::apply::upload_rgba_texture(
-                    &self.gpu, id, 1, 1, &[255; 4], true, true, false, false,
-                ),
+                )
+                .or_else(|_| white()),
+                None => white(),
+            };
+            let Ok(uploaded) = uploaded else {
+                continue;
             };
             self.tables.textures.insert(id.clone(), uploaded);
         }
@@ -420,7 +429,7 @@ impl Renderer {
                     continue;
                 };
                 let id = format!("{label}#texture/{}#linear", slot.texture);
-                let uploaded = crate::apply::upload_rgba_texture(
+                let Ok(uploaded) = crate::apply::upload_rgba_texture(
                     &self.gpu,
                     &id,
                     image.width,
@@ -430,7 +439,9 @@ impl Renderer {
                     texture.nearest,
                     texture.repeat,
                     texture.mipmaps,
-                );
+                ) else {
+                    continue;
+                };
                 self.tables.textures.insert(id.clone(), uploaded);
                 linear_textures.insert(slot.texture, id);
             }

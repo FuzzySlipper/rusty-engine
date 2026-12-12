@@ -122,6 +122,16 @@ pub(crate) fn decode_texture_payload(
 ) -> Result<DecodedImage, String> {
     match encoding {
         TextureEncoding::RawRgba8 => {
+            // A zero extent holds zero bytes, so the length below passes it,
+            // and then its mip chain underflows (`mip_chain`, `w - 1`) and
+            // the texture created from it is a wgpu validation error that
+            // panics (`gpu.rs`). PNG, JPEG and WebP refuse one as they
+            // decode.
+            if width == 0 || height == 0 {
+                return Err(format!(
+                    "raw rgba8 texture of {width}x{height} has no pixels"
+                ));
+            }
             let expected = (width as usize)
                 .checked_mul(height as usize)
                 .and_then(|n| n.checked_mul(4))

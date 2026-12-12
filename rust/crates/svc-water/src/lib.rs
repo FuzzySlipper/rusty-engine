@@ -215,16 +215,18 @@ impl WaterGrid {
     /// given bed heights (row-major, `width * length` of them), walled on
     /// every side.
     ///
-    /// # Panics
-    /// If a dimension is zero, the cell size is not positive, or `bed` has the
-    /// wrong length.
+    /// A dimension of zero (its edges index `width - 1`), a cell size that is
+    /// not positive or a `bed` of the wrong length would panic or misindex
+    /// as the grid steps: the caller refuses them first (the services'
+    /// water field refuses such a request), so they are only checked in
+    /// debug builds.
     pub fn new(width: usize, length: usize, cell_size: f32, bed: Vec<f32>) -> Self {
-        assert!(
+        debug_assert!(
             width > 0 && length > 0,
             "water grid needs at least one cell"
         );
-        assert!(cell_size > 0.0, "water grid cell size must be positive");
-        assert_eq!(bed.len(), width * length, "bed heights must cover the grid");
+        debug_assert!(cell_size > 0.0, "water grid cell size must be positive");
+        debug_assert_eq!(bed.len(), width * length, "bed heights must cover the grid");
         let cells = width * length;
         Self {
             width,

@@ -1651,7 +1651,7 @@ impl Renderer {
                     )?;
                     Ok(crate::prepare::Prepared::Texture {
                         thumb: thumb_of(&descriptor, &image),
-                        texture: Box::new(upload_texture(&gpu, &descriptor, Some(&image))),
+                        texture: Box::new(upload_texture(&gpu, &descriptor, Some(&image))?),
                     })
                 }),
             );
@@ -1660,7 +1660,7 @@ impl Renderer {
         self.preparation.forget(&texture.id);
         let image = resources::texture_image(texture, resources)?;
         let thumb = image.as_ref().map(|image| thumb_of(texture, image));
-        let uploaded = upload_texture(&self.gpu, texture, image.as_ref());
+        let uploaded = upload_texture(&self.gpu, texture, image.as_ref())?;
         self.install_texture(texture, thumb, uploaded);
         match image {
             Some(_) => Ok(()),
@@ -2342,7 +2342,7 @@ fn upload_texture(
     gpu: &crate::Gpu,
     descriptor: &TextureDescriptor,
     image: Option<&resources::DecodedImage>,
-) -> GpuTexture {
+) -> Result<GpuTexture, String> {
     let label = descriptor.id.as_str();
     let srgb = descriptor
         .payload
@@ -2655,7 +2655,7 @@ pub(crate) fn upload_rgba_texture(
     nearest: bool,
     repeat: bool,
     mipmaps: bool,
-) -> GpuTexture {
+) -> Result<GpuTexture, String> {
     let chain;
     let (levels, pixels) = if mipmaps && width.max(height) > 1 {
         chain = resources::mip_chain(width, height, pixels, srgb);
@@ -2663,25 +2663,30 @@ pub(crate) fn upload_rgba_texture(
     } else {
         (1, pixels)
     };
-    let texture = gpu.device.create_texture_with_data(
-        &gpu.queue,
-        &wgpu::TextureDescriptor {
-            label: Some(label),
-            size: crate::target::extent(width, height),
-            mip_level_count: levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: if srgb {
-                wgpu::TextureFormat::Rgba8UnormSrgb
-            } else {
-                wgpu::TextureFormat::Rgba8Unorm
+    // A decoded image past the device's texture size (or memory) is a wgpu
+    // error, which panics outside an error scope (`gpu.rs`): it is refused.
+    let texture = crate::gpu::allocating(&gpu.device, || {
+        gpu.device.create_texture_with_data(
+            &gpu.queue,
+            &wgpu::TextureDescriptor {
+                label: Some(label),
+                size: crate::target::extent(width, height),
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: if srgb {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
             },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        pixels,
-    );
+            wgpu::util::TextureDataOrder::LayerMajor,
+            pixels,
+        )
+    })
+    .map_err(|error| format!("{label} ({width}x{height}) could not be uploaded: {error}"))?;
     let filter = if nearest {
         wgpu::FilterMode::Nearest
     } else {
@@ -2704,7 +2709,7 @@ pub(crate) fn upload_rgba_texture(
             ..Default::default()
         })
     };
-    GpuTexture {
+    Ok(GpuTexture {
         size: (width, height),
         repeat,
         view: texture.create_view(&wgpu::TextureViewDescriptor {
@@ -2730,7 +2735,7 @@ pub(crate) fn upload_rgba_texture(
                 ),
             )
         }),
-    }
+    })
 }
 
 /// What a material bind group's uniform carries.

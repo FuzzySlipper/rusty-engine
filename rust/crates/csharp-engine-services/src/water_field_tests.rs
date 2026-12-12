@@ -533,6 +533,7 @@ fn malformed_fields_and_calls_outside_a_product_call_are_refused() {
     let api = services.api();
     let water = &api.water_field;
     let bed = [0.0f32; 3];
+    let covering = [0.0f32; 4];
     let request = NativeWaterFieldCreateRequest {
         width: 2,
         length: 2,
@@ -547,12 +548,29 @@ fn malformed_fields_and_calls_outside_a_product_call_are_refused() {
         policy: NativeWaterFieldPolicy::default(),
     };
     let mut field = NativeWaterFieldHandle::default();
-    let mut receipt = empty_receipt();
-    assert_eq!(
-        unsafe { (water.create)(water.context, &request, &mut field, &mut receipt) },
-        0
-    );
-    assert_eq!(receipt_codes(&receipt), ["CSHARP_WATER_FIELD"]);
+    // A short bed, no cells or a zero cell size: `WaterGrid::new` only
+    // debug-asserts them, and stepping such a grid panics (#11549).
+    for request in [
+        request,
+        NativeWaterFieldCreateRequest {
+            width: 0,
+            bed_len: 0,
+            ..request
+        },
+        NativeWaterFieldCreateRequest {
+            cell_size: 0.0,
+            bed: covering.as_ptr(),
+            bed_len: covering.len(),
+            ..request
+        },
+    ] {
+        let mut receipt = empty_receipt();
+        assert_eq!(
+            unsafe { (water.create)(water.context, &request, &mut field, &mut receipt) },
+            0
+        );
+        assert_eq!(receipt_codes(&receipt), ["CSHARP_WATER_FIELD"]);
+    }
     services.finish_call().unwrap();
     let mut readout = NativeWaterFieldReadout::default();
     let mut receipt = empty_receipt();

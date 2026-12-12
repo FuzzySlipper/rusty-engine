@@ -57,14 +57,34 @@ pub fn decode_nodes(document: &gltf::Document) -> Result<(Vec<RigNode>, Vec<usiz
             nodes[child.index()].parent = Some(node.index());
         }
     }
+    // A node tree whose children form a cycle made this traversal, and every
+    // walk up a node's parents, loop forever (a hang `catch_unwind` cannot
+    // stop): the parent link closing a cycle is cut, and a node is visited
+    // once. Each node is walked once, at the first walk reaching it.
+    let mut reached = vec![usize::MAX; nodes.len()];
+    for start in 0..nodes.len() {
+        let mut at = start;
+        while reached[at] == usize::MAX {
+            reached[at] = start;
+            match nodes[at].parent {
+                Some(parent) if reached[parent] == start => nodes[at].parent = None,
+                Some(parent) => at = parent,
+                None => {}
+            }
+        }
+    }
     let scene = document
         .default_scene()
         .or_else(|| document.scenes().next())
         .ok_or("glb: no scene")?;
     let mut order = Vec::new();
+    let mut visited = vec![false; nodes.len()];
     let mut stack: Vec<usize> = scene.nodes().map(|node| node.index()).collect();
     stack.reverse();
     while let Some(index) = stack.pop() {
+        if std::mem::replace(&mut visited[index], true) {
+            continue;
+        }
         order.push(index);
         let node = document.nodes().nth(index).expect("node index");
         let mut children: Vec<usize> = node.children().map(|child| child.index()).collect();
@@ -644,6 +664,35 @@ mod tests {
         glb.extend_from_slice(b"BIN\0");
         glb.extend_from_slice(&bin);
         glb
+    }
+
+    /// #11549: a node tree whose children form a cycle (0 → 1 → 2 → 1)
+    /// decodes, each node once and with acyclic parents, instead of looping
+    /// forever.
+    #[test]
+    fn a_cyclic_node_tree_decodes_each_node_once() {
+        let json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[2]},{"children":[1]}]}"#;
+        let mut json = json.to_vec();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let mut glb = Vec::new();
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((20 + json.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        let document = decode_glb(&glb).unwrap().document;
+        let (nodes, order) = decode_nodes(&document).unwrap();
+        assert_eq!(order, [0, 1, 2]);
+        for start in 0..nodes.len() {
+            let mut at = Some(start);
+            for _ in 0..=nodes.len() {
+                at = at.and_then(|node| nodes[node].parent);
+            }
+            assert_eq!(at, None, "node {start}'s parents end");
+        }
     }
 
     /// Sampling reads each key's values, so decoding leaves out a channel
