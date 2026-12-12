@@ -1976,31 +1976,36 @@ impl RuntimeAppearanceCall {
     }
 
     /// An image effect's shader, its textures and its descriptor, from the
-    /// resources the product opened.
+    /// resources the product opened: none when the product holds no
+    /// resource under the shader's handle, and the effect is off.
+    #[allow(clippy::type_complexity)]
     pub(crate) fn image_effect(
         &self,
         request: csharp_engine_abi::NativeImageEffectRequest,
     ) -> Result<
-        (
+        Option<(
             render_model::ShaderDescriptor,
             Vec<TextureDescriptor>,
             render_model::ImageEffectDescriptor,
-        ),
+        )>,
         CsharpEngineServicesError,
     > {
         let refused =
             |message: &'static str| CsharpEngineServicesError::new("CSHARP_IMAGE_EFFECT", message);
         // The effect names the caller's handle, as the sky does: a shader the
-        // caller released is refused even while a material still holds it,
-        // so the effect never names a shader the Engine lets go.
-        let shader = self
+        // caller released, even one a material still holds, or never opened
+        // resolves to none, so the effect never names a shader the Engine
+        // lets go.
+        let Some(resource) = self
             .state
             .render_resources
             .caller_owned(request.shader.value)
-            .and_then(|resource| resource.shader())
-            .ok_or_else(|| {
-                refused("an image effect's shader must be a resource opened from a .wgsl file")
-            })?;
+        else {
+            return Ok(None);
+        };
+        let shader = resource.shader().ok_or_else(|| {
+            refused("an image effect's shader must be a resource opened from a .wgsl file")
+        })?;
         // A texture released under the effect resolves to none: the effect
         // samples nothing there.
         let mut textures = Vec::new();
@@ -2027,7 +2032,7 @@ impl RuntimeAppearanceCall {
             ],
             textures: [texture(request.texture_a)?, texture(request.texture_b)?],
         };
-        Ok((shader, textures, effect))
+        Ok(Some((shader, textures, effect)))
     }
 
     /// The star field `request` asks for: its band's texture, when it has

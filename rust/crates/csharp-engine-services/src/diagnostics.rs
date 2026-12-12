@@ -80,6 +80,8 @@ pub(crate) fn warn_on_admission(
 pub(crate) struct RequestWarnings {
     sink: Option<RuntimeDiagnosticsSink>,
     warned: BTreeSet<&'static str>,
+    /// What `warn_for` warned of, by code and the handle it was about.
+    warned_for: BTreeSet<(&'static str, u64)>,
 }
 
 impl RequestWarnings {
@@ -89,6 +91,18 @@ impl RequestWarnings {
 
     pub(crate) fn warn(&mut self, code: &'static str, message: impl FnOnce() -> String) {
         if self.warned.insert(code) {
+            warn_on_admission(self.sink.as_ref(), code, message());
+        }
+    }
+
+    /// Warns of `code` about one handle, once for the session per handle.
+    pub(crate) fn warn_for(
+        &mut self,
+        code: &'static str,
+        handle: u64,
+        message: impl FnOnce() -> String,
+    ) {
+        if self.warned_for.insert((code, handle)) {
             warn_on_admission(self.sink.as_ref(), code, message());
         }
     }

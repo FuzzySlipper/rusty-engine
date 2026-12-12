@@ -2299,8 +2299,10 @@ straight into the target again. Releasing the shader's resource while the
 effect is set removes it too, with a `CSHARP_RENDER_RESOURCE_IN_USE`
 warning, and the renderer lets the shader go once no material holds it, so
 swapping effect shaders per region does not grow GPU memory. A shader
-handle already released is refused, even while a material still holds the
-shader. A shader that does not compose leaves the
+handle the product released, even one whose shader a material still holds,
+or never opened leaves the effect off, with one `CSHARP_IMAGE_EFFECT`
+warning per handle. A handle to a resource that is not a shader is
+refused. A shader that does not compose leaves the
 effect off, and the renderer's skipped ops name its file and line. A shader may define both
 `shade` and `image_effect`.
 

@@ -999,10 +999,13 @@ impl EngineServiceSet {
             .camera_view
             .restage_released_textures(&calls.appearance.sky_released);
         let mut sky_frame = crate::camera_view::environment_frame(
-            &calls.camera_view,
+            &mut calls.camera_view,
             &mut calls.appearance,
             calls.renderer_settings.settings,
         )?;
+        if let Some(handle) = calls.camera_view.unresolved_effect_shader.take() {
+            self.camera_view.warn_unresolved_effect_shader(handle);
+        }
         // Backdrop links resolve into their sessions' current frames every
         // call, so a world-origin rebase re-anchors them with no product call.
         let mut scene = self.camera_view.backdrop_operations(&calls.camera_view);
@@ -2646,12 +2649,14 @@ mod tests {
         assert!(scene.defined_shaders().is_empty());
     }
 
-    /// A shader its product released is refused for an image effect even
-    /// while a material still holds it: the effect follows the caller's
-    /// handle, so it never names a shader released when the material goes
-    /// (#11616).
+    /// An image effect whose shader handle names no resource the product
+    /// holds is off, with one warning per handle: one released while a
+    /// material still holds its shader, or one never opened. The effect
+    /// follows the caller's handle, so it never names a shader released
+    /// when the material goes. A handle to a resource that is not a shader
+    /// is still refused (#11616).
     #[test]
-    fn an_image_effect_refuses_a_released_shader_a_material_still_holds() {
+    fn an_image_effect_with_a_shader_the_product_does_not_hold_is_off_with_one_warning() {
         let mut scene = ViewTextureScene::new(1);
         scene.services.begin_call(binding());
         let shader = scene.open("effect-0.wgsl");
@@ -2711,15 +2716,67 @@ mod tests {
             ABI_OK
         );
         release(&mut scene.services, shader);
-        set_image_effect(
-            &mut scene.services,
-            image_effect_request(shader, NativeRenderResourceHandle::default()),
-        );
+        let effect = |shader| image_effect_request(shader, NativeRenderResourceHandle::default());
+        set_image_effect(&mut scene.services, effect(shader));
+        scene.finish();
+        let no_effect = |scene: &ViewTextureScene| {
+            let on = |op: &render_model::RenderDiff| {
+                matches!(
+                    op,
+                    render_model::RenderDiff::SetImageEffect { effect: Some(_) }
+                )
+            };
+            assert!(!scene.published.iter().any(on));
+            assert!(!scene.world.snapshot().frame.ops.iter().any(on));
+        };
+        no_effect(&scene);
+        let effect_warnings = |scene: &ViewTextureScene| {
+            scene
+                .sink
+                .snapshot()
+                .events
+                .iter()
+                .filter(|event| event.code() == "CSHARP_IMAGE_EFFECT")
+                .count()
+        };
+        assert_eq!(effect_warnings(&scene), 1);
+
+        // Set again every update, the same handle warns no more; a handle
+        // never opened warns once of its own.
+        let never_opened = NativeRenderResourceHandle { value: 0xdead };
+        for _ in 0..2 {
+            scene.services.begin_call(binding());
+            set_image_effect(&mut scene.services, effect(shader));
+            set_image_effect(&mut scene.services, effect(never_opened));
+            scene.finish();
+        }
+        assert_eq!(effect_warnings(&scene), 2);
+        no_effect(&scene);
+
+        // An effect that is on goes off when set with such a handle.
+        scene.services.begin_call(binding());
+        let live = scene.open("effect.wgsl");
+        set_image_effect(&mut scene.services, effect(live));
+        scene.finish();
+        scene.published.clear();
+        scene.services.begin_call(binding());
+        set_image_effect(&mut scene.services, effect(never_opened));
+        scene.finish();
+        assert!(scene
+            .published
+            .contains(&render_model::RenderDiff::SetImageEffect { effect: None }));
+        no_effect(&scene);
+        assert_eq!(effect_warnings(&scene), 2, "that handle warned already");
+
+        // A texture is not a shader: refused.
+        scene.services.begin_call(binding());
+        let texture = scene.open("effect-0.png");
+        set_image_effect(&mut scene.services, effect(texture));
         let error = scene
             .services
             .finish_call()
             .err()
-            .expect("the released shader is refused");
+            .expect("a texture as the shader is refused");
         assert_eq!(error.code(), "CSHARP_IMAGE_EFFECT", "{error:?}");
     }
 

@@ -263,6 +263,9 @@ pub(crate) struct RuntimeCameraViewCall {
     /// The image effect as the product asked for it; its resources are
     /// resolved when the frame is built.
     pub(crate) image_effect: Option<Option<NativeImageEffectRequest>>,
+    /// The shader handle of an effect the frame turned off because the
+    /// product holds no resource under it, to warn of.
+    pub(crate) unresolved_effect_shader: Option<u64>,
     /// Decals placed (`Some`) or removed (`None`) in call order; their fade
     /// is stamped when the call is published.
     pub(crate) decals: Vec<(u64, Option<PendingDecal>)>,
@@ -384,6 +387,17 @@ impl RuntimeCameraViewBridge {
         self.warnings.bind(sink);
     }
 
+    /// Warns, once per handle, that an image effect was turned off because
+    /// the product holds no resource under its shader handle.
+    pub(crate) fn warn_unresolved_effect_shader(&mut self, handle: u64) {
+        self.warnings.warn_for("CSHARP_IMAGE_EFFECT", handle, || {
+            format!(
+                "image effect shader handle {handle} names no resource the product holds \
+                 (released or never opened); the effect is off"
+            )
+        });
+    }
+
     /// Warns of what a change's checks perceived, once that change is
     /// applied: a refused change warns of nothing.
     fn warn_perceived(&mut self, perceived: Perceived) {
@@ -502,6 +516,7 @@ impl RuntimeCameraViewBridge {
             fog_stirrers: Vec::new(),
             precipitation: None,
             image_effect: None,
+            unresolved_effect_shader: None,
             decals: Vec::new(),
             decal_atlas: None,
             indirect_light: None,
@@ -2329,7 +2344,7 @@ pub(crate) fn decal_operations(call: &mut RuntimeCameraViewCall, now: f64) -> Ve
 /// shader it names is defined through the projector, so it is released with
 /// its resource.
 pub(crate) fn environment_frame(
-    call: &RuntimeCameraViewCall,
+    call: &mut RuntimeCameraViewCall,
     appearance: &mut RuntimeAppearanceCall,
     renderer_settings: Option<render_model::RendererSettingsDescriptor>,
 ) -> Result<Option<RenderFrameDiff>, CsharpEngineServicesError> {
@@ -2455,14 +2470,22 @@ pub(crate) fn environment_frame(
     }
     if let Some(request) = call.image_effect {
         let effect = match request {
-            Some(request) => {
-                let (shader, textures, effect) = appearance.image_effect(request)?;
-                appearance.define_view_shader(shader, &mut operations);
-                for texture in textures {
-                    appearance.define_view_texture(texture, &mut operations);
+            Some(request) => match appearance.image_effect(request)? {
+                Some((shader, textures, effect)) => {
+                    appearance.define_view_shader(shader, &mut operations);
+                    for texture in textures {
+                        appearance.define_view_texture(texture, &mut operations);
+                    }
+                    Some(effect)
                 }
-                Some(effect)
-            }
+                // No shader the product holds: the effect is off, and no
+                // later republish names the handle.
+                None => {
+                    call.state.image_effect = None;
+                    call.unresolved_effect_shader = Some(request.shader.value);
+                    None
+                }
+            },
             None => None,
         };
         operations.push(RenderDiff::SetImageEffect { effect });
