@@ -990,3 +990,49 @@ fn a_colliding_layer_stands_its_copies_in_the_fields_session_until_the_field_goe
     ops(&mut services);
     assert_eq!(standing(&mut services), 0);
 }
+
+#[test]
+fn a_reach_past_the_tiles_a_field_stands_is_warned_of_once_when_set() {
+    let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+    let mut services = services_with(sink.clone());
+    services.begin_call(binding());
+    let api = services.api();
+    let paint = material(&api);
+    let look = blade(&api, paint);
+    let field = create(&api, 0.0, 0.0);
+    let warned = |sink: &RuntimeDiagnosticsSink| {
+        sink.snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_VEGETATION")
+            .count()
+    };
+    let near = layer(
+        field,
+        GRASS,
+        look,
+        NativeOptionalMaterial { material: paint },
+        1.0,
+    );
+    set_layer(&api, near);
+    let _ = ops(&mut services);
+    assert_eq!(warned(&sink), 0, "within the bound");
+    // 3 km over 16 m tiles is past `MAX_VEGETATION_TILE_REACH` (128 tiles):
+    // tiles stand only that far, which the set warns of.
+    services.begin_call(binding());
+    let api = services.api();
+    set_layer(
+        &api,
+        NativeVegetationLayerRequest {
+            reach: 3_000.0,
+            ..near
+        },
+    );
+    let _ = ops(&mut services);
+    assert_eq!(warned(&sink), 1);
+    assert!(sink
+        .snapshot()
+        .events
+        .iter()
+        .any(|event| format!("{event:?}").contains("Distances")));
+}

@@ -291,8 +291,12 @@ impl RuntimeVegetationBridge {
             },
         );
         if perceived.is_some() {
+            let tile_size = request.tile_size;
             self.warnings.warn("CSHARP_VEGETATION", || {
-                format!("a vegetation field's scale {scale} is not above 0: it draws as given")
+                format!(
+                    "a vegetation field's scale {scale} is not above 0, or its tile size \
+                     {tile_size} is past the largest f32: it draws as given"
+                )
             });
         }
         Ok(NativeVegetationFieldHandle { value })
@@ -393,7 +397,7 @@ impl RuntimeVegetationBridge {
         if !operations.is_empty() {
             staged.frames.push(RenderFrameDiff::from_ops(operations));
         }
-        staged
+        let bounded = staged
             .state
             .tiles
             .set_layer(field.value, key, layer)
@@ -412,9 +416,10 @@ impl RuntimeVegetationBridge {
             }
         }
         let readout = self.readout(field)?;
-        if let Some(error) = perceived {
+        let found: Vec<_> = perceived.into_iter().chain(bounded).collect();
+        if !found.is_empty() {
             self.warnings.warn("CSHARP_VEGETATION", || {
-                format!("the vegetation layer is taken as given: {error:?}")
+                format!("the vegetation layer is taken as given: {found:?}")
             });
         }
         Ok(readout)

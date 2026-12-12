@@ -131,14 +131,16 @@ value: a tile size that is not finite and above 0, a density above 64 copies
 a square metre, an infinite reach, a fade, near band, level start, level band,
 thinning distance or share, scale, tint or alignment that is not finite,
 heights, grounds or cover of another count, an infinite height, or a record
-that is not finite. (A huge finite reach against a small tile is not refused
-and asks for that many tiles.) Anything else out of range is drawn as given
-and warned of once in the runtime diagnostics with the same code: a field
-scale not above 0, a negative density, fades and near bands that do not fit
-the reach, a scale or tint out of order or not above 0, a slope or alignment
-out of range, levels or thinning out of order or past their counts (the
-renderer reads the first three and four), a collider that is not finite and
-above 0, and a record of no scale. A copy whose collider would have no size
+that is not finite. Anything else out of range is drawn as given and warned
+of once in the runtime diagnostics with the same code: a field scale not
+above 0, a tile size past the largest f32 (its tiles and copies stand no
+farther than that), a negative density, fades and near bands that do not
+fit the reach, a reach past 128 tiles (tiles stand that far), a density
+placing more than 1024 spots along a tile (its spots are spaced that wide),
+a scale or tint out of order or not above 0, a slope or alignment out of
+range, levels or thinning out of order or past their counts (the renderer
+reads the first three and four), a collider that is not finite and above
+0, and a record of no scale. A copy whose collider would have no size
 (a zero or non-finite collider, copy or field scale) stands as no collider.
 
 Samples for a revision that is no longer the tile's are ignored

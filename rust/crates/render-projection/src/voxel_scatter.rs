@@ -660,7 +660,6 @@ pub(crate) fn copy_at(
     tints: [[f32; 3]; 2],
 ) -> ScatterInstance {
     let draw = |salt: i64| unit(hash(key, salt, 0, 0)) as f32;
-    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let shade = draw(2);
     let yaw = draw(3) * std::f32::consts::TAU;
     ScatterInstance {
@@ -670,6 +669,14 @@ pub(crate) fn copy_at(
         tint: std::array::from_fn(|channel| lerp(tints[0][channel], tints[1][channel], shade)),
         rank: draw(4),
     }
+}
+
+/// `a` to `b` by `t` in 0 to 1. In f64: in f32, `b - a` of finite values
+/// overflows (-3e38 to 3e38), giving a copy an infinite or NaN scale or
+/// tint in its retained row.
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    let a = f64::from(a);
+    (a + (f64::from(b) - a) * f64::from(t)) as f32
 }
 
 pub(crate) fn about_y(angle: f32) -> [f32; 4] {
@@ -770,6 +777,24 @@ mod tests {
             SurfaceMeshOptions::with_mode(SurfaceMode::DualContouring),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_copy_between_finite_extremes_has_a_finite_scale_and_tint() {
+        // `b - a` of -3e38 and 3e38 overflowed f32: an infinite or NaN
+        // scale and tint in the copy's retained row.
+        for key in 0..64 {
+            let copy = copy_at(
+                [0.0; 3],
+                [0.0, 1.0, 0.0],
+                key,
+                0.0,
+                [-3.0e38, 3.0e38],
+                [[-3.0e38; 3], [3.0e38; 3]],
+            );
+            assert!(copy.scale.is_finite(), "{copy:?}");
+            assert!(copy.tint.iter().all(|value| value.is_finite()), "{copy:?}");
+        }
     }
 
     #[test]

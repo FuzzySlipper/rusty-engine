@@ -48,7 +48,7 @@ use render_model::{
 use svc_mesh::heightfield::{HeightfieldLayout, HeightfieldRingSpec, TileSamples, TileSurface};
 use svc_mesh::scatter::{hash, unit};
 
-use crate::voxel_scatter::{about_y, copy_at, lean, multiply};
+use crate::voxel_scatter::{about_y, copy_at, lean, lerp, multiply};
 use crate::{HandleAllocationError, RenderHandleNamespace, StableHandleRegistry};
 
 /// A tile is kept, and a layer's patch on it, until it is this many times
@@ -64,6 +64,13 @@ pub const VEGETATION_SELECTION_STEP: f64 = 1.0 / 16.0;
 
 /// The most copies per square metre a layer may ask for.
 pub const MAX_VEGETATION_DENSITY: f32 = 64.0;
+
+/// The farthest, in tiles, that tiles stand about the focus.
+pub const MAX_VEGETATION_TILE_REACH: f64 = 128.0;
+
+/// The most spots along a tile's side a layer's density places: a denser
+/// layer on a larger tile is spaced wider.
+pub const MAX_VEGETATION_SPOTS_ACROSS: f64 = 1024.0;
 
 /// Mixed into a layer's seed for the draw that thins a spot by its cover.
 const COVER_SALT: u64 = 0xc07e_5a17;
@@ -163,11 +170,15 @@ pub struct VegetationColliderTile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VegetationLayerError {
     /// Above `MAX_VEGETATION_DENSITY` (refused), or negative or NaN (taken:
-    /// it grows only placement records).
+    /// it grows only placement records), or more than
+    /// `MAX_VEGETATION_SPOTS_ACROSS` spots along its field's tile (taken:
+    /// spaced that wide).
     Density,
     /// A reach, fade or near band not finite (refused); a reach not above
     /// 0, or a fade or near band negative or not fitting within the reach
-    /// (taken: compared against).
+    /// (taken: compared against), or a reach past
+    /// `MAX_VEGETATION_TILE_REACH` of its field's tiles (taken: tiles stand
+    /// that far).
     Distances,
     /// A scale not finite (refused), or not above 0 or a minimum above the
     /// maximum (taken).
@@ -251,23 +262,29 @@ impl VegetationLayer {
         Ok(perceived)
     }
 
-    /// The fade bands in layer units, `units` to a field unit.
+    /// The fade bands in layer units, `units` to a field unit. In f64,
+    /// held at the largest finite f32: finite distances times a finite
+    /// scale overflow f32, and `smoothstep` over an infinite band gives a
+    /// NaN copy scale every frame (raster and TLAS).
     fn fade_band(&self, units: f32) -> ScatterFade {
-        let (start, end) = if self.fade > 0.0 {
-            (self.reach - self.fade, self.reach)
+        let [reach, fade, near, near_fade] =
+            [self.reach, self.fade, self.near, self.near_fade].map(f64::from);
+        let (start, end) = if fade > 0.0 {
+            (reach - fade, reach)
         } else {
             (0.0, 0.0)
         };
-        let (near_start, near_end) = if self.near > 0.0 {
-            (self.near, self.near + self.near_fade)
+        let (near_start, near_end) = if near > 0.0 {
+            (near, near + near_fade)
         } else {
             (0.0, 0.0)
         };
+        let band = |value: f64| narrow(value * f64::from(units));
         ScatterFade {
-            start: start * units,
-            end: end * units,
-            near_start: near_start * units,
-            near_end: near_end * units,
+            start: band(start),
+            end: band(end),
+            near_start: band(near_start),
+            near_end: band(near_end),
         }
     }
 }
@@ -297,7 +314,9 @@ pub struct VegetationTileContent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VegetationError {
     /// Tile size not finite and above 0, cells outside 1 to 256, or a
-    /// scale not finite (refused); a scale not above 0 (taken).
+    /// scale not finite (refused); a scale not above 0, or a tile size past
+    /// the largest f32, whose tiles and copies the scene places no farther
+    /// than it (taken).
     Layout,
     /// The field does not live.
     Field,
@@ -644,7 +663,7 @@ impl VegetationFields {
     /// `HeightfieldLayout::new` refuses it), the cells are outside 1 to 256,
     /// or the scale is not finite (it is the root's retained transform).
     /// A scale not above 0 is taken as given and perceived: the field
-    /// draws mirrored or not at all.
+    /// draws mirrored or not at all; so is a tile size past the largest f32.
     pub fn create(
         &mut self,
         field: u64,
@@ -686,7 +705,10 @@ impl VegetationFields {
                 collision: BTreeMap::new(),
             },
         );
-        Ok((layout.scale <= 0.0).then_some(VegetationError::Layout))
+        Ok(
+            (layout.scale <= 0.0 || layout.tile_size > f64::from(f32::MAX))
+                .then_some(VegetationError::Layout),
+        )
     }
 
     /// Remove a field and everything it draws.
@@ -722,16 +744,29 @@ impl VegetationFields {
     }
 
     /// Set (or change) a layer; its copies are placed again as the settle's
-    /// budget allows, drawing as they were until then.
+    /// budget allows, drawing as they were until then. What was perceived
+    /// of it against the field's tile size, taken as bounded: a reach past
+    /// `MAX_VEGETATION_TILE_REACH` tiles, or a density placing more than
+    /// `MAX_VEGETATION_SPOTS_ACROSS` spots along a tile.
     pub fn set_layer(
         &mut self,
         field: u64,
         key: u32,
         layer: VegetationLayer,
-    ) -> Result<(), VegetationError> {
+    ) -> Result<Option<VegetationLayerError>, VegetationError> {
         let retained = self.field(field)?;
+        let size = retained.layout.tile_size;
+        let perceived = if f64::from(layer.reach) > MAX_VEGETATION_TILE_REACH * size {
+            Some(VegetationLayerError::Distances)
+        } else if layer.density > 0.0
+            && size / MAX_VEGETATION_SPOTS_ACROSS > 1.0 / f64::from(layer.density).sqrt()
+        {
+            Some(VegetationLayerError::Density)
+        } else {
+            None
+        };
         if retained.layers.get(&key).map(|(current, _)| &**current) == Some(&layer) {
-            return Ok(());
+            return Ok(perceived);
         }
         let generation = retained.generation();
         // A layer that collides no longer stops colliding at once; one that
@@ -741,7 +776,7 @@ impl VegetationFields {
         }
         retained.layers.insert(key, (Arc::new(layer), generation));
         retained.changed = true;
-        Ok(())
+        Ok(perceived)
     }
 
     /// Remove a layer and its patches.
@@ -1058,10 +1093,10 @@ impl VegetationFields {
     ) -> Result<Vec<RenderDiff>, VegetationError> {
         let started = Instant::now();
         let mut operations = Vec::new();
-        let placement = placement.map(|value| value as f32);
+        let placement = placement.map(narrow);
         let transform = Transform {
             translation: placement,
-            scale: [retained.layout.scale as f32; 3],
+            scale: [narrow(retained.layout.scale); 3],
             ..Transform::IDENTITY
         };
         match retained.root {
@@ -1146,8 +1181,12 @@ impl VegetationFields {
         retained.chosen_at = Some(at);
 
         // Residency: the tiles within the farthest reach widened by a step,
-        // kept a little past it.
-        let reach = retained.reach();
+        // kept a little past it. At most `MAX_VEGETATION_TILE_REACH` tiles:
+        // a large finite reach over a small tile otherwise loops over and
+        // inserts ~(2 reach / tile)^2 tiles, a hang or OOM.
+        let reach = retained
+            .reach()
+            .min(MAX_VEGETATION_TILE_REACH * retained.layout.tile_size);
         let leaving: Vec<(i64, i64)> = retained
             .tiles
             .keys()
@@ -1734,7 +1773,7 @@ impl Publication {
                 let size = self.layout.tile_size;
                 let mut node = RenderNode::new(Geometry::Group);
                 node.transform = Transform {
-                    translation: [(x as f64 * size) as f32, 0.0, (z as f64 * size) as f32],
+                    translation: [narrow(x as f64 * size), 0.0, narrow(z as f64 * size)],
                     ..Transform::IDENTITY
                 };
                 operations.push(RenderDiff::Create {
@@ -1746,7 +1785,7 @@ impl Publication {
                 handle
             }
         };
-        let units = self.layout.scale as f32;
+        let units = narrow(self.layout.scale);
         let handle = registry.allocate(NodeKey::Patch(field, x, z, key))?;
         let count = copies.len() as u32;
         tile.patches.insert(
@@ -1932,6 +1971,13 @@ fn validate(
         .then_some(VegetationError::Value))
 }
 
+/// A field distance in f32, held at the largest finite value: a finite
+/// tile size, placement or scale past f32 cast to infinity in a node's or
+/// copy's retained translation or scale.
+fn narrow(value: f64) -> f32 {
+    value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
+}
+
 /// A layer's copies on a tile, x and z from the tile's origin and y the
 /// world height: its spots the ground, slope, class and cover allow, then
 /// its records.
@@ -1952,7 +1998,11 @@ fn place(
     // The vertex nearest a tile-local place: its class and cover.
     let vertex = |local: f64| ((local / cell).round().max(0.0) as usize).min(cells);
     if layer.density > 0.0 {
-        let spacing = 1.0 / f64::from(layer.density).sqrt();
+        // At most `MAX_VEGETATION_SPOTS_ACROSS` spots a side: the loop below
+        // visits every spot of the tile, ~tile^2 x density of them however
+        // few are kept, so a large tile hangs the worker.
+        let spacing =
+            (1.0 / f64::from(layer.density).sqrt()).max(size / MAX_VEGETATION_SPOTS_ACROSS);
         let minimum_normal_y = f64::from(layer.slope_limit_degrees).to_radians().cos() as f32;
         let first = origin.map(|value| (value / spacing).floor() as i64);
         let last = origin.map(|value| ((value + size) / spacing).floor() as i64);
@@ -1995,7 +2045,7 @@ fn place(
                 }
                 let band = f64::from(height).floor() as i64;
                 copies.push(copy_at(
-                    [local_x as f32, height, local_z as f32],
+                    [narrow(local_x), height, narrow(local_z)],
                     normal,
                     hash(layer.seed ^ KEY_SALT, cell_x, cell_z, band),
                     layer.align,
@@ -2033,8 +2083,7 @@ fn place(
             rotation: multiply(lean(normal, layer.align), about_y(record.yaw)),
             scale: record.scale,
             tint: std::array::from_fn(|channel| {
-                layer.tints[0][channel]
-                    + (layer.tints[1][channel] - layer.tints[0][channel]) * shade
+                lerp(layer.tints[0][channel], layer.tints[1][channel], shade)
             }),
             rank: unit(key >> 32) as f32,
         });

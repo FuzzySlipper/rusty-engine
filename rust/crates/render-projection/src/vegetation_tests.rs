@@ -1326,3 +1326,122 @@ fn a_collider_not_finite_and_above_zero_is_perceived() {
         );
     }
 }
+
+#[test]
+fn a_reach_past_its_tiles_stands_tiles_only_that_far_and_is_perceived() {
+    // A 1 cm tile under a 10 km reach once looped over and inserted ~4e12
+    // tiles in one settle.
+    let mut fields = VegetationFields::default();
+    let layout = VegetationLayout {
+        tile_size: 0.01,
+        ..layout()
+    };
+    fields.create(FIELD, layout, 1_000).unwrap();
+    let far = VegetationLayer {
+        reach: 1.0e4,
+        fade: 0.0,
+        ..grass()
+    };
+    assert_eq!(
+        fields.set_layer(FIELD, GRASS, far),
+        Ok(Some(VegetationLayerError::Distances))
+    );
+    fields.settle(FIELD, [0.0; 3], Some([0.0; 3])).unwrap();
+    let requests = fields.requests(FIELD, 0);
+    let widest = MAX_VEGETATION_TILE_REACH as i64 + 1;
+    assert!(!requests.is_empty());
+    assert!(requests
+        .iter()
+        .all(|request| request.x.abs() <= widest && request.z.abs() <= widest));
+    let near = VegetationLayer {
+        reach: 1.0,
+        fade: 0.0,
+        ..grass()
+    };
+    assert_eq!(fields.set_layer(FIELD, GRASS, near), Ok(None));
+}
+
+#[test]
+fn a_density_past_its_spots_across_is_spaced_wider_and_perceived() {
+    // 64 copies a square metre on a 2 km tile, none kept (no ground class
+    // matches), once visited ~2.7e8 spots on the placing worker.
+    let mut fields = VegetationFields::default();
+    let layout = VegetationLayout {
+        tile_size: 2048.0,
+        ..layout()
+    };
+    fields.create(FIELD, layout, 1_000).unwrap();
+    let dense = VegetationLayer {
+        density: MAX_VEGETATION_DENSITY,
+        grounds: 0,
+        reach: 1.0,
+        fade: 0.0,
+        ..grass()
+    };
+    assert_eq!(
+        fields.set_layer(FIELD, GRASS, dense),
+        Ok(Some(VegetationLayerError::Density))
+    );
+    let operations = fill(&mut fields, [1024.0, 2.0, 1024.0], |_, _| 2.0);
+    assert!(patches(&operations).is_empty());
+    assert_eq!(fields.fields[&FIELD].tiles.len(), 1);
+}
+
+#[test]
+fn fade_bands_past_f32_in_layer_units_stay_finite() {
+    // A finite reach and near band times a finite field scale overflowed
+    // f32: infinite bands, a NaN copy scale through `smoothstep`.
+    let far = VegetationLayer {
+        reach: 3.0e38,
+        fade: 1.0e38,
+        near: 2.0e38,
+        near_fade: 2.0e38,
+        ..grass()
+    };
+    let band = far.fade_band(4.0);
+    let values = [band.start, band.end, band.near_start, band.near_end];
+    assert!(values.iter().all(|value| value.is_finite()), "{band:?}");
+    assert!(band.start <= band.end && band.near_start <= band.near_end);
+    // Within f32 the band is as before.
+    assert_eq!(
+        grass().fade_band(2.0),
+        ScatterFade {
+            start: 72.0,
+            end: 80.0,
+            near_start: 0.0,
+            near_end: 0.0,
+        }
+    );
+}
+
+#[test]
+fn a_tile_size_past_f32_places_tiles_and_copies_at_finite_positions_and_is_perceived() {
+    // A tile size of 1e39 cast the tile at x = -1 to -inf and its copies'
+    // tile-local x and z to inf in their retained rows.
+    let mut fields = VegetationFields::default();
+    let layout = VegetationLayout {
+        tile_size: 1.0e39,
+        ..layout()
+    };
+    assert_eq!(
+        fields.create(FIELD, layout, 1_000),
+        Ok(Some(VegetationError::Layout))
+    );
+    fields.set_layer(FIELD, GRASS, grass()).unwrap();
+    let operations = fill(&mut fields, [-5.0e38, 2.0, -5.0e38], |_, _| 2.0);
+    let tiles: Vec<_> = operations
+        .iter()
+        .filter_map(|operation| match operation {
+            RenderDiff::Create { node, .. } => Some(node.transform.translation),
+            _ => None,
+        })
+        .collect();
+    assert!(tiles.iter().any(|at| at[0] < 0.0), "{tiles:?}");
+    assert!(tiles.iter().flatten().all(|value| value.is_finite()));
+    let copies = patches(&operations);
+    assert!(!copies.is_empty());
+    assert!(copies
+        .iter()
+        .flat_map(|patch| &patch.instances)
+        .all(|copy| copy.translation.iter().all(|value| value.is_finite())));
+}
