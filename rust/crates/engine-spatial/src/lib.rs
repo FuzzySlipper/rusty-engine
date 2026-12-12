@@ -392,10 +392,7 @@ impl std::fmt::Debug for VoxelCollisionScene {
             .field("source_revision", &self.source_revision)
             .field("world_origin", &self.world_origin)
             .field("rebase_revision", &self.rebase_revision)
-            .field(
-                "resident_chunk_count",
-                &self.voxel_world.resident_chunks().count(),
-            )
+            .field("resident_chunk_count", &self.voxel_world.resident_len())
             .field("projection_version", &self.projection.version())
             .finish()
     }
@@ -1074,7 +1071,7 @@ impl VoxelCollisionScene {
     }
 
     pub fn resident_chunk_count(&self) -> usize {
-        self.voxel_world.resident_chunks().count()
+        self.voxel_world.resident_len()
     }
 
     pub fn resident_chunk_coordinates(&self) -> Vec<[i64; 3]> {

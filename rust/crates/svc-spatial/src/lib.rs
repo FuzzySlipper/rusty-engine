@@ -81,6 +81,9 @@ pub struct VoxelWorld {
     grid: VoxelGridSpec,
     chunks: BTreeMap<ChunkCoord, Slot>,
     dirty: BTreeSet<ChunkCoord>,
+    /// How many slots hold data, kept as they change: a scene readout asks
+    /// for it every update while a product streams.
+    resident: usize,
 }
 
 impl VoxelWorld {
@@ -90,6 +93,7 @@ impl VoxelWorld {
             grid,
             chunks: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            resident: 0,
         }
     }
 
@@ -108,6 +112,11 @@ impl VoxelWorld {
     /// Number of tracked chunks (any non-`Absent` state).
     pub fn tracked_len(&self) -> usize {
         self.chunks.len()
+    }
+
+    /// Number of resident chunks.
+    pub fn resident_len(&self) -> usize {
+        self.resident
     }
 
     // ── lifecycle ───────────────────────────────────────────────────────────────
@@ -143,6 +152,9 @@ impl VoxelWorld {
                 },
             )
             .and_then(|s| s.data);
+        if prev.is_none() {
+            self.resident += 1;
+        }
         self.dirty.insert(coord);
         prev
     }
@@ -159,6 +171,7 @@ impl VoxelWorld {
             Some(slot) => {
                 slot.state = ChunkState::Unloaded;
                 self.dirty.remove(&coord);
+                self.resident -= 1;
                 Ok(Arc::unwrap_or_clone(
                     slot.data.take().expect("resident slot has data"),
                 ))
@@ -175,7 +188,11 @@ impl VoxelWorld {
     /// [`remove`](Self::remove) without copying a chunk another world shares.
     pub fn remove_shared(&mut self, coord: ChunkCoord) -> Option<Arc<VoxelChunk>> {
         self.dirty.remove(&coord);
-        self.chunks.remove(&coord).and_then(|s| s.data)
+        let data = self.chunks.remove(&coord).and_then(|s| s.data);
+        if data.is_some() {
+            self.resident -= 1;
+        }
+        data
     }
 
     /// Borrow a resident chunk's data.
@@ -298,18 +315,31 @@ mod tests {
         assert!(w.insert(c, chunk(&w)).is_none());
         assert_eq!(w.state(c), ChunkState::Resident);
         assert!(w.get(c).is_some());
+        assert_eq!(w.resident_len(), 1);
+        // Replacing resident data keeps the count.
+        assert!(w.insert(c, chunk(&w)).is_some());
+        assert_eq!(w.resident_len(), 1);
         // Unload keeps the slot, distinct from Absent.
         let evicted = w.unload(c).unwrap();
         assert_eq!(evicted.grid_id(), GridId::new(0));
         assert_eq!(w.state(c), ChunkState::Unloaded);
         assert!(w.get(c).is_none());
         assert_ne!(w.state(c), ChunkState::Absent);
+        assert_eq!(w.resident_len(), 0);
+        // Forgetting an unloaded slot leaves the count.
+        let u = cc(2, 0, 0);
+        w.insert(u, chunk(&w));
+        w.unload(u).unwrap();
+        assert!(w.remove(u).is_none());
+        assert_eq!(w.resident_len(), 0);
         // Reload.
         w.insert(c, chunk(&w));
         assert_eq!(w.state(c), ChunkState::Resident);
+        assert_eq!(w.resident_len(), 1);
         // Remove → Absent.
         assert!(w.remove(c).is_some());
         assert_eq!(w.state(c), ChunkState::Absent);
+        assert_eq!(w.resident_len(), 0);
     }
 
     #[test]
