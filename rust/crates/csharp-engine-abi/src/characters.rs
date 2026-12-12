@@ -39,6 +39,18 @@ pub struct NativeCharacterBundleRequest {
     pub path: NativeUtf8Slice,
 }
 
+/// A `parahuman-overlay/1` pack's `manifest.json` in product content, layered
+/// onto an open bundle that has built no body yet; its other files are read
+/// from beside it. Its wardrobe pieces, garment textures and face layers add
+/// to the bundle's or replace those with the same id, and a later overlay
+/// wins over an earlier one.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCharacterBundleOverlayRequest {
+    pub bundle: NativeCharacterBundleHandle,
+    pub path: NativeUtf8Slice,
+}
+
 /// The kind of person a seeded recipe draws.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -98,7 +110,9 @@ pub struct NativeCharacterBodyRequest {
     /// The side of the composited skin and face texture in texels; 0 draws
     /// the body in its skin tone without one.
     pub skin_texture_size: u32,
-    /// Sampled nearest texel, for pixel art.
+    /// Samples the skin and iris nearest texel, for pixel art. A recipe
+    /// whose face layers sample nearest (an `amiga-pixel` recipe) does so
+    /// without it.
     pub nearest: bool,
     /// Built on an Engine worker, off the update: the call returns the
     /// body's mesh at once, not yet `ready`, and the build joins the call's
@@ -142,6 +156,11 @@ pub type NativeOpenCharacterBundle = unsafe extern "C" fn(
     *mut c_void,
     *const NativeCharacterBundleRequest,
     *mut NativeCharacterBundleHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeExtendCharacterBundle = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCharacterBundleOverlayRequest,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeCloseCharacterBundle = unsafe extern "C" fn(
@@ -319,6 +338,7 @@ pub type NativeCreateCharacterSoftGarmentMaterial = unsafe extern "C" fn(
 pub struct NativeCharactersApi {
     pub context: *mut c_void,
     pub open_bundle: NativeOpenCharacterBundle,
+    pub extend_bundle: NativeExtendCharacterBundle,
     pub close_bundle: NativeCloseCharacterBundle,
     pub generate_recipe: NativeGenerateCharacterRecipe,
     pub create_body: NativeCreateCharacterBody,

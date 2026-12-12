@@ -1024,7 +1024,8 @@ internal static class EngineTestHostChecks
     // A mesh without morph targets names none and takes weights it leaves at
     // rest; a portrait needs a body with facial expressions, a gaze a body
     // with eyes, clearing a portrait where none plays changes nothing, and it
-    // is not a character body with soft garments.
+    // is not a character body with soft garments, and no bundle is open to
+    // take an overlay.
     private static void MorphWeights(EngineTestHost host) => host.Call(engine =>
     {
         const ulong ObjectId = 11510;
@@ -1040,6 +1041,7 @@ internal static class EngineTestHostChecks
         ExpectRefusal(() => engine.Characters.SetGaze(new(instance, 10, 0)), "CSHARP_CHARACTERS_GAZE");
         ExpectRefusal(() => engine.Characters.ReadSoftGarment(new(resource, 0)), "CSHARP_CHARACTERS_BODY");
         ExpectRefusal(() => engine.Characters.CreateSoftGarmentMaterial(new(resource, 0)), "CSHARP_CHARACTERS_BODY");
+        ExpectRefusal(() => engine.Characters.ExtendBundle(new(new(ObjectId), "models/body.glb")), "CSHARP_CHARACTERS_BUNDLE");
         engine.Characters.ClearPortrait(instance);
         instance.Dispose();
         body.Dispose();

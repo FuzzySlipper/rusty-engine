@@ -35,6 +35,36 @@ unexpected schema tags or missing optional layers) surface as warnings via
 runtime diagnostics rather than refusing. The bundle is read once per open
 and is shared by every body built from it until `CloseBundle`.
 
+## Overlays
+
+A product adds to a bundle, or replaces parts of it, without touching the
+export: a `parahuman-overlay/1` pack in its content is a `manifest.json`
+naming whichever of a wardrobe catalog, a garment catalog and a face index
+it ships, with their files beside them. `ExtendBundle` layers one onto an
+open bundle:
+
+```csharp
+CharacterBundleHandle bundle = engine.Characters.OpenBundle(new("parahuman/manifest.json"));
+engine.Characters.ExtendBundle(new(bundle, "overlays/merchant/manifest.json"));
+```
+
+Its wardrobe pieces, garment textures and face layers join the bundle's,
+and one with the same slot and id as the bundle's replaces it. Overlays
+layer in call order, so a later overlay wins over an earlier one. They
+apply only before the bundle's first body: the bodies, composited
+textures and shared materials built from a bundle hold what it read, so
+an overlay after that is refused with `CSHARP_CHARACTERS_OVERLAY`. To
+draw with a different set of overlays, a product closes the bundle and
+opens it again.
+
+Like a bundle, an overlay is trusted content. Its missing textures and
+face layers are warnings through runtime diagnostics, and the call goes on. A
+manifest that is not in content is refused as `OpenBundle` refuses one; a
+missing piece GLB, or a catalog the reader cannot parse, refuses the call
+with `CSHARP_CHARACTERS_OVERLAY`, naming the file. Such
+an overlay may have replaced some of the bundle's pieces before the file
+it could not read, so a product reopens the bundle after fixing its content.
+
 ## Bodies
 
 ```csharp
@@ -88,7 +118,9 @@ the head, in metres.
 **Surface.** With `SkinTextureSize` above 0 the body draws a texture of
 that side composited from the recipe's skin tone, hair colour and 6-slot
 face layers (`complexion` -> `facial_hair` -> `nose` -> `eyes` -> `brows`
--> `lips`), sampled nearest when `Nearest` is set (for pixel art). Skin
+-> `lips`), sampled nearest when the recipe's face layers say so (an
+`amiga-pixel` recipe, the default for generated ones) or `Nearest` is set
+(for pixel art). Skin
 textures are staged as raw RGBA8 (`TextureEncoding::RawRgba8`) and attached
 as a shared Engine material on slot 0 keyed by `(bundle, skin_texture_key,
 nearest)`, skipping PNG encode/decode completely and sharing each GPU skin
@@ -97,7 +129,8 @@ texture across bodies with matching compositor inputs (on the full export,
 `Medium` bodies always share one). With 0 it draws in its skin tone alone.
 
 **Wardrobe.** A recipe's wardrobe (`boots`, `pauldrons`, `bracers`, `belt`,
-`helmet`, `hair`, `beard`, from the bundle's wardrobe catalog) is fitted to
+`helmet`, `hair`, `beard`, and any other slot its catalog or an overlay
+names, from the bundle's wardrobe catalog) is fitted to
 the body and drawn as part of it: each piece is skinned to the joint(s) it
 rides, so the clips that move the body move its pieces. The fit matches
 Asset Studio on the body's own rest:
@@ -107,9 +140,10 @@ Asset Studio on the body's own rest:
   overlap are culled.
 - **Bracers** are oriented along rings sampled on the forearm with radial
   clearance and ride the forearm.
-- **Belts** measure the body's actual waist band around `mixamorig:Hips`
-  (wrapping over draped garment/cuirass waist surfaces when present, or the
-  bare skin waist ring otherwise).
+- **Belts** sit at the body's natural waist as slender bands, measured
+  around `mixamorig:Hips` (wrapping over draped garment/cuirass waist
+  surfaces when present, or the bare skin waist ring otherwise), and cinch
+  the cloth under them.
 - **Beards** anchor to measured face landmarks (chin/jaw/eye/mouth), ride
   `mixamorig:Head`, apply runtime tinting from `faceLayers.facialHairColor`
   / `style.beardColor` / `style.hairColor` by replacing the piece material's
@@ -118,8 +152,15 @@ Asset Studio on the body's own rest:
   morph target deltas on `Medium` bodies so beards move cleanly with the jaw
   during portrait speech.
 - **Pauldrons, helmets, and hair** fill boxes about the upper arm or head,
-  scaled by height, and ride that joint. Paired pieces are fitted on the
-  left and mirrored. A helmet leaves hair off.
+  scaled by height (headgear by the measured skull), and ride that joint.
+  Paired pieces are fitted on the left and mirrored. Hair whose catalog fit
+  is `tintable` takes `style.hairColor` as beards take theirs.
+- **Open slots** (`hat`, `neck`, `pack`, `satchel`, `bandolier`,
+  `eyewear`, or a product's own slot name) fill the box their piece's
+  `attach` declares about a joint and ride it. A headgear piece's
+  `hairPolicy` leaves hair off (`hide`, a helmet's default), keeps it
+  (`keep`), or tucks its crown under the brim and keeps the ears and nape
+  (`tuck-crown`, a hat's default).
 
 A piece's material in the body's GLB carries its factors alone. The bundle
 admits each worn piece's embedded texture according to its declared glTF
@@ -135,12 +176,17 @@ and each retired material and its internal texture release automatically
 once both the bodies and appearances referencing it are disposed.
 
 **Garments.** A recipe's garments (its `garmentTextures` and `outfit.*`
-params: tops, bottoms, skirts, cloaks, armour) are fitted from the bundle's
+params: tops, bottoms, skirts including the ankle-length `skirt:long`
+(`outfit.bottom = "long-skirt"`), cloaks, and plate armour, a cuirass with
+shin greaves) are fitted from the bundle's
 garment shells over the body, cleared over each other and the skin, and
 baked into the body, each skinned to the joints under it. Each draws with
 its garments-index texture (its colour alone when it names none, with a
 warning when its file is not in the index), sampled nearest when the
-texture is pixel art: rough two-sided cloth, or metallic plate for armour.
+texture is `pixelated`: rough two-sided cloth, or metallic plate (metallic
+0.65, roughness 0.35) for armour. A texture's `uvLayout` picks the shell's
+UV set it is painted on: `v2` the shell's own, `v1` (or none) the older
+layout the shell also carries.
 The bundle admits each garment texture once and makes one shared Engine
 material per `(bundle, texture, colour, nearest, armour)`, retired with the
 bundle as piece materials are.
@@ -222,9 +268,12 @@ them, stays the product's choice.
 
 A body whose bundle maps the eye joints (`mixamorig:LeftEye` and
 `mixamorig:RightEye` in `bone-map.json`) has eyeballs at `Low` and
-`Medium`: a white sclera and an iris drawn with the recipe's iris layer,
+`Medium`: a sclera and an iris drawn with the recipe's iris layer,
 composited from the bundle's `irises` and shared per `(bundle, iris,
-nearest)` as skin textures are. Each eyeball is skinned to its eye joint,
+nearest)` as skin textures are. An `amiga-pixel` recipe's iris is
+quantized to 18x18 with Bayer dithering and sampled nearest, on a warm matte
+sclera (sRGB 218, 210, 200 at roughness 0.42); other skin modes draw a
+neutral sclera (242, 240, 238 at 0.15). Each eyeball is skinned to its eye joint,
 a child of the head that rests turned as the head does. A clip pack without eye
 joints (the 22 Mixamo body joints) plays on such a body and leaves the
 eyes looking where the head does.

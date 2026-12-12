@@ -327,6 +327,12 @@ impl Drop for CharacterBuildPool {
 
 struct OpenBundle {
     bundle: Arc<ParahumanBundle>,
+    /// The overlays layered onto it, by their manifests' content paths as
+    /// the product wrote them, in the order they were applied.
+    overlays: Vec<String>,
+    /// Whether a body has been ordered from it. Its caches and shared
+    /// materials then hold what it read, so it takes no more overlays.
+    built: bool,
     /// Composited raw RGBA8 skin textures by `skin_texture_key`, oldest first;
     /// shared with the builds running off the call.
     skin_textures: Arc<SkinTextures>,
@@ -506,7 +512,10 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
         size => {
             let (key, texture) =
                 skin_texture(&order.bundle, &order.skin_textures, &order.recipe, size)?;
-            Some((key, texture, order.nearest))
+            // The request forces nearest; otherwise the recipe's face layers
+            // decide (an `amiga-pixel` skin samples nearest).
+            let nearest = order.nearest || texture.nearest;
+            Some((key, texture, nearest))
         }
     };
     let mut character = order
@@ -529,7 +538,8 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
     rig.repose_garments(&mut character.garments);
     let iris = {
         let (key, texture) = iris_texture(&order.bundle, &order.iris_textures, &order.recipe)?;
-        (key, texture, order.nearest)
+        let nearest = order.nearest || texture.nearest;
+        (key, texture, nearest)
     };
     let face = character
         .expressions
@@ -840,12 +850,77 @@ impl RuntimeAppearanceBridge {
             handle,
             OpenBundle {
                 bundle: Arc::new(bundle),
+                overlays: Vec::new(),
+                built: false,
                 skin_textures: Default::default(),
                 iris_textures: Default::default(),
                 bodies: VecDeque::new(),
             },
         );
         Ok(NativeCharacterBundleHandle { value: handle })
+    }
+
+    /// Layers a `parahuman-overlay/1` pack onto a bundle that has built no
+    /// body. The builder's warnings are reported and the call goes on; an
+    /// overlay the builder cannot read refuses the call.
+    fn extend_character_bundle(
+        &mut self,
+        request: &NativeCharacterBundleOverlayRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        // SAFETY: the borrowed path is copied before the direct call returns.
+        let path = unsafe {
+            borrowed_utf8(
+                request.path.bytes,
+                request.path.len,
+                "character overlay path",
+            )?
+        }
+        .to_owned();
+        let manifest = self.content_path(&path)?;
+        let handle = request.bundle.value;
+        let open = self.character_bundle(request.bundle)?;
+        if open.built {
+            return Err(character_error(
+                "CSHARP_CHARACTERS_OVERLAY",
+                format!(
+                    "`{path}` comes after the bundle's first body (it layers {:?}); reopen the bundle to layer a different set of overlays",
+                    open.overlays
+                ),
+            ));
+        }
+        // Taken out of the bundles while the overlay reads product content.
+        let mut open = self
+            .characters
+            .bundles
+            .remove(&handle)
+            .expect("the bundle was found above");
+        let reported = open.bundle.warnings.len();
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        // No body holds the bundle before the first one is ordered.
+        let extended = Arc::get_mut(&mut open.bundle)
+            .expect("no body holds a bundle that has built none")
+            .extend_with_overlay(|file| {
+                if file == "manifest.json" {
+                    return Some(manifest.bytes.clone());
+                }
+                self.content_path(&join(dir, file))
+                    .ok()
+                    .map(|content| content.bytes)
+            });
+        let warnings = open.bundle.warnings[reported..].to_vec();
+        if extended.is_ok() {
+            open.overlays.push(path.clone());
+        }
+        self.characters.bundles.insert(handle, open);
+        for warning in warnings {
+            self.report_character_warning(warning);
+        }
+        extended.map_err(|error| {
+            character_error(
+                "CSHARP_CHARACTERS_OVERLAY",
+                format!("`{path}` is not a parahuman-overlay/1 pack the Engine reads: {error}"),
+            )
+        })
     }
 
     /// Closes a bundle and drops its lookup caches. Shared skin and wardrobe
@@ -1417,6 +1492,7 @@ impl RuntimeAppearanceBridge {
             nearest: request.nearest,
         };
         let open = self.character_bundle(request.bundle)?;
+        open.built = true;
         let name = key.name(request.bundle.value);
         let kept = open
             .bodies
@@ -1767,6 +1843,21 @@ unsafe extern "C" fn open_bundle(
         let request = unsafe { *request };
         respond(context, result, |bridge| {
             bridge.open_character_bundle(request)
+        })
+    })
+}
+
+unsafe extern "C" fn extend_bundle(
+    context: *mut c_void,
+    request: *const NativeCharacterBundleOverlayRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if request.is_null() {
+            return 0;
+        }
+        appearance_void(context, |bridge| {
+            bridge.extend_character_bundle(unsafe { &*request })
         })
     })
 }
@@ -2166,6 +2257,7 @@ pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeCharactersApi {
     NativeCharactersApi {
         context: (bridge as *mut RuntimeAppearanceBridge).cast(),
         open_bundle,
+        extend_bundle,
         close_bundle,
         generate_recipe,
         create_body,
@@ -2189,6 +2281,8 @@ pub(super) mod tests {
     const PACK: &[u8] =
         include_bytes!("../../../../../fixtures/csharp-cloak-comparison/content/mage.clips.glb");
     const MANIFEST: &str = "people/parahuman/manifest.json";
+    /// The synthetic overlay's manifest, beside the bundle in content.
+    const OVERLAY: &str = "people/overlay/manifest.json";
 
     fn utf8(value: &str) -> NativeUtf8Slice {
         NativeUtf8Slice {
@@ -2197,7 +2291,8 @@ pub(super) mod tests {
         }
     }
 
-    /// The synthetic parahuman bundle without `skip`, and the clip pack.
+    /// The synthetic parahuman bundle without `skip`, its overlay, and the
+    /// clip pack.
     fn content(skip: &str) -> BTreeMap<String, crate::ContentBytes> {
         let mut content: BTreeMap<String, crate::ContentBytes> =
             parahuman_core::synthetic::bundle_files()
@@ -2205,6 +2300,11 @@ pub(super) mod tests {
                 .filter(|(path, _)| path != skip)
                 .map(|(path, bytes)| (format!("people/parahuman/{path}"), bytes.into()))
                 .collect();
+        content.extend(
+            parahuman_core::synthetic::overlay_files()
+                .into_iter()
+                .map(|(path, bytes)| (format!("people/overlay/{path}"), bytes.into())),
+        );
         content.insert("mage.clips.glb".to_owned(), crate::ContentBytes::from(PACK));
         content
     }
@@ -2981,6 +3081,256 @@ pub(super) mod tests {
             .flatten()
             .copied()
             .collect()
+    }
+
+    #[test]
+    fn a_recipe_s_skin_mode_picks_its_skin_and_iris_filtering_and_its_sclera() {
+        let mut bridge = bridge("");
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        // A generated recipe is `amiga-pixel`, sampled nearest; the request
+        // leaves `Nearest` unset.
+        let pixel = recipe(&mut bridge, bundle);
+        let parsed = CharacterRecipe::from_bytes(&pixel).unwrap();
+        assert_eq!(parsed.face_layers.skin_mode, "amiga-pixel");
+        let mut smooth = parsed.clone();
+        smooth.face_layers.skin_mode = "smooth".to_owned();
+        smooth.face_layers.nearest = false;
+        let smooth = serde_json::to_vec(&smooth).unwrap();
+        let request = |recipe: &[u8]| NativeCharacterBodyRequest {
+            skin_texture_size: 16,
+            ..body(bundle, recipe, pack)
+        };
+        let made = |bridge: &mut RuntimeAppearanceBridge, recipe: &[u8]| {
+            let created = bridge.create_character_body(request(recipe)).unwrap();
+            let shown = appearance(bridge, created.mesh);
+            let materials = bound(bridge, shown);
+            let state = &bridge.staged_ref().unwrap().state;
+            let kinds: Vec<CharacterMaterialKey> = materials
+                .iter()
+                .filter_map(|material| {
+                    state
+                        .character_materials
+                        .iter()
+                        .find(|(_, made)| *made == material)
+                        .map(|(key, _)| *key)
+                })
+                .collect();
+            let skin = kinds.iter().find_map(|kind| match kind {
+                CharacterMaterialKey::Skin { nearest, .. } => Some(*nearest),
+                _ => None,
+            });
+            let iris = kinds.iter().find_map(|kind| match kind {
+                CharacterMaterialKey::Iris { nearest, .. } => Some(*nearest),
+                _ => None,
+            });
+            let resource = bridge.resource(created.mesh.value).unwrap();
+            let glb = ::animation_pose::decode_glb(resource.bytes()).unwrap();
+            let sclera = glb
+                .document
+                .materials()
+                .find(|material| material.name() == Some("eye/sclera"))
+                .expect("a body with eyes has a sclera");
+            let pbr = sclera.pbr_metallic_roughness();
+            (skin, iris, pbr.base_color_factor(), pbr.roughness_factor())
+        };
+
+        let (skin, iris, color, roughness) = made(&mut bridge, &pixel);
+        assert_eq!((skin, iris), (Some(true), Some(true)));
+        // Asset Studio's warm matte sclera, (218, 210, 200) at roughness 0.42.
+        assert!((roughness - 0.42).abs() < 1e-6, "{roughness}");
+        assert!(color[0] > color[2], "warm: {color:?}");
+
+        let (skin, iris, color, roughness) = made(&mut bridge, &smooth);
+        assert_eq!((skin, iris), (Some(false), Some(false)));
+        assert!((roughness - 0.15).abs() < 1e-6, "{roughness}");
+        assert!(color[0] - color[2] < 0.05, "neutral: {color:?}");
+
+        // A request for nearest still samples the smooth recipe nearest.
+        let created = bridge
+            .create_character_body(NativeCharacterBodyRequest {
+                nearest: true,
+                ..request(&smooth)
+            })
+            .unwrap();
+        let shown = appearance(&mut bridge, created.mesh);
+        let state = &bridge.staged_ref().unwrap().state;
+        assert!(bound(&bridge, shown).iter().any(|material| state
+            .character_materials
+            .iter()
+            .any(|(key, made)| made == material
+                && matches!(key, CharacterMaterialKey::Iris { nearest: true, .. }))));
+    }
+
+    fn extend(
+        bridge: &mut RuntimeAppearanceBridge,
+        bundle: NativeCharacterBundleHandle,
+        path: &str,
+    ) -> Result<(), CsharpEngineServicesError> {
+        bridge.extend_character_bundle(&NativeCharacterBundleOverlayRequest {
+            bundle,
+            path: utf8(path),
+        })
+    }
+
+    /// The character materials `shown` is bound to, by their keys.
+    fn bound_keys(
+        bridge: &RuntimeAppearanceBridge,
+        shown: NativeAppearanceHandle,
+    ) -> Vec<CharacterMaterialKey> {
+        let state = &bridge.staged_ref().unwrap().state;
+        bound(bridge, shown)
+            .iter()
+            .filter_map(|material| {
+                state
+                    .character_materials
+                    .iter()
+                    .find(|(_, made)| *made == material)
+                    .map(|(key, _)| *key)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_overlay_adds_a_tuck_crown_hat_tints_hair_and_textures_v2_and_v1_garments() {
+        use parahuman_core::synthetic::SKIRT_UV_V1;
+
+        let mut bridge = bridge("");
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        extend(&mut bridge, bundle, OVERLAY).expect("the synthetic overlay layers on");
+        let layered = &bridge.characters.bundles[&bundle.value].bundle;
+        let piece = |slot: &str, id: &str| {
+            layered
+                .wardrobe
+                .pieces
+                .iter()
+                .position(|piece| piece.slot == slot && piece.id == id)
+                .unwrap()
+        };
+        let (hat, hair) = (piece("hat", "synth-hat"), piece("hair", "box"));
+
+        let mut recipe = CharacterRecipe::from_bytes(&recipe(&mut bridge, bundle)).unwrap();
+        recipe.wardrobe = [("hat", "synth-hat"), ("hair", "box")]
+            .into_iter()
+            .map(|(slot, id)| (slot.to_owned(), id.to_owned()))
+            .collect();
+        recipe.garment_textures = [("top", "synth-tunic"), ("bottom", "synth-skirt")]
+            .into_iter()
+            .map(|(slot, id)| (slot.to_owned(), id.to_owned()))
+            .collect();
+        for (key, value) in [
+            ("style.hairColor", "#a03020"),
+            ("outfit.bottom", "long-skirt"),
+            ("outfit.armor", "none"),
+            ("outfit.cloak", "none"),
+        ] {
+            recipe
+                .params
+                .insert(key.to_owned(), serde_json::json!(value));
+        }
+        let recipe = serde_json::to_vec(&recipe).unwrap();
+        let created = bridge
+            .create_character_body(body(bundle, &recipe, pack))
+            .expect("the overlaid body is admitted");
+        let shown = appearance(&mut bridge, created.mesh);
+        let keys = bound_keys(&bridge, shown);
+
+        // `tuck-crown` keeps the hair under the hat, tinted the recipe's
+        // colour, each on a piece material of its own.
+        let tint = |index: usize| {
+            keys.iter().find_map(|key| match *key {
+                CharacterMaterialKey::Piece {
+                    index: worn,
+                    tint_srgb,
+                    ..
+                } if worn == index => Some(tint_srgb),
+                _ => None,
+            })
+        };
+        assert_eq!(tint(hat), Some(None), "{keys:?}");
+        assert_eq!(tint(hair), Some(Some([0xa0, 0x30, 0x20])), "{keys:?}");
+
+        // The overlay's v2 tunic texture replaces the base's pixelated one
+        // and samples smooth; its v1 skirt texture is pixel art.
+        let mut garments: Vec<bool> = keys
+            .iter()
+            .filter_map(|key| match *key {
+                CharacterMaterialKey::Garment {
+                    texture: Some(_),
+                    nearest,
+                    ..
+                } => Some(nearest),
+                _ => None,
+            })
+            .collect();
+        garments.sort();
+        assert_eq!(garments, [false, true], "{keys:?}");
+
+        // The skirt draws on the shell's `uv_v1`, as its v1 texture is laid out.
+        let resource = bridge.resource(created.mesh.value).unwrap();
+        let glb = ::animation_pose::decode_glb(resource.bytes()).unwrap();
+        let skirt = glb
+            .document
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .find(|primitive| primitive.material().name() == Some("garment/skirt:long"))
+            .expect("the long skirt is drawn");
+        let uvs: Vec<f32> = skirt
+            .reader(|_| glb.blob.as_deref())
+            .read_tex_coords(0)
+            .expect("the skirt has uvs")
+            .into_f32()
+            .flatten()
+            .collect();
+        assert_eq!(uvs, SKIRT_UV_V1);
+    }
+
+    #[test]
+    fn an_overlay_after_the_first_body_or_one_the_builder_cannot_read_is_refused() {
+        let mut files = content("");
+        files.remove("people/overlay/garments/tunic/overlay-tunic.png");
+        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        bridge.begin_call();
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+
+        // A missing texture warns and the overlay goes on; later calls layer
+        // again, as a product's second overlay would.
+        extend(&mut bridge, bundle, OVERLAY).expect("a missing texture warns");
+        assert!(sink
+            .snapshot()
+            .events
+            .iter()
+            .any(|event| event.code() == "CSHARP_CHARACTERS_WARNING"
+                && event.message().contains("overlay-tunic.png")));
+        extend(&mut bridge, bundle, OVERLAY).expect("a later overlay layers on");
+
+        let recipe = recipe(&mut bridge, bundle);
+        bridge
+            .create_character_body(body(bundle, &recipe, pack))
+            .unwrap();
+        let late = extend(&mut bridge, bundle, OVERLAY).unwrap_err();
+        assert_eq!(late.code(), "CSHARP_CHARACTERS_OVERLAY");
+        assert!(late.to_string().contains(OVERLAY), "{late}");
+
+        // Reopened, the bundle takes overlays again; one whose piece has no
+        // GLB is refused, as a bundle's would be.
+        let mut files = content("");
+        files.remove("people/overlay/wardrobe/hat/synth-hat.glb");
+        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        bridge.begin_call();
+        let bundle = open(&mut bridge);
+        let broken = extend(&mut bridge, bundle, OVERLAY).unwrap_err();
+        assert_eq!(broken.code(), "CSHARP_CHARACTERS_OVERLAY");
+        let absent = extend(&mut bridge, bundle, "people/elsewhere/manifest.json").unwrap_err();
+        assert_eq!(absent.code(), "CSHARP_RENDER_RESOURCE_UNKNOWN");
+        bridge.close_character_bundle(bundle).unwrap();
+        let closed = extend(&mut bridge, bundle, OVERLAY).unwrap_err();
+        assert_eq!(closed.code(), "CSHARP_CHARACTERS_BUNDLE");
     }
 
     #[test]
