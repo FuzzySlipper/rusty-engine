@@ -2,17 +2,17 @@
 
 A parahuman character is a body the Engine builds from a recipe: MPFB2
 macro and detail morphs over one base mesh, skinned to the Mixamo body
-joints, with a composited skin and face texture. Asset Studio exports the
-data (`studio export-parahuman-data`) as a `parahuman-data/1` bundle; a
-`parahuman/1` recipe, about 1 KB of JSON, names one character in it. The
-`Characters` service reads the bundle from product content, draws seeded
-recipes from it, and creates each body as an animated mesh resource, which
-the product places and plays as any other.
+joints, with a composited skin and face texture, eyeballs and garment
+shells. Asset Studio exports the data (`studio export-parahuman-data`) as a
+`parahuman-data/1` bundle; a `parahuman/1` recipe, about 1 KB of JSON,
+names one character in it. The `Characters` service reads the bundle from
+product content, draws seeded recipes from it, and creates each body as an
+animated mesh resource, which the product places and plays as any other.
 
-The bundle reader, morph evaluator, rest fitter, wardrobe fitter and face
-compositor live upstream in `FuzzySlipper/rusty-parahuman` (crate
-`parahuman-core`, consumed with `default-features = false` as the single
-source of truth). Only `csharp-engine-services` depends on it.
+The bundle reader, morph evaluator, rest fitter, wardrobe and garment
+fitters, eye builder and face compositor live upstream in
+`FuzzySlipper/rusty-parahuman` (crate `parahuman-core`, consumed with
+`default-features = false` as the single source of truth). Only `csharp-engine-services` depends on it.
 
 ## The bundle
 
@@ -24,10 +24,10 @@ read by the path the manifest gives, relative to it:
   optional eye joints `mixamorig:LeftEye` and `mixamorig:RightEye`);
 - under the manifest's `packsDir`: `mesh.aspack`, `skeleton.aspack`,
   `targets-macro.aspack`, `targets-detail.aspack`, `proxy-low.aspack`
-  for `Low` bodies, and optionally `garments.aspack` for runtime garment shells;
+  for `Low` bodies, and optionally `garments.aspack` for garment shells;
 - the face index and its layer PNGs (`complexion`, `facial_hair`, `nose`,
-  `eyes`, `brows`, `lips`, `irises`), and the garment and wardrobe
-  catalogs, where the manifest names them.
+  `eyes`, `brows`, `lips`, `irises`), and the garment catalog with its
+  textures and the wardrobe catalog, where the manifest names them.
 
 A missing or unreadable required file refuses `OpenBundle` with
 `CSHARP_CHARACTERS_BUNDLE`, naming the file. Non-fatal mismatches (such as
@@ -134,17 +134,55 @@ finishing after `CloseBundle`) keep rendering with their bound materials,
 and each retired material and its internal texture release automatically
 once both the bodies and appearances referencing it are disposed.
 
-Garment shells bake rigidly with Mixamo skinning by default unless a recipe
-opts specific cloth-capable slots into soft-body output, in which case the
-fitted geometry and joint attachments are handed to `SoftBodies`
-(`Surface(...).WithSkin`, `SetSoftBodyJointAttachments`) rather than baked
-into the body mesh.
+**Garments.** A recipe's garments (its `garmentTextures` and `outfit.*`
+params: tops, bottoms, skirts, cloaks, armour) are fitted from the bundle's
+garment shells over the body, cleared over each other and the skin, and
+baked into the body, each skinned to the joints under it. Each draws with
+its garments-index texture (its colour alone when it names none, with a
+warning when its file is not in the index), sampled nearest when the
+texture is pixel art: rough two-sided cloth, or metallic plate for armour.
+The bundle admits each garment texture once and makes one shared Engine
+material per `(bundle, texture, colour, nearest, armour)`, retired with the
+bundle as piece materials are.
+
+**Soft garments.** `SoftSlots` opts slots into `SoftBodies`: a
+comma-separated list of slot, garment or garment ids (`"cloak"`). Empty,
+the default, bakes every garment rigidly. A listed garment whose shell is
+cloth-capable (a cloak, skirt, robe or tunic the bundle marks soft) is left
+out of the body and handed to the product; one that is not stays baked,
+with a warning. Crowds keep the default: only the product decides which
+bodies simulate. `CharacterBody.SoftGarments` counts what the body handed
+over, and `Characters.ReadSoftGarment` reads one, borrowed until the next
+call:
+
+```csharp
+CharacterBody hero = engine.Characters.CreateBody(
+    new CharacterBodyRequest(bundle, recipe, CharacterLod.Medium, pack, 256, false) with { SoftSlots = "cloak" });
+// Once its animation instance is posed:
+CharacterSoftGarmentResult cloak = engine.Characters.ReadSoftGarment(new(hero.Mesh, 0));
+DynamicsSoftBody soft = engine.Dynamics.CreateSoftBody(cloak.Surface(world, placement, mass));
+engine.Dynamics.SetSoftBodyJointAttachments(new(soft, instance, cloak.Attachments.ToArray(), false));
+Material cloth = engine.Characters.CreateSoftGarmentMaterial(new(hero.Mesh, 0));
+Appearance look = engine.Dynamics.CreateSoftBodyAppearance(new(soft, cloth, true));
+```
+
+A soft garment is its fitted surface at the body's rest in the body's
+model space: `Particles` (position, texture coordinate and how firmly it
+pins, 0 free to 1), `Triangles`, and `Attachments`, each pinned particle
+held at an offset in a joint's frame, indexing joints as `ReadJoints` lists
+them, so the attachments need no captured offsets. `Surface(world,
+placement, mass)` places it where the body instance stands
+([soft bodies](soft-bodies.md)). `Characters.CreateSoftGarmentMaterial`
+makes a material that draws the garment as the body would bake it, on the
+bundle's texture for it. The material is the caller's to dispose; the
+texture is the bundle's, held by the body and by each such material and
+retired with the bundle once they are gone.
 
 **Ownership.** `Mesh` is the caller's, released as any render resource.
 `RecipeKey` is equal for bodies built from equal recipes. A bundle keeps
 the last 16 bodies it built, by what they are built from (recipe, `Lod`,
-the clip pack's rest, `SkinTextureSize` and `Nearest`): creating one of
-them again, such as a respawn or a level of detail swapped back, takes the
+the clip pack's rest, `SkinTextureSize`, `Nearest` and `SoftSlots`):
+creating one of them again, such as a respawn or a level of detail swapped back, takes the
 kept body instead of building it, even after its mesh was released. Bodies
 built alike from one open bundle share one resource identity derived
 directly from their inputs (no SHA-256 hashing) and admit directly from
@@ -156,7 +194,8 @@ their in-memory rig, bounds, and material slots without re-parsing the GLB.
 bounded Engine worker pool (`available_parallelism().clamp(1, 4)` workers):
 
 ```csharp
-CharacterBody body = engine.Characters.CreateBody(new(bundle, recipe, CharacterLod.Low, pack, 256, false, Deferred: true));
+CharacterBody body = engine.Characters.CreateBody(
+    new CharacterBodyRequest(bundle, recipe, CharacterLod.Low, pack, 256, false) with { Deferred = true });
 // In a later update:
 if (engine.Characters.ReadBody(body.Mesh) is { Ready: true } built)
 {
@@ -178,6 +217,32 @@ every use of its mesh are refused with the failure until it is released. A
 body its bundle kept, or one already building, is that body: ready at once,
 or the same mesh. Which bodies to build at which `Lod`, and when to swap
 them, stays the product's choice.
+
+## Eyes and gaze
+
+A body whose bundle maps the eye joints (`mixamorig:LeftEye` and
+`mixamorig:RightEye` in `bone-map.json`) has eyeballs at `Low` and
+`Medium`: a white sclera and an iris drawn with the recipe's iris layer,
+composited from the bundle's `irises` and shared per `(bundle, iris,
+nearest)` as skin textures are. Each eyeball is skinned to its eye joint,
+a child of the head that rests turned as the head does. A clip pack without eye
+joints (the 22 Mixamo body joints) plays on such a body and leaves the
+eyes looking where the head does.
+
+`Characters.SetGaze` turns an instance's eyes through the pose path, by its
+eye joints:
+
+```csharp
+engine.Characters.SetGaze(new(instance, YawDegrees: 25, PitchDegrees: -5));
+```
+
+The gaze is relative to the head: yaw positive to the character's left,
+pitch positive up, both in degrees. The Engine clamps it to the bundle's
+`eyeLookLimitsDeg`, turns both eyes about the body's up and side axes as
+Asset Studio's look does, and adds it over the clips and `SetPose` as each
+call settles. It holds until set again; 0 and 0 looks where the head does.
+An instance whose mesh is not a body with eye joints is refused with
+`CSHARP_CHARACTERS_GAZE`, as is a gaze that is not finite.
 
 ## Faces
 
@@ -204,8 +269,9 @@ engine.Characters.SetPortrait(new(instance, CharacterMood.Happy,
 The portrait holds its mood's expression (`Neutral`, `Happy`, `Stern`,
 `Surprised`, `Angry`, `Wink`) with `Expression`'s weights added, each up
 to 1. With `AutoBlink` it blinks every two to five seconds, sometimes
-twice. `SpeechLevel`, from 0 (silent) to 1, opens and rounds its mouth in
-syllables, as from a voice's level or a typewriter; the product sets it
+twice. On a body with eyes its eyes dart now and then, added to the
+instance's gaze and clamped with it. `SpeechLevel`, from 0 (silent) to 1,
+opens and rounds its mouth in syllables, as from a voice's level or a typewriter; the product sets it
 again as the level changes. Setting a portrait again keeps its blink
 timing. Its weights replace the instance's own for the eight expressions,
 and `ClearPortrait` hands them back. An instance whose mesh has none of
@@ -252,9 +318,3 @@ A face's eight weights, all changed every frame on every body
 add 0.003 ms to the skinning pass for one body, 0.004 ms for 12 and 0.01 ms
 for 48, and nothing measurable to the world pass. Sending and evaluating
 the weights adds 0.1 ms of CPU a frame for 12 bodies and 0.2 ms for 48.
-
-## Not yet
-
-The `Characters` service does not yet wire `parahuman-core`'s 3D eyeballs,
-portrait gaze/eye-dart bone overrides, or runtime garment shells into the
-Engine renderer draw path.

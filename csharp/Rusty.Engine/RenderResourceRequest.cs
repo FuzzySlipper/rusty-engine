@@ -46,10 +46,10 @@ public readonly partial record struct AnimationContentRequest
 
 public readonly partial record struct CharacterBodyRequest
 {
-    /// <summary>A body built in the call, ready when it returns.</summary>
+    /// <summary>A body built in the call, ready when it returns, with every garment baked into it.</summary>
     public CharacterBodyRequest(CharacterBundleHandle bundle, ReadOnlyMemory<byte> recipe, CharacterLod lod,
         RenderResource restFrom, uint skinTextureSize, bool nearest)
-        : this(bundle, recipe, lod, restFrom, skinTextureSize, nearest, false) { }
+        : this(bundle, recipe, lod, restFrom, skinTextureSize, nearest, false, string.Empty) { }
 }
 
 public readonly partial record struct StaticMeshContentReferenceRequest

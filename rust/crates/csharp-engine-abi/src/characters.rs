@@ -7,16 +7,21 @@
 //! to the rest of a clip pack, which the product then associates by joint
 //! names and places as any animated mesh.
 //!
-//! A `Medium` body carries the bundle's eight facial expressions as morph
-//! targets. A portrait lets the Engine play them on an animation instance
-//! of the body: it blinks on its own and moves its mouth to a speech level,
-//! over a mood and base expression the product sets.
+//! A body draws its eyes and the recipe's garments. A `Medium` body carries
+//! the bundle's eight facial expressions as morph targets. A portrait lets
+//! the Engine play them on an animation instance of the body: it blinks on
+//! its own, moves its mouth to a speech level and darts its eyes, over a
+//! mood and base expression the product sets. A gaze turns the eyes.
+//!
+//! A garment the product opts into a soft slot is left out of the body and
+//! handed to the product as a surface for `SoftBodies`.
 
 use std::ffi::c_void;
 
 use crate::{
-    NativeAnimationInstanceHandle, NativeByteResult, NativeByteSlice, NativeOperationErrorReceipt,
-    NativeRenderResourceHandle, NativeUtf8Slice,
+    NativeAnimationInstanceHandle, NativeByteResult, NativeByteSlice, NativeDestroyMaterial,
+    NativeDynamicsSoftBodyJointAttachment, NativeMaterialHandle, NativeOperationErrorReceipt,
+    NativeRenderResourceHandle, NativeUtf8Slice, NativeVec2, NativeVec3,
 };
 
 /// A bundle the Engine read from product content.
@@ -101,6 +106,12 @@ pub struct NativeCharacterBodyRequest {
     /// completes once the body draws. A body the bundle kept is ready at
     /// once.
     pub deferred: bool,
+    /// Garment slots, separated by commas (such as `cloak`), whose
+    /// soft-capable garment the body leaves out, to be read with
+    /// `ReadSoftGarment` and simulated by `SoftBodies`. Empty bakes every
+    /// garment into the body. A listed slot whose garment is not
+    /// soft-capable stays baked, with a warning.
+    pub soft_slots: NativeUtf8Slice,
 }
 
 /// A created body.
@@ -122,6 +133,9 @@ pub struct NativeCharacterBody {
     pub hips_scale: f32,
     /// Equal for bodies built from equal recipes.
     pub recipe_key: u64,
+    /// How many garments it left out for `SoftBodies` (`ReadSoftGarment`);
+    /// 0 until it is ready.
+    pub soft_garments: u32,
 }
 
 pub type NativeOpenCharacterBundle = unsafe extern "C" fn(
@@ -216,6 +230,89 @@ pub type NativeClearCharacterPortrait = unsafe extern "C" fn(
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+/// Where a body's eyes look, relative to its head, in degrees: `yaw`
+/// toward the body's left, `pitch` up, within the bundle's
+/// `eyeLookLimitsDeg`. The Engine turns the body's eye joints over its
+/// clips and pose controls; a portrait's eye dart adds to it, and the sum
+/// is held within the limits too. 0 and 0 looks ahead. An instance whose
+/// mesh is not a body with eyes is refused with `CSHARP_CHARACTERS_GAZE`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCharacterGazeRequest {
+    pub instance: NativeAnimationInstanceHandle,
+    pub yaw_degrees: f32,
+    pub pitch_degrees: f32,
+}
+
+pub type NativeSetCharacterGaze = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCharacterGazeRequest,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+
+/// One of a ready body's soft garments, `index` below its `soft_garments`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCharacterSoftGarmentRequest {
+    pub body: NativeRenderResourceHandle,
+    pub index: u32,
+}
+
+/// One vertex of a soft garment: where it rests in the body's model space
+/// (the clip pack's rest the body was fitted to), its texture coordinate,
+/// and how firmly the garment pins it to a joint (0 free cloth to 1 held).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeCharacterSoftParticle {
+    pub position: NativeVec3,
+    pub uv: NativeVec2,
+    pub pin_weight: f32,
+}
+
+/// Three particle indices, wound outward.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeCharacterSoftTriangle {
+    pub a: u32,
+    pub b: u32,
+    pub c: u32,
+}
+
+/// A soft garment as a surface for `SoftBodies`: its slot and garment id,
+/// its particles and triangles, and the particles it pins, each held at an
+/// offset in a joint's frame (`ReadJoints` index) ready for
+/// `SetSoftBodyJointAttachments` without capturing offsets. `slot`, `id`
+/// and the arrays point into Characters bridge storage until the next call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCharacterSoftGarmentResult {
+    pub slot: NativeUtf8Slice,
+    pub id: NativeUtf8Slice,
+    pub particles: *const NativeCharacterSoftParticle,
+    pub particles_len: usize,
+    pub triangles: *const NativeCharacterSoftTriangle,
+    pub triangles_len: usize,
+    pub attachments: *const NativeDynamicsSoftBodyJointAttachment,
+    pub attachments_len: usize,
+}
+
+pub type NativeReadCharacterSoftGarment = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCharacterSoftGarmentRequest,
+    *mut NativeCharacterSoftGarmentResult,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+
+/// A material of the caller's that draws one of a body's soft garments as
+/// the body would bake it, on the bundle's texture for the garment: the
+/// caller destroys it, and the texture is the bundle's, retired with it.
+pub type NativeCreateCharacterSoftGarmentMaterial = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCharacterSoftGarmentRequest,
+    *mut NativeMaterialHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+
 /// The `Characters` service family.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -228,4 +325,8 @@ pub struct NativeCharactersApi {
     pub read_body: NativeReadCharacterBody,
     pub set_portrait: NativeSetCharacterPortrait,
     pub clear_portrait: NativeClearCharacterPortrait,
+    pub set_gaze: NativeSetCharacterGaze,
+    pub read_soft_garment: NativeReadCharacterSoftGarment,
+    pub create_soft_garment_material: NativeCreateCharacterSoftGarmentMaterial,
+    pub destroy_soft_garment_material: NativeDestroyMaterial,
 }

@@ -12,7 +12,9 @@ namespace CsharpParahumanCrowd;
 /// Twelve seeded parahuman characters from one bundle, walking in a grid.
 /// Each body is created fitted to the clip pack's rest, associated by joint
 /// names, and its hips travel fitted to its own height. A portrait is one
-/// <c>Medium</c> body, close up, whose face the Engine plays.
+/// <c>Medium</c> body, close up, whose face the Engine plays. A hero is one
+/// <c>Medium</c> body whose cloak is left out of the bake and simulated by
+/// <c>SoftBodies</c>, held to its joints.
 /// </summary>
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
@@ -31,6 +33,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private static readonly Vector3 CrowdEye = new(0, 1.7f, 6.5f), CrowdTarget = new(0, 1, 0);
     /// <summary>Each character walks a little faster or slower than the last, so their steps fall apart.</summary>
     private const float SpeedSpread = .08f;
+    /// <summary>The hero's cloak: its slot, what it weighs, how thick its cloth is and how it bends.</summary>
+    private const string CloakSlot = "cloak";
+    private const float CloakMass = 1.2f, CloakThickness = .02f;
+    private const ulong CloakId = 200;
+    private static readonly Vector3 HeroEye = new(1.6f, 1.5f, -2.4f), HeroTarget = new(0, 1.1f, 0);
     private static readonly NpcArchetype[] Archetypes = [NpcArchetype.Townsfolk, NpcArchetype.Guard, NpcArchetype.Adventurer, NpcArchetype.Noble];
 
     private readonly IEngineContext engine;
@@ -42,10 +49,21 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly List<Walker> walkers = [];
     private string lastBuild = "none";
     private CharacterPortraitRequest? portrait;
+    private Hero? hero;
 
     private sealed record Walker(ulong Seed, CharacterBody Body, Appearance Appearance, Transform Placement)
     {
         public AnimationInstance? Instance { get; set; }
+    }
+
+    /// <summary>The hero's soft cloak, made once its instance is posed.</summary>
+    private sealed class Hero(DynamicsWorld world)
+    {
+        public DynamicsWorld World { get; } = world;
+        public DynamicsSoftBody? Cloak { get; set; }
+        public Material? Material { get; set; }
+        public Appearance? Look { get; set; }
+        public long Steps { get; set; }
     }
 
     public Product(ProductCreateContext context)
@@ -158,6 +176,77 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Inspect();
     }
 
+    /// <summary>
+    /// Turns character <paramref name="index"/>'s eyes <paramref name="yaw"/> degrees to its
+    /// left (negative: right) and <paramref name="pitch"/> degrees up, from its head; the Engine
+    /// clamps the look to the bundle's eye limits.
+    /// </summary>
+    [DebugCommand("crowd.gaze")]
+    public string Gaze(int index, float yaw, float pitch)
+    {
+        if (index < 0 || index >= walkers.Count || walkers[index].Instance is not { } instance) return "no such character";
+        engine.Characters.SetGaze(new(instance, yaw, pitch));
+        return string.Create(CultureInfo.InvariantCulture, $"character {index}: gaze yaw {yaw:F1}, pitch {pitch:F1}");
+    }
+
+    /// <summary>
+    /// One <c>Medium</c> adventurer wearing <paramref name="cloakTexture"/> as a soft cloak:
+    /// the body is baked without it, and the cloak's fitted surface is simulated by
+    /// <c>SoftBodies</c>, held to the body's joints while it walks.
+    /// </summary>
+    [DebugCommand("crowd.hero")]
+    public string ShowHero(ulong seed, uint textureSize, string cloakTexture)
+    {
+        Clear();
+        engine.CameraView.UpdateCamera(new(camera, View(HeroEye, HeroTarget, 40)));
+        byte[] generated = engine.Characters.GenerateRecipe(new(bundle, seed, NpcArchetype.Adventurer, CharacterGender.Seeded)).ToArray();
+        var doc = JsonNode.Parse(generated)!.AsObject();
+        var textures = doc["garmentTextures"]?.AsObject() ?? new JsonObject();
+        textures[CloakSlot] = cloakTexture;
+        doc["garmentTextures"] = textures;
+        byte[] recipe = Encoding.UTF8.GetBytes(doc.ToJsonString());
+        var watch = Stopwatch.StartNew();
+        CharacterBody body = engine.Characters.CreateBody(
+            new CharacterBodyRequest(bundle, recipe, CharacterLod.Medium, pack, textureSize, false) with { SoftSlots = CloakSlot });
+        double createMs = watch.Elapsed.TotalMilliseconds;
+        engine.Animation.AssociateAnimationClipPackByJointNames(new(body.Mesh, pack, Producer, License));
+        engine.Animation.FitAnimationClipTranslation(new(body.Mesh, pack, Walk, Hips,
+            new(body.HipsScale, body.HipsScale, body.HipsScale), Vector3.Zero));
+        Appearance appearance = engine.Animation.CreateAnimatedMeshAppearance(new(body.Mesh));
+        walkers.Add(new(seed, body, appearance, new(Vector3.Zero, Quaternion.Identity, Vector3.One)));
+        DynamicsWorld world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));
+        engine.Dynamics.ConfigureSoftBodies(new DynamicsSoftBodySettingsRequest(world));
+        hero = new Hero(world);
+        Publish();
+        Walker walker = walkers[0];
+        walker.Instance = engine.Animation.CreateInstance(new(appearance, FirstCharacterId));
+        engine.Animation.SetPlayback(new(walker.Instance, AnimationPlaybackKind.Play, Walk, AnimationLoopMode.Repeat,
+            1, 1, true, 0, false, 0));
+        lastBuild = string.Create(CultureInfo.InvariantCulture,
+            $"hero seed {seed}, texture {textureSize}, cloak {cloakTexture}: {createMs:F1} ms, {body.SoftGarments} soft garment(s)");
+        return Inspect();
+    }
+
+    /// <summary>
+    /// Once the hero is posed, its cloak: the body's soft garment as a surface where the body
+    /// stands, held to its joints by the offsets the garment carries, drawn in the world with a
+    /// material on the bundle's cloak texture.
+    /// </summary>
+    private void DressHero(Hero dressing)
+    {
+        Walker walker = walkers[0];
+        if (walker.Body.SoftGarments == 0 || walker.Instance is not { } instance) return;
+        if (!engine.Animation.ReadJointPose(instance).Reported) return;
+        CharacterSoftGarmentResult garment = engine.Characters.ReadSoftGarment(new(walker.Body.Mesh, 0));
+        Matrix4x4 placement = Matrix4x4.CreateFromQuaternion(walker.Placement.Rotation) * Matrix4x4.CreateTranslation(walker.Placement.Translation);
+        DynamicsSoftBodyJointAttachment[] attachments = garment.Attachments.ToArray();
+        dressing.Cloak = engine.Dynamics.CreateSoftBody(garment.Surface(dressing.World, placement, CloakMass) with { ParticleRadius = CloakThickness });
+        engine.Dynamics.SetSoftBodyJointAttachments(new(dressing.Cloak, instance, attachments, false));
+        dressing.Material = engine.Characters.CreateSoftGarmentMaterial(new(walker.Body.Mesh, 0));
+        dressing.Look = engine.Dynamics.CreateSoftBodyAppearance(new(dressing.Cloak, dressing.Material, true));
+        Publish();
+    }
+
     /// <summary>The portrait's speech level, 0 silent to 1.</summary>
     [DebugCommand("crowd.speech")]
     public string Speech(float level)
@@ -177,6 +266,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             text.Append(CultureInfo.InvariantCulture,
                 $"\nseed {walker.Seed}: key {walker.Body.RecipeKey:x16}, height {walker.Body.Height:F3} m, hips scale {walker.Body.HipsScale:F3}");
         }
+        if (hero is { } shown)
+        {
+            text.Append(CultureInfo.InvariantCulture, $"\ncloak: {(shown.Cloak is null ? "waiting for the pose" : "simulated")}, {shown.Steps} steps");
+        }
         return text.ToString();
     }
 
@@ -190,12 +283,24 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         {
             facts.Add(new(FirstCharacterId + (ulong)index, false, 0, walkers[index].Placement, walkers[index].Appearance, true, RenderLayer.Scene));
         }
+        // A soft cloak is drawn in the world: its object stays at the origin.
+        if (hero?.Look is { } look) facts.Add(new(CloakId, false, 0, new(Vector3.Zero, Quaternion.Identity, Vector3.One), look, true, RenderLayer.Scene));
         engine.Graphics.PublishSnapshot(facts.ToArray());
     }
 
     private void Clear()
     {
         portrait = null;
+        Hero? goneHero = hero;
+        hero = null;
+        Publish();
+        if (goneHero is not null)
+        {
+            goneHero.Look?.Dispose();
+            goneHero.Material?.Dispose();
+            goneHero.Cloak?.Dispose();
+            goneHero.World.Dispose();
+        }
         foreach (Walker walker in walkers) walker.Instance?.Dispose();
         List<Walker> gone = [.. walkers];
         walkers.Clear();
@@ -209,7 +314,20 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar) => registrar.Register(this);
     public void Start() { }
-    public ProductUpdateResult Update(ProductUpdate update) => ProductUpdateResult.None;
+    public ProductUpdateResult Update(ProductUpdate update)
+    {
+        ProductUpdateFacts facts = update.Facts;
+        if (hero is { } shown && facts.AdmittedStepCount > 0)
+        {
+            if (shown.Cloak is null) DressHero(shown);
+            if (shown.Cloak is not null)
+            {
+                engine.Dynamics.Step(new(shown.World, (float)facts.FixedDeltaSeconds, (uint)facts.AdmittedStepCount, ReadOnlyMemory<DynamicsAction>.Empty));
+                shown.Steps += facts.AdmittedStepCount;
+            }
+        }
+        return ProductUpdateResult.None;
+    }
     public void Pause() { }
     public void Resume() { }
     public void Restart() { }

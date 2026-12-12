@@ -34,6 +34,8 @@ use runtime_ui::RuntimeUiRuntimeBinding;
 
 const CROWD_COUNT: usize = 12;
 const TEXTURE_SIZE: u32 = 256;
+/// The iris texture side `Characters` composites.
+const IRIS_TEXTURE_SIZE: u32 = 128;
 const ARCHETYPES: [NativeNpcArchetype; 4] = [
     NativeNpcArchetype::Townsfolk,
     NativeNpcArchetype::Guard,
@@ -62,6 +64,7 @@ fn empty_body() -> NativeCharacterBody {
         height: 0.0,
         hips_scale: 0.0,
         recipe_key: 0,
+        soft_garments: 0,
     }
 }
 
@@ -206,6 +209,7 @@ fn measure_core_split(
 ) -> CoreStageSplit {
     let mut out = CoreStageSplit::default();
     let mut seen_skins = std::collections::BTreeSet::new();
+    let mut seen_irises = std::collections::BTreeSet::new();
     let mut total_glb = 0usize;
     for raw in recipes {
         let recipe = CharacterRecipe::from_bytes(raw).expect("recipe parses");
@@ -216,6 +220,15 @@ fn measure_core_split(
                 let _ = bundle.compose_skin(&recipe, TEXTURE_SIZE).expect("skin");
                 out.skin_ms += t.elapsed().as_secs_f64() * 1000.0;
             }
+        }
+        // Every body draws its iris, composited once per eye colour and layer.
+        let key = parahuman_core::iris_texture_key(&recipe, IRIS_TEXTURE_SIZE);
+        if seen_irises.insert(key) {
+            let t = Instant::now();
+            let _ = bundle
+                .compose_iris(&recipe, IRIS_TEXTURE_SIZE)
+                .expect("iris");
+            out.skin_ms += t.elapsed().as_secs_f64() * 1000.0;
         }
         let t = Instant::now();
         let mut c = bundle
@@ -233,6 +246,8 @@ fn measure_core_split(
         let t = Instant::now();
         let fitted = fit_rest(&mut c.body, &c.skinning, rig).expect("fit_rest");
         fitted.repose_worn(&mut c.wardrobe);
+        fitted.repose_eyeballs(&mut c.eyes);
+        fitted.repose_garments(&mut c.garments);
         let face = c
             .expressions
             .map(|e| fitted.fit_face(e, &c.skinning).expect("fit_face"));
@@ -248,10 +263,10 @@ fn measure_core_split(
             pieces: &bundle.wardrobe_pieces,
             piece_textures: false,
             face: face.as_ref(),
-            eyes: None,
+            eyes: Some(&c.eyes),
             iris_png: None,
             iris_nearest: false,
-            garments: None,
+            garments: Some(&c.garments),
             garment_textures: None,
         });
         out.glb_ms += t.elapsed().as_secs_f64() * 1000.0;
@@ -313,6 +328,7 @@ fn create_bodies_sync(
             skin_texture_size: TEXTURE_SIZE,
             nearest: false,
             deferred: false,
+            soft_slots: utf8(""),
         };
         let mut out = empty_body();
         let mut err = empty_err();
@@ -349,6 +365,7 @@ fn measure_deferred(
             skin_texture_size: TEXTURE_SIZE,
             nearest: false,
             deferred: true,
+            soft_slots: utf8(""),
         };
         let mut out = empty_body();
         let mut err = empty_err();

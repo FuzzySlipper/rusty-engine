@@ -884,8 +884,21 @@ pub(super) fn settle_poses(
         pose.layers.extend(instance.ragdoll.iter().cloned());
         pose.cuts.extend(instance.cuts.values().cloned());
         pose.morph_weights.clone_from(&instance.morph_weights);
+        let mut look = instance.gaze;
         if let Some(portrait) = &instance.portrait {
             portrait.weigh(&mut pose.morph_weights);
+            look.yaw_deg += portrait.look().yaw_deg;
+            look.pitch_deg += portrait.look().pitch_deg;
+        }
+        if look.yaw_deg != 0.0 || look.pitch_deg != 0.0 {
+            let eyes = state
+                .animated_appearances
+                .get(&instance.appearance)
+                .and_then(|resource| state.character_bodies.get(resource))
+                .and_then(|kept| kept.eyes);
+            if let Some(eyes) = eyes {
+                pose.overrides.extend(eyes.overrides(look));
+            }
         }
         let changed = match &instance.pose_sent {
             Some((sent, sent_pose)) if *sent == target => *sent_pose != pose,

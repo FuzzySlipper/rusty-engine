@@ -1614,6 +1614,9 @@ pub(crate) struct RuntimeAppearanceData {
     billboard_resources: HeldResources,
     emitter_resources: HeldResources,
     parts_rig_resources: HeldResources,
+    /// The garment textures each character body holds for the soft garments
+    /// it handed over, so a material can draw them after the bundle closes.
+    character_body_resources: HeldResources,
     sprite_atlases: BTreeMap<u64, RuntimeSpriteAtlas>,
     sprite_atlas_appearances: BTreeMap<u64, BTreeSet<u64>>,
     sprite_appearance_atlases: BTreeMap<u64, u64>,
@@ -1640,8 +1643,11 @@ pub(crate) struct RuntimeAppearanceData {
     /// Each open character bundle's staged wardrobe piece texture resource
     /// handle (shared across tints of the same piece).
     character_piece_textures: BTreeMap<(u64, usize), u64>,
+    /// Each open character bundle's staged garment texture resource handle,
+    /// by its garments-index position (shared across colours).
+    character_garment_textures: BTreeMap<(u64, usize), u64>,
     /// Built character bodies, by mesh handle.
-    character_bodies: BTreeMap<u64, NativeCharacterBody>,
+    character_bodies: BTreeMap<u64, characters::CharacterBodyState>,
     animation_instances: BTreeMap<u64, AnimationInstance>,
     /// What each animated render node plays, and its pose as the Engine
     /// last evaluated it for every realizer.
@@ -1839,6 +1845,9 @@ struct AnimationInstance {
     morph_weights: Vec<f32>,
     /// The portrait the Engine plays on it (`Characters.SetPortrait`).
     portrait: Option<Box<characters::Portrait>>,
+    /// Where a character body's eyes look, relative to its head, before a
+    /// portrait's eye dart (`Characters.SetGaze`).
+    gaze: parahuman_core::EyeLookState,
 }
 
 #[derive(Clone)]
@@ -2203,6 +2212,7 @@ impl RuntimeAppearanceBridge {
             billboard_resources: HeldResources::default(),
             emitter_resources: HeldResources::default(),
             parts_rig_resources: HeldResources::default(),
+            character_body_resources: HeldResources::default(),
             sprite_atlases: BTreeMap::new(),
             sprite_atlas_appearances: BTreeMap::new(),
             sprite_appearance_atlases: BTreeMap::new(),
@@ -2219,6 +2229,7 @@ impl RuntimeAppearanceBridge {
             character_materials: BTreeMap::new(),
             retired_character_materials: BTreeSet::new(),
             character_piece_textures: BTreeMap::new(),
+            character_garment_textures: BTreeMap::new(),
             character_bodies: BTreeMap::new(),
             animation_instances: BTreeMap::new(),
             poses: Default::default(),
@@ -7233,6 +7244,7 @@ impl RuntimeAppearanceBridge {
                 instance_parameter_sent: None,
                 morph_weights: Vec::new(),
                 portrait: None,
+                gaze: Default::default(),
             },
         );
         Ok(NativeAnimationInstanceHandle { value: handle })
@@ -11335,6 +11347,7 @@ enum Holder {
     Billboard,
     Emitter,
     PartsRig,
+    CharacterBody,
 }
 
 /// The resources each holder of one kind holds.
@@ -11392,6 +11405,7 @@ impl RuntimeAppearanceData {
             Holder::Billboard => &mut self.billboard_resources,
             Holder::Emitter => &mut self.emitter_resources,
             Holder::PartsRig => &mut self.parts_rig_resources,
+            Holder::CharacterBody => &mut self.character_body_resources,
         };
         (held, &mut self.render_resources)
     }
@@ -11503,6 +11517,7 @@ fn resource_live_owner(state: &RuntimeAppearanceState, handle: u64) -> Option<&'
         (&state.billboard_resources, "billboard"),
         (&state.emitter_resources, "particle emitter"),
         (&state.parts_rig_resources, "parts rig"),
+        (&state.character_body_resources, "character body"),
     ]
     .into_iter()
     .find_map(|(holders, owner)| holders.holds(handle).then_some(owner))
@@ -11524,6 +11539,7 @@ fn remove_resource(
             .remove(&animated.asset);
         state.animated_default_materials.remove(&handle);
         state.character_bodies.remove(&handle);
+        state.release_held(Holder::CharacterBody, handle);
     }
     if let Some(shader) = resource.shader() {
         state.projector.resources_mut().shaders.remove(&shader.id);

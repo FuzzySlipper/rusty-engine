@@ -5,7 +5,7 @@ characters](../../docs/parahuman-characters.md): seeded recipes from one
 bundle, each body created with `Characters.CreateBody` at `Low` detail,
 fitted to the rest of the cloak comparison's clip pack (CC0 Quaternius UAL1
 clips on Mixamo joints), associated by joint names, its hips fitted by the
-body's `HipsScale`, and walking.
+body's `HipsScale`, and walking, clothed and with eyes.
 
 `content/` is not committed. The build copies `mage.clips.glb` into it from
 `../csharp-cloak-comparison/content`; copy an Asset Studio
@@ -34,3 +34,12 @@ Live debug commands:
   shows one `Medium` body wearing a tintable 3D beard piece from the bundle
   with `tintHex` applied, standing in the pack's rest, close up.
 - `crowd.speech <level>` sets the portrait's speech level.
+- `crowd.gaze <index> <yaw> <pitch>` turns character `index`'s eyes `yaw`
+  degrees to its left (negative: right) and `pitch` up from its head
+  (`Characters.SetGaze`), clamped to the bundle's eye limits.
+- `crowd.hero <seed> <textureSize> <cloakTexture>` replaces the crowd with
+  one walking `Medium` adventurer wearing the garments-index texture
+  `cloakTexture` (such as `amiga-nordic-fur`) as a soft cloak: the body is
+  built with `SoftSlots = "cloak"`, and once it is posed its cloak is read
+  with `Characters.ReadSoftGarment`, made a `SoftBodies` surface held to the
+  body's joints, and drawn with `Characters.CreateSoftGarmentMaterial`.

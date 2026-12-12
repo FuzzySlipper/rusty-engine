@@ -23,10 +23,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use parahuman_core::{
-    build_character_glb, fit_rest, glb::srgb_to_linear_rgb, skin_texture_key, AssembleOptions,
-    BodySurface, CharacterGlbOptions, CharacterRecipe, FittedRig, Gender, GlbMaterialKind,
-    GlbMaterialSlot, Lod, NpcArchetype, ParahumanBundle, PortraitAnimController, PortraitMood,
-    RgbaTexture, TargetJoint, WardrobePiece, EXPRESSION_NAMES,
+    build_character_glb, fit_rest, glb::srgb_to_linear_rgb, iris_texture_key, skin_texture_key,
+    AssembleOptions, BodySurface, CharacterGlbOptions, CharacterRecipe, EyeGaze, EyeLookState,
+    FittedRig, Gender, GlbMaterialKind, GlbMaterialSlot, Lod, NpcArchetype, ParahumanBundle,
+    PortraitAnimController, PortraitMood, RgbaTexture, TargetJoint, WardrobePiece,
+    EXPRESSION_NAMES,
 };
 use render_model::{
     animation_rig_bind_rest, compose_rig_local_matrix, AnimatedMeshEmbeddedMaterialSlot,
@@ -42,12 +43,16 @@ use super::*;
 /// How many composited skin textures a bundle keeps.
 const KEPT_SKIN_TEXTURES: usize = 64;
 
+/// The side of a composited iris texture, as Asset Studio draws it.
+const IRIS_TEXTURE_SIZE: u32 = 128;
+
 /// How many built bodies a bundle keeps: creating one of them again (a
 /// respawn, a level of detail swapped back) takes it as it is.
 const KEPT_BODIES: usize = 16;
 
 /// Lookup key for a character bundle's shared Engine materials (slot 0 skin
-/// textures and wardrobe pieces, optionally tinted per beard colour).
+/// textures, irises, wardrobe pieces optionally tinted per beard colour, and
+/// garment shells).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum CharacterMaterialKey {
     Skin {
@@ -55,19 +60,86 @@ pub(crate) enum CharacterMaterialKey {
         skin_key: u64,
         nearest: bool,
     },
+    Iris {
+        bundle: u64,
+        iris_key: u64,
+        nearest: bool,
+    },
     Piece {
         bundle: u64,
         index: usize,
         tint_srgb: Option<[u8; 3]>,
+    },
+    /// A garment shell: its garments-index texture (by index) or none, its
+    /// colour, and whether it is plate armour.
+    Garment {
+        bundle: u64,
+        texture: Option<usize>,
+        color_srgb: [u8; 3],
+        nearest: bool,
+        armor: bool,
     },
 }
 
 impl CharacterMaterialKey {
     fn bundle(&self) -> u64 {
         match *self {
-            Self::Skin { bundle, .. } | Self::Piece { bundle, .. } => bundle,
+            Self::Skin { bundle, .. }
+            | Self::Iris { bundle, .. }
+            | Self::Piece { bundle, .. }
+            | Self::Garment { bundle, .. } => bundle,
         }
     }
+}
+
+/// A body's eyes as a gaze turns them: its two eye joints by `ReadJoints`
+/// index, and how a look turns them in their rest frames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CharacterEyes {
+    joints: [u32; 2],
+    gaze: EyeGaze,
+}
+
+impl CharacterEyes {
+    /// The two eye joints turned to `look` (clamped to the bundle's limits),
+    /// over whatever the clips and the product's controls posed them to.
+    pub(crate) fn overrides(&self, look: EyeLookState) -> [JointOverride; 2] {
+        let turns = self.gaze.turns(look);
+        [0, 1].map(|eye| JointOverride {
+            joint: self.joints[eye],
+            space: PoseSpace::Local,
+            additive: true,
+            rotation: Some(turns[eye]),
+            translation: None,
+            scale: None,
+            weight: 1.0,
+        })
+    }
+}
+
+/// A body built into a call, by its mesh: what reading it returns, its eyes
+/// when it has them, the garments it left out for `SoftBodies`, and the
+/// material each would be baked with, on the bundle's garment texture the
+/// body holds.
+#[derive(Clone)]
+pub(crate) struct CharacterBodyState {
+    pub(crate) body: NativeCharacterBody,
+    pub(crate) eyes: Option<CharacterEyes>,
+    soft: Arc<[SoftGarment]>,
+    soft_looks: Vec<NativeMaterialRequest>,
+}
+
+/// A garment a body left out for `SoftBodies`, as `ReadSoftGarment` hands it
+/// over: in the body's model space at its fitted rest, its attachments
+/// indexing joints as `ReadJoints` lists them.
+pub(crate) struct SoftGarment {
+    slot: String,
+    id: String,
+    /// What it draws with, as a baked garment of its kind would.
+    look: GlbMaterialKind,
+    particles: Vec<NativeCharacterSoftParticle>,
+    triangles: Vec<NativeCharacterSoftTriangle>,
+    attachments: Vec<NativeDynamicsSoftBodyJointAttachment>,
 }
 
 /// Decoded clip-pack rest pose (`TargetJoint`s in model space) and its
@@ -258,6 +330,8 @@ struct OpenBundle {
     /// Composited raw RGBA8 skin textures by `skin_texture_key`, oldest first;
     /// shared with the builds running off the call.
     skin_textures: Arc<SkinTextures>,
+    /// Composited raw RGBA8 iris textures by `iris_texture_key`, oldest first.
+    iris_textures: Arc<SkinTextures>,
     /// Bodies built from it, by what they were built from, oldest first.
     bodies: VecDeque<(BodyKey, BuiltBody)>,
 }
@@ -301,6 +375,7 @@ struct BodyOrder {
     name: String,
     bundle: Arc<ParahumanBundle>,
     skin_textures: Arc<SkinTextures>,
+    iris_textures: Arc<SkinTextures>,
     recipe: CharacterRecipe,
     lod: Lod,
     /// The decoded rest pose and `mixamorig:Hips` height of the clip pack.
@@ -319,6 +394,13 @@ struct BuiltBody {
     /// Optional composited raw RGBA8 skin texture for slot 0 (keyed by
     /// `skin_texture_key`, `nearest`).
     skin: Option<(u64, Arc<RgbaTexture>, bool)>,
+    /// The composited raw RGBA8 iris texture for the iris slot (keyed by
+    /// `iris_texture_key`), and whether it samples nearest.
+    iris: (u64, Arc<RgbaTexture>, bool),
+    /// Its eyes, when its bundle maps eye joints.
+    eyes: Option<CharacterEyes>,
+    /// The garments it left out for `SoftBodies`.
+    soft: Arc<[SoftGarment]>,
     /// Material slots reported by [`parahuman_core::build_character_glb`].
     materials: Vec<GlbMaterialSlot>,
     /// Non-fatal warnings surfaced by `parahuman-core` during assembly.
@@ -328,22 +410,19 @@ struct BuiltBody {
     recipe_key: u64,
 }
 
-/// A composited raw RGBA8 skin texture, kept or freshly composited (never PNG-encoded).
-fn skin_texture(
-    bundle: &ParahumanBundle,
+/// A composited raw RGBA8 texture kept under `key`, or freshly composited
+/// by `compose` and kept (never PNG-encoded).
+fn kept_texture(
     kept: &SkinTextures,
-    recipe: &CharacterRecipe,
-    size: u32,
+    key: u64,
+    compose: impl FnOnce() -> parahuman_core::Result<RgbaTexture>,
 ) -> Result<(u64, Arc<RgbaTexture>), CsharpEngineServicesError> {
-    let key = skin_texture_key(recipe, size);
     let lock = || kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((_, texture)) = lock().iter().find(|(kept, _)| *kept == key) {
         return Ok((key, Arc::clone(texture)));
     }
     let texture = Arc::new(
-        bundle
-            .compose_skin(recipe, size)
-            .map_err(|error| character_error("CSHARP_CHARACTERS_SKIN", error.to_string()))?,
+        compose().map_err(|error| character_error("CSHARP_CHARACTERS_SKIN", error.to_string()))?,
     );
     let mut kept = lock();
     if kept.len() == KEPT_SKIN_TEXTURES {
@@ -351,6 +430,29 @@ fn skin_texture(
     }
     kept.push_back((key, Arc::clone(&texture)));
     Ok((key, texture))
+}
+
+/// A composited raw RGBA8 skin texture, kept or freshly composited.
+fn skin_texture(
+    bundle: &ParahumanBundle,
+    kept: &SkinTextures,
+    recipe: &CharacterRecipe,
+    size: u32,
+) -> Result<(u64, Arc<RgbaTexture>), CsharpEngineServicesError> {
+    kept_texture(kept, skin_texture_key(recipe, size), || {
+        bundle.compose_skin(recipe, size)
+    })
+}
+
+/// A composited raw RGBA8 iris texture, kept or freshly composited.
+fn iris_texture(
+    bundle: &ParahumanBundle,
+    kept: &SkinTextures,
+    recipe: &CharacterRecipe,
+) -> Result<(u64, Arc<RgbaTexture>), CsharpEngineServicesError> {
+    kept_texture(kept, iris_texture_key(recipe, IRIS_TEXTURE_SIZE), || {
+        bundle.compose_iris(recipe, IRIS_TEXTURE_SIZE)
+    })
 }
 
 /// Builds the renderer's `AnimationRigSignature` directly from `FittedRig`
@@ -423,6 +525,12 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
     let rig = fit_rest(&mut character.body, &character.skinning, target)
         .map_err(|error| character_error("CSHARP_CHARACTERS_REST", error.to_string()))?;
     rig.repose_worn(&mut character.wardrobe);
+    rig.repose_eyeballs(&mut character.eyes);
+    rig.repose_garments(&mut character.garments);
+    let iris = {
+        let (key, texture) = iris_texture(&order.bundle, &order.iris_textures, &order.recipe)?;
+        (key, texture, order.nearest)
+    };
     let face = character
         .expressions
         .take()
@@ -443,10 +551,12 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
         pieces: &order.bundle.wardrobe_pieces,
         piece_textures: false,
         face: face.as_ref(),
-        eyes: None,
+        eyes: Some(&character.eyes),
+        // The iris, and each garment shell, draw with the bundle's shared
+        // Engine materials (`bind_body`), not textures embedded per body.
         iris_png: None,
         iris_nearest: false,
-        garments: None,
+        garments: Some(&character.garments),
         garment_textures: None,
     });
     let path = format!(
@@ -470,11 +580,102 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
             source_material_slot: slot.slot as u16,
         })
         .collect();
+    let signature = rig_signature(&rig);
+    // Pose controls index joints as `ReadJoints` lists them: the signature's
+    // joints, ordered by name.
+    let read_index = |joint: u16| {
+        let id = &rig.joint_ids[usize::from(joint)];
+        signature
+            .joints
+            .iter()
+            .position(|listed| &listed.id == id)
+            .expect("the signature lists every rig joint") as u32
+    };
+    let eyes = rig
+        .eye_gaze(&order.bundle.bone_map.eye_look_limits_deg)
+        .map(|gaze| CharacterEyes {
+            joints: gaze.joints.map(read_index),
+            gaze,
+        });
+    let mut warnings = character.warnings;
+    for wanted in &order.recipe.soft_slots {
+        let names = |slot: &str, garment: &str, id: &str| {
+            [slot, garment, id]
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(wanted))
+        };
+        let soft = character
+            .garments
+            .soft
+            .iter()
+            .any(|g| names(&g.slot, &g.garment, &g.id));
+        if let Some(baked) = character
+            .garments
+            .rigid
+            .iter()
+            .find(|g| !soft && names(&g.slot, &g.garment, &g.id))
+        {
+            warnings.push(format!(
+                "soft slot `{wanted}`: garment `{}` is not soft-capable and stays baked into the body",
+                baked.id
+            ));
+        }
+    }
+    let soft: Arc<[SoftGarment]> = character
+        .garments
+        .soft
+        .iter()
+        .map(|garment| SoftGarment {
+            slot: garment.slot.clone(),
+            id: garment.id.clone(),
+            look: GlbMaterialKind::Garment {
+                id: garment.id.clone(),
+                slot: garment.slot.clone(),
+                texture_file: garment.texture_file.clone(),
+                nearest: garment.nearest,
+                color_srgb: garment.color_srgb,
+            },
+            particles: (0..garment.positions.len() / 3)
+                .map(|v| NativeCharacterSoftParticle {
+                    position: NativeVec3 {
+                        x: garment.positions[v * 3],
+                        y: garment.positions[v * 3 + 1],
+                        z: garment.positions[v * 3 + 2],
+                    },
+                    uv: NativeVec2 {
+                        x: garment.uvs.get(v * 2).copied().unwrap_or_default(),
+                        y: garment.uvs.get(v * 2 + 1).copied().unwrap_or_default(),
+                    },
+                    pin_weight: garment.pin_weights.get(v).copied().unwrap_or_default(),
+                })
+                .collect(),
+            triangles: garment
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|&[a, b, c]| NativeCharacterSoftTriangle { a, b, c })
+                .collect(),
+            attachments: garment
+                .attachments
+                .iter()
+                .map(|attachment| NativeDynamicsSoftBodyJointAttachment {
+                    particle: attachment.vertex,
+                    joint: read_index(attachment.joint),
+                    offset: NativeVec3 {
+                        x: attachment.joint_offset[0],
+                        y: attachment.joint_offset[1],
+                        z: attachment.joint_offset[2],
+                    },
+                })
+                .collect(),
+        })
+        .collect();
     let resource = CsharpRenderResource::admit_engine_animated_mesh_direct(
         format!("content/{path}"),
         crate::ContentBytes::from(built_glb.bytes),
         &order.name,
-        rig_signature(&rig),
+        signature,
         built_glb.optional_joint_ids,
         embedded_material_slots,
         bounds,
@@ -485,8 +686,11 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
         resource,
         bundle: Arc::clone(&order.bundle),
         skin,
+        iris,
+        eyes,
+        soft,
         materials: built_glb.materials,
-        warnings: character.warnings,
+        warnings,
         height: landmarks.bounds_max[1] - landmarks.bounds_min[1],
         hips_scale: rig.root_height() / pack_hips,
         recipe_key: character.recipe_hash,
@@ -637,6 +841,7 @@ impl RuntimeAppearanceBridge {
             OpenBundle {
                 bundle: Arc::new(bundle),
                 skin_textures: Default::default(),
+                iris_textures: Default::default(),
                 bodies: VecDeque::new(),
             },
         );
@@ -666,6 +871,9 @@ impl RuntimeAppearanceBridge {
         state
             .character_piece_textures
             .retain(|&(b, _), _| b != bundle.value);
+        state
+            .character_garment_textures
+            .retain(|&(b, _), _| b != bundle.value);
         if !retiring.is_empty() {
             state.retired_character_materials.extend(retiring);
         }
@@ -690,6 +898,48 @@ impl RuntimeAppearanceBridge {
             skin_key,
             nearest,
         };
+        let name = format!(
+            "parahuman-skin-{bundle}-{skin_key:016x}-{}",
+            if nearest { "n" } else { "l" }
+        );
+        let path = format!("content/parahuman/bundle-{bundle}/skin/{skin_key:016x}.rgba8");
+        self.raw_texture_material(key, name, path, texture, nearest, 0.8)
+    }
+
+    /// Shared Engine material for a composited raw RGBA8 iris texture, keyed
+    /// by `(bundle, iris_key, nearest)`; glossy, as Asset Studio draws it.
+    fn iris_material(
+        &mut self,
+        bundle: u64,
+        iris_key: u64,
+        texture: &RgbaTexture,
+        nearest: bool,
+    ) -> Result<u64, CsharpEngineServicesError> {
+        let key = CharacterMaterialKey::Iris {
+            bundle,
+            iris_key,
+            nearest,
+        };
+        let name = format!(
+            "parahuman-iris-{bundle}-{iris_key:016x}-{}",
+            if nearest { "n" } else { "l" }
+        );
+        let path = format!("content/parahuman/bundle-{bundle}/iris/{iris_key:016x}.rgba8");
+        self.raw_texture_material(key, name, path, texture, nearest, 0.12)
+    }
+
+    /// The bundle's shared material under `key`, drawing a composited raw
+    /// RGBA8 texture; made on first use.
+    fn raw_texture_material(
+        &mut self,
+        key: CharacterMaterialKey,
+        name: String,
+        path: String,
+        texture: &RgbaTexture,
+        nearest: bool,
+        roughness: f32,
+    ) -> Result<u64, CsharpEngineServicesError> {
+        let bundle = key.bundle();
         let bundle_open = self.characters.bundles.contains_key(&bundle);
         if bundle_open {
             if let Some(&material) = self.staged_ref()?.state.character_materials.get(&key) {
@@ -699,20 +949,16 @@ impl RuntimeAppearanceBridge {
         if texture.width == 0 || texture.height == 0 {
             return Err(character_error(
                 "CSHARP_CHARACTERS_SKIN",
-                "skin texture must have nonzero width and height",
+                "a composited texture must have nonzero width and height",
             ));
         }
-        let name = format!(
-            "parahuman-skin-{bundle}-{skin_key:016x}-{}",
-            if nearest { "n" } else { "l" }
-        );
         let filter = if nearest {
             NativeTextureFilter::Nearest
         } else {
             NativeTextureFilter::Linear
         };
         let resource = CsharpRenderResource::admit_engine_texture(
-            format!("content/parahuman/bundle-{bundle}/skin/{skin_key:016x}.rgba8"),
+            path,
             crate::ContentBytes::from(texture.rgba.clone()),
             &name,
             [texture.width, texture.height],
@@ -729,7 +975,7 @@ impl RuntimeAppearanceBridge {
             a: 1.0,
         };
         let built = self.build_material(default_material_request(
-            white, tex_handle, white, 0.8, 0.0, false,
+            white, tex_handle, white, roughness, 0.0, false,
         ))?;
         let material = self.install_material(built).value;
         let state = &mut self.staged_mut()?.state;
@@ -862,6 +1108,176 @@ impl RuntimeAppearanceBridge {
         Ok(material)
     }
 
+    /// Shared Engine material `bundle` draws a garment shell with, as
+    /// [`Self::garment_request`] describes it. Made on first use.
+    fn garment_material(
+        &mut self,
+        bundle: u64,
+        source: &ParahumanBundle,
+        kind: &GlbMaterialKind,
+    ) -> Result<u64, CsharpEngineServicesError> {
+        let GlbMaterialKind::Garment {
+            slot,
+            color_srgb,
+            nearest,
+            ..
+        } = kind
+        else {
+            unreachable!("only garment slots draw with garment materials");
+        };
+        let key = CharacterMaterialKey::Garment {
+            bundle,
+            texture: self.garment_texture_index(source, kind),
+            color_srgb: *color_srgb,
+            nearest: *nearest,
+            armor: slot == "armor",
+        };
+        let bundle_open = self.characters.bundles.contains_key(&bundle);
+        if bundle_open {
+            if let Some(&material) = self.staged_ref()?.state.character_materials.get(&key) {
+                return Ok(material);
+            }
+        }
+        let request = self.garment_request(bundle, source, kind)?;
+        let built = self.build_material(request)?;
+        let material = self.install_material(built).value;
+        let state = &mut self.staged_mut()?.state;
+        if bundle_open {
+            state.character_materials.insert(key, material);
+        } else {
+            state.retired_character_materials.insert(material);
+        }
+        Ok(material)
+    }
+
+    /// The garments-index texture a garment names, warning when the index
+    /// lacks its file.
+    fn garment_texture_index(
+        &mut self,
+        source: &ParahumanBundle,
+        kind: &GlbMaterialKind,
+    ) -> Option<usize> {
+        let GlbMaterialKind::Garment {
+            id,
+            slot,
+            texture_file,
+            ..
+        } = kind
+        else {
+            return None;
+        };
+        let file = texture_file.as_deref()?;
+        let index = source
+            .garments
+            .textures
+            .iter()
+            .position(|entry| entry.file == file);
+        if index.is_none() {
+            self.report_character_warning(format!(
+                "garment `{slot}/{id}` texture `{file}` is not in the bundle's garments index; it draws in its colour"
+            ));
+        }
+        index
+    }
+
+    /// The material a garment shell draws with: its garments-index texture
+    /// (one GPU texture per file and bundle, shared across colours) or its
+    /// colour alone, rough two-sided cloth or metallic plate as
+    /// `parahuman-core`'s GLB writes it.
+    fn garment_request(
+        &mut self,
+        bundle: u64,
+        source: &ParahumanBundle,
+        kind: &GlbMaterialKind,
+    ) -> Result<NativeMaterialRequest, CsharpEngineServicesError> {
+        let GlbMaterialKind::Garment {
+            slot,
+            nearest,
+            color_srgb,
+            ..
+        } = kind
+        else {
+            unreachable!("only garment slots draw with garment materials");
+        };
+        let texture = match self.garment_texture_index(source, kind) {
+            Some(index) => self.garment_texture(bundle, source, index, *nearest)?,
+            None => 0,
+        };
+        let armor = slot == "armor";
+        let [r, g, b] = srgb_to_linear_rgb(*color_srgb);
+        let white = NativeColor {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        let (roughness, metalness) = if armor { (0.35, 0.65) } else { (0.85, 0.0) };
+        Ok(default_material_request(
+            NativeColor { r, g, b, a: 1.0 },
+            texture,
+            white,
+            roughness,
+            metalness,
+            !armor,
+        ))
+    }
+
+    /// The bundle's texture for garments-index entry `index`, admitted once
+    /// per open bundle.
+    fn garment_texture(
+        &mut self,
+        bundle: u64,
+        source: &ParahumanBundle,
+        index: usize,
+        nearest: bool,
+    ) -> Result<u64, CsharpEngineServicesError> {
+        let bundle_open = self.characters.bundles.contains_key(&bundle);
+        if bundle_open {
+            let staged = self.staged_ref()?;
+            if let Some(&handle) = staged
+                .state
+                .character_garment_textures
+                .get(&(bundle, index))
+            {
+                if staged.state.render_resources.get(handle).is_some() {
+                    return Ok(handle);
+                }
+            }
+        }
+        let file = &source.garments.textures[index].file;
+        let bytes = source.garment_texture_bytes(file).unwrap_or_default();
+        let dimensions = render_model::encoded_image_dimensions(TextureEncoding::PngRgba8, bytes)
+            .unwrap_or_else(|error| {
+                self.report_character_warning(format!(
+                    "garment texture `{file}` header unreadable: {error}"
+                ));
+                [0, 0]
+            });
+        let filter = if nearest {
+            NativeTextureFilter::NearestMipmapped
+        } else {
+            NativeTextureFilter::Linear
+        };
+        let resource = CsharpRenderResource::admit_engine_texture(
+            format!("content/parahuman/bundle-{bundle}/garments/{file}"),
+            crate::ContentBytes::from(bytes),
+            &format!("parahuman-garment-{bundle}-{index}"),
+            dimensions,
+            TextureEncoding::PngRgba8,
+            filter,
+            NativeTextureWrap::Clamp,
+            NativeTextureColorSpace::Srgb,
+        );
+        let handle = self.staged_mut()?.state.render_resources.stage(resource)?;
+        if bundle_open {
+            self.staged_mut()?
+                .state
+                .character_garment_textures
+                .insert((bundle, index), handle);
+        }
+        Ok(handle)
+    }
+
     fn character_bundle(
         &mut self,
         bundle: NativeCharacterBundleHandle,
@@ -967,12 +1383,27 @@ impl RuntimeAppearanceBridge {
         let recipe_bytes = unsafe {
             borrowed_slice(request.recipe.bytes, request.recipe.len, "character recipe")?
         };
-        let recipe = CharacterRecipe::from_bytes(recipe_bytes).map_err(|error| {
+        let mut recipe = CharacterRecipe::from_bytes(recipe_bytes).map_err(|error| {
             character_error(
                 "CSHARP_CHARACTERS_RECIPE",
                 format!("the recipe is not a parahuman/1 recipe: {error}"),
             )
         })?;
+        // SAFETY: the borrowed slots are read before the direct call returns.
+        let soft_slots = unsafe {
+            borrowed_utf8(
+                request.soft_slots.bytes,
+                request.soft_slots.len,
+                "character soft slots",
+            )?
+        };
+        // The body's soft slots are its recipe's: they are part of what it
+        // is built from, and of its key.
+        for slot in soft_slots.split(',').map(str::trim) {
+            if !slot.is_empty() && !recipe.soft_slots.iter().any(|kept| kept == slot) {
+                recipe.soft_slots.push(slot.to_owned());
+            }
+        }
         let lod = match request.lod {
             NativeCharacterLod::Low => Lod::Low,
             NativeCharacterLod::Medium => Lod::Medium,
@@ -1000,6 +1431,7 @@ impl RuntimeAppearanceBridge {
             name,
             bundle: Arc::clone(&open.bundle),
             skin_textures: Arc::clone(&open.skin_textures),
+            iris_textures: Arc::clone(&open.iris_textures),
             recipe,
             lod,
             rest,
@@ -1081,6 +1513,7 @@ impl RuntimeAppearanceBridge {
             height: 0.0,
             hips_scale: 0.0,
             recipe_key,
+            soft_garments: 0,
         })
     }
 
@@ -1179,8 +1612,8 @@ impl RuntimeAppearanceBridge {
         mesh: NativeRenderResourceHandle,
     ) -> Result<NativeCharacterBody, CsharpEngineServicesError> {
         let state = self.staged_ref().map_or(&self.state, |call| &call.state);
-        if let Some(body) = state.character_bodies.get(&mesh.value) {
-            return Ok(*body);
+        if let Some(kept) = state.character_bodies.get(&mesh.value) {
+            return Ok(kept.body);
         }
         if state.render_resources.is_preparing(mesh.value) {
             let recipe_key = self
@@ -1194,6 +1627,7 @@ impl RuntimeAppearanceBridge {
                 height: 0.0,
                 hips_scale: 0.0,
                 recipe_key,
+                soft_garments: 0,
             });
         }
         state.render_resources.resource(mesh.value)?;
@@ -1233,11 +1667,29 @@ impl RuntimeAppearanceBridge {
             height: body.height,
             hips_scale: body.hips_scale,
             recipe_key: body.recipe_key,
+            soft_garments: body.soft.len() as u32,
         };
-        self.staged_mut()?
-            .state
-            .character_bodies
-            .insert(mesh.value, built);
+        let soft_looks = body
+            .soft
+            .iter()
+            .map(|garment| self.garment_request(bundle, &body.bundle, &garment.look))
+            .collect::<Result<Vec<_>, _>>()?;
+        let held: BTreeSet<u64> = soft_looks
+            .iter()
+            .map(|look| look.texture.value)
+            .filter(|&texture| texture != 0)
+            .collect();
+        let state = &mut self.staged_mut()?.state;
+        state.set_held(Holder::CharacterBody, mesh.value, held);
+        state.character_bodies.insert(
+            mesh.value,
+            CharacterBodyState {
+                body: built,
+                eyes: body.eyes,
+                soft: Arc::clone(&body.soft),
+                soft_looks,
+            },
+        );
         let mut defaults = Vec::with_capacity(body.materials.len());
         for slot in &body.materials {
             let slot_index = u16::try_from(slot.slot).expect("a body has few material slots");
@@ -1257,10 +1709,17 @@ impl RuntimeAppearanceBridge {
                     )?;
                     defaults.push((slot_index, material));
                 }
-                GlbMaterialKind::Mouth
-                | GlbMaterialKind::EyeSclera
-                | GlbMaterialKind::EyeIris
-                | GlbMaterialKind::Garment { .. } => {}
+                GlbMaterialKind::EyeIris => {
+                    let (iris_key, iris, nearest) = &body.iris;
+                    let material = self.iris_material(bundle, *iris_key, iris, *nearest)?;
+                    defaults.push((slot_index, material));
+                }
+                kind @ GlbMaterialKind::Garment { .. } => {
+                    let material = self.garment_material(bundle, &body.bundle, kind)?;
+                    defaults.push((slot_index, material));
+                }
+                // Untextured: they draw with the colours the GLB gives them.
+                GlbMaterialKind::Mouth | GlbMaterialKind::EyeSclera => {}
             }
         }
         if !defaults.is_empty() {
@@ -1370,8 +1829,9 @@ unsafe extern "C" fn read_body(
 }
 
 /// A portrait the Engine plays on an animation instance: parahuman's
-/// portrait controller, played on unscaled host time, and where its eight
-/// expressions fall among the instance's morph weights.
+/// portrait controller, played on unscaled host time, where its eight
+/// expressions fall among the instance's morph weights, and where its eyes
+/// dart.
 #[derive(Clone)]
 pub(crate) struct Portrait {
     controller: PortraitAnimController,
@@ -1379,12 +1839,21 @@ pub(crate) struct Portrait {
     places: [Option<usize>; 8],
     /// Its expressions' weights there.
     weights: [f32; 8],
+    /// Where its eyes dart, relative to the head.
+    look: EyeLookState,
 }
 
 impl Portrait {
     /// Plays on by `elapsed` host seconds.
     pub(crate) fn play(&mut self, elapsed: f64) {
-        self.weights = self.controller.tick(elapsed as f32).weights;
+        let frame = self.controller.tick(elapsed as f32);
+        self.weights = frame.weights;
+        self.look = frame.eye_look;
+    }
+
+    /// Where its eyes dart, relative to the head.
+    pub(crate) fn look(&self) -> EyeLookState {
+        self.look
     }
 
     /// Its expressions' weights in place of `weights`' own.
@@ -1432,12 +1901,16 @@ impl RuntimeAppearanceBridge {
                     ));
                 }
                 let mut controller = PortraitAnimController::new(handle);
-                // Gaze waits on eyes in the bundle.
-                controller.eye_dart = false;
+                // Its eyes dart on the body's eye joints, when it has them.
+                controller.eye_dart = state
+                    .character_bodies
+                    .get(&resource)
+                    .is_some_and(|kept| kept.eyes.is_some());
                 Some(Box::new(Portrait {
                     controller,
                     places,
                     weights: [0.0; 8],
+                    look: EyeLookState::default(),
                 }))
             }
         };
@@ -1497,6 +1970,173 @@ impl RuntimeAppearanceBridge {
     }
 }
 
+impl RuntimeAppearanceBridge {
+    /// Where an instance's eyes look, relative to its head.
+    fn set_character_gaze(
+        &mut self,
+        request: &NativeCharacterGazeRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let (yaw_deg, pitch_deg) = (request.yaw_degrees, request.pitch_degrees);
+        // A snapshot cannot carry a NaN turn.
+        if !yaw_deg.is_finite() || !pitch_deg.is_finite() {
+            return Err(character_error(
+                "CSHARP_CHARACTERS_GAZE",
+                "a gaze is a finite yaw and pitch",
+            ));
+        }
+        let state = &mut *self.staged_mut()?.state;
+        let instance = state
+            .animation_instances
+            .get_mut(&request.instance.value)
+            .ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_ANIMATION_INSTANCE",
+                    "animation instance is not live",
+                )
+            })?;
+        let has_eyes = state
+            .animated_appearances
+            .get(&instance.appearance)
+            .and_then(|resource| state.character_bodies.get(resource))
+            .is_some_and(|kept| kept.eyes.is_some());
+        if !has_eyes {
+            return Err(character_error(
+                "CSHARP_CHARACTERS_GAZE",
+                "the instance's mesh is not a character body with eyes",
+            ));
+        }
+        instance.gaze = EyeLookState { yaw_deg, pitch_deg };
+        Ok(())
+    }
+
+    /// One of a ready body's soft garments, borrowed until the next call.
+    fn read_character_soft_garment(
+        &mut self,
+        request: &NativeCharacterSoftGarmentRequest,
+    ) -> Result<NativeCharacterSoftGarmentResult, CsharpEngineServicesError> {
+        let state = self.staged_ref().map_or(&self.state, |call| &call.state);
+        let soft = match state.character_bodies.get(&request.body.value) {
+            Some(kept) => Arc::clone(&kept.soft),
+            None => {
+                self.read_character_body(request.body)?;
+                return Err(character_error(
+                    "CSHARP_CHARACTERS_BODY_PREPARING",
+                    "the body is not built yet",
+                ));
+            }
+        };
+        let garment = soft.get(request.index as usize).ok_or_else(|| {
+            character_error(
+                "CSHARP_CHARACTERS_SOFT_GARMENT",
+                format!(
+                    "soft garment {} of a body with {}",
+                    request.index,
+                    soft.len()
+                ),
+            )
+        })?;
+        let utf8 = |text: &str| NativeUtf8Slice {
+            bytes: text.as_ptr(),
+            len: text.len(),
+        };
+        let result = NativeCharacterSoftGarmentResult {
+            slot: utf8(&garment.slot),
+            id: utf8(&garment.id),
+            particles: garment.particles.as_ptr(),
+            particles_len: garment.particles.len(),
+            triangles: garment.triangles.as_ptr(),
+            triangles_len: garment.triangles.len(),
+            attachments: garment.attachments.as_ptr(),
+            attachments_len: garment.attachments.len(),
+        };
+        // The body's garments outlive its mesh's release until the next call.
+        self.borrowed.hold(soft);
+        Ok(result)
+    }
+
+    /// A material of the caller's drawing one of a ready body's soft
+    /// garments as the body would bake it, on the bundle's garment texture,
+    /// which the body holds until it is released.
+    fn create_character_soft_garment_material(
+        &mut self,
+        request: &NativeCharacterSoftGarmentRequest,
+    ) -> Result<NativeMaterialHandle, CsharpEngineServicesError> {
+        let state = &self.staged_ref()?.state;
+        let (look, count) = match state.character_bodies.get(&request.body.value) {
+            Some(kept) => (
+                kept.soft_looks.get(request.index as usize).copied(),
+                kept.soft_looks.len(),
+            ),
+            None => {
+                self.read_character_body(request.body)?;
+                return Err(character_error(
+                    "CSHARP_CHARACTERS_BODY_PREPARING",
+                    "the body is not built yet",
+                ));
+            }
+        };
+        let look = look.ok_or_else(|| {
+            character_error(
+                "CSHARP_CHARACTERS_SOFT_GARMENT",
+                format!("soft garment {} of a body with {count}", request.index),
+            )
+        })?;
+        let built = self.build_material(look)?;
+        Ok(self.install_material(built))
+    }
+}
+
+unsafe extern "C" fn set_gaze(
+    context: *mut c_void,
+    request: *const NativeCharacterGazeRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if request.is_null() {
+            return 0;
+        }
+        animation_void(context, |bridge| {
+            bridge.set_character_gaze(unsafe { &*request })
+        })
+    })
+}
+
+unsafe extern "C" fn read_soft_garment(
+    context: *mut c_void,
+    request: *const NativeCharacterSoftGarmentRequest,
+    result: *mut NativeCharacterSoftGarmentResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if request.is_null() {
+            return 0;
+        }
+        // SAFETY: the request is read before the direct call returns.
+        let request = unsafe { *request };
+        respond(context, result, |bridge| {
+            bridge.read_character_soft_garment(&request)
+        })
+    })
+}
+
+unsafe extern "C" fn create_soft_garment_material(
+    context: *mut c_void,
+    request: *const NativeCharacterSoftGarmentRequest,
+    result: *mut NativeMaterialHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if request.is_null() {
+            return 0;
+        }
+        // SAFETY: the request is read before the direct call returns.
+        let request = unsafe { *request };
+        respond(context, result, |bridge| {
+            bridge.create_character_soft_garment_material(&request)
+        })
+    })
+}
+
 unsafe extern "C" fn set_portrait(
     context: *mut c_void,
     request: *const NativeCharacterPortraitRequest,
@@ -1532,6 +2172,11 @@ pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeCharactersApi {
         read_body,
         set_portrait,
         clear_portrait,
+        set_gaze,
+        read_soft_garment,
+        create_soft_garment_material,
+        // The caller's soft garment materials are materials as any other.
+        destroy_soft_garment_material: destroy_material,
     }
 }
 
@@ -1657,6 +2302,7 @@ pub(super) mod tests {
             skin_texture_size: 0,
             nearest: false,
             deferred: false,
+            soft_slots: utf8(""),
         }
     }
 
@@ -2219,7 +2865,7 @@ pub(super) mod tests {
             .unwrap();
         let shown = appearance(&mut bridge, created.mesh);
         let mats = bound(&bridge, shown);
-        assert_eq!(mats.len(), 2);
+        assert_eq!(mats.len(), 3, "boots, hair and iris");
         let state = &bridge.staged_ref().unwrap().state;
         let encodings: Vec<(TextureEncoding, u32, u32)> = mats
             .iter()
@@ -2256,6 +2902,7 @@ pub(super) mod tests {
 
         let mut r1 = CharacterRecipe::from_bytes(&recipe(&mut bridge, bundle)).unwrap();
         r1.wardrobe = BTreeMap::from([("beard".to_owned(), "box".to_owned())]);
+        r1.garment_textures.clear();
         r1.face_layers.facial_hair_color = "#8a502b".to_owned();
         let mut r2 = r1.clone();
         r2.face_layers.facial_hair_color = "#231b18".to_owned();
@@ -2276,9 +2923,10 @@ pub(super) mod tests {
         let a2 = appearance(&mut bridge, b2.mesh);
         let m1 = bound(&bridge, a1);
         let m2 = bound(&bridge, a2);
-        // Each appearance binds slot 0 (raw RGBA8 skin) + slot 1 (tinted beard).
-        assert_eq!(m1.len(), 2);
-        assert_eq!(m2.len(), 2);
+        // Each appearance binds slot 0 (raw RGBA8 skin), the tinted beard and
+        // the iris.
+        assert_eq!(m1.len(), 3);
+        assert_eq!(m2.len(), 3);
         // Distinct beard tints produce distinct materials, sharing ONE beard texture resource.
         assert_ne!(m1, m2);
         let state = &bridge.staged_ref().unwrap().state;
@@ -2300,12 +2948,14 @@ pub(super) mod tests {
                     .is_some_and(|p| p.encoding == TextureEncoding::RawRgba8)
             })
             .count();
-        assert_eq!(raw_skins, 1, "slot 0 skin uses RawRgba8");
+        assert_eq!(raw_skins, 2, "the skin and the iris use RawRgba8");
     }
 
-    /// The generated recipe wearing the synthetic boots and hair.
+    /// The generated recipe wearing the synthetic boots and hair, and no
+    /// garments.
     fn shod(bridge: &mut RuntimeAppearanceBridge, bundle: NativeCharacterBundleHandle) -> Vec<u8> {
         let mut recipe = CharacterRecipe::from_bytes(&recipe(bridge, bundle)).unwrap();
+        recipe.garment_textures.clear();
         recipe.wardrobe = BTreeMap::from([
             ("boots".to_owned(), "box".to_owned()),
             ("hair".to_owned(), "box".to_owned()),
@@ -2366,7 +3016,7 @@ pub(super) mod tests {
         let shown = appearance(&mut bridge, first.mesh);
         let also = appearance(&mut bridge, second.mesh);
         let pieces = bound(&bridge, shown);
-        assert_eq!(pieces.len(), 2, "boots and hair");
+        assert_eq!(pieces.len(), 3, "boots, hair and iris");
         assert_eq!(pieces, bound(&bridge, also));
         let state = &bridge.staged_ref().unwrap().state;
         let textures: Vec<u64> = pieces
@@ -2375,8 +3025,8 @@ pub(super) mod tests {
             .collect();
         assert_eq!(
             textures.len(),
-            2,
-            "one texture per piece, shared by the bodies"
+            3,
+            "one texture per piece and one iris, shared by the bodies"
         );
 
         // A product binding in the skin slot leaves the pieces' defaults.
@@ -2431,8 +3081,8 @@ pub(super) mod tests {
         let late_deferred = appearance(&mut bridge, deferred.mesh);
         assert_eq!(
             bound(&bridge, late_deferred).len(),
-            3,
-            "deferred body finishing after CloseBundle still binds skin + boots + hair"
+            4,
+            "deferred body finishing after CloseBundle still binds skin + boots + hair + iris"
         );
 
         // Disposing appearances alone keeps retired materials alive for live bodies.
@@ -2657,6 +3307,313 @@ pub(super) mod tests {
             })
             .unwrap_err();
         assert_eq!(refused.code(), "CSHARP_CHARACTERS_PORTRAIT");
+    }
+
+    /// The joint overrides the last call sent with its pose.
+    fn sent_overrides(call: &RuntimeAppearanceCall) -> Option<Vec<JointOverride>> {
+        call.render_ops().into_iter().find_map(|op| match op {
+            render_model::RenderDiff::SetAnimatedMeshPose { pose, .. } => Some(pose.overrides),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_body_draws_its_eyes_and_garments_on_shared_materials_and_its_eyes_turn_within_limits() {
+        let mut bridge = bridge("");
+        let mut world = render_presentation::PresentationWorld::default();
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        // The generated guard wears the synthetic tunic.
+        let recipe = recipe(&mut bridge, bundle);
+        assert!(CharacterRecipe::from_bytes(&recipe)
+            .unwrap()
+            .garment_textures
+            .contains_key("top"));
+        let low = |recipe: &[u8]| NativeCharacterBodyRequest {
+            lod: NativeCharacterLod::Low,
+            ..body(bundle, recipe, pack)
+        };
+        let created = bridge.create_character_body(low(&recipe)).unwrap();
+        let mut darker = CharacterRecipe::from_bytes(&recipe).unwrap();
+        darker
+            .params
+            .insert("style.skinTone".to_owned(), serde_json::json!("#5a3824"));
+        let darker = serde_json::to_vec(&darker).unwrap();
+        let other = bridge.create_character_body(low(&darker)).unwrap();
+        assert_ne!(created.mesh, other.mesh);
+
+        // A Low body carries its eyeballs and its rigid tunic: the iris and
+        // the tunic draw with the bundle's materials, shared by both bodies.
+        let shown = appearance(&mut bridge, created.mesh);
+        let also = appearance(&mut bridge, other.mesh);
+        let materials = bound(&bridge, shown);
+        assert_eq!(materials, bound(&bridge, also));
+        let state = &bridge.staged_ref().unwrap().state;
+        let kinds: Vec<CharacterMaterialKey> = materials
+            .iter()
+            .map(|material| {
+                *state
+                    .character_materials
+                    .iter()
+                    .find(|(_, made)| *made == material)
+                    .expect("a bundle material")
+                    .0
+            })
+            .collect();
+        assert!(
+            kinds
+                .iter()
+                .any(|kind| matches!(kind, CharacterMaterialKey::Iris { .. })),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds.iter().any(|kind| matches!(
+                kind,
+                CharacterMaterialKey::Garment {
+                    texture: Some(_),
+                    armor: false,
+                    ..
+                }
+            )),
+            "{kinds:?}"
+        );
+        let textures: Vec<(TextureEncoding, u32, u32)> = materials
+            .iter()
+            .flat_map(|material| state.material_resources.get(*material).unwrap().clone())
+            .map(|texture| {
+                let texture = state
+                    .render_resources
+                    .get(texture)
+                    .unwrap()
+                    .texture()
+                    .unwrap();
+                (
+                    texture.payload.as_ref().unwrap().encoding,
+                    texture.width,
+                    texture.height,
+                )
+            })
+            .collect();
+        assert!(
+            textures.contains(&(
+                TextureEncoding::RawRgba8,
+                IRIS_TEXTURE_SIZE,
+                IRIS_TEXTURE_SIZE
+            )),
+            "{textures:?}"
+        );
+        assert!(
+            textures.contains(&(TextureEncoding::PngRgba8, 2, 2)),
+            "the tunic's garment texture: {textures:?}"
+        );
+        assert_eq!(state.character_garment_textures.len(), 1);
+
+        // A gaze turns the two eye joints, as `ReadJoints` lists them, held
+        // within the bundle's limits.
+        let joints = bridge.read_animation_joints(created.mesh).unwrap();
+        // SAFETY: the result borrows bridge storage until the next call.
+        let ids: Vec<String> =
+            unsafe { std::slice::from_raw_parts(joints.joints, joints.joints_len) }
+                .iter()
+                .map(|joint| {
+                    let id = unsafe { std::slice::from_raw_parts(joint.id.bytes, joint.id.len) };
+                    String::from_utf8(id.to_vec()).unwrap()
+                })
+                .collect();
+        let instance = bridge
+            .create_animation_instance(NativeAnimationInstanceRequest {
+                appearance: shown,
+                object_id: 7,
+            })
+            .unwrap();
+        let fact = super::super::tests::appearance_fact(shown);
+        unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
+        let gaze = |yaw_degrees: f32, pitch_degrees: f32| NativeCharacterGazeRequest {
+            instance,
+            yaw_degrees,
+            pitch_degrees,
+        };
+        let mut look = |bridge: &mut RuntimeAppearanceBridge, yaw_deg: f32| {
+            bridge.set_character_gaze(&gaze(yaw_deg, 0.0)).unwrap();
+            let call = bridge.take_staged_call();
+            let overrides = sent_overrides(&call);
+            super::super::animation_pose::settle_call_posed(bridge, call, &mut world, 0.0);
+            bridge.begin_call();
+            overrides
+        };
+        let turned = look(&mut bridge, 20.0).expect("the gaze is sent");
+        let eyes: Vec<&str> = turned
+            .iter()
+            .map(|turn| ids[turn.joint as usize].as_str())
+            .collect();
+        assert_eq!(eyes, ["mixamorig:LeftEye", "mixamorig:RightEye"]);
+        assert!(turned
+            .iter()
+            .all(|turn| turn.space == PoseSpace::Local && turn.additive && turn.weight == 1.0));
+        let limit = look(&mut bridge, 26.0).unwrap();
+        assert_ne!(turned, limit);
+        assert_eq!(
+            look(&mut bridge, 90.0),
+            None,
+            "held at the limit: unchanged"
+        );
+        assert_eq!(look(&mut bridge, 0.0), Some(Vec::new()), "ahead: no turn");
+        let refused = bridge.set_character_gaze(&gaze(f32::NAN, 0.0)).unwrap_err();
+        assert_eq!(refused.code(), "CSHARP_CHARACTERS_GAZE");
+    }
+
+    #[test]
+    fn a_soft_slot_leaves_its_garment_out_of_the_body_for_soft_bodies() {
+        let mut bridge = bridge("");
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let mut cloaked = CharacterRecipe::from_bytes(&recipe(&mut bridge, bundle)).unwrap();
+        cloaked
+            .garment_textures
+            .insert("cloak".to_owned(), "synth-cloak".to_owned());
+        let cloaked = serde_json::to_vec(&cloaked).unwrap();
+        let slots = |slots: &'static str| NativeCharacterBodyRequest {
+            soft_slots: utf8(slots),
+            ..body(bundle, &cloaked, pack)
+        };
+        // The garments the body its bundle built last drew.
+        let garments = |bridge: &RuntimeAppearanceBridge| {
+            let open = &bridge.characters.bundles[&bundle.value];
+            open.bodies
+                .back()
+                .unwrap()
+                .1
+                .materials
+                .iter()
+                .filter(|slot| matches!(slot.kind, GlbMaterialKind::Garment { .. }))
+                .map(|slot| slot.name.clone())
+                .collect::<Vec<_>>()
+        };
+
+        // Rigid by default: the cloak is baked into the body.
+        let rigid = bridge.create_character_body(slots("")).unwrap();
+        assert_eq!(rigid.soft_garments, 0);
+        assert!(garments(&bridge).contains(&"garment/cloak".to_owned()));
+
+        // Opted in, the cloak is left out and handed over; the tunic stays.
+        let soft = bridge.create_character_body(slots(" cloak ,")).unwrap();
+        assert_ne!(
+            soft.mesh, rigid.mesh,
+            "soft slots are part of the body's key"
+        );
+        assert_eq!(soft.soft_garments, 1);
+        assert_eq!(garments(&bridge), ["garment/tunic"]);
+        let joints = bridge.read_animation_joints(soft.mesh).unwrap();
+        // SAFETY: the result borrows bridge storage until the next call.
+        let ids: Vec<String> =
+            unsafe { std::slice::from_raw_parts(joints.joints, joints.joints_len) }
+                .iter()
+                .map(|joint| {
+                    let id = unsafe { std::slice::from_raw_parts(joint.id.bytes, joint.id.len) };
+                    String::from_utf8(id.to_vec()).unwrap()
+                })
+                .collect();
+        let read = bridge
+            .read_character_soft_garment(&NativeCharacterSoftGarmentRequest {
+                body: soft.mesh,
+                index: 0,
+            })
+            .unwrap();
+        // SAFETY: the result borrows bridge storage until the next call.
+        let (slot, particles, triangles, attachments) = unsafe {
+            (
+                std::str::from_utf8(std::slice::from_raw_parts(read.slot.bytes, read.slot.len))
+                    .unwrap()
+                    .to_owned(),
+                std::slice::from_raw_parts(read.particles, read.particles_len).to_vec(),
+                std::slice::from_raw_parts(read.triangles, read.triangles_len).to_vec(),
+                std::slice::from_raw_parts(read.attachments, read.attachments_len).to_vec(),
+            )
+        };
+        assert_eq!(slot, "cloak");
+        assert_eq!(particles.len(), 4);
+        assert_eq!(triangles.len(), 2);
+        assert!(triangles.iter().all(|t| [t.a, t.b, t.c]
+            .iter()
+            .all(|&i| (i as usize) < particles.len())));
+        // The synthetic cloak pins its top edge to the upper spine, its hem
+        // to the hips: each attachment names that joint as `ReadJoints` does,
+        // offset from it in its frame.
+        assert!(!attachments.is_empty());
+        for attachment in &attachments {
+            let joint = ids[attachment.joint as usize].as_str();
+            assert!(
+                ["mixamorig:Spine2", "mixamorig:Spine"].contains(&joint),
+                "{joint}"
+            );
+            assert!(particles[attachment.particle as usize].pin_weight > 0.01);
+        }
+
+        let past = bridge
+            .read_character_soft_garment(&NativeCharacterSoftGarmentRequest {
+                body: soft.mesh,
+                index: 1,
+            })
+            .unwrap_err();
+        assert_eq!(past.code(), "CSHARP_CHARACTERS_SOFT_GARMENT");
+
+        // The cloak's material is the caller's, drawing the bundle's cloak
+        // texture as the rigid body bakes it; the body holds the texture.
+        let material = bridge
+            .create_character_soft_garment_material(&NativeCharacterSoftGarmentRequest {
+                body: soft.mesh,
+                index: 0,
+            })
+            .unwrap();
+        let state = &bridge.staged_ref().unwrap().state;
+        let held = state.material_resources.0[&material.value].clone();
+        assert_eq!(held.len(), 1, "the cloak's texture");
+        let texture = *held.first().unwrap();
+        assert!(state
+            .character_garment_textures
+            .values()
+            .any(|&shared| shared == texture));
+        let baked = state.animated_default_materials[&rigid.mesh.value]
+            .iter()
+            .any(|&(_, baked)| state.material_resources.0[&baked].contains(&texture));
+        assert!(baked, "the rigid body bakes its cloak on the same texture");
+        let past = bridge
+            .create_character_soft_garment_material(&NativeCharacterSoftGarmentRequest {
+                body: soft.mesh,
+                index: 1,
+            })
+            .unwrap_err();
+        assert_eq!(past.code(), "CSHARP_CHARACTERS_SOFT_GARMENT");
+
+        // A body made after the bundle closes still has the texture.
+        let alive = |bridge: &RuntimeAppearanceBridge| {
+            bridge
+                .staged_ref()
+                .unwrap()
+                .state
+                .render_resources
+                .get(texture)
+                .is_some()
+        };
+        bridge.close_character_bundle(bundle).unwrap();
+        bridge.destroy_resource(rigid.mesh).unwrap();
+        bridge.destroy_material(material).unwrap();
+        assert!(alive(&bridge), "the soft body holds its garment's texture");
+        let after = bridge
+            .create_character_soft_garment_material(&NativeCharacterSoftGarmentRequest {
+                body: soft.mesh,
+                index: 0,
+            })
+            .unwrap();
+        bridge.destroy_resource(soft.mesh).unwrap();
+        assert!(alive(&bridge), "the caller's material holds it too");
+        bridge.destroy_material(after).unwrap();
+        // Released with the call that lets go of its last holder.
+        let call = bridge.take_staged_call();
+        assert!(
+            call.state.render_resources.get(texture).is_none(),
+            "the texture retires with the bundle"
+        );
     }
 
     #[test]
