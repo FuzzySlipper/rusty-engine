@@ -840,10 +840,21 @@ impl SpatialSession {
         self.bring_content_forward(navigation.grid_id());
         self.navigation_revision += 1;
         navigation.revision = self.navigation_revision;
-        let replaced = (
-            std::mem::replace(&mut self.content, composition),
-            self.navigation.replace(navigation),
-        );
+        let SpatialContentComposition {
+            base,
+            placed,
+            cells,
+            ..
+        } = std::mem::replace(&mut self.content, composition);
+        // The placements that left let go of their admitted artifacts here,
+        // as a synchronous change's do: an artifact nothing holds is gone
+        // from the admission cache now, and a later placement of its content
+        // is admitted anew under a new collider asset id. Released on the
+        // thread below, it raced the next batch's admission, which could
+        // revive the old id, and the projection then differed from the
+        // synchronous calls' (#11617). An artifact frees three flat vectors.
+        drop((base, placed));
+        let replaced = (cells, self.navigation.replace(navigation));
         // Freeing a large composition's navigation takes an update several
         // milliseconds, so a thread of its own does it; when none can be
         // spawned, the closure and what it holds drop here.
