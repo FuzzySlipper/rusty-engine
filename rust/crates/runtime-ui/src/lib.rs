@@ -8,7 +8,7 @@ mod model;
 
 pub use model::{
     RuntimeUiProjectionEnvelope, RuntimeUiProjectionError, RuntimeUiProjectionWire,
-    RuntimeUiRuntimeBinding, RuntimeUiRuntimeWire, MAX_RUNTIME_UI_PROJECTION_SAFE_INTEGER,
+    RuntimeUiRuntimeBinding, RuntimeUiRuntimeWire,
 };
 
 #[cfg(test)]

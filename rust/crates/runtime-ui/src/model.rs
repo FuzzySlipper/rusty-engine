@@ -7,10 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-/// Largest integer-valued JSON number that crosses the JavaScript host
-/// boundary without losing precision.
-pub const MAX_RUNTIME_UI_PROJECTION_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-
 /// Typed lifecycle identity retained by one UI projection envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RuntimeUiRuntimeBinding {
@@ -57,8 +53,7 @@ impl From<&RuntimeLifecycle> for RuntimeUiRuntimeBinding {
 
 /// An owned, validated UI projection transport envelope.
 ///
-/// The fields are private and there are no mutating accessors. Constructing
-/// an envelope validates JSON number portability. Use
+/// The fields are private and there are no mutating accessors. Use
 /// [`Self::encode_json`] to obtain the strict host wire shape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeUiProjectionEnvelope {
@@ -70,23 +65,22 @@ pub struct RuntimeUiProjectionEnvelope {
 }
 
 impl RuntimeUiProjectionEnvelope {
-    /// Creates one validated envelope from typed runtime facts and an owned
-    /// JSON value. The sequence numbers the change on its stream.
+    /// Creates one envelope from typed runtime facts and an owned JSON value,
+    /// taken as given. The sequence numbers the change on its stream.
     pub fn new(
         runtime: RuntimeUiRuntimeBinding,
         sequence: u64,
         stream: impl Into<String>,
         contract: impl Into<String>,
         value: Value,
-    ) -> Result<Self, RuntimeUiProjectionError> {
-        validate_value(&value)?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             runtime,
             sequence,
             stream: stream.into(),
             contract: contract.into(),
             value,
-        })
+        }
     }
 
     pub const fn runtime(&self) -> RuntimeUiRuntimeBinding {
@@ -97,8 +91,7 @@ impl RuntimeUiProjectionEnvelope {
     /// identity without changing its copied product payload or stream state.
     ///
     /// This is for Engine-owned staging when a callback runs before a
-    /// lifecycle action commits. `RuntimeUiRuntimeBinding` is already typed,
-    /// while the value was validated by [`Self::new`].
+    /// lifecycle action commits. `RuntimeUiRuntimeBinding` is already typed.
     pub fn rebind_runtime(&mut self, runtime: RuntimeUiRuntimeBinding) {
         self.runtime = runtime;
     }
@@ -140,12 +133,13 @@ impl RuntimeUiProjectionEnvelope {
     }
 }
 
-/// Rejections from JSON number and wire validation.
+/// Failures to encode or read the wire envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeUiProjectionError {
-    ValueUnsafeInteger { value: String },
-    WireNonCanonicalInteger { field: &'static str },
-    WireIntegerOutOfRange { field: &'static str },
+    /// A runtime identifier or the sequence is not a decimal u64.
+    WireInteger {
+        field: &'static str,
+    },
     WireEncoding,
 }
 
@@ -156,37 +150,6 @@ impl fmt::Display for RuntimeUiProjectionError {
 }
 
 impl std::error::Error for RuntimeUiProjectionError {}
-
-pub(crate) fn validate_value(value: &Value) -> Result<(), RuntimeUiProjectionError> {
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        match value {
-            Value::Null | Value::Bool(_) | Value::String(_) => {}
-            Value::Number(number) => validate_number(number)?,
-            Value::Array(values) => pending.extend(values),
-            Value::Object(values) => pending.extend(values.values()),
-        }
-    }
-    Ok(())
-}
-
-fn validate_number(number: &serde_json::Number) -> Result<(), RuntimeUiProjectionError> {
-    let unsafe_integer = if let Some(value) = number.as_i64() {
-        value.unsigned_abs() > MAX_RUNTIME_UI_PROJECTION_SAFE_INTEGER
-    } else if let Some(value) = number.as_u64() {
-        value > MAX_RUNTIME_UI_PROJECTION_SAFE_INTEGER
-    } else if let Some(value) = number.as_f64() {
-        value.fract() == 0.0 && value.abs() > MAX_RUNTIME_UI_PROJECTION_SAFE_INTEGER as f64
-    } else {
-        true
-    };
-    if unsafe_integer {
-        return Err(RuntimeUiProjectionError::ValueUnsafeInteger {
-            value: number.to_string(),
-        });
-    }
-    Ok(())
-}
 
 /// The wire shape of a UI projection envelope: what the browser host
 /// receives and passes to the mounted product UI.
@@ -245,32 +208,28 @@ impl<'de> Deserialize<'de> for RuntimeUiProjectionEnvelope {
 impl RuntimeUiProjectionWire {
     fn into_envelope(self) -> Result<RuntimeUiProjectionEnvelope, RuntimeUiProjectionError> {
         let runtime = RuntimeUiRuntimeBinding::new(
-            RuntimeInstanceId::new(parse_canonical_u64(
-                "runtime.instanceId",
-                &self.runtime.instance_id,
-            )?),
-            RuntimeGeneration::new(parse_canonical_u64(
-                "runtime.generation",
-                &self.runtime.generation,
-            )?),
-            RuntimeControlRevision::new(parse_canonical_u64(
+            RuntimeInstanceId::new(parse_u64("runtime.instanceId", &self.runtime.instance_id)?),
+            RuntimeGeneration::new(parse_u64("runtime.generation", &self.runtime.generation)?),
+            RuntimeControlRevision::new(parse_u64(
                 "runtime.controlRevision",
                 &self.runtime.control_revision,
             )?),
         );
-        let sequence = parse_canonical_u64("sequence", &self.sequence)?;
-        RuntimeUiProjectionEnvelope::new(runtime, sequence, self.stream, self.contract, self.value)
+        let sequence = parse_u64("sequence", &self.sequence)?;
+        Ok(RuntimeUiProjectionEnvelope::new(
+            runtime,
+            sequence,
+            self.stream,
+            self.contract,
+            self.value,
+        ))
     }
 }
 
-fn parse_canonical_u64(field: &'static str, value: &str) -> Result<u64, RuntimeUiProjectionError> {
-    if value.is_empty()
-        || (value.len() > 1 && value.starts_with('0'))
-        || !value.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return Err(RuntimeUiProjectionError::WireNonCanonicalInteger { field });
-    }
+/// The Engine writes these as canonical decimal text, and reads them as it
+/// wrote them.
+fn parse_u64(field: &'static str, value: &str) -> Result<u64, RuntimeUiProjectionError> {
     value
         .parse::<u64>()
-        .map_err(|_| RuntimeUiProjectionError::WireIntegerOutOfRange { field })
+        .map_err(|_| RuntimeUiProjectionError::WireInteger { field })
 }

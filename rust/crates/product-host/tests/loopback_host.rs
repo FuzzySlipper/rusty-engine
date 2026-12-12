@@ -102,8 +102,7 @@ impl ReconnectRuntime {
                     "hud",
                     "fixture",
                     serde_json::json!({ "tick": true }),
-                )
-                .unwrap(),
+                ),
             )]
         };
         ProductHostRuntimeReceipt::new(

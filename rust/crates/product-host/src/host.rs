@@ -3988,8 +3988,7 @@ mod tests {
             "product.ui",
             "runtime.tick.v1",
             serde_json::json!({"tick": tick}),
-        )
-        .expect("representative UI projection");
+        );
         vec![
             ProductHostRuntimeOutput::test_value(serde_json::json!({"tick": tick})),
             ProductHostRuntimeOutput::ui_projection(&ui_projection),

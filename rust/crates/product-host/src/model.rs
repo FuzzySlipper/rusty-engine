@@ -1480,8 +1480,7 @@ impl ProductHostRuntimeOutput {
             RuntimeGeneration::new(1),
             RuntimeControlRevision::new(1),
         );
-        let envelope = RuntimeUiProjectionEnvelope::new(binding, 1, "test", "test", value)
-            .expect("fixture projection");
+        let envelope = RuntimeUiProjectionEnvelope::new(binding, 1, "test", "test", value);
         Self::ui_projection(&envelope)
     }
 
@@ -1982,8 +1981,7 @@ mod tests {
             "hud",
             "fixture",
             serde_json::json!({ "visible": true }),
-        )
-        .unwrap();
+        );
         let canonical: Value = serde_json::from_slice(&envelope.encode_json().unwrap()).unwrap();
         let ui_wire =
             ProductHostRuntimeOutput::from_publication(RuntimePublication::UiProjection(envelope))

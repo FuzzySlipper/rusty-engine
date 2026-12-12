@@ -315,10 +315,7 @@ impl RuntimeUiBridge {
             &stream.stream,
             &stream.contract,
             value,
-        )
-        .map_err(|error| {
-            CsharpEngineServicesError::new("CSHARP_UI_PROJECTION", error.to_string())
-        })?;
+        );
         stream.sequence = envelope.sequence();
         stream.latest = Some(envelope.clone());
         self.published.push(envelope);
