@@ -142,7 +142,9 @@ call from a worker races the update's own and corrupts the native heap.
 
 `Voxel.ApplyResidency` admits, replaces and evicts whole chunks, and
 `Voxel.ApplyEdits` changes cells. Both write into the live scene and rebuild
-only the changed chunks' meshes and colliders. Admitting an identical chunk
+only the changed chunks' meshes and colliders, with the neighbours whose
+surfaces touch the change. An eviction rebuilds no neighbour: they keep the
+border they had with the evicted chunk. Admitting an identical chunk
 or evicting a non-resident one is a no-op; a batch that changes nothing returns
 a receipt with zero changes, and an edit batch returns `NoChanges`.
 

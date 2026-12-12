@@ -1980,7 +1980,7 @@ impl RebuildSource<'_> {
             meshes: BTreeMap::new(),
             fields: Vec::new(),
             colliders: Vec::new(),
-            coarse_reach: coarse_reach(changed),
+            coarse_reach: coarse_reach(self.world, changed),
             coarse: None,
             microseconds: 0,
             collider_microseconds: 0,
@@ -2182,13 +2182,20 @@ pub(crate) fn build_mesh_chunk(
 
 /// The chunks whose coarse meshes a change to `changed` reaches: a coarse
 /// mesh reads two voxels into each neighbour, edges and corners included.
-pub(crate) fn coarse_reach(changed: &BTreeSet<ChunkCoord>) -> BTreeSet<ChunkCoord> {
+/// A chunk no longer in `world` was evicted and reaches only itself: its
+/// neighbours keep their coarse meshes, as they keep their meshes.
+pub(crate) fn coarse_reach(
+    world: &VoxelWorld,
+    changed: &BTreeSet<ChunkCoord>,
+) -> BTreeSet<ChunkCoord> {
     changed
         .iter()
         .flat_map(|owner| {
-            (-1..=1).flat_map(move |x| {
-                (-1..=1).flat_map(move |y| {
-                    (-1..=1).map(move |z| ChunkCoord::new(owner.x + x, owner.y + y, owner.z + z))
+            let reach = i64::from(world.get(*owner).is_some());
+            (-reach..=reach).flat_map(move |x| {
+                (-reach..=reach).flat_map(move |y| {
+                    (-reach..=reach)
+                        .map(move |z| ChunkCoord::new(owner.x + x, owner.y + y, owner.z + z))
                 })
             })
         })

@@ -301,7 +301,7 @@ impl VoxelChunkResidencyService {
         // The coarse meshes the change reaches build with its meshes, with
         // any a synchronous change left to build.
         let coarse = scene.keeps_coarse_meshes().then(|| {
-            let mut coarse = crate::coarse_reach(&written.changed);
+            let mut coarse = crate::coarse_reach(&scene.voxel_world, &written.changed);
             coarse.extend(scene.take_stale_coarse());
             coarse
         });
@@ -577,12 +577,20 @@ fn write(
 
     let changed: BTreeSet<ChunkCoord> =
         previous.iter().map(|(coordinate, _)| *coordinate).collect();
+    // An evicted chunk loses its own mesh and collider, but its neighbours
+    // keep theirs, the border they had with it included: a stream evicts
+    // behind the player, and remeshing the trailing edge was half its
+    // neighbour work. An admitted or replaced chunk remeshes its neighbours.
     let dirty = changed
         .iter()
-        .flat_map(|coordinate| scene.mesh_neighbourhood(*coordinate))
+        .flat_map(|coordinate| match scene.voxel_world.get(*coordinate) {
+            Some(_) => scene.mesh_neighbourhood(*coordinate),
+            None => vec![*coordinate],
+        })
         .collect();
     let field_dirty = changed
         .iter()
+        .filter(|coordinate| scene.voxel_world.get(**coordinate).is_some())
         .flat_map(|coordinate| scene.field_neighbourhood(*coordinate))
         .collect();
     Ok(Written {

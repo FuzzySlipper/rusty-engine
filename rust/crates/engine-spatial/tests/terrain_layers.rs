@@ -135,7 +135,7 @@ fn a_transition_must_fit_in_a_chunk() {
 }
 
 #[test]
-fn admitting_and_evicting_a_neighbour_reweighs_the_seam() {
+fn admitting_a_neighbour_reweighs_the_seam_and_evicting_it_keeps_it() {
     let without_last = |voxels: Vec<MaterialVoxel>| {
         voxels
             .into_iter()
@@ -171,5 +171,8 @@ fn admitting_and_evicting_a_neighbour_reweighs_the_seam() {
         &[VoxelChunkResidencyOperation::Evict { chunk: last }],
     )
     .unwrap();
-    assert_eq!(weights(&streamed), partial);
+    // Chunk 1 keeps the seam it had with chunk 2; chunk 2's mesh goes.
+    let after = weights(&streamed);
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[..], full[..2]);
 }

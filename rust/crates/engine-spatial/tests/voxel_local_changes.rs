@@ -134,7 +134,8 @@ fn many_local_changes_match_a_scene_built_in_one_pass() {
             .collect();
         let _ = VoxelEditService::apply(&mut scene, &edits);
     }
-    // Residency: unload two chunks, load a new one, replace another.
+    // Residency: load a new chunk, replace another. An eviction keeps its
+    // neighbours as they were (`an_eviction_leaves_its_neighbours_as_they_were`).
     let volume = (CHUNK * CHUNK * CHUNK) as usize;
     let mut stripes = vec![0u16; volume];
     for (index, slot) in stripes.iter_mut().enumerate() {
@@ -145,12 +146,6 @@ fn many_local_changes_match_a_scene_built_in_one_pass() {
     VoxelChunkResidencyService::apply(
         &mut scene,
         &[
-            VoxelChunkResidencyOperation::Evict {
-                chunk: VoxelChunkIdentity::new(1, 0, 1),
-            },
-            VoxelChunkResidencyOperation::Evict {
-                chunk: VoxelChunkIdentity::new(3, 0, 3),
-            },
             VoxelChunkResidencyOperation::Admit {
                 chunk: VoxelChunkIdentity::new(4, 0, 0),
                 payload: VoxelChunkPayload::new([CHUNK as u32; 3], stripes.clone()),
@@ -172,6 +167,61 @@ fn many_local_changes_match_a_scene_built_in_one_pass() {
             }],
         );
     }
+    assert_same_projections(&scene, &rebuilt(&scene));
+}
+
+#[test]
+fn an_eviction_leaves_its_neighbours_as_they_were() {
+    let mut scene = terrain(4, 4);
+    let evicted = [1, 0, 1];
+    let volume = (CHUNK * CHUNK * CHUNK) as usize;
+    let mut payload = VoxelChunkPayload::new([CHUNK as u32; 3], vec![0; volume]);
+    payload.states = vec![0; volume];
+    for voxel in scene.material_voxels() {
+        if voxel.address.map(|axis| axis.div_euclid(CHUNK)) == evicted {
+            let [x, y, z] = voxel.address.map(|axis| axis.rem_euclid(CHUNK));
+            let index = (x + CHUNK * (y + CHUNK * z)) as usize;
+            payload.material_slots[index] = voxel.material_slot;
+            payload.states[index] = voxel.state;
+        }
+    }
+    let meshes = |scene: &VoxelCollisionScene| {
+        scene
+            .mesh_chunks()
+            .map(|chunk| (chunk.chunk, chunk.content_hash))
+            .collect::<Vec<_>>()
+    };
+    let before = meshes(&scene);
+    // Rays through the neighbours, a voxel from the evicted chunk's faces.
+    let rays = [[7.5, 20.0, 12.5], [16.5, 20.0, 12.5], [12.5, 20.0, 7.5]];
+    let hits = |scene: &VoxelCollisionScene| {
+        rays.map(|origin| scene.raycast(origin, [0.0, -1.0, 0.0], 40.0))
+    };
+    let hits_before = hits(&scene);
+    assert!(hits_before.iter().all(Option::is_some));
+
+    let chunk = VoxelChunkIdentity::from_array(evicted);
+    VoxelChunkResidencyService::apply(&mut scene, &[VoxelChunkResidencyOperation::Evict { chunk }])
+        .unwrap();
+    // The evicted chunk's mesh and collider go; every other chunk keeps its
+    // mesh and collider, the border it had with the evicted one included.
+    let kept: Vec<_> = before
+        .iter()
+        .filter(|(coordinate, _)| *coordinate != evicted)
+        .copied()
+        .collect();
+    assert_eq!(meshes(&scene), kept);
+    assert!(!scene.has_collider_chunk(evicted));
+    assert_eq!(hits(&scene), hits_before);
+
+    // Admitted again, its neighbours remesh against it: the scene is the one
+    // built from its voxels in one pass.
+    VoxelChunkResidencyService::apply(
+        &mut scene,
+        &[VoxelChunkResidencyOperation::Admit { chunk, payload }],
+    )
+    .unwrap();
+    assert_eq!(meshes(&scene), before);
     assert_same_projections(&scene, &rebuilt(&scene));
 }
 

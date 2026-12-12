@@ -370,7 +370,7 @@ mesh.
   once, in parallel; setting zero on the last such presentation drops them.
 - A coarse mesh reads two voxels into each neighbour, so a change to the
   voxels of a chunk rebuilds the coarse meshes of it and its 26 neighbours,
-  off the update. A deferred residency transaction builds them on its worker
+  off the update; an eviction rebuilds none. A deferred residency transaction builds them on its worker
   with its meshes, and they install together. A synchronous change (an edit,
   a transaction without `Deferred`) drops them and builds them on a worker
   afterwards, installing like a deferred transaction, usually by the next
@@ -473,7 +473,8 @@ parallel when it rebuilds several chunks. A cube chunk's face tests read its
 26 neighbours through references resolved once per chunk. One residency, edit
 or density call meshes each chunk it touches once, after all its writes. A
 chunk's surface depends on all 26 neighbours, though, so each later call
-remeshes the resident neighbours of what it changes. A product filling a
+remeshes the resident neighbours of what it admits, replaces or edits; an
+eviction leaves them as they were. A product filling a
 space behind a loading wait trades the longest call against the total through
 its slice size; larger, contiguous slices leave fewer resident neighbours to
 remesh. Reconstructed vertices are split per texture face and crease, so a

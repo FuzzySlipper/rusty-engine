@@ -15,6 +15,12 @@ place. They then rebuild only:
 - the colliders of the changed chunks, and of those neighbours when their
   materials are reconstructed surfaces, whose colliders are what they draw.
 
+An evicted chunk loses its own mesh and collider, and nothing else is rebuilt.
+Its neighbours keep theirs, including the border they had with it, until a
+later change remeshes them; admitting it again does. A stream's trailing edge
+is therefore drawn and collides as it was last built, not as a scene built
+from the resident chunks alone would be.
+
 Each chunk's mesh and collider are built together, on worker threads when a
 change rebuilds several chunks, and installed in order before the call
 returns. A deferred residency transaction builds them on a worker thread
