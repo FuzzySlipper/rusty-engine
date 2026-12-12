@@ -3026,21 +3026,20 @@ impl RuntimeAppearanceBridge {
             staged.state.next_ghost_plate = value + 1;
             value
         };
-        self.stage_ghost_plate(
+        let source = self.ghost_plate_source(&presentation)?;
+        let perceived = self.stage_ghost_plate(
             handle,
-            presentation.source_object_id,
+            Some(source),
             GhostPlateProjectionOp::Create {
                 handle: GhostPlateHandle::new(handle),
-                descriptor: ghost_plate_descriptor(
-                    &presentation,
-                    self.ghost_plate_source(&presentation)?,
-                ),
+                descriptor: ghost_plate_descriptor(&presentation, source),
             },
         )?;
         self.staged_mut()?
             .state
             .ghost_plates
             .insert(handle, presentation);
+        self.warn_ghost_plate_perceived(perceived);
         Ok(NativeGhostPlatePresentationHandle { value: handle })
     }
 
@@ -3054,9 +3053,10 @@ impl RuntimeAppearanceBridge {
         next.config = native_ghost_plate_config(request.config);
         // The renderer applies this patch as one retained replacement,
         // recapturing when the sector count changes.
-        self.stage_ghost_plate(
+        let source = self.ghost_plate_source(&next)?;
+        let perceived = self.stage_ghost_plate(
             handle,
-            next.source_object_id,
+            Some(source),
             GhostPlateProjectionOp::Update {
                 handle: GhostPlateHandle::new(handle),
                 patch: GhostPlatePatch {
@@ -3066,6 +3066,7 @@ impl RuntimeAppearanceBridge {
             },
         )?;
         self.staged_mut()?.state.ghost_plates.insert(handle, next);
+        self.warn_ghost_plate_perceived(perceived);
         Ok(())
     }
 
@@ -3076,9 +3077,10 @@ impl RuntimeAppearanceBridge {
         let handle = request.presentation.value;
         let mut next = self.ghost_plate(handle)?;
         next.capture = native_ghost_plate_capture(request.capture);
-        self.stage_ghost_plate(
+        let source = self.ghost_plate_source(&next)?;
+        let perceived = self.stage_ghost_plate(
             handle,
-            next.source_object_id,
+            Some(source),
             GhostPlateProjectionOp::Recapture {
                 handle: GhostPlateHandle::new(handle),
                 capture: Some(next.capture.clone()),
@@ -3086,6 +3088,7 @@ impl RuntimeAppearanceBridge {
             },
         )?;
         self.staged_mut()?.state.ghost_plates.insert(handle, next);
+        self.warn_ghost_plate_perceived(perceived);
         Ok(())
     }
 
@@ -3163,9 +3166,11 @@ impl RuntimeAppearanceBridge {
             return Ok(());
         }
         self.ghost_plate(handle)?;
+        // Destroying reads no source: a plate goes whether or not its
+        // source is still drawn.
         self.stage_ghost_plate(
             handle,
-            self.ghost_plate(handle)?.source_object_id,
+            None,
             GhostPlateProjectionOp::Destroy {
                 handle: GhostPlateHandle::new(handle),
             },
@@ -3839,6 +3844,14 @@ impl RuntimeAppearanceBridge {
             })
     }
 
+    fn warn_ghost_plate_perceived(&mut self, perceived: Option<&'static str>) {
+        if let Some(perceived) = perceived {
+            self.request_warnings.warn("CSHARP_GHOST_PLATE", || {
+                format!("ghost plate is drawn as given: {perceived}")
+            });
+        }
+    }
+
     fn ghost_plate_source(
         &self,
         presentation: &RuntimeGhostPlatePresentation,
@@ -3855,36 +3868,29 @@ impl RuntimeAppearanceBridge {
             })
     }
 
+    /// Projects and stages a plate op against its source (`ghost_plate_source`),
+    /// returning what the projector perceived for the caller to warn of once
+    /// it has applied the request.
     fn stage_ghost_plate(
         &mut self,
         handle: u64,
-        source_object_id: u64,
+        source: Option<RenderHandle>,
         op: GhostPlateProjectionOp,
-    ) -> Result<(), CsharpEngineServicesError> {
+    ) -> Result<Option<&'static str>, CsharpEngineServicesError> {
         let result = {
             let staged = self.staged_mut()?;
-            let source = staged
-                .state
-                .projector
-                .object_handle(source_object_id)
-                .ok_or_else(|| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_GHOST_PLATE_SOURCE",
-                        "ghost plate source object must be present in the current Appearance snapshot",
-                    )
-                })?;
-            let targets = BTreeSet::from([source]);
+            let targets: BTreeSet<RenderHandle> = source.into_iter().collect();
             staged
                 .state
                 .ghost_plate_projector
                 .project(&targets, PresentationOpMeta::new(0), op)
         };
         match result {
-            Ok(projected) => {
+            Ok((projected, perceived)) => {
                 let mut frame = PresentationFrameDiff::new();
                 frame.ops.push(projected);
                 push_presentation_frame(self.staged_mut()?, frame);
-                Ok(())
+                Ok(perceived)
             }
             Err(diagnostic) => Err(CsharpEngineServicesError::new(
                 "CSHARP_GHOST_PLATE",
@@ -15071,6 +15077,8 @@ pub(super) mod tests {
             8
         );
 
+        // A sector count of 0 is refused: the sector counts bound what a
+        // plate allocates.
         update.sector_count = 0;
         assert!(bridge
             .presentation_update_ghost_plate(NativeUpdateGhostPlatePresentationRequest {
@@ -15087,6 +15095,28 @@ pub(super) mod tests {
                 .sector_count,
             8,
             "a rejected replacement leaves the live presentation intact"
+        );
+        // A capture with a near plane at 0 is refused and leaves the plate.
+        let mut capture = request.capture;
+        capture.near = 0.0;
+        assert_eq!(
+            bridge
+                .presentation_recapture_ghost_plate(NativeRecaptureGhostPlatePresentationRequest {
+                    presentation: plate,
+                    capture,
+                })
+                .unwrap_err()
+                .code(),
+            "CSHARP_GHOST_PLATE"
+        );
+        assert_eq!(
+            bridge
+                .presentation_read_ghost_plate(plate)
+                .unwrap()
+                .capture
+                .near,
+            0.1,
+            "a refused recapture leaves the live presentation intact"
         );
 
         let call = bridge.take_staged_call();

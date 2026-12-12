@@ -59,25 +59,38 @@ fn ghost_plate_projection_is_typed_source_bound_and_batch_atomic() {
             },
         )
         .unwrap();
-    assert!(matches!(created, PresentationOp::GhostPlate { .. }));
+    assert!(matches!(created, (PresentationOp::GhostPlate { .. }, None)));
     assert_eq!(projector.readout().active_plates, 1);
 
     let before = projector.descriptor(handle).cloned().unwrap();
+    // A placement past 64 is drawn as given, but a near plane at 0 refuses
+    // the batch it is in.
+    let update = GhostPlateProjectionOp::Update {
+        handle,
+        patch: GhostPlatePatch {
+            placement: Some(GhostPlatePlacement {
+                width: 100.0,
+                ..before.placement.clone()
+            }),
+            config: None,
+        },
+    };
     let failure = projector.project_batch(
         &targets,
-        vec![(
-            PresentationOpMeta::new(0),
-            GhostPlateProjectionOp::Update {
-                handle,
-                patch: GhostPlatePatch {
-                    placement: None,
-                    config: Some(GhostPlateConfig {
-                        sector_count: 2,
-                        ..before.config.clone()
+        vec![
+            (PresentationOpMeta::new(0), update.clone()),
+            (
+                PresentationOpMeta::new(1),
+                GhostPlateProjectionOp::Recapture {
+                    handle,
+                    capture: Some(GhostPlateCaptureSettings {
+                        near: 0.0,
+                        ..before.capture.clone()
                     }),
+                    captured_scene: None,
                 },
-            },
-        )],
+            ),
+        ],
     );
     assert!(matches!(
         failure,
@@ -87,6 +100,42 @@ fn ghost_plate_projection_is_typed_source_bound_and_batch_atomic() {
         })
     ));
     assert_eq!(projector.descriptor(handle), Some(&before));
+    let (_, perceived) = projector
+        .project(&targets, PresentationOpMeta::new(2), update)
+        .unwrap();
+    assert_eq!(
+        perceived,
+        Some("a placement width or height outside 0.05 to 64")
+    );
+    assert_eq!(projector.descriptor(handle).unwrap().placement.width, 100.0);
+    // A sector count outside 1, 4, 8 and 16, or a resolution past 4096,
+    // would allocate past any device: refused.
+    for config in [
+        GhostPlateConfig {
+            sector_count: 2,
+            ..before.config.clone()
+        },
+        before.config.clone(),
+    ] {
+        let resolution = if config.sector_count == 2 { 128 } else { 4097 };
+        assert!(projector
+            .project(
+                &targets,
+                PresentationOpMeta::new(3),
+                GhostPlateProjectionOp::Create {
+                    handle: GhostPlateHandle::new(5),
+                    descriptor: GhostPlateDescriptor {
+                        config,
+                        capture: GhostPlateCaptureSettings {
+                            resolution,
+                            ..before.capture.clone()
+                        },
+                        ..descriptor(7)
+                    },
+                },
+            )
+            .is_err());
+    }
 
     let unknown_source = projector.project(
         &targets,

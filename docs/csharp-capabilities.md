@@ -253,7 +253,13 @@ Engine object ID and owns placement, tuning, and recapture policy. Capture
 settings cover resolution, framing, near/far range, field of view, and scene
 or isolated lighting. Plate mapping, depth retention, source-shell mode and
 epsilon, plus directional sector counts of 1, 4, 8, or 16 and hysteresis, are
-explicit configuration.
+explicit configuration. Each sector is a capture of resolution² texels, so
+a resolution of 0 or over 4096 and another sector count are refused, as are
+a value that is not finite, a near plane at or below 0, a far plane at or
+below the near one, a field of view of 0 and a capture light with a zero
+direction. Finite values outside the other ranges (a resolution under 8, a
+field of view outside 10 to 120) are drawn as given with one
+`CSHARP_GHOST_PLATE` warning.
 
 The Engine owns the copied capture, renderer resources, directional bank, and
 cleanup. Direction changes are hard snaps selected by the Engine; there is no
