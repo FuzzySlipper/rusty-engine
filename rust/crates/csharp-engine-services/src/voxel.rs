@@ -1422,10 +1422,16 @@ unsafe extern "C" fn sample_direct_lighting(
                 "voxel light descriptors",
             )
         }?;
+        let mut perceived = None;
         let lights = input
             .iter()
             .copied()
-            .map(crate::appearance::native_light_descriptor)
+            .map(|light| {
+                crate::appearance::native_light_descriptor(light).map(|(light, seen)| {
+                    perceived = perceived.take().or(seen);
+                    light
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let session = bridge.session_mut(request.session)?;
         let scene = &session.scene;
@@ -1442,7 +1448,7 @@ unsafe extern "C" fn sample_direct_lighting(
             |direction, distance| scene.raycast_world(position, direction, distance).is_some(),
         );
         let [r, g, b] = sample.irradiance;
-        Ok(NativeVoxelLightSample {
+        let value = NativeVoxelLightSample {
             irradiance: NativeVec3 { x: r, y: g, z: b },
             luminance: 0.2126 * r + 0.7152 * g + 0.0722 * b,
             contributing_lights: sample.contributing_lights,
@@ -1451,10 +1457,16 @@ unsafe extern "C" fn sample_direct_lighting(
             collision_revision: scene.projection_revisions().collision().raw(),
             static_collision_revision: scene.static_mesh_collision_revision(),
             rebase_revision: scene.rebase_revision(),
-        })
+        };
+        Ok((value, perceived))
     })();
     match result {
-        Ok(value) => {
+        Ok((value, perceived)) => {
+            if let Some(perceived) = perceived {
+                bridge
+                    .request_warnings
+                    .warn("CSHARP_LIGHT_DESCRIPTOR", || perceived);
+            }
             unsafe { *output = value };
             ABI_OK
         }

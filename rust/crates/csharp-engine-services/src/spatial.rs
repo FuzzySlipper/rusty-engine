@@ -522,6 +522,8 @@ pub(crate) struct RuntimeSpatialBridge {
     distance_fields: bool,
     /// Where sessions report a deferred change they could not install.
     diagnostics: Option<RuntimeDiagnosticsSink>,
+    /// What a product request asked for outside its range and went on.
+    pub(crate) request_warnings: crate::diagnostics::RequestWarnings,
 }
 
 /// A collision-derived grid standing beside the one published last.
@@ -1831,11 +1833,13 @@ impl RuntimeSpatialBridge {
             last_character_query_stats: CharacterCollisionQueryStats::default(),
             distance_fields: false,
             diagnostics: None,
+            request_warnings: Default::default(),
         }
     }
 
     /// Binds where sessions report deferred changes they could not install.
     pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
+        self.request_warnings.bind(sink.clone());
         self.diagnostics = Some(sink);
     }
 

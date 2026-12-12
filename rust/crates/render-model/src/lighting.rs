@@ -96,7 +96,23 @@ pub enum LightDescriptor {
 }
 
 impl LightDescriptor {
-    pub fn validate(&self) -> Result<(), LightDescriptorError> {
+    /// Checks a product's light. A light is trusted: this refuses only what
+    /// would break the renderer, and returns what else it perceived, which
+    /// the renderer draws as given.
+    ///
+    /// Refused: a non-finite colour, intensity, position, direction, range,
+    /// decay or penumbra, a zero direction, a range at or below 0 and a spot
+    /// angle at or below 0. Lights fit shadow cascades and clusters and feed
+    /// auto exposure, so a NaN spoils the whole view and persists in its
+    /// history: the shaders normalize the direction (`lighting.wgsl`), the
+    /// penumbra's cosine bounds the cone's smoothstep, and the range and spot
+    /// angle size the shadow projection (`shadows.rs`), which divides by a
+    /// zero extent or field of view.
+    ///
+    /// Perceived: a negative colour, intensity or decay, a spot angle over
+    /// 90 degrees and a penumbra outside 0 to 1. Colour and intensity have no
+    /// upper bound: an HDR colour or a bright light is a look.
+    pub fn validate(&self) -> Result<Option<LightDescriptorError>, LightDescriptorError> {
         let (color, intensity) = match self {
             Self::Ambient {
                 color, intensity, ..
@@ -114,28 +130,27 @@ impl LightDescriptor {
                 color, intensity, ..
             } => (color, *intensity),
         };
-        // Lights fit shadow cascades and clusters and feed auto exposure, so
-        // a non-finite or negative value would spoil the whole view. Colour
-        // and intensity have no upper bound: an HDR colour or a bright
-        // light is a look.
-        let valid_color =
-            |color: &[f32; 3]| color.iter().all(|value| value.is_finite() && *value >= 0.0);
-        if !valid_color(color) {
-            return Err(LightDescriptorError::InvalidColor);
-        }
-        if !intensity.is_finite() || intensity < 0.0 {
+        let mut perceived = validate_color(color)?;
+        if !intensity.is_finite() {
             return Err(LightDescriptorError::InvalidIntensity);
         }
+        if intensity < 0.0 {
+            perceived.get_or_insert(LightDescriptorError::InvalidIntensity);
+        }
         match self {
-            Self::Ambient { range, .. } => validate_range_decay(*range, 0.0),
-            Self::Hemisphere { ground_color, .. } => valid_color(ground_color)
-                .then_some(())
-                .ok_or(LightDescriptorError::InvalidColor),
+            Self::Ambient { range, .. } => {
+                if range.is_some_and(|value| !value.is_finite() || value <= 0.0) {
+                    return Err(LightDescriptorError::InvalidRange);
+                }
+            }
+            Self::Hemisphere { ground_color, .. } => {
+                perceived = perceived.or(validate_color(ground_color)?);
+            }
             Self::Directional {
                 direction, range, ..
             } => {
                 validate_direction(*direction)?;
-                validate_range_decay(*range, 0.0)
+                perceived = perceived.or(validate_range(*range)?);
             }
             Self::Point {
                 position,
@@ -144,7 +159,8 @@ impl LightDescriptor {
                 ..
             } => {
                 validate_position(*position)?;
-                validate_range_decay(*range, *decay)
+                perceived = perceived.or(validate_range(*range)?);
+                perceived = perceived.or(validate_decay(*decay)?);
             }
             Self::Spot {
                 position,
@@ -157,19 +173,30 @@ impl LightDescriptor {
             } => {
                 validate_position(*position)?;
                 validate_direction(*direction)?;
-                validate_range_decay(*range, *decay)?;
-                if !outer_angle_radians.is_finite()
-                    || *outer_angle_radians <= 0.0
-                    || *outer_angle_radians > std::f32::consts::FRAC_PI_2
-                {
+                perceived = perceived.or(validate_range(*range)?);
+                perceived = perceived.or(validate_decay(*decay)?);
+                // The shadow projection divides by the half angle's sine,
+                // which a zero or subnormal angle overflows.
+                if !outer_angle_radians.is_normal() {
                     return Err(LightDescriptorError::InvalidSpotAngle);
                 }
-                if !penumbra.is_finite() || !(0.0..=1.0).contains(penumbra) {
+                // A wider cone lights the half space, and a negative one the
+                // same cone; the shadow's field of view stops short of 180
+                // degrees.
+                if !(0.0..=std::f32::consts::FRAC_PI_2).contains(outer_angle_radians) {
+                    perceived.get_or_insert(LightDescriptorError::InvalidSpotAngle);
+                }
+                // The inner cone's cosine is a smoothstep edge in the shading
+                // and the probe bakes; an angle that overflows makes it NaN.
+                if !(outer_angle_radians * (1.0 - penumbra)).is_finite() {
                     return Err(LightDescriptorError::InvalidPenumbra);
                 }
-                Ok(())
+                if !(0.0..=1.0).contains(penumbra) {
+                    perceived.get_or_insert(LightDescriptorError::InvalidPenumbra);
+                }
             }
         }
+        Ok(perceived)
     }
 
     pub const fn shadow_settings(&self) -> LightShadowSettings {
@@ -215,14 +242,35 @@ fn validate_direction(direction: [f32; 3]) -> Result<(), LightDescriptorError> {
         .ok_or(LightDescriptorError::InvalidDirection)
 }
 
-fn validate_range_decay(range: Option<f32>, decay: f32) -> Result<(), LightDescriptorError> {
-    if range.is_some_and(|value| !value.is_finite() || value <= 0.0) {
-        return Err(LightDescriptorError::InvalidRange);
+fn validate_color(color: &[f32; 3]) -> Result<Option<LightDescriptorError>, LightDescriptorError> {
+    if !color.iter().all(|value| value.is_finite()) {
+        return Err(LightDescriptorError::InvalidColor);
     }
-    if !decay.is_finite() || decay < 0.0 {
+    Ok(color
+        .iter()
+        .any(|value| *value < 0.0)
+        .then_some(LightDescriptorError::InvalidColor))
+}
+
+/// A point, spot or directional light's range of 0 or less draws it
+/// unranged in the shading; its shadow's far plane stays finite.
+fn validate_range(
+    range: Option<f32>,
+) -> Result<Option<LightDescriptorError>, LightDescriptorError> {
+    match range {
+        Some(value) if !value.is_finite() => Err(LightDescriptorError::InvalidRange),
+        Some(value) if value <= 0.0 => Ok(Some(LightDescriptorError::InvalidRange)),
+        _ => Ok(None),
+    }
+}
+
+/// A negative decay brightens with distance, which the attenuation's
+/// floor keeps finite.
+fn validate_decay(decay: f32) -> Result<Option<LightDescriptorError>, LightDescriptorError> {
+    if !decay.is_finite() {
         return Err(LightDescriptorError::InvalidDecay);
     }
-    Ok(())
+    Ok((decay < 0.0).then_some(LightDescriptorError::InvalidDecay))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,11 +333,11 @@ mod tests {
                 shadow: Default::default(),
             },
         ];
-        assert!(lights.iter().all(|light| light.validate().is_ok()));
+        assert!(lights.iter().all(|light| light.validate() == Ok(None)));
     }
 
     #[test]
-    fn bright_and_hdr_lights_are_accepted_and_non_finite_ones_refused() {
+    fn bright_and_hdr_lights_are_accepted_negative_ones_perceived_and_non_finite_ones_refused() {
         let ambient = |color: [f32; 3], intensity: f32| LightDescriptor::Ambient {
             color,
             intensity,
@@ -298,7 +346,7 @@ mod tests {
             shadow: Default::default(),
             range: None,
         };
-        assert_eq!(ambient([4.0, 2.0, 1.0], 50_000.0).validate(), Ok(()));
+        assert_eq!(ambient([4.0, 2.0, 1.0], 50_000.0).validate(), Ok(None));
         assert_eq!(
             ambient([1.0; 3], f32::NAN).validate(),
             Err(LightDescriptorError::InvalidIntensity)
@@ -309,7 +357,95 @@ mod tests {
         );
         assert_eq!(
             ambient([-0.5, 1.0, 1.0], 1.0).validate(),
-            Err(LightDescriptorError::InvalidColor)
+            Ok(Some(LightDescriptorError::InvalidColor))
+        );
+        assert_eq!(
+            ambient([1.0; 3], -2.0).validate(),
+            Ok(Some(LightDescriptorError::InvalidIntensity))
+        );
+    }
+
+    #[test]
+    fn a_ranged_light_below_zero_is_drawn_unranged_and_an_ambient_one_refused() {
+        let point = |range| LightDescriptor::Point {
+            color: [1.0; 3],
+            intensity: 1.0,
+            enabled: true,
+            position: [0.0; 3],
+            range: Some(range),
+            decay: 2.0,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        };
+        assert_eq!(
+            point(0.0).validate(),
+            Ok(Some(LightDescriptorError::InvalidRange))
+        );
+        assert_eq!(
+            point(-4.0).validate(),
+            Ok(Some(LightDescriptorError::InvalidRange))
+        );
+        assert_eq!(
+            point(f32::INFINITY).validate(),
+            Err(LightDescriptorError::InvalidRange)
+        );
+        let ambient = LightDescriptor::Ambient {
+            color: [1.0; 3],
+            intensity: 1.0,
+            enabled: true,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+            range: Some(0.0),
+        };
+        assert_eq!(ambient.validate(), Err(LightDescriptorError::InvalidRange));
+    }
+
+    #[test]
+    fn a_spot_light_outside_its_ranges_is_drawn_as_given() {
+        let spot = |decay: f32, outer_angle_radians: f32, penumbra: f32| LightDescriptor::Spot {
+            color: [1.0; 3],
+            intensity: 1.0,
+            enabled: true,
+            position: [0.0; 3],
+            direction: [0.0, -1.0, 0.0],
+            range: Some(10.0),
+            decay,
+            outer_angle_radians,
+            penumbra,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        };
+        assert_eq!(
+            spot(-1.0, 0.5, 0.5).validate(),
+            Ok(Some(LightDescriptorError::InvalidDecay))
+        );
+        assert_eq!(
+            spot(2.0, 2.0, 0.5).validate(),
+            Ok(Some(LightDescriptorError::InvalidSpotAngle))
+        );
+        assert_eq!(
+            spot(2.0, 0.5, 1.5).validate(),
+            Ok(Some(LightDescriptorError::InvalidPenumbra))
+        );
+        assert_eq!(
+            spot(2.0, -0.5, 0.5).validate(),
+            Ok(Some(LightDescriptorError::InvalidSpotAngle))
+        );
+        assert_eq!(
+            spot(2.0, 0.0, 0.5).validate(),
+            Err(LightDescriptorError::InvalidSpotAngle)
+        );
+        assert_eq!(
+            spot(2.0, 1e-39, 0.5).validate(),
+            Err(LightDescriptorError::InvalidSpotAngle)
+        );
+        assert_eq!(
+            spot(2.0, 2.0, -3e38).validate(),
+            Err(LightDescriptorError::InvalidPenumbra)
+        );
+        assert_eq!(
+            spot(2.0, 0.5, f32::NAN).validate(),
+            Err(LightDescriptorError::InvalidPenumbra)
         );
     }
 }

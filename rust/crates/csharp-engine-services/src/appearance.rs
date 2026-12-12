@@ -160,9 +160,11 @@ impl RuntimeAppearanceState {
     }
 }
 
+/// A product's light, with what it perceived and drew as given, for the
+/// caller to warn of once the request is applied.
 pub(crate) fn native_light_descriptor(
     descriptor: NativeLightDescriptor,
-) -> Result<LightDescriptor, CsharpEngineServicesError> {
+) -> Result<(LightDescriptor, Option<String>), CsharpEngineServicesError> {
     let shadow_intent = match descriptor.shadow_intent {
         NativeLightShadowIntent::Disabled => LightShadowIntent::Disabled,
         NativeLightShadowIntent::Requested => LightShadowIntent::Requested,
@@ -224,13 +226,16 @@ pub(crate) fn native_light_descriptor(
             shadow,
         },
     };
-    light.validate().map_err(|error| {
+    let perceived = light.validate().map_err(|error| {
         CsharpEngineServicesError::new(
             "CSHARP_LIGHT_DESCRIPTOR",
             format!("invalid light descriptor: {error:?}"),
         )
     })?;
-    Ok(light)
+    Ok((
+        light,
+        perceived.map(|perceived| format!("light is drawn as given: {perceived:?}")),
+    ))
 }
 
 #[cfg(test)]
@@ -2052,6 +2057,7 @@ pub(crate) struct RuntimeAppearanceBridge {
     authored_content: Option<*const crate::authored_content::RuntimeAuthoredContentBridge>,
     diagnostics_sink: Option<RuntimeDiagnosticsSink>,
     reported_recoverable_codes: BTreeSet<&'static str>,
+    request_warnings: crate::diagnostics::RequestWarnings,
     /// The world time tweens last saw owed toward the next step.
     tween_owed_seconds: f64,
     /// The presentation timeline when the next call starts, and how far that
@@ -2159,6 +2165,7 @@ impl RuntimeAppearanceBridge {
             authored_content: None,
             diagnostics_sink: None,
             reported_recoverable_codes: BTreeSet::new(),
+            request_warnings: Default::default(),
             tween_owed_seconds: 0.0,
             presentation_clock: (0.0, 0.0),
             renderer_preparation: None,
@@ -2228,6 +2235,7 @@ impl RuntimeAppearanceBridge {
 
     pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
         self.imports.bind_diagnostics(sink.clone());
+        self.request_warnings.bind(sink.clone());
         self.diagnostics_sink = Some(sink);
     }
 
@@ -3952,7 +3960,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeLightRequest,
     ) -> Result<NativeLightHandle, CsharpEngineServicesError> {
-        let fact = runtime_light_fact(request)?;
+        let (fact, perceived) = runtime_light_fact(request)?;
         let staged = self.staged_mut()?;
         if staged.state.light_owners.contains_key(&fact.light_id) {
             return Err(CsharpEngineServicesError::new(
@@ -3964,6 +3972,10 @@ impl RuntimeAppearanceBridge {
         let next_light = handle + 1;
         set_light(staged, None, handle, fact)?;
         staged.state.next_light = next_light;
+        if let Some(perceived) = perceived {
+            self.request_warnings
+                .warn("CSHARP_LIGHT_DESCRIPTOR", || perceived);
+        }
         Ok(NativeLightHandle { value: handle })
     }
 
@@ -3971,7 +3983,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeLightUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let replacement = runtime_light_fact(request.replacement)?;
+        let (replacement, perceived) = runtime_light_fact(request.replacement)?;
         let staged = self.staged_mut()?;
         if !staged.state.lights.contains_key(&request.light.value) {
             return Err(CsharpEngineServicesError::new(
@@ -3995,14 +4007,19 @@ impl RuntimeAppearanceBridge {
             Some(request.light.value),
             request.light.value,
             replacement,
-        )
+        )?;
+        if let Some(perceived) = perceived {
+            self.request_warnings
+                .warn("CSHARP_LIGHT_DESCRIPTOR", || perceived);
+        }
+        Ok(())
     }
 
     fn replace_light(
         &mut self,
         request: NativeLightUpdateRequest,
     ) -> Result<NativeLightHandle, CsharpEngineServicesError> {
-        let replacement = runtime_light_fact(request.replacement)?;
+        let (replacement, perceived) = runtime_light_fact(request.replacement)?;
         let staged = self.staged_mut()?;
         if staged
             .state
@@ -4024,6 +4041,10 @@ impl RuntimeAppearanceBridge {
             .then_some(request.light.value);
         set_light(staged, previous, handle, replacement)?;
         staged.state.next_light = next_light;
+        if let Some(perceived) = perceived {
+            self.request_warnings
+                .warn("CSHARP_LIGHT_DESCRIPTOR", || perceived);
+        }
         Ok(NativeLightHandle { value: handle })
     }
 
@@ -8806,15 +8827,16 @@ fn push_presentation_frame(staged: &mut RuntimeAppearanceCall, frame: Presentati
 
 fn runtime_light_fact(
     request: NativeLightRequest,
-) -> Result<RuntimeLightFact, CsharpEngineServicesError> {
-    let light = native_light_descriptor(request.descriptor)?;
-    Ok(RuntimeLightFact {
+) -> Result<(RuntimeLightFact, Option<String>), CsharpEngineServicesError> {
+    let (light, perceived) = native_light_descriptor(request.descriptor)?;
+    let fact = RuntimeLightFact {
         light_id: request.logical_id,
         parent_object_id: request
             .has_parent_object
             .then_some(request.parent_object_id),
         light,
-    })
+    };
+    Ok((fact, perceived))
 }
 
 fn native_light_readout(fact: &RuntimeLightFact) -> NativeLightReadout {
@@ -14819,7 +14841,7 @@ pub(super) mod tests {
             .create_light(point_light_request(92, None))
             .expect("an unparented light shows at once");
         let mut invalid = point_light_request(93, Some(7));
-        invalid.descriptor.intensity = -1.0;
+        invalid.descriptor.intensity = f32::NAN;
         assert_eq!(
             bridge.create_light(invalid).unwrap_err().code(),
             "CSHARP_LIGHT_DESCRIPTOR",
@@ -20511,7 +20533,9 @@ mod light_and_shadow_facts {
 
     #[test]
     fn a_hemisphere_light_round_trips_its_sky_and_ground_colours() {
-        let light = native_light_descriptor(native(NativeLightKind::Hemisphere)).unwrap();
+        let light = native_light_descriptor(native(NativeLightKind::Hemisphere))
+            .unwrap()
+            .0;
         assert_eq!(
             light,
             LightDescriptor::Hemisphere {
@@ -20541,21 +20565,33 @@ mod light_and_shadow_facts {
 
         let mut bright_ground = native(NativeLightKind::Hemisphere);
         bright_ground.ground_color.x = 1.5;
-        assert!(
-            native_light_descriptor(bright_ground).is_ok(),
+        assert_eq!(
+            native_light_descriptor(bright_ground).unwrap().1,
+            None,
             "an HDR ground colour is a look"
         );
         let mut negative_ground = native(NativeLightKind::Hemisphere);
         negative_ground.ground_color.x = -0.5;
         assert!(
-            native_light_descriptor(negative_ground).is_err(),
-            "the ground colour is finite and not negative like the sky's"
+            native_light_descriptor(negative_ground)
+                .unwrap()
+                .1
+                .is_some(),
+            "a negative ground colour is drawn as given, with a warning"
+        );
+        let mut nan_ground = native(NativeLightKind::Hemisphere);
+        nan_ground.ground_color.x = f32::NAN;
+        assert!(
+            native_light_descriptor(nan_ground).is_err(),
+            "the ground colour is finite like the sky's"
         );
     }
 
     #[test]
     fn an_ambient_light_range_is_its_sky_square_and_reads_back() {
-        let light = native_light_descriptor(native(NativeLightKind::Ambient)).unwrap();
+        let light = native_light_descriptor(native(NativeLightKind::Ambient))
+            .unwrap()
+            .0;
         assert!(matches!(
             light,
             LightDescriptor::Ambient {
@@ -20574,7 +20610,7 @@ mod light_and_shadow_facts {
 
         let mut unranged = native(NativeLightKind::Ambient);
         unranged.has_range = false;
-        let light = native_light_descriptor(unranged).unwrap();
+        let light = native_light_descriptor(unranged).unwrap().0;
         assert!(matches!(
             light,
             LightDescriptor::Ambient { range: None, .. }
