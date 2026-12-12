@@ -68,21 +68,92 @@ impl SpriteBatchDescriptor {
                 limit: SPRITE_BATCH_INSTANCE_LIMIT,
             });
         }
+        if let Some(index) = self.instances.iter().position(|instance| {
+            !(instance.position.iter().all(|value| value.is_finite()) && instance.scale.is_finite())
+        }) {
+            return Err(SpriteBatchError::InvalidInstance { index });
+        }
         if instances > MAX_SPRITE_BATCH_INSTANCES {
             return Ok(Some(SpriteBatchError::TooManyInstances {
                 instances,
                 limit: MAX_SPRITE_BATCH_INSTANCES,
             }));
         }
-        if let Some(index) = self.instances.iter().position(|instance| {
-            !(instance.position.iter().all(|value| value.is_finite()) && instance.scale.is_finite())
-        }) {
-            return Err(SpriteBatchError::InvalidInstance { index });
-        }
         Ok(self
             .instances
             .iter()
             .position(|instance| instance.scale <= 0.0)
             .map(|index| SpriteBatchError::InvalidInstance { index }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BillboardMode, RenderLayer, RenderMetadata, SpriteAttachment, SpriteDepthPolicy,
+        SpriteMaterialDescriptor, SpriteShading, SpriteSizeMode, Transform,
+    };
+
+    fn batch(instances: Vec<SpriteBatchInstance>) -> SpriteBatchDescriptor {
+        SpriteBatchDescriptor {
+            sprite: SpriteInstanceDescriptor {
+                asset: "atlas".to_string(),
+                frame: 0,
+                pivot: [0.5, 0.5],
+                size: [1.0, 1.0],
+                size_mode: SpriteSizeMode::World,
+                billboard: BillboardMode::Spherical,
+                tint: [1.0; 4],
+                render_order: 0,
+                depth: SpriteDepthPolicy::Default,
+                layer: RenderLayer::Scene,
+                viewport_placement: None,
+                shading: SpriteShading::Unlit,
+                material: SpriteMaterialDescriptor::default(),
+                visible: true,
+                transform: Transform::IDENTITY,
+                attachment: SpriteAttachment::default(),
+                metadata: RenderMetadata::default(),
+            },
+            instances: instances.into(),
+        }
+    }
+
+    const ONE: SpriteBatchInstance = SpriteBatchInstance {
+        position: [0.0; 3],
+        scale: 1.0,
+        frame: 0,
+    };
+
+    #[test]
+    fn an_oversized_batch_is_drawn_with_a_warning_but_never_with_a_non_finite_instance() {
+        let oversized = MAX_SPRITE_BATCH_INSTANCES + 1;
+        assert_eq!(
+            batch(vec![ONE; oversized]).validate(),
+            Ok(Some(SpriteBatchError::TooManyInstances {
+                instances: oversized,
+                limit: MAX_SPRITE_BATCH_INSTANCES,
+            }))
+        );
+
+        let last = oversized - 1;
+        for broken in [
+            SpriteBatchInstance {
+                position: [0.0, f32::NAN, 0.0],
+                ..ONE
+            },
+            SpriteBatchInstance {
+                scale: f32::INFINITY,
+                ..ONE
+            },
+        ] {
+            let mut instances = vec![ONE; oversized];
+            instances[last] = broken;
+            assert_eq!(
+                batch(instances).validate(),
+                Err(SpriteBatchError::InvalidInstance { index: last })
+            );
+        }
     }
 }
