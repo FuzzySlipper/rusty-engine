@@ -80,9 +80,23 @@ fn panorama_uv(direction: vec3<f32>) -> vec2<f32> {
     );
 }
 
+// The largest finite half float: the cube's and the capture's texels.
+const HALF_MAX: f32 = 65504.0;
+
 // The background's linear radiance along `direction`, from panorama (or
-// capture) mip `lod`.
+// capture) mip `lod`, within ±HALF_MAX, and 0 where it is NaN. A finite
+// clear colour, sun or moon colour and halo, or backdrop emission past
+// ±HALF_MAX is ±Inf in the Rgba16Float capture faces (or cube), a filtered
+// lookup across an Inf texel can be NaN, and either here is NaN in the
+// harmonics (Inf × a zero harmonic, +Inf − Inf) that the probe bake and
+// ray GI keep.
 fn radiance(direction: vec3<f32>, lod: f32) -> vec3<f32> {
+    let source = source_radiance(direction, lod);
+    let known = select(source, vec3<f32>(0.0), source != source);
+    return clamp(known, vec3<f32>(-HALF_MAX), vec3<f32>(HALF_MAX));
+}
+
+fn source_radiance(direction: vec3<f32>, lod: f32) -> vec3<f32> {
     if params.source.x < 0.5 {
         return params.color.rgb;
     }

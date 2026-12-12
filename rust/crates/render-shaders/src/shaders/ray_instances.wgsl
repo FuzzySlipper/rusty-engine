@@ -67,6 +67,8 @@ const GUST_RATE: f32 = 0.9;
 const GUST_RATE_2: f32 = 2.3;
 // The largest scale-up an entry carries (`rusty::view::SELECTED_MAX_SCALE`).
 const MAX_SCALE: f32 = 4.0;
+// The largest finite f32: a leant column past it is Inf or NaN.
+const F32_MAX: f32 = 3.40282347e38;
 
 fn kept_share(run: Run, distance: f32, points: u32) -> f32 {
     var share = run.thin_share[0];
@@ -163,8 +165,18 @@ fn cs_instances(
         // gains the direction times its height.
         let k = lean * entry.bend;
         var leaning = model;
+        var finite = true;
         for (var column = 0; column < 3; column++) {
-            leaning[column] = vec4<f32>(model[column].xyz + direction * k * model[column].y, 0.0);
+            let leant = model[column].xyz + direction * k * model[column].y;
+            finite = finite && all(abs(leant) <= vec3<f32>(F32_MAX));
+            leaning[column] = vec4<f32>(leant, 0.0);
+        }
+        // A huge finite wind strength shears past f32: Inf (or NaN, which
+        // fails the test too) in a TLAS row the build cannot take. The
+        // copy stands upright instead, as `ray_scene.rs` `leaning` keeps a
+        // part.
+        if !finite {
+            leaning = model;
         }
         let slot = atomicAdd(&counters[0], 1u);
         let at = params.counts.z + slot;

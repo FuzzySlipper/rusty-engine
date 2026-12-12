@@ -1449,12 +1449,19 @@ fn leaning(mut transform: [f32; 12], bend: f32, wind: [f32; 4], time: f32) -> [f
     let place = transform[3] * 0.37 + transform[11] * 0.61;
     let gust = 0.5 + 0.5 * (time * 0.9 + place).sin() * (time * 2.3 + place * 1.7).sin();
     let lean = wind[2] * (1.0 + (gust - 1.0) * wind[3]) * bend;
+    let upright = transform;
     for column in 0..3 {
         let height = transform[4 + column];
         transform[column] += wind[0] * lean * height;
         transform[8 + column] += wind[1] * lean * height;
     }
-    transform
+    // A huge finite wind strength overflows the shear to Inf (or 0 × Inf
+    // NaN), an unbuildable TLAS instance: the part stands upright instead.
+    if transform.iter().all(|value| value.is_finite()) {
+        transform
+    } else {
+        upright
+    }
 }
 
 /// An instance buffer, a TLAS and a scratch buffer for `capacity` rows;
@@ -1816,6 +1823,20 @@ mod tests {
         assert_eq!(leant[3], 2.0, "the origin stays");
         assert_eq!(
             leaning(transform, 0.0, [1.0, 0.0, 0.5, 0.0], 7.0),
+            transform
+        );
+    }
+
+    #[test]
+    fn a_lean_past_f32_leaves_the_transform_upright() {
+        // A tall part (10 up per unit) in a finite wind of 1e38 along x and
+        // z: the shear overflows to Inf.
+        let transform = [1.0, 0.0, 0.0, 2.0, 0.0, 10.0, 0.0, 1.0, 0.0, 0.0, 1.0, 3.0];
+        let wind = [0.6, 0.8, 1.0e38, 0.0];
+        assert_eq!(leaning(transform, 1.0, wind, 7.0), transform);
+        // A wind that stays finite still leans it.
+        assert_ne!(
+            leaning(transform, 1.0, [0.6, 0.8, 1.0e30, 0.0], 7.0),
             transform
         );
     }

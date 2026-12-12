@@ -51,20 +51,22 @@ fn copy(x: f32, z: f32) -> ScatterInstance {
 }
 
 fn scene(harness: &mut Harness, wind: bool) {
+    scene_in(harness, wind.then_some(STRENGTH), BEND);
+}
+
+/// `scene` in a wind of `strength` (none without), the posts bending `bend`.
+fn scene_in(harness: &mut Harness, strength: Option<f32>, bend: f32) {
     let mut ops = coloured_mesh(POST, post(), [0.9, 0.9, 0.9, 1.0]);
     ops.push(RenderDiff::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
     });
     if let Some(RenderDiff::DefineMaterial { material }) = ops.first_mut() {
-        material.wind = Some(MaterialWindDescriptor {
-            bend: BEND,
-            flutter: 0.0,
-        });
+        material.wind = Some(MaterialWindDescriptor { bend, flutter: 0.0 });
     }
     ops.push(RenderDiff::SetWind {
-        wind: wind.then_some(WindDescriptor {
+        wind: strength.map(|strength| WindDescriptor {
             direction: [1.0, 0.0],
-            strength: STRENGTH,
+            strength,
             gust: 0.0,
         }),
     });
@@ -185,5 +187,26 @@ fn copies_within_the_reach_lean_in_the_wind_and_the_reach_takes_in_more() {
     harness.apply(vec![RenderDiff::SetWind { wind: None }]);
     frame(&mut harness);
     let hits = harness.renderer.trace_rays(&[along(NEAR[1], 0.9, 0.0)]);
+    assert!((hit_patch(hits[0], "the standing post") - face).abs() < 1e-3);
+}
+
+#[test]
+fn a_lean_past_f32_leaves_the_copies_standing() {
+    let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    if gpu.is_software() {
+        return;
+    }
+    let mut harness = Harness::on(gpu, RendererOptions::default());
+    harness.renderer.set_ray_scene(true);
+    // A finite wind of 1e38 bending 10 shears each copy's upright column
+    // past f32: Inf in its TLAS row.
+    scene_in(&mut harness, Some(1.0e38), 10.0);
+    for _ in 0..3 {
+        frame(&mut harness);
+    }
+    let readout = readout(&harness.renderer);
+    assert_eq!(readout.copy_instances, NEAR.len() as u32, "{readout:?}");
+    let hits = harness.renderer.trace_rays(&[along(NEAR[1], 0.9, 0.0)]);
+    let face = -(ROW_Z + 0.15);
     assert!((hit_patch(hits[0], "the standing post") - face).abs() < 1e-3);
 }

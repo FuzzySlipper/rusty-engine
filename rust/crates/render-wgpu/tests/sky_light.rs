@@ -703,3 +703,50 @@ fn the_backdrop_stays_in_the_sky_light_when_the_camera_turns_away_from_it() {
         share * 100.0
     );
 }
+
+/// The floor's pixel under a sky sun of colour `color` and halo 1e20 at a
+/// low exposure, the sky's light built from a capture (the backdrop).
+fn floor_under_a_sun(color: f32) -> [i32; 3] {
+    let mut harness = unlit_world();
+    harness.apply(vec![
+        RenderDiff::SetBackgroundColor {
+            color: [0.2, 0.4, 0.8, 1.0],
+        },
+        RenderDiff::SetToneMapping {
+            tone_mapping: ToneMappingDescriptor {
+                operator: ToneMappingOperator::None,
+                exposure: 1.0e-6,
+            },
+        },
+        RenderDiff::SetAtmosphere {
+            atmosphere: Some(AtmosphereDescriptor {
+                sun_radius_degrees: 5.0,
+                sun_halo: 1.0e20,
+                sky_sun_direction: [0.0, 1.0, -0.3],
+                sky_sun_color: [color; 3],
+                sky_sun_intensity: 1.0,
+                ..Default::default()
+            }),
+        },
+    ]);
+    slab(&mut harness, [0.8, 0.8, 0.8, 1.0], 1.0, 0.0);
+    harness.apply(backdrop_range());
+    harness.apply(vec![sky_light(1.0)]);
+    pixel(&settle(&mut harness, &over_the_floor()), FLOOR)
+}
+
+#[test]
+fn a_sun_past_the_half_float_range_leaves_the_sky_light_finite() {
+    // A finite sun colour and halo of 1e20 multiply past f32 in the sky
+    // shader, Inf in the Rgba16Float capture, and Inf there was NaN in the
+    // harmonics a rough floor takes its light from. The capped sky lights
+    // the white floor grey below white; NaN showed white in one channel.
+    // (A sun of −1e20 is −Inf there, capped alike, but its floor is black
+    // either way, so this device cannot tell the two apart.)
+    let floor = floor_under_a_sun(1.0e20);
+    assert!(
+        floor.iter().all(|channel| (20..200).contains(channel))
+            && floor.iter().max().unwrap() - floor.iter().min().unwrap() <= 8,
+        "the floor under the capped sun: {floor:?}"
+    );
+}
