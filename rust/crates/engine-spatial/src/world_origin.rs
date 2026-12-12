@@ -15,8 +15,10 @@ pub struct WorldOriginState {
 }
 
 impl WorldOriginState {
+    /// An origin at zero with `local_envelope` as given: each local position
+    /// refuses an envelope that is not finite and positive
+    /// (`GlobalPosition::local`).
     pub fn new(local_envelope: f32) -> Result<Self, WorldOriginRebaseError> {
-        validate_envelope(local_envelope)?;
         Ok(Self {
             origin: WorldOrigin::ZERO,
             revision: 0,
@@ -223,12 +225,4 @@ impl WorldOriginRebaseService {
         };
         Ok((rebased, receipt))
     }
-}
-
-/// `GlobalPosition::local` needs a finite, positive envelope.
-fn validate_envelope(envelope: f32) -> Result<(), WorldOriginRebaseError> {
-    if !envelope.is_finite() || envelope <= 0.0 {
-        return Err(WorldOriginRebaseError::InvalidEnvelope);
-    }
-    Ok(())
 }

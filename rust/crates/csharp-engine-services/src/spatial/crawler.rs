@@ -139,15 +139,20 @@ impl RuntimeSpatialBridge {
             step_seconds: request.command.step_seconds,
             sequence: request.command.sequence,
         };
-        step_crawler(
+        let receipt = step_crawler(
             &session.scene,
             vec3(request.position),
             motion(request.motion),
             &config(request.config),
             command,
         )
-        .map(native_receipt)
-        .map_err(|error| CsharpEngineServicesError::new(error.code(), error.to_string()))
+        .map_err(|error| CsharpEngineServicesError::new(error.code(), error.to_string()))?;
+        if let Some(perceived) = receipt.perceived {
+            self.request_warnings.warn(perceived.code(), || {
+                format!("a crawler step went on past a documented rule: {perceived}")
+            });
+        }
+        Ok(native_receipt(receipt))
     }
 }
 
@@ -283,9 +288,12 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_config_is_refused_with_its_code() {
+    fn a_config_outside_its_rules_steps_with_one_warning_and_a_non_finite_one_is_refused() {
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
         let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[0, 0, 0]]).unwrap();
         let (mut bridge, session) = bridge_with_scene(scene);
+        bridge.bind_diagnostics_sink(sink.clone());
         let context = (&mut bridge as *mut RuntimeSpatialBridge).cast();
         let request = NativeCrawlerStepRequest {
             session,
@@ -299,8 +307,23 @@ mod tests {
         };
         let mut receipt = NativeCrawlerStepReceipt::default();
         let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
+        for _ in 0..2 {
+            assert_eq!(
+                unsafe { propose_step(context, &request, &mut receipt, &mut error) },
+                ABI_OK
+            );
+        }
+        let codes = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(codes, ["invalid-crawler-config"]);
+        let mut refused = request;
+        refused.config.radius = f32::NAN;
         assert_eq!(
-            unsafe { propose_step(context, &request, &mut receipt, &mut error) },
+            unsafe { propose_step(context, &refused, &mut receipt, &mut error) },
             0
         );
         assert_eq!(

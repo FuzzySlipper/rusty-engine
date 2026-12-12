@@ -1,12 +1,8 @@
 use super::*;
 
-fn error(message: &str) -> CsharpEngineServicesError {
-    CsharpEngineServicesError::new("CSHARP_DYNAMICS_ANCHOR", message)
-}
-
 impl RuntimeDynamicsBridge {
     pub(super) fn observe_anchor(
-        &self,
+        &mut self,
         request: NativeDynamicsObserveAnchorRequest,
     ) -> Result<NativeDynamicsAnchorObservation, CsharpEngineServicesError> {
         self.world_body(
@@ -14,9 +10,13 @@ impl RuntimeDynamicsBridge {
             request.body.value,
             "CSHARP_DYNAMICS_ANCHOR",
         )?;
+        // A read returned to the product: a local anchor that is not finite
+        // reads as points that are not, with one warning.
         let local = native_vec3_value(request.local_anchor);
         if !finite_vec3(local) {
-            return Err(error("nonfinite local anchor"));
+            self.warnings.warn("CSHARP_DYNAMICS_ANCHOR", || {
+                "a Dynamics anchor observation had a local anchor that is not finite; it read as given".to_owned()
+            });
         }
         let mut observation = NativeDynamicsAnchorObservation {
             body: NativeDynamicsBodyReference {
@@ -87,7 +87,7 @@ pub(super) unsafe extern "C" fn observe_anchor(
     if context.is_null() || output.is_null() {
         return 0;
     }
-    match unsafe { &*context.cast::<RuntimeDynamicsBridge>() }.observe_anchor(request) {
+    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.observe_anchor(request) {
         Ok(value) => {
             unsafe { *output = value };
             ABI_OK

@@ -94,9 +94,8 @@ impl EntityMotionService {
     ) -> Result<EntityMotionResolution, EntityMotionError> {
         let entity = command.entity;
         TransformService.eligible(state, entity)?;
-        if !is_finite(command.delta) {
-            return Err(EntityMotionError::InvalidDelta { entity });
-        }
+        // A delta that is not finite resolves to a position that is not;
+        // `apply` writes it through the transform service, which refuses it.
         if state.transform_parent(entity).is_some() {
             return Err(EntityMotionError::ParentedEntity { entity });
         }

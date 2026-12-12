@@ -61,10 +61,14 @@ many).
 
 A step starting inside collision, as after an edit fills the crawler's space,
 pushes the ball out along the nearest surface's normal; one too deep to push
-out of is refused as `unresolved-crawler-penetration`. An invalid
-configuration is `invalid-crawler-config`, a bad command (a step outside
-1 ms–1 s, a non-finite direction) `invalid-crawler-command`, and a non-finite
-motion `invalid-crawler-motion`. A crawler meets the session's retained voxel
+out of is refused as `unresolved-crawler-penetration`. A value that is not
+finite is refused with its part's code (`invalid-crawler-config`,
+`invalid-crawler-command`, `invalid-crawler-motion`), as is a step at or
+below zero or over 1 s. Otherwise a request outside its documented rules is
+solved as given and warns once with its code: a configuration outside the
+table below `invalid-crawler-config` (a negative size counts as zero), a step
+under 1 ms `invalid-crawler-command`, and an up that is no direction
+`invalid-crawler-motion` (taken as +Y). A step is at most 256 sub-steps. A crawler meets the session's retained voxel
 and static-mesh collision, on cube and reconstructed surfaces alike; product
 obstacle boxes and moving platforms are not part of its step.
 
@@ -166,10 +170,13 @@ core, or with `Deferred` on Engine workers as a
 does: until it installs the grid's previous publication answers, and
 `ReadSurfaceNavigation` says `Pending`, `Refused` or the `Installed` receipt.
 A collision edit does not change a grid; publish it again. A world-origin
-rebase moves a grid by whole cells, and drops it otherwise. A bad
-configuration is `invalid-surface-navigation-config`, a box that is not finite
+rebase moves a grid by whole cells, and drops it otherwise. A `GridId` of 0, a
+cost of 0, or a cell size or crawler value that is not finite is
+`invalid-surface-navigation-config`, a box that is not finite
 `invalid-surface-navigation-region`, and one over `MaximumCells`
-`surface-navigation-over-budget`.
+`surface-navigation-over-budget`. A cell smaller than the ball and its skin,
+or a crawler configuration outside its rules, is derived as given and warns
+once as `invalid-surface-navigation-config` when the grid installs.
 
 `ExplainSurfaceNavigationCell` samples one place again against current
 collision: `Surface` with the contact and resting position, `NoSurface`,

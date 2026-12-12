@@ -140,17 +140,20 @@ fn large_queries_run_and_invalid_queries_are_typed() {
         SpatialOcclusionService::cast_ray(&scene, query, colliders.iter().copied()).unwrap(),
         Some(SpatialOcclusionHit::Voxel(hit)) if hit.voxel == [2, 0, 0]
     ));
+    // A query outside its documented rules meets nothing and names the rule.
+    let pointless = SpatialOcclusionQuery {
+        direction: [0.0, 0.0, 0.0],
+        ..query
+    };
     assert_eq!(
-        SpatialOcclusionService::cast_ray(
-            &scene,
-            SpatialOcclusionQuery {
-                direction: [0.0, 0.0, 0.0],
-                ..query
-            },
-            colliders.iter().copied(),
-        ),
-        Err(SpatialOcclusionError::InvalidDirection)
+        SpatialOcclusionService::cast_ray(&scene, pointless, colliders.iter().copied()),
+        Ok(None)
     );
+    assert_eq!(
+        pointless.perceived(),
+        Some(SpatialOcclusionError::InvalidDirection)
+    );
+    assert_eq!(query.perceived(), None);
 }
 
 #[test]

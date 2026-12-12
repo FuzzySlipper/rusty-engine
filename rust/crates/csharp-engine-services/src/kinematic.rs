@@ -51,6 +51,42 @@ fn native_shape(value: NativeKinematicShape) -> Result<KinematicShape, PhysicsEr
     KinematicShape::new(native_vec3_value(value.half_extents))
 }
 
+/// The documented rule an integration request broke and went on past: a
+/// tick at or below zero, or a body or gravity value that is not finite.
+fn perceived_integration(
+    body: NativeKinematicBody,
+    settings: NativePhysicsSettings,
+    step: NativePhysicsStep,
+) -> Option<&'static str> {
+    let finite = |value: NativeVec3| [value.x, value.y, value.z].iter().all(|v| v.is_finite());
+    if !step.seconds_per_tick.is_finite() || step.seconds_per_tick <= 0.0 {
+        Some("invalid-physics-step")
+    } else if !(finite(body.position)
+        && finite(body.velocity)
+        && finite(body.acceleration)
+        && finite(settings.gravity)
+        && body.gravity_scale.is_finite())
+    {
+        Some("non-finite-physics-input")
+    } else {
+        None
+    }
+}
+
+fn warn_integration(context: *mut c_void, perceived: Option<&'static str>) {
+    let Some(code) = perceived else {
+        return;
+    };
+    if context.is_null() {
+        return;
+    }
+    // SAFETY: this exact context is supplied by `api` for the product lifetime.
+    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
+    bridge.request_warnings.warn(code, || {
+        format!("a kinematic integration went on past a documented rule ({code}); its result is as given")
+    });
+}
+
 fn native_result(value: IntegrationResult) -> NativeIntegrationResult {
     NativeIntegrationResult {
         previous_position: native_vec3(value.previous_position),
@@ -222,7 +258,7 @@ fn build_motion_result(
 }
 
 unsafe extern "C" fn integrate(
-    _context: *mut c_void,
+    context: *mut c_void,
     request: NativeKinematicIntegrationRequest,
     result: *mut NativeIntegrationResult,
 ) -> i32 {
@@ -240,6 +276,10 @@ unsafe extern "C" fn integrate(
         Ok(value) => {
             // SAFETY: result is an out pointer borrowed for this ABI call.
             unsafe { *result = native_result(value) };
+            warn_integration(
+                context,
+                perceived_integration(request.body, request.settings, request.step),
+            );
             ABI_OK
         }
         Err(error) => physics_status(error),
@@ -277,6 +317,15 @@ unsafe extern "C" fn integrate_spatial(
         Ok(value) => {
             // SAFETY: result is an out pointer borrowed for this ABI call.
             unsafe { *result = native_result(value) };
+            let shape = native_vec3_value(request.shape.half_extents);
+            let perceived = perceived_integration(request.body, request.settings, request.step).or(
+                (!KinematicShape {
+                    half_extents: shape,
+                }
+                .documented())
+                .then_some("invalid-kinematic-shape"),
+            );
+            warn_integration(context, perceived);
             ABI_OK
         }
         Err(error) => physics_status(error),
@@ -321,6 +370,14 @@ unsafe extern "C" fn run_motion(
         Ok(value) => {
             // SAFETY: result is an out pointer borrowed for this ABI call.
             unsafe { *result = value };
+            if request.delta_seconds < 0.0 {
+                bridge
+                    .request_warnings
+                    .warn("invalid-motion-delta-seconds", || {
+                        "a kinematic motion pass had a negative step; it moved its bodies backward"
+                            .to_owned()
+                    });
+            }
             ABI_OK
         }
         Err(status) => status,
@@ -563,7 +620,10 @@ mod tests {
 
     #[test]
     fn physics_errors_have_distinct_stable_statuses() {
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
         let mut spatial = RuntimeSpatialBridge::new();
+        spatial.bind_diagnostics_sink(sink.clone());
         let spatial_api = spatial::api(&mut spatial);
         let api = super::api(&mut spatial);
         let session = session(&spatial_api);
@@ -577,13 +637,14 @@ mod tests {
             step: step(1, 1.0),
         };
         let mut result = NativeIntegrationResult::default();
-        let invalid_step = NativeKinematicIntegrationRequest {
+        // A tick of no length integrates nothing, with one warning.
+        let still = NativeKinematicIntegrationRequest {
             step: step(1, 0.0),
             ..request
         };
         assert_eq!(
-            unsafe { (api.integrate)(api.context, invalid_step, &mut result) },
-            NativeKinematicErrorStatus::InvalidStep as i32
+            unsafe { (api.integrate)(api.context, still, &mut result) },
+            ABI_OK
         );
         let overflow = NativeKinematicIntegrationRequest {
             step: step(u64::MAX, f32::MAX),
@@ -617,11 +678,14 @@ mod tests {
             ),
             ..request
         };
+        // Integration without a query is arithmetic returned as given.
         assert_eq!(
             unsafe { (api.integrate)(api.context, non_finite, &mut result) },
-            NativeKinematicErrorStatus::NonFiniteInput as i32
+            ABI_OK
         );
-        let invalid_shape = NativeKinematicSpatialIntegrationRequest {
+        assert_eq!(result.next_position.x, f32::INFINITY);
+        // A swept body must be finite: parry's GJK asserts its bounds are.
+        let swept = NativeKinematicSpatialIntegrationRequest {
             session,
             body: body(
                 NativeVec3::default(),
@@ -633,6 +697,44 @@ mod tests {
             shape: NativeKinematicShape {
                 half_extents: NativeVec3::default(),
             },
+        };
+        assert_eq!(
+            unsafe {
+                (api.integrate_spatial)(api.context, swept, &mut result, std::ptr::null_mut())
+            },
+            ABI_OK
+        );
+        let codes = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            codes,
+            [
+                "invalid-physics-step",
+                "non-finite-physics-input",
+                "invalid-kinematic-shape"
+            ]
+        );
+        let mut off_grid = swept;
+        off_grid.body.position.x = f32::NAN;
+        assert_eq!(
+            unsafe {
+                (api.integrate_spatial)(api.context, off_grid, &mut result, std::ptr::null_mut())
+            },
+            NativeKinematicErrorStatus::NonFiniteInput as i32
+        );
+        let invalid_shape = NativeKinematicSpatialIntegrationRequest {
+            shape: NativeKinematicShape {
+                half_extents: NativeVec3 {
+                    x: f32::NAN,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            },
+            ..swept
         };
         assert_eq!(
             unsafe {
@@ -649,7 +751,10 @@ mod tests {
 
     #[test]
     fn selected_motion_returns_deterministic_changed_candidates_and_facts() {
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
         let mut spatial = RuntimeSpatialBridge::new();
+        spatial.bind_diagnostics_sink(sink.clone());
         let spatial_api = spatial::api(&mut spatial);
         let api = super::api(&mut spatial);
         let session = session(&spatial_api);
@@ -755,6 +860,38 @@ mod tests {
                 .iter()
                 .map(|fact| (fact.kind, fact.entity_id, fact.axis, fact.attempted_delta))
                 .collect::<Vec<_>>(),
+        );
+
+        // A negative step runs backward with one warning; one that is not
+        // finite is refused.
+        let codes = || {
+            sink.snapshot()
+                .events
+                .iter()
+                .map(|event| event.code().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(codes().is_empty());
+        let backward = NativeKinematicMotionRequest {
+            delta_seconds: -0.25,
+            ..request
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                unsafe {
+                    (api.run_motion)(api.context, &backward, &mut second, std::ptr::null_mut())
+                },
+                ABI_OK
+            );
+        }
+        assert_eq!(codes(), ["invalid-motion-delta-seconds"]);
+        let unbounded = NativeKinematicMotionRequest {
+            delta_seconds: f32::NAN,
+            ..request
+        };
+        assert_eq!(
+            unsafe { (api.run_motion)(api.context, &unbounded, &mut second, std::ptr::null_mut()) },
+            NativeKinematicErrorStatus::InvalidMotionDelta as i32
         );
     }
 }

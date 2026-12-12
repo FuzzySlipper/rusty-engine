@@ -69,10 +69,27 @@ fn collision_required_integration_fails_closed_without_query_and_resolves_with_s
     assert_eq!(result.next_position, Vec3::new(0.0, 0.5, 1.0));
     assert_eq!(result.next_velocity, Vec3::new(0.0, 0.0, 1.0));
     assert_eq!(result.collision.blocked_axes, [true, false, false]);
+
+    // A finite body whose box overflows f32 is refused before its bounds
+    // reach parry's GJK.
+    let vast = KinematicBody::stationary(Vec3::splat(1.0e38))
+        .with_velocity(Vec3::new(1.0, 0.0, 0.0))
+        .requiring_collision_query();
+    assert_eq!(
+        integrate_kinematic_with_query(
+            vast,
+            PhysicsWorld::ZERO_GRAVITY,
+            step,
+            KinematicShape::new(Vec3::splat(3.0e38)).unwrap(),
+            &scene,
+        )
+        .unwrap_err(),
+        PhysicsError::NonFiniteInput
+    );
 }
 
 #[test]
-fn zero_steps_and_invalid_inputs_are_typed() {
+fn zero_steps_integrate_nothing_and_values_are_taken_as_given() {
     let body = KinematicBody::stationary(Vec3::new(3.0, 4.0, 5.0))
         .with_velocity(Vec3::new(10.0, 0.0, 0.0));
     let result = integrate_kinematic(
@@ -83,30 +100,40 @@ fn zero_steps_and_invalid_inputs_are_typed() {
     .unwrap();
     assert_eq!(result.next_position, body.position);
     assert_eq!(result.next_velocity, body.velocity);
-    assert!(matches!(
-        PhysicsStep::new(TickDelta::new(1), 0.0),
-        Err(PhysicsError::InvalidStep { .. })
-    ));
-    assert_eq!(
-        integrate_kinematic(
-            KinematicBody::stationary(Vec3::new(f32::INFINITY, 0.0, 0.0)),
-            PhysicsWorld::ZERO_GRAVITY,
-            PhysicsStep::new(TickDelta::new(1), 1.0).unwrap(),
-        )
-        .unwrap_err()
-        .code(),
-        "non-finite-physics-input"
-    );
+    // A tick of no length integrates nothing; values that are not finite,
+    // or that overflow, give a result that is not: it is the caller's.
+    let still = integrate_kinematic(
+        body,
+        PhysicsWorld::ZERO_GRAVITY,
+        PhysicsStep::new(TickDelta::new(1), 0.0).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(still.next_position, body.position);
+    let infinite = integrate_kinematic(
+        KinematicBody::stationary(Vec3::new(f32::INFINITY, 0.0, 0.0)),
+        PhysicsWorld::ZERO_GRAVITY,
+        PhysicsStep::new(TickDelta::new(1), 1.0).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(infinite.next_position.x, f32::INFINITY);
     let overflow =
         KinematicBody::stationary(Vec3::ZERO).with_velocity(Vec3::new(f32::MAX, 0.0, 0.0));
+    let overflowed = integrate_kinematic(
+        overflow,
+        PhysicsWorld::ZERO_GRAVITY,
+        PhysicsStep::new(TickDelta::new(2), 1.0).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(overflowed.next_position.x, f32::INFINITY);
+    // An elapsed time that is not finite is still refused.
     assert_eq!(
         integrate_kinematic(
-            overflow,
+            body,
             PhysicsWorld::ZERO_GRAVITY,
-            PhysicsStep::new(TickDelta::new(2), 1.0).unwrap(),
+            PhysicsStep::new(TickDelta::new(1), f32::NAN).unwrap(),
         )
         .unwrap_err(),
-        PhysicsError::NonFiniteInput
+        PhysicsError::StepOverflow
     );
 }
 

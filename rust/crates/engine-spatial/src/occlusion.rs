@@ -80,13 +80,26 @@ impl SpatialOcclusionService {
     /// boxes, using strict distance order. Exact cross-domain ties prefer an
     /// entity so stable entity identity is not lost to coincident voxel
     /// geometry; exact entity ties prefer the lower [`EntityId`].
+    ///
+    /// A query outside its documented rules ([`SpatialOcclusionQuery::perceived`])
+    /// meets nothing.
     pub fn cast_ray(
         scene: &VoxelCollisionScene,
         query: SpatialOcclusionQuery<'_>,
         colliders: impl IntoIterator<Item = SpatialOcclusionCollider>,
     ) -> Result<Option<SpatialOcclusionHit>, SpatialOcclusionError> {
-        let direction = validate_and_normalize(query)?;
+        let Ok(direction) = validate_and_normalize(query) else {
+            return Ok(None);
+        };
         Ok(nearest_hit(scene, query, direction, colliders))
+    }
+}
+
+impl SpatialOcclusionQuery<'_> {
+    /// The documented rule the query breaks: a finite origin, a finite
+    /// direction that is not zero, and a finite, positive distance.
+    pub fn perceived(&self) -> Option<SpatialOcclusionError> {
+        validate_and_normalize(*self).err()
     }
 }
 

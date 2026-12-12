@@ -468,7 +468,7 @@ fn a_crawler_is_lost_when_its_wall_is_cut_away() {
 }
 
 #[test]
-fn a_bad_config_command_or_motion_is_refused() {
+fn a_bad_config_command_or_motion_is_solved_and_perceived() {
     let scene = cube_room();
     let command = CrawlerCommand {
         direction: Vec3::ZERO,
@@ -477,35 +477,77 @@ fn a_bad_config_command_or_motion_is_refused() {
         sequence: 1,
     };
     let at = Vec3::new(0.0, 1.27, 0.0);
+    let perceived = |config: &CrawlerConfig, motion, command| {
+        step_crawler(&scene, at, motion, config, command)
+            .unwrap()
+            .perceived
+            .map(|error| error.code())
+    };
     let mut config = CrawlerConfig::default();
     config.contact_skin = config.radius;
     assert_eq!(
-        step_crawler(&scene, at, CrawlerMotion::default(), &config, command)
-            .unwrap_err()
-            .code(),
-        "invalid-crawler-config"
+        perceived(&config, CrawlerMotion::default(), command),
+        Some("invalid-crawler-config")
+    );
+    config.radius = 0.0;
+    assert_eq!(
+        perceived(&config, CrawlerMotion::default(), command),
+        Some("invalid-crawler-config")
     );
     let config = CrawlerConfig::default();
-    let long = CrawlerCommand {
-        step_seconds: 2.0,
+    let short = CrawlerCommand {
+        step_seconds: 0.0005,
         ..command
     };
     assert_eq!(
-        step_crawler(&scene, at, CrawlerMotion::default(), &config, long)
-            .unwrap_err()
-            .code(),
-        "invalid-crawler-command"
+        perceived(&config, CrawlerMotion::default(), short),
+        Some("invalid-crawler-command")
     );
+    // An up that is no direction is taken as +Y.
     let flat = CrawlerMotion {
         up: Vec3::ZERO,
         ..CrawlerMotion::default()
     };
     assert_eq!(
-        step_crawler(&scene, at, flat, &config, command)
-            .unwrap_err()
-            .code(),
-        "invalid-crawler-motion"
+        perceived(&config, flat, command),
+        Some("invalid-crawler-motion")
     );
+    assert_eq!(perceived(&config, CrawlerMotion::default(), command), None);
+    // A value that is not finite, and a step at or below zero or over 1 s
+    // (whose 256 sub-steps would carry a fall past f32), are refused.
+    let refused = |config: &CrawlerConfig, motion, command| {
+        step_crawler(&scene, at, motion, config, command)
+            .unwrap_err()
+            .code()
+    };
+    let mut unbounded = CrawlerConfig::default();
+    unbounded.radius = f32::NAN;
+    assert_eq!(
+        refused(&unbounded, CrawlerMotion::default(), command),
+        "invalid-crawler-config"
+    );
+    let mut unbounded = CrawlerConfig::default();
+    unbounded.stick_distance = f32::INFINITY;
+    assert_eq!(
+        refused(&unbounded, CrawlerMotion::default(), command),
+        "invalid-crawler-config"
+    );
+    for step_seconds in [0.0, -1.0, 2.0, 1.0e37, f32::NAN] {
+        let step = CrawlerCommand {
+            step_seconds,
+            ..command
+        };
+        assert_eq!(
+            refused(&config, CrawlerMotion::default(), step),
+            "invalid-crawler-command",
+            "{step_seconds}"
+        );
+    }
+    let heading = CrawlerMotion {
+        forward: Vec3::new(f32::NAN, 0.0, 1.0),
+        ..CrawlerMotion::default()
+    };
+    assert_eq!(refused(&config, heading, command), "invalid-crawler-motion");
 }
 
 /// Per-crawler cost of a 60 Hz step going round the room. Run with

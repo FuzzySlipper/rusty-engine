@@ -25,21 +25,32 @@ impl std::error::Error for VoxelPickError {}
 #[derive(Debug, Default, Clone, Copy)]
 pub struct VoxelPickService;
 
+impl VoxelPickRay {
+    /// The documented rule the ray breaks: a direction that is finite and
+    /// not zero, and a distance that is finite and positive.
+    pub fn perceived(&self) -> Option<VoxelPickError> {
+        let length = self
+            .direction
+            .iter()
+            .map(|value| value * value)
+            .sum::<f64>();
+        let valid = self.direction.iter().all(|value| value.is_finite())
+            && length.is_finite()
+            && length > 0.0
+            && self.max_distance.is_finite()
+            && self.max_distance > 0.0;
+        (!valid).then_some(VoxelPickError::InvalidRay)
+    }
+}
+
 impl VoxelPickService {
-    /// The first voxel the ray meets within its distance, or `None`.
+    /// The first voxel the ray meets within its distance, or `None`. A ray
+    /// outside its documented rules ([`VoxelPickRay::perceived`]) meets
+    /// nothing.
     pub fn pick(
         scene: &VoxelCollisionScene,
         ray: VoxelPickRay,
     ) -> Result<Option<CollisionRayHit>, VoxelPickError> {
-        let length = ray.direction.iter().map(|value| value * value).sum::<f64>();
-        if ray.direction.iter().any(|value| !value.is_finite())
-            || !length.is_finite()
-            || length <= 0.0
-            || !ray.max_distance.is_finite()
-            || ray.max_distance <= 0.0
-        {
-            return Err(VoxelPickError::InvalidRay);
-        }
         Ok(scene.raycast(ray.origin, ray.direction, ray.max_distance))
     }
 }

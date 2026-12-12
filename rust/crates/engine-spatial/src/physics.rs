@@ -10,10 +10,10 @@ pub struct PhysicsStep {
 }
 
 impl PhysicsStep {
+    /// A step of `ticks` at `seconds_per_tick` as given. Integration refuses
+    /// an elapsed time that is not finite (`StepOverflow`); a tick at or
+    /// below zero integrates backward or not at all.
     pub fn new(ticks: TickDelta, seconds_per_tick: f32) -> Result<Self, PhysicsError> {
-        if !seconds_per_tick.is_finite() || seconds_per_tick <= 0.0 {
-            return Err(PhysicsError::InvalidStep { seconds_per_tick });
-        }
         Ok(Self {
             ticks,
             seconds_per_tick,
@@ -110,16 +110,20 @@ pub struct KinematicShape {
 }
 
 impl KinematicShape {
+    /// A box with `half_extents`, which must be finite: a sweep with bounds
+    /// that are not would reach parry's GJK, which asserts they are. A
+    /// half extent at or below zero is taken as given (see [`Self::documented`]).
     pub fn new(half_extents: Vec3) -> Result<Self, PhysicsError> {
-        if finite_vec3(half_extents)
-            && half_extents.x > 0.0
-            && half_extents.y > 0.0
-            && half_extents.z > 0.0
-        {
+        if finite_vec3(half_extents) {
             Ok(Self { half_extents })
         } else {
             Err(PhysicsError::InvalidShape)
         }
+    }
+
+    /// Whether every half extent is positive, as documented.
+    pub fn documented(self) -> bool {
+        self.half_extents.x > 0.0 && self.half_extents.y > 0.0 && self.half_extents.z > 0.0
     }
 }
 
@@ -195,12 +199,10 @@ pub fn integrate_kinematic(
     if body.collision_mode == CollisionMode::QueryRequired {
         return Err(PhysicsError::CollisionQueryRequired);
     }
+    // Pure arithmetic returned to the caller: values that are not finite
+    // give a result that is not.
     let (next_velocity, elapsed_seconds) = proposed_velocity(body, world, step)?;
-    let displacement = next_velocity * elapsed_seconds;
-    let next_position = body.position + displacement;
-    if !finite_vec3(displacement) || !finite_vec3(next_position) {
-        return Err(PhysicsError::NonFiniteInput);
-    }
+    let next_position = body.position + next_velocity * elapsed_seconds;
     Ok(IntegrationResult {
         previous_position: body.position,
         next_position,
@@ -218,18 +220,16 @@ pub fn integrate_kinematic_with_query(
     shape: KinematicShape,
     query: &impl KinematicCollisionQuery,
 ) -> Result<IntegrationResult, PhysicsError> {
-    if !finite_vec3(shape.half_extents)
-        || shape.half_extents.x <= 0.0
-        || shape.half_extents.y <= 0.0
-        || shape.half_extents.z <= 0.0
-    {
-        return Err(PhysicsError::InvalidShape);
+    let querying = body.collision_mode == CollisionMode::QueryRequired;
+    // Each axis sweeps the box from `position`: bounds that are not finite
+    // (a position that is not, or a finite one whose box or move overflows
+    // f32) would reach parry's GJK, which asserts they are. A displacement
+    // that is not finite is answered as blocked.
+    if querying && !finite_vec3(body.position) {
+        return Err(PhysicsError::NonFiniteInput);
     }
     let (mut next_velocity, elapsed_seconds) = proposed_velocity(body, world, step)?;
     let displacement = next_velocity * elapsed_seconds;
-    if !finite_vec3(displacement) {
-        return Err(PhysicsError::NonFiniteInput);
-    }
     let mut position = body.position;
     let mut collision = CollisionResolution::default();
     for (axis, blocked) in collision.blocked_axes.iter_mut().enumerate() {
@@ -244,6 +244,9 @@ pub fn integrate_kinematic_with_query(
         }
         let min = position - shape.half_extents;
         let max = position + shape.half_extents;
+        if querying && !(finite_vec3(min) && finite_vec3(max)) {
+            return Err(PhysicsError::NonFiniteInput);
+        }
         if body.collision_mode == CollisionMode::QueryRequired
             && query.axis_sweep_blocked(min, max, movement)
         {
@@ -255,7 +258,8 @@ pub fn integrate_kinematic_with_query(
             }
         } else {
             position = position + movement;
-            if !finite_vec3(position) {
+            // The next axis sweeps from here.
+            if querying && !finite_vec3(position) {
                 return Err(PhysicsError::NonFiniteInput);
             }
         }
@@ -275,23 +279,12 @@ fn proposed_velocity(
     world: PhysicsWorld,
     step: PhysicsStep,
 ) -> Result<(Vec3, f32), PhysicsError> {
-    if !finite_vec3(body.position)
-        || !finite_vec3(body.velocity)
-        || !finite_vec3(body.acceleration)
-        || !finite_vec3(world.gravity)
-        || !body.gravity_scale.is_finite()
-    {
-        return Err(PhysicsError::NonFiniteInput);
-    }
     let elapsed_seconds = step.elapsed_seconds();
     if !elapsed_seconds.is_finite() {
         return Err(PhysicsError::StepOverflow);
     }
     let acceleration = body.acceleration + world.gravity * body.gravity_scale;
     let next_velocity = body.velocity + acceleration * elapsed_seconds;
-    if !finite_vec3(next_velocity) {
-        return Err(PhysicsError::NonFiniteInput);
-    }
     Ok((next_velocity, elapsed_seconds))
 }
 

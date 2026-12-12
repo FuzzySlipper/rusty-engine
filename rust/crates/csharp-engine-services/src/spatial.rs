@@ -1922,13 +1922,19 @@ impl RuntimeSpatialBridge {
     /// for a later call and holds back those after it. In an update,
     /// installing residency counts as residency time.
     pub(crate) fn settle_deferred_residency(&mut self) {
+        let mut perceived = Vec::new();
         for session in self.sessions.values_mut() {
             if !session.derivations.is_empty() {
                 session.install_derived_navigation();
             }
             if !session.surface_derivations.is_empty() {
-                session.install_surface_derivations();
+                perceived.extend(session.install_surface_derivations());
             }
+        }
+        for perceived in perceived {
+            self.request_warnings.warn(perceived.code(), || {
+                format!("a surface navigation grid went on past a documented rule: {perceived}")
+            });
         }
         let handles: Vec<_> = self
             .sessions
@@ -4156,7 +4162,7 @@ impl RuntimeSpatialBridge {
             )
         }?;
         let scene = self.session_mut(request.session)?.scene.clone();
-        cast_ray_parts(
+        let hit = cast_ray_parts(
             scene.as_ref(),
             request.origin,
             request.direction,
@@ -4165,7 +4171,38 @@ impl RuntimeSpatialBridge {
             entities,
             ignored,
             overrides,
-        )
+        )?;
+        self.warn_ray(
+            &hit,
+            request.origin,
+            request.direction,
+            request.max_distance,
+        );
+        Ok(hit)
+    }
+
+    /// A ray outside its documented rules meets nothing; it warns once.
+    fn warn_ray(
+        &mut self,
+        hit: &NativeSpatialHit,
+        origin: NativeVec3,
+        direction: NativeVec3,
+        max_distance: f64,
+    ) {
+        if hit.present {
+            return;
+        }
+        let query = SpatialOcclusionQuery {
+            origin: native_array(origin),
+            direction: native_array(direction),
+            max_distance,
+            ignored_entities: &[],
+        };
+        if let Some(perceived) = query.perceived() {
+            self.request_warnings.warn("CSHARP_SPATIAL_RAY", || {
+                format!("a ray broke a documented rule and met nothing: {perceived}")
+            });
+        }
     }
 
     fn cast_segment(
@@ -4203,7 +4240,7 @@ impl RuntimeSpatialBridge {
             y: request.end.y - request.start.y,
             z: request.end.z - request.start.z,
         };
-        cast_ray_parts(
+        let hit = cast_ray_parts(
             scene.as_ref(),
             request.start,
             direction,
@@ -4212,7 +4249,9 @@ impl RuntimeSpatialBridge {
             entities,
             ignored,
             overrides,
-        )
+        )?;
+        self.warn_ray(&hit, request.start, direction, max_distance);
+        Ok(hit)
     }
 
     fn overlap_aabb(
@@ -4436,6 +4475,20 @@ impl RuntimeSpatialBridge {
             },
         )
         .map_err(|error| spatial_error("CSHARP_SPATIAL_PICK", format!("{error:?}")))?;
+        if hit.is_none() {
+            let ray = VoxelPickRay {
+                origin: native_array(request.origin),
+                direction: native_array(request.direction),
+                max_distance: request.max_distance,
+            };
+            if let Some(perceived) = ray.perceived() {
+                self.request_warnings.warn("CSHARP_SPATIAL_PICK", || {
+                    format!(
+                        "a voxel pick ray broke a documented rule and met nothing: {perceived:?}"
+                    )
+                });
+            }
+        }
         Ok(
             hit.map_or_else(NativeSpatialHit::default, |hit| NativeSpatialHit {
                 present: true,
@@ -7956,7 +8009,7 @@ mod tests {
     }
 
     #[test]
-    fn capsule_and_ray_queries_report_the_inner_refusal_for_non_finite_input() {
+    fn non_finite_capsule_queries_are_refused_and_rays_outside_their_rules_meet_nothing() {
         let mut bridge = RuntimeSpatialBridge::new();
         let api = api(&mut bridge);
         let session = create_session(&api);
@@ -8016,15 +8069,13 @@ mod tests {
             hitbox_overrides: std::ptr::null(),
             hitbox_overrides_len: 0,
         };
-        let refusal = |result: Result<NativeSpatialHit, CsharpEngineServicesError>| {
-            let error = result.unwrap_err();
-            assert_eq!(error.code(), "CSHARP_SPATIAL_RAY");
-            error.detail().to_owned()
-        };
-        assert!(refusal(bridge.cast_ray(&ray)).ends_with("InvalidOrigin"));
+        // A ray outside its documented rules meets nothing.
+        let nothing =
+            |result: Result<NativeSpatialHit, CsharpEngineServicesError>| !result.unwrap().present;
+        assert!(nothing(bridge.cast_ray(&ray)));
         ray.origin.x = 0.0;
         ray.max_distance = 0.0;
-        assert!(refusal(bridge.cast_ray(&ray)).ends_with("InvalidMaxDistance"));
+        assert!(nothing(bridge.cast_ray(&ray)));
         // A segment from a point to itself has no length to cast.
         let segment = NativeSpatialSegmentCastRequest {
             session,
@@ -8038,7 +8089,7 @@ mod tests {
             hitbox_overrides: std::ptr::null(),
             hitbox_overrides_len: 0,
         };
-        assert!(refusal(bridge.cast_segment(&segment)).ends_with("InvalidMaxDistance"));
+        assert!(nothing(bridge.cast_segment(&segment)));
     }
 
     fn utf8(value: &str) -> NativeUtf8Slice {

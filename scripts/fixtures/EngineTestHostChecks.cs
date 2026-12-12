@@ -613,7 +613,12 @@ internal static class EngineTestHostChecks
         engine.Voxel.ApplyEdits(new(session, cut.ToArray()));
         CrawlerStepReceipt lost = Step(Vector3.Zero, true);
         Require(lost.Transition == CrawlerTransition.Lost && lost.Surface == CrawlerSurface.None, $"lost its wall: {lost}");
-        ExpectRefusal(() => engine.Spatial.ProposeCrawlerStep(new(session, position, motion, config with { Radius = 0 },
+        // A size outside the documented rules steps (with one warning); one that is not finite is
+        // refused.
+        CrawlerStepReceipt pointBall = engine.Spatial.ProposeCrawlerStep(new(session, position, motion,
+            config with { Radius = 0 }, new(Vector3.Zero, true, 1f / 60, ++sequence)));
+        Require(float.IsFinite(pointBall.Position.Y), $"a crawler of no radius steps: {pointBall}");
+        ExpectRefusal(() => engine.Spatial.ProposeCrawlerStep(new(session, position, motion, config with { Radius = float.NaN },
             new(Vector3.Zero, true, 1f / 60, ++sequence))), "invalid-crawler-config");
     });
 

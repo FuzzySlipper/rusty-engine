@@ -185,6 +185,10 @@ pub struct CrawlerStepReceipt {
     pub motion: CrawlerMotion,
     pub displacement: Vec3,
     pub sub_steps: u32,
+    /// The documented rule the request broke and the step went on past
+    /// ([`CrawlerConfig::validate`], a step under 1 ms, an up that is no
+    /// direction).
+    pub perceived: Option<CrawlerError>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -228,6 +232,27 @@ impl From<CharacterCollisionQueryError> for CrawlerError {
 }
 
 impl CrawlerConfig {
+    /// Every documented rule of the configuration. A step goes on past them:
+    /// the collision queries refuse a size that is not finite, take a
+    /// negative one as zero, and nothing else divides or clamps by them.
+    /// The first value that is not finite, which a step refuses.
+    pub fn first_non_finite(&self) -> Option<&'static str> {
+        [
+            ("radius", self.radius),
+            ("contactSkin", self.contact_skin),
+            ("speed", self.speed),
+            ("acceleration", self.acceleration),
+            ("braking", self.braking),
+            ("gravity", self.gravity),
+            ("terminalFallSpeed", self.terminal_fall_speed),
+            ("stickDistance", self.stick_distance),
+            ("floorMaximumSlopeRadians", self.floor_maximum_slope_radians),
+        ]
+        .into_iter()
+        .find(|(_, value)| !value.is_finite())
+        .map(|(field, _)| field)
+    }
+
     pub fn validate(&self) -> Result<(), CrawlerError> {
         let invalid = |field| Err(CrawlerError::InvalidConfig { field });
         if !(self.radius.is_finite() && self.radius > 0.0) {
@@ -691,7 +716,15 @@ fn basis_rotation(up: V, forward: V) -> Quat {
 
 /// Solves one crawler command against the scene's voxel and static-mesh
 /// collision. The command is solved as equal sub-steps no longer than 1/60 s
-/// and moving no more than half the radius each.
+/// and moving no more than half the radius each, at most
+/// [`MAXIMUM_SUB_STEPS`].
+///
+/// It refuses a value that is not finite (it would stay in the motion the
+/// step returns or reach the collision query) and a step at or below zero or
+/// over 1 s (a longer step overflows the position the 256 sub-steps reach).
+/// The rest of the request is solved as given and what it broke is on the
+/// receipt: a configuration outside its documented rules, a step under 1 ms,
+/// and an up that is no direction, taken as +Y.
 pub fn step_crawler(
     scene: &VoxelCollisionScene,
     position: Vec3,
@@ -699,27 +732,37 @@ pub fn step_crawler(
     config: &CrawlerConfig,
     command: CrawlerCommand,
 ) -> Result<CrawlerStepReceipt, CrawlerError> {
-    config.validate()?;
     let direction = V::of(command.direction);
+    let start = V::of(position);
+    let velocity = V::of(motion.velocity);
+    let forward = V::of(motion.forward);
+    if let Some(field) = config.first_non_finite() {
+        return Err(CrawlerError::InvalidConfig { field });
+    }
     if !direction.finite()
         || !command.step_seconds.is_finite()
-        || !(0.001..=1.0).contains(&command.step_seconds)
+        || command.step_seconds <= 0.0
+        || command.step_seconds > 1.0
     {
         return Err(CrawlerError::InvalidCommand);
     }
-    let start = V::of(position);
-    let velocity = V::of(motion.velocity);
-    let (Some(up), true, true) = (
-        V::of(motion.up).normalized(),
-        start.finite(),
-        velocity.finite(),
-    ) else {
-        return Err(CrawlerError::InvalidMotion);
-    };
-    let forward = V::of(motion.forward);
-    if !forward.finite() {
+    if ![start, velocity, forward, V::of(motion.up)]
+        .iter()
+        .all(|value| value.finite())
+    {
         return Err(CrawlerError::InvalidMotion);
     }
+    let up = V::of(motion.up).normalized();
+    let perceived = config.validate().err().or_else(|| {
+        if command.step_seconds < 0.001 {
+            Some(CrawlerError::InvalidCommand)
+        } else if up.is_none() {
+            Some(CrawlerError::InvalidMotion)
+        } else {
+            None
+        }
+    });
+    let up = up.unwrap_or(V::Y);
     let radius = f64::from(config.radius);
     let mut crawl = Crawl {
         scene,
@@ -786,5 +829,6 @@ pub fn step_crawler(
         motion,
         displacement: crawl.position.sub(start).vec3(),
         sub_steps,
+        perceived,
     })
 }

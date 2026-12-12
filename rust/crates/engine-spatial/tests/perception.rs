@@ -189,13 +189,26 @@ fn qualified_pairs_page_deterministically_without_silent_cap_loss() {
         .unwrap();
     assert!(final_empty.pairs.is_empty());
     assert_eq!(final_empty.next_pair_cursor, None);
-    assert!(matches!(
-        SpatialPerceptionService.evaluate_page(query(&scene, &[], &observers, &targets), 5, 2),
-        Err(SpatialPerceptionError::InvalidPairCursor {
+    assert_eq!(final_empty.perceived, None);
+    // A cursor past the last pair reads an empty page and names the rule.
+    let past = SpatialPerceptionService
+        .evaluate_page(query(&scene, &[], &observers, &targets), 5, 2)
+        .unwrap();
+    assert!(past.pairs.is_empty());
+    assert_eq!(
+        past.perceived,
+        Some(SpatialPerceptionError::InvalidPairCursor {
             cursor: 5,
             total: 4
         })
-    ));
+    );
+    // A page of no pairs would never advance its cursor.
+    assert_eq!(
+        SpatialPerceptionService
+            .evaluate_page(query(&scene, &[], &observers, &targets), 0, 0)
+            .unwrap_err(),
+        SpatialPerceptionError::InvalidPageSize
+    );
 }
 
 #[test]

@@ -148,12 +148,14 @@ fn a_multi_second_motion_phase_integrates_and_still_blocks() {
         Vec3::ZERO
     );
 
-    for delta_seconds in [f32::NAN, f32::INFINITY, -0.25] {
+    // A step that is not finite is refused; a negative one runs backward.
+    for delta_seconds in [f32::NAN, f32::INFINITY] {
         assert!(matches!(
             KinematicMotionSystem::run(&mut entities, &scene, delta_seconds),
             Err(engine_spatial::MotionPhaseError::InvalidDeltaSeconds { .. })
         ));
     }
+    KinematicMotionSystem::run(&mut entities, &scene, -0.25).unwrap();
 }
 
 #[test]

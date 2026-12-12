@@ -76,16 +76,14 @@ fn voxel_pick_returns_the_first_voxel_the_ray_meets() {
         ),
         Ok(None)
     );
-    assert_eq!(
-        VoxelPickService::pick(
-            &scene,
-            VoxelPickRay {
-                direction: [0.0, 0.0, 0.0],
-                ..ray
-            }
-        ),
-        Err(VoxelPickError::InvalidRay)
-    );
+    // A ray outside its documented rules meets nothing and names the rule.
+    let pointless = VoxelPickRay {
+        direction: [0.0, 0.0, 0.0],
+        ..ray
+    };
+    assert_eq!(VoxelPickService::pick(&scene, pointless), Ok(None));
+    assert_eq!(pointless.perceived(), Some(VoxelPickError::InvalidRay));
+    assert_eq!(ray.perceived(), None);
 }
 
 #[test]

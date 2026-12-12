@@ -482,8 +482,6 @@ fn a_bad_configuration_or_region_is_refused_with_its_code() {
     };
     let mut zero = request(session, false);
     zero.config.grid_id = 0;
-    let mut small = request(session, false);
-    small.config.cell_size = 0.4;
     let mut costless = request(session, false);
     costless.config.wall_cost = 0;
     let mut unbounded = request(session, false);
@@ -492,13 +490,71 @@ fn a_bad_configuration_or_region_is_refused_with_its_code() {
     large.config.maximum_cells = 10;
     for (request, code) in [
         (zero, "invalid-surface-navigation-config"),
-        (small, "invalid-surface-navigation-config"),
         (costless, "invalid-surface-navigation-config"),
         (unbounded, "invalid-surface-navigation-region"),
         (large, "surface-navigation-over-budget"),
     ] {
         assert_eq!(codes(request, &mut bridge), [code]);
     }
+}
+
+#[test]
+fn a_cell_smaller_than_the_crawler_derives_with_one_warning() {
+    let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+        .expect("diagnostics sink");
+    let (mut bridge, session) = bridge_with(trench_room());
+    bridge.bind_diagnostics_sink(sink.clone());
+    let codes = || {
+        sink.snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // Deferred, it warns once the grid installs, not when it is queued.
+    let mut small = request(session, true);
+    small.config.cell_size = 0.4;
+    small.config.maximum_cells = u32::MAX;
+    assert!(bridge.replace_surface_navigation(&small).unwrap().pending);
+    assert!(codes().is_empty());
+    let started = Instant::now();
+    while bridge
+        .read_surface_navigation(NativeSurfaceNavigationReadRequest {
+            session,
+            grid_id: GRID,
+        })
+        .unwrap()
+        .pending
+    {
+        assert!(started.elapsed().as_secs() < 60, "never installed");
+        bridge.settle_deferred_residency();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(codes(), ["invalid-surface-navigation-config"]);
+    small.deferred = false;
+    bridge.replace_surface_navigation(&small).unwrap();
+    assert_eq!(codes(), ["invalid-surface-navigation-config"]);
+    // A cell size at or near zero covers more cells than i128 holds, which is
+    // over any budget; one that is not finite is refused.
+    for cell_size in [0.0, 1.0e-30, -1.0e-30] {
+        small.config.cell_size = cell_size;
+        assert_eq!(
+            bridge
+                .replace_surface_navigation(&small)
+                .unwrap_err()
+                .code(),
+            "surface-navigation-over-budget",
+            "{cell_size}"
+        );
+    }
+    small.config.cell_size = f64::NAN;
+    assert_eq!(
+        bridge
+            .replace_surface_navigation(&small)
+            .unwrap_err()
+            .code(),
+        "invalid-surface-navigation-config"
+    );
 }
 
 /// Ruins on rolling ground in 1 m voxels across a CraftSurvive creature's

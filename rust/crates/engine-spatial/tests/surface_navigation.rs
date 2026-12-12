@@ -240,14 +240,21 @@ fn a_crawler_rounds_a_convex_lip_unless_a_bar_over_it_blocks_the_corner() {
 }
 
 #[test]
-fn a_cell_smaller_than_the_ball_and_its_skin_is_refused() {
+fn a_cell_smaller_than_the_ball_and_its_skin_is_perceived_and_derived() {
     let config = SurfaceNavigationConfig {
         cell_size: 0.5,
         crawler: CrawlerConfig::default(),
     };
+    assert_eq!(
+        config.validate().unwrap_err().code(),
+        "invalid-surface-navigation-config"
+    );
     let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, room_voxels(1.0)).unwrap();
-    let error = derive_surface_navigation(&scene, &config, inside()).unwrap_err();
-    assert_eq!(error.code(), "invalid-surface-navigation-config");
+    let region = SurfaceRegion {
+        min: VoxelCoord::new(-2, 1, -2),
+        max: VoxelCoord::new(2, 3, 2),
+    };
+    assert!(derive_surface_navigation(&scene, &config, region).is_ok());
 }
 
 #[test]

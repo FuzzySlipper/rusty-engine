@@ -2632,9 +2632,10 @@ impl KinematicMotionSystem {
         bodies: &[KinematicBodyView],
         dynamic_blockers: &[KinematicBodyView],
     ) -> Result<KinematicMotionResolution, MotionPhaseError> {
-        // Each axis sweeps continuously, so any finite step resolves; a NaN
-        // one would read as blocked and silently zero every velocity.
-        if !delta_seconds.is_finite() || delta_seconds < 0.0 {
+        // Each axis sweeps continuously, so any finite step resolves, a
+        // negative one backward; a NaN one would read as blocked and
+        // silently zero every velocity.
+        if !delta_seconds.is_finite() {
             return Err(MotionPhaseError::InvalidDeltaSeconds {
                 actual: delta_seconds,
             });

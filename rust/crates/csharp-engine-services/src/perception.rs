@@ -18,6 +18,8 @@ use crate::{
 pub(crate) struct RuntimePerceptionBridge {
     collision_source: SpatialCollisionSource,
     borrowed: crate::operation_diagnostics::BorrowedResult,
+    /// What queries perceived and went on past.
+    warnings: crate::diagnostics::RequestWarnings,
 }
 
 impl RuntimePerceptionBridge {
@@ -25,7 +27,16 @@ impl RuntimePerceptionBridge {
         Self {
             collision_source: spatial.collision_source(),
             borrowed: Default::default(),
+            warnings: Default::default(),
         }
+    }
+
+    /// Binds where queries warn of what they went on past.
+    pub(crate) fn bind_diagnostics_sink(
+        &mut self,
+        sink: runtime_diagnostics::RuntimeDiagnosticsSink,
+    ) {
+        self.warnings.bind(sink);
     }
 
     fn query(
@@ -130,6 +141,11 @@ impl RuntimePerceptionBridge {
             occlusion_rejects: count(readout.occlusion_rejects),
         };
         self.borrowed.hold((pairs, aggregates));
+        if let Some(perceived) = readout.perceived {
+            self.warnings.warn("CSHARP_PERCEPTION", || {
+                format!("a perception query went on past a documented rule: {perceived}")
+            });
+        }
         Ok(result)
     }
 }

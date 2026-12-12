@@ -17,8 +17,6 @@ pub fn rigid_body_mass_properties(
     shape: RigidBodyShape,
     mass: f32,
 ) -> Option<RigidBodyMassProperties> {
-    let body = RigidBodyComponent::dynamic(shape, mass);
-    entity_state::validate_rigid_body(&body).ok()?;
     let principal_inertia = match shape {
         // Ixx = m / 12 * ((2hy)^2 + (2hz)^2), and cyclic permutations.
         RigidBodyShape::Cuboid { half_extents } => {
@@ -51,10 +49,11 @@ pub fn rigid_body_mass_properties(
 /// callers that want Engine's derived defaults. This body-oriented readout
 /// preserves an explicit policy without asking a downstream caller to repeat
 /// the policy selection.
+///
+/// The body was admitted where it was made, so its values are read as given.
 pub fn rigid_body_component_mass_properties(
     body: RigidBodyComponent,
 ) -> Option<RigidBodyMassProperties> {
-    entity_state::validate_rigid_body(&body).ok()?;
     match body.inertia {
         entity_state::RigidBodyInertiaPolicy::DeriveFromShapeAndMass => {
             rigid_body_mass_properties(body.shape, body.mass)

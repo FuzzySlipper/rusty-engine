@@ -58,6 +58,9 @@ pub(super) struct PendingSurfaceDerivation {
     /// Held for its drop.
     _cancel: CancelOnDrop,
     worker: std::thread::JoinHandle<SurfaceOutcome>,
+    /// The documented rule the request broke, warned of once the grid
+    /// installs.
+    perceived: Option<SurfaceNavigationError>,
 }
 
 fn refusal(code: &'static str, message: impl Into<String>) -> CsharpEngineServicesError {
@@ -199,7 +202,13 @@ fn policy(
         cell_size: native.cell_size,
         crawler: super::crawler::config(native.crawler),
     };
-    config.validate().map_err(failed)?;
+    // A value that is not finite would reach the derivation's collision
+    // queries or cell arithmetic.
+    if !native.cell_size.is_finite() || config.crawler.first_non_finite().is_some() {
+        return Err(invalid(
+            "the cell size and crawler configuration must be finite",
+        ));
+    }
     let costs = [native.floor_cost, native.wall_cost, native.ceiling_cost];
     if costs.contains(&0) {
         return Err(invalid("floor, wall and ceiling costs are at least 1"));
@@ -230,10 +239,12 @@ fn policy(
         min: config.cell_of(corner(f32::min, 0.0)),
         max: config.cell_of(corner(f32::max, -1.0e-9)),
     };
+    // A cell size near zero puts the corners' cells at the ends of i64, whose
+    // span product overflows i128: that is over any budget.
     let span = |low: i64, high: i64| (i128::from(high) - i128::from(low) + 1).max(0);
     let cells = span(region.min.x, region.max.x)
-        * span(region.min.y, region.max.y)
-        * span(region.min.z, region.max.z);
+        .saturating_mul(span(region.min.y, region.max.y))
+        .saturating_mul(span(region.min.z, region.max.z));
     if cells == 0 || cells > i128::from(native.maximum_cells) {
         return Err(refusal(
             "surface-navigation-over-budget",
@@ -463,8 +474,10 @@ impl SpatialSession {
     }
 
     /// Installs the surface grids whose deferred derivations are done,
-    /// without waiting for any still deriving.
-    pub(super) fn install_surface_derivations(&mut self) {
+    /// without waiting for any still deriving, and returns the documented
+    /// rules the installed grids' requests broke.
+    pub(super) fn install_surface_derivations(&mut self) -> Vec<SurfaceNavigationError> {
+        let mut perceived = Vec::new();
         let finished: Vec<u64> = self
             .surface_derivations
             .iter()
@@ -483,6 +496,7 @@ impl SpatialSession {
             match outcome {
                 Ok(Some(grid)) => {
                     self.install_surface_grid(grid);
+                    perceived.extend(pending.perceived);
                 }
                 // Only a dropped entry is cancelled, and this one was not.
                 Ok(None) => {}
@@ -495,6 +509,7 @@ impl SpatialSession {
                 }
             }
         }
+        perceived
     }
 
     pub(super) fn clear_surface_grid(&mut self, grid_id: u64) {
@@ -554,6 +569,10 @@ impl RuntimeSpatialBridge {
         // Checking the request reads no session state; only a derivation in
         // the call installs the deferred batches first (below).
         let policy = policy(request)?;
+        // A configuration outside its documented rules is derived as given
+        // (a cell size that is not positive covers no cells or more than the
+        // budget) and warned of once the grid installs.
+        let perceived = policy.config.validate().err();
         if self
             .session_mut(request.session)?
             .holds_planar_grid(policy.grid_id)
@@ -564,21 +583,30 @@ impl RuntimeSpatialBridge {
             ));
         }
         if request.deferred {
-            return self.derive_surface_deferred(request.session, policy);
+            return self.derive_surface_deferred(request.session, policy, perceived);
         }
-        self.settle_deferred(request.session)?;
-        let session = self.session_mut(request.session)?;
-        session.surface_derivations.remove(&policy.grid_id);
-        let grid = derive(&session.scene, policy, Lane::Call, Instant::now())
-            .map_err(failed)?
-            .expect("a derivation in the call is never cancelled");
-        Ok(session.install_surface_grid(grid))
+        let receipt = {
+            self.settle_deferred(request.session)?;
+            let session = self.session_mut(request.session)?;
+            session.surface_derivations.remove(&policy.grid_id);
+            let grid = derive(&session.scene, policy, Lane::Call, Instant::now())
+                .map_err(failed)?
+                .expect("a derivation in the call is never cancelled");
+            session.install_surface_grid(grid)
+        };
+        if let Some(perceived) = perceived {
+            self.request_warnings.warn(perceived.code(), || {
+                format!("a surface navigation grid went on past a documented rule: {perceived}")
+            });
+        }
+        Ok(receipt)
     }
 
     fn derive_surface_deferred(
         &mut self,
         handle: NativeSpatialSessionHandle,
         policy: SurfacePolicy,
+        perceived: Option<SurfaceNavigationError>,
     ) -> Result<NativeSurfaceNavigationReplaceReceipt, CsharpEngineServicesError> {
         let session = self.session_mut(handle)?;
         // A derivation of the grid already running is cancelled.
@@ -610,6 +638,7 @@ impl RuntimeSpatialBridge {
             PendingSurfaceDerivation {
                 _cancel: CancelOnDrop(cancel),
                 worker,
+                perceived,
             },
         );
         Ok(NativeSurfaceNavigationReplaceReceipt {

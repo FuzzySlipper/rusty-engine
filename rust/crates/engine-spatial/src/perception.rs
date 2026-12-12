@@ -90,6 +90,11 @@ pub struct SpatialPerceptionPage {
     pub facing_rejects: usize,
     pub visibility_casts: usize,
     pub occlusion_rejects: usize,
+    /// The documented rule the query broke and the evaluation went on past:
+    /// a page of no pairs, a cursor past the last pair, an observer's
+    /// distance that is not positive or facing cosine outside −1..1, or an
+    /// evidence total that is not finite.
+    pub perceived: Option<SpatialPerceptionError>,
 }
 
 /// Inputs for one read-only perception evaluation.
@@ -135,25 +140,27 @@ impl SpatialPerceptionService {
         pair_cursor: usize,
         page_size: usize,
     ) -> Result<SpatialPerceptionPage, SpatialPerceptionError> {
+        // A page of no pairs never advances its cursor, so a product paging
+        // to the end would never stop.
         if page_size == 0 {
             return Err(SpatialPerceptionError::InvalidPageSize);
         }
+        let mut perceived = None;
 
         // Stable sorts: a repeated entity keeps its supplied order and is
-        // evaluated like any other entry.
+        // evaluated like any other entry. An origin, forward or target that
+        // is not finite fails its pair's own distance or facing test.
         let mut observers = query.observers.to_vec();
         observers.sort_by_key(|observer| observer.entity);
-        for observer in &observers {
-            validate_observer(*observer)?;
-        }
+        perceived = perceived.or_else(|| {
+            observers
+                .iter()
+                .find(|observer| !documented_observer(**observer))
+                .map(|observer| SpatialPerceptionError::InvalidObserver(observer.entity))
+        });
 
         let mut targets = query.targets.to_vec();
         targets.sort_by_key(|target| target.entity);
-        for target in &targets {
-            if !finite_vec3(target.center) {
-                return Err(SpatialPerceptionError::InvalidTarget(target.entity));
-            }
-        }
 
         let mut pairs = Vec::new();
         let mut pair_total = 0usize;
@@ -166,17 +173,13 @@ impl SpatialPerceptionService {
 
         for observer in &observers {
             for target in &targets {
-                selection_comparisons = selection_comparisons
-                    .checked_add(1)
-                    .ok_or(SpatialPerceptionError::ArithmeticOverflow)?;
+                selection_comparisons += 1;
                 let delta = subtract(target.center, observer.origin);
                 let distance_squared = dot(delta, delta);
                 if !distance_squared.is_finite()
                     || distance_squared > observer.maximum_distance * observer.maximum_distance
                 {
-                    distance_rejects = distance_rejects
-                        .checked_add(1)
-                        .ok_or(SpatialPerceptionError::ArithmeticOverflow)?;
+                    distance_rejects += 1;
                     continue;
                 }
 
@@ -190,9 +193,7 @@ impl SpatialPerceptionService {
                     || !facing_cosine.is_finite()
                     || facing_cosine < observer.minimum_facing_cosine
                 {
-                    facing_rejects = facing_rejects
-                        .checked_add(1)
-                        .ok_or(SpatialPerceptionError::ArithmeticOverflow)?;
+                    facing_rejects += 1;
                     let pair = SpatialPerceptionPair {
                         observer: observer.entity,
                         target: target.entity,
@@ -201,13 +202,11 @@ impl SpatialPerceptionService {
                         kind: SpatialPerceptionPairKind::FacingRejected,
                         evidence: observer.evidence,
                     };
-                    retain_page_pair(&mut pairs, &mut pair_total, pair_cursor, page_size, pair)?;
+                    retain_page_pair(&mut pairs, &mut pair_total, pair_cursor, page_size, pair);
                     continue;
                 }
 
-                visibility_casts = visibility_casts
-                    .checked_add(1)
-                    .ok_or(SpatialPerceptionError::ArithmeticOverflow)?;
+                visibility_casts += 1;
                 let hit = SpatialOcclusionService::cast_ray(
                     query.scene,
                     SpatialOcclusionQuery {
@@ -220,19 +219,14 @@ impl SpatialPerceptionService {
                 )
                 .map_err(SpatialPerceptionError::Occlusion)?;
                 let kind = if hit.is_some() {
-                    occlusion_rejects = occlusion_rejects
-                        .checked_add(1)
-                        .ok_or(SpatialPerceptionError::ArithmeticOverflow)?;
+                    occlusion_rejects += 1;
                     SpatialPerceptionPairKind::Occluded
                 } else {
                     let entry = reductions.entry(target.entity).or_insert((0, 0.0));
-                    entry.0 = entry
-                        .0
-                        .checked_add(1)
-                        .ok_or(SpatialPerceptionError::ArithmeticOverflow)?;
+                    entry.0 += 1;
                     entry.1 += observer.evidence;
                     if !entry.1.is_finite() {
-                        return Err(SpatialPerceptionError::NonFiniteEvidence);
+                        perceived = perceived.or(Some(SpatialPerceptionError::NonFiniteEvidence));
                     }
                     SpatialPerceptionPairKind::Visible
                 };
@@ -244,7 +238,7 @@ impl SpatialPerceptionService {
                     kind,
                     evidence: observer.evidence,
                 };
-                retain_page_pair(&mut pairs, &mut pair_total, pair_cursor, page_size, pair)?;
+                retain_page_pair(&mut pairs, &mut pair_total, pair_cursor, page_size, pair);
             }
         }
 
@@ -259,10 +253,10 @@ impl SpatialPerceptionService {
             )
             .collect();
         if pair_cursor > pair_total {
-            return Err(SpatialPerceptionError::InvalidPairCursor {
+            perceived = perceived.or(Some(SpatialPerceptionError::InvalidPairCursor {
                 cursor: pair_cursor,
                 total: pair_total,
-            });
+            }));
         }
         Ok(SpatialPerceptionPage {
             pairs,
@@ -277,6 +271,7 @@ impl SpatialPerceptionService {
             facing_rejects,
             visibility_casts,
             occlusion_rejects,
+            perceived,
         })
     }
 }
@@ -298,15 +293,12 @@ fn retain_page_pair(
     pair_cursor: usize,
     page_size: usize,
     pair: SpatialPerceptionPair,
-) -> Result<(), SpatialPerceptionError> {
+) {
     let index = *pair_total;
-    *pair_total = pair_total
-        .checked_add(1)
-        .ok_or(SpatialPerceptionError::ArithmeticOverflow)?;
+    *pair_total += 1;
     if index >= pair_cursor && index - pair_cursor < page_size {
         pairs.push(pair);
     }
-    Ok(())
 }
 
 impl std::fmt::Display for SpatialPerceptionError {
@@ -317,23 +309,12 @@ impl std::fmt::Display for SpatialPerceptionError {
 
 impl std::error::Error for SpatialPerceptionError {}
 
-fn validate_observer(observer: SpatialPerceptionObserver) -> Result<(), SpatialPerceptionError> {
-    if !finite_vec3(observer.origin)
-        || !finite_vec3(observer.forward)
-        || vector_length_squared(observer.forward) <= 0.0
-        || !observer.maximum_distance.is_finite()
-        || observer.maximum_distance <= 0.0
-        || !observer.minimum_facing_cosine.is_finite()
-        || !(-1.0..=1.0).contains(&observer.minimum_facing_cosine)
-        || !observer.evidence.is_finite()
-    {
-        return Err(SpatialPerceptionError::InvalidObserver(observer.entity));
-    }
-    Ok(())
-}
-
-fn finite_vec3(value: [f64; 3]) -> bool {
-    value.into_iter().all(f64::is_finite)
+/// An observer's distance is finite and positive (it is compared squared, so
+/// a negative one acts as its magnitude) and its facing cosine within −1..1.
+fn documented_observer(observer: SpatialPerceptionObserver) -> bool {
+    observer.maximum_distance.is_finite()
+        && observer.maximum_distance > 0.0
+        && (-1.0..=1.0).contains(&observer.minimum_facing_cosine)
 }
 
 fn vector_length_squared(value: [f64; 3]) -> f64 {

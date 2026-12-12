@@ -736,13 +736,13 @@ impl SurfaceNavigation {
 }
 
 /// Every surface cell of `region` and the edges between them, on the
-/// calling thread.
+/// calling thread. A configuration outside its documented rules
+/// ([`SurfaceNavigationConfig::validate`]) is derived as given.
 pub fn derive_surface_navigation(
     scene: &VoxelCollisionScene,
     config: &SurfaceNavigationConfig,
     region: SurfaceRegion,
 ) -> Result<SurfaceNavigation, SurfaceNavigationError> {
-    config.validate()?;
     let mut nodes = Vec::new();
     for line in surface_lines(region) {
         nodes.extend(sample_surface_line(scene, config, region, line, None)?);
