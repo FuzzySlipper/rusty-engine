@@ -1445,3 +1445,49 @@ fn a_tile_size_past_f32_places_tiles_and_copies_at_finite_positions_and_is_perce
         .flat_map(|patch| &patch.instances)
         .all(|copy| copy.translation.iter().all(|value| value.is_finite())));
 }
+
+#[test]
+fn a_tile_whose_far_edge_passes_f64_visits_only_its_own_spots() {
+    // Tile x = 1 of a 1e308 tile size ends past f64: its last spot index
+    // was i64::MAX and the placing worker walked ~2^63 spots, none kept.
+    let mut fields = VegetationFields::default();
+    let layout = VegetationLayout {
+        tile_size: 1.0e308,
+        ..layout()
+    };
+    fields.create(FIELD, layout, 1_000).unwrap();
+    let dense = VegetationLayer {
+        density: MAX_VEGETATION_DENSITY,
+        grounds: 0,
+        reach: 1.0,
+        fade: 0.0,
+        ..grass()
+    };
+    fields.set_layer(FIELD, GRASS, dense).unwrap();
+    let operations = fill(&mut fields, [1.5e308, 2.0, 0.5e308], |_, _| 2.0);
+    assert!(patches(&operations).is_empty());
+    let tiles = &fields.fields[&FIELD].tiles;
+    assert!(tiles.len() == 1 && tiles.contains_key(&(1, 0)));
+}
+
+#[test]
+fn a_focus_whose_reach_passes_f64_stands_only_the_tiles_about_it() {
+    // A focus near f64's edge on a 1e307 tile: its reach widened by a step
+    // passed f64, the last tile index was i64::MAX and a settle walked
+    // ~2^63 tiles.
+    let mut fields = VegetationFields::default();
+    let layout = VegetationLayout {
+        tile_size: 1.0e307,
+        ..layout()
+    };
+    fields.create(FIELD, layout, 1_000).unwrap();
+    fields.set_layer(FIELD, GRASS, grass()).unwrap();
+    fields
+        .settle(FIELD, [0.0; 3], Some([1.7975e308, 2.0, 0.0]))
+        .unwrap();
+    let tiles = &fields.fields[&FIELD].tiles;
+    assert!(!tiles.is_empty());
+    assert!(tiles
+        .keys()
+        .all(|&(x, z)| (15..=19).contains(&x) && z.abs() <= 2));
+}

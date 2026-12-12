@@ -1208,6 +1208,14 @@ impl VegetationFields {
                 .map(|value| (value / size).floor() as i64);
             let high = [at[0] + reach + step, at[2] + reach + step]
                 .map(|value| (value / size).floor() as i64);
+            // A focus near f64's edge pushed a reach's far side past it:
+            // `high` (or `low`) saturated and the loop below walked ~2^63
+            // tiles. The range is at most the reach's tiles about the
+            // focus tile.
+            let across = ((reach + step) / size).ceil() as i64 + 1;
+            let centre = [at[0], at[2]].map(|value| (value / size).floor() as i64);
+            let low = [0, 1].map(|axis| low[axis].max(centre[axis].saturating_sub(across)));
+            let high = [0, 1].map(|axis| high[axis].min(centre[axis].saturating_add(across)));
             for x in low[0]..=high[0] {
                 for z in low[1]..=high[1] {
                     if retained.tiles.contains_key(&(x, z))
@@ -2005,7 +2013,12 @@ fn place(
             (1.0 / f64::from(layer.density).sqrt()).max(size / MAX_VEGETATION_SPOTS_ACROSS);
         let minimum_normal_y = f64::from(layer.slope_limit_degrees).to_radians().cos() as f32;
         let first = origin.map(|value| (value / spacing).floor() as i64);
+        // A finite tile whose far edge passes f64 (tile size 1e308, tile
+        // x = 1) put `last` at i64::MAX and the loop below near 2^63 spots:
+        // a tile is at most `size / spacing` spots past its first.
+        let across = (size / spacing).ceil() as i64;
         let last = origin.map(|value| ((value + size) / spacing).floor() as i64);
+        let last = [0, 1].map(|axis| last[axis].min(first[axis].saturating_add(across)));
         'cells: for cell_z in first[1]..=last[1] {
             for cell_x in first[0]..=last[0] {
                 let spot = hash(layer.seed, cell_x, cell_z, 0);
