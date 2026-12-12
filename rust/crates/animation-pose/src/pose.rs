@@ -458,14 +458,22 @@ fn solve_two_bone<H: Hierarchy + ?Sized>(
     let upper = (b - a).length();
     let lower = (c - b).length();
     let reach = (target - a).length();
-    if upper < DEGENERATE || lower < DEGENERATE || reach < DEGENERATE {
+    // Written so a NaN length fails it too: a NaN pose (a zero rotation key
+    // normalises to NaN) would otherwise reach the reach clamp below, and
+    // `f32::clamp` panics on a NaN bound, aborting the product call.
+    if !(upper >= DEGENERATE && lower >= DEGENERATE && reach >= DEGENERATE) {
         return false;
     }
     let direction = (target - a) / reach;
     let span = upper + lower;
     let longest = span * (1.0 - REACH_MARGIN);
     let straightened = reach > longest;
-    let distance = reach.clamp((upper - lower).abs() + span * REACH_MARGIN, longest);
+    // `max` then `min`, not `f32::clamp`: when one bone is shorter than the
+    // margin the shortest reach exceeds the longest, and `clamp` panics on
+    // bounds out of order. The chain then reaches as far as it can.
+    let distance = reach
+        .max((upper - lower).abs() + span * REACH_MARGIN)
+        .min(longest);
     let off_axis = |point: Vec3| {
         let offset = point - a;
         offset - direction * offset.dot(direction)
@@ -662,6 +670,41 @@ mod tests {
             Mat4::IDENTITY,
         );
         assert_eq!(untouched, compose(&model, &rest(&model)));
+    }
+
+    #[test]
+    fn a_nan_pose_skips_its_chain_instead_of_panicking() {
+        let model = arm();
+        let mut locals = rest(&model);
+        // A zero rotation key, as a clip samples it.
+        locals[1].rotation = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0).normalize();
+        assert!(locals[1].rotation.is_nan());
+        let mut solves = Vec::new();
+        super::controlled(
+            &model,
+            &RIG,
+            locals,
+            &ik(Vec3::new(1.0, 1.0, 0.0), Vec3::Z, 1.0),
+            Mat4::IDENTITY,
+            Some(&mut solves),
+            None,
+        );
+        assert!(!solves[0].straightened, "the NaN chain is skipped");
+    }
+
+    #[test]
+    fn a_bone_shorter_than_the_reach_margin_solves_without_panicking() {
+        let mut model = arm();
+        model.nodes[2].rest.translation.x = 5e-5;
+        let target = Vec3::new(0.5, 0.5, 0.0);
+        let posed = controlled(
+            &model,
+            &RIG,
+            rest(&model),
+            &ik(target, Vec3::Z, 1.0),
+            Mat4::IDENTITY,
+        );
+        assert!(position(&posed, 2).is_finite());
     }
 
     #[test]
