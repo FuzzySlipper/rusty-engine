@@ -461,8 +461,8 @@ fn clip_layers_from_a_skeleton_only_pack_evaluate_as_sampled() {
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
-            source_hash: hash,
-            target_hash: body.identity.clone().unwrap(),
+            source_identity: hash,
+            target_identity: body.identity.clone().unwrap(),
             license: "CC0".to_owned(),
         },
         binding: Default::default(),

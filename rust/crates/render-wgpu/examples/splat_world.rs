@@ -236,8 +236,8 @@ fn with_pack(
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "splat_world".to_owned(),
-            source_hash: hash,
-            target_hash: body.identity.clone().expect("identity"),
+            source_identity: hash,
+            target_identity: body.identity.clone().expect("identity"),
             license: "local".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,

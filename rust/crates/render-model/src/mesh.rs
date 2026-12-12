@@ -1295,8 +1295,10 @@ pub struct AnimationClipTranslationFit {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnimationClipPackProvenance {
     pub producer: String,
-    pub source_hash: String,
-    pub target_hash: String,
+    /// The identity of the clips' source, taken as written.
+    pub source_identity: String,
+    /// The identity of the body the clips were fitted to, taken as written.
+    pub target_identity: String,
     pub license: String,
 }
 
@@ -2599,8 +2601,8 @@ mod tests {
             }],
             provenance: AnimationClipPackProvenance {
                 producer: "fixture".to_owned(),
-                source_hash: hash.clone(),
-                target_hash: hash,
+                source_identity: hash.clone(),
+                target_identity: hash,
                 license: "CC0-1.0".to_owned(),
             },
             binding: Default::default(),

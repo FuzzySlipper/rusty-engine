@@ -325,8 +325,8 @@ fn main() {
             clips: pack.clips.clone(),
             provenance: AnimationClipPackProvenance {
                 producer: "splat_capture".to_owned(),
-                source_hash: pack_hash,
-                target_hash: hash.clone(),
+                source_identity: pack_hash,
+                target_identity: hash.clone(),
                 license: "local".to_owned(),
             },
             binding: AnimationClipPackBinding::JointNames,

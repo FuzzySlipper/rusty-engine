@@ -320,8 +320,8 @@ fn figure(arguments: &Arguments) -> (AnimatedMeshAsset, Vec<u8>, String, Vec<u8>
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "splat_crowd".to_owned(),
-            source_hash: pack_hash.clone(),
-            target_hash: hash.clone(),
+            source_identity: pack_hash.clone(),
+            target_identity: hash.clone(),
             license: "local".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,

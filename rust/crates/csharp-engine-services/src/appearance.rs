@@ -6621,8 +6621,8 @@ impl RuntimeAppearanceBridge {
             clips: pack_mesh.clips.clone(),
             provenance: AnimationClipPackProvenance {
                 producer,
-                source_hash: pack.identity().to_owned(),
-                target_hash: primary.identity().to_owned(),
+                source_identity: pack.identity().to_owned(),
+                target_identity: primary.identity().to_owned(),
                 license,
             },
             binding,
@@ -18480,9 +18480,9 @@ fn shade(surface: Surface) -> vec4<f32> {
             primary_mesh.clip_packs[0].asset,
             format!("animation-clip-pack/{}", render_model::content_name(&hash))
         );
-        assert_eq!(primary_mesh.clip_packs[0].provenance.source_hash, hash);
+        assert_eq!(primary_mesh.clip_packs[0].provenance.source_identity, hash);
         assert_eq!(
-            primary_mesh.clip_packs[0].provenance.target_hash,
+            primary_mesh.clip_packs[0].provenance.target_identity,
             primary_mesh.identity.clone().expect("primary identity")
         );
         let expected_effective_clip_count =

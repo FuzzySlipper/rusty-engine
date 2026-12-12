@@ -452,8 +452,8 @@ fn main() {
             clips: clip_pack_asset.clips.clone(),
             provenance: AnimationClipPackProvenance {
                 producer: "parahuman_proof".to_owned(),
-                source_hash: clip_pack_hash.clone(),
-                target_hash: hash,
+                source_identity: clip_pack_hash.clone(),
+                target_identity: hash,
                 license: "local".to_owned(),
             },
             binding: AnimationClipPackBinding::JointNames,

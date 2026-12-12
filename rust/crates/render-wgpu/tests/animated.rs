@@ -858,8 +858,8 @@ fn a_skinned_mesh_without_clips_plays_a_clip_pack_as_its_own_clips() {
                 clips: pack.clips.clone(),
                 provenance: AnimationClipPackProvenance {
                     producer: "fixture".to_owned(),
-                    source_hash: pack_hash,
-                    target_hash: hash,
+                    source_identity: pack_hash,
+                    target_identity: hash,
                     license: "CC0".to_owned(),
                 },
                 binding: AnimationClipPackBinding::JointNames,

@@ -344,8 +344,8 @@ fn a_skinned_splat_figure_takes_its_pose_from_a_clip_pack_bound_by_joint_names()
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
-            source_hash: hash,
-            target_hash: body.identity.clone().expect("identity"),
+            source_identity: hash,
+            target_identity: body.identity.clone().expect("identity"),
             license: "CC0".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,
@@ -415,8 +415,8 @@ fn a_wrapped_clip_pack_binds_to_a_hips_rooted_figure() {
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
-            source_hash: hash,
-            target_hash: body.identity.clone().expect("identity"),
+            source_identity: hash,
+            target_identity: body.identity.clone().expect("identity"),
             license: "CC0".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,
@@ -1490,8 +1490,8 @@ fn a_skinned_splat_past_the_edge_of_the_view_shows_its_reach() {
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
-            source_hash: hash,
-            target_hash: body.identity.clone().expect("identity"),
+            source_identity: hash,
+            target_identity: body.identity.clone().expect("identity"),
             license: "CC0".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,
@@ -1614,8 +1614,8 @@ fn skinned_arm_figure(
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
-            source_hash: hash,
-            target_hash: body.identity.clone().expect("identity"),
+            source_identity: hash,
+            target_identity: body.identity.clone().expect("identity"),
             license: "CC0".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,
