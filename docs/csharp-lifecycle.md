@@ -296,12 +296,16 @@ engine.Presentation.EmitParticles(new PresentationParticleDescriptor
 
 The zero-initialized descriptor anchors in the world at the origin and draws
 billboards, but it is incomplete: lifetime and capacity are zero, and curves
-are empty. Each curve needs at least two keys with finite ages strictly
-increasing from 0 to 1; sizes must be finite and nonnegative, color channels
-in 0–1. Colour keys are linear and blend in linear light
-([colours](#colours)). Lifetimes must be positive and ordered, velocity bounds ordered and
-finite, and acceleration finite. A burst needs `0 < BurstCount <= MaxParticles`;
-any 64-bit `Seed` is accepted.
+are empty. Every value must be finite: a NaN or infinity anywhere in the
+descriptor is refused. Each curve wants at least two keys with ages strictly
+increasing from 0 to 1, sizes nonnegative, colour channels not negative and
+alpha in 0–1. Colour keys are linear and blend in linear light
+([colours](#colours)). Lifetimes want to be positive and ordered, velocity
+bounds ordered, and a burst `0 < BurstCount <= MaxParticles`; any 64-bit
+`Seed` is accepted. A finite descriptor outside these is drawn as given (a
+burst over its maximum is cut to it and reported `Clamped`, a lifetime of 0
+dies at once, a curve's keys blend no further than their ends) with one
+`CSHARP_PRESENTATION_PARTICLE` warning.
 
 `SizeCurve` values are edge lengths. A cube particle's is in metres. A
 billboard's follows `SizeMode`: `Screen` (the zero default) keeps a fixed size
@@ -324,13 +328,15 @@ any; hard ones draw in the world pass. The
 soft additive embers and soft alpha smoke against a wall.
 
 For billboard smoke, use an admitted `Graphics.OpenResource` image handle as
-`Sprite` and set `SpriteFrameCount = 1`. More frames require a positive
-`FlipbookFramesPerSecond`; cubes require zero. `HasCollision` enables the
+`Sprite`; a `SpriteFrameCount` of 0 or 1 draws one frame. More frames play at
+a positive `FlipbookFramesPerSecond`; cubes ignore it. `HasCollision` enables the
 explicit collision material and spawn-relative plane/AABB volumes; set
 `Collision.LimitBehavior` and each volume's `Kind`. Collision is cosmetic and
 does not mutate Spatial or Dynamics.
 
-An invalid descriptor raises a named `EngineCallException`. Catching it lets
+A refused descriptor (a value that is not finite, a sprite that is not open)
+raises a named
+`EngineCallException`. Catching it lets
 the callback continue and publish its other output. Letting an exception
 escape faults the lifecycle (see
 [Diagnosing native service refusals](csharp-product-project.md#diagnosing-native-service-refusals)).
@@ -338,15 +344,16 @@ All emitters and bursts share a retained budget of 4,096 particles; a valid
 burst returns `Admitted`, `Clamped` or `Dropped` against it.
 
 A retained emitter (`CreateEmitter`, `UpdateEmitter`) spawns `RatePerSecond`
-particles each second; the rate must be finite and not negative. Rate 0 pauses
+particles each second; a negative rate spawns nothing and warns. Rate 0
+pauses
 it: it keeps its handle and its `MaxParticles` reservation, spawns nothing, and
 its live particles finish their lifetimes. `Visible = false` also stops it
 spawning. Destroy it to give back its reservation. Creating an emitter or a
 billboard with the `LogicalId` of a live one replaces it; a replaced emitter's
 particles and reservation go with it.
 The [packaged fixture](../fixtures/csharp-particle-emission/ParticleEmissionChecks.cs)
-exercises caught refusals followed by cube, billboard and colliding debris
-admission in the same callback.
+exercises caught refusals and descriptors drawn as given, followed by cube,
+billboard and colliding debris admission in the same callback.
 
 ### Body sleep
 

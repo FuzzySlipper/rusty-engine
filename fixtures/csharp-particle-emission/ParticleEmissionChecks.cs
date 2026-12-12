@@ -15,8 +15,9 @@ internal static class ParticleEmissionChecks
             Anchor = new() { Kind = PresentationAnchorKind.World, Position = new Vector3(2, 3, 4) },
             BurstCount = 8,
         };
-        ExpectRefusal(engine, minimal);
-        ExpectRefusal(engine, minimal with { Visual = PresentationParticleVisual.Cube });
+        ExpectRefusal(engine, minimal); // A billboard with no sprite.
+        // No maximum, lifetime or curves: drawn as given, with a warning.
+        engine.Presentation.EmitParticles(minimal with { SignalId = "fixture.particle.minimal-cube", Visual = PresentationParticleVisual.Cube });
         PresentationParticleDescriptor valid = minimal with
         {
             Visual = PresentationParticleVisual.Cube,
@@ -28,14 +29,22 @@ internal static class ParticleEmissionChecks
         };
         Require(engine.Presentation.EmitParticles(valid).Outcome == PresentationParticleEmissionOutcome.Admitted,
             "valid cube burst was not admitted after refusal");
+        // A NaN colour reaches the shaded colour: refused.
+        ExpectRefusal(engine, valid with
+        {
+            SignalId = "fixture.particle.nan-color",
+            ColorCurve = new PresentationParticleColorKey[] { new(0, new Color(float.NaN, 1, 1, 1)), new(1, new Color(1, 1, 1, 0)) },
+        });
         Require(engine.Presentation.EmitParticles(valid with { SignalId = "fixture.particle.default-anchor", Anchor = default }).Outcome == PresentationParticleEmissionOutcome.Admitted,
             "a default anchor was not admitted as the world origin");
-        ExpectRefusal(engine, valid with { HasCollision = true });
+        Require(engine.Presentation.EmitParticles(valid with { SignalId = "fixture.particle.unset-collision", HasCollision = true }).Outcome == PresentationParticleEmissionOutcome.Admitted,
+            "unset collision values were not drawn as given");
         Require(engine.Presentation.EmitParticles(valid with { SignalId = "fixture.particle.wide-seed", Seed = ulong.MaxValue }).Outcome == PresentationParticleEmissionOutcome.Admitted,
             "a seed using all 64 bits was not admitted");
         Require(engine.Presentation.EmitParticles(valid).Outcome == PresentationParticleEmissionOutcome.Admitted,
             "a repeated signal label was not admitted as a distinct burst");
-        ExpectRefusal(engine, valid with { SignalId = "fixture.particle.no-color", ColorCurve = default });
+        Require(engine.Presentation.EmitParticles(valid with { SignalId = "fixture.particle.no-color", ColorCurve = default }).Outcome == PresentationParticleEmissionOutcome.Admitted,
+            "a missing colour curve was not drawn as given");
         RenderResourceInfo texture = engine.Graphics.OpenResource(new RenderResourceRequest("spatial-particle.png"));
         PresentationParticleDescriptor billboard = valid with
         {
@@ -43,9 +52,11 @@ internal static class ParticleEmissionChecks
             Visual = PresentationParticleVisual.Billboard,
             Sprite = texture.Handle,
         };
-        ExpectRefusal(engine, billboard); // A nonanimated sprite still needs frame count one.
+        // A frame count of 0 draws the one frame.
+        Require(engine.Presentation.EmitParticles(billboard).Outcome == PresentationParticleEmissionOutcome.Admitted,
+            "a billboard burst without a frame count was not admitted");
         Require(engine.Presentation.EmitParticles(billboard with { SpriteFrameCount = 1 }).Outcome == PresentationParticleEmissionOutcome.Admitted,
-            "valid billboard burst was not admitted after missing-frame refusal");
+            "valid billboard burst was not admitted");
         Require(engine.Presentation.EmitParticles(billboard with
         {
             SignalId = "fixture.particle.world-billboard",

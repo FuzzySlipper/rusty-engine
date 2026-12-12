@@ -352,25 +352,29 @@ pub struct BillboardProjector {
 }
 
 impl BillboardProjector {
-    /// Apply one operation to the retained billboards. Each operation
-    /// validates before it mutates, so a refusal leaves every entry as it was.
+    /// Apply one operation to the retained billboards, with what its
+    /// descriptor asks for outside its range, drawn as given, for the caller
+    /// to warn of. Each operation validates before it mutates, so a refusal
+    /// leaves every entry as it was.
     pub fn project(
         &mut self,
         assets: &impl PresentationAssetLookup,
         meta: PresentationOpMeta,
         op: BillboardProjectionOp,
-    ) -> Result<PresentationOp, BillboardProjectionDiagnostic> {
-        if let Err(code) = self.validate_and_apply(assets, &op) {
-            let diagnostic = BillboardProjectionDiagnostic {
-                code,
-                sequence: meta.sequence,
-                handle: operation_handle(&op),
-                message: diagnostic_message(code).to_string(),
-            };
-            self.retain_diagnostic(diagnostic.clone());
-            return Err(diagnostic);
+    ) -> Result<(PresentationOp, Option<&'static str>), BillboardProjectionDiagnostic> {
+        match self.validate_and_apply(assets, &op) {
+            Ok(perceived) => Ok((PresentationOp::Billboard { meta, op }, perceived)),
+            Err(code) => {
+                let diagnostic = BillboardProjectionDiagnostic {
+                    code,
+                    sequence: meta.sequence,
+                    handle: operation_handle(&op),
+                    message: diagnostic_message(code).to_string(),
+                };
+                self.retain_diagnostic(diagnostic.clone());
+                Err(diagnostic)
+            }
         }
-        Ok(PresentationOp::Billboard { meta, op })
     }
 
     pub fn descriptor(&self, handle: BillboardHandle) -> Option<&BillboardDescriptor> {
@@ -418,13 +422,14 @@ impl BillboardProjector {
         &mut self,
         assets: &impl PresentationAssetLookup,
         op: &BillboardProjectionOp,
-    ) -> Result<(), BillboardProjectionDiagnosticCode> {
-        match op {
+    ) -> Result<Option<&'static str>, BillboardProjectionDiagnosticCode> {
+        let perceived = match op {
             // Creating a live handle replaces its billboard.
             BillboardProjectionOp::Create { handle, descriptor } => {
-                validate_descriptor(assets, descriptor)?;
+                let perceived = validate_descriptor(assets, descriptor)?;
                 self.record_assets(descriptor);
                 self.active.insert(*handle, descriptor.clone());
+                perceived
             }
             BillboardProjectionOp::Update { handle, patch } => {
                 let current = self
@@ -433,17 +438,19 @@ impl BillboardProjector {
                     .cloned()
                     .ok_or(BillboardProjectionDiagnosticCode::UnknownHandle)?;
                 let updated = current.patched(patch);
-                validate_descriptor(assets, &updated)?;
+                let perceived = validate_descriptor(assets, &updated)?;
                 self.record_assets(&updated);
                 self.active.insert(*handle, updated);
+                perceived
             }
             BillboardProjectionOp::Destroy { handle } => {
                 if self.active.remove(handle).is_none() {
                     return Err(BillboardProjectionDiagnosticCode::UnknownHandle);
                 }
+                None
             }
-        }
-        Ok(())
+        };
+        Ok(perceived)
     }
 
     fn record_assets(&mut self, descriptor: &BillboardDescriptor) {
@@ -469,185 +476,154 @@ impl BillboardProjector {
     }
 }
 
+/// The tallest billboard text, in CSS pixels: the label's canvas is sized
+/// from it, and a taller one passes the device's largest texture.
+pub(crate) const MAX_BILLBOARD_HEIGHT_PIXELS: f32 = 256.0;
+
+/// Checks a billboard. Refused: any value that is not finite, which reaches
+/// the frame diffs a scene snapshot cannot read back (an infinite extent
+/// also overflows the label's canvas); a height over
+/// `MAX_BILLBOARD_HEIGHT_PIXELS`, which sizes the canvas past the device's
+/// largest texture; and a distance scale bound that is not above 0 (a zero
+/// scale times an overflowed height is NaN). A font or icon the assets
+/// lack, or of another kind, is refused. Anything else it perceived is
+/// named and drawn as given: a height not above 0, a maximum distance not
+/// above 0 (it only hides the label), a structured indicator without a
+/// layout (not placed), a narrow indicator or negative spacing, a negative
+/// safe area (render-wgpu insets nothing for it), a scale reference not
+/// above 0 or bounds out of order (the clamp centres), and a meter's values
+/// out of order or range (its fill is clamped to the meter).
+/// Colours and opacity are clamped when the label is drawn; keys, texts and
+/// ids are only read, a duplicate is drawn twice, and an empty text draws
+/// nothing; a layout on other content is not read.
 pub(crate) fn validate_descriptor(
     assets: &impl PresentationAssetLookup,
     descriptor: &BillboardDescriptor,
-) -> Result<(), BillboardProjectionDiagnosticCode> {
-    // A label rasterises at its height into a texture of its own, so the
-    // height has the 256 px ceiling; a non-finite anchor only fails to draw.
-    if !in_range(
-        descriptor.height_pixels,
-        MIN_POSITIVE_BILLBOARD_VALUE,
-        256.0,
-    ) || !at_least(descriptor.max_distance, MIN_POSITIVE_BILLBOARD_VALUE)
-        || !color_is_valid(descriptor.color)
-        || !color_is_valid(descriptor.background)
+) -> Result<Option<&'static str>, BillboardProjectionDiagnosticCode> {
+    let anchor = match descriptor.anchor {
+        BillboardAnchor::World { position } => position,
+        BillboardAnchor::EntityAttached { offset, .. } => offset,
+    };
+    if !descriptor.height_pixels.is_finite()
+        || descriptor.height_pixels > MAX_BILLBOARD_HEIGHT_PIXELS
+        || ![descriptor.max_distance]
+            .into_iter()
+            .chain(anchor)
+            .chain(descriptor.color)
+            .chain(descriptor.background)
+            .all(f32::is_finite)
     {
         return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
     }
-    match &descriptor.content {
-        BillboardContent::Structured { .. } => {
-            let layout = descriptor
-                .layout
-                .as_ref()
-                .ok_or(BillboardProjectionDiagnosticCode::InvalidDescriptor)?;
-            validate_layout_policy(layout)?;
+    let layout = match (&descriptor.content, &descriptor.layout) {
+        (BillboardContent::Structured { .. }, Some(layout)) => validate_layout_policy(layout)?,
+        (BillboardContent::Structured { .. }, None) => {
+            Some("a structured indicator without a layout, which is not placed")
         }
-        BillboardContent::Text { .. }
-        | BillboardContent::Value { .. }
-        | BillboardContent::Icon { .. } => {
-            if descriptor.layout.is_some() {
-                return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
-            }
-        }
-    }
-    validate_content(assets, &descriptor.content)?;
-    validate_font(assets, &descriptor.font)
+        _ => None,
+    };
+    let content = validate_content(assets, &descriptor.content)?;
+    validate_font(assets, &descriptor.font)?;
+    let height = (descriptor.height_pixels < MIN_POSITIVE_BILLBOARD_VALUE)
+        .then_some("a height not above 0 pixels");
+    let distance = (!at_least(descriptor.max_distance, MIN_POSITIVE_BILLBOARD_VALUE))
+        .then_some("a maximum distance that is not above 0");
+    Ok(height.or(distance).or(layout).or(content))
 }
 
 pub(crate) fn validate_content(
     assets: &impl PresentationAssetLookup,
     content: &BillboardContent,
-) -> Result<(), BillboardProjectionDiagnosticCode> {
+) -> Result<Option<&'static str>, BillboardProjectionDiagnosticCode> {
     match content {
-        BillboardContent::Text {
-            localization_key,
-            fallback_text,
-            arguments,
-        } => {
-            validate_key(localization_key)?;
-            validate_text(fallback_text)?;
-            validate_arguments(arguments)
-        }
-        BillboardContent::Value {
-            label_key,
-            fallback_label,
-            value,
-            unit_key,
-            fallback_unit,
-        } => {
-            validate_key(label_key)?;
-            validate_text(fallback_label)?;
-            validate_text(value)?;
-            optional(unit_key.as_deref(), validate_key)?;
-            optional(fallback_unit.as_deref(), validate_text)
-        }
-        BillboardContent::Icon {
-            texture,
-            alt_key,
-            fallback_alt,
-        } => {
-            validate_key(alt_key)?;
-            validate_text(fallback_alt)?;
-            validate_texture_ref(assets, texture)
+        BillboardContent::Icon { texture, .. } => {
+            validate_texture_ref(assets, texture)?;
+            Ok(None)
         }
         BillboardContent::Structured { indicator } => validate_indicator(assets, indicator),
+        BillboardContent::Text { .. } | BillboardContent::Value { .. } => Ok(None),
     }
 }
 
 fn validate_indicator(
     assets: &impl PresentationAssetLookup,
     indicator: &BillboardIndicator,
-) -> Result<(), BillboardProjectionDiagnosticCode> {
-    optional_localized_text(indicator.label.as_ref())?;
-    validate_localized_text(&indicator.accessible_label)?;
-    if !at_least(indicator.width_pixels, 1.0)
-        || !at_least(indicator.spacing_pixels, 0.0)
-        || !validate_style(&indicator.style)
+) -> Result<Option<&'static str>, BillboardProjectionDiagnosticCode> {
+    let style = &indicator.style;
+    if ![
+        indicator.width_pixels,
+        indicator.spacing_pixels,
+        style.opacity,
+        style.radius_pixels,
+    ]
+    .into_iter()
+    .chain(style.backing)
+    .chain(style.border)
+    .all(f32::is_finite)
+        || !indicator.meters.iter().all(|meter| {
+            [meter.current, meter.min, meter.max]
+                .into_iter()
+                .chain(meter.preview)
+                .chain(meter.fill)
+                .chain(meter.preview_fill)
+                .chain(meter.back)
+                .chain(meter.border)
+                .all(f32::is_finite)
+        })
     {
         return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
     }
-    if let Some(icon) = &indicator.icon {
+    for icon in indicator.icon.iter().chain(
+        indicator
+            .status_cues
+            .iter()
+            .filter_map(|cue| cue.icon.as_ref()),
+    ) {
         validate_texture_ref(assets, icon)?;
     }
-
-    let mut meter_ids = BTreeSet::new();
-    for meter in &indicator.meters {
-        validate_meter(meter)?;
-        if !meter_ids.insert(meter.id.as_str()) {
-            return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
-        }
-    }
-
-    let mut cue_ids = BTreeSet::new();
-    for cue in &indicator.status_cues {
-        validate_key(&cue.id)?;
-        validate_localized_text(&cue.label)?;
-        if !cue_ids.insert(cue.id.as_str()) {
-            return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
-        }
-        if let Some(icon) = &cue.icon {
-            validate_texture_ref(assets, icon)?;
-        }
-    }
-    Ok(())
+    let extent = (indicator.width_pixels < 1.0 || indicator.spacing_pixels < 0.0)
+        .then_some("an indicator narrower than 1 pixel or with negative spacing");
+    let meters = indicator
+        .meters
+        .iter()
+        .any(|meter| !meter_in_range(meter))
+        .then_some("a meter whose values are not ordered and within its range");
+    Ok(extent.or(meters))
 }
 
-fn validate_meter(meter: &BillboardMeter) -> Result<(), BillboardProjectionDiagnosticCode> {
-    validate_key(&meter.id)?;
-    validate_localized_text(&meter.accessible_label)?;
-    let range = meter.max - meter.min;
-    if !meter.current.is_finite()
-        || !meter.min.is_finite()
-        || !meter.max.is_finite()
-        || meter.min >= meter.max
-        || meter.current < meter.min
-        || meter.current > meter.max
-        || !range.is_finite()
-    {
-        return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
-    }
-    if let Some(preview) = meter.preview {
-        if !preview.is_finite() || preview < meter.min || preview > meter.max {
-            return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
-        }
-    }
-    if meter.segments == 0
-        || !color_is_valid(meter.fill)
-        || !color_is_valid(meter.preview_fill)
-        || !color_is_valid(meter.back)
-        || !color_is_valid(meter.border)
-    {
-        return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
-    }
-    Ok(())
-}
-
-fn validate_localized_text(
-    text: &BillboardLocalizedText,
-) -> Result<(), BillboardProjectionDiagnosticCode> {
-    validate_key(&text.localization_key)?;
-    validate_text(&text.fallback_text)
-}
-
-fn optional_localized_text(
-    text: Option<&BillboardLocalizedText>,
-) -> Result<(), BillboardProjectionDiagnosticCode> {
-    text.map_or(Ok(()), validate_localized_text)
+/// A meter's values finite, its minimum below its maximum and its current
+/// and preview values between them. The renderer clamps the fill to the
+/// meter whatever they are.
+fn meter_in_range(meter: &BillboardMeter) -> bool {
+    meter.current_fraction().is_some()
+        && meter
+            .preview
+            .is_none_or(|_| meter.preview_fraction().is_some())
 }
 
 fn validate_texture_ref(
     assets: &impl PresentationAssetLookup,
     texture: &BillboardTextureRef,
 ) -> Result<(), BillboardProjectionDiagnosticCode> {
-    validate_key(&texture.asset)?;
-    validate_text(&texture.identity)?;
     verify_asset(assets, &texture.asset, RenderAssetKind::Texture).map_err(asset_diagnostic)
-}
-
-fn validate_style(style: &BillboardStyle) -> bool {
-    in_range(style.opacity, 0.0, 1.0)
-        && color_is_valid(style.backing)
-        && color_is_valid(style.border)
-        && at_least(style.radius_pixels, 0.0)
 }
 
 pub(crate) fn validate_layout_policy(
     policy: &BillboardLayoutPolicy,
-) -> Result<(), BillboardProjectionDiagnosticCode> {
-    if !validate_safe_area(policy.safe_area) {
+) -> Result<Option<&'static str>, BillboardProjectionDiagnosticCode> {
+    let safe_area = [
+        policy.safe_area.top_pixels,
+        policy.safe_area.right_pixels,
+        policy.safe_area.bottom_pixels,
+        policy.safe_area.left_pixels,
+    ];
+    if !safe_area.iter().all(|value| value.is_finite()) {
         return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
     }
+    let mut perceived = safe_area
+        .iter()
+        .any(|value| *value < 0.0)
+        .then_some("a negative safe area");
     match &policy.sizing {
         BillboardLayoutSizing::ConstantPixels => {}
         BillboardLayoutSizing::DistanceScaled {
@@ -655,27 +631,26 @@ pub(crate) fn validate_layout_policy(
             min_scale,
             max_scale,
         } => {
+            if !reference_distance.is_finite()
+                || !min_scale.is_finite()
+                || !max_scale.is_finite()
+                || *min_scale <= 0.0
+                || *max_scale <= 0.0
+            {
+                return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
+            }
             if !at_least(*reference_distance, MIN_POSITIVE_BILLBOARD_VALUE)
                 || !at_least(*min_scale, MIN_POSITIVE_BILLBOARD_VALUE)
                 || !at_least(*max_scale, MIN_POSITIVE_BILLBOARD_VALUE)
                 || min_scale > max_scale
             {
-                return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
+                perceived = perceived.or(Some(
+                    "a distance scale whose reference or bounds are not above 0, or whose bounds are out of order",
+                ));
             }
         }
     }
-    Ok(())
-}
-
-fn validate_safe_area(safe_area: BillboardSafeArea) -> bool {
-    [
-        safe_area.top_pixels,
-        safe_area.right_pixels,
-        safe_area.bottom_pixels,
-        safe_area.left_pixels,
-    ]
-    .into_iter()
-    .all(|value| at_least(value, 0.0))
+    Ok(perceived)
 }
 
 pub(crate) fn validate_font(
@@ -683,9 +658,8 @@ pub(crate) fn validate_font(
     font: &BillboardFontRef,
 ) -> Result<(), BillboardProjectionDiagnosticCode> {
     match font {
-        BillboardFontRef::System { family } => validate_text(family),
-        BillboardFontRef::Asset { asset, family, .. } => {
-            validate_text(family)?;
+        BillboardFontRef::System { .. } => Ok(()),
+        BillboardFontRef::Asset { asset, .. } => {
             verify_asset(assets, asset, RenderAssetKind::Font).map_err(asset_diagnostic)
         }
     }
@@ -734,16 +708,8 @@ impl BillboardDescriptor {
     }
 }
 
-fn color_is_valid(color: [f32; 4]) -> bool {
-    color.into_iter().all(|value| in_range(value, 0.0, 1.0))
-}
-
 fn at_least(value: f32, minimum: f32) -> bool {
     value.is_finite() && value >= minimum
-}
-
-fn in_range(value: f32, minimum: f32, maximum: f32) -> bool {
-    value.is_finite() && (minimum..=maximum).contains(&value)
 }
 
 fn normalized_fraction(value: f32, minimum: f32, maximum: f32) -> Option<f32> {
@@ -760,41 +726,6 @@ fn normalized_fraction(value: f32, minimum: f32, maximum: f32) -> Option<f32> {
     } else {
         None
     }
-}
-
-fn validate_key(value: &str) -> Result<(), BillboardProjectionDiagnosticCode> {
-    if value.is_empty() {
-        return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
-    }
-    Ok(())
-}
-
-fn validate_text(value: &str) -> Result<(), BillboardProjectionDiagnosticCode> {
-    if value.is_empty() {
-        return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
-    }
-    Ok(())
-}
-
-fn optional(
-    value: Option<&str>,
-    validate: impl FnOnce(&str) -> Result<(), BillboardProjectionDiagnosticCode>,
-) -> Result<(), BillboardProjectionDiagnosticCode> {
-    value.map_or(Ok(()), validate)
-}
-
-fn validate_arguments(
-    arguments: &[BillboardTemplateArgument],
-) -> Result<(), BillboardProjectionDiagnosticCode> {
-    let mut names = BTreeSet::new();
-    for argument in arguments {
-        validate_key(&argument.name)?;
-        validate_text(&argument.value)?;
-        if !names.insert(argument.name.as_str()) {
-            return Err(BillboardProjectionDiagnosticCode::InvalidDescriptor);
-        }
-    }
-    Ok(())
 }
 
 fn asset_diagnostic(error: PresentationAssetError) -> BillboardProjectionDiagnosticCode {

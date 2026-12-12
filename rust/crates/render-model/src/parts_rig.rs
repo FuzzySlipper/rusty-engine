@@ -200,23 +200,33 @@ pub struct PartsRigViewportPlacement {
 }
 
 impl PartsRigViewportPlacement {
-    pub fn validate(&self) -> Result<(), PartsRigError> {
+    /// Checks a placement. Refused: a frame that is not finite, which a
+    /// figure dome divides the rig's place by into the shading normal, and
+    /// a rectangle a sprite's placement refuses (not finite). Perceived,
+    /// drawn as given: a rectangle a sprite's placement perceives and a
+    /// frame without a positive width and height (a degenerate quad; the
+    /// dome falls back to each piece's region). An anchor is a name.
+    pub fn validate(&self) -> Result<Option<PartsRigError>, PartsRigError> {
         let [x0, y0, x1, y1] = self.frame;
-        if self.rectangle.validate().is_err()
-            || self.anchor.as_ref().is_some_and(|name| name.is_empty())
-            || !self.frame.iter().all(|value| value.is_finite())
-            || x1 <= x0
-            || y1 <= y0
-        {
+        if !self.frame.iter().all(|value| value.is_finite()) {
             return Err(PartsRigError::InvalidViewportPlacement);
         }
-        Ok(())
+        let rectangle = self
+            .rectangle
+            .validate()
+            .map_err(|_| PartsRigError::InvalidViewportPlacement)?;
+        Ok((rectangle.is_some() || x1 <= x0 || y1 <= y0)
+            .then_some(PartsRigError::InvalidViewportPlacement))
     }
 }
 
-/// The largest block of a parts rig's pixel grid, in output pixels.
+/// The largest block of a parts rig's pixel grid, in output pixels: each
+/// block's fragments average its side squared pixels (`effects.wgsl`
+/// `grid_block`), a loop a larger block would run long enough to lose the
+/// device.
 pub const PARTS_RIG_PIXEL_GRID_MAX: u32 = 16;
-/// The most colours a parts rig's palette names.
+/// The most colours a parts rig's palette names: each block's fragments
+/// search all of them (`effects.wgsl` `grid_block`).
 pub const PARTS_RIG_PALETTE_MAX: usize = 256;
 
 fn half() -> f32 {
@@ -290,7 +300,6 @@ pub struct PartsRigInstanceDescriptor {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartsRigError {
     NoViews,
-    Asset(RenderAssetError),
     InvalidHeading,
     Material(SpriteMaterialError),
     NonPositiveScale,
@@ -303,7 +312,7 @@ pub enum PartsRigError {
     /// finite and non-negative, or a palette without a pixel grid.
     InvalidPalette,
     InvalidPoseRate,
-    /// A viewport rectangle a sprite's placement refuses, or a frame that
+    /// A viewport rectangle a sprite's placement perceives, or a frame that
     /// is not finite with a positive width and height.
     InvalidViewportPlacement,
     /// A sprite material option a rig does not draw: a texture (normal,
@@ -312,47 +321,83 @@ pub enum PartsRigError {
 }
 
 impl PartsRigInstanceDescriptor {
-    pub fn validate(&self) -> Result<(), PartsRigError> {
+    /// Checks a rig. Refused: no view (the first is drawn and posed); a
+    /// scale that is not finite, zero or subnormal, which the rig's physics
+    /// divides a move by (an infinite one makes the backdrop's far plane
+    /// infinite); a non-finite tint or palette colour, which reaches the
+    /// shaded colour; a pixel grid over `PARTS_RIG_PIXEL_GRID_MAX` or a
+    /// palette over `PARTS_RIG_PALETTE_MAX`, loops each block's fragments
+    /// run; a pose rate that is not finite, which poses a NaN time into its
+    /// physics; any other value that is not finite (a heading, texel snap
+    /// or pixel coverage), which reaches the frame diffs a scene snapshot
+    /// cannot read back; what its material and placement refuse. Anything
+    /// else it perceived is returned and drawn as given: a negative scale, a
+    /// negative tint channel or an alpha over 1, a negative texel snap
+    /// (drawn smooth), a pixel grid beside a snap or a coverage outside 0
+    /// to 1, a palette without a grid (unread) or a negative colour, a
+    /// negative pose rate (posed at every call), material options a rig
+    /// does not draw, and its material's and placement's. Its view assets
+    /// are the Engine's.
+    pub fn validate(&self) -> Result<Option<PartsRigError>, PartsRigError> {
+        let mut perceived = None;
+        let mut perceive = |error| {
+            perceived.get_or_insert(error);
+        };
         if self.views.is_empty() {
             return Err(PartsRigError::NoViews);
         }
-        for view in &self.views {
-            validate_asset_id(&view.asset, RenderAssetKind::PartsRig)
-                .map_err(PartsRigError::Asset)?;
-            if !view.heading.is_finite() {
-                return Err(PartsRigError::InvalidHeading);
-            }
+        if !self.views.iter().all(|view| view.heading.is_finite()) {
+            return Err(PartsRigError::InvalidHeading);
         }
-        if !(self.scale.is_finite() && self.scale > 0.0) {
+        if !self.scale.is_finite() || self.scale.abs() < f32::MIN_POSITIVE {
             return Err(PartsRigError::NonPositiveScale);
         }
-        if !valid_color(self.tint) {
+        if self.scale < 0.0 {
+            perceive(PartsRigError::NonPositiveScale);
+        }
+        if !self.tint.iter().all(|value| value.is_finite()) {
             return Err(PartsRigError::InvalidTint);
         }
-        if !(self.texel_snap.is_finite() && self.texel_snap >= 0.0) {
+        if !valid_color(self.tint) {
+            perceive(PartsRigError::InvalidTint);
+        }
+        if !self.texel_snap.is_finite() {
             return Err(PartsRigError::InvalidTexelSnap);
         }
-        if self.pixel_grid > PARTS_RIG_PIXEL_GRID_MAX
-            || (self.pixel_grid > 0 && self.texel_snap > 0.0)
-            || (self.pixel_grid > 0 && !(self.pixel_coverage > 0.0 && self.pixel_coverage <= 1.0))
-        {
+        if self.texel_snap < 0.0 {
+            perceive(PartsRigError::InvalidTexelSnap);
+        }
+        if !self.pixel_coverage.is_finite() {
             return Err(PartsRigError::InvalidPixelGrid);
         }
+        if self.pixel_grid > PARTS_RIG_PIXEL_GRID_MAX {
+            return Err(PartsRigError::InvalidPixelGrid);
+        }
+        if (self.pixel_grid > 0 && self.texel_snap > 0.0)
+            || (self.pixel_grid > 0 && !(self.pixel_coverage > 0.0 && self.pixel_coverage <= 1.0))
+        {
+            perceive(PartsRigError::InvalidPixelGrid);
+        }
         if self.palette.len() > PARTS_RIG_PALETTE_MAX
-            || (!self.palette.is_empty() && self.pixel_grid == 0)
-            || self
-                .palette
-                .iter()
-                .flatten()
-                .any(|value| !(value.is_finite() && *value >= 0.0))
+            || !self.palette.iter().flatten().all(|value| value.is_finite())
         {
             return Err(PartsRigError::InvalidPalette);
         }
-        if !(self.pose_rate.is_finite() && self.pose_rate >= 0.0) {
+        if (!self.palette.is_empty() && self.pixel_grid == 0)
+            || self.palette.iter().flatten().any(|value| *value < 0.0)
+        {
+            perceive(PartsRigError::InvalidPalette);
+        }
+        if !self.pose_rate.is_finite() {
             return Err(PartsRigError::InvalidPoseRate);
         }
+        if self.pose_rate < 0.0 {
+            perceive(PartsRigError::InvalidPoseRate);
+        }
         if let Some(placement) = &self.viewport_placement {
-            placement.validate()?;
+            if let Some(error) = placement.validate()? {
+                perceive(error);
+            }
         }
         let material = &self.material;
         if material.normal_texture.is_some()
@@ -362,22 +407,27 @@ impl PartsRigInstanceDescriptor {
             || material.softness_metres > 0.0
             || material.wind_bend > 0.0
         {
-            return Err(PartsRigError::UnsupportedMaterial);
+            perceive(PartsRigError::UnsupportedMaterial);
         }
         // Its authored lighting reads its pages' detail maps, not a texture
         // the material names; the rest of the material is a sprite's.
-        SpriteMaterialDescriptor {
+        let material = SpriteMaterialDescriptor {
             lighting: match material.lighting {
                 SpriteLightingMode::AuthoredNormal | SpriteLightingMode::AuthoredDepth => {
                     SpriteLightingMode::Unlit
                 }
                 lighting => lighting,
             },
+            normal_texture: None,
+            depth_texture: None,
             ..material.clone()
         }
         .validate()
         .map_err(PartsRigError::Material)?;
-        Ok(())
+        if let Some(error) = material {
+            perceive(PartsRigError::Material(error));
+        }
+        Ok(perceived)
     }
 
     /// Whether the rig draws over what is behind it rather than solid.
@@ -650,44 +700,72 @@ mod tests {
     }
 
     #[test]
-    fn a_pixel_grid_refuses_a_texel_snap_and_bounds_its_block_coverage_and_palette() {
-        assert_eq!(rig().validate(), Ok(()));
-        let refused = |edit: fn(&mut PartsRigInstanceDescriptor)| {
+    fn a_pixel_grid_bounds_its_block_and_palette_and_draws_the_rest_as_given() {
+        assert_eq!(rig().validate(), Ok(None));
+        let checked = |edit: fn(&mut PartsRigInstanceDescriptor)| {
             let mut rig = rig();
             edit(&mut rig);
-            rig.validate().unwrap_err()
+            rig.validate()
         };
         assert_eq!(
-            refused(|rig| rig.texel_snap = 1.0),
-            PartsRigError::InvalidPixelGrid
+            checked(|rig| rig.texel_snap = 1.0),
+            Ok(Some(PartsRigError::InvalidPixelGrid))
         );
         assert_eq!(
-            refused(|rig| rig.pixel_grid = 17),
-            PartsRigError::InvalidPixelGrid
+            checked(|rig| rig.pixel_grid = 17),
+            Err(PartsRigError::InvalidPixelGrid)
         );
         assert_eq!(
-            refused(|rig| rig.pixel_coverage = 0.0),
-            PartsRigError::InvalidPixelGrid
+            checked(|rig| rig.pixel_coverage = 0.0),
+            Ok(Some(PartsRigError::InvalidPixelGrid))
         );
         assert_eq!(
-            refused(|rig| rig.pixel_coverage = 1.5),
-            PartsRigError::InvalidPixelGrid
+            checked(|rig| rig.pixel_coverage = 1.5),
+            Ok(Some(PartsRigError::InvalidPixelGrid))
         );
         assert_eq!(
-            refused(|rig| rig.pixel_grid = 0),
-            PartsRigError::InvalidPalette
+            checked(|rig| rig.pixel_grid = 0),
+            Ok(Some(PartsRigError::InvalidPalette))
         );
         assert_eq!(
-            refused(|rig| rig.palette = vec![[0.5; 3]; PARTS_RIG_PALETTE_MAX + 1]),
-            PartsRigError::InvalidPalette
+            checked(|rig| rig.palette = vec![[0.5; 3]; PARTS_RIG_PALETTE_MAX + 1]),
+            Err(PartsRigError::InvalidPalette)
         );
         assert_eq!(
-            refused(|rig| rig.palette[0][1] = f32::NAN),
-            PartsRigError::InvalidPalette
+            checked(|rig| rig.palette[0][1] = f32::NAN),
+            Err(PartsRigError::InvalidPalette)
         );
         assert_eq!(
-            refused(|rig| rig.pose_rate = -1.0),
-            PartsRigError::InvalidPoseRate
+            checked(|rig| rig.pose_rate = -1.0),
+            Ok(Some(PartsRigError::InvalidPoseRate))
+        );
+        assert_eq!(
+            checked(|rig| rig.pose_rate = f32::INFINITY),
+            Err(PartsRigError::InvalidPoseRate)
+        );
+        assert_eq!(
+            checked(|rig| rig.pose_rate = f32::NAN),
+            Err(PartsRigError::InvalidPoseRate)
+        );
+        assert_eq!(
+            checked(|rig| rig.scale = f32::INFINITY),
+            Err(PartsRigError::NonPositiveScale)
+        );
+        assert_eq!(
+            checked(|rig| rig.views[0].heading = f32::NAN),
+            Err(PartsRigError::InvalidHeading)
+        );
+        assert_eq!(
+            checked(|rig| rig.texel_snap = f32::INFINITY),
+            Err(PartsRigError::InvalidTexelSnap)
+        );
+        assert_eq!(
+            checked(|rig| rig.scale = 0.0),
+            Err(PartsRigError::NonPositiveScale)
+        );
+        assert_eq!(
+            checked(|rig| rig.scale = -2.0),
+            Ok(Some(PartsRigError::NonPositiveScale))
         );
     }
 }

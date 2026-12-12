@@ -354,6 +354,9 @@ pub struct ParticleEmissionAdmission {
     pub admitted_particles: u32,
     pub reserved_particles: u32,
     pub max_reserved_particles: u32,
+    /// What the burst's descriptor asks for outside its range, drawn as
+    /// given ([`ParticleProjector::project`]).
+    pub perceived: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,30 +412,34 @@ impl ParticleProjector {
         }
     }
 
-    /// Apply one operation to the retained emitters. Each operation
-    /// validates before it mutates, so a refusal leaves every entry as it was.
+    /// Apply one operation to the retained emitters, with what its
+    /// descriptor asks for outside its range, drawn as given, for the caller
+    /// to warn of. Each operation validates before it mutates, so a refusal
+    /// leaves every entry as it was.
     pub fn project(
         &mut self,
         assets: &impl PresentationAssetLookup,
         meta: PresentationOpMeta,
         op: ParticleProjectionOp,
-    ) -> Result<PresentationOp, ParticleProjectionDiagnostic> {
-        if let Err(code) = self.validate_and_apply(assets, &op) {
-            let diagnostic = ParticleProjectionDiagnostic {
-                code,
-                sequence: meta.sequence,
-                handle: operation_handle(&op),
-                message: diagnostic_message(code).to_string(),
-            };
-            self.retain_diagnostic(diagnostic.clone());
-            return Err(diagnostic);
+    ) -> Result<(PresentationOp, Option<&'static str>), ParticleProjectionDiagnostic> {
+        match self.validate_and_apply(assets, &op) {
+            Ok(perceived) => Ok((PresentationOp::Particle { meta, op }, perceived)),
+            Err(code) => {
+                let diagnostic = ParticleProjectionDiagnostic {
+                    code,
+                    sequence: meta.sequence,
+                    handle: operation_handle(&op),
+                    message: diagnostic_message(code).to_string(),
+                };
+                self.retain_diagnostic(diagnostic.clone());
+                Err(diagnostic)
+            }
         }
-        Ok(PresentationOp::Particle { meta, op })
     }
 
     /// Projects a direct cosmetic burst with an explicit admission receipt.
-    /// Descriptor/identity violations intentionally retain the strict
-    /// projector behavior; only ordinary budget pressure is recoverable.
+    /// A descriptor is checked as [`Self::project`] checks one; budget
+    /// pressure clamps or drops the burst.
     pub fn project_optional_emit(
         &mut self,
         assets: &impl PresentationAssetLookup,
@@ -448,25 +455,28 @@ impl ParticleProjector {
             .max_reserved_particles
             .saturating_sub(reserved_particles);
 
-        if signal_id.is_empty() || requested_particles == 0 {
-            return Err(self.retain_optional_emit_diagnostic(
-                ParticleProjectionDiagnosticCode::InvalidDescriptor,
-                meta.sequence,
-            ));
-        }
-        if let Err(code) = self.validate_descriptor(assets, &descriptor) {
-            return Err(self.retain_optional_emit_diagnostic(code, meta.sequence));
-        }
+        let perceived = match self.validate_descriptor(assets, &descriptor) {
+            Ok(perceived) => perceived,
+            Err(code) => return Err(self.retain_optional_emit_diagnostic(code, meta.sequence)),
+        };
 
+        // The renderer spawns no more of a burst than its maximum, so a
+        // burst over it is cut to it here and reported so.
+        let deliverable_particles = requested_particles.min(descriptor.max_particles);
         let mut admitted_descriptor = descriptor;
         let (outcome, admitted_particles) = if available_particles == 0 {
             (ParticleEmissionAdmissionOutcome::Dropped, 0)
-        } else if requested_particles > available_particles {
-            admitted_descriptor.burst_count = available_particles;
-            (
-                ParticleEmissionAdmissionOutcome::Clamped,
-                available_particles,
-            )
+        } else if deliverable_particles < requested_particles
+            || requested_particles > available_particles
+        {
+            let admitted = deliverable_particles.min(available_particles);
+            admitted_descriptor.burst_count = admitted;
+            let outcome = if admitted == 0 {
+                ParticleEmissionAdmissionOutcome::Dropped
+            } else {
+                ParticleEmissionAdmissionOutcome::Clamped
+            };
+            (outcome, admitted)
         } else {
             (
                 ParticleEmissionAdmissionOutcome::Admitted,
@@ -479,6 +489,7 @@ impl ParticleProjector {
             admitted_particles,
             reserved_particles,
             max_reserved_particles: self.limits.max_reserved_particles,
+            perceived,
         };
         if admitted_particles == 0 {
             return Ok((admission, None));
@@ -556,22 +567,18 @@ impl ParticleProjector {
         &mut self,
         assets: &impl PresentationAssetLookup,
         op: &ParticleProjectionOp,
-    ) -> Result<(), ParticleProjectionDiagnosticCode> {
-        match op {
-            ParticleProjectionOp::Emit {
-                signal_id,
-                descriptor,
-            } => {
-                if signal_id.is_empty() || descriptor.burst_count == 0 {
-                    return Err(ParticleProjectionDiagnosticCode::InvalidDescriptor);
-                }
-                self.validate_descriptor(assets, descriptor)?;
+    ) -> Result<Option<&'static str>, ParticleProjectionDiagnosticCode> {
+        let perceived = match op {
+            // A burst of 0 spawns nothing; its signal is a label.
+            ParticleProjectionOp::Emit { descriptor, .. } => {
+                let perceived = self.validate_descriptor(assets, descriptor)?;
                 self.track_visual(&descriptor.visual);
                 self.emitted_bursts = self.emitted_bursts.saturating_add(1);
+                perceived
             }
             // Creating a live handle replaces its emitter and reservation.
             ParticleProjectionOp::Create { handle, descriptor } => {
-                self.validate_descriptor(assets, descriptor)?;
+                let perceived = self.validate_descriptor(assets, descriptor)?;
                 let replaced = self
                     .active
                     .get(handle)
@@ -585,6 +592,7 @@ impl ParticleProjector {
                 self.track_visual(&descriptor.visual);
                 self.active.insert(*handle, descriptor.clone());
                 self.reserved_particles = reserved;
+                perceived
             }
             ParticleProjectionOp::Update { handle, patch } => {
                 let current = self
@@ -596,7 +604,7 @@ impl ParticleProjector {
                     return Err(ParticleProjectionDiagnosticCode::InvalidDescriptor);
                 }
                 let updated = apply_patch(current.clone(), patch);
-                self.validate_descriptor(assets, &updated)?;
+                let perceived = self.validate_descriptor(assets, &updated)?;
                 let reserved = (self.reserved_particles - current.max_particles)
                     .checked_add(updated.max_particles)
                     .filter(|reserved| *reserved <= self.limits.max_reserved_particles)
@@ -604,6 +612,7 @@ impl ParticleProjector {
                 self.track_visual(&updated.visual);
                 self.active.insert(*handle, updated);
                 self.reserved_particles = reserved;
+                perceived
             }
             ParticleProjectionOp::Destroy { handle } => {
                 let removed = self
@@ -611,55 +620,94 @@ impl ParticleProjector {
                     .remove(handle)
                     .ok_or(ParticleProjectionDiagnosticCode::UnknownHandle)?;
                 self.reserved_particles -= removed.max_particles;
+                None
             }
-        }
-        Ok(())
+        };
+        Ok(perceived)
     }
 
+    /// Checks an emitter. Refused: a colour curve key whose colour or age is
+    /// not finite, as each particle's colour is blended from them (a NaN age
+    /// blends NaN) into the shaded colour, which persists in temporal
+    /// history and auto exposure; any other value that is not finite, which
+    /// reaches the frame diffs a scene snapshot cannot read back; a sprite
+    /// the assets lack, or of another kind. Anything else it perceived is
+    /// named and drawn as given: the simulation (render-wgpu `particles.rs`)
+    /// takes any finite value. A negative rate spawns nothing, a lifetime
+    /// not positive dies at once, a velocity range draws in either order, a
+    /// burst over its maximum is cut to it, a curve is read pair by pair
+    /// whatever its shape (the renderer clamps its blend between keys), and
+    /// collision values out of range bounce or slide as they say. A sprite's identity and
+    /// frame count are the Engine's (a count of 0 draws one frame), and a
+    /// cube draws no flipbook.
     fn validate_descriptor(
         &self,
         assets: &impl PresentationAssetLookup,
         descriptor: &ParticleEmitterDescriptor,
-    ) -> Result<(), ParticleProjectionDiagnosticCode> {
-        if !anchor_is_finite(&descriptor.anchor)
-            || !at_least(descriptor.rate_per_second, 0.0)
-            || descriptor.max_particles == 0
-            || !ordered_positive_range(descriptor.lifetime_seconds)
-            || !ordered_vec3(descriptor.velocity_min, descriptor.velocity_max)
-            || !finite_vec3(descriptor.acceleration)
-            || !at_least(descriptor.flipbook_frames_per_second, 0.0)
-            || descriptor.burst_count > descriptor.max_particles
-            || !validate_scalar_curve(&descriptor.size_curve)
-            || !validate_color_curve(&descriptor.color_curve)
-            || !validate_collision(descriptor.collision.as_ref())
+    ) -> Result<Option<&'static str>, ParticleProjectionDiagnosticCode> {
+        if !descriptor
+            .color_curve
+            .iter()
+            .all(|key| key.age.is_finite() && key.color.iter().all(|value| value.is_finite()))
+            || !descriptor_is_finite(descriptor)
         {
             return Err(ParticleProjectionDiagnosticCode::InvalidDescriptor);
         }
-        match &descriptor.visual {
-            ParticleVisual::Billboard { sprite } => {
-                if sprite.identity.is_empty()
-                    || sprite.frame_count == 0
-                    || (sprite.frame_count > 1 && descriptor.flipbook_frames_per_second <= 0.0)
-                {
-                    return Err(ParticleProjectionDiagnosticCode::InvalidDescriptor);
-                }
-                // Packaged C# graphics admits image bytes as Texture. The
-                // descriptor supplies frame layout; keep that resource's real
-                // identity rather than inventing a sprite alias.
-                let kind = if assets.presentation_asset_kind(&sprite.asset)
-                    == Some(RenderAssetKind::Texture)
-                {
-                    RenderAssetKind::Texture
-                } else if sprite.frame_count == 1 {
-                    RenderAssetKind::Sprite
-                } else {
-                    RenderAssetKind::SpriteAtlas
-                };
-                verify_asset(assets, &sprite.asset, kind).map_err(asset_diagnostic)
-            }
-            ParticleVisual::Cube if descriptor.flipbook_frames_per_second == 0.0 => Ok(()),
-            ParticleVisual::Cube => Err(ParticleProjectionDiagnosticCode::InvalidDescriptor),
+        let mut flipbook = true;
+        if let ParticleVisual::Billboard { sprite } = &descriptor.visual {
+            // Packaged C# graphics admits image bytes as Texture. The
+            // descriptor supplies frame layout; keep that resource's real
+            // identity rather than inventing a sprite alias.
+            let kind = if assets.presentation_asset_kind(&sprite.asset)
+                == Some(RenderAssetKind::Texture)
+            {
+                RenderAssetKind::Texture
+            } else if sprite.frame_count <= 1 {
+                RenderAssetKind::Sprite
+            } else {
+                RenderAssetKind::SpriteAtlas
+            };
+            verify_asset(assets, &sprite.asset, kind).map_err(asset_diagnostic)?;
+            flipbook = sprite.frame_count <= 1 || descriptor.flipbook_frames_per_second > 0.0;
         }
+        let perceived = [
+            (
+                at_least(descriptor.rate_per_second, 0.0),
+                "a negative rate",
+            ),
+            (descriptor.max_particles > 0, "a maximum of 0 particles"),
+            (
+                descriptor.burst_count <= descriptor.max_particles,
+                "a burst over the maximum particles",
+            ),
+            (
+                ordered_positive_range(descriptor.lifetime_seconds),
+                "a lifetime range that is not positive and ordered",
+            ),
+            (
+                ordered_vec3(descriptor.velocity_min, descriptor.velocity_max),
+                "a velocity range out of order",
+            ),
+            (
+                at_least(descriptor.flipbook_frames_per_second, 0.0) && flipbook,
+                "a flipbook rate that is not positive",
+            ),
+            (
+                validate_scalar_curve(&descriptor.size_curve),
+                "a size curve not from age 0 to 1 in order, or a negative size",
+            ),
+            (
+                validate_color_curve(&descriptor.color_curve),
+                "a colour curve not from age 0 to 1 in order, or a negative channel or an alpha outside 0 to 1",
+            ),
+            (
+                validate_collision(descriptor.collision.as_ref()),
+                "collision values outside their ranges",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(valid, perceived)| (!valid).then_some(perceived));
+        Ok(perceived)
     }
 
     fn track_visual(&mut self, visual: &ParticleVisual) {
@@ -738,6 +786,44 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Every value of an emitter but its colour curve finite.
+fn descriptor_is_finite(descriptor: &ParticleEmitterDescriptor) -> bool {
+    let scalars = [
+        descriptor.softness_metres,
+        descriptor.rate_per_second,
+        descriptor.flipbook_frames_per_second,
+    ]
+    .into_iter()
+    .chain(descriptor.lifetime_seconds)
+    .chain(descriptor.velocity_min)
+    .chain(descriptor.velocity_max)
+    .chain(descriptor.acceleration)
+    .chain(
+        descriptor
+            .size_curve
+            .iter()
+            .flat_map(|key| [key.age, key.value]),
+    );
+    let collision = descriptor.collision.iter().flat_map(|collision| {
+        [
+            collision.radius,
+            collision.restitution,
+            collision.friction,
+            collision.sleep_speed,
+        ]
+        .into_iter()
+        .chain(collision.volumes.iter().flat_map(|volume| match volume {
+            ParticleCollisionVolume::Plane { normal, offset } => {
+                normal.iter().copied().chain([*offset]).collect::<Vec<_>>()
+            }
+            ParticleCollisionVolume::Aabb { minimum, maximum } => {
+                minimum.iter().chain(maximum).copied().collect()
+            }
+        }))
+    });
+    anchor_is_finite(&descriptor.anchor) && scalars.chain(collision).all(f32::is_finite)
 }
 
 fn validate_collision(collision: Option<&ParticleCollisionDescriptor>) -> bool {

@@ -944,7 +944,7 @@ impl RuntimeAppearanceBridge {
             transform: Transform::IDENTITY,
             metadata: RenderMetadata::default(),
         };
-        rig.validate().map_err(|error| {
+        let perceived = rig.validate().map_err(|error| {
             parts_rig_error("CSHARP_PARTS_RIG_APPEARANCE", format!("{error:?}"))
         })?;
         let appearance = self.allocate_appearance(Appearance::PartsRig { rig })?;
@@ -953,6 +953,12 @@ impl RuntimeAppearanceBridge {
             if let Some(rig) = loaded.get_mut(&view.rig.value) {
                 *rig.appearances.entry(appearance.value).or_default() += 1;
             }
+        }
+        if let Some(error) = perceived {
+            self.request_warnings
+                .warn("CSHARP_PARTS_RIG_APPEARANCE", || {
+                    format!("parts rig is drawn as given: {error:?}")
+                });
         }
         Ok(appearance)
     }
@@ -1026,15 +1032,23 @@ impl RuntimeAppearanceBridge {
                 frame,
                 anchor,
             };
-            placement
+            let perceived = placement
                 .validate()
                 .map_err(|error| refused(format!("{error:?}")))?;
-            Some(placement)
+            Some((placement, perceived))
         } else {
             None
         };
+        let perceived = placement
+            .as_ref()
+            .and_then(|(_, perceived)| perceived.clone());
         if let Some(Appearance::PartsRig { rig }) = state.projector.appearance_mut(&identity) {
-            rig.viewport_placement = placement;
+            rig.viewport_placement = placement.map(|(placement, _)| placement);
+        }
+        if let Some(error) = perceived {
+            self.request_warnings.warn("CSHARP_PARTS_RIG_VIEWPORT", || {
+                format!("parts rig viewport placement is drawn as given: {error:?}")
+            });
         }
         Ok(())
     }

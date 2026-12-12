@@ -131,7 +131,7 @@ fn project(
     projector: &mut BillboardProjector,
     handle: u64,
     descriptor: BillboardDescriptor,
-) -> Result<(), BillboardProjectionDiagnostic> {
+) -> Result<Option<&'static str>, BillboardProjectionDiagnostic> {
     projector
         .project(
             &assets(),
@@ -141,7 +141,7 @@ fn project(
                 descriptor,
             },
         )
-        .map(|_| ())
+        .map(|(_, perceived)| perceived)
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn legacy_descriptor_omits_layout_and_remains_compatible() {
 }
 
 #[test]
-fn structured_composition_accepts_any_counts_and_enforces_identity_rules() {
+fn structured_composition_accepts_any_counts_and_repeated_ids() {
     // Six meters, ten cues and 1 KiB of text: past the former 4, 8 and 256.
     let mut large = structured_descriptor();
     if let BillboardContent::Structured { indicator } = &mut large.content {
@@ -200,20 +200,19 @@ fn structured_composition_accepts_any_counts_and_enforces_identity_rules() {
     }
     project(&mut BillboardProjector::default(), 1, large).unwrap();
 
+    // The renderer does not read a meter's id: a repeated one draws twice.
     let mut duplicate_ids = structured_descriptor();
     if let BillboardContent::Structured { indicator } = &mut duplicate_ids.content {
         indicator.meters.push(meter("primary"));
     }
     assert_eq!(
-        project(&mut BillboardProjector::default(), 3, duplicate_ids)
-            .unwrap_err()
-            .code,
-        BillboardProjectionDiagnosticCode::InvalidDescriptor
+        project(&mut BillboardProjector::default(), 3, duplicate_ids),
+        Ok(None)
     );
 }
 
 #[test]
-fn meters_require_finite_ordered_ranges_in_range_preview_and_segments() {
+fn meters_out_of_order_or_range_are_drawn_clamped_and_named() {
     type MeterMutation = fn(&mut BillboardMeter);
     let cases: [(&str, MeterMutation); 6] = [
         ("reversed range", |meter: &mut BillboardMeter| {
@@ -242,25 +241,32 @@ fn meters_require_finite_ordered_ranges_in_range_preview_and_segments() {
         if let BillboardContent::Structured { indicator } = &mut invalid.content {
             mutate(&mut indicator.meters[0]);
         }
-        assert_eq!(
-            project(&mut BillboardProjector::default(), 1, invalid)
-                .unwrap_err()
-                .code,
-            BillboardProjectionDiagnosticCode::InvalidDescriptor,
-            "case {name}"
-        );
+        // A meter of no segments draws none; a value that is not finite is
+        // refused; the rest are named.
+        let result = project(&mut BillboardProjector::default(), 1, invalid);
+        if name.starts_with("nonfinite") {
+            assert_eq!(
+                result.unwrap_err().code,
+                BillboardProjectionDiagnosticCode::InvalidDescriptor,
+                "case {name}"
+            );
+            continue;
+        }
+        let expected = (name != "zero segments")
+            .then_some("a meter whose values are not ordered and within its range");
+        assert_eq!(result, Ok(expected), "case {name}");
     }
 }
 
 #[test]
-fn indicator_style_and_layout_policy_are_bounded_and_structured_only() {
+fn indicator_extents_and_layout_policy_refuse_only_what_breaks_placement() {
     let mut missing_layout = structured_descriptor();
     missing_layout.layout = None;
     assert_eq!(
-        project(&mut BillboardProjector::default(), 1, missing_layout)
-            .unwrap_err()
-            .code,
-        BillboardProjectionDiagnosticCode::InvalidDescriptor
+        project(&mut BillboardProjector::default(), 1, missing_layout),
+        Ok(Some(
+            "a structured indicator without a layout, which is not placed"
+        ))
     );
 
     let mut legacy_with_layout = descriptor(
@@ -273,24 +279,34 @@ fn indicator_style_and_layout_policy_are_bounded_and_structured_only() {
         },
         Some(layout()),
     );
+    // A layout on other content is not read.
     assert_eq!(
         project(
             &mut BillboardProjector::default(),
             2,
             legacy_with_layout.clone()
-        )
-        .unwrap_err()
-        .code,
-        BillboardProjectionDiagnosticCode::InvalidDescriptor
+        ),
+        Ok(None)
     );
 
+    // Opacity is clamped when drawn; a narrow indicator is drawn as given.
     let mut invalid_style = structured_descriptor();
     if let BillboardContent::Structured { indicator } = &mut invalid_style.content {
         indicator.style.opacity = 1.1;
         indicator.width_pixels = 0.0;
     }
     assert_eq!(
-        project(&mut BillboardProjector::default(), 3, invalid_style)
+        project(&mut BillboardProjector::default(), 3, invalid_style),
+        Ok(Some(
+            "an indicator narrower than 1 pixel or with negative spacing"
+        ))
+    );
+    let mut infinite_width = structured_descriptor();
+    if let BillboardContent::Structured { indicator } = &mut infinite_width.content {
+        indicator.width_pixels = f32::INFINITY;
+    }
+    assert_eq!(
+        project(&mut BillboardProjector::default(), 3, infinite_width)
             .unwrap_err()
             .code,
         BillboardProjectionDiagnosticCode::InvalidDescriptor
@@ -307,7 +323,33 @@ fn indicator_style_and_layout_policy_are_bounded_and_structured_only() {
         ..layout()
     });
     assert_eq!(
-        project(&mut BillboardProjector::default(), 4, invalid_scale)
+        project(&mut BillboardProjector::default(), 4, invalid_scale),
+        Ok(Some(
+            "a distance scale whose reference or bounds are not above 0, or whose bounds are out of order"
+        ))
+    );
+    // A zero scale bound and a NaN safe area are refused.
+    let mut zero_scale = structured_descriptor();
+    zero_scale.layout = Some(BillboardLayoutPolicy {
+        sizing: BillboardLayoutSizing::DistanceScaled {
+            reference_distance: 10.0,
+            min_scale: 0.0,
+            max_scale: 1.0,
+        },
+        ..layout()
+    });
+    assert_eq!(
+        project(&mut BillboardProjector::default(), 5, zero_scale)
+            .unwrap_err()
+            .code,
+        BillboardProjectionDiagnosticCode::InvalidDescriptor
+    );
+    let mut nan_safe_area = structured_descriptor();
+    let mut policy = layout();
+    policy.safe_area.top_pixels = f32::NAN;
+    nan_safe_area.layout = Some(policy);
+    assert_eq!(
+        project(&mut BillboardProjector::default(), 6, nan_safe_area)
             .unwrap_err()
             .code,
         BillboardProjectionDiagnosticCode::InvalidDescriptor
@@ -356,7 +398,7 @@ fn structured_create_replace_update_destroy_unknown_and_refused_update_are_atomi
                 patch: BillboardPatch {
                     content: Some(BillboardContent::Structured {
                         indicator: BillboardIndicator {
-                            width_pixels: 0.0,
+                            width_pixels: f32::NAN,
                             ..indicator()
                         },
                     }),

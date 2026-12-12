@@ -754,8 +754,14 @@ fn draw_meter(canvas: &mut Canvas, meter: &BillboardMeter, rect: Rect) {
     canvas.fill_rounded(rect, 0.0, meter.back);
     canvas.stroke_rounded(rect, 0.0, meter.border);
     let inner = rect.inset(BORDER_PIXELS);
-    // Presentation admits only min < max with values in range.
-    let fraction = |value: f32| (value - meter.min) / (meter.max - meter.min);
+    // A value outside the meter's range, or a range out of order or not
+    // finite, fills it to an end (`max` takes NaN to 0, an empty fill): an
+    // unclamped fill would be a rectangle of any size, filled pixel by pixel.
+    let fraction = |value: f32| {
+        ((value - meter.min) / (meter.max - meter.min))
+            .max(0.0)
+            .clamp(0.0, 1.0)
+    };
     let filled = |fraction: f32| match meter.fill_direction {
         BillboardMeterFillDirection::LeftToRight => Rect {
             width: inner.width * fraction,
@@ -914,12 +920,14 @@ impl Labels {
             let layout_height =
                 estimated_height(indicator, label.descriptor.height_pixels) * scale * css;
             let half_width = indicator.width_pixels * scale * css / 2.0;
+            // A negative safe area insets nothing: one reaching past the
+            // view would let a stack step down it for ever.
             let safe = policy.safe_area;
             let (left, top, right, bottom) = (
-                area[0] + safe.left_pixels * css,
-                area[1] + safe.top_pixels * css,
-                area[0] + area[2] - safe.right_pixels * css,
-                area[1] + area[3] - safe.bottom_pixels * css,
+                area[0] + safe.left_pixels.max(0.0) * css,
+                area[1] + safe.top_pixels.max(0.0) * css,
+                area[0] + area[2] - safe.right_pixels.max(0.0) * css,
+                area[1] + area[3] - safe.bottom_pixels.max(0.0) * css,
             );
             let (mut x, mut y) = (projection.x, projection.y);
             let outside = x + half_width < left
@@ -1010,12 +1018,13 @@ fn estimated_height(indicator: &BillboardIndicator, height_pixels: f32) -> f32 {
     height_pixels.max(rows * height_pixels + (rows + 1.0) * indicator.spacing_pixels)
 }
 
-/// Clamp, where a range narrower than zero centres.
+/// Clamp, where a range narrower than zero, or one with a NaN end (from
+/// lengths that overflow), centres rather than panics.
 fn clamp(value: f32, minimum: f32, maximum: f32) -> f32 {
-    if minimum > maximum {
-        (minimum + maximum) / 2.0
-    } else {
+    if minimum <= maximum {
         value.clamp(minimum, maximum)
+    } else {
+        (minimum + maximum) / 2.0
     }
 }
 
@@ -1378,5 +1387,60 @@ impl Renderer {
         }
         self.gpu.queue.submit([encoder.finish()]);
         draws
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use render_presentation::BillboardLocalizedText;
+
+    #[test]
+    fn a_layout_clamp_with_a_nan_or_reversed_range_centres() {
+        assert_eq!(clamp(5.0, 0.0, 2.0), 2.0);
+        assert_eq!(clamp(5.0, 4.0, 2.0), 3.0);
+        assert!(clamp(5.0, f32::NAN, 2.0).is_nan());
+        assert!(clamp(5.0, 0.0, f32::NAN).is_nan());
+    }
+
+    #[test]
+    fn a_meter_value_outside_its_range_fills_it_to_an_end() {
+        let meter = |current: f32, min: f32, max: f32| BillboardMeter {
+            id: "health".to_owned(),
+            accessible_label: BillboardLocalizedText {
+                localization_key: String::new(),
+                fallback_text: String::new(),
+            },
+            current,
+            min,
+            max,
+            preview: None,
+            fill_direction: BillboardMeterFillDirection::LeftToRight,
+            segments: 0,
+            fill: [1.0; 4],
+            preview_fill: [0.0; 4],
+            back: [0.0; 4],
+            border: [0.0; 4],
+        };
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 4.0,
+        };
+        let filled = |meter: &BillboardMeter| {
+            let mut canvas = Canvas::new(10.0, 4.0, 1.0);
+            draw_meter(&mut canvas, meter, rect);
+            canvas.pixels.iter().filter(|pixel| pixel[3] > 0.0).count()
+        };
+        let full = filled(&meter(1.0, 0.0, 1.0));
+        assert_eq!(full, 8 * 2, "the inner rect, inside its 1px border");
+        // Far past the end, or with the range reversed or NaN, the fill stays
+        // within the meter rather than spanning a rectangle of any size.
+        assert_eq!(filled(&meter(1.0e30, 0.0, 1.0)), full);
+        assert_eq!(filled(&meter(-1.0e30, 0.0, 1.0)), 0);
+        assert_eq!(filled(&meter(2.0, 1.0, 0.0)), 0);
+        assert_eq!(filled(&meter(f32::NAN, 0.0, 1.0)), 0);
+        assert_eq!(filled(&meter(0.5, 0.0, 0.0)), full);
     }
 }

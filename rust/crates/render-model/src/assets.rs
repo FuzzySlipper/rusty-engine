@@ -1238,34 +1238,40 @@ pub struct SpriteAtlasDescriptor {
 }
 
 impl SpriteAtlasDescriptor {
-    pub fn validate(&self) -> Result<(), SpriteAtlasError> {
-        validate_asset_id(&self.id, RenderAssetKind::SpriteAtlas)
-            .map_err(SpriteAtlasError::Asset)?;
-        validate_asset_id(&self.texture, RenderAssetKind::Texture)
-            .map_err(|_| SpriteAtlasError::InvalidTextureReference)?;
-        if self.frames.is_empty() {
-            return Err(SpriteAtlasError::NoFrames);
+    /// Checks an atlas's frames. Refused: a rectangle or frame size that is
+    /// not finite, which reaches the frame diffs a scene snapshot writes and
+    /// cannot read back. What they ask for outside their range is returned
+    /// and drawn as given: a rectangle outside the texture samples what it
+    /// samples, an empty or mirrored one draws so, and a frame size not
+    /// positive makes a degenerate quad. Its identities are the Engine's and
+    /// the frames' presence its creator's, taken as written.
+    pub fn validate(&self) -> Result<Option<SpriteAtlasError>, SpriteAtlasError> {
+        if let Some(rect) = self.frames.iter().find(|rect| {
+            !rect
+                .uv_min
+                .iter()
+                .chain(&rect.uv_max)
+                .chain(rect.size.iter().flatten())
+                .all(|value| value.is_finite())
+        }) {
+            return Err(SpriteAtlasError::NotFinite { frame: rect.frame });
         }
-        for rect in &self.frames {
+        Ok(self.frames.iter().find_map(|rect| {
             if !rect
                 .uv_min
                 .iter()
                 .chain(rect.uv_max.iter())
-                .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+                .all(|value| (0.0..=1.0).contains(value))
             {
-                return Err(SpriteAtlasError::UvOutOfRange { frame: rect.frame });
+                return Some(SpriteAtlasError::UvOutOfRange { frame: rect.frame });
             }
-            if rect.uv_max[0] <= rect.uv_min[0] || rect.uv_max[1] <= rect.uv_min[1] {
-                return Err(SpriteAtlasError::DegenerateRect { frame: rect.frame });
+            if !(rect.uv_max[0] > rect.uv_min[0] && rect.uv_max[1] > rect.uv_min[1]) {
+                return Some(SpriteAtlasError::DegenerateRect { frame: rect.frame });
             }
-            if rect.size.is_some_and(|size| {
-                size.into_iter()
-                    .any(|component| !component.is_finite() || component <= 0.0)
-            }) {
-                return Err(SpriteAtlasError::InvalidFrameSize { frame: rect.frame });
-            }
-        }
-        Ok(())
+            rect.size
+                .is_some_and(|size| size.into_iter().any(|component| component <= 0.0))
+                .then_some(SpriteAtlasError::InvalidFrameSize { frame: rect.frame })
+        }))
     }
 
     /// A frame listed twice is its last rectangle.
@@ -1276,9 +1282,7 @@ impl SpriteAtlasDescriptor {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpriteAtlasError {
-    Asset(RenderAssetError),
-    InvalidTextureReference,
-    NoFrames,
+    NotFinite { frame: u32 },
     UvOutOfRange { frame: u32 },
     DegenerateRect { frame: u32 },
     InvalidFrameSize { frame: u32 },
@@ -1346,22 +1350,27 @@ pub struct SpriteViewportPlacement {
 }
 
 impl SpriteViewportPlacement {
-    pub fn validate(&self) -> Result<(), SpriteError> {
+    /// Checks a placement. Refused: a value that is not finite, which
+    /// reaches the frame diffs a scene snapshot cannot read back. An empty
+    /// size or an alignment outside 0 to 1 is returned and drawn as given:
+    /// the renderer only multiplies and divides by it, so the quad is
+    /// degenerate or one the GPU drops.
+    pub fn validate(&self) -> Result<Option<SpriteError>, SpriteError> {
         if !self
             .minimum
             .iter()
             .chain(self.size.iter())
             .chain(self.alignment.iter())
             .all(|value| value.is_finite())
-            || self.size.iter().any(|value| *value <= 0.0)
-            || self
-                .alignment
-                .iter()
-                .any(|value| !(0.0..=1.0).contains(value))
         {
             return Err(SpriteError::InvalidViewportPlacement);
         }
-        Ok(())
+        let in_range = self.size.iter().all(|value| *value > 0.0)
+            && self
+                .alignment
+                .iter()
+                .all(|value| (0.0..=1.0).contains(value));
+        Ok((!in_range).then_some(SpriteError::InvalidViewportPlacement))
     }
 }
 
@@ -1523,48 +1532,69 @@ impl SpriteMaterialDescriptor {
                 }
     }
 
-    pub fn validate(&self) -> Result<(), SpriteMaterialError> {
-        if !self.normal_strength.is_finite() || self.normal_strength < 0.0 {
+    /// Checks a sprite material. Refused: a non-finite normal strength,
+    /// normal bias, softness, emission or authored facing, each of which
+    /// reaches the shaded colour (the lighting, the soft fade's alpha, the
+    /// emitted light, the upright facing's normal), which persists in
+    /// temporal history and auto exposure. Anything else it perceived is
+    /// returned and drawn as given: a negative strength, softness or
+    /// emission, a bias outside -1 to 1, a facing outside 0 to 1, a negative
+    /// wind bend (it only leans vertices), an alpha cutoff outside 0 to 1
+    /// (it is only compared), and detail
+    /// textures the lighting mode does not read, or lacks (lit without
+    /// them). Its texture identities are the Engine's.
+    pub fn validate(&self) -> Result<Option<SpriteMaterialError>, SpriteMaterialError> {
+        let mut perceived = None;
+        let mut perceive = |error| {
+            perceived.get_or_insert(error);
+        };
+        if !self.normal_strength.is_finite() {
             return Err(SpriteMaterialError::InvalidNormalStrength);
         }
-        if !self.normal_bias.is_finite() || !(-1.0..=1.0).contains(&self.normal_bias) {
+        if self.normal_strength < 0.0 {
+            perceive(SpriteMaterialError::InvalidNormalStrength);
+        }
+        if !self.normal_bias.is_finite() {
             return Err(SpriteMaterialError::InvalidNormalBias);
         }
-        if !self.softness_metres.is_finite() || self.softness_metres < 0.0 {
+        if !(-1.0..=1.0).contains(&self.normal_bias) {
+            perceive(SpriteMaterialError::InvalidNormalBias);
+        }
+        if !self.softness_metres.is_finite() {
             return Err(SpriteMaterialError::InvalidSoftness);
         }
-        if !valid_color(self.emission_color)
+        if self.softness_metres < 0.0 {
+            perceive(SpriteMaterialError::InvalidSoftness);
+        }
+        if !self.emission_color.iter().all(|value| value.is_finite())
             || !self.emission_intensity.is_finite()
-            || self.emission_intensity < 0.0
         {
             return Err(SpriteMaterialError::InvalidEmission);
         }
-        if !self.wind_bend.is_finite() || self.wind_bend < 0.0 {
+        if !valid_color(self.emission_color) || self.emission_intensity < 0.0 {
+            perceive(SpriteMaterialError::InvalidEmission);
+        }
+        // Any non-finite value reaches the frame diffs a scene snapshot
+        // cannot read back.
+        if !self.wind_bend.is_finite() {
             return Err(SpriteMaterialError::InvalidWindBend);
         }
-        if !(0.0..=1.0).contains(&self.authored_facing) {
+        if self.wind_bend < 0.0 {
+            perceive(SpriteMaterialError::InvalidWindBend);
+        }
+        if !self.authored_facing.is_finite() {
             return Err(SpriteMaterialError::InvalidAuthoredFacing);
         }
+        if !(0.0..=1.0).contains(&self.authored_facing) {
+            perceive(SpriteMaterialError::InvalidAuthoredFacing);
+        }
         if let SpriteAlphaMode::Mask { cutoff } = self.alpha {
-            if !cutoff.is_finite() || !(0.0..=1.0).contains(&cutoff) {
+            if !cutoff.is_finite() {
                 return Err(SpriteMaterialError::InvalidAlphaCutoff);
             }
-        }
-        if let Some(texture) = &self.normal_texture {
-            validate_asset_id(texture, RenderAssetKind::Texture)
-                .map_err(SpriteMaterialError::Texture)?;
-        }
-        if let Some(texture) = &self.depth_texture {
-            validate_asset_id(texture, RenderAssetKind::Texture)
-                .map_err(SpriteMaterialError::Texture)?;
-        }
-        if let Some(texture) = &self.tint_mask {
-            validate_asset_id(texture, RenderAssetKind::Texture)
-                .map_err(SpriteMaterialError::Texture)?;
-        }
-        if let Some(texture) = &self.emission_map {
-            validate_asset_id(texture, RenderAssetKind::Texture)
-                .map_err(SpriteMaterialError::Texture)?;
+            if !(0.0..=1.0).contains(&cutoff) {
+                perceive(SpriteMaterialError::InvalidAlphaCutoff);
+            }
         }
         let references_match = match self.lighting {
             SpriteLightingMode::AuthoredNormal => {
@@ -1580,15 +1610,14 @@ impl SpriteMaterialDescriptor {
             }
         };
         if !references_match {
-            return Err(SpriteMaterialError::TextureModeMismatch);
+            perceive(SpriteMaterialError::TextureModeMismatch);
         }
-        Ok(())
+        Ok(perceived)
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpriteMaterialError {
-    Texture(RenderAssetError),
     TextureModeMismatch,
     InvalidNormalStrength,
     InvalidNormalBias,
@@ -1633,50 +1662,53 @@ pub struct SpriteInstanceDescriptor {
 }
 
 impl SpriteInstanceDescriptor {
-    pub fn validate(&self) -> Result<(), SpriteError> {
-        validate_asset_id(&self.asset, RenderAssetKind::Sprite).map_err(SpriteError::Asset)?;
-        if !self
-            .pivot
-            .iter()
-            .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
-        {
-            return Err(SpriteError::PivotOutOfRange { pivot: self.pivot });
-        }
-        if !self
-            .size
-            .iter()
-            .all(|value| value.is_finite() && *value > 0.0)
-        {
-            return Err(SpriteError::NonPositiveSize { size: self.size });
-        }
-        if !valid_color(self.tint) {
+    /// Checks a sprite. Refused: a non-finite tint channel, which reaches
+    /// the shaded colour; a non-finite pivot or size, which reach the frame
+    /// diffs a scene snapshot cannot read back; and what its material and
+    /// viewport placement refuse. Anything else it perceived is returned and
+    /// drawn as given: a pivot outside 0 to 1, a size not positive (a
+    /// degenerate quad), a negative tint channel or an alpha over 1, its
+    /// material's and its viewport placement's. Its asset and attachment
+    /// are the Engine's.
+    pub fn validate(&self) -> Result<Option<SpriteError>, SpriteError> {
+        if !self.tint.iter().all(|value| value.is_finite()) {
             return Err(SpriteError::InvalidTint);
         }
-        self.material.validate().map_err(SpriteError::Material)?;
-        if let Some(placement) = self.viewport_placement {
-            placement.validate()?;
+        if !self.pivot.iter().all(|value| value.is_finite()) {
+            return Err(SpriteError::PivotOutOfRange { pivot: self.pivot });
         }
-        if self
-            .attachment
-            .attachment_point
-            .as_ref()
-            .is_some_and(|value| value.trim().is_empty())
-        {
-            return Err(SpriteError::EmptyAttachmentPoint);
+        if !self.size.iter().all(|value| value.is_finite()) {
+            return Err(SpriteError::NonPositiveSize { size: self.size });
         }
-        Ok(())
+        let material = self.material.validate().map_err(SpriteError::Material)?;
+        let placement = self
+            .viewport_placement
+            .map(|placement| placement.validate())
+            .transpose()?
+            .flatten();
+        if !self.pivot.iter().all(|value| (0.0..=1.0).contains(value)) {
+            return Ok(Some(SpriteError::PivotOutOfRange { pivot: self.pivot }));
+        }
+        if !self.size.iter().all(|value| *value > 0.0) {
+            return Ok(Some(SpriteError::NonPositiveSize { size: self.size }));
+        }
+        if !valid_color(self.tint) {
+            return Ok(Some(SpriteError::InvalidTint));
+        }
+        if let Some(material) = material {
+            return Ok(Some(SpriteError::Material(material)));
+        }
+        Ok(placement)
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpriteError {
-    Asset(RenderAssetError),
     PivotOutOfRange { pivot: [f32; 2] },
     NonPositiveSize { size: [f32; 2] },
     InvalidTint,
     InvalidViewportPlacement,
     Material(SpriteMaterialError),
-    EmptyAttachmentPoint,
 }
 
 /// A colour within its documented range: each channel finite and not
@@ -1729,7 +1761,7 @@ mod tests {
             texture: "texture/sparks".to_string(),
             frames: vec![rect(0.0), rect(0.5)],
         };
-        assert_eq!(atlas.validate(), Ok(()));
+        assert_eq!(atlas.validate(), Ok(None));
         assert_eq!(atlas.frame_rect(0), Some(&rect(0.5)));
     }
 
@@ -1753,15 +1785,16 @@ mod tests {
             wind_whole_texels: false,
             authored_facing: 0.5,
         };
-        assert_eq!(authored.validate(), Ok(()));
+        assert_eq!(authored.validate(), Ok(None));
 
+        // Drawn as given: the lighting reads only the texture its mode names.
         assert_eq!(
             SpriteMaterialDescriptor {
                 depth_texture: Some("texture/depth".to_string()),
                 ..authored.clone()
             }
             .validate(),
-            Err(SpriteMaterialError::TextureModeMismatch)
+            Ok(Some(SpriteMaterialError::TextureModeMismatch))
         );
         assert_eq!(
             SpriteMaterialDescriptor {
@@ -1769,7 +1802,15 @@ mod tests {
                 ..authored.clone()
             }
             .validate(),
-            Ok(())
+            Ok(None)
+        );
+        assert_eq!(
+            SpriteMaterialDescriptor {
+                normal_strength: -1.0,
+                ..authored.clone()
+            }
+            .validate(),
+            Ok(Some(SpriteMaterialError::InvalidNormalStrength))
         );
         assert_eq!(
             SpriteMaterialDescriptor {
@@ -1783,7 +1824,7 @@ mod tests {
     }
 
     #[test]
-    fn atlas_validation_rejects_non_positive_or_non_finite_frame_sizes() {
+    fn atlas_validation_perceives_non_positive_and_refuses_non_finite_frame_sizes() {
         for invalid_size in [
             [0.0, 1.0],
             [-1.0, 1.0],
@@ -1801,10 +1842,12 @@ mod tests {
                     size: Some(invalid_size),
                 }],
             };
-            assert_eq!(
-                atlas.validate(),
-                Err(SpriteAtlasError::InvalidFrameSize { frame: 7 })
-            );
+            let expected = if invalid_size.iter().all(|value| value.is_finite()) {
+                Ok(Some(SpriteAtlasError::InvalidFrameSize { frame: 7 }))
+            } else {
+                Err(SpriteAtlasError::NotFinite { frame: 7 })
+            };
+            assert_eq!(atlas.validate(), expected);
         }
     }
 

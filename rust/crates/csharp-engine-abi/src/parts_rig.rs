@@ -93,16 +93,20 @@ pub struct NativePartsRigAppearanceRequest {
     /// at the projection of the rig's origin, so the blocks hold their place
     /// on the figure as it or the camera moves. Each block is the
     /// coverage-weighted average of the figure under it. 0 draws it as it
-    /// is; at most 16; refused with a texel snap. A viewport-placed rig
+    /// is; refused above 16 (each block's fragments loop over it). Beside a
+    /// texel snap it draws as given with a warning. A viewport-placed rig
     /// draws as it is.
     pub pixel_grid: u32,
     /// The share of a block the figure must cover for the block to draw,
-    /// above 0 and at most 1 (one half is a hard pixel-art edge); unread
-    /// without a pixel grid.
+    /// above 0 and at most 1 (one half is a hard pixel-art edge; outside
+    /// that it is compared as given, with a warning); unread without a
+    /// pixel grid.
     pub pixel_coverage: f32,
     /// Borrowed for this call: linear colours each block takes the nearest
     /// of (alpha unread), after the lighting and before the view's finish.
-    /// None keeps the blocks' own colours; at most 256; needs a pixel grid.
+    /// None keeps the blocks' own colours. Refused over 256 colours (each
+    /// block's fragments search them all); unread, with a warning, without
+    /// a pixel grid.
     pub palette: *const NativeColor,
     pub palette_len: usize,
     /// Poses a second the clips are posed at, their time stepping by whole

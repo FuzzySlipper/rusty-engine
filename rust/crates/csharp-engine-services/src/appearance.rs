@@ -63,6 +63,14 @@ use std::{
 // definitions remain typed and do not use this file-resource byte ceiling.
 const MAX_ANIMATION_REALIZATION_FACTS: usize = 128;
 const MAX_SPRITE_PLAYBACK_TRANSITIONS_PER_ADVANCE: usize = 16_384;
+/// The duration a playback frame given none that is positive is shown for:
+/// a zero or negative one would cross every frame of a looping sequence
+/// until the transition bound refused each update.
+const MIN_SPRITE_PLAYBACK_FRAME_SECONDS: f64 = 1.0 / 1_000.0;
+
+/// What a request's checks perceived and went on past, each with the code
+/// its one warning carries.
+type Perceived = Vec<(&'static str, String)>;
 
 /// Latest bounded renderer realization snapshot for one opaque ghost owner.
 /// It is observation only: product callbacks continue to own all ghost policy.
@@ -320,6 +328,16 @@ fn sprite_atlas_admits_more_frames_than_the_former_cap() {
     bridge.end_call();
 }
 
+/// How many warnings `sink` holds under `code`.
+#[cfg(test)]
+fn warned(sink: &RuntimeDiagnosticsSink, code: &str) -> usize {
+    sink.snapshot()
+        .events
+        .iter()
+        .filter(|event| event.code() == code)
+        .count()
+}
+
 #[cfg(test)]
 #[test]
 fn a_sprite_batch_is_one_appearance_object_and_draw_over_shared_instances() {
@@ -330,6 +348,8 @@ fn a_sprite_batch_is_one_appearance_object_and_draw_over_shared_instances() {
     );
     let mut bridge =
         RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+    bridge.bind_diagnostics_sink(sink.clone());
     let frames = [4_u32, 7].map(|frame_id| NativeSpriteAtlasFrame {
         frame_id,
         uv_min: NativeVec2::default(),
@@ -376,25 +396,22 @@ fn a_sprite_batch_is_one_appearance_object_and_draw_over_shared_instances() {
     .expect("atlas");
     let batch = unsafe { bridge.create_sprite_batch(&request(atlas, &instances)) }
         .expect("a 10,000-sprite batch");
-    // An undefined frame or a non-positive scale is refused.
+    // An undefined frame (the whole texture) or a non-positive scale is
+    // drawn as given and warned of once.
     let mut wrong = instances[..3].to_vec();
     wrong[2].frame_id = 5;
-    assert_eq!(
+    for _ in 0..2 {
         unsafe { bridge.create_sprite_batch(&request(atlas, &wrong)) }
-            .unwrap_err()
-            .code(),
-        "CSHARP_SPRITE_ATLAS_FRAME"
-    );
+            .expect("an undefined frame draws the whole texture");
+    }
     wrong[2] = NativeSpriteBatchInstance {
         scale: 0.0,
         ..instances[0]
     };
-    assert_eq!(
-        unsafe { bridge.create_sprite_batch(&request(atlas, &wrong)) }
-            .unwrap_err()
-            .code(),
-        "CSHARP_SPRITE_BATCH"
-    );
+    unsafe { bridge.create_sprite_batch(&request(atlas, &wrong)) }
+        .expect("a zero scale draws nothing");
+    assert_eq!(warned(&sink, "CSHARP_SPRITE_ATLAS_FRAME"), 1);
+    assert_eq!(warned(&sink, "CSHARP_SPRITE_BATCH"), 1);
     let fact = tests::appearance_fact(batch);
     unsafe { bridge.stage_snapshot(&fact, 1) }.expect("publish the batch");
     let call = bridge.take_staged_call();
@@ -561,20 +578,16 @@ fn sprite_viewport_updates_retain_valid_placement_and_clear_it_when_disabled() {
             fit: NativeSpriteViewportFit::Contain,
         })
         .expect("valid overscan placement");
-    assert_eq!(
-        bridge
-            .set_sprite_viewport(NativeSpriteViewportUpdateRequest {
-                appearance: sprite,
-                enabled: true,
-                minimum: NativeVec2::default(),
-                size: NativeVec2 { x: 0.0, y: 1.0 },
-                alignment: NativeVec2::default(),
-                fit: NativeSpriteViewportFit::Stretch,
-            })
-            .expect_err("zero size is rejected")
-            .code(),
-        "CSHARP_SPRITE_VIEWPORT"
-    );
+    bridge
+        .set_sprite_viewport(NativeSpriteViewportUpdateRequest {
+            appearance: sprite,
+            enabled: true,
+            minimum: NativeVec2::default(),
+            size: NativeVec2 { x: 0.0, y: 1.0 },
+            alignment: NativeVec2::default(),
+            fit: NativeSpriteViewportFit::Stretch,
+        })
+        .expect("a zero size is drawn as given");
     bridge
         .set_sprite_viewport(NativeSpriteViewportUpdateRequest {
             appearance: sprite,
@@ -621,42 +634,40 @@ fn atlas_sprite_failures_and_legacy_replacement_leave_or_release_the_lease() {
     let sprite = bridge
         .create_sprite_from_atlas(atlas_sprite_request(atlas, 4))
         .expect("atlas sprite");
+    // A frame the atlas lacks draws, and reads back, the whole texture.
+    bridge
+        .set_sprite_frame(NativeSpriteFrameUpdateRequest {
+            appearance: sprite,
+            frame_id: 99,
+        })
+        .expect("an unknown frame draws the whole texture");
+    let whole = bridge.read_sprite(sprite).expect("whole-texture sprite");
     assert_eq!(
-        bridge
-            .set_sprite_frame(NativeSpriteFrameUpdateRequest {
-                appearance: sprite,
-                frame_id: 99,
-            })
-            .expect_err("unknown frame")
-            .code(),
-        "CSHARP_SPRITE_ATLAS_FRAME"
+        (whole.frame_id, whole.uv_max.x, whole.has_size),
+        (99, 1.0, false)
     );
-    assert_eq!(
-        bridge
-            .read_sprite(sprite)
-            .expect("unchanged sprite")
-            .frame_id,
-        4
-    );
-    assert_eq!(
-        bridge
-            .replace_sprite_from_atlas(NativeSpriteFromAtlasReplaceRequest {
-                appearance: sprite,
-                replacement: atlas_sprite_request(atlas, 99),
-            })
-            .expect_err("unknown replacement frame")
-            .code(),
-        "CSHARP_SPRITE_ATLAS_FRAME"
-    );
-    assert_eq!(
-        bridge
-            .read_sprite(sprite)
-            .expect("replacement left sprite intact")
-            .frame_id,
-        4
-    );
-    let mut invalid_descriptor = atlas_sprite_request(atlas, 4);
-    invalid_descriptor.size.x = 0.0;
+    bridge
+        .set_sprite_frame(NativeSpriteFrameUpdateRequest {
+            appearance: sprite,
+            frame_id: 4,
+        })
+        .expect("a known frame");
+    let sprite = bridge
+        .replace_sprite_from_atlas(NativeSpriteFromAtlasReplaceRequest {
+            appearance: sprite,
+            replacement: atlas_sprite_request(atlas, 99),
+        })
+        .expect("an unknown replacement frame draws the whole texture");
+    assert_eq!(bridge.read_sprite(sprite).expect("replaced").frame_id, 99);
+    let sprite = bridge
+        .replace_sprite_from_atlas(NativeSpriteFromAtlasReplaceRequest {
+            appearance: sprite,
+            replacement: atlas_sprite_request(atlas, 4),
+        })
+        .expect("replaced again");
+    // A NaN tint reaches the shaded colour: refused, the sprite left as it was.
+    let mut invalid_descriptor = atlas_sprite_request(atlas, 7);
+    invalid_descriptor.tint.r = f32::NAN;
     assert_eq!(
         bridge
             .replace_sprite_from_atlas(NativeSpriteFromAtlasReplaceRequest {
@@ -687,16 +698,15 @@ fn atlas_sprite_failures_and_legacy_replacement_leave_or_release_the_lease() {
             .code(),
         "CSHARP_SPRITE_ATLAS_APPEARANCE"
     );
-    let mut inverted = legacy_sprite_request(texture);
-    inverted.uv_min = NativeVec2 { x: 1.0, y: 1.0 };
-    inverted.uv_max = NativeVec2::default();
+    let mut invalid_legacy = legacy_sprite_request(texture);
+    invalid_legacy.tint.a = f32::INFINITY;
     assert_eq!(
         bridge
             .replace_sprite(NativeSpriteAppearanceReplaceRequest {
                 appearance: sprite,
-                replacement: inverted,
+                replacement: invalid_legacy,
             })
-            .expect_err("an inverted frame is refused")
+            .expect_err("an infinite tint is refused")
             .code(),
         "CSHARP_SPRITE_FRAME"
     );
@@ -905,9 +915,9 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
         bridge
             .set_sprite_emission(NativeSpriteEmissionUpdateRequest {
                 appearance,
-                intensity: -1.0,
+                intensity: f32::NAN,
             })
-            .expect_err("negative light")
+            .expect_err("NaN light")
             .code(),
         "CSHARP_SPRITE_EMISSION"
     );
@@ -1169,7 +1179,7 @@ fn sprite_playback_advances_again_after_a_product_pause_and_resume() {
 
 #[cfg(test)]
 #[test]
-fn sprite_playback_loop_sampling_restart_and_invalid_creation_are_atomic() {
+fn sprite_playback_loop_sampling_restart_and_creation_drawn_as_given() {
     let mut content_resources = BTreeMap::new();
     content_resources.insert(
         "atlas.png".to_owned(),
@@ -1201,26 +1211,92 @@ fn sprite_playback_loop_sampling_restart_and_invalid_creation_are_atomic() {
     let appearance = bridge
         .create_sprite_from_atlas(atlas_sprite_request(atlas, 4))
         .expect("sprite");
-    let invalid = [NativeSpritePlaybackFrame {
-        frame_id: 99,
-        duration_seconds: 0.5,
-    }];
+    let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+    bridge.bind_diagnostics_sink(sink.clone());
+    let create = |bridge: &mut RuntimeAppearanceBridge,
+                  frames: &[NativeSpritePlaybackFrame],
+                  playback_rate: f64| unsafe {
+        bridge.create_sprite_playback(&NativeSpritePlaybackCreateRequest {
+            appearance,
+            atlas,
+            frames: frames.as_ptr(),
+            frames_len: frames.len(),
+            markers: std::ptr::null(),
+            markers_len: 0,
+            loop_mode: NativeSpritePlaybackLoopMode::Loop,
+            playback_rate,
+        })
+    };
+    // A frame the atlas lacks draws the whole texture, a frame of no time is
+    // shown for the shortest (so an update crosses a bounded number of
+    // frames), and a rate of 0 holds.
+    let drawn = [
+        NativeSpritePlaybackFrame {
+            frame_id: 99,
+            duration_seconds: 0.5,
+        },
+        NativeSpritePlaybackFrame {
+            frame_id: 4,
+            duration_seconds: 0.0,
+        },
+    ];
+    let as_given = create(&mut bridge, &drawn, 0.0).expect("drawn as given");
     assert_eq!(
-        unsafe {
-            bridge.create_sprite_playback(&NativeSpritePlaybackCreateRequest {
-                appearance,
-                atlas,
-                frames: invalid.as_ptr(),
-                frames_len: invalid.len(),
-                markers: std::ptr::null(),
-                markers_len: 0,
-                loop_mode: NativeSpritePlaybackLoopMode::Loop,
-                playback_rate: 1.0,
+        bridge
+            .sample_sprite_playback(NativeSpritePlaybackSampleRequest {
+                playback: as_given,
+                elapsed_seconds: -1.0,
             })
-        }
-        .expect_err("missing frame")
-        .code(),
-        "CSHARP_SPRITE_PLAYBACK_FRAME"
+            .expect("a negative time samples the start")
+            .frame_id,
+        99
+    );
+    for code in [
+        "CSHARP_SPRITE_PLAYBACK_FRAME",
+        "CSHARP_SPRITE_PLAYBACK_DURATION",
+        "CSHARP_SPRITE_PLAYBACK_RATE",
+        "CSHARP_SPRITE_PLAYBACK_SAMPLE",
+    ] {
+        assert_eq!(warned(&sink, code), 1, "{code}");
+    }
+    // A value that is not finite is refused.
+    assert_eq!(
+        bridge
+            .sample_sprite_playback(NativeSpritePlaybackSampleRequest {
+                playback: as_given,
+                elapsed_seconds: f64::NAN,
+            })
+            .expect_err("a NaN time")
+            .code(),
+        "CSHARP_SPRITE_PLAYBACK_SAMPLE"
+    );
+    bridge
+        .destroy_sprite_playback(as_given)
+        .expect("destroy the playback");
+    for (frames, rate, code) in [
+        (&drawn[..], f64::INFINITY, "CSHARP_SPRITE_PLAYBACK_RATE"),
+        (
+            &[NativeSpritePlaybackFrame {
+                frame_id: 4,
+                duration_seconds: f64::INFINITY,
+            }][..],
+            1.0,
+            "CSHARP_SPRITE_PLAYBACK_DURATION",
+        ),
+    ] {
+        assert_eq!(
+            create(&mut bridge, frames, rate)
+                .expect_err("not finite")
+                .code(),
+            code
+        );
+    }
+    // An empty sequence has no frame to show: refused, nothing created.
+    assert_eq!(
+        create(&mut bridge, &[], 1.0)
+            .expect_err("empty sequence")
+            .code(),
+        "CSHARP_SPRITE_PLAYBACK_FRAMES"
     );
     assert!(bridge
         .staged_ref()
@@ -1628,6 +1704,8 @@ struct BuiltSprite {
     /// The retained atlas an atlas-backed sprite draws from.
     retained_atlas: Option<u64>,
     held: BTreeSet<u64>,
+    /// What the request asked for outside its range, drawn as given.
+    perceived: Perceived,
 }
 
 #[derive(Clone)]
@@ -2709,6 +2787,7 @@ impl RuntimeAppearanceBridge {
                     frame.ops.push(projected);
                     push_presentation_frame(self.staged_mut()?, frame);
                 }
+                self.warn_particle_perceived(admission.perceived);
                 let outcome = match admission.outcome {
                     ParticleEmissionAdmissionOutcome::Admitted => {
                         NativePresentationParticleEmissionOutcome::Admitted
@@ -2716,14 +2795,14 @@ impl RuntimeAppearanceBridge {
                     ParticleEmissionAdmissionOutcome::Dropped => {
                         self.report_particle_recoverable(
                             "CSHARP_PARTICLE_EMISSION_DROPPED",
-                            "optional particle emission was dropped because the retained particle budget is exhausted",
+                            "optional particle emission was dropped because the retained particle budget is exhausted or its maximum is 0",
                         );
                         NativePresentationParticleEmissionOutcome::Dropped
                     }
                     ParticleEmissionAdmissionOutcome::Clamped => {
                         self.report_particle_recoverable(
                             "CSHARP_PARTICLE_EMISSION_CLAMPED",
-                            "optional particle emission was clamped to the remaining retained particle budget",
+                            "optional particle emission was clamped to its maximum particles or the remaining retained particle budget",
                         );
                         NativePresentationParticleEmissionOutcome::Clamped
                     }
@@ -2748,6 +2827,15 @@ impl RuntimeAppearanceBridge {
                     diagnostic.message,
                 ))
             }
+        }
+    }
+
+    fn warn_particle_perceived(&mut self, perceived: Option<&'static str>) {
+        if let Some(perceived) = perceived {
+            self.request_warnings
+                .warn("CSHARP_PRESENTATION_PARTICLE", || {
+                    format!("particle emitter is drawn as given: {perceived}")
+                });
         }
     }
 
@@ -3669,10 +3757,16 @@ impl RuntimeAppearanceBridge {
             )
         };
         match result {
-            Ok(projected) => {
+            Ok((projected, perceived)) => {
                 let mut frame = PresentationFrameDiff::new();
                 frame.ops.push(projected);
                 push_presentation_frame(self.staged_mut()?, frame);
+                if let Some(perceived) = perceived {
+                    self.request_warnings
+                        .warn("CSHARP_PRESENTATION_BILLBOARD", || {
+                            format!("billboard is drawn as given: {perceived}")
+                        });
+                }
                 Ok(())
             }
             Err(diagnostic) => {
@@ -3704,10 +3798,11 @@ impl RuntimeAppearanceBridge {
             )
         };
         match result {
-            Ok(projected) => {
+            Ok((projected, perceived)) => {
                 let mut frame = PresentationFrameDiff::new();
                 frame.ops.push(projected);
                 push_presentation_frame(self.staged_mut()?, frame);
+                self.warn_particle_perceived(perceived);
                 Ok(())
             }
             Err(diagnostic) => {
@@ -5328,7 +5423,7 @@ impl RuntimeAppearanceBridge {
                 })
                 .collect(),
         };
-        atlas.validate().map_err(|error| {
+        let perceived = atlas.validate().map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_SPRITE_ATLAS_FRAME", format!("{error:?}"))
         })?;
         let copied_frames = atlas
@@ -5368,6 +5463,10 @@ impl RuntimeAppearanceBridge {
             handle,
             BTreeSet::from([request.texture.value]),
         );
+        if let Some(perceived) = perceived {
+            self.request_warnings
+                .warn("CSHARP_SPRITE_ATLAS_FRAME", || atlas_perceived(perceived));
+        }
         Ok(NativeSpriteAtlasHandle { value: handle })
     }
 
@@ -5492,6 +5591,7 @@ impl RuntimeAppearanceBridge {
             wind_whole_texels: value.wind_whole_texels,
             authored_facing: value.authored_facing,
         };
+        // What else it perceives, the sprite's own check returns.
         descriptor.validate().map_err(|error| {
             CsharpEngineServicesError::new(
                 "CSHARP_SPRITE_MATERIAL",
@@ -5530,18 +5630,35 @@ impl RuntimeAppearanceBridge {
         .collect()
     }
 
-    /// Installs a built sprite under the next appearance handle.
+    /// Warns of what a request's checks perceived, once it is applied: a
+    /// refused request warns of nothing.
+    fn warn_perceived(&mut self, perceived: Perceived) {
+        for (code, message) in perceived {
+            self.request_warnings.warn(code, || message);
+        }
+    }
+
+    /// Installs a built sprite under the next appearance handle, then warns
+    /// of what its request perceived.
     fn install_sprite(&mut self, built: BuiltSprite) -> NativeAppearanceHandle {
+        let BuiltSprite {
+            appearance,
+            textures,
+            own_atlas,
+            retained_atlas,
+            held,
+            perceived,
+        } = built;
         let staged = self
             .staged
             .as_mut()
             .expect("a built sprite installs in its call");
         let state = &mut *staged.state;
         let resources = state.projector.resources_mut();
-        for texture in built.textures {
+        for texture in textures {
             retain_texture_descriptor(&mut resources.textures, texture);
         }
-        if let Some(atlas) = built.own_atlas {
+        if let Some(atlas) = own_atlas {
             resources.sprite_atlases.push(atlas);
         }
         let handle = state.next_appearance;
@@ -5549,10 +5666,10 @@ impl RuntimeAppearanceBridge {
         let identity = appearance_identity(handle);
         state
             .projector
-            .insert_appearance(identity.clone(), built.appearance);
+            .insert_appearance(identity.clone(), appearance);
         state.appearances.insert(handle, identity);
-        state.set_held(Holder::Appearance, handle, built.held);
-        if let Some(atlas) = built.retained_atlas {
+        state.set_held(Holder::Appearance, handle, held);
+        if let Some(atlas) = retained_atlas {
             state
                 .sprite_atlas_appearances
                 .entry(atlas)
@@ -5560,6 +5677,7 @@ impl RuntimeAppearanceBridge {
                 .insert(handle);
             state.sprite_appearance_atlases.insert(handle, atlas);
         }
+        self.warn_perceived(perceived);
         NativeAppearanceHandle { value: handle }
     }
 
@@ -5570,6 +5688,7 @@ impl RuntimeAppearanceBridge {
         atlas: NativeSpriteAtlasHandle,
         material: NativeSpriteMaterialDescriptor,
         appearance: Appearance,
+        perceived: Perceived,
     ) -> Result<BuiltSprite, CsharpEngineServicesError> {
         // Installing needs the call.
         self.staged_ref()?;
@@ -5584,19 +5703,20 @@ impl RuntimeAppearanceBridge {
                 material.tint_mask.value,
                 material.emission_map.value,
             ]),
+            perceived,
         })
     }
 
+    /// A sprite drawing `request`'s atlas frame, with what its checks
+    /// perceived: a frame the atlas lacks draws the whole texture.
     fn sprite_from_atlas(
         &self,
         request: NativeSpriteFromAtlasRequest,
-    ) -> Result<SpriteInstanceDescriptor, CsharpEngineServicesError> {
+    ) -> Result<(SpriteInstanceDescriptor, Perceived), CsharpEngineServicesError> {
         let atlas = self.sprite_atlas(request.atlas)?;
+        let mut perceived = Perceived::new();
         if !atlas.frames.contains_key(&request.frame_id) {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_SPRITE_ATLAS_FRAME",
-                "sprite frame is not defined by the atlas",
-            ));
+            perceived.push(missing_atlas_frame(request.frame_id));
         }
         let sprite = sprite_instance_descriptor(
             atlas.asset.clone(),
@@ -5610,21 +5730,23 @@ impl RuntimeAppearanceBridge {
             request.tint,
             self.sprite_material_descriptor(request.material)?,
         );
-        sprite.validate().map_err(|error| {
+        let checked = sprite.validate().map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_SPRITE_ATLAS_FRAME", format!("{error:?}"))
         })?;
-        Ok(sprite)
+        perceived.extend(checked.map(|error| sprite_perceived("CSHARP_SPRITE_ATLAS_FRAME", error)));
+        Ok((sprite, perceived))
     }
 
     fn build_sprite_from_atlas(
         &self,
         request: NativeSpriteFromAtlasRequest,
     ) -> Result<BuiltSprite, CsharpEngineServicesError> {
-        let sprite = self.sprite_from_atlas(request)?;
+        let (sprite, perceived) = self.sprite_from_atlas(request)?;
         self.build_atlas_appearance(
             request.atlas,
             request.material,
             Appearance::Sprite { sprite },
+            perceived,
         )
     }
 
@@ -5648,26 +5770,19 @@ impl RuntimeAppearanceBridge {
             )
         }?;
         let atlas = self.sprite_atlas(request.atlas)?;
-        // Each instance's frame resolves in the atlas as it is copied.
+        // An instance naming a frame the atlas lacks draws the whole texture.
+        let missing = instances
+            .iter()
+            .find(|instance| !atlas.frames.contains_key(&instance.frame_id))
+            .map(|instance| missing_atlas_frame(instance.frame_id));
         let instances = instances
             .iter()
-            .enumerate()
-            .map(|(index, instance)| {
-                if !atlas.frames.contains_key(&instance.frame_id) {
-                    return Err(CsharpEngineServicesError::new(
-                        "CSHARP_SPRITE_ATLAS_FRAME",
-                        format!(
-                            "sprite batch instance {index} names a frame the atlas does not define"
-                        ),
-                    ));
-                }
-                Ok(SpriteBatchInstance {
-                    position: native_vec3_array(instance.position),
-                    scale: instance.scale,
-                    frame: instance.frame_id,
-                })
+            .map(|instance| SpriteBatchInstance {
+                position: native_vec3_array(instance.position),
+                scale: instance.scale,
+                frame: instance.frame_id,
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
         // The shared descriptor names a frame the atlas has; instances keep
         // their own.
         let shared_frame = *atlas
@@ -5675,7 +5790,7 @@ impl RuntimeAppearanceBridge {
             .keys()
             .next()
             .expect("an atlas has at least one frame");
-        let sprite = self.sprite_from_atlas(NativeSpriteFromAtlasRequest {
+        let (sprite, mut perceived) = self.sprite_from_atlas(NativeSpriteFromAtlasRequest {
             atlas: request.atlas,
             frame_id: shared_frame,
             pivot: request.pivot,
@@ -5688,13 +5803,21 @@ impl RuntimeAppearanceBridge {
             material: request.material,
         })?;
         let batch = SpriteBatchDescriptor { sprite, instances };
-        batch.validate().map_err(|error| {
+        let checked = batch.validate().map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_SPRITE_BATCH", format!("{error:?}"))
         })?;
+        perceived.extend(missing);
+        perceived.extend(checked.map(|error| {
+            (
+                "CSHARP_SPRITE_BATCH",
+                format!("sprite batch is drawn as given: {error:?}"),
+            )
+        }));
         let built = self.build_atlas_appearance(
             request.atlas,
             request.material,
             Appearance::SpriteBatch { batch },
+            perceived,
         )?;
         Ok(self.install_sprite(built))
     }
@@ -5736,12 +5859,8 @@ impl RuntimeAppearanceBridge {
                     "sprite atlas is not live",
                 )
             })?;
-        if !atlas.frames.contains_key(&request.frame_id) {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_SPRITE_ATLAS_FRAME",
-                "sprite frame is not defined by the atlas",
-            ));
-        }
+        let missing = (!atlas.frames.contains_key(&request.frame_id))
+            .then(|| missing_atlas_frame(request.frame_id));
         let identity = staged
             .state
             .appearances
@@ -5759,6 +5878,7 @@ impl RuntimeAppearanceBridge {
                 ));
             }
         }
+        self.warn_perceived(missing.into_iter().collect());
         Ok(())
     }
 
@@ -5779,11 +5899,13 @@ impl RuntimeAppearanceBridge {
         } else {
             None
         };
-        if let Some(placement) = placement {
-            placement.validate().map_err(|error| {
+        let perceived = placement
+            .map(|placement| placement.validate())
+            .transpose()
+            .map_err(|error| {
                 CsharpEngineServicesError::new("CSHARP_SPRITE_VIEWPORT", format!("{error:?}"))
-            })?;
-        }
+            })?
+            .flatten();
         let staged = self.staged_mut()?;
         let identity = staged
             .state
@@ -5802,6 +5924,11 @@ impl RuntimeAppearanceBridge {
                 ));
             }
         }
+        if let Some(error) = perceived {
+            self.request_warnings.warn("CSHARP_SPRITE_VIEWPORT", || {
+                format!("sprite viewport placement is drawn as given: {error:?}")
+            });
+        }
         Ok(())
     }
 
@@ -5809,10 +5936,11 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeSpriteEmissionUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        if !request.intensity.is_finite() || request.intensity < 0.0 {
+        // A non-finite intensity reaches the shaded colour.
+        if !request.intensity.is_finite() {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_SPRITE_EMISSION",
-                "sprite emission intensity must be finite and not negative",
+                "sprite emission intensity must be finite",
             ));
         }
         let staged = self.staged_mut()?;
@@ -5835,6 +5963,14 @@ impl RuntimeAppearanceBridge {
             }
         };
         sprite.material.emission_intensity = request.intensity;
+        if request.intensity < 0.0 {
+            self.request_warnings.warn("CSHARP_SPRITE_EMISSION", || {
+                format!(
+                    "sprite emission intensity {} is drawn as given: it is not negative",
+                    request.intensity
+                )
+            });
+        }
         Ok(())
     }
 
@@ -5868,12 +6004,14 @@ impl RuntimeAppearanceBridge {
                 ));
             }
         };
-        let frame = atlas.frames.get(&frame_id).ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_SPRITE_ATLAS_FRAME",
-                "sprite frame is not defined by the atlas",
-            )
-        })?;
+        // A frame the atlas lacks draws the whole texture.
+        let whole = SpriteFrameRect {
+            frame: frame_id,
+            uv_min: [0.0; 2],
+            uv_max: [1.0; 2],
+            size: None,
+        };
+        let frame = atlas.frames.get(&frame_id).unwrap_or(&whole);
         Ok(NativeSpriteReadout {
             atlas: NativeSpriteAtlasReference {
                 value: atlas_handle,
@@ -5908,16 +6046,37 @@ impl RuntimeAppearanceBridge {
             request.markers_len,
             "sprite playback markers",
         )?;
+        // The sequence's first entry is shown and indexed from.
         if frames.is_empty() {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_SPRITE_PLAYBACK_FRAMES",
                 "sprite playback must contain at least one sequence entry",
             ));
         }
-        if !request.playback_rate.is_finite() || request.playback_rate <= 0.0 {
+        // A rate or duration that is not finite is refused: an infinite
+        // rate would cross frames without end. A rate of 0 or less holds the
+        // frame.
+        if !request.playback_rate.is_finite() {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_SPRITE_PLAYBACK_RATE",
-                "sprite playback rate must be finite and positive",
+                "sprite playback rate must be finite",
+            ));
+        }
+        if !frames
+            .iter()
+            .all(|frame| frame.duration_seconds.is_finite())
+        {
+            return Err(CsharpEngineServicesError::new(
+                "CSHARP_SPRITE_PLAYBACK_DURATION",
+                "sprite playback frame duration must be finite",
+            ));
+        }
+        let playback_rate = request.playback_rate;
+        let mut perceived = Perceived::new();
+        if playback_rate <= 0.0 {
+            perceived.push((
+                "CSHARP_SPRITE_PLAYBACK_RATE",
+                format!("sprite playback rate {playback_rate} is not positive: it holds its frame"),
             ));
         }
         let state = &self.staged_ref()?.state;
@@ -5946,35 +6105,52 @@ impl RuntimeAppearanceBridge {
                 "sprite playback atlas does not own the supplied appearance",
             ));
         }
-        let mut total_duration_seconds = 0.0;
-        for frame in frames {
-            if !frame.duration_seconds.is_finite() || frame.duration_seconds <= 0.0 {
-                return Err(CsharpEngineServicesError::new(
-                    "CSHARP_SPRITE_PLAYBACK_DURATION",
-                    "sprite playback frame duration must be finite and positive",
-                ));
-            }
-            if !atlas.frames.contains_key(&frame.frame_id) {
-                return Err(CsharpEngineServicesError::new(
-                    "CSHARP_SPRITE_PLAYBACK_FRAME",
-                    "sprite playback references a frame absent from the admitted atlas",
-                ));
-            }
-            total_duration_seconds += frame.duration_seconds;
-            if !total_duration_seconds.is_finite() {
-                return Err(CsharpEngineServicesError::new(
-                    "CSHARP_SPRITE_PLAYBACK_DURATION",
-                    "sprite playback total duration must be finite",
-                ));
-            }
+        if let Some(frame) = frames.iter().find(|frame| frame.duration_seconds <= 0.0) {
+            perceived.push((
+                "CSHARP_SPRITE_PLAYBACK_DURATION",
+                format!(
+                    "sprite playback frame duration {} is not positive: it is shown for {MIN_SPRITE_PLAYBACK_FRAME_SECONDS} s",
+                    frame.duration_seconds
+                ),
+            ));
         }
-        for marker in markers {
-            if marker.frame_index as usize >= frames.len() {
-                return Err(CsharpEngineServicesError::new(
-                    "CSHARP_SPRITE_PLAYBACK_MARKER",
-                    "sprite playback marker frame index is outside the sequence",
-                ));
-            }
+        // A frame shown for no time or less is shown for the shortest, so an
+        // advance makes progress.
+        let frames: Vec<NativeSpritePlaybackFrame> = frames
+            .iter()
+            .map(|frame| NativeSpritePlaybackFrame {
+                duration_seconds: if frame.duration_seconds > 0.0 {
+                    frame.duration_seconds
+                } else {
+                    MIN_SPRITE_PLAYBACK_FRAME_SECONDS
+                },
+                ..*frame
+            })
+            .collect();
+        if let Some(frame) = frames
+            .iter()
+            .find(|frame| !atlas.frames.contains_key(&frame.frame_id))
+        {
+            perceived.push((
+                "CSHARP_SPRITE_PLAYBACK_FRAME",
+                format!(
+                    "sprite playback frame {} is absent from the atlas: the whole texture is drawn",
+                    frame.frame_id
+                ),
+            ));
+        }
+        // A marker past the sequence never fires.
+        if let Some(marker) = markers
+            .iter()
+            .find(|marker| marker.frame_index as usize >= frames.len())
+        {
+            perceived.push((
+                "CSHARP_SPRITE_PLAYBACK_MARKER",
+                format!(
+                    "sprite playback marker {} names frame index {}, outside the sequence: it never fires",
+                    marker.marker_id, marker.frame_index
+                ),
+            ));
         }
         let handle = state.next_sprite_playback;
         let first_frame = frames[0].frame_id;
@@ -5990,10 +6166,10 @@ impl RuntimeAppearanceBridge {
             RuntimeSpritePlayback {
                 appearance: request.appearance.value,
                 atlas: request.atlas.value,
-                frames: frames.to_vec(),
+                frames,
                 markers: markers.to_vec(),
                 loop_mode: request.loop_mode,
-                playback_rate: request.playback_rate,
+                playback_rate,
                 state: NativeSpritePlaybackState::Stopped,
                 frame_index: 0,
                 elapsed_in_frame_seconds: 0.0,
@@ -6013,6 +6189,7 @@ impl RuntimeAppearanceBridge {
             .entry(request.appearance.value)
             .or_default()
             .insert(handle);
+        self.warn_perceived(perceived);
         Ok(NativeSpritePlaybackHandle { value: handle })
     }
 
@@ -6255,18 +6432,34 @@ impl RuntimeAppearanceBridge {
         Ok(result)
     }
 
+    /// The frame a playback shows `elapsed_seconds` after it starts. A time
+    /// that is not finite is refused; a negative one samples the start.
     fn sample_sprite_playback(
-        &self,
+        &mut self,
         request: NativeSpritePlaybackSampleRequest,
     ) -> Result<NativeSpritePlaybackSample, CsharpEngineServicesError> {
-        if !request.elapsed_seconds.is_finite() || request.elapsed_seconds < 0.0 {
+        let elapsed = request.elapsed_seconds;
+        if !elapsed.is_finite() {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_SPRITE_PLAYBACK_SAMPLE",
-                "sprite playback sample time must be finite and non-negative",
+                "sprite playback sample time must be finite",
             ));
         }
         let playback = self.sprite_playback(request.playback)?;
-        sample_sprite_playback_at(&playback, request.elapsed_seconds * playback.playback_rate)
+        // A held or reversed rate samples the start.
+        let sample = sample_sprite_playback_at(
+            &playback,
+            (elapsed.max(0.0) * playback.playback_rate).max(0.0),
+        );
+        if elapsed < 0.0 {
+            self.request_warnings
+                .warn("CSHARP_SPRITE_PLAYBACK_SAMPLE", || {
+                    format!(
+                        "sprite playback sample time {elapsed} is negative: it samples the start"
+                    )
+                });
+        }
+        Ok(sample)
     }
 
     fn read_sprite_playback(
@@ -6359,13 +6552,17 @@ impl RuntimeAppearanceBridge {
             request.tint,
             self.sprite_material_descriptor(request.material)?,
         );
-        sprite.validate().map_err(|error| {
+        let checked = sprite.validate().map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_SPRITE_FRAME", format!("{error:?}"))
         })?;
-        // Admission: the projection retains catalog atlases as they are.
-        atlas.validate().map_err(|error| {
+        let atlas_checked = atlas.validate().map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_SPRITE_FRAME", format!("{error:?}"))
         })?;
+        let perceived = checked
+            .map(|error| sprite_perceived("CSHARP_SPRITE_FRAME", error))
+            .into_iter()
+            .chain(atlas_checked.map(|error| ("CSHARP_SPRITE_FRAME", atlas_perceived(error))))
+            .collect();
         let mut textures = self.sprite_material_textures(request.material)?;
         textures.push(texture);
         Ok(BuiltSprite {
@@ -6380,6 +6577,7 @@ impl RuntimeAppearanceBridge {
                 request.material.tint_mask.value,
                 request.material.emission_map.value,
             ]),
+            perceived,
         })
     }
 
@@ -9135,10 +9333,12 @@ fn append_sprite_playback_markers(
     Ok(())
 }
 
+/// The frame at `elapsed_seconds`, not negative; past every frame (an
+/// infinite time), the last.
 fn sample_sprite_playback_at(
     playback: &RuntimeSpritePlayback,
     elapsed_seconds: f64,
-) -> Result<NativeSpritePlaybackSample, CsharpEngineServicesError> {
+) -> NativeSpritePlaybackSample {
     let total = playback
         .frames
         .iter()
@@ -9146,43 +9346,38 @@ fn sample_sprite_playback_at(
         .sum::<f64>();
     let (mut remaining, cycle, completed) = match playback.loop_mode {
         NativeSpritePlaybackLoopMode::OneShot if elapsed_seconds >= total => {
-            let frame_index = playback.frames.len() - 1;
-            return Ok(NativeSpritePlaybackSample {
-                frame_id: playback.frames[frame_index].frame_id,
-                frame_index: frame_index as u32,
-                elapsed_in_frame_seconds: playback.frames[frame_index].duration_seconds,
-                cycle: 0,
-                completed: true,
-            });
+            (elapsed_seconds, 0, true)
         }
         NativeSpritePlaybackLoopMode::OneShot => (elapsed_seconds, 0, false),
-        NativeSpritePlaybackLoopMode::Loop => {
-            let cycles = (elapsed_seconds / total).floor();
-            if cycles > u64::MAX as f64 {
-                return Err(CsharpEngineServicesError::new(
-                    "CSHARP_SPRITE_PLAYBACK_SAMPLE",
-                    "sprite playback sample cycle is out of range",
-                ));
-            }
-            (elapsed_seconds % total, cycles as u64, false)
-        }
+        // Past `u64::MAX` cycles the count saturates.
+        NativeSpritePlaybackLoopMode::Loop => (
+            elapsed_seconds % total,
+            (elapsed_seconds / total).floor() as u64,
+            false,
+        ),
     };
-    for (frame_index, frame) in playback.frames.iter().enumerate() {
-        if remaining < frame.duration_seconds {
-            return Ok(NativeSpritePlaybackSample {
-                frame_id: frame.frame_id,
-                frame_index: frame_index as u32,
-                elapsed_in_frame_seconds: remaining,
-                cycle,
-                completed,
-            });
+    if !completed {
+        for (frame_index, frame) in playback.frames.iter().enumerate() {
+            if remaining < frame.duration_seconds {
+                return NativeSpritePlaybackSample {
+                    frame_id: frame.frame_id,
+                    frame_index: frame_index as u32,
+                    elapsed_in_frame_seconds: remaining,
+                    cycle,
+                    completed,
+                };
+            }
+            remaining -= frame.duration_seconds;
         }
-        remaining -= frame.duration_seconds;
     }
-    Err(CsharpEngineServicesError::new(
-        "CSHARP_SPRITE_PLAYBACK_SAMPLE",
-        "sprite playback sample could not resolve a sequence frame",
-    ))
+    let frame_index = playback.frames.len() - 1;
+    NativeSpritePlaybackSample {
+        frame_id: playback.frames[frame_index].frame_id,
+        frame_index: frame_index as u32,
+        elapsed_in_frame_seconds: playback.frames[frame_index].duration_seconds,
+        cycle,
+        completed,
+    }
 }
 
 pub(crate) fn create(
@@ -10771,6 +10966,30 @@ impl RuntimeAppearanceBridge {
             });
         }
     }
+}
+
+/// The warning for a sprite frame its atlas does not define.
+fn missing_atlas_frame(frame: u32) -> (&'static str, String) {
+    (
+        "CSHARP_SPRITE_ATLAS_FRAME",
+        format!("sprite frame {frame} is not defined by the atlas: the whole texture is drawn"),
+    )
+}
+
+/// The warning for what a sprite's check perceived: its material's under the
+/// material's code, the rest under `code`.
+fn sprite_perceived(code: &'static str, error: SpriteError) -> (&'static str, String) {
+    match error {
+        SpriteError::Material(error) => (
+            "CSHARP_SPRITE_MATERIAL",
+            format!("sprite material is drawn as given: {error:?}"),
+        ),
+        error => (code, format!("sprite is drawn as given: {error:?}")),
+    }
+}
+
+fn atlas_perceived(error: SpriteAtlasError) -> String {
+    format!("sprite atlas frame is drawn as given: {error:?}")
 }
 
 fn native_ghost_plate_placement(
@@ -20147,7 +20366,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge.begin_call();
         let error = bridge
             .presentation_create_billboard(&NativePresentationBillboardDescriptor {
-                height_pixels: 0.0,
+                height_pixels: f32::NAN,
                 ..descriptor
             })
             .expect_err("invalid replacement billboard");
@@ -20373,6 +20592,8 @@ fn shade(surface: Surface) -> vec4<f32> {
             ..meters[0]
         }];
         invalid.meters = invalid_meters.as_ptr();
+        // A NaN width reaches the layout: the update is refused whole.
+        invalid.width_pixels = f32::NAN;
         let error = bridge
             .presentation_update_structured_billboard(owner, &invalid)
             .expect_err("invalid meter update");
@@ -20458,7 +20679,7 @@ fn shade(surface: Surface) -> vec4<f32> {
     }
 
     #[test]
-    fn particle_collision_create_update_emit_and_rejection_preserve_projected_facts() {
+    fn particle_collision_create_update_and_emit_preserve_projected_facts() {
         let mut bridge =
             RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
         let signal = b"collision-burst";
@@ -20624,23 +20845,23 @@ fn shade(surface: Surface) -> vec4<f32> {
         ));
         bridge.commit(emit);
 
-        let invalid = [NativePresentationParticleCollisionVolume {
+        // A plane with no normal never collides: it is kept as given.
+        let unnormal = [NativePresentationParticleCollisionVolume {
             normal: NativeVec3::default(),
             ..plane[0]
         }];
         bridge.begin_call();
-        let error = bridge
-            .presentation_update_emitter(owner, &descriptor(&invalid))
-            .expect_err("invalid collision update");
-        bridge.record_operation_error(error);
-        assert_eq!(bridge.presentation_readout().particle_diagnostics_len, 1);
+        bridge
+            .presentation_update_emitter(owner, &descriptor(&unnormal))
+            .expect("a plane without a normal is drawn as given");
         let call = bridge.take_staged_call();
         bridge.commit(call);
+        assert_eq!(bridge.presentation_readout().particle_diagnostics_len, 0);
         let retained = bridge
             .state
             .particle_projector
             .descriptor(ParticleEmitterHandle::new(31))
-            .expect("collision update remains atomic");
+            .expect("updated collision emitter");
         assert!(matches!(
             retained
                 .collision
@@ -20648,7 +20869,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .expect("collision")
                 .volumes
                 .as_slice(),
-            [ParticleCollisionVolume::Aabb { .. }]
+            [ParticleCollisionVolume::Plane { .. }]
         ));
     }
 }

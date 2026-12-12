@@ -123,8 +123,9 @@ internal static class EngineTestHostChecks
             for (int index = 0; index < instances.Length; index++)
                 instances[index] = new(new(index % 100, 0, index / 100), 1 + index % 3 * 0.25f, (uint)(1 + index % 2));
             Appearance batch = engine.Graphics.CreateSpriteBatch(new(atlas, instances, new(0.5f, 0), Vector2.One, BillboardMode.Cylindrical));
-            ExpectRefusal(() => engine.Graphics.CreateSpriteBatch(new(atlas, new SpriteBatchInstance[] { new(Vector3.Zero, 1, 3) },
-                new(0.5f, 0), Vector2.One, BillboardMode.Cylindrical)), "CSHARP_SPRITE_ATLAS_FRAME");
+            // A frame the atlas lacks draws the whole texture, with a warning.
+            engine.Graphics.CreateSpriteBatch(new(atlas, new SpriteBatchInstance[] { new(Vector3.Zero, 1, 3) },
+                new(0.5f, 0), Vector2.One, BillboardMode.Cylindrical)).Dispose();
             engine.Graphics.PublishSnapshot(new AppearanceFact[]
             {
                 new(9, false, 0, new(Vector3.Zero, Quaternion.Identity, Vector3.One), batch, true, RenderLayer.Scene),

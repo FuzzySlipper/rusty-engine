@@ -423,7 +423,24 @@ fn billboard_assets_bounds_and_retained_lifecycle_are_checked() {
     assert_eq!(projector.readout().referenced_fonts, 1);
     assert_eq!(projector.readout().referenced_icons, 1);
 
-    let error = projector
+    // A height of 0 is drawn as given and named for a warning; one past
+    // 256 px would size the label past the device's largest texture.
+    let (_, perceived) = projector
+        .project(
+            &assets,
+            PresentationOpMeta::new(1),
+            BillboardProjectionOp::Update {
+                handle,
+                patch: BillboardPatch {
+                    height_pixels: Some(0.0),
+                    ..BillboardPatch::default()
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(perceived, Some("a height not above 0 pixels"));
+    assert_eq!(projector.descriptor(handle).unwrap().height_pixels, 0.0);
+    assert!(projector
         .project(
             &assets,
             PresentationOpMeta::new(1),
@@ -435,12 +452,27 @@ fn billboard_assets_bounds_and_retained_lifecycle_are_checked() {
                 },
             },
         )
+        .is_err());
+    assert_eq!(projector.descriptor(handle).unwrap().height_pixels, 0.0);
+    // A NaN height reaches the placement's clamp: refused, nothing changed.
+    let error = projector
+        .project(
+            &assets,
+            PresentationOpMeta::new(1),
+            BillboardProjectionOp::Update {
+                handle,
+                patch: BillboardPatch {
+                    height_pixels: Some(f32::NAN),
+                    ..BillboardPatch::default()
+                },
+            },
+        )
         .unwrap_err();
     assert_eq!(
         error.code,
         BillboardProjectionDiagnosticCode::InvalidDescriptor
     );
-    assert_eq!(projector.descriptor(handle), Some(&billboard_descriptor()));
+    assert_eq!(projector.descriptor(handle).unwrap().height_pixels, 0.0);
 
     // Creating the live handle again replaces its billboard.
     let replacement = BillboardDescriptor {
@@ -476,8 +508,26 @@ fn particle_curves_repeated_labels_and_reservation_budget() {
         max_reserved_particles: 64,
     };
     let mut projector = ParticleProjector::new(limits);
+    // A curve out of order is read pair by pair and named for a warning;
+    // a colour key at a NaN age blends NaN and is refused.
+    let mut unordered = particle_descriptor();
+    unordered.size_curve[1].age = 0.0;
+    assert_eq!(
+        projector
+            .project(
+                &assets,
+                PresentationOpMeta::new(0),
+                ParticleProjectionOp::Emit {
+                    signal_id: "unordered".into(),
+                    descriptor: unordered,
+                },
+            )
+            .unwrap()
+            .1,
+        Some("a size curve not from age 0 to 1 in order, or a negative size")
+    );
     let mut invalid = particle_descriptor();
-    invalid.size_curve[1].age = 0.0;
+    invalid.color_curve[1].age = f32::NAN;
     assert_eq!(
         projector
             .project(
@@ -565,7 +615,8 @@ fn particle_curves_repeated_labels_and_reservation_budget() {
             },
         )
         .unwrap();
-    assert_eq!(projector.readout().emitted_bursts, 2);
+    // With the unordered burst above.
+    assert_eq!(projector.readout().emitted_bursts, 3);
     projector.reset();
     assert_eq!(projector.readout().emitted_bursts, 0);
 }
@@ -662,17 +713,30 @@ fn optional_particle_emission_reports_budget_pressure() {
         }) if descriptor.burst_count == 4
     ));
 
+    // A burst of 0 spawns nothing; a non-finite colour is refused.
+    let mut empty = particle_descriptor();
+    empty.burst_count = 0;
+    let (admission, projected) = partially_reserved
+        .project_optional_emit(
+            &assets,
+            PresentationOpMeta::new(7),
+            "impact:empty".into(),
+            empty,
+        )
+        .unwrap();
+    assert_eq!(admission.admitted_particles, 0);
+    assert!(projected.is_none());
     let mut malformed = particle_descriptor();
-    malformed.burst_count = 0;
+    malformed.color_curve[0].color[0] = f32::INFINITY;
     assert_eq!(
         partially_reserved
             .project_optional_emit(
                 &assets,
-                PresentationOpMeta::new(7),
+                PresentationOpMeta::new(8),
                 "impact:malformed".into(),
                 malformed,
             )
-            .expect_err("malformed cosmetic requests remain strict")
+            .expect_err("a non-finite colour is refused")
             .code,
         ParticleProjectionDiagnosticCode::InvalidDescriptor
     );
@@ -708,6 +772,7 @@ fn cube_particles_validate_local_collision_without_an_asset_reference() {
         .unwrap();
     assert_eq!(projector.readout().referenced_sprites, 0);
 
+    // A plane normal that is not unit length measures distance as it says.
     descriptor.collision.as_mut().unwrap().volumes[0] = ParticleCollisionVolume::Plane {
         normal: [0.0, 2.0, 0.0],
         offset: 0.0,
@@ -718,13 +783,13 @@ fn cube_particles_validate_local_collision_without_an_asset_reference() {
                 &BTreeMap::<String, RenderAssetKind>::new(),
                 PresentationOpMeta::new(1),
                 ParticleProjectionOp::Emit {
-                    signal_id: "cube:invalid".into(),
+                    signal_id: "cube:long-normal".into(),
                     descriptor,
                 },
             )
-            .unwrap_err()
-            .code,
-        ParticleProjectionDiagnosticCode::InvalidDescriptor
+            .unwrap()
+            .1,
+        Some("collision values outside their ranges")
     );
 }
 
@@ -848,7 +913,7 @@ fn particle_descriptors_take_long_curves_high_rates_and_long_lifetimes() {
 }
 
 #[test]
-fn a_zero_rate_pauses_a_retained_emitter_and_a_negative_rate_is_invalid() {
+fn a_zero_rate_pauses_a_retained_emitter_and_a_negative_rate_spawns_nothing() {
     let assets = assets();
     let mut projector = ParticleProjector::new(ParticleProjectionLimits {
         max_reserved_particles: 64,
@@ -882,11 +947,11 @@ fn a_zero_rate_pauses_a_retained_emitter_and_a_negative_rate_is_invalid() {
     assert_eq!(
         projector
             .project(&assets, PresentationOpMeta::new(3), update(-1.0))
-            .unwrap_err()
-            .code,
-        ParticleProjectionDiagnosticCode::InvalidDescriptor
+            .unwrap()
+            .1,
+        Some("a negative rate")
     );
-    assert_eq!(projector.descriptor(handle).unwrap().rate_per_second, 0.0);
+    assert_eq!(projector.descriptor(handle).unwrap().rate_per_second, -1.0);
 }
 
 #[test]
@@ -947,6 +1012,20 @@ fn look_values_without_a_resource_behind_them_are_accepted() {
                 descriptor: BillboardDescriptor {
                     height_pixels: 2.0,
                     max_distance: 50_000.0,
+                    ..billboard_descriptor()
+                },
+            },
+        )
+        .unwrap();
+    // A NaN anchor would reach the frame diffs a scene snapshot cannot read
+    // back: refused.
+    assert!(billboards
+        .project(
+            &assets,
+            PresentationOpMeta::new(1),
+            BillboardProjectionOp::Create {
+                handle: BillboardHandle::new(2),
+                descriptor: BillboardDescriptor {
                     anchor: BillboardAnchor::World {
                         position: [f32::NAN, 0.0, 0.0],
                     },
@@ -954,7 +1033,7 @@ fn look_values_without_a_resource_behind_them_are_accepted() {
                 },
             },
         )
-        .unwrap();
+        .is_err());
 
     let mut descriptor = particle_descriptor();
     descriptor.visual = ParticleVisual::Cube;
@@ -991,6 +1070,21 @@ fn look_values_without_a_resource_behind_them_are_accepted() {
                 PresentationOpMeta::new(1),
                 ParticleProjectionOp::Emit {
                     signal_id: "overopaque".into(),
+                    descriptor: descriptor.clone(),
+                },
+            )
+            .unwrap()
+            .1,
+        Some("a colour curve not from age 0 to 1 in order, or a negative channel or an alpha outside 0 to 1")
+    );
+    descriptor.color_curve[0].color = [1.0, f32::NAN, 1.0, 1.0];
+    assert_eq!(
+        particles
+            .project(
+                &BTreeMap::<String, RenderAssetKind>::new(),
+                PresentationOpMeta::new(2),
+                ParticleProjectionOp::Emit {
+                    signal_id: "nan".into(),
                     descriptor,
                 },
             )

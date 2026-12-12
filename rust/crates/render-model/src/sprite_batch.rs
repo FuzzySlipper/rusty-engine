@@ -11,10 +11,17 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SpriteError, SpriteInstanceDescriptor, SpriteSizeMode};
+use crate::SpriteInstanceDescriptor;
 
-/// The most instances one batch may hold.
+/// The most instances one batch is meant to hold; more are drawn and
+/// warned of.
 pub const MAX_SPRITE_BATCH_INSTANCES: usize = 65_536;
+
+/// The most instances one batch can hold: the renderer keeps a batch's rows,
+/// 48 bytes each, in one vertex buffer, and 256 MiB is the smallest buffer
+/// size limit a device grants (wgpu's default `max_buffer_size`). A larger
+/// buffer is a wgpu validation error, which the renderer panics on.
+pub const SPRITE_BATCH_INSTANCE_LIMIT: usize = (256 << 20) / 48;
 
 /// One sprite of a batch, in the batch node's space.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -42,40 +49,40 @@ pub struct SpriteBatchDescriptor {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpriteBatchError {
-    Sprite(SpriteError),
-    /// Pixel sizes, viewport placement and attachment are per sprite.
-    UnsupportedSprite,
-    TooManyInstances {
-        instances: usize,
-        limit: usize,
-    },
-    InvalidInstance {
-        index: usize,
-    },
+    TooManyInstances { instances: usize, limit: usize },
+    InvalidInstance { index: usize },
 }
 
 impl SpriteBatchDescriptor {
-    pub fn validate(&self) -> Result<(), SpriteBatchError> {
-        self.sprite.validate().map_err(SpriteBatchError::Sprite)?;
-        if self.sprite.size_mode != SpriteSizeMode::World
-            || self.sprite.viewport_placement.is_some()
-            || self.sprite.attachment != Default::default()
-        {
-            return Err(SpriteBatchError::UnsupportedSprite);
-        }
-        if self.instances.len() > MAX_SPRITE_BATCH_INSTANCES {
+    /// Checks a batch's instances; its shared sprite is checked where it is
+    /// made. Refused: more than [`SPRITE_BATCH_INSTANCE_LIMIT`] instances,
+    /// and an instance whose position or scale is not finite, which reaches
+    /// the frame diffs a scene snapshot cannot read back. Perceived, drawn
+    /// as given: more than [`MAX_SPRITE_BATCH_INSTANCES`], and a scale not
+    /// positive (a degenerate quad).
+    pub fn validate(&self) -> Result<Option<SpriteBatchError>, SpriteBatchError> {
+        let instances = self.instances.len();
+        if instances > SPRITE_BATCH_INSTANCE_LIMIT {
             return Err(SpriteBatchError::TooManyInstances {
-                instances: self.instances.len(),
-                limit: MAX_SPRITE_BATCH_INSTANCES,
+                instances,
+                limit: SPRITE_BATCH_INSTANCE_LIMIT,
             });
         }
+        if instances > MAX_SPRITE_BATCH_INSTANCES {
+            return Ok(Some(SpriteBatchError::TooManyInstances {
+                instances,
+                limit: MAX_SPRITE_BATCH_INSTANCES,
+            }));
+        }
         if let Some(index) = self.instances.iter().position(|instance| {
-            !(instance.position.iter().all(|value| value.is_finite())
-                && instance.scale.is_finite()
-                && instance.scale > 0.0)
+            !(instance.position.iter().all(|value| value.is_finite()) && instance.scale.is_finite())
         }) {
             return Err(SpriteBatchError::InvalidInstance { index });
         }
-        Ok(())
+        Ok(self
+            .instances
+            .iter()
+            .position(|instance| instance.scale <= 0.0)
+            .map(|index| SpriteBatchError::InvalidInstance { index }))
     }
 }

@@ -230,7 +230,9 @@ drawn first and again only when the object moves; a tint change rewrites
 four shared vertices, not the rows. A batch holds its atlas as an atlas sprite does,
 and is created and disposed as a unit: change one sprite by making the
 batch again. Each instance is 20 bytes, shared between the appearance and
-the renderer rather than copied; a batch holds up to 65,536. Blended
+the renderer rather than copied. A batch of more than 65,536 is drawn and
+warned of (`CSHARP_SPRITE_BATCH`); one of more than 5,592,405, whose rows
+would pass the smallest vertex buffer a GPU must allow, is refused. Blended
 batches do not sort their own sprites, so give vegetation a masked alpha
 mode. Pixel sizes, viewport placement and frame playback are per sprite.
 

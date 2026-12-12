@@ -123,8 +123,10 @@ Appearance keeper = engine.PartsRigs.CreateAppearance(new PartsRigAppearanceRequ
 });
 ```
 
-A grid is refused beside a `TexelSnap`, the two being different pixel
-grids. A rig placed in the viewport draws as it does without one: its texel
+A grid beside a `TexelSnap`, the two being different pixel grids, is drawn
+as given with a `CSHARP_PARTS_RIG_APPEARANCE` warning. A grid over 16 pixels
+or a palette over 256 colours is refused: each block's fragments loop over
+them. A rig placed in the viewport draws as it does without one: its texel
 snap to whole screen pixels per texel is its pixel art.
 
 Each reading draws its own grid. A view whose picture is drawn at a render

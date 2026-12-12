@@ -818,13 +818,17 @@ fn a_rig_placed_in_the_viewport_fits_a_fixed_frame_and_plays_as_before() {
         "CSHARP_PARTS_RIG_VIEWPORT_PLACED"
     );
 
-    // A frame the product gives, a frame with no area, and back to the
+    // A frame the product gives, a frame with no area (drawn as given), a
+    // NaN frame (refused: the figure dome divides by it), and back to the
     // world.
+    bridge
+        .set_parts_rig_viewport(viewport(bust, true, [0.0; 2], [10.0, -1.0]))
+        .unwrap();
     bridge
         .set_parts_rig_viewport(viewport(bust, true, [-64.0, 0.0], [127.0, 127.0]))
         .unwrap();
     let refused = bridge
-        .set_parts_rig_viewport(viewport(bust, true, [0.0; 2], [10.0, -1.0]))
+        .set_parts_rig_viewport(viewport(bust, true, [0.0; 2], [f32::NAN, 1.0]))
         .unwrap_err();
     assert_eq!(refused.code(), "CSHARP_PARTS_RIG_VIEWPORT");
     publish(&mut bridge);

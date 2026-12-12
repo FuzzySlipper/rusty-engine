@@ -525,26 +525,33 @@ fn curve_pair<T>(keys: &[T], age: f32, key_age: impl Fn(&T) -> f32) -> Option<(&
     keys.last().map(|last| (last, last))
 }
 
+/// How far `age` lies from `start` to `end`, within 0 to 1: keys out of
+/// order or far apart blend no further than their ends (`max` takes NaN to
+/// 0).
 fn blend(start: f32, end: f32, age: f32) -> f32 {
     if end == start {
         0.0
     } else {
-        (age - start) / (end - start)
+        ((age - start) / (end - start)).max(0.0).clamp(0.0, 1.0)
     }
+}
+
+/// `left` to `right` by `amount` in 0 to 1, weighting each end so finite
+/// keys of any size blend to a finite value.
+fn mix(left: f32, right: f32, amount: f32) -> f32 {
+    left * (1.0 - amount) + right * amount
 }
 
 fn scalar_at(keys: &[ParticleScalarKey], age: f32) -> f32 {
     curve_pair(keys, age, |key| key.age).map_or(1.0, |(left, right)| {
-        left.value + (right.value - left.value) * blend(left.age, right.age, age)
+        mix(left.value, right.value, blend(left.age, right.age, age))
     })
 }
 
 fn color_at(keys: &[ParticleColorKey], age: f32) -> [f32; 4] {
     curve_pair(keys, age, |key| key.age).map_or([1.0; 4], |(left, right)| {
         let amount = blend(left.age, right.age, age);
-        std::array::from_fn(|channel| {
-            left.color[channel] + (right.color[channel] - left.color[channel]) * amount
-        })
+        std::array::from_fn(|channel| mix(left.color[channel], right.color[channel], amount))
     })
 }
 
@@ -857,5 +864,30 @@ mod tests {
             .particles
             .iter()
             .all(|p| p.position.y >= -0.001 && p.sleeping));
+    }
+
+    #[test]
+    fn finite_keys_of_any_size_or_order_blend_to_a_finite_colour() {
+        let key = |age: f32, value: f32| ParticleColorKey {
+            age,
+            color: [value; 4],
+        };
+        let far_apart = [key(0.0, 3.0e38), key(1.0, -3.0e38)];
+        let unordered = [
+            key(0.0, 0.0),
+            key(0.9, 1.0),
+            key(0.900_000_1, 2.0),
+            key(0.5, 4.0),
+        ];
+        for keys in [&far_apart[..], &unordered[..]] {
+            for age in [0.0, 0.25, 0.5, 0.9, 0.95, 1.0] {
+                let color = color_at(keys, age);
+                assert!(
+                    color.iter().all(|value| value.is_finite()),
+                    "{color:?} at {age}"
+                );
+            }
+        }
+        assert_eq!(color_at(&unordered, 0.95), [4.0; 4]);
     }
 }
