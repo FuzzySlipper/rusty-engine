@@ -62,6 +62,8 @@ struct CameraState {
     /// The decal atlas's textures, which may not be released while decals
     /// sample them.
     decal_atlas: Option<NativeDecalAtlasRequest>,
+    /// The image effect, whose textures resolve to none once released.
+    image_effect: Option<NativeImageEffectRequest>,
     next_camera: u64,
     next_target: u64,
     /// The renderer composition `views` and `presentations` describe.
@@ -106,8 +108,6 @@ pub(crate) struct StagedMoon {
     slot: u32,
     moon: Option<render_model::MoonDescriptor>,
     texture: NativeRenderResourceReference,
-    /// Whether its texture is new to the slot, so its definition goes out.
-    define: bool,
 }
 
 impl StagedMoon {
@@ -116,7 +116,6 @@ impl StagedMoon {
             slot,
             moon: None,
             texture: NativeRenderResourceReference::default(),
-            define: false,
         }
     }
 
@@ -130,8 +129,9 @@ impl StagedMoon {
 }
 
 impl RuntimeCameraViewCall {
-    /// Republishes, as they are, the sky background, moons, star field and
-    /// decal atlas that name a caller handle released this call. Each
+    /// Republishes, as they are, the sky background, moons, star field,
+    /// decal atlas and image effect that name a caller handle released this
+    /// call. Each
     /// resolves the released texture to none, so the committed sky never
     /// names a texture the Engine let go.
     pub(crate) fn restage_released_textures(&mut self, released: &[u64]) {
@@ -172,8 +172,13 @@ impl RuntimeCameraViewCall {
                     slot: request.slot,
                     moon: Some(moon_descriptor(request)),
                     texture: request.texture,
-                    define: false,
                 });
+            }
+        }
+        if let Some(effect) = state.image_effect {
+            let named = names(effect.texture_a.value) || names(effect.texture_b.value);
+            if named && self.image_effect.is_none() {
+                self.image_effect = Some(Some(effect));
             }
         }
     }
@@ -331,6 +336,7 @@ impl RuntimeCameraViewBridge {
                 snow: None,
                 decals: BTreeMap::new(),
                 decal_atlas: None,
+                image_effect: None,
                 next_camera: 1,
                 next_target: 1,
                 composition: RetainedComposition::default(),
@@ -477,8 +483,9 @@ impl RuntimeCameraViewBridge {
         self.state = staged.state;
     }
 
-    /// Clears the sky, star field and decal atlas, the camera view's uses of
-    /// renderer resources, so product shutdown can release them in any order.
+    /// Clears the sky, star field, decal atlas and image effect, the camera
+    /// view's uses of renderer resources, so product shutdown can release
+    /// them in any order.
     pub(crate) fn retire_textures(&mut self) -> Result<(), CsharpEngineServicesError> {
         self.clear_sky()?;
         let staged = self.staged_mut()?;
@@ -491,6 +498,9 @@ impl RuntimeCameraViewBridge {
         }
         staged.decal_atlas = Some(None);
         staged.state.decal_atlas = None;
+        if staged.state.image_effect.take().is_some() {
+            staged.image_effect = Some(None);
+        }
         Ok(())
     }
 
@@ -505,9 +515,9 @@ impl RuntimeCameraViewBridge {
         Some(composition_camera(String::new(), entry))
     }
 
-    /// Whether the sky, a moon, the star field or the decal atlas, as staged
-    /// in this call or retained, names `resource`, so its release warns and
-    /// republishes what named it.
+    /// Whether the sky, a moon, the star field, the decal atlas or the image
+    /// effect, as staged in this call or retained, names `resource`, so its
+    /// release warns and republishes what named it.
     pub(crate) fn uses_sky_texture(&self, resource: u64) -> bool {
         let state = self
             .staged
@@ -527,9 +537,13 @@ impl RuntimeCameraViewBridge {
                 .iter()
                 .any(|texture| texture.value == resource)
         });
+        let effect = state.image_effect.is_some_and(|effect| {
+            effect.texture_a.value == resource || effect.texture_b.value == resource
+        });
         stars
             || moons
             || decals
+            || effect
             || match state.background {
                 CameraBackground::Sky(id) => id == resource,
                 CameraBackground::Blend { first, second, .. } => {
@@ -1174,15 +1188,6 @@ impl RuntimeCameraViewBridge {
             ));
         }
         let staged = self.staged_mut()?;
-        // A moon moves every update: its texture is defined once, by this
-        // request or by the one in this call it replaces.
-        let define = staged.state.moons[slot]
-            .is_none_or(|previous| previous.texture.value != request.texture.value)
-            || staged.moons.iter().any(|pending| {
-                pending.slot == request.slot
-                    && pending.define
-                    && pending.texture.value == request.texture.value
-            });
         staged.state.moons[slot] = Some(request);
         StagedMoon::stage(
             &mut staged.moons,
@@ -1190,7 +1195,6 @@ impl RuntimeCameraViewBridge {
                 slot: request.slot,
                 moon: Some(moon),
                 texture: request.texture,
-                define,
             },
         );
         Ok(())
@@ -1745,7 +1749,10 @@ impl RuntimeCameraViewBridge {
                 "an image effect's parameters must be finite",
             ));
         }
-        self.staged_mut()?.image_effect = Some((request.shader.value != 0).then_some(request));
+        let effect = (request.shader.value != 0).then_some(request);
+        let staged = self.staged_mut()?;
+        staged.image_effect = Some(effect);
+        staged.state.image_effect = effect;
         Ok(())
     }
 
@@ -2212,9 +2219,12 @@ pub(crate) fn decal_operations(call: &mut RuntimeCameraViewCall, now: f64) -> Ve
     operations
 }
 
+/// The camera view's environment as the call changed it. Each texture it
+/// names is defined through the projector, so it is released with its
+/// resource.
 pub(crate) fn environment_frame(
     call: &RuntimeCameraViewCall,
-    appearance: &RuntimeAppearanceCall,
+    appearance: &mut RuntimeAppearanceCall,
     renderer_settings: Option<render_model::RendererSettingsDescriptor>,
 ) -> Result<Option<RenderFrameDiff>, CsharpEngineServicesError> {
     let mut operations = Vec::with_capacity(4);
@@ -2246,9 +2256,7 @@ pub(crate) fn environment_frame(
         let mut moon = staged.moon.clone();
         if let (Some(moon), Some(texture)) = (&mut moon, appearance.moon_texture(staged.texture)?) {
             moon.texture = Some(texture.id.clone());
-            if staged.define {
-                operations.push(RenderDiff::DefineTexture { texture });
-            }
+            appearance.define_view_texture(texture, &mut operations);
         }
         operations.push(RenderDiff::SetMoon {
             slot: staged.slot,
@@ -2260,7 +2268,7 @@ pub(crate) fn environment_frame(
             Some(request) => match appearance.star_field(request)? {
                 Some((band, stars)) => {
                     if let Some(texture) = band {
-                        operations.push(RenderDiff::DefineTexture { texture });
+                        appearance.define_view_texture(texture, &mut operations);
                     }
                     Some(stars)
                 }
@@ -2325,11 +2333,9 @@ pub(crate) fn environment_frame(
         let atlas = match request {
             Some(request) => match appearance.decal_atlas(request)? {
                 Some((textures, atlas)) => {
-                    operations.extend(
-                        textures
-                            .into_iter()
-                            .map(|texture| RenderDiff::DefineTexture { texture }),
-                    );
+                    for texture in textures {
+                        appearance.define_view_texture(texture, &mut operations);
+                    }
                     Some(atlas)
                 }
                 None => None,
@@ -2347,7 +2353,7 @@ pub(crate) fn environment_frame(
                 let (shader, textures, effect) = appearance.image_effect(request)?;
                 operations.push(RenderDiff::DefineShader { shader });
                 for texture in textures {
-                    operations.push(RenderDiff::DefineTexture { texture });
+                    appearance.define_view_texture(texture, &mut operations);
                 }
                 Some(effect)
             }
@@ -2372,14 +2378,16 @@ pub(crate) fn environment_frame(
 
 fn background_operations(
     change: CameraBackground,
-    appearance: &RuntimeAppearanceCall,
+    appearance: &mut RuntimeAppearanceCall,
     operations: &mut Vec<RenderDiff>,
 ) -> Result<(), CsharpEngineServicesError> {
     // A panorama released under the sky resolves to none: a blend shows
     // the one left, and with neither the default sky draws.
-    let panorama = |texture: render_model::TextureDescriptor, operations: &mut Vec<RenderDiff>| {
+    let panorama = |texture: render_model::TextureDescriptor,
+                    appearance: &mut RuntimeAppearanceCall,
+                    operations: &mut Vec<RenderDiff>| {
         let identity = texture.id.clone();
-        operations.push(RenderDiff::DefineTexture { texture });
+        appearance.define_view_texture(texture, operations);
         identity
     };
     match change {
@@ -2388,7 +2396,7 @@ fn background_operations(
                 appearance
                     .texture_descriptor(handle)?
                     .map(|texture| SkyBackgroundDescriptor {
-                        texture: panorama(texture, operations),
+                        texture: panorama(texture, appearance, operations),
                         blend: None,
                     });
             operations.push(RenderDiff::SetSkyBackground { background });
@@ -2402,14 +2410,14 @@ fn background_operations(
             let second = appearance.texture_descriptor(second)?;
             let background = match (first, second) {
                 (Some(first), Some(second)) => Some(SkyBackgroundDescriptor {
-                    texture: panorama(first, operations),
+                    texture: panorama(first, appearance, operations),
                     blend: Some(render_model::SkyBackgroundBlend {
-                        texture: panorama(second, operations),
+                        texture: panorama(second, appearance, operations),
                         amount,
                     }),
                 }),
                 (Some(left), None) | (None, Some(left)) => Some(SkyBackgroundDescriptor {
-                    texture: panorama(left, operations),
+                    texture: panorama(left, appearance, operations),
                     blend: None,
                 }),
                 (None, None) => None,

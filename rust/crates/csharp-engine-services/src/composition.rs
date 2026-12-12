@@ -994,7 +994,7 @@ impl EngineServiceSet {
             .restage_released_textures(&calls.appearance.sky_released);
         let mut sky_frame = crate::camera_view::environment_frame(
             &calls.camera_view,
-            &calls.appearance,
+            &mut calls.appearance,
             calls.renderer_settings.settings,
         )?;
         // Backdrop links resolve into their sessions' current frames every
@@ -2315,6 +2315,253 @@ mod tests {
                 background: Some(_)
             }
         )));
+    }
+
+    /// Views of the textures the camera view names, for the swap tests: a
+    /// service set whose content holds `count` distinct textures per kind
+    /// and an image effect's shader, and the world its calls build.
+    struct ViewTextureScene {
+        services: EngineServiceSet,
+        sink: RuntimeDiagnosticsSink,
+        world: render_presentation::PresentationWorld,
+        /// Every op each call published, appearance frames first, as the
+        /// runtime applies them.
+        published: Vec<render_model::RenderDiff>,
+    }
+
+    const VIEW_TEXTURE_KINDS: [&str; 4] = ["sky", "moon", "decal", "effect"];
+
+    impl ViewTextureScene {
+        fn new(count: usize) -> Self {
+            let mut content = BTreeMap::from([(
+                "effect.wgsl".to_owned(),
+                crate::ContentBytes::from(b"fn effect() {}".as_slice()),
+            )]);
+            // Each file is its own body: a byte after the image's end sets
+            // it apart without changing the image.
+            let mut body = 0u8;
+            for kind in VIEW_TEXTURE_KINDS {
+                for index in 0..count {
+                    body += 1;
+                    let bytes = [crate::appearance::tests::RGBA_PNG, &[body]].concat();
+                    content.insert(
+                        format!("{kind}-{index}.png"),
+                        crate::ContentBytes::from(bytes),
+                    );
+                }
+            }
+            let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+            Self {
+                services: EngineServiceSet::new(
+                    parse_runtime_appearance_catalog(None).expect("default catalog"),
+                    content,
+                    None,
+                    sink.clone(),
+                )
+                .expect("service set"),
+                sink,
+                world: render_presentation::PresentationWorld::default(),
+                published: Vec::new(),
+            }
+        }
+
+        fn open(&mut self, path: &str) -> NativeRenderResourceHandle {
+            let api = self.services.api();
+            let request = NativeRenderResourceRequest {
+                path: NativeUtf8Slice {
+                    bytes: path.as_ptr(),
+                    len: path.len(),
+                },
+                ..crate::appearance::tests::resource_request("")
+            };
+            let mut info = NativeRenderResourceInfo::default();
+            assert_eq!(
+                unsafe {
+                    (api.graphics.open_resource)(
+                        api.graphics.context,
+                        &request,
+                        &mut info,
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK,
+                "{path}"
+            );
+            info.handle
+        }
+
+        /// Ends the call and applies what it published to the world.
+        fn finish(&mut self) {
+            let mut call = self.services.finish_call().expect("call");
+            let output = call.take_output();
+            let frames = output
+                .appearance
+                .into_iter()
+                .filter_map(|output| match output {
+                    CsharpAppearanceCallOutput::Frame(frame) => Some(frame),
+                    CsharpAppearanceCallOutput::Presentation(_) => None,
+                })
+                .chain(output.frames);
+            for frame in frames {
+                self.world
+                    .apply(frame.clone())
+                    .expect("the world applies it");
+                self.published.extend(frame.ops);
+            }
+        }
+
+        /// The textures the world defines: what a renderer applying the
+        /// same frames holds.
+        fn defined_textures(&self) -> Vec<String> {
+            self.world
+                .snapshot()
+                .frame
+                .ops
+                .into_iter()
+                .filter_map(|op| match op {
+                    render_model::RenderDiff::DefineTexture { texture } => Some(texture.id),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn view_texture_reference(handle: NativeRenderResourceHandle) -> NativeRenderResourceReference {
+        NativeRenderResourceReference {
+            value: handle.value,
+        }
+    }
+
+    fn image_effect_request(
+        shader: NativeRenderResourceHandle,
+        texture: NativeRenderResourceHandle,
+    ) -> NativeImageEffectRequest {
+        NativeImageEffectRequest {
+            shader: view_texture_reference(shader),
+            parameter_0: NativeVec4::default(),
+            parameter_1: NativeVec4::default(),
+            parameter_2: NativeVec4::default(),
+            parameter_3: NativeVec4::default(),
+            texture_a: view_texture_reference(texture),
+            texture_b: NativeRenderResourceReference::default(),
+        }
+    }
+
+    fn set_image_effect(services: &mut EngineServiceSet, request: NativeImageEffectRequest) {
+        let api = services.api();
+        assert_eq!(
+            unsafe {
+                (api.camera_view.set_image_effect)(
+                    api.camera_view.context,
+                    &request,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+    }
+
+    /// A product that swaps its sky, a moon, its decal atlas and an image
+    /// effect's texture region by region, releasing each texture it is
+    /// done with, leaves the renderer holding only the textures it draws:
+    /// the camera view's textures go with their resources (#11599).
+    #[test]
+    fn swapped_view_textures_are_released_with_their_resources() {
+        const SWAPS: usize = 5;
+        let mut scene = ViewTextureScene::new(SWAPS);
+        scene.services.begin_call(binding());
+        let shader = scene.open("effect.wgsl");
+        scene.finish();
+        let mut previous: Vec<NativeRenderResourceHandle> = Vec::new();
+        let mut counts = Vec::new();
+        for swap in 0..SWAPS {
+            scene.services.begin_call(binding());
+            let [sky, moon, decal, effect] =
+                VIEW_TEXTURE_KINDS.map(|kind| scene.open(&format!("{kind}-{swap}.png")));
+            let api = scene.services.api();
+            unsafe {
+                assert_eq!(
+                    (api.camera_view.set_sky_background)(
+                        api.camera_view.context,
+                        sky,
+                        std::ptr::null_mut(),
+                    ),
+                    ABI_OK
+                );
+                assert_eq!(
+                    (api.camera_view.set_decal_atlas)(
+                        api.camera_view.context,
+                        &NativeDecalAtlasRequest {
+                            color: view_texture_reference(decal),
+                            normals: NativeRenderResourceReference::default(),
+                            emission: NativeRenderResourceReference::default(),
+                        },
+                        std::ptr::null_mut(),
+                    ),
+                    ABI_OK
+                );
+            }
+            set_image_effect(&mut scene.services, image_effect_request(shader, effect));
+            set_moon(&mut scene.services, textured_moon(0, 1.0, moon, 0.0));
+            for texture in std::mem::replace(&mut previous, vec![sky, moon, decal, effect]) {
+                release(&mut scene.services, texture);
+            }
+            scene.finish();
+            counts.push(scene.defined_textures().len());
+        }
+        assert_eq!(
+            counts,
+            [VIEW_TEXTURE_KINDS.len(); SWAPS],
+            "textures the world holds after each swap"
+        );
+    }
+
+    /// An image effect's texture released while the effect samples it goes
+    /// with a warning, as the sky's does: the release call republishes the
+    /// effect without it and the renderer lets it go, so the committed
+    /// effect never names a texture the Engine released (#11599).
+    #[test]
+    fn an_image_effect_texture_released_under_the_effect_goes_with_a_warning() {
+        let mut scene = ViewTextureScene::new(1);
+        scene.services.begin_call(binding());
+        let shader = scene.open("effect.wgsl");
+        let lut = scene.open("effect-0.png");
+        set_image_effect(&mut scene.services, image_effect_request(shader, lut));
+        scene.finish();
+        let defined = scene.defined_textures();
+        assert_eq!(defined.len(), 1, "the effect's texture");
+
+        scene.published.clear();
+        scene.services.begin_call(binding());
+        release(&mut scene.services, lut);
+        scene.finish();
+        let warnings: Vec<_> = scene
+            .sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_RENDER_RESOURCE_IN_USE")
+            .map(|event| event.message().to_owned())
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("image effect"), "{warnings:?}");
+        let untextured = |op: &render_model::RenderDiff| {
+            matches!(op, render_model::RenderDiff::SetImageEffect {
+                effect: Some(effect)
+            } if effect.textures == [None, None])
+        };
+        assert!(
+            scene.published.iter().any(untextured),
+            "{:?}",
+            scene.published
+        );
+        assert!(scene
+            .published
+            .contains(&render_model::RenderDiff::ReleaseTexture {
+                id: defined[0].clone()
+            }));
+        assert!(scene.defined_textures().is_empty());
+        assert!(scene.world.snapshot().frame.ops.iter().any(untextured));
     }
 
     #[test]

@@ -1488,10 +1488,14 @@ to the Engine default. Selecting one replaces the other. A panorama released
 while selected goes, with a `CSHARP_RENDER_RESOURCE_IN_USE` warning: the call
 that releases it republishes the sky without it, a blend showing the panorama
 left and a sky with none the Engine default, even while a material or atlas
-still holds the texture. A moon's, the star field's and the decal
-atlas's textures release the same way: the moon draws white, the stars lose
-their band or, without their catalogue, go, and the decals lose their normals
-or emission or, without their colour, go. The Engine owns GPU lifetime and panorama orientation.
+still holds the texture. A moon's, the star field's, the decal
+atlas's and an [image effect](#image-effects)'s textures release the same
+way: the moon draws white, the stars lose their band or, without their
+catalogue, go, the decals lose their normals or emission or, without their
+colour, go, and the effect reads white where the texture was. The renderer
+lets each texture go once its resource is released and nothing else holds
+it, so swapping panoramas or effect textures per region does not grow GPU
+memory. The Engine owns GPU lifetime and panorama orientation.
 
 ## The moon
 
@@ -2271,7 +2275,8 @@ imports what it needs from `rusty::image`:
   pixels.
 - `effect_parameter(0..3)` reads `Parameter0` to `Parameter3`, and
   `effect_texture_a(uv)` / `effect_texture_b(uv)` read `TextureA` and
-  `TextureB` (white when unset): a droplet normal map, a noise.
+  `TextureB` (white when unset, or once its texture is
+  [released](#blend-authored-time-of-day-skies)): a droplet normal map, a noise.
 
 The result replaces the pixel. The picture is finished first (fog, grade,
 tone mapping, bloom), so the effect works in display values, and the

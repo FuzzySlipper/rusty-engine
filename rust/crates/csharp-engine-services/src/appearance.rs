@@ -1822,8 +1822,19 @@ impl RuntimeAppearanceCall {
 }
 
 impl RuntimeAppearanceCall {
-    /// An image effect's shader, its textures and its descriptor, from the
-    /// resources the product opened.
+    /// Defines a texture the camera view names through the projector, which
+    /// releases it with its resource as it does a material's: the
+    /// definition goes out unless the renderer already holds it.
+    pub(crate) fn define_view_texture(
+        &mut self,
+        texture: TextureDescriptor,
+        operations: &mut Vec<RenderDiff>,
+    ) {
+        if self.state.projector.hold_defined_texture(&texture) {
+            operations.push(RenderDiff::DefineTexture { texture });
+        }
+    }
+
     /// The decal atlas's textures, to define, and the atlas naming them.
     pub(crate) fn decal_atlas(
         &self,
@@ -1867,6 +1878,8 @@ impl RuntimeAppearanceCall {
         )))
     }
 
+    /// An image effect's shader, its textures and its descriptor, from the
+    /// resources the product opened.
     pub(crate) fn image_effect(
         &self,
         request: csharp_engine_abi::NativeImageEffectRequest,
@@ -1889,17 +1902,16 @@ impl RuntimeAppearanceCall {
             .ok_or_else(|| {
                 refused("an image effect's shader must be a resource opened from a .wgsl file")
             })?;
+        // A texture released under the effect resolves to none: the effect
+        // samples nothing there.
         let mut textures = Vec::new();
         let mut texture = |reference: csharp_engine_abi::NativeRenderResourceReference| {
-            if reference.value == 0 {
+            let Some(resource) = self.state.render_resources.caller_owned(reference.value) else {
                 return Ok(None);
-            }
-            let texture = self
-                .state
-                .render_resources
-                .resource(reference.value)
-                .ok()
-                .and_then(|resource| resource.texture().cloned())
+            };
+            let texture = resource
+                .texture()
+                .cloned()
                 .ok_or_else(|| refused("an image effect's textures must be texture resources"))?;
             let id = texture.id.clone();
             textures.push(texture);
@@ -3857,7 +3869,7 @@ impl RuntimeAppearanceBridge {
                 "CSHARP_RENDER_RESOURCE_IN_USE",
                 format!(
                     "renderer resource `{name}` is released while the sky, a moon, the star \
-                     field or the decal atlas uses it; they draw without it"
+                     field, the decal atlas or the image effect uses it; they draw without it"
                 ),
             );
             staged.sky_released.push(handle);

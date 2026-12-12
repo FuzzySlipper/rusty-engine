@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use render_model::{
     LightDescriptor, RenderDiff, RenderFrameDiff, RenderHandle, RenderLayer, RenderMetadata,
-    ShadowCasting, Transform,
+    ShadowCasting, TextureDescriptor, Transform,
 };
 use serde::Deserialize;
 
@@ -245,6 +245,24 @@ impl RuntimeAppearanceProjector {
     pub fn resources_mut(&mut self) -> &mut AppearanceResources {
         self.resources_dirty = true;
         &mut self.catalog.resources
+    }
+
+    /// Holds a texture its caller defines in the renderer itself, as if this
+    /// projection had defined it: removing it from the catalog releases it
+    /// at the next projection. Whether it was not yet held, so its
+    /// definition is still to go out.
+    pub fn hold_defined_texture(&mut self, texture: &TextureDescriptor) -> bool {
+        if self.resources.textures.contains_key(&texture.id) {
+            return false;
+        }
+        if !self.catalog.resources.textures.contains(&texture.id) {
+            self.catalog.resources.textures.push(texture.clone());
+            self.resources_dirty = true;
+        }
+        self.resources
+            .textures
+            .insert(texture.id.clone(), texture.clone());
+        true
     }
 
     /// Projects catalog and resource changes made since the last projection.
@@ -1226,6 +1244,24 @@ mod tests {
                 texture: "texture/held".to_owned(),
             }]
         );
+    }
+
+    /// A texture its caller defined itself is held as the projection's own:
+    /// not defined again, and released when the catalog lets it go.
+    #[test]
+    fn a_held_defined_texture_is_released_with_its_catalog_entry() {
+        let mut projector = RuntimeAppearanceProjector::new(RuntimeAppearanceCatalog::default());
+        assert!(projector.hold_defined_texture(&texture("texture/sky")));
+        assert!(!projector.hold_defined_texture(&texture("texture/sky")));
+        assert!(projector.reconcile().expect("held").ops.is_empty());
+        projector.resources_mut().textures.remove("texture/sky");
+        assert_eq!(
+            projector.reconcile().expect("released").ops,
+            [RenderDiff::ReleaseTexture {
+                id: "texture/sky".to_owned()
+            }]
+        );
+        assert!(projector.hold_defined_texture(&texture("texture/sky")));
     }
 
     fn material() -> RenderMaterialDescriptor {
