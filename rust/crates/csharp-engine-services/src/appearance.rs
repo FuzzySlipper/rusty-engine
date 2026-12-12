@@ -17176,91 +17176,161 @@ fn shade(surface: Surface) -> vec4<f32> {
             ContentMeshes,
             LegacySprites,
         }
-        fn dispose(kind: Kind, count: usize) -> std::time::Duration {
-            let mut content_resources = BTreeMap::new();
-            content_resources.insert("atlas.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
-            content_resources.insert(
-                "mesh.json".to_owned(),
-                crate::ContentBytes::from(
-                    serde_json::to_vec(&triangle_mesh_document()).expect("mesh JSON"),
-                ),
-            );
-            let mut bridge = RuntimeAppearanceBridge::new(
-                RuntimeAppearanceCatalog::default(),
-                content_resources,
-            );
-            let frames = [NativeSpriteAtlasFrame {
-                frame_id: 7,
-                uv_min: NativeVec2::default(),
-                uv_max: NativeVec2 { x: 1.0, y: 1.0 },
-                has_size: false,
-                size: NativeVec2::default(),
-            }];
-            bridge.begin_call();
-            let texture = bridge
-                .open_resource(&resource_request("atlas.png"))
-                .expect("atlas texture")
-                .handle;
-            let atlas = unsafe {
-                bridge.create_sprite_atlas(&NativeSpriteAtlasCreateRequest {
+        // A disposal is timed in catalogs 32× apart: alike when it costs what
+        // the appearance holds, 32× when it passes over the live count.
+        // Windows of the same disposals alternate between the two catalogs
+        // and the quickest of each is compared, so the tests running beside
+        // this one slow both alike (#11617: timing a whole pass of each size
+        // failed full-suite runs, as #11598's did). Under heavy load the
+        // larger catalog still loses its cache to them and runs up to 6×
+        // slower, so the sizes are far enough apart to clear that.
+        const SMALL: usize = 500;
+        const LARGE: usize = 16_000;
+        const DISPOSALS: usize = 100;
+        const ROUNDS: usize = 7;
+        /// Linear is 1×, and up to 6× with the cache lost; a pass over the
+        /// live count per disposal is 32×.
+        const BOUND: u32 = 12;
+        /// A content mesh among the atlas sprites every this many.
+        const MESH_EVERY: usize = 100;
+        struct Catalog {
+            kind: Kind,
+            bridge: RuntimeAppearanceBridge,
+            texture: NativeRenderResourceHandle,
+            atlas: NativeSpriteAtlasHandle,
+            live: std::collections::VecDeque<NativeAppearanceHandle>,
+            made: usize,
+            size: usize,
+        }
+        impl Catalog {
+            /// `size` live appearances of `kind`, in one call left open.
+            fn new(kind: Kind, size: usize) -> Self {
+                let mut content_resources = BTreeMap::new();
+                content_resources
+                    .insert("atlas.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
+                content_resources.insert(
+                    "mesh.json".to_owned(),
+                    crate::ContentBytes::from(
+                        serde_json::to_vec(&triangle_mesh_document()).expect("mesh JSON"),
+                    ),
+                );
+                let mut bridge = RuntimeAppearanceBridge::new(
+                    RuntimeAppearanceCatalog::default(),
+                    content_resources,
+                );
+                let frames = [NativeSpriteAtlasFrame {
+                    frame_id: 7,
+                    uv_min: NativeVec2::default(),
+                    uv_max: NativeVec2 { x: 1.0, y: 1.0 },
+                    has_size: false,
+                    size: NativeVec2::default(),
+                }];
+                bridge.begin_call();
+                let texture = bridge
+                    .open_resource(&resource_request("atlas.png"))
+                    .expect("atlas texture")
+                    .handle;
+                let atlas = unsafe {
+                    bridge.create_sprite_atlas(&NativeSpriteAtlasCreateRequest {
+                        texture,
+                        frames: frames.as_ptr(),
+                        frames_len: frames.len(),
+                    })
+                }
+                .expect("atlas");
+                let mut catalog = Self {
+                    kind,
+                    bridge,
                     texture,
-                    frames: frames.as_ptr(),
-                    frames_len: frames.len(),
-                })
-            }
-            .expect("atlas");
-            let mut appearances = Vec::with_capacity(count + count / 100 + 1);
-            for index in 0..count {
-                let created = match kind {
-                    Kind::AtlasSprites => {
-                        if index % 100 == 0 {
-                            appearances.push(
-                                bridge
-                                    .create_static_mesh_from_content(&mesh_content_request())
-                                    .expect("mesh"),
-                            );
-                        }
-                        bridge.create_sprite_from_atlas(atlas_sprite_request(atlas, 7))
-                    }
-                    Kind::ContentMeshes => {
-                        bridge.create_static_mesh_from_content(&mesh_content_request())
-                    }
-                    Kind::LegacySprites => bridge.create_sprite(legacy_sprite_request(texture)),
+                    atlas,
+                    live: std::collections::VecDeque::with_capacity(size + size / MESH_EVERY + 1),
+                    made: 0,
+                    size,
                 };
-                appearances.push(created.expect("appearance"));
+                catalog.refill();
+                catalog
             }
-            let started = std::time::Instant::now();
-            for appearance in appearances {
-                bridge.destroy_appearance(appearance).expect("dispose");
+
+            /// Create appearances until `size` are live.
+            fn refill(&mut self) {
+                while self.live.len() < self.size {
+                    let created = match self.kind {
+                        Kind::AtlasSprites => {
+                            if self.made.is_multiple_of(MESH_EVERY) {
+                                self.live.push_back(
+                                    self.bridge
+                                        .create_static_mesh_from_content(&mesh_content_request())
+                                        .expect("mesh"),
+                                );
+                            }
+                            self.bridge
+                                .create_sprite_from_atlas(atlas_sprite_request(self.atlas, 7))
+                        }
+                        Kind::ContentMeshes => self
+                            .bridge
+                            .create_static_mesh_from_content(&mesh_content_request()),
+                        Kind::LegacySprites => self
+                            .bridge
+                            .create_sprite(legacy_sprite_request(self.texture)),
+                    };
+                    self.live.push_back(created.expect("appearance"));
+                    self.made += 1;
+                }
             }
-            let elapsed = started.elapsed();
-            let resources = bridge.staged_ref().unwrap().state.projector.resources();
-            assert!(resources.static_meshes.is_empty() && resources.materials.is_empty());
-            assert_eq!(resources.textures.len(), 1, "{kind:?}: the atlas's texture");
-            assert_eq!(resources.sprite_atlases.len(), 1, "{kind:?}: the atlas");
-            bridge.end_call();
-            assert_eq!(
-                bridge.state.render_resources.len(),
-                1,
-                "{kind:?}: only the atlas texture stays"
-            );
-            elapsed
+
+            /// `DISPOSALS` disposals of the oldest live appearances, then
+            /// untimed creations back to `size`.
+            fn window(&mut self) -> std::time::Duration {
+                let started = std::time::Instant::now();
+                for _ in 0..DISPOSALS {
+                    let appearance = self.live.pop_front().expect("a live appearance");
+                    self.bridge.destroy_appearance(appearance).expect("dispose");
+                }
+                let elapsed = started.elapsed();
+                self.refill();
+                elapsed
+            }
+
+            /// Dispose every appearance: only the atlas and its texture stay.
+            fn finish(mut self) {
+                let kind = self.kind;
+                while let Some(appearance) = self.live.pop_front() {
+                    self.bridge.destroy_appearance(appearance).expect("dispose");
+                }
+                let resources = self
+                    .bridge
+                    .staged_ref()
+                    .unwrap()
+                    .state
+                    .projector
+                    .resources();
+                assert!(resources.static_meshes.is_empty() && resources.materials.is_empty());
+                assert_eq!(resources.textures.len(), 1, "{kind:?}: the atlas's texture");
+                assert_eq!(resources.sprite_atlases.len(), 1, "{kind:?}: the atlas");
+                self.bridge.end_call();
+                assert_eq!(
+                    self.bridge.state.render_resources.len(),
+                    1,
+                    "{kind:?}: only the atlas texture stays"
+                );
+            }
         }
 
         for kind in [Kind::AtlasSprites, Kind::ContentMeshes, Kind::LegacySprites] {
-            dispose(kind, 500);
-            // Other tests share the CPU, so take each size's fastest of three
-            // interleaved runs: contention only ever adds time.
-            let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
-            for _ in 0..3 {
-                small = small.min(dispose(kind, 1_000));
-                large = large.min(dispose(kind, 16_000));
+            let (mut small, mut large) = (Catalog::new(kind, SMALL), Catalog::new(kind, LARGE));
+            let (mut quickest_small, mut quickest_large) =
+                (std::time::Duration::MAX, std::time::Duration::MAX);
+            for _ in 0..ROUNDS {
+                quickest_small = quickest_small.min(small.window());
+                quickest_large = quickest_large.min(large.window());
             }
-            // Linear is 16×; the former quadratic cost was 256×.
             assert!(
-                large < small * 64,
-                "{kind:?}: disposing 16,000 took {large:?}, 1,000 took {small:?}"
+                quickest_large < quickest_small * BOUND,
+                "{kind:?}: {DISPOSALS} disposals took {quickest_large:?} among {LARGE}, \
+                 {quickest_small:?} among {SMALL}"
             );
+            small.finish();
+            large.finish();
         }
     }
 
