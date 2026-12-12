@@ -15530,9 +15530,37 @@ pub(super) mod tests {
         )
         .expect("an alpha over 1");
         assert!(perceived.is_some());
+        // A mask cutoff outside 0 to 1 is drawn as given, with a warning.
+        let (wide, perceived) = material_descriptor(
+            "material/wide-cutoff".to_owned(),
+            NativeMaterialRequest {
+                alpha_mode: NativeMaterialAlphaMode::Mask,
+                alpha_cutoff: 1.5,
+                ..metal
+            },
+            &resources,
+        )
+        .expect("a cutoff over 1");
+        assert_eq!(
+            wide.alpha_mode,
+            render_model::MaterialAlphaModeDescriptor::Mask { cutoff: 1.5 }
+        );
+        assert!(perceived.is_some());
         for refused in [
             NativeMaterialRequest {
                 metalness: f32::NAN,
+                ..metal
+            },
+            // A non-finite cutoff would reach the frame diffs, which a scene
+            // snapshot writes as null and cannot read back.
+            NativeMaterialRequest {
+                alpha_mode: NativeMaterialAlphaMode::Mask,
+                alpha_cutoff: f32::NAN,
+                ..metal
+            },
+            NativeMaterialRequest {
+                alpha_mode: NativeMaterialAlphaMode::Mask,
+                alpha_cutoff: f32::INFINITY,
                 ..metal
             },
             NativeMaterialRequest {

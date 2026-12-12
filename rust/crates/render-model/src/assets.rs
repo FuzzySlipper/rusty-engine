@@ -166,8 +166,13 @@ impl VoxelSurfaceDescriptor {
         &self,
     ) -> Result<Option<VoxelSurfaceDescriptorError>, VoxelSurfaceDescriptorError> {
         let mut perceived = None;
-        // A cutoff is only compared with alpha: a NaN one discards nothing.
+        // A cutoff is only compared with alpha, but a non-finite one reaches
+        // the frame diffs, which a scene snapshot writes as null and cannot
+        // read back.
         if let VoxelSurfaceAlphaModeDescriptor::Mask { cutoff } = self.alpha_mode {
+            if !cutoff.is_finite() {
+                return Err(VoxelSurfaceDescriptorError::InvalidAlphaCutoff);
+            }
             if !(0.0..=1.0).contains(&cutoff) {
                 perceived.get_or_insert(VoxelSurfaceDescriptorError::InvalidAlphaCutoff);
             }
@@ -866,6 +871,9 @@ impl RenderMaterialDescriptor {
             perceive(MaterialDescriptorError::InvalidEmission);
         }
         if let MaterialAlphaModeDescriptor::Mask { cutoff } = self.alpha_mode {
+            if !cutoff.is_finite() {
+                return Err(MaterialDescriptorError::InvalidAlphaCutoff);
+            }
             if !(0.0..=1.0).contains(&cutoff) {
                 perceive(MaterialDescriptorError::InvalidAlphaCutoff);
             }
@@ -1942,6 +1950,35 @@ mod tests {
             },
         };
         assert_eq!(surface.validate(), Ok(None));
+        // A cutoff outside 0 to 1 is drawn as given, and round-trips through
+        // the JSON a scene snapshot writes; a non-finite one would be written
+        // as null and not read back, so it is refused.
+        let mut uncut = surface.clone();
+        uncut.alpha_mode = VoxelSurfaceAlphaModeDescriptor::Mask { cutoff: 1.5 };
+        assert_eq!(
+            uncut.validate(),
+            Ok(Some(VoxelSurfaceDescriptorError::InvalidAlphaCutoff))
+        );
+        assert_eq!(
+            serde_json::from_str::<VoxelSurfaceDescriptor>(&serde_json::to_string(&uncut).unwrap())
+                .unwrap(),
+            uncut
+        );
+        for cutoff in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            uncut.alpha_mode = VoxelSurfaceAlphaModeDescriptor::Mask { cutoff };
+            assert_eq!(
+                uncut.validate(),
+                Err(VoxelSurfaceDescriptorError::InvalidAlphaCutoff),
+                "{cutoff}"
+            );
+            assert!(
+                serde_json::from_str::<VoxelSurfaceDescriptor>(
+                    &serde_json::to_string(&uncut).unwrap()
+                )
+                .is_err(),
+                "{cutoff}"
+            );
+        }
         let material = RenderMaterialDescriptor {
             texture_transform: None,
             stochastic_tiling: None,
@@ -2136,12 +2173,17 @@ mod tests {
             perceived.validate(),
             Ok(Some(MaterialDescriptorError::InvalidAlphaCutoff))
         );
-        let mut uncut = material.clone();
-        uncut.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: f32::NAN };
-        assert_eq!(
-            uncut.validate(),
-            Ok(Some(MaterialDescriptorError::InvalidAlphaCutoff))
-        );
+        // A non-finite cutoff reaches the frame diffs, which a scene snapshot
+        // writes as null and cannot read back.
+        for cutoff in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut uncut = material.clone();
+            uncut.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff };
+            assert_eq!(
+                uncut.validate(),
+                Err(MaterialDescriptorError::InvalidAlphaCutoff),
+                "{cutoff}"
+            );
+        }
         for (sharpness, expected) in [
             (0.5, Ok(Some(MaterialDescriptorError::InvalidTriplanar))),
             (0.0, Err(MaterialDescriptorError::InvalidTriplanar)),
