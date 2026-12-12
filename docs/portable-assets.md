@@ -178,9 +178,11 @@ engine.Graphics.PublishChanges(new(facts, ReadOnlyMemory<ulong>.Empty,
 ```
 
 An attachment belongs to the child's fact: upserting the child without one
-returns it to its parent's root, and `PublishSnapshot` keeps it unchanged. The
-Engine checks the actual admitted rig, reports a missing joint with the
-requested name and object, and changes nothing on rejection. Joint names are exact, case-sensitive authored glTF names, including namespace
+returns it to its parent's root, and `PublishSnapshot` keeps it unchanged. A
+joint the parent's admitted rig does not have (or a parent that is not an
+animated mesh) is kept: the child hangs at its parent's origin until the
+joint is there, and a `CSHARP_JOINT_ATTACHMENT` warning names the joint and
+the object. Joint names are exact, case-sensitive authored glTF names, including namespace
 colons such as `mixamorig:RightHand`;
 unnamed or duplicate source joints are diagnosed by normal glTF admission.
 Arbitrary non-skin node/socket lookup is not implied by the joint API.
@@ -192,5 +194,5 @@ loop. Remove the appearance facts before disposing their appearances/resources;
 normal hierarchy teardown also removes the child when its parent is removed.
 
 `fixtures/csharp-joint-attachments` exercises body/weapon descriptor loading,
-`attachment.pose 0` / `attachment.pose 0.5`, recoverable `attachment.missing`,
+`attachment.pose 0` / `attachment.pose 0.5`, a warned `attachment.missing`,
 and repeated `attachment.reload` through the packaged SDK with either loader.

@@ -617,6 +617,10 @@ impl Renderer {
             }
             RenderDiff::SetParentJoint { handle, joint } => {
                 // The child follows the named joint of its animated parent.
+                // Until the parent's asset has it (a deferred one is still
+                // decoding, or it has none), the child hangs at the parent's
+                // origin; `resolve_attached_joints` takes the joint when the
+                // asset lands.
                 self.node_mut(*handle)?.parent_joint = joint.clone();
                 let parent = self.tables.nodes[handle].parent;
                 let resolved = parent
@@ -624,11 +628,6 @@ impl Renderer {
                     .and_then(|(parent, joint)| self.joint_node(parent, joint));
                 self.node_mut(*handle)?.parent_joint_node = resolved;
                 self.tables.dirty_nodes.insert(*handle);
-                if let (Some(joint), None) = (joint, resolved) {
-                    return Err(format!(
-                        "joint {joint} is not a unique joint of the parent's animated mesh"
-                    ));
-                }
             }
             RenderDiff::ReplaceMeshPayload { handle, payload } => {
                 let mut streams = resources::mesh_streams(payload, resources)?;

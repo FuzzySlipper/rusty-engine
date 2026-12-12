@@ -49,7 +49,7 @@ use render_presentation::{
     PresentationFrameDiff, PresentationOp, PresentationOpMeta,
 };
 use render_projection::{
-    Appearance, AppearanceProjectionError, RuntimeAppearanceCatalog, RuntimeAppearanceFact,
+    Appearance, MissingReference, RuntimeAppearanceCatalog, RuntimeAppearanceFact,
     RuntimeAppearanceProjector, RuntimeLightFact,
 };
 use runtime_diagnostics::RuntimeDiagnosticsSink;
@@ -2414,7 +2414,18 @@ impl RuntimeAppearanceBridge {
         // renderer's fallback. The state is kept even when settlement
         // failed, so its notes are reported with it; a refused projection
         // dropped its own.
-        let missing = self.state.projector.take_missing_references();
+        let (joints, missing): (Vec<_>, Vec<_>) = self
+            .state
+            .projector
+            .take_missing_references()
+            .into_iter()
+            .partition(|missing| matches!(missing, MissingReference::Joint { .. }));
+        // An object following a joint its parent does not have hangs at the
+        // parent's origin.
+        if let Some(joint) = joints.first() {
+            self.request_warnings
+                .warn("CSHARP_JOINT_ATTACHMENT", || joint.to_string());
+        }
         if let (false, Some(sink)) = (missing.is_empty(), self.diagnostics_sink.as_ref()) {
             // One event per call, since a warning is a flushed write.
             let names = missing.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -8405,14 +8416,8 @@ impl RuntimeAppearanceBridge {
             state
                 .projector
                 .change_with_lights(&owned, removals, &light_puts, &light_removals);
-        let frame = projected.map_err(|error| match error {
-            AppearanceProjectionError::JointAttachment { id, joint, problem } => {
-                CsharpEngineServicesError::new(
-                    "CSHARP_JOINT_ATTACHMENT",
-                    format!("object {id} cannot follow joint '{joint}': {problem:?}"),
-                )
-            }
-            error => CsharpEngineServicesError::new("CSHARP_VISUAL_SNAPSHOT", format!("{error:?}")),
+        let frame = projected.map_err(|error| {
+            CsharpEngineServicesError::new("CSHARP_VISUAL_SNAPSHOT", format!("{error:?}"))
         })?;
         // A light whose parent was left out (its fact named a released
         // appearance) waits with it.
@@ -12981,7 +12986,32 @@ pub(super) mod tests {
             unsafe { publish_appearance_changes(context, &request, &mut receipt) },
             ABI_OK
         );
-        let outputs = bridge.staged_ref().unwrap().outputs.len();
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        // A snapshot cannot name joints, so it keeps the attachment.
+        unsafe { bridge.stage_snapshot(facts.as_ptr(), facts.len()) }.unwrap();
+        let mut world = render_presentation::PresentationWorld::default();
+        let mut settle = |bridge: &mut RuntimeAppearanceBridge| {
+            let call = bridge.take_staged_call();
+            for output in &call.outputs {
+                if let RuntimeAppearanceCallOutput::Frame(frame) = output {
+                    world.apply(frame.clone()).unwrap();
+                }
+            }
+            bridge.commit(call);
+            world.snapshot().frame.ops.iter().find_map(|op| match op {
+                RenderDiff::SetParentJoint {
+                    joint: Some(joint), ..
+                } => Some(joint.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(settle(&mut bridge).as_deref(), Some("RightHand"));
+        assert!(sink.snapshot().events.is_empty());
+
+        // A joint the body does not have is kept, with one warning: the child
+        // hangs at the body's origin.
+        bridge.begin_call();
         let missing = [NativeMeshJointAttachment {
             child_object_id: 8,
             joint: text("MissingHand"),
@@ -12989,30 +13019,21 @@ pub(super) mod tests {
         request.attachments = missing.as_ptr();
         assert_eq!(
             unsafe { publish_appearance_changes(context, &request, &mut receipt) },
-            0
+            ABI_OK
         );
-        let message = unsafe {
-            borrowed_utf8(
-                (*receipt.diagnostics).message.bytes,
-                (*receipt.diagnostics).message.len,
-                "diagnostic",
-            )
-        }
-        .unwrap();
-        assert!(message.contains("MissingHand"));
-        assert!(message.contains("MissingJoint"));
-        assert_eq!(bridge.staged_ref().unwrap().outputs.len(), outputs);
-        assert!(bridge.operation_error.is_none());
-        // A snapshot cannot name joints, so it keeps the attachment.
-        unsafe { bridge.stage_snapshot(facts.as_ptr(), facts.len()) }.unwrap();
-        let call = bridge.take_staged_call();
-        let mut world = render_presentation::PresentationWorld::default();
-        for output in call.outputs {
-            if let RuntimeAppearanceCallOutput::Frame(frame) = output {
-                world.apply(frame.clone()).unwrap();
-            }
-        }
-        assert!(world.snapshot().frame.ops.iter().any(|op| matches!(op, RenderDiff::SetParentJoint { joint: Some(joint), .. } if joint == "RightHand")));
+        assert_eq!(settle(&mut bridge).as_deref(), Some("MissingHand"));
+        let warned: Vec<String> = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| format!("{}: {}", event.code(), event.message()))
+            .collect();
+        assert!(
+            warned.len() == 1
+                && warned[0].starts_with("CSHARP_JOINT_ATTACHMENT")
+                && warned[0].contains("MissingHand"),
+            "{warned:?}"
+        );
     }
 
     /// An animated body released while shown, with its GLB released after

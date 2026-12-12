@@ -443,10 +443,6 @@ pub enum PresentationWorldError {
     WrongNodeKind(RenderHandle),
     /// A pose for a view the parts rig does not have.
     UnknownPartsRigView(RenderHandle),
-    InvalidParentJoint {
-        handle: RenderHandle,
-        joint: String,
-    },
     UndefinedStaticMesh(String),
     UndefinedResource(String),
     ReferencedResource(String),
@@ -1471,33 +1467,8 @@ impl PresentationWorld {
     fn apply_operation(&mut self, op: &RenderDiff) -> Result<(), PresentationWorldError> {
         match op {
             RenderDiff::SetParentJoint { handle, joint } => {
-                if let Some(joint) = joint {
-                    let node = self
-                        .retained
-                        .nodes
-                        .get(handle)
-                        .ok_or(PresentationWorldError::UnknownNode(*handle))?;
-                    let parent = node
-                        .parent
-                        .and_then(|parent| self.retained.nodes.get(&parent));
-                    let valid = match parent.map(|parent| &parent.kind) {
-                        Some(NodeKind::AnimatedMesh(instance)) => self
-                            .retained
-                            .animated_meshes
-                            .get(&instance.asset)
-                            .and_then(|asset| asset.rig.as_ref())
-                            .is_some_and(|rig| {
-                                rig.joints.iter().any(|candidate| candidate.id == *joint)
-                            }),
-                        _ => false,
-                    };
-                    if !valid {
-                        return Err(PresentationWorldError::InvalidParentJoint {
-                            handle: *handle,
-                            joint: joint.clone(),
-                        });
-                    }
-                }
+                // A joint its parent does not have hangs the child at the
+                // parent's origin, where every realizer places it.
                 self.node_mut(*handle)?.parent_joint = joint.clone();
             }
             RenderDiff::SetMorphFocus { handle, focus } => {
@@ -3187,7 +3158,7 @@ mod tests {
 mod joint_attachment_tests {
     use super::*;
     #[test]
-    fn joint_relation_survives_baselines_rejects_missing_joint_and_releases_with_parent() {
+    fn joint_relation_survives_baselines_keeps_a_missing_joint_and_releases_with_parent() {
         let body = RenderHandle::new(8654);
         let child = RenderHandle::new(8655);
         let asset = AnimatedMeshAsset {
@@ -3263,16 +3234,14 @@ mod joint_attachment_tests {
             joint: Some("Hand".into()),
         }]);
         assert!(world.apply(repeated.clone()).unwrap().ops.is_empty());
-        let bad = RenderFrameDiff::from_ops(vec![RenderDiff::SetParentJoint {
+        assert_eq!(world.revision(), revision);
+        // A joint the parent does not have is kept: the child hangs at the
+        // parent's origin.
+        let missing = RenderFrameDiff::from_ops(vec![RenderDiff::SetParentJoint {
             handle: child,
             joint: Some("MissingHand".into()),
         }]);
-        assert!(world
-            .apply(bad.clone())
-            .unwrap_err()
-            .to_string()
-            .contains("MissingHand"));
-        assert_eq!(world.revision(), revision);
+        assert!(!world.apply(missing).unwrap().ops.is_empty());
         world
             .apply(RenderFrameDiff::from_ops(vec![
                 RenderDiff::Destroy { handle: body },

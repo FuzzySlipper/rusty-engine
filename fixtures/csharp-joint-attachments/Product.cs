@@ -56,14 +56,15 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Publish(attachment.Joint);
         return Inspect();
     }
+    // A joint the body does not have is kept, with a CSHARP_JOINT_ATTACHMENT
+    // warning: the weapon hangs at the body's origin until a pose publishes
+    // the real joint again.
     [DebugCommand("attachment.missing")]
     public string Missing()
     {
-        try { Publish("MissingHand8647"); throw new InvalidOperationException("Missing joint accepted"); }
-        catch (EngineCallException error) {
-            missing = string.Join(";", error.Diagnostics.ToArray().Select(d => d.Message));
-            if (!missing.Contains("MissingHand8647")) throw;
-        }
+        const string MissingJoint = "MissingHand8647";
+        Publish(MissingJoint);
+        missing = MissingJoint;
         return Inspect();
     }
     [DebugCommand("attachment.reload")]

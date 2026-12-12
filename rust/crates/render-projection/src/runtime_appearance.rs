@@ -678,16 +678,17 @@ impl RuntimeAppearanceProjector {
                         }
                     }
                     if let Some(joint) = next.joint {
-                        validate_joint(
+                        self.missing.extend(missing_joint(
                             id,
                             joint,
                             next.parent,
                             next.parent.and_then(next_appearance),
                             resources,
-                        )?;
+                        ));
                     }
                     if appearance_changed && previous.is_some() {
-                        // Attached children that stay put must still find their joint.
+                        // Attached children that stay put are noted if their
+                        // joint has gone.
                         for key in self.children.get(&id).into_iter().flatten() {
                             let RetainedKey::Object(child) = *key else {
                                 continue;
@@ -696,13 +697,13 @@ impl RuntimeAppearanceProjector {
                                 continue;
                             }
                             if let Some(joint) = objects[&child].joint.as_deref() {
-                                validate_joint(
+                                self.missing.extend(missing_joint(
                                     child,
                                     joint,
                                     Some(id),
                                     Some(next.appearance),
                                     resources,
-                                )?;
+                                ));
                             }
                         }
                     }
@@ -1102,37 +1103,36 @@ fn object_metadata(object_id: u64, appearance: &str) -> RenderMetadata {
     }
 }
 
-fn validate_joint(
+/// Why object `id` cannot follow `joint`, if it cannot: the renderer and
+/// the pose evaluation then hang it at its parent's origin, and take the
+/// joint once the parent's rig has it.
+fn missing_joint(
     id: u64,
     joint: &str,
     parent: Option<u64>,
     parent_appearance: Option<&Appearance>,
     resources: &ResourceSnapshot,
-) -> Result<(), AppearanceProjectionError> {
-    let refuse = |problem| {
-        Err(AppearanceProjectionError::JointAttachment {
-            id,
-            joint: joint.to_owned(),
-            problem,
-        })
-    };
-    if parent.is_none() {
-        return refuse(JointAttachmentProblem::NoParent);
-    }
-    let Some(Appearance::AnimatedMesh { asset, .. }) = parent_appearance else {
-        return refuse(JointAttachmentProblem::ParentNotAnimated);
-    };
-    // Rig joint ids are unique (`AnimationRigSignature::validate`).
-    let found = resources
-        .animated_meshes
-        .get(asset)
-        .and_then(|mesh| mesh.rig.as_ref())
-        .is_some_and(|rig| rig.joints.iter().any(|candidate| candidate.id == joint));
-    if found {
-        Ok(())
+) -> Option<MissingReference> {
+    let problem = if parent.is_none() {
+        JointAttachmentProblem::NoParent
+    } else if let Some(Appearance::AnimatedMesh { asset, .. }) = parent_appearance {
+        let found = resources
+            .animated_meshes
+            .get(asset)
+            .and_then(|mesh| mesh.rig.as_ref())
+            .is_some_and(|rig| rig.joints.iter().any(|candidate| candidate.id == joint));
+        if found {
+            return None;
+        }
+        JointAttachmentProblem::MissingJoint
     } else {
-        refuse(JointAttachmentProblem::MissingJoint)
-    }
+        JointAttachmentProblem::ParentNotAnimated
+    };
+    Some(MissingReference::Joint {
+        object: id,
+        joint: joint.to_owned(),
+        problem,
+    })
 }
 
 fn link<K: Ord, V: Ord>(index: &mut BTreeMap<K, BTreeSet<V>>, key: K, value: V) {
@@ -2125,15 +2125,20 @@ mod tests {
             joint,
             ..child(2, 1)
         };
-        assert!(matches!(
-            projector.apply(&[body, sword(Some("Tail"))], &[]),
-            Err(AppearanceProjectionError::JointAttachment {
-                problem: JointAttachmentProblem::MissingJoint,
-                ..
-            })
-        ));
-        let frame = projector.apply(&[body, sword(Some("Hand"))], &[]).unwrap();
+        // A joint the body does not have is kept and noted: the sword hangs
+        // at the body's origin.
+        let frame = projector.apply(&[body, sword(Some("Tail"))], &[]).unwrap();
         assert_eq!(kinds(&frame), ["create-animated", "create", "joint"]);
+        assert_eq!(
+            projector.take_missing_references(),
+            [MissingReference::Joint {
+                object: 2,
+                joint: "Tail".to_owned(),
+                problem: JointAttachmentProblem::MissingJoint,
+            }]
+        );
+        projector.apply(&[sword(Some("Hand"))], &[]).unwrap();
+        assert!(projector.take_missing_references().is_empty());
 
         let moved_sword = RuntimeAppearanceFact {
             transform: Transform {
@@ -2155,34 +2160,40 @@ mod tests {
         ));
         projector.apply(&[sword(Some("Hand"))], &[]).unwrap();
 
-        // The body cannot change to an appearance without the joint.
+        // The body changes to an appearance without the joint, and the
+        // sword that stays put is noted.
         let cube_body = RuntimeAppearanceFact {
             appearance: CUBE,
             ..fact(1)
         };
+        projector.apply(&[cube_body], &[]).unwrap();
         assert!(matches!(
-            projector.apply(&[cube_body], &[]),
-            Err(AppearanceProjectionError::JointAttachment {
-                id: 2,
+            projector.take_missing_references().as_slice(),
+            [MissingReference::Joint {
+                object: 2,
                 problem: JointAttachmentProblem::ParentNotAnimated,
                 ..
-            })
+            }]
         ));
-        assert!(matches!(
-            projector.apply(
+        projector
+            .apply(
                 &[
                     fact(3),
                     RuntimeAppearanceFact {
                         joint: Some("Hand"),
                         ..child(4, 3)
-                    }
+                    },
                 ],
-                &[]
-            ),
-            Err(AppearanceProjectionError::JointAttachment {
+                &[],
+            )
+            .unwrap();
+        assert!(matches!(
+            projector.take_missing_references().as_slice(),
+            [MissingReference::Joint {
+                object: 4,
                 problem: JointAttachmentProblem::ParentNotAnimated,
                 ..
-            })
+            }]
         ));
     }
 

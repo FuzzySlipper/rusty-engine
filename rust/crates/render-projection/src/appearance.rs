@@ -1114,6 +1114,13 @@ pub enum MissingReference {
     /// An object names an appearance the catalog does not hold: a new
     /// object is left out, and a retained one keeps what it showed.
     Appearance { object: u64, appearance: String },
+    /// An object follows a joint its parent does not have: it hangs at its
+    /// parent's origin until the joint is there.
+    Joint {
+        object: u64,
+        joint: String,
+        problem: JointAttachmentProblem,
+    },
 }
 
 impl MissingReference {
@@ -1124,6 +1131,7 @@ impl MissingReference {
             Self::Material { material, .. } | Self::RemovedMaterial { material } => material,
             Self::Resource { asset, .. } => asset,
             Self::Appearance { appearance, .. } => appearance,
+            Self::Joint { joint, .. } => joint,
         }
     }
 }
@@ -1175,28 +1183,32 @@ impl std::fmt::Display for MissingReference {
                 f,
                 "object {object} names appearance '{appearance}', which the catalog does not hold; a new object is left out and a retained one keeps what it showed"
             ),
+            Self::Joint {
+                object,
+                joint,
+                problem,
+            } => {
+                let parent = match problem {
+                    JointAttachmentProblem::NoParent => "it has no parent",
+                    JointAttachmentProblem::ParentNotAnimated => {
+                        "its parent is not an animated mesh"
+                    }
+                    JointAttachmentProblem::MissingJoint => "its parent's rig has no such joint",
+                };
+                write!(
+                    f,
+                    "object {object} follows joint '{joint}', but {parent}; it hangs at its parent's origin"
+                )
+            }
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppearanceProjectionError {
-    JointAttachment {
-        id: u64,
-        joint: String,
-        problem: JointAttachmentProblem,
-    },
-    MissingParent {
-        id: u64,
-        parent: u64,
-    },
-    ParentCycle {
-        id: u64,
-    },
-    MissingLightParent {
-        id: u64,
-        parent: u64,
-    },
+    MissingParent { id: u64, parent: u64 },
+    ParentCycle { id: u64 },
+    MissingLightParent { id: u64, parent: u64 },
     Handle(HandleAllocationError),
 }
 
