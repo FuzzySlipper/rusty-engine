@@ -2291,7 +2291,9 @@ of the output's size beside the output, 4 bytes a pixel (14.7 MB at
 While an effect is set, each primary view draws into a picture of its own,
 and one full-screen pass runs the effect into the view, timed as
 `image-effect`. `Shader` handle 0 removes the effect, and the views draw
-straight into the target again. A shader that does not compose leaves the
+straight into the target again. Releasing the shader's resource while the
+effect is set removes it too, with a `CSHARP_RENDER_RESOURCE_IN_USE`
+warning. A shader that does not compose leaves the
 effect off, and the renderer's skipped ops name its file and line. A shader may define both
 `shade` and `image_effect`.
 

@@ -131,7 +131,7 @@ impl StagedMoon {
 impl RuntimeCameraViewCall {
     /// Republishes, as they are, the sky background, moons, star field,
     /// decal atlas and image effect that name a caller handle released this
-    /// call. Each
+    /// call; an image effect whose shader was released is turned off. Each
     /// resolves the released texture to none, so the committed sky never
     /// names a texture the Engine let go.
     pub(crate) fn restage_released_textures(&mut self, released: &[u64]) {
@@ -175,9 +175,15 @@ impl RuntimeCameraViewCall {
                 });
             }
         }
-        if let Some(effect) = state.image_effect {
-            let named = names(effect.texture_a.value) || names(effect.texture_b.value);
-            if named && self.image_effect.is_none() {
+        // An effect whose shader was released goes, so no later republish
+        // names that shader; one that only lost a texture is republished.
+        if let Some(effect) = self.state.image_effect {
+            if names(effect.shader.value) {
+                self.state.image_effect = None;
+                self.image_effect = Some(None);
+            } else if (names(effect.texture_a.value) || names(effect.texture_b.value))
+                && self.image_effect.is_none()
+            {
                 self.image_effect = Some(Some(effect));
             }
         }
@@ -555,7 +561,9 @@ impl RuntimeCameraViewBridge {
                 .any(|texture| texture.value == resource)
         });
         let effect = state.image_effect.is_some_and(|effect| {
-            effect.texture_a.value == resource || effect.texture_b.value == resource
+            [effect.shader, effect.texture_a, effect.texture_b]
+                .iter()
+                .any(|used| used.value == resource)
         });
         stars
             || moons

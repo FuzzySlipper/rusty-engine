@@ -2565,6 +2565,60 @@ mod tests {
         assert!(scene.world.snapshot().frame.ops.iter().any(untextured));
     }
 
+    /// An image effect whose shader is released goes with a warning, alone
+    /// or with its texture: a texture released later republishes nothing
+    /// that names the shader, and the renderer lets the texture go (#11599).
+    #[test]
+    fn an_image_effect_goes_with_its_released_shader_and_its_texture_after() {
+        let effect_set = || {
+            let mut scene = ViewTextureScene::new(1);
+            scene.services.begin_call(binding());
+            let shader = scene.open("effect.wgsl");
+            let lut = scene.open("effect-0.png");
+            set_image_effect(&mut scene.services, image_effect_request(shader, lut));
+            scene.finish();
+            scene.published.clear();
+            (scene, shader, lut)
+        };
+        let gone = |scene: &ViewTextureScene| {
+            assert!(scene
+                .published
+                .contains(&render_model::RenderDiff::SetImageEffect { effect: None }));
+            assert!(!scene.world.snapshot().frame.ops.iter().any(|op| matches!(
+                op,
+                render_model::RenderDiff::SetImageEffect { effect: Some(_) }
+            )));
+        };
+
+        // The shader, then the texture.
+        let (mut scene, shader, lut) = effect_set();
+        scene.services.begin_call(binding());
+        release(&mut scene.services, shader);
+        scene.finish();
+        gone(&scene);
+        scene.services.begin_call(binding());
+        release(&mut scene.services, lut);
+        scene.finish();
+        assert!(scene.defined_textures().is_empty());
+
+        // Both in one call.
+        let (mut scene, shader, lut) = effect_set();
+        scene.services.begin_call(binding());
+        release(&mut scene.services, shader);
+        release(&mut scene.services, lut);
+        scene.finish();
+        gone(&scene);
+        assert!(scene.defined_textures().is_empty());
+        let warnings = scene
+            .sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_RENDER_RESOURCE_IN_USE")
+            .count();
+        assert_eq!(warnings, 2, "one for the shader, one for the texture");
+    }
+
     #[test]
     fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_report() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};
