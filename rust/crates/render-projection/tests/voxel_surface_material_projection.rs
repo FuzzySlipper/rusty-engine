@@ -141,7 +141,7 @@ fn unpinned_unpadded_surface_projects_the_resolved_content_hashes() {
     }
     let admitted = AdmittedAssetCatalog::admit(source).unwrap();
     let descriptor = project_catalog_material(&admitted, &id("material/stone")).unwrap();
-    assert_eq!(descriptor.validate(), Ok(()));
+    assert_eq!(descriptor.validate(), Ok(None));
     match descriptor.voxel_surface.unwrap().mapping {
         VoxelSurfaceMappingDescriptor::Atlas {
             atlas_content_hash,
