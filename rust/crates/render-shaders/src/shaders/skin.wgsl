@@ -2,9 +2,9 @@
 // animated instance's skinned primitive blends its vertex's four joints'
 // palette matrices, as the CPU does (`animated.rs`), and writes the posed
 // vertex in place, into the instance's range of an arena buffer that the
-// draws read. One dispatch poses every queued primitive skinned from the
-// same rest data into the same arena buffers, each a job of whole
-// workgroups. A cut's
+// draws read, from its rest data's ranges of other arena buffers. One
+// dispatch poses every queued primitive whose ranges lie in the same arena
+// buffers, each a job of whole workgroups. A cut's
 // piece draws copies of its triangles' vertices after the primitive's own,
 // each skinned by the piece's palette set. A primitive with morph targets
 // moves each vertex by its targets' weighted deltas first.
@@ -25,8 +25,9 @@ struct SkinParams {
 // copy in `table`; flags (1: write the extra stream, 2: skin its tangents,
 // 4: move by morph targets); its first workgroup in the frame; where its
 // vertices' morph ranges start in `skin`; its first weight row in
-// `palettes`.
-const JOB_WORDS: u32 = 11u;
+// `palettes`; its first rest vertex in `source`; its first word in `skin`;
+// its first rest vertex in `source_extra`.
+const JOB_WORDS: u32 = 14u;
 
 // Each joint's matrix, rows 0 to 2 (the fourth is 0, 0, 0, 1); a job's
 // morph target weights, four to a row.
@@ -36,12 +37,13 @@ const JOB_WORDS: u32 = 11u;
 @group(0) @binding(1) var<storage, read> table: array<u32>;
 @group(0) @binding(2) var<uniform> params: SkinParams;
 
-// The primitive at rest in the renderer's vertex layout (12 floats:
-// position, normal, uv, colour).
+// The arena buffers the jobs' rest data are ranges of. At rest in the
+// renderer's vertex layout (12 floats: position, normal, uv, colour).
 @group(1) @binding(0) var<storage, read> source: array<f32>;
 // Per vertex: joints 0 and 1, 2 and 3 (16 bits each), then four weights.
 // With morph targets, after them: per vertex and one more, where its
-// deltas start, each delta four words (its target, then x, y and z).
+// deltas start in `skin`, each delta four words (its target, then x, y and
+// z).
 @group(1) @binding(1) var<storage, read> skin: array<u32>;
 // The extra stream at rest (6 floats: tangent xyz and handedness, uv1).
 @group(1) @binding(2) var<storage, read> source_extra: array<f32>;
@@ -101,9 +103,10 @@ fn cs_skin(
     }
     let first = table[job + 2u] + palette_set * joints * 3u;
     var rows = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    let skin_at = table[job + 12u] + vertex * SKIN_WORDS;
     for (var influence = 0u; influence < 4u; influence += 1u) {
-        let weight = bitcast<f32>(skin[vertex * SKIN_WORDS + 2u + influence]);
-        let packed = skin[vertex * SKIN_WORDS + influence / 2u];
+        let weight = bitcast<f32>(skin[skin_at + 2u + influence]);
+        let packed = skin[skin_at + influence / 2u];
         let joint = (packed >> (16u * (influence % 2u))) & 0xffffu;
         if weight > 0.0 && joint < joints {
             let at = first + joint * 3u;
@@ -112,7 +115,7 @@ fn cs_skin(
             rows[2] += palettes[at + 2u] * weight;
         }
     }
-    let read_at = vertex * VERTEX_FLOATS;
+    let read_at = (table[job + 11u] + vertex) * VERTEX_FLOATS;
     let write_at = (table[job + 4u] + index) * VERTEX_FLOATS;
     var position = vec3<f32>(source[read_at], source[read_at + 1u], source[read_at + 2u]);
     if (flags & 4u) != 0u {
@@ -146,7 +149,7 @@ fn cs_skin(
     if (flags & 1u) == 0u {
         return;
     }
-    let extra_read = vertex * EXTRA_FLOATS;
+    let extra_read = (table[job + 13u] + vertex) * EXTRA_FLOATS;
     let extra_write = (table[job + 5u] + index) * EXTRA_FLOATS;
     var tangent = vec3<f32>(
         source_extra[extra_read],

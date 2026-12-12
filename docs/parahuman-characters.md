@@ -321,24 +321,24 @@ pass medians (`engine.renderer`, two runs each):
 
 | Pass | `Low` | `Medium` |
 | --- | --- | --- |
-| Skinning | 0.56–0.65 ms | 0.64 ms |
-| World | 0.41–0.44 ms | 0.49 ms |
+| Skinning | 0.10–0.15 ms | 0.15 ms |
+| World | 0.41–0.43 ms | 0.49–0.50 ms |
 | Shadows | 0.28 ms | 0.42 ms |
 
-Each body is skinned as one compute dispatch per primitive, about 6 µs
-each here whatever its size, so skinning follows the primitive count more
-than the vertex count. Eyes (iris and sclera) and the two garment shells a
-body usually wears add four primitives to its five (`Low`) or six
-(`Medium`), and 14–15% to its vertices. The same twelve bodies drawn
-without them, in the same scene, cost 0.37–0.43 ms of skinning at `Low`
-and 0.44 ms at `Medium`, 0.37 ms and 0.43–0.47 ms of world pass, and
-0.25 ms and 0.36 ms of shadows. Twelve `Medium` bodies without eyes or garment shells,
-walking, with all eight face weights changing every frame
-(`splat_crowd --morph`), cost the whole frame on an RTX 3080 0.29–0.32 ms
-of GPU time unshadowed and 0.64 ms with a shadowing sun (world 0.33 ms,
-shadows 0.17 ms, skinning 0.11 ms); on the RX 9070 XT, 0.25 ms and
-0.73 ms. Its crowd is one GLB, so its bodies share rest data and each
-primitive is one dispatch for all twelve.
+Every queued primitive of every body is skinned in one compute dispatch:
+the bodies' rest data and posed vertices are ranges of shared arena
+buffers, and the dispatch reads and writes each job at its offsets. A
+dispatch costs about 5 µs here whatever its size, so a dispatch per
+primitive, ten or so per body, would cost these twelve bodies 0.56 ms of
+skinning at `Low` and 0.64 ms at `Medium`. Eyes (iris and sclera) and the
+two garment shells a body usually wears add four primitives to its five
+(`Low`) or six (`Medium`), and 14–15% to its vertices. The same twelve
+bodies drawn without them, in the same scene, cost 0.37 ms of world pass
+at `Low` and 0.43–0.47 ms at `Medium`, and 0.25 ms and 0.36 ms of shadows.
+Twelve `Medium` bodies without eyes or garment shells, instanced from one
+GLB and walking under a shadowing sun (`splat_crowd --lights`), cost on the
+RX 9070 XT 0.20 ms of world pass, 0.13 ms of shadows and 0.02 ms of
+skinning; 48 of them 0.30 ms, 0.44 ms and 0.06 ms.
 
 A face's eight weights, all changed every frame on every body
 (`splat_crowd --morph` with a `Medium` body walking, 1080p, RX 9070 XT),

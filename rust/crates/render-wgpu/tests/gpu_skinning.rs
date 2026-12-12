@@ -107,9 +107,13 @@ fn sample(normalized_time: f32) -> AnimatedMeshPlaybackCommand {
 /// The joint attachment character, running, with a weapon on its right
 /// hand, over a floor in a sun's light.
 fn scene(harness: &mut Harness) {
+    // Another skinned asset defined first, so the body's rest data lies
+    // further into the rest arenas than the start: read from where it lies.
+    let mage = admit(harness, "csharp-cloak-comparison/content/mage.glb");
     let body = admit(harness, "csharp-joint-attachments/content/body.glb");
     let weapon = admit(harness, "csharp-joint-attachments/content/weapon.glb");
     harness.apply(vec![
+        RenderDiff::DefineAnimatedMesh { asset: mage },
         RenderDiff::DefineAnimatedMesh {
             asset: body.clone(),
         },

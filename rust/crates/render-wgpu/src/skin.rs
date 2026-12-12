@@ -11,9 +11,11 @@
 //!
 //! **Where.** Skinned meshes' vertices, extra streams and motion history
 //! are ranges of shared arena buffers, which the pass writes in place and
-//! draws, BLAS builds and the ray pool read at the range's offset. So the
-//! primitives skinned from the same rest data into the same arena buffer
-//! are one dispatch: a dispatch per mesh ran one after another, about 3 µs
+//! draws, BLAS builds and the ray pool read at the range's offset. Their
+//! rest data (vertices, skin words, extra stream) are ranges of arena
+//! buffers too, which the pass reads at a job's offsets. So every queued
+//! primitive whose ranges lie in the same buffers is one dispatch, whatever
+//! asset it is of: a dispatch per mesh ran one after another, about 3 µs
 //! each on RADV and 7 µs on an RTX 3080 however small, and copying a staging
 //! buffer into each mesh's own cost about 2 µs a mesh on the 3080.
 //!
@@ -46,7 +48,7 @@ const ROW_GROUPS: u32 = 65_535;
 /// Words per vertex in the skin stream: two of packed joints, four weights.
 const SKIN_WORDS: usize = 6;
 /// Words per job in the frame's table (`skin.wgsl` `JOB_WORDS`).
-const JOB_WORDS: usize = 11;
+const JOB_WORDS: usize = 14;
 const VERTEX_BYTES: u64 = (VERTEX_FLOATS * 4) as u64;
 const EXTRA_BYTES: u64 = (EXTRA_VERTEX_FLOATS * 4) as u64;
 /// `skin.wgsl` `SkinParams`.
@@ -55,17 +57,18 @@ const PARAMS_BYTES: u64 = 32;
 const CHUNK_BYTES: u64 = 4 << 20;
 const MAX_CHUNK_BYTES: u64 = 64 << 20;
 
-/// A skinned primitive at rest, uploaded once per asset and read by every
-/// instance's dispatch.
+/// A skinned primitive at rest, uploaded once per asset into the rest
+/// arenas and read by every instance's dispatch.
 pub(crate) struct SkinSource {
     /// The primitive in the renderer's vertex layout, its `COLOR_0` colours.
-    pub vertices: wgpu::Buffer,
+    pub vertices: VertexStream,
     /// The same with a splat core's lit colours (`GlbCore::albedo`).
-    pub lit: Option<wgpu::Buffer>,
-    /// Joints and weights (`SKIN_WORDS` per vertex).
-    pub skin: wgpu::Buffer,
+    pub lit: Option<VertexStream>,
+    /// Joints and weights (`SKIN_WORDS` per vertex), then its morph ranges
+    /// and deltas.
+    pub skin: VertexStream,
     /// The extra stream at rest (tangent, uv1), when the primitive draws one.
-    pub extra: Option<wgpu::Buffer>,
+    pub extra: Option<VertexStream>,
     /// Whether the extra stream's tangents are skinned (the primitive has
     /// tangents) rather than the constant +X.
     pub tangents: bool,
@@ -76,8 +79,8 @@ pub(crate) struct SkinSource {
     /// of its joints' placements of it, so it lies within the union of the
     /// grown boxes as the palette places them.
     pub joints: Vec<(Aabb, Vec3)>,
-    /// Where its vertices' morph ranges start in `skin`, and how many morph
-    /// targets its deltas name; none without morph targets.
+    /// Where its vertices' morph ranges start in `skin`'s buffer, and how
+    /// many morph targets its deltas name; none without morph targets.
     pub morphs: Option<(u32, u32)>,
 }
 
@@ -176,20 +179,25 @@ impl Chunk {
     }
 }
 
-/// Buffers that skinned meshes' streams share, so one dispatch writes many
-/// meshes in place: each allocation a whole number of `unit` bytes (one
-/// vertex), so a range's first vertex is an index into its buffer.
+/// Buffers that skinned meshes' streams, or their rest data, share, so one
+/// dispatch reads and writes many meshes in place: each allocation a whole
+/// number of `unit` bytes (one vertex, or one skin word), so a range's
+/// first unit is an index into its buffer.
 struct Arena {
     label: &'static str,
     unit: u64,
+    /// Rest data, written once from the CPU and read by the pass; otherwise
+    /// posed streams, which the pass writes and draws read.
+    rest: bool,
     chunks: Arc<Mutex<Vec<Chunk>>>,
 }
 
 impl Arena {
-    fn new(label: &'static str, unit: u64) -> Self {
+    fn new(label: &'static str, unit: u64, rest: bool) -> Self {
         Self {
             label,
             unit,
+            rest,
             chunks: Arc::default(),
         }
     }
@@ -219,14 +227,19 @@ impl Arena {
                 if bytes < size {
                     return None;
                 }
+                let usage = if self.rest {
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
+                } else {
+                    wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_SRC
+                        | crate::ray_scene::mesh_input(device)
+                };
                 let buffer = crate::gpu::allocating(device, || {
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some(self.label),
                         size: bytes,
-                        usage: wgpu::BufferUsages::VERTEX
-                            | wgpu::BufferUsages::STORAGE
-                            | wgpu::BufferUsages::COPY_SRC
-                            | crate::ray_scene::mesh_input(device),
+                        usage,
                         mapped_at_creation: false,
                     })
                 })
@@ -268,9 +281,9 @@ struct Kernel {
 
 /// A queued primitive: what it is posed from and with, and where it goes.
 struct Job {
-    vertices: wgpu::Buffer,
-    skin: wgpu::Buffer,
-    source_extra: Option<wgpu::Buffer>,
+    vertices: VertexStream,
+    skin: VertexStream,
+    source_extra: Option<VertexStream>,
     own: u32,
     palette_first: u32,
     joints: u32,
@@ -288,14 +301,17 @@ impl Job {
         (self.output.size / VERTEX_BYTES) as u32
     }
 
-    /// What it shares a dispatch with others by: its rest data and the
-    /// arena buffers it writes.
-    fn dispatch_key(&self) -> (&wgpu::Buffer, &wgpu::Buffer, Option<&wgpu::Buffer>) {
-        (
-            &self.vertices,
-            &self.output.buffer,
+    /// What it shares a dispatch with others by: the arena buffers it
+    /// reads (rest vertices, skin words) and writes, and its rest and posed
+    /// extra streams' when it has them.
+    fn dispatch_key(&self) -> [Option<&wgpu::Buffer>; 5] {
+        [
+            Some(&self.vertices.buffer),
+            Some(&self.skin.buffer),
+            Some(&self.output.buffer),
+            self.source_extra.as_ref().map(|extra| &extra.buffer),
             self.output_extra.as_ref().map(|extra| &extra.buffer),
-        )
+        ]
     }
 }
 
@@ -317,6 +333,10 @@ pub(crate) struct Skinning {
     frame: FrameBuffers,
     vertices: Arena,
     extra: Arena,
+    /// Rest vertices (plain and lit), skin words and rest extra streams.
+    rest: Arena,
+    skin: Arena,
+    rest_extra: Arena,
     timer: Option<PassTimer>,
 }
 
@@ -409,8 +429,11 @@ impl Skinning {
             kernel,
             jobs: Vec::new(),
             palettes: Vec::new(),
-            vertices: Arena::new("render-wgpu skinned vertices", VERTEX_BYTES),
-            extra: Arena::new("render-wgpu skinned extra", EXTRA_BYTES),
+            vertices: Arena::new("render-wgpu skinned vertices", VERTEX_BYTES, false),
+            extra: Arena::new("render-wgpu skinned extra", EXTRA_BYTES, false),
+            rest: Arena::new("render-wgpu skin rest", VERTEX_BYTES, true),
+            skin: Arena::new("render-wgpu skin words", 4, true),
+            rest_extra: Arena::new("render-wgpu skin rest extra", EXTRA_BYTES, true),
         }
     }
 
@@ -442,7 +465,6 @@ impl Skinning {
     pub fn source(
         &self,
         gpu: &Gpu,
-        label: &str,
         primitive: &GlbPrimitive,
         rest: &[f32],
         lit: Option<&[f32]>,
@@ -457,8 +479,8 @@ impl Skinning {
             skin.extend(weights.map(f32::to_bits));
         }
         let morphs = primitive.morphs.as_ref().map(|morphs| {
-            let ranges = skin.len() as u32;
-            let deltas = ranges + morphs.starts.len() as u32;
+            let ranges = skin.len();
+            let deltas = (ranges + morphs.starts.len()) as u32;
             skin.extend(morphs.starts.iter().map(|start| deltas + start * 4));
             let mut targets = 0;
             for (target, delta) in &morphs.deltas {
@@ -466,30 +488,45 @@ impl Skinning {
                 skin.push(*target);
                 skin.extend(delta.map(f32::to_bits));
             }
-            (ranges, targets)
+            (ranges, deltas as usize, targets)
         });
-        let boxes = joint_boxes(primitive);
         let device = &gpu.device;
-        let upload = |data: &[u8]| {
-            crate::gpu::buffer_init(
-                device,
-                &wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: data,
-                    usage: wgpu::BufferUsages::STORAGE,
-                },
-            )
+        let skin_range = self.skin.allocate(device, skin.len() as u64)?;
+        // The morph ranges and where their deltas start, as words of the
+        // arena buffer.
+        let first = (skin_range.offset / 4) as u32;
+        let morphs = morphs.map(|(ranges, deltas, targets)| {
+            for start in &mut skin[ranges..deltas] {
+                *start += first;
+            }
+            (first + ranges as u32, targets)
+        });
+        let upload = |arena: &Arena, data: &[f32]| {
+            let range = arena.allocate(device, (data.len() * 4) as u64 / arena.unit)?;
+            gpu.queue
+                .write_buffer(&range.buffer, range.offset, bytemuck::cast_slice(data));
+            Some(range)
         };
-        crate::gpu::allocating(device, || SkinSource {
-            vertices: upload(bytemuck::cast_slice(rest)),
-            lit: lit.map(|lit| upload(bytemuck::cast_slice(lit))),
-            skin: upload(bytemuck::cast_slice(&skin)),
-            extra: extra.map(|extra| upload(bytemuck::cast_slice(extra))),
+        gpu.queue.write_buffer(
+            &skin_range.buffer,
+            skin_range.offset,
+            bytemuck::cast_slice(&skin),
+        );
+        Some(SkinSource {
+            vertices: upload(&self.rest, rest)?,
+            lit: match lit {
+                Some(lit) => Some(upload(&self.rest, lit)?),
+                None => None,
+            },
+            skin: skin_range,
+            extra: match extra {
+                Some(extra) => Some(upload(&self.rest_extra, extra)?),
+                None => None,
+            },
             tangents: primitive.tangents.is_some(),
-            joints: boxes,
+            joints: joint_boxes(primitive),
             morphs,
         })
-        .ok()
     }
 
     /// Queue `vertices` (and `extra`, when given) of a skinned primitive,
@@ -554,8 +591,8 @@ impl Skinning {
         });
     }
 
-    /// Pose every queued primitive in place: one dispatch per rest data
-    /// and arena buffers they share, all in one pass, submitted at once.
+    /// Pose every queued primitive in place: one dispatch per arena buffers
+    /// they share, all in one pass, submitted at once.
     pub fn flush(&mut self, gpu: &Gpu) {
         let Some(kernel) = &self.kernel else {
             return;
@@ -609,6 +646,11 @@ impl Skinning {
                 first_workgroup,
                 ranges,
                 weights,
+                (job.vertices.offset / VERTEX_BYTES) as u32,
+                (job.skin.offset / 4) as u32,
+                job.source_extra
+                    .as_ref()
+                    .map_or(0, |extra| (extra.offset / EXTRA_BYTES) as u32),
             ]);
         }
         // Each job's first copy, after the jobs and the workgroups' jobs.
@@ -699,9 +741,14 @@ impl Skinning {
                     label: Some("render-wgpu skin source"),
                     layout: &kernel.source_layout,
                     entries: &[
-                        entry(0, &job.vertices),
-                        entry(1, &job.skin),
-                        entry(2, job.source_extra.as_ref().unwrap_or(&kernel.empty)),
+                        entry(0, &job.vertices.buffer),
+                        entry(1, &job.skin.buffer),
+                        entry(
+                            2,
+                            job.source_extra
+                                .as_ref()
+                                .map_or(&kernel.empty, |extra| &extra.buffer),
+                        ),
                         entry(3, &job.output.buffer),
                         entry(
                             4,

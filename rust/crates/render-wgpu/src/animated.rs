@@ -632,7 +632,6 @@ impl Renderer {
                 // Without room, the primitive is skinned on the CPU.
                 if let Some(source) = self.skinning.source(
                     &self.gpu,
-                    &format!("{label} skin {mesh_index}/{primitive_index}"),
                     primitive,
                     &at_rest(primitive.colors.as_deref()),
                     lit.as_deref(),
