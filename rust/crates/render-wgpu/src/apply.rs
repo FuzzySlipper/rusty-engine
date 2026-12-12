@@ -1432,7 +1432,8 @@ impl Renderer {
             };
             let displacement = descriptor
                 .and_then(|descriptor| descriptor.shader.as_ref())
-                .map_or(0.0, |shader| shader.displacement_bound);
+                // A negative bound would shrink the culling box; it grows none.
+                .map_or(0.0, |shader| shader.displacement_bound.max(0.0));
             let class = PartClass {
                 blend: row.color[3] < 1.0 || descriptor.is_some_and(blends),
                 // An impostor card casts no shadow: its copies cast at the
@@ -2868,7 +2869,9 @@ impl MaterialParams {
             .filter(|_| voxel_surface.is_none())
             .map(|transform| UvTransform::of(transform.offset, 0.0, transform.scale));
         Self {
-            roughness: descriptor.roughness,
+            // The raster shading clamps roughness; the ray-traced rows take
+            // it as given, and outside 0 to 1 their lobe weights go negative.
+            roughness: descriptor.roughness.clamp(0.0, 1.0),
             alpha_cutoff: cutoff,
             unlit: descriptor.unlit,
             flat_shading: descriptor.flat_shading,
@@ -2877,8 +2880,8 @@ impl MaterialParams {
             screen_reflection: descriptor.screen_reflection,
             wind: descriptor.wind,
             water: descriptor.water.clone(),
-            // Metalness above 1 would turn the diffuse term negative.
-            metalness: descriptor.metalness.min(1.0),
+            // Metalness outside 0 to 1 would turn a lobe's weight negative.
+            metalness: descriptor.metalness.clamp(0.0, 1.0),
             voxel_surface,
             triplanar: descriptor.triplanar.map(|triplanar| triplanar.sharpness),
             stochastic_tiling: descriptor

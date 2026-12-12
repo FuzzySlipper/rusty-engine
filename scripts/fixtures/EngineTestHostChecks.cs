@@ -144,9 +144,11 @@ internal static class EngineTestHostChecks
                 Vector3.Zero, 0, false, MaterialAlphaMode.Opaque, .5f, 0, normalMap, 1);
             using Material material = engine.Graphics.CreateMaterial(Mapped(data));
             ExpectRefusal(() => engine.Graphics.CreateMaterial(Mapped(colour)), "CSHARP_MATERIAL_NORMAL_MAP");
-            // Triplanar planes blend at a sharpness of 1 or more.
+            // Triplanar planes blend at a sharpness of 1 or more; a softer one is drawn as given, and a
+            // negative one, a power of a weight that can be 0, is refused.
             using Material triplanar = engine.Graphics.CreateMaterial(Mapped(data) with { TriplanarSharpness = 4 });
-            ExpectRefusal(() => engine.Graphics.CreateMaterial(Mapped(data) with { TriplanarSharpness = .5f }), "CSHARP_MATERIAL");
+            using Material soft = engine.Graphics.CreateMaterial(Mapped(data) with { TriplanarSharpness = .5f });
+            ExpectRefusal(() => engine.Graphics.CreateMaterial(Mapped(data) with { TriplanarSharpness = -1 }), "CSHARP_MATERIAL");
         });
 
         host.Call(engine =>

@@ -1613,6 +1613,8 @@ struct BuiltMaterial {
     textures: Vec<TextureDescriptor>,
     shader: Option<render_model::ShaderDescriptor>,
     held: BTreeSet<u64>,
+    /// What the request asked for outside its range, drawn as given.
+    perceived: Option<String>,
 }
 
 /// A sprite appearance create that every refusal has passed, ready to
@@ -4098,7 +4100,7 @@ impl RuntimeAppearanceBridge {
     ) -> Result<BuiltMaterial, CsharpEngineServicesError> {
         let state = &self.staged_ref()?.state;
         let resources = &state.render_resources;
-        let descriptor =
+        let (descriptor, perceived) =
             material_descriptor(runtime_material_id(state.next_material), request, resources)?;
         let textures = texture_descriptors_for_material(&descriptor, resources)?;
         let shader = material_shader(resources, request.shader)?.map(|(_, shader)| shader);
@@ -4107,10 +4109,15 @@ impl RuntimeAppearanceBridge {
             textures,
             shader,
             held: material_request_resources(&request),
+            perceived,
         })
     }
 
     fn install_material(&mut self, built: BuiltMaterial) -> NativeMaterialHandle {
+        if let Some(perceived) = &built.perceived {
+            self.request_warnings
+                .warn("CSHARP_MATERIAL", || perceived.clone());
+        }
         let staged = self
             .staged
             .as_mut()
@@ -4243,7 +4250,7 @@ impl RuntimeAppearanceBridge {
             ),
             None => None,
         };
-        material.validate().map_err(|error| {
+        let perceived = material.validate().map_err(|error| {
             CsharpEngineServicesError::new(
                 "CSHARP_AUTHORED_MATERIAL",
                 format!("projected authored material is invalid: {error:?}"),
@@ -4272,6 +4279,11 @@ impl RuntimeAppearanceBridge {
                     .chain(material_water_resources(request.water)),
             ),
         );
+        if let Some(perceived) = perceived {
+            self.request_warnings.warn("CSHARP_AUTHORED_MATERIAL", || {
+                format!("authored material is drawn as given: {perceived:?}")
+            });
+        }
         Ok(NativeMaterialHandle { value: handle })
     }
 
@@ -4310,9 +4322,6 @@ impl RuntimeAppearanceBridge {
                 "terrain layer materials",
             )
         }?;
-        if !(1..=render_model::MAX_MATERIAL_TERRAIN_LAYERS).contains(&handles.len()) {
-            return Err(invalid("name 1 to 31 layer materials"));
-        }
         let layers = handles
             .iter()
             .map(|handle| {
@@ -4343,9 +4352,9 @@ impl RuntimeAppearanceBridge {
             layers,
             contrast: request.contrast,
         });
-        material.validate().map_err(|error| {
+        let perceived = material.validate().map_err(|error| {
             invalid(&format!(
-                "the terrain layer material is invalid ({error:?}): the contrast must be finite and 1 or more"
+                "the terrain layer material is invalid ({error:?}): the contrast must be finite and above 0"
             ))
         })?;
         staged.state.next_material = next_material;
@@ -4357,6 +4366,14 @@ impl RuntimeAppearanceBridge {
             .push(material.clone());
         staged.state.materials.insert(handle, material.id);
         staged.state.set_held(Holder::Material, handle, resources);
+        if let Some(perceived) = perceived {
+            self.request_warnings
+                .warn("CSHARP_TERRAIN_LAYER_MATERIAL", || {
+                    format!(
+                        "terrain layer material is drawn as given ({perceived:?}): 1 to 31 layers and a contrast of 1 or more are the range"
+                    )
+                });
+        }
         Ok(NativeMaterialHandle { value: handle })
     }
 
@@ -4376,7 +4393,7 @@ impl RuntimeAppearanceBridge {
                     "material handle is not live",
                 )
             })?;
-        let descriptor = material_descriptor(
+        let (descriptor, perceived) = material_descriptor(
             id.clone(),
             request.replacement,
             &staged.state.render_resources,
@@ -4404,6 +4421,9 @@ impl RuntimeAppearanceBridge {
             request.material.value,
             material_request_resources(&request.replacement),
         );
+        if let Some(perceived) = perceived {
+            self.request_warnings.warn("CSHARP_MATERIAL", || perceived);
+        }
         Ok(())
     }
 
@@ -4686,6 +4706,7 @@ impl RuntimeAppearanceBridge {
                 )
             })?;
         let mut parameters = BTreeMap::new();
+        let mut perceived = false;
         for factor in factors {
             let slot = u16::try_from(factor.material_slot).map_err(|_| {
                 CsharpEngineServicesError::new(
@@ -4693,22 +4714,29 @@ impl RuntimeAppearanceBridge {
                     "mesh material slot exceeded u16",
                 )
             })?;
-            let value = mesh_material_parameters(factor, "CSHARP_STATIC_MESH_FACTORS")?;
+            let value =
+                mesh_material_parameters(factor, "CSHARP_STATIC_MESH_FACTORS", &mut perceived)?;
             parameters.insert(slot, value);
         }
         match staged.state.projector.appearance_mut(&identity) {
             Some(Appearance::StaticMesh {
                 material_parameters: current,
                 ..
-            }) => {
-                *current = parameters;
-                Ok(())
+            }) => *current = parameters,
+            _ => {
+                return Err(CsharpEngineServicesError::new(
+                    "CSHARP_STATIC_MESH_APPEARANCE",
+                    "material factors require a live static mesh appearance",
+                ))
             }
-            _ => Err(CsharpEngineServicesError::new(
-                "CSHARP_STATIC_MESH_APPEARANCE",
-                "material factors require a live static mesh appearance",
-            )),
         }
+        if perceived {
+            self.request_warnings
+                .warn("CSHARP_STATIC_MESH_FACTORS", || {
+                    MESH_FACTORS_PERCEIVED.to_owned()
+                });
+        }
+        Ok(())
     }
 
     fn set_mesh_inspection(
@@ -4839,6 +4867,7 @@ impl RuntimeAppearanceBridge {
         let (identity, embedded_slots) =
             animated_appearance_slots(staged, request.appearance, "material factors")?;
         let mut parameters = BTreeMap::new();
+        let mut perceived = false;
         for factor in factors {
             let slot = u16::try_from(factor.material_slot)
                 .ok()
@@ -4849,22 +4878,29 @@ impl RuntimeAppearanceBridge {
                         "animated mesh material factors name an unbound embedded slot",
                     )
                 })?;
-            let value = mesh_material_parameters(factor, "CSHARP_ANIMATED_MESH_FACTORS")?;
+            let value =
+                mesh_material_parameters(factor, "CSHARP_ANIMATED_MESH_FACTORS", &mut perceived)?;
             parameters.insert(slot, value);
         }
         match staged.state.projector.appearance_mut(&identity) {
             Some(Appearance::AnimatedMesh {
                 material_parameters: current,
                 ..
-            }) => {
-                *current = parameters;
-                Ok(())
+            }) => *current = parameters,
+            _ => {
+                return Err(CsharpEngineServicesError::new(
+                    "CSHARP_ANIMATED_MESH_APPEARANCE",
+                    "material factors require a live animated mesh appearance",
+                ))
             }
-            _ => Err(CsharpEngineServicesError::new(
-                "CSHARP_ANIMATED_MESH_APPEARANCE",
-                "material factors require a live animated mesh appearance",
-            )),
         }
+        if perceived {
+            self.request_warnings
+                .warn("CSHARP_ANIMATED_MESH_FACTORS", || {
+                    MESH_FACTORS_PERCEIVED.to_owned()
+                });
+        }
+        Ok(())
     }
 
     fn create_primitive(
@@ -4882,13 +4918,16 @@ impl RuntimeAppearanceBridge {
                 b: [0.0, 1.0, 0.0],
             },
         };
-        self.allocate_appearance(Appearance::Primitive {
+        let (color, perceived) = product_color(request.color, "CSHARP_PRIMITIVE_COLOR")?;
+        let appearance = self.allocate_appearance(Appearance::Primitive {
             geometry,
             material: Material {
-                color: product_color(request.color, "CSHARP_PRIMITIVE_COLOR")?,
+                color,
                 wireframe: request.wireframe,
             },
-        })
+        })?;
+        self.warn_product_color("CSHARP_PRIMITIVE_COLOR", color, perceived);
+        Ok(appearance)
     }
 
     fn create_mesh_appearance(
@@ -4978,7 +5017,7 @@ impl RuntimeAppearanceBridge {
             });
             slots.insert(material_slot, ());
         }
-        product_color(request.color, "CSHARP_STATIC_MESH_COLOR")?;
+        let (color, perceived) = product_color(request.color, "CSHARP_STATIC_MESH_COLOR")?;
         let handle = self.staged_mut()?.state.next_appearance;
         let mesh_id = format!("mesh/native-{handle}");
         let mut material_slots = Vec::with_capacity(slots.len());
@@ -5106,6 +5145,7 @@ impl RuntimeAppearanceBridge {
             deformed: None,
         })?;
         self.set_appearance_resources(appearance.value, [request.resource.value])?;
+        self.warn_product_color("CSHARP_STATIC_MESH_COLOR", color, perceived);
         Ok(appearance)
     }
 
@@ -5200,7 +5240,7 @@ impl RuntimeAppearanceBridge {
         // payload is the packed resource's, read when the content was
         // imported; a group whose slot names no material draws with the lit
         // fallback.
-        product_color(color, "CSHARP_STATIC_MESH_COLOR")?;
+        let (shown, perceived) = product_color(color, "CSHARP_STATIC_MESH_COLOR")?;
         let handle = self.staged_mut()?.state.next_appearance;
         let mesh_id = format!("mesh/native-{handle}");
         let mut material_slots = Vec::with_capacity(source_material_slots.len());
@@ -5238,6 +5278,7 @@ impl RuntimeAppearanceBridge {
             deformed: None,
         })?;
         self.set_appearance_resources(appearance.value, [resource])?;
+        self.warn_product_color("CSHARP_STATIC_MESH_COLOR", shown, perceived);
         Ok(appearance)
     }
 
@@ -10670,18 +10711,33 @@ fn native_color(value: NativeColor) -> [f32; 4] {
 /// A product colour for a primitive or a mesh's own materials
 /// (`render_model::valid_color`). Admitted here; the projection retains it
 /// as it is.
+/// A product colour: a non-finite channel is refused, as it persists in
+/// temporal history and auto exposure; a negative channel or an alpha over
+/// 1 is drawn as given, returned with whether to warn of it.
 fn product_color(
     value: NativeColor,
     code: &'static str,
-) -> Result<[f32; 4], CsharpEngineServicesError> {
+) -> Result<([f32; 4], bool), CsharpEngineServicesError> {
     let color = native_color(value);
-    if !render_model::valid_color(color) {
+    if !color.iter().all(|channel| channel.is_finite()) {
         return Err(CsharpEngineServicesError::new(
             code,
-            "colour channels must be finite and non-negative, and alpha within 0 to 1",
+            "colour channels must be finite",
         ));
     }
-    Ok(color)
+    Ok((color, !render_model::valid_color(color)))
+}
+
+impl RuntimeAppearanceBridge {
+    /// Warns, once a request that took it is applied, of a product colour
+    /// drawn as given.
+    fn warn_product_color(&mut self, code: &'static str, color: [f32; 4], perceived: bool) {
+        if perceived {
+            self.request_warnings.warn(code, || {
+                format!("colour {color:?} is drawn as given: channels are not negative and alpha is 0 to 1")
+            });
+        }
+    }
 }
 
 fn native_ghost_plate_placement(
@@ -11258,11 +11314,13 @@ pub(crate) fn warn_released_in_use(
     }
 }
 
+/// A product material, with what it asked for outside its range: drawn as
+/// given, for the caller to warn of.
 fn material_descriptor(
     id: String,
     request: NativeMaterialRequest,
     resources: &RenderResourceRegistry,
-) -> Result<RenderMaterialDescriptor, CsharpEngineServicesError> {
+) -> Result<(RenderMaterialDescriptor, Option<String>), CsharpEngineServicesError> {
     let texture = if request.texture.value == 0 {
         None
     } else {
@@ -11286,12 +11344,7 @@ fn material_descriptor(
         "a material's emission map must be an admitted texture resource",
     )?
     .map(|texture| render_model::MaterialEmissionMapDescriptor { texture });
-    if request.occlusion_map.value != 0 && request.orm_map.value != 0 {
-        return Err(CsharpEngineServicesError::new(
-            "CSHARP_MATERIAL_OCCLUSION_MAP",
-            "a material takes an occlusion map or an ORM map, not both",
-        ));
-    }
+    let both_occlusion_maps = request.occlusion_map.value != 0 && request.orm_map.value != 0;
     let occlusion_strength = if request.occlusion_strength == 0.0 {
         1.0
     } else {
@@ -11371,10 +11424,18 @@ fn material_descriptor(
         triplanar: triplanar_descriptor(request.triplanar_sharpness),
         shader: material_shader(resources, request.shader)?.map(|(shader, _)| shader),
     };
-    descriptor.validate().map_err(|error| {
+    let perceived = descriptor.validate().map_err(|error| {
         CsharpEngineServicesError::new("CSHARP_MATERIAL", format!("material is invalid: {error:?}"))
     })?;
-    Ok(descriptor)
+    let perceived = perceived
+        .map(|error| format!("material is drawn as given: {error:?}"))
+        .or_else(|| {
+            both_occlusion_maps.then(|| {
+                "a material takes an occlusion map or an ORM map; it draws with the occlusion map"
+                    .to_owned()
+            })
+        });
+    Ok((descriptor, perceived))
 }
 
 /// The water surface a request asks for: none at depth scale 0. Its foam
@@ -11632,6 +11693,7 @@ fn triplanar_descriptor(sharpness: f32) -> Option<render_model::MaterialTriplana
 fn mesh_material_parameters(
     factor: &NativeMeshMaterialFactors,
     code: &'static str,
+    perceived: &mut bool,
 ) -> Result<MaterialInstanceParameters, CsharpEngineServicesError> {
     let base = factor.base_color;
     let tint = factor.texture_tint;
@@ -11652,14 +11714,20 @@ fn mesh_material_parameters(
                 intensity: factor.emissive_strength,
             }),
     };
-    value.validate().map_err(|_| {
-        CsharpEngineServicesError::new(
-            code,
-            "base colour, texture tint and emissive factor channels are finite and not negative, alphas are 0 to 1, and emissive strength is finite and not negative",
-        )
-    })?;
+    *perceived |= value
+        .validate()
+        .map_err(|_| {
+            CsharpEngineServicesError::new(
+                code,
+                "base colour, texture tint, emissive factor and emissive strength are finite",
+            )
+        })?
+        .is_some();
     Ok(value)
 }
+
+/// What a product's mesh material factors outside their range are told.
+const MESH_FACTORS_PERCEIVED: &str = "mesh material factors are drawn as given: channels and emissive strength are not negative, and alphas are 0 to 1";
 
 fn texture_descriptors_for_material(
     material: &RenderMaterialDescriptor,
@@ -13254,7 +13322,8 @@ pub(super) mod tests {
             request(false, none, none),
             resources,
         )
-        .unwrap();
+        .unwrap()
+        .0;
         assert!(!plain.unlit && plain.emission_map.is_none() && plain.occlusion_map.is_none());
 
         let mapped = material_descriptor(
@@ -13262,7 +13331,8 @@ pub(super) mod tests {
             request(true, colour.handle, data.handle),
             resources,
         )
-        .unwrap();
+        .unwrap()
+        .0;
         assert!(mapped.unlit);
         let emission = mapped.emission_map.as_ref().expect("emission map");
         let occlusion = mapped.occlusion_map.as_ref().expect("occlusion map");
@@ -13318,17 +13388,21 @@ pub(super) mod tests {
                 screen_reflection: 0.0,
                 ..request(false, none, occlusion_map)
             };
-        let packed =
-            material_descriptor("material/orm".to_owned(), orm(none, 0.5), resources).unwrap();
+        let packed = material_descriptor("material/orm".to_owned(), orm(none, 0.5), resources)
+            .unwrap()
+            .0;
         let map = packed.occlusion_map.as_ref().expect("orm map");
         assert!(map.roughness_metalness && map.strength == 0.5 && map.texture.ends_with("-linear"));
-        let full =
-            material_descriptor("material/orm-full".to_owned(), orm(none, 0.0), resources).unwrap();
+        let full = material_descriptor("material/orm-full".to_owned(), orm(none, 0.0), resources)
+            .unwrap()
+            .0;
         assert_eq!(full.occlusion_map.as_ref().unwrap().strength, 1.0);
-        let refused =
+        // Both maps draw with the occlusion map, with a warning.
+        let (both, perceived) =
             material_descriptor("material/both".to_owned(), orm(data.handle, 1.0), resources)
-                .unwrap_err();
-        assert_eq!(refused.code(), "CSHARP_MATERIAL_OCCLUSION_MAP");
+                .unwrap();
+        assert!(!both.occlusion_map.as_ref().unwrap().roughness_metalness);
+        assert!(perceived.is_some());
         let refused = material_descriptor(
             "material/orm-colour".to_owned(),
             NativeMaterialRequest {
@@ -15089,7 +15163,8 @@ pub(super) mod tests {
         };
         let resources = RenderResourceRegistry::default();
         let descriptor = material_descriptor("material/metal".to_owned(), metal, &resources)
-            .expect("metal material");
+            .expect("metal material")
+            .0;
         assert_eq!(descriptor.metalness, 1.0);
         assert!(
             !descriptor.keep_dry,
@@ -15104,7 +15179,8 @@ pub(super) mod tests {
             },
             &resources,
         )
-        .expect("dry material");
+        .expect("dry material")
+        .0;
         assert!(dry.keep_dry, "KeepDry reaches the descriptor");
         assert!(
             dry.sinks_under_snow && !descriptor.sinks_under_snow,
@@ -15118,7 +15194,8 @@ pub(super) mod tests {
             },
             &resources,
         )
-        .expect("glossy material");
+        .expect("glossy material")
+        .0;
         assert!(
             glossy.screen_reflection == 0.3 && descriptor.screen_reflection == 0.0,
             "ScreenReflection reaches the descriptor"
@@ -15140,16 +15217,31 @@ pub(super) mod tests {
             },
             &resources,
         )
-        .expect("bright metal");
+        .expect("bright metal")
+        .0;
         assert_eq!(over.metalness, 1.5);
         assert_eq!(over.texture_tint, [1.5, 2.0, 0.5, 1.0]);
+        // An alpha over 1 is drawn as given, with a warning.
+        let (_, perceived) = material_descriptor(
+            "material/over-alpha".to_owned(),
+            NativeMaterialRequest {
+                texture_tint: NativeColor { a: 1.5, ..hdr },
+                ..metal
+            },
+            &resources,
+        )
+        .expect("an alpha over 1");
+        assert!(perceived.is_some());
         for refused in [
             NativeMaterialRequest {
                 metalness: f32::NAN,
                 ..metal
             },
             NativeMaterialRequest {
-                texture_tint: NativeColor { a: 1.5, ..hdr },
+                texture_tint: NativeColor {
+                    a: f32::INFINITY,
+                    ..hdr
+                },
                 ..metal
             },
         ] {
@@ -15202,7 +15294,8 @@ pub(super) mod tests {
         };
         let resources = RenderResourceRegistry::default();
         let descriptor = material_descriptor("material/plain".to_owned(), plain, &resources)
-            .expect("plain material");
+            .expect("plain material")
+            .0;
         assert_eq!(
             descriptor.texture_transform, None,
             "a zero scale repeats once"
@@ -15218,7 +15311,8 @@ pub(super) mod tests {
             ..plain
         };
         let descriptor = material_descriptor("material/floor".to_owned(), floor, &resources)
-            .expect("floor material");
+            .expect("floor material")
+            .0;
         assert_eq!(
             descriptor.texture_transform,
             Some(render_model::MaterialTextureTransformDescriptor {
@@ -15230,10 +15324,23 @@ pub(super) mod tests {
             descriptor.stochastic_tiling,
             Some(render_model::MaterialStochasticTilingDescriptor { contrast: 6.0 })
         );
-        let error = material_descriptor(
+        // A contrast under 1 is drawn as given; a negative one would raise a
+        // zero weight to a negative power.
+        let (soft, perceived) = material_descriptor(
             "material/soft".to_owned(),
             NativeMaterialRequest {
                 stochastic_tiling: 0.5,
+                ..floor
+            },
+            &resources,
+        )
+        .expect("a soft contrast");
+        assert_eq!(soft.stochastic_tiling.unwrap().contrast, 0.5);
+        assert!(perceived.is_some());
+        let error = material_descriptor(
+            "material/negative".to_owned(),
+            NativeMaterialRequest {
+                stochastic_tiling: -1.0,
                 ..floor
             },
             &resources,
@@ -15379,7 +15486,9 @@ pub(super) mod tests {
                 .unwrap_err();
         assert_eq!(refused.code(), "CSHARP_MATERIAL_NORMAL_MAP");
         let descriptor =
-            material_descriptor("material/b".to_owned(), request(data.handle), resources).unwrap();
+            material_descriptor("material/b".to_owned(), request(data.handle), resources)
+                .unwrap()
+                .0;
         let map = descriptor.normal_map.as_ref().expect("normal map");
         assert_eq!(map.scale, 0.5);
         let textures = texture_descriptors_for_material(&descriptor, resources).unwrap();
@@ -15483,8 +15592,11 @@ fn shade(surface: Surface) -> vec4<f32> {
             translucent_shadow: false,
             screen_reflection: 0.0,
         };
-        // A bound that grows no box is not one.
-        for bound in [-1.0, f32::NAN, f32::INFINITY] {
+        // A non-finite bound grows no box; a negative one is drawn as 0.
+        let negative = bridge
+            .create_material(request(-1.0))
+            .expect("a negative bound");
+        for bound in [f32::NAN, f32::INFINITY] {
             assert_eq!(
                 bridge.create_material(request(bound)).unwrap_err().code(),
                 "CSHARP_MATERIAL"
@@ -15521,6 +15633,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             1
         );
         bridge.destroy_material(material).unwrap();
+        bridge.destroy_material(negative).unwrap();
         let call = bridge.take_staged_call();
         assert!(call.state.projector.resources().shaders.is_empty());
     }
@@ -16672,7 +16785,10 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert_eq!(primitive.unwrap_err().code(), "CSHARP_PRIMITIVE_COLOR");
         let mesh =
             bridge.create_static_mesh_from_content(&NativeStaticMeshContentAppearanceRequest {
-                color: NativeColor { r: -1.0, ..invalid },
+                color: NativeColor {
+                    r: f32::INFINITY,
+                    ..invalid
+                },
                 ..mesh_content_request()
             });
         assert_eq!(mesh.unwrap_err().code(), "CSHARP_STATIC_MESH_COLOR");

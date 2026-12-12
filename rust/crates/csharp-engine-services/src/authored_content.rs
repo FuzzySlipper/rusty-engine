@@ -3584,16 +3584,21 @@ mod tests {
             };
             (status, material)
         };
+        // A dead layer handle and a contrast at or below 0 or NaN are
+        // refused; a layer count outside 1 to 31 or a contrast under 1 is
+        // drawn as given (render-model's material tests).
         for (layers, contrast) in [
-            (Vec::new(), 1.0),
-            (vec![handles[1]; 32], 1.0),
-            (vec![handles[1]], 0.5),
+            (vec![handles[1]], -1.0),
+            (vec![handles[1]], 0.0),
+            (vec![handles[1]], f32::NAN),
             (vec![NativeMaterialHandle { value: 999 }], 1.0),
         ] {
             assert_eq!(layered(&layers, contrast).0, 0, "{layers:?} {contrast}");
         }
         let (status, _) = layered(&[handles[1]], 4.0);
         assert_eq!(status, ABI_OK);
+        let (status, _) = layered(&[handles[1]], 0.5);
+        assert_eq!(status, ABI_OK, "a soft contrast is drawn");
         assert_eq!(
             unsafe {
                 crate::appearance::publish_appearance_snapshot(
@@ -3630,7 +3635,7 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!((textures.len(), materials.len()), (3, 3));
+        assert_eq!((textures.len(), materials.len()), (3, 4));
         let layers = materials
             .iter()
             .find_map(|material| material.terrain_layers.as_ref())

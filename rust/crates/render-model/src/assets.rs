@@ -155,81 +155,69 @@ pub struct VoxelSurfaceDescriptor {
 }
 
 impl VoxelSurfaceDescriptor {
-    pub fn validate(&self) -> Result<(), VoxelSurfaceDescriptorError> {
-        if self.schema_version != 1 {
-            return Err(VoxelSurfaceDescriptorError::InvalidSchemaVersion);
-        }
+    /// Checks a voxel surface's values. Its identities, schema and
+    /// provenance are the Engine's or the catalog's, taken as written.
+    /// Refused: a non-finite cutoff, tile scale or tile origin, which the
+    /// shader divides and offsets texture space by. Perceived, drawn as
+    /// given: a wrap the mapping does not use, an atlas region the shader
+    /// samples as written, a cutoff outside 0 to 1, a tile scale outside
+    /// 1/256 to 4096 cells and an origin past 2^24 cells.
+    pub fn validate(
+        &self,
+    ) -> Result<Option<VoxelSurfaceDescriptorError>, VoxelSurfaceDescriptorError> {
+        let mut perceived = None;
+        // A cutoff is only compared with alpha: a NaN one discards nothing.
         if let VoxelSurfaceAlphaModeDescriptor::Mask { cutoff } = self.alpha_mode {
-            if !cutoff.is_finite() || !(0.0..=1.0).contains(&cutoff) {
-                return Err(VoxelSurfaceDescriptorError::InvalidAlphaCutoff);
+            if !(0.0..=1.0).contains(&cutoff) {
+                perceived.get_or_insert(VoxelSurfaceDescriptorError::InvalidAlphaCutoff);
             }
         }
-        let (texture, texture_version, texture_hash, scale, origin) = match &self.mapping {
+        let (scale, origin) = match &self.mapping {
             VoxelSurfaceMappingDescriptor::Repeat {
-                texture,
-                texture_version,
-                texture_content_hash,
                 tile_scale_cells,
                 tile_origin_cells,
+                ..
             } => {
                 if self.wrap != TextureWrap::Repeat {
-                    return Err(VoxelSurfaceDescriptorError::InvalidWrap);
+                    perceived.get_or_insert(VoxelSurfaceDescriptorError::InvalidWrap);
                 }
-                (
-                    texture,
-                    *texture_version,
-                    texture_content_hash,
-                    tile_scale_cells,
-                    tile_origin_cells,
-                )
+                (tile_scale_cells, tile_origin_cells)
             }
             VoxelSurfaceMappingDescriptor::Atlas {
-                atlas,
-                atlas_version,
-                atlas_content_hash,
-                texture,
-                texture_version,
-                texture_content_hash,
                 region,
                 tile_scale_cells,
                 tile_origin_cells,
+                ..
             } => {
-                validate_asset_id(atlas, RenderAssetKind::SpriteAtlas)
-                    .map_err(|_| VoxelSurfaceDescriptorError::InvalidAtlasReference)?;
-                if *atlas_version == 0 || atlas_content_hash.is_empty() {
-                    return Err(VoxelSurfaceDescriptorError::InvalidAtlasProvenance);
-                }
                 if self.wrap != TextureWrap::Clamp {
-                    return Err(VoxelSurfaceDescriptorError::InvalidWrap);
+                    perceived.get_or_insert(VoxelSurfaceDescriptorError::InvalidWrap);
                 }
-                validate_voxel_region(region)?;
-                (
-                    texture,
-                    *texture_version,
-                    texture_content_hash,
-                    tile_scale_cells,
-                    tile_origin_cells,
-                )
+                if region.content_extent.contains(&0) {
+                    perceived.get_or_insert(VoxelSurfaceDescriptorError::InvalidAtlasRegion);
+                }
+                (tile_scale_cells, tile_origin_cells)
             }
         };
-        validate_asset_id(texture, RenderAssetKind::Texture)
-            .map_err(|_| VoxelSurfaceDescriptorError::InvalidTextureReference)?;
-        if texture_version == 0 || texture_hash.is_empty() {
-            return Err(VoxelSurfaceDescriptorError::InvalidTextureProvenance);
-        }
-        if scale
+        // The shaders divide texture space by the scale.
+        if !scale
             .iter()
-            .any(|value| !value.is_finite() || !(1.0 / 256.0..=4_096.0).contains(value))
+            .all(|value| value.is_finite() && value.abs() >= f32::MIN_POSITIVE)
         {
             return Err(VoxelSurfaceDescriptorError::InvalidTileScale);
         }
-        if origin
-            .iter()
-            .any(|value| !value.is_finite() || value.abs() > 16_777_216.0)
-        {
+        if !origin.iter().all(|value| value.is_finite()) {
             return Err(VoxelSurfaceDescriptorError::InvalidTileOrigin);
         }
-        Ok(())
+        if scale
+            .iter()
+            .any(|value| !(1.0 / 256.0..=4_096.0).contains(value))
+        {
+            perceived.get_or_insert(VoxelSurfaceDescriptorError::InvalidTileScale);
+        }
+        if origin.iter().any(|value| value.abs() > 16_777_216.0) {
+            perceived.get_or_insert(VoxelSurfaceDescriptorError::InvalidTileOrigin);
+        }
+        Ok(perceived)
     }
 
     pub fn texture(&self) -> &str {
@@ -246,27 +234,11 @@ impl VoxelSurfaceDescriptor {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VoxelSurfaceDescriptorError {
-    InvalidSchemaVersion,
     InvalidAlphaCutoff,
-    InvalidTextureReference,
-    InvalidTextureProvenance,
-    InvalidAtlasReference,
-    InvalidAtlasProvenance,
     InvalidAtlasRegion,
     InvalidWrap,
     InvalidTileScale,
     InvalidTileOrigin,
-}
-
-/// Padding only keeps linear filtering from bleeding in a neighbour's
-/// texels; the renderer samples within the content's half-texel inset.
-fn validate_voxel_region(
-    region: &VoxelAtlasRegionDescriptor,
-) -> Result<(), VoxelSurfaceDescriptorError> {
-    if region.id.is_empty() || region.content_extent.contains(&0) || region.inset != "halfTexel" {
-        return Err(VoxelSurfaceDescriptorError::InvalidAtlasRegion);
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -560,6 +532,28 @@ impl MaterialWaterDescriptor {
             && (0.0..=Self::MAX_REFRACTION).contains(&self.refraction)
     }
 
+    /// Every value finite; the shader floors its scales and widths
+    /// (`world.wgsl`), so only a NaN or an infinity breaks it.
+    pub fn finite(&self) -> bool {
+        self.shallow_color
+            .iter()
+            .chain(&self.deep_color)
+            .chain(&self.foam_scroll)
+            .chain(&self.normal_scroll_a)
+            .chain(&self.normal_scroll_b)
+            .chain(&self.absorption_color)
+            .chain([
+                &self.depth_scale,
+                &self.shoreline_width,
+                &self.foam_threshold,
+                &self.wave_scale,
+                &self.ripple_scale,
+                &self.absorption_distance,
+                &self.refraction,
+            ])
+            .all(|value| value.is_finite())
+    }
+
     /// Whether the water reads the opaque scene's colour behind it: it
     /// absorbs or refracts.
     pub fn reads_scene(&self) -> bool {
@@ -752,146 +746,183 @@ impl RenderMaterialDescriptor {
             )
     }
 
-    pub fn validate(&self) -> Result<(), MaterialDescriptorError> {
-        validate_asset_id(&self.id, RenderAssetKind::Material)
-            .map_err(MaterialDescriptorError::Asset)?;
-        if self
-            .texture
-            .as_ref()
-            .is_some_and(|id| validate_asset_id(id, RenderAssetKind::Texture).is_err())
-        {
-            return Err(MaterialDescriptorError::InvalidTextureReference);
-        }
-        if !valid_color(self.color) || !valid_color(self.texture_tint) {
+    /// Checks a product's or catalog's material. A material is trusted: its
+    /// identities are the Engine's or the catalog's, taken as written. This
+    /// refuses only a value that would put a NaN or an infinity into the
+    /// shaded colour, which persists in temporal history and auto exposure
+    /// after the product fixes it: any non-finite value, and a negative
+    /// triplanar sharpness, stochastic tiling contrast or terrain layer
+    /// contrast, each a power of a weight that can be 0 before the weights
+    /// are normalized (`surface.wgsl`). Anything else it perceived is
+    /// returned and drawn as given: the renderer picks the pipeline a water
+    /// or reflecting material's blending allows, takes the first
+    /// `MAX_TERRAIN_LAYERS`, and floors the water's scales.
+    pub fn validate(&self) -> Result<Option<MaterialDescriptorError>, MaterialDescriptorError> {
+        let mut perceived = None;
+        let mut perceive = |error| {
+            perceived.get_or_insert(error);
+        };
+        let finite = |values: &[f32]| values.iter().all(|value| value.is_finite());
+        if !finite(&self.color) || !finite(&self.texture_tint) {
             return Err(MaterialDescriptorError::InvalidColor);
         }
-        if !self.roughness.is_finite() || !(0.0..=1.0).contains(&self.roughness) {
+        if !valid_color(self.color) || !valid_color(self.texture_tint) {
+            perceive(MaterialDescriptorError::InvalidColor);
+        }
+        if !self.roughness.is_finite() {
             return Err(MaterialDescriptorError::InvalidRoughness);
         }
-        if !self.metalness.is_finite() || self.metalness < 0.0 {
+        if !(0.0..=1.0).contains(&self.roughness) {
+            perceive(MaterialDescriptorError::InvalidRoughness);
+        }
+        if !self.metalness.is_finite() {
             return Err(MaterialDescriptorError::InvalidMetalness);
         }
-        if self
-            .occlusion_map
-            .as_ref()
-            .is_some_and(|map| !map.strength.is_finite() || !(0.0..=1.0).contains(&map.strength))
-        {
-            return Err(MaterialDescriptorError::InvalidOcclusionStrength);
+        if self.metalness < 0.0 {
+            perceive(MaterialDescriptorError::InvalidMetalness);
         }
-        if self
-            .triplanar
-            .is_some_and(|triplanar| !triplanar.sharpness.is_finite() || triplanar.sharpness < 1.0)
-        {
-            return Err(MaterialDescriptorError::InvalidTriplanar);
+        if let Some(map) = &self.occlusion_map {
+            if !map.strength.is_finite() {
+                return Err(MaterialDescriptorError::InvalidOcclusionStrength);
+            }
+            if !(0.0..=1.0).contains(&map.strength) {
+                perceive(MaterialDescriptorError::InvalidOcclusionStrength);
+            }
         }
-        if self.wind.is_some_and(|wind| !wind.valid()) {
-            return Err(MaterialDescriptorError::InvalidWind);
+        if let Some(triplanar) = self.triplanar {
+            if !powers_a_zero_weight(triplanar.sharpness) {
+                return Err(MaterialDescriptorError::InvalidTriplanar);
+            }
+            if triplanar.sharpness < 1.0 {
+                perceive(MaterialDescriptorError::InvalidTriplanar);
+            }
         }
+        if let Some(wind) = self.wind {
+            if !wind.bend.is_finite() || !wind.flutter.is_finite() {
+                return Err(MaterialDescriptorError::InvalidWind);
+            }
+            if !wind.valid() {
+                perceive(MaterialDescriptorError::InvalidWind);
+            }
+        }
+        let blended = match &self.voxel_surface {
+            Some(surface) => surface.alpha_mode == VoxelSurfaceAlphaModeDescriptor::Blend,
+            None => self.alpha_mode == MaterialAlphaModeDescriptor::Blend,
+        };
         if let Some(water) = &self.water {
-            let blended = match &self.voxel_surface {
-                Some(surface) => surface.alpha_mode == VoxelSurfaceAlphaModeDescriptor::Blend,
-                None => self.alpha_mode == MaterialAlphaModeDescriptor::Blend,
-            };
-            let textures_valid = [&water.foam_texture, &water.ripple_texture]
-                .into_iter()
-                .flatten()
-                .all(|id| validate_asset_id(id, RenderAssetKind::Texture).is_ok());
-            if !water.valid() || !blended || !textures_valid {
+            if !water.finite()
+                || !blended
+                || water.absorption_color.iter().any(|value| *value > 1.0)
+            {
                 return Err(MaterialDescriptorError::InvalidWater);
             }
-        }
-        if self.screen_reflection != 0.0 {
-            let blended = match &self.voxel_surface {
-                Some(surface) => surface.alpha_mode == VoxelSurfaceAlphaModeDescriptor::Blend,
-                None => self.alpha_mode == MaterialAlphaModeDescriptor::Blend,
-            };
-            if blended || !(0.0..=1.0).contains(&self.screen_reflection) {
-                return Err(MaterialDescriptorError::InvalidScreenReflection);
+            if !water.valid() {
+                perceive(MaterialDescriptorError::InvalidWater);
             }
         }
-        if self.texture_transform.is_some_and(|transform| {
-            !transform
-                .scale
-                .iter()
-                .chain(&transform.offset)
-                .all(|value| value.is_finite())
-        }) {
-            return Err(MaterialDescriptorError::InvalidTextureTransform);
+        if !self.screen_reflection.is_finite() {
+            return Err(MaterialDescriptorError::InvalidScreenReflection);
+        }
+        if self.screen_reflection != 0.0
+            && (blended || !(0.0..=1.0).contains(&self.screen_reflection))
+        {
+            perceive(MaterialDescriptorError::InvalidScreenReflection);
         }
         if self
-            .stochastic_tiling
-            .is_some_and(|tiling| !tiling.contrast.is_finite() || tiling.contrast < 1.0)
+            .texture_transform
+            .is_some_and(|transform| !finite(&transform.scale) || !finite(&transform.offset))
         {
-            return Err(MaterialDescriptorError::InvalidStochasticTiling);
+            return Err(MaterialDescriptorError::InvalidTextureTransform);
+        }
+        if let Some(tiling) = self.stochastic_tiling {
+            if !powers_a_zero_weight(tiling.contrast) {
+                return Err(MaterialDescriptorError::InvalidStochasticTiling);
+            }
+            if tiling.contrast < 1.0 {
+                perceive(MaterialDescriptorError::InvalidStochasticTiling);
+            }
         }
         if let Some(shader) = &self.shader {
-            if validate_asset_id(&shader.shader, RenderAssetKind::Shader).is_err()
-                || !shader
-                    .parameters
-                    .iter()
-                    .flatten()
-                    .all(|value| value.is_finite())
-                || shader
-                    .textures
-                    .iter()
-                    .flatten()
-                    .any(|texture| validate_asset_id(texture, RenderAssetKind::Texture).is_err())
+            if !shader.parameters.iter().all(|row| finite(row))
                 || !shader.displacement_bound.is_finite()
-                || shader.displacement_bound < 0.0
             {
                 return Err(MaterialDescriptorError::InvalidShader);
             }
-        }
-        if let Some(map) = &self.normal_map {
-            if validate_asset_id(&map.texture, RenderAssetKind::Texture).is_err()
-                || !map.scale.is_finite()
-            {
-                return Err(MaterialDescriptorError::InvalidNormalMap);
+            if shader.displacement_bound < 0.0 {
+                perceive(MaterialDescriptorError::InvalidShader);
             }
         }
-        if !valid_color(self.emission_color)
-            || !self.emission_intensity.is_finite()
-            || self.emission_intensity < 0.0
+        if self
+            .normal_map
+            .as_ref()
+            .is_some_and(|map| !map.scale.is_finite())
         {
+            return Err(MaterialDescriptorError::InvalidNormalMap);
+        }
+        if !finite(&self.emission_color) || !self.emission_intensity.is_finite() {
             return Err(MaterialDescriptorError::InvalidEmission);
         }
+        if !valid_color(self.emission_color) || self.emission_intensity < 0.0 {
+            perceive(MaterialDescriptorError::InvalidEmission);
+        }
         if let MaterialAlphaModeDescriptor::Mask { cutoff } = self.alpha_mode {
-            if !cutoff.is_finite() || !(0.0..=1.0).contains(&cutoff) {
-                return Err(MaterialDescriptorError::InvalidAlphaCutoff);
+            if !(0.0..=1.0).contains(&cutoff) {
+                perceive(MaterialDescriptorError::InvalidAlphaCutoff);
             }
         }
         if let Some(surface) = &self.voxel_surface {
-            surface
+            if let Some(error) = surface
                 .validate()
-                .map_err(MaterialDescriptorError::InvalidVoxelSurface)?;
+                .map_err(MaterialDescriptorError::InvalidVoxelSurface)?
+            {
+                perceive(MaterialDescriptorError::InvalidVoxelSurface(error));
+            }
             if self.texture.as_deref() != Some(surface.texture()) {
-                return Err(MaterialDescriptorError::VoxelTextureMismatch);
+                perceive(MaterialDescriptorError::VoxelTextureMismatch);
             }
         }
         if let Some(layers) = &self.terrain_layers {
-            let valid = self.voxel_surface.is_some()
-                && (1..=MAX_MATERIAL_TERRAIN_LAYERS).contains(&layers.layers.len())
-                && layers.contrast.is_finite()
-                && layers.contrast >= 1.0
-                && layers.layers.iter().all(|layer| {
-                    layer.voxel_surface.validate().is_ok()
-                        && layer.normal_map.as_ref().is_none_or(|map| {
-                            validate_asset_id(&map.texture, RenderAssetKind::Texture).is_ok()
-                                && map.scale.is_finite()
-                        })
-                });
-            if !valid {
+            if !powers_a_zero_weight(layers.contrast)
+                || layers.layers.iter().any(|layer| {
+                    layer
+                        .normal_map
+                        .as_ref()
+                        .is_some_and(|map| !map.scale.is_finite())
+                })
+            {
                 return Err(MaterialDescriptorError::InvalidTerrainLayers);
             }
+            for layer in &layers.layers {
+                if layer
+                    .voxel_surface
+                    .validate()
+                    .map_err(|_| MaterialDescriptorError::InvalidTerrainLayers)?
+                    .is_some()
+                {
+                    perceive(MaterialDescriptorError::InvalidTerrainLayers);
+                }
+            }
+            if self.voxel_surface.is_none()
+                || !(1..=MAX_MATERIAL_TERRAIN_LAYERS).contains(&layers.layers.len())
+                || layers.contrast < 1.0
+            {
+                perceive(MaterialDescriptorError::InvalidTerrainLayers);
+            }
         }
-        Ok(())
+        Ok(perceived)
     }
+}
+
+/// A triplanar sharpness, tiling contrast or terrain layer contrast is
+/// the power `surface.wgsl` raises a blend weight to before normalizing,
+/// and a weight can be exactly 0: 0 to the power 0 or less (or a subnormal
+/// power, which GPUs flush to 0) is NaN or infinite.
+fn powers_a_zero_weight(power: f32) -> bool {
+    power.is_finite() && power >= f32::MIN_POSITIVE
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MaterialDescriptorError {
-    Asset(RenderAssetError),
-    InvalidTextureReference,
     InvalidColor,
     InvalidRoughness,
     InvalidMetalness,
@@ -901,7 +932,9 @@ pub enum MaterialDescriptorError {
     InvalidTriplanar,
     /// A wind bend and flutter must be finite and non-negative.
     InvalidWind,
-    /// A water material must be blended, with valid water values.
+    /// A water material must be blended (the water pipeline draws only in
+    /// the blend pass), with finite values and an absorption colour of at
+    /// most 1 (a deeper view raises it to a power).
     InvalidWater,
     /// A screen reflection's roughness must be within 0 to 1, on an opaque
     /// or masked material.
@@ -944,22 +977,37 @@ pub struct MaterialInstanceEmission {
 }
 
 impl MaterialInstanceParameters {
-    pub fn validate(self) -> Result<(), MaterialParametersError> {
-        if !valid_color(self.texture_tint)
-            || !self.base_color.is_none_or(valid_color)
-            || !self
-                .emission
-                .is_none_or(|emission| valid_color(emission.color))
+    /// Refuses a non-finite colour or emission, which reaches the shaded
+    /// colour and persists in temporal history and auto exposure; returns a
+    /// negative channel, an alpha over 1 or a negative emission intensity,
+    /// drawn as given.
+    pub fn validate(self) -> Result<Option<MaterialParametersError>, MaterialParametersError> {
+        let colors = [Some(self.texture_tint), self.base_color]
+            .into_iter()
+            .flatten()
+            .chain(
+                self.emission
+                    .map(|emission| [emission.color[0], emission.color[1], emission.color[2], 0.0]),
+            );
+        if !colors
+            .clone()
+            .all(|color| color.iter().all(|value| value.is_finite()))
         {
             return Err(MaterialParametersError::InvalidColor);
         }
         if self
             .emission
-            .is_some_and(|emission| !emission.intensity.is_finite() || emission.intensity < 0.0)
+            .is_some_and(|emission| !emission.intensity.is_finite())
         {
             return Err(MaterialParametersError::InvalidEmissionIntensity);
         }
-        Ok(())
+        if !colors.into_iter().all(valid_color) {
+            return Ok(Some(MaterialParametersError::InvalidColor));
+        }
+        Ok(self
+            .emission
+            .is_some_and(|emission| emission.intensity < 0.0)
+            .then_some(MaterialParametersError::InvalidEmissionIntensity))
     }
 }
 
@@ -1631,10 +1679,12 @@ pub enum SpriteError {
     EmptyAttachmentPoint,
 }
 
-/// A colour feeds shading, so each channel is finite and not negative (a
-/// NaN or negative pixel would reach auto exposure's retained average); it
-/// has no upper bound, as an HDR tint is a look. An alpha (the fourth
-/// channel) stays within 0 to 1, as blending takes `1 - alpha`.
+/// A colour within its documented range: each channel finite and not
+/// negative, with no upper bound, as an HDR tint is a look, and an alpha
+/// (the fourth channel) within 0 to 1, as blending takes `1 - alpha`. A
+/// NaN channel reaches the shaded colour and persists in temporal history
+/// and auto exposure, so callers refuse a non-finite colour; a negative
+/// channel or an alpha over 1 is drawn as given.
 pub fn valid_color<const N: usize>(values: [f32; N]) -> bool {
     values.iter().enumerate().all(|(channel, value)| {
         value.is_finite() && *value >= 0.0 && (channel < 3 || *value <= 1.0)
@@ -1848,7 +1898,7 @@ mod tests {
                 tile_origin_cells: [-4.0, 8.0],
             },
         };
-        assert_eq!(surface.validate(), Ok(()));
+        assert_eq!(surface.validate(), Ok(None));
         let material = RenderMaterialDescriptor {
             texture_transform: None,
             stochastic_tiling: None,
@@ -1880,7 +1930,7 @@ mod tests {
             translucent_shadow: false,
             screen_reflection: 0.0,
         };
-        assert_eq!(material.validate(), Ok(()));
+        assert_eq!(material.validate(), Ok(None));
         let material_json = serde_json::to_string(&material).unwrap();
         assert!(material_json.contains("\"textureContentHash\":\"aa03\""));
         assert!(material_json.contains("\"tileScaleCells\":[1.0,2.0]"));
@@ -1890,6 +1940,65 @@ mod tests {
             material
         );
 
+        // A zero tile scale divides texture space and a non-finite origin
+        // offsets it; a fine scale is drawn as given.
+        let tiled = |scale: [f32; 2], origin: [f32; 2]| {
+            let mut tiled = surface.clone();
+            if let VoxelSurfaceMappingDescriptor::Atlas {
+                tile_scale_cells,
+                tile_origin_cells,
+                ..
+            } = &mut tiled.mapping
+            {
+                *tile_scale_cells = scale;
+                *tile_origin_cells = origin;
+            }
+            tiled.validate()
+        };
+        assert_eq!(
+            tiled([0.0, 1.0], [0.0; 2]),
+            Err(VoxelSurfaceDescriptorError::InvalidTileScale)
+        );
+        assert_eq!(
+            tiled([1e-3, 1.0], [0.0; 2]),
+            Ok(Some(VoxelSurfaceDescriptorError::InvalidTileScale))
+        );
+        assert_eq!(
+            tiled([1.0; 2], [f32::NAN, 0.0]),
+            Err(VoxelSurfaceDescriptorError::InvalidTileOrigin)
+        );
+
+        // A terrain layer contrast of 0 raises an absent layer's 0 weight
+        // to the power 0; any layer count and a soft contrast are drawn.
+        let layered = |count: usize, contrast: f32| {
+            RenderMaterialDescriptor {
+                terrain_layers: Some(MaterialTerrainLayersDescriptor {
+                    layers: vec![
+                        MaterialTerrainLayerDescriptor {
+                            voxel_surface: surface.clone(),
+                            normal_map: None,
+                        };
+                        count
+                    ],
+                    contrast,
+                }),
+                ..material.clone()
+            }
+            .validate()
+        };
+        assert_eq!(layered(2, 4.0), Ok(None));
+        for (count, contrast) in [(0, 4.0), (40, 4.0), (2, 0.5)] {
+            assert_eq!(
+                layered(count, contrast),
+                Ok(Some(MaterialDescriptorError::InvalidTerrainLayers)),
+                "{count} layers at {contrast}"
+            );
+        }
+        assert_eq!(
+            layered(2, 0.0),
+            Err(MaterialDescriptorError::InvalidTerrainLayers)
+        );
+
         // A linear region with no padding, or more than any atlas needs,
         // only changes how its edges blend.
         let mut padding = surface;
@@ -1897,7 +2006,7 @@ mod tests {
             region.padding.left = 0;
             region.padding.top = 64;
         }
-        assert_eq!(padding.validate(), Ok(()));
+        assert_eq!(padding.validate(), Ok(None));
 
         let legacy = RenderMaterialDescriptor {
             voxel_surface: None,
@@ -1946,36 +2055,102 @@ mod tests {
             translucent_shadow: false,
             screen_reflection: 0.0,
         };
-        material.validate().unwrap();
+        assert_eq!(material.validate(), Ok(None));
         let encoded = serde_json::to_string(&material).unwrap();
         assert!(encoded.contains("\"alphaMode\":{\"kind\":\"mask\",\"cutoff\":0.5}"));
         assert!(encoded.contains("\"doubleSided\":true"));
 
         let mut reflecting = material.clone();
         reflecting.screen_reflection = 0.3;
-        reflecting.validate().unwrap();
+        assert_eq!(reflecting.validate(), Ok(None));
         for (alpha_mode, limit) in [
             (MaterialAlphaModeDescriptor::Blend, 0.3),
             (MaterialAlphaModeDescriptor::Opaque, 1.5),
-            (MaterialAlphaModeDescriptor::Opaque, f32::NAN),
         ] {
-            let invalid = RenderMaterialDescriptor {
+            let perceived = RenderMaterialDescriptor {
                 alpha_mode,
                 screen_reflection: limit,
                 ..material.clone()
             };
             assert_eq!(
-                invalid.validate(),
-                Err(MaterialDescriptorError::InvalidScreenReflection),
+                perceived.validate(),
+                Ok(Some(MaterialDescriptorError::InvalidScreenReflection)),
                 "{alpha_mode:?} reflecting to {limit}"
             );
         }
-
-        let mut invalid = material;
-        invalid.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: 1.5 };
+        let non_finite = RenderMaterialDescriptor {
+            screen_reflection: f32::NAN,
+            ..material.clone()
+        };
         assert_eq!(
-            invalid.validate(),
-            Err(MaterialDescriptorError::InvalidAlphaCutoff)
+            non_finite.validate(),
+            Err(MaterialDescriptorError::InvalidScreenReflection)
+        );
+
+        let mut perceived = material.clone();
+        perceived.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: 1.5 };
+        assert_eq!(
+            perceived.validate(),
+            Ok(Some(MaterialDescriptorError::InvalidAlphaCutoff))
+        );
+        let mut uncut = material.clone();
+        uncut.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: f32::NAN };
+        assert_eq!(
+            uncut.validate(),
+            Ok(Some(MaterialDescriptorError::InvalidAlphaCutoff))
+        );
+        for (sharpness, expected) in [
+            (0.5, Ok(Some(MaterialDescriptorError::InvalidTriplanar))),
+            (0.0, Err(MaterialDescriptorError::InvalidTriplanar)),
+            (-1.0, Err(MaterialDescriptorError::InvalidTriplanar)),
+        ] {
+            let triplanar = RenderMaterialDescriptor {
+                triplanar: Some(MaterialTriplanarDescriptor { sharpness }),
+                ..material.clone()
+            };
+            assert_eq!(triplanar.validate(), expected, "{sharpness}");
+        }
+        // Water draws only in the blend pass, and an absorption colour over
+        // 1 raised to a deep view's power overflows.
+        let water = |alpha_mode, absorption: f32| {
+            let water: MaterialWaterDescriptor = serde_json::from_value(serde_json::json!({
+                "shallowColor": [0.1, 0.3, 0.4],
+                "deepColor": [0.0, 0.1, 0.2],
+                "depthScale": 4.0,
+                "shorelineWidth": 0.5,
+                "foamThreshold": 0.5,
+                "foamScroll": [0.0, 0.0],
+                "normalScrollA": [0.0, 0.0],
+                "normalScrollB": [0.0, 0.0],
+                "waveScale": 1.0,
+                "absorptionColor": [absorption, 0.5, 0.5],
+                "absorptionDistance": 1.0,
+            }))
+            .unwrap();
+            RenderMaterialDescriptor {
+                alpha_mode,
+                water: Some(water),
+                ..material.clone()
+            }
+            .validate()
+        };
+        assert_eq!(water(MaterialAlphaModeDescriptor::Blend, 0.5), Ok(None));
+        assert_eq!(
+            water(MaterialAlphaModeDescriptor::Opaque, 0.5),
+            Err(MaterialDescriptorError::InvalidWater)
+        );
+        assert_eq!(
+            water(MaterialAlphaModeDescriptor::Blend, 2.0),
+            Err(MaterialDescriptorError::InvalidWater)
+        );
+        let rough = RenderMaterialDescriptor {
+            roughness: 1.5,
+            color: [-1.0, 0.5, 0.5, 2.0],
+            ..material
+        };
+        assert_eq!(
+            rough.validate(),
+            Ok(Some(MaterialDescriptorError::InvalidColor))
         );
     }
 }

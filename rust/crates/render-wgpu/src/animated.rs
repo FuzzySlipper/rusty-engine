@@ -3020,8 +3020,8 @@ pub(crate) fn base_draws<'a>(
                 texture: row
                     .and_then(|material| material.texture.as_deref())
                     .and_then(texture),
-                roughness: row.map_or(1.0, |material| material.roughness),
-                metalness: row.map_or(0.0, |material| material.metalness),
+                roughness: row.map_or(1.0, |material| material.roughness.clamp(0.0, 1.0)),
+                metalness: row.map_or(0.0, |material| material.metalness.clamp(0.0, 1.0)),
                 occlusion: row
                     .and_then(|material| material.occlusion_map.as_ref())
                     .and_then(|map| {
