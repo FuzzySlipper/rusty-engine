@@ -34,11 +34,7 @@ fn admit(harness: &mut Harness, path: &str) -> AnimatedMeshAsset {
         .assets
         .unwrap_or_else(|| panic!("{path} is admitted: {:?}", imported.diagnostics));
     // The runtime serves the admitted bytes under their content identity.
-    let hash = imported
-        .animated_mesh
-        .content_hash
-        .clone()
-        .expect("content hash");
+    let hash = imported.animated_mesh.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",
@@ -434,7 +430,7 @@ fn a_controller_drives_its_target_on_the_engine_timeline_and_blends_a_transition
             received_seconds: None,
             target: RenderHandle::new(BODY),
             asset: "graph/character".to_owned(),
-            content_hash: "sha256:controller-fixture".to_owned(),
+            identity: "sha256:controller-fixture".to_owned(),
             tick_duration_millis: 16,
             controller: state(1, None),
         },
@@ -835,7 +831,7 @@ fn a_skinned_mesh_without_clips_plays_a_clip_pack_as_its_own_clips() {
                 .unwrap_or_else(|| panic!("admitted: {:?}", imported.diagnostics))
                 .animated_mesh;
             assert!(body.clips.is_empty());
-            let hash = body.content_hash.clone().expect("content hash");
+            let hash = body.identity.clone().expect("identity");
             harness.resources.insert(
                 &format!(
                     "animated-mesh-resource/{}",
@@ -843,7 +839,7 @@ fn a_skinned_mesh_without_clips_plays_a_clip_pack_as_its_own_clips() {
                 ),
                 bytes,
             );
-            let pack_hash = pack.content_hash.clone().expect("content hash");
+            let pack_hash = pack.identity.clone().expect("identity");
             harness.resources.insert(
                 &format!(
                     "clip-pack-resource/{}",
@@ -857,7 +853,7 @@ fn a_skinned_mesh_without_clips_plays_a_clip_pack_as_its_own_clips() {
                     pack_hash.trim_start_matches("sha256:")
                 ),
                 runtime_format: pack.runtime_format,
-                content_hash: pack_hash.clone(),
+                identity: pack_hash.clone(),
                 rig: pack.rig.clone().expect("the body names its rig"),
                 clips: pack.clips.clone(),
                 provenance: AnimationClipPackProvenance {
@@ -1196,7 +1192,7 @@ fn a_controller_created_again_for_another_target_drives_only_that_one() {
                     received_seconds: None,
                     target: RenderHandle::new(target),
                     asset: "graph/character".to_owned(),
-                    content_hash: "sha256:controller-fixture".to_owned(),
+                    identity: "sha256:controller-fixture".to_owned(),
                     tick_duration_millis: 16,
                     controller: AnimationControllerProjectionState {
                         entity: BODY,
@@ -1355,7 +1351,7 @@ fn a_renderer_rebuilt_from_the_retained_world_draws_the_live_poses() {
                 descriptor: AnimationProjectionDescriptor {
                     target: RenderHandle::new(BODY),
                     asset: "graph/character".to_owned(),
-                    content_hash: "sha256:controller-fixture".to_owned(),
+                    identity: "sha256:controller-fixture".to_owned(),
                     tick_duration_millis: 16,
                     controller: state,
                     received_seconds: None,

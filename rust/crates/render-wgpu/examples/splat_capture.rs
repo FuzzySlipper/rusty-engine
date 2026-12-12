@@ -304,14 +304,14 @@ fn main() {
     let (width, height) = arguments.size;
     harness.target = OffscreenTarget::new(&harness.gpu, width, height, 1);
     let mut asset = admit(&arguments.glb, &bytes);
-    let hash = asset.content_hash.clone().expect("content hash");
+    let hash = asset.identity.clone().expect("identity");
     harness
         .resources
         .insert(&format!("animated-mesh-resource/{}", hex(&hash)), bytes);
     let playback = arguments.clip_pack.as_ref().map(|path| {
         let pack_bytes = read(path);
         let pack = admit(path, &pack_bytes);
-        let pack_hash = pack.content_hash.clone().expect("content hash");
+        let pack_hash = pack.identity.clone().expect("identity");
         harness.resources.insert(
             &format!("clip-pack-resource/{}", hex(&pack_hash)),
             pack_bytes,
@@ -320,7 +320,7 @@ fn main() {
         asset.clip_packs.push(AnimationClipPack {
             asset: format!("animation-clip-pack/{}", hex(&pack_hash)),
             runtime_format: pack.runtime_format,
-            content_hash: pack_hash.clone(),
+            identity: pack_hash.clone(),
             rig: pack.rig.clone().expect("the clip pack names its rig"),
             clips: pack.clips.clone(),
             provenance: AnimationClipPackProvenance {

@@ -231,7 +231,7 @@ impl Harness {
 /// An animated mesh asset decoded from the resources it names, as the Engine
 /// decodes one to pose it.
 pub fn decoded(resources: &Resources, asset: &AnimatedMeshAsset) -> Option<Arc<PoseModel>> {
-    let hash = asset.content_hash.as_deref()?;
+    let hash = asset.identity.as_deref()?;
     let bytes = resources.bytes(&format!(
         "animated-mesh-resource/{}",
         hash.trim_start_matches("sha256:")

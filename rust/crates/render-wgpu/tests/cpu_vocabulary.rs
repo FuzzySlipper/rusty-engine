@@ -33,7 +33,7 @@ fn character() -> GlbModel {
     let imported = imported.assets.expect("the character is admitted");
     let asset = imported.animated_mesh;
     let mut resources = Resources::default();
-    let hash = asset.content_hash.as_deref().expect("content hash");
+    let hash = asset.identity.as_deref().expect("identity");
     resources.insert(
         &format!(
             "animated-mesh-resource/{}",

@@ -255,7 +255,7 @@ fn a_trusted_clip_pack_is_neither_validated_nor_hashed_again() {
     assert!(imported.animated_mesh.asset.contains(&identity));
     assert!(imported
         .animated_mesh
-        .content_hash
+        .identity
         .as_deref()
         .is_some_and(|hash| hash.contains(&identity)));
 }

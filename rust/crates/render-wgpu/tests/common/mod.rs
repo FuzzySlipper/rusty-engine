@@ -30,7 +30,7 @@ impl ResourceSource for Resources {
 
 impl Resources {
     /// Admit an RGBA8 image as a resource-backed texture, as the runtime does.
-    /// Returns the define op and the content hash.
+    /// Returns the define op and the identity.
     pub fn texture(
         &mut self,
         id: &str,
@@ -52,7 +52,7 @@ impl Resources {
         if let TexturePayloadSource::Resource { resource } = &payload.source {
             self.0.insert(resource.clone(), png);
         }
-        let hash = payload.content_hash.clone();
+        let hash = payload.identity.clone();
         (RenderDiff::DefineTexture { texture }, hash)
     }
 }

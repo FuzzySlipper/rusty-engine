@@ -19,7 +19,7 @@ fn audio_descriptor() -> AudioSourceDescriptor {
     AudioSourceDescriptor {
         clip: AudioClipRef {
             asset: "audio/pulse".into(),
-            content_hash: "aa".into(),
+            identity: "aa".into(),
             container: None,
             duration_seconds: Some(2.0),
         },
@@ -47,14 +47,14 @@ fn billboard_descriptor() -> BillboardDescriptor {
         content: BillboardContent::Icon {
             texture: BillboardTextureRef {
                 asset: "texture/alert".into(),
-                content_hash: "cc".into(),
+                identity: "cc".into(),
             },
             alt_key: "warning".into(),
             fallback_alt: "Warning".into(),
         },
         font: BillboardFontRef::Asset {
             asset: "font/ui".into(),
-            content_hash: "bb".into(),
+            identity: "bb".into(),
             family: "Rusty UI".into(),
         },
         height_pixels: 24.0,
@@ -75,7 +75,7 @@ fn particle_descriptor() -> ParticleEmitterDescriptor {
         visual: ParticleVisual::Billboard {
             sprite: ParticleSpriteRef {
                 asset: "sprite-sheet/sparks".into(),
-                content_hash: "dd".into(),
+                identity: "dd".into(),
                 frame_count: 4,
             },
         },
@@ -779,7 +779,7 @@ fn particle_billboards_accept_admitted_textures() {
         descriptor.visual = ParticleVisual::Billboard {
             sprite: ParticleSpriteRef {
                 asset: "texture/alert".into(),
-                content_hash: "cc".into(),
+                identity: "cc".into(),
                 frame_count,
             },
         };

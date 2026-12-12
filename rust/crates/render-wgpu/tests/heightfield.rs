@@ -185,7 +185,7 @@ fn layered_scene() -> Harness {
             mapping: VoxelSurfaceMappingDescriptor::Repeat {
                 texture: texture.id.clone(),
                 texture_version: texture.version,
-                texture_content_hash: texture.content_hash.clone().unwrap(),
+                texture_identity: texture.identity.clone().unwrap(),
                 tile_scale_cells: [1.0, 1.0],
                 tile_origin_cells: [0.0, 0.0],
             },

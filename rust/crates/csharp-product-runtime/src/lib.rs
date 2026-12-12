@@ -2713,7 +2713,7 @@ impl CsharpProductRuntime {
         let resources = self
             .services
             .renderer_resources()
-            .map(|resource| (resource.identity(), resource.bytes()));
+            .map(|resource| (resource.resource(), resource.bytes()));
         // The fog regions' cells are the live renderer's realization, not
         // the committed scene's: the snapshot carries them as they are.
         let fog_field = self

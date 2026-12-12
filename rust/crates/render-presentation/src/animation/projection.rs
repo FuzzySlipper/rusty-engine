@@ -229,7 +229,7 @@ fn append_motion_speeds(clips: &mut BTreeMap<String, f64>, motion: &ResolvedAnim
 pub struct AnimationProjectionDescriptor {
     pub target: RenderHandle,
     pub asset: String,
-    pub content_hash: String,
+    pub identity: String,
     pub tick_duration_millis: u32,
     pub controller: AnimationControllerProjectionState,
     /// The Engine presentation time `controller` took effect at, for a
@@ -255,7 +255,7 @@ impl AnimationProjectionDescriptor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnimationProjectionTarget {
     pub target: RenderHandle,
-    pub content_hash: String,
+    pub identity: String,
     pub tick_duration_millis: u32,
 }
 
@@ -419,7 +419,7 @@ impl AnimationProjector {
                 received_seconds: None,
                 target: projection.target,
                 asset: state.asset_id.clone(),
-                content_hash: projection.content_hash,
+                identity: projection.identity,
                 tick_duration_millis: projection.tick_duration_millis,
                 controller: AnimationControllerProjectionState::from_state_with_tick_duration(
                     state,
@@ -663,7 +663,7 @@ fn validate_descriptor(
     descriptor: &AnimationProjectionDescriptor,
 ) -> Result<(), AnimationProjectionDiagnosticCode> {
     if descriptor.asset.is_empty()
-        || descriptor.content_hash.is_empty()
+        || descriptor.identity.is_empty()
         || descriptor.tick_duration_millis == 0
         || descriptor.controller.graph_id.is_empty()
         || descriptor.controller.graph_version == 0

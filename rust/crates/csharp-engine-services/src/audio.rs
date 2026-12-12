@@ -29,7 +29,7 @@ type ClipSource = (String, crate::ContentBytes, ContentIdentity);
 #[derive(Clone)]
 struct AudioClip {
     asset: String,
-    content_hash: String,
+    identity: String,
     /// What the clip's extension declares; `None` for an extension the
     /// Engine does not name, which plays if render-audio's decoder reads it.
     container: Option<render_model::AudioContainer>,
@@ -40,7 +40,6 @@ struct AudioClip {
     owners: u32,
 }
 
-/// The hex SHA-256 digest an admitted clip's content hash names.
 /// The live clips' presentation assets, from the digest index: a clip's
 /// asset is `audio/<digest>`.
 struct ClipAssets<'a>(&'a BTreeMap<String, u64>);
@@ -54,8 +53,9 @@ impl PresentationAssetLookup for ClipAssets<'_> {
     }
 }
 
-fn clip_digest(content_hash: &str) -> String {
-    render_model::content_name(content_hash).to_owned()
+/// The name an admitted clip's identity gives it (`content_name`).
+fn clip_digest(identity: &str) -> String {
+    render_model::content_name(identity).to_owned()
 }
 
 /// One more (`add`) or one fewer user of `clip`.
@@ -75,7 +75,7 @@ struct AudioState {
     projector: AudioProjector,
     clips: BTreeMap<u64, AudioClip>,
     /// Each clip by the hex SHA-256 digest of its body, which names both its
-    /// content hash (`sha256:<digest>`) and its resource identity
+    /// identity (`sha256:<digest>`) and its resource
     /// (`audio-resource/<digest>`).
     digests: BTreeMap<String, u64>,
     voices: BTreeMap<u64, AudioHandle>,
@@ -380,14 +380,14 @@ impl RuntimeAudioBridge {
         self.state.clips.values().map(|clip| &clip.resource)
     }
 
-    /// The admitted clip with this content hash.
-    pub(crate) fn clip_by_content_hash(&self, content_hash: &str) -> Option<&CsharpRenderResource> {
-        self.clip_by_digest(render_model::content_name(content_hash))
+    /// The admitted clip with this identity.
+    pub(crate) fn clip_by_identity(&self, identity: &str) -> Option<&CsharpRenderResource> {
+        self.clip_by_digest(render_model::content_name(identity))
     }
 
-    /// The admitted clip with this resource identity.
-    pub(crate) fn clip_by_identity(&self, identity: &str) -> Option<&CsharpRenderResource> {
-        self.clip_by_digest(identity.strip_prefix("audio-resource/")?)
+    /// The admitted clip with this resource (`audio-resource/<digest>`).
+    pub(crate) fn clip_by_resource(&self, resource: &str) -> Option<&CsharpRenderResource> {
+        self.clip_by_digest(resource.strip_prefix("audio-resource/")?)
     }
 
     fn clip_by_digest(&self, digest: &str) -> Option<&CsharpRenderResource> {
@@ -575,33 +575,27 @@ impl RuntimeAudioBridge {
         &mut self,
         (relative_path, bytes, identity): ClipSource,
     ) -> Result<NativeAudioClipHandle, CsharpEngineServicesError> {
-        let content_hash = identity.content_hash();
-        let resource = CsharpRenderResource::admit_audio(
-            format!("content/{relative_path}"),
-            bytes,
-            content_hash,
-        );
-        if let Some(handle) = self.acquire_existing_clip(resource.identity())? {
+        let identity = identity.render_identity();
+        let resource =
+            CsharpRenderResource::admit_audio(format!("content/{relative_path}"), bytes, identity);
+        if let Some(handle) = self.acquire_existing_clip(resource.resource())? {
             return Ok(handle);
         }
         let container = render_model::AudioContainer::from_path(resource.path());
         let duration_seconds = (container == Some(render_model::AudioContainer::Wave))
             .then(|| wav_duration_seconds(resource.bytes()))
             .flatten();
-        let content_hash = resource.content_hash().to_owned();
-        let asset = format!("audio/{}", render_model::content_name(&content_hash));
+        let identity = resource.identity().to_owned();
+        let asset = format!("audio/{}", render_model::content_name(&identity));
         let staged = self.staged_mut()?;
         let handle = staged.state.next_clip;
         staged.state.next_clip = handle + 1;
-        staged
-            .state
-            .digests
-            .insert(clip_digest(&content_hash), handle);
+        staged.state.digests.insert(clip_digest(&identity), handle);
         staged.state.clips.insert(
             handle,
             AudioClip {
                 asset,
-                content_hash,
+                identity,
                 container,
                 duration_seconds,
                 resource,
@@ -668,7 +662,7 @@ impl RuntimeAudioBridge {
         })?;
         let clip = render_presentation::AudioClipRef {
             asset: clip.asset.clone(),
-            content_hash: clip.content_hash.clone(),
+            identity: clip.identity.clone(),
             container: clip.container,
             duration_seconds: clip.duration_seconds,
         };
@@ -967,7 +961,7 @@ impl RuntimeAudioBridge {
                 "CSHARP_AUDIO_CLIP_IN_USE",
                 format!(
                     "audio clip `{}` is released while {voices} retained voice(s) still play it",
-                    current.content_hash
+                    current.identity
                 ),
             );
         }
@@ -990,10 +984,7 @@ impl RuntimeAudioBridge {
             .clips
             .remove(&clip.value)
             .expect("checked clip");
-        staged
-            .state
-            .digests
-            .remove(&clip_digest(&clip.content_hash));
+        staged.state.digests.remove(&clip_digest(&clip.identity));
         Ok(())
     }
 
@@ -1919,7 +1910,7 @@ mod tests {
     }
 
     #[test]
-    fn clips_are_found_by_content_hash_and_identity_until_disposed() {
+    fn clips_are_found_by_identity_and_resource_until_disposed() {
         let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
         bridge.begin_call();
         let handles: Vec<_> = (0..64_u8)
@@ -1939,18 +1930,18 @@ mod tests {
         let found = |bridge: &RuntimeAudioBridge| {
             (
                 bridge
-                    .clip_by_content_hash(resource.content_hash())
-                    .map(|clip| clip.identity().to_owned()),
-                bridge
                     .clip_by_identity(resource.identity())
-                    .map(|clip| clip.content_hash().to_owned()),
+                    .map(|clip| clip.resource().to_owned()),
+                bridge
+                    .clip_by_resource(resource.resource())
+                    .map(|clip| clip.identity().to_owned()),
             )
         };
         assert_eq!(
             found(&bridge),
             (
-                Some(resource.identity().to_owned()),
-                Some(resource.content_hash().to_owned())
+                Some(resource.resource().to_owned()),
+                Some(resource.identity().to_owned())
             )
         );
         // A second opener shares the clip, so one disposal keeps it.
@@ -1966,17 +1957,13 @@ mod tests {
         assert_eq!(shared, handles[7]);
         bridge.destroy_clip(shared).unwrap();
         bridge.end_call();
-        assert_eq!(found(&bridge).0.as_deref(), Some(resource.identity()));
+        assert_eq!(found(&bridge).0.as_deref(), Some(resource.resource()));
         bridge.begin_call();
         bridge.destroy_clip(handles[7]).unwrap();
         bridge.end_call();
         assert_eq!(found(&bridge), (None, None));
         assert!(bridge
-            .clip_by_content_hash(
-                bridge.state.clips[&handles[8].value]
-                    .resource
-                    .content_hash()
-            )
+            .clip_by_identity(bridge.state.clips[&handles[8].value].resource.identity())
             .is_some());
     }
 

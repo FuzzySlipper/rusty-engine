@@ -386,7 +386,7 @@ pub(crate) struct Effects {
     rig_scratch: RigGeometry,
     /// Rigs drawn on a screen-pixel grid (`grid.rs`).
     grid: grid::Grid,
-    /// Particle sprite textures by slot, and each content hash's slot. A slot
+    /// Particle sprite textures by slot, and each identity's slot. A slot
     /// lives while an emitter or live particle holds it (`Particles`), then
     /// its binding is dropped and the slot reused.
     particle_textures: Vec<Option<ParticleTexture>>,
@@ -1698,7 +1698,7 @@ fn parts_rig_state(rig: &PartsRigInstanceDescriptor) -> (SpriteState, f32) {
 }
 
 struct ParticleTexture {
-    content_hash: String,
+    identity: String,
     bind_group: wgpu::BindGroup,
 }
 
@@ -2353,9 +2353,7 @@ impl Renderer {
             .get_mut(slot as usize)
             .and_then(Option::take)
         {
-            self.effects
-                .particle_texture_ids
-                .remove(&texture.content_hash);
+            self.effects.particle_texture_ids.remove(&texture.identity);
             self.effects.free_particle_slots.push(slot);
         }
     }
@@ -2371,7 +2369,7 @@ impl Renderer {
         self.effects.batches.len()
     }
 
-    /// Load a particle sprite once per content hash, from the admitted
+    /// Load a particle sprite once per identity, from the admitted
     /// texture resource or the retained texture of the same id, and return
     /// its slot.
     fn particle_texture(
@@ -2379,15 +2377,15 @@ impl Renderer {
         sprite: &ParticleSpriteRef,
         resources: &dyn ResourceSource,
     ) -> Result<u32, String> {
-        if let Some(slot) = self.effects.particle_texture_ids.get(&sprite.content_hash) {
+        if let Some(slot) = self.effects.particle_texture_ids.get(&sprite.identity) {
             return Ok(*slot);
         }
         let identity = format!(
             "texture-resource/{}",
             sprite
-                .content_hash
+                .identity
                 .strip_prefix("sha256:")
-                .unwrap_or(&sprite.content_hash)
+                .unwrap_or(&sprite.identity)
         );
         let view = match resources.bytes(&identity) {
             Some(bytes) => {
@@ -2417,7 +2415,7 @@ impl Renderer {
                 ],
             });
         let texture = ParticleTexture {
-            content_hash: sprite.content_hash.clone(),
+            identity: sprite.identity.clone(),
             bind_group,
         };
         let slot = match self.effects.free_particle_slots.pop() {
@@ -2432,7 +2430,7 @@ impl Renderer {
         };
         self.effects
             .particle_texture_ids
-            .insert(sprite.content_hash.clone(), slot);
+            .insert(sprite.identity.clone(), slot);
         Ok(slot)
     }
 

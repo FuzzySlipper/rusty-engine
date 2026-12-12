@@ -251,7 +251,7 @@ impl Labels {
                         .iter()
                         .filter_map(|cue| cue.icon.as_ref()),
                 ) {
-                    icons.insert(texture.content_hash.clone(), self.icon(texture, resources)?);
+                    icons.insert(texture.identity.clone(), self.icon(texture, resources)?);
                 }
                 Ok(structured_label(
                     &font, size, indicator, descriptor, &icons, ratio,
@@ -266,15 +266,13 @@ impl Labels {
         resources: &dyn ResourceSource,
     ) -> Result<Arc<fontdue::Font>, String> {
         let BillboardFontRef::Asset {
-            asset,
-            content_hash,
-            ..
+            asset, identity, ..
         } = font
         else {
             // No system font lookup: every family draws with the bundled face.
             return self.default_font();
         };
-        if let Some(font) = self.fonts.get(content_hash) {
+        if let Some(font) = self.fonts.get(identity) {
             return Ok(font.clone());
         }
         let bytes = resources
@@ -287,7 +285,7 @@ impl Labels {
             fontdue::Font::from_bytes(face, Default::default())
                 .map_err(|error| format!("fontLoadFailed: {error}"))?,
         );
-        self.fonts.insert(content_hash.clone(), font.clone());
+        self.fonts.insert(identity.clone(), font.clone());
         Ok(font)
     }
 
@@ -296,15 +294,15 @@ impl Labels {
         texture: &BillboardTextureRef,
         resources: &dyn ResourceSource,
     ) -> Result<Arc<DecodedImage>, String> {
-        if let Some(icon) = self.icons.get(&texture.content_hash) {
+        if let Some(icon) = self.icons.get(&texture.identity) {
             return Ok(icon.clone());
         }
         let identity = format!(
             "texture-resource/{}",
             texture
-                .content_hash
+                .identity
                 .strip_prefix("sha256:")
-                .unwrap_or(&texture.content_hash)
+                .unwrap_or(&texture.identity)
         );
         // The resource identity the texture was admitted under, as for
         // particle textures; `asset` names the texture definition.
@@ -317,8 +315,7 @@ impl Labels {
         let icon = Arc::new(
             resources::decode_png(&bytes).map_err(|error| format!("iconLoadFailed: {error}"))?,
         );
-        self.icons
-            .insert(texture.content_hash.clone(), icon.clone());
+        self.icons.insert(texture.identity.clone(), icon.clone());
         Ok(icon)
     }
 }
@@ -668,7 +665,7 @@ fn structured_label(
     if let Some(icon) = indicator
         .icon
         .as_ref()
-        .and_then(|icon| icons.get(&icon.content_hash))
+        .and_then(|icon| icons.get(&icon.identity))
     {
         items.push(Item::Icon(icon));
     }
@@ -677,7 +674,7 @@ fn structured_label(
         let icon = cue
             .icon
             .as_ref()
-            .and_then(|icon| icons.get(&icon.content_hash))
+            .and_then(|icon| icons.get(&icon.identity))
             .map(Arc::as_ref);
         items.push(Item::Text(&cue.label.fallback_text, icon));
     }

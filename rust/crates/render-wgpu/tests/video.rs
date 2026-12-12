@@ -16,7 +16,7 @@ const HANDLE: VideoPlaybackHandle = VideoPlaybackHandle::new(7);
 fn clip(asset: &str) -> VideoClipRef {
     VideoClipRef {
         asset: asset.to_owned(),
-        content_hash: "sha256:fixture".to_owned(),
+        identity: "sha256:fixture".to_owned(),
         media_type: "video/webm".to_owned(),
     }
 }

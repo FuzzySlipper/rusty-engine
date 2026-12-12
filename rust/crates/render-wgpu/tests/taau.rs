@@ -306,7 +306,7 @@ fn admit_body(harness: &mut Harness) -> AnimatedMeshAsset {
     )
     .assets
     .expect("the body is admitted");
-    let hash = imported.animated_mesh.content_hash.clone().expect("hash");
+    let hash = imported.animated_mesh.identity.clone().expect("hash");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",
@@ -474,7 +474,7 @@ fn splat_figure(harness: &mut Harness) -> AnimatedMeshAsset {
     )
     .assets
     .expect("the splat figure is admitted");
-    let hash = imported.animated_mesh.content_hash.clone().expect("hash");
+    let hash = imported.animated_mesh.identity.clone().expect("hash");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",

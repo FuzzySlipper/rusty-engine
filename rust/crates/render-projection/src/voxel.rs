@@ -1383,7 +1383,7 @@ mod tests {
                 mapping: render_model::VoxelSurfaceMappingDescriptor::Repeat {
                     texture: "texture/ground".to_owned(),
                     texture_version: 1,
-                    texture_content_hash: "0".repeat(64),
+                    texture_identity: "0".repeat(64),
                     tile_scale_cells: scale,
                     tile_origin_cells: [0.0; 2],
                 },

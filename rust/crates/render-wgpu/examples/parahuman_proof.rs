@@ -314,10 +314,7 @@ fn main() {
     let clip_pack_bytes = std::fs::read(&a.clip_pack)
         .unwrap_or_else(|e| panic!("read clip pack {}: {e}", a.clip_pack.display()));
     let clip_pack_asset = admit(&a.clip_pack, &clip_pack_bytes);
-    let clip_pack_hash = clip_pack_asset
-        .content_hash
-        .clone()
-        .expect("clip pack hash");
+    let clip_pack_hash = clip_pack_asset.identity.clone().expect("clip pack hash");
     let clip_name = a.clip.clone().unwrap_or_else(|| {
         clip_pack_asset
             .clips
@@ -416,7 +413,7 @@ fn main() {
         let bytes =
             std::fs::read(glb_path).unwrap_or_else(|e| panic!("read {}: {e}", glb_path.display()));
         let mut asset = admit(glb_path, &bytes);
-        let hash = asset.content_hash.clone().expect("asset content hash");
+        let hash = asset.identity.clone().expect("asset identity");
         let asset_name = format!("animated-mesh/proof-{idx}-{id}");
         asset.asset = asset_name.clone();
         let body_hips_y = animation_pose::Rig::decode(&bytes)
@@ -447,7 +444,7 @@ fn main() {
         asset.clip_packs.push(AnimationClipPack {
             asset: format!("animation-clip-pack/{}", hex(&clip_pack_hash)),
             runtime_format: clip_pack_asset.runtime_format,
-            content_hash: clip_pack_hash.clone(),
+            identity: clip_pack_hash.clone(),
             rig: clip_pack_asset
                 .rig
                 .clone()

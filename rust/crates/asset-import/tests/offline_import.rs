@@ -269,7 +269,7 @@ fn animated_glb_produces_deterministic_runtime_resource_descriptor_and_provenanc
     descriptor.validate().unwrap();
     assert_eq!(descriptor.asset, format!("mesh-animation/{asset_stem}"));
     assert_eq!(
-        descriptor.content_hash.as_deref(),
+        descriptor.identity.as_deref(),
         Some("sha256:c71255a41c0373f0d2ef52593369d5fd9d2f6220ae548aff8cd6bf5edb403674")
     );
     assert_eq!(

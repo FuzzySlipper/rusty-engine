@@ -109,12 +109,12 @@ fn raw_texture(id: &str, width: u32, height: u32) -> RenderDiff {
             height,
             filter: TextureFilter::Linear,
             wrap: TextureWrap::Clamp,
-            content_hash: None,
+            identity: None,
             version: 1,
             payload: Some(TexturePayloadDescriptor {
                 encoding: TextureEncoding::RawRgba8,
                 color_space: TextureColorSpace::Srgb,
-                content_hash: id.to_owned(),
+                identity: id.to_owned(),
                 byte_length: bytes.len() as u32,
                 source: TexturePayloadSource::Inline {
                     encoded_bytes: bytes,
@@ -190,7 +190,7 @@ fn animated(harness: &mut Harness, name: &str, body: Vec<u8>) -> RenderDiff {
         asset: AnimatedMeshAsset {
             asset: format!("animated/{name}"),
             runtime_format: AnimatedMeshRuntimeFormat::Glb,
-            content_hash: Some(name.to_owned()),
+            identity: Some(name.to_owned()),
             clips: Vec::new(),
             rig: None,
             clip_packs: Vec::new(),

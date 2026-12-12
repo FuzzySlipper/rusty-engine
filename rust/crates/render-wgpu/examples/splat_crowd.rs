@@ -307,15 +307,15 @@ fn percentile(sorted: &[f64], share: f64) -> f64 {
 fn figure(arguments: &Arguments) -> (AnimatedMeshAsset, Vec<u8>, String, Vec<u8>) {
     let bytes = read(&arguments.glb);
     let mut asset = admit(&arguments.glb, &bytes);
-    let hash = asset.content_hash.clone().expect("content hash");
+    let hash = asset.identity.clone().expect("identity");
     let pack_bytes = read(&arguments.clip_pack);
     let pack = admit(&arguments.clip_pack, &pack_bytes);
-    let pack_hash = pack.content_hash.clone().expect("content hash");
+    let pack_hash = pack.identity.clone().expect("identity");
     let (joint, k, a) = arguments.fit.clone();
     asset.clip_packs.push(AnimationClipPack {
         asset: format!("animation-clip-pack/{}", hex(&pack_hash)),
         runtime_format: pack.runtime_format,
-        content_hash: pack_hash.clone(),
+        identity: pack_hash.clone(),
         rig: pack.rig.clone().expect("the clip pack names its rig"),
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
@@ -414,7 +414,7 @@ fn main() {
         harness.resources.insert(
             &format!(
                 "animated-mesh-resource/{}",
-                hex(asset.content_hash.as_deref().expect("content hash"))
+                hex(asset.identity.as_deref().expect("identity"))
             ),
             bytes.clone(),
         );

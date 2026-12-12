@@ -13,7 +13,7 @@ fn catalog() -> AnimationCatalog {
         catalog_id: "hero.animation".into(),
         assets: vec![AnimationClipAsset {
             asset_id: "animated-mesh/hero".into(),
-            content_hash: "ff".into(),
+            identity: "ff".into(),
             clips: vec!["idle".into(), "walk".into(), "run".into(), "jump".into()],
         }],
         graphs: vec![AnimationGraphDefinition {
@@ -282,7 +282,7 @@ fn projector_retains_per_clip_phase_across_transition_and_state_completion() {
             &targets,
             AnimationProjectionTarget {
                 target,
-                content_hash: "ff".into(),
+                identity: "ff".into(),
                 tick_duration_millis: 1_000,
             },
             &initial,
@@ -401,7 +401,7 @@ fn descriptor(
         received_seconds: None,
         target,
         asset: state.asset_id.clone(),
-        content_hash: "ff".into(),
+        identity: "ff".into(),
         tick_duration_millis: 16,
         controller: state.into(),
     }
@@ -457,7 +457,7 @@ fn animation_projection_validates_handles_targets_revisions_and_batches_atomical
             &targets,
             AnimationProjectionTarget {
                 target,
-                content_hash: "ff".into(),
+                identity: "ff".into(),
                 tick_duration_millis: 16,
             },
             &initial,
@@ -536,7 +536,7 @@ fn animation_projection_validates_handles_targets_revisions_and_batches_atomical
             &targets,
             AnimationProjectionTarget {
                 target,
-                content_hash: "ff".into(),
+                identity: "ff".into(),
                 tick_duration_millis: 16,
             },
             &changed,

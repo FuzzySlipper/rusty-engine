@@ -483,7 +483,7 @@ fn particle_bursts_age_on_engine_time_and_freeze_when_held() {
     let billboards = ParticleVisual::Billboard {
         sprite: ParticleSpriteRef {
             asset: "texture/sparks".to_owned(),
-            content_hash: hash,
+            identity: hash,
             frame_count: 2,
         },
     };
@@ -579,7 +579,7 @@ fn world_size_particles_shrink_with_distance_like_sprites() {
                 ParticleVisual::Billboard {
                     sprite: ParticleSpriteRef {
                         asset: "texture/white".to_owned(),
-                        content_hash: hash,
+                        identity: hash,
                         frame_count: 1,
                     },
                 },
@@ -694,7 +694,7 @@ fn still_particle_by(
         ParticleVisual::Billboard {
             sprite: ParticleSpriteRef {
                 asset: "texture/white".to_owned(),
-                content_hash: hash,
+                identity: hash,
                 frame_count: 1,
             },
         },
@@ -872,7 +872,7 @@ fn additive_particles_add_to_the_scene_behind_them() {
 fn particle_textures_are_released_when_their_last_emitter_and_particle_leave_or_are_replaced() {
     let mut harness = Harness::new(RendererOptions::default());
     let mut ops = scene();
-    // Three distinct images, so three content hashes.
+    // Three distinct images, so three identities.
     let mut visual = |id: &str, tint: u8| {
         let mut image = atlas_image();
         image[0] = tint;
@@ -883,7 +883,7 @@ fn particle_textures_are_released_when_their_last_emitter_and_particle_leave_or_
         ParticleVisual::Billboard {
             sprite: ParticleSpriteRef {
                 asset: id.to_owned(),
-                content_hash: hash,
+                identity: hash,
                 frame_count: 2,
             },
         }

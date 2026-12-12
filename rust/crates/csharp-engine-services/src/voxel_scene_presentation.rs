@@ -3812,7 +3812,7 @@ mod tests {
             .render_resources
             .first()
             .expect("selected texture resource");
-        assert_eq!(selected.identity(), payload_resource);
+        assert_eq!(selected.resource(), payload_resource);
         assert_eq!(selected.asset_identity(), texture_id);
     }
 

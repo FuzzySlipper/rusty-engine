@@ -21,7 +21,7 @@ pub struct AnimationCatalog {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnimationClipAsset {
     pub asset_id: String,
-    pub content_hash: String,
+    pub identity: String,
     pub clips: Vec<String>,
 }
 
@@ -168,7 +168,7 @@ pub enum AnimationCatalogDiagnosticCode {
     DuplicateId,
     MissingAsset,
     AssetKindMismatch,
-    ContentHashMismatch,
+    IdentityMismatch,
     MissingClip,
     MissingState,
     MissingParameter,
@@ -251,12 +251,12 @@ pub fn validate_animation_catalog(
     let mut clip_assets = BTreeMap::<String, AnimationClipAsset>::new();
     for (asset_index, asset) in catalog.assets.iter().enumerate() {
         let path = format!("assets[{asset_index}]");
-        if asset.content_hash.is_empty() {
+        if asset.identity.is_empty() {
             diagnostic(
                 &mut diagnostics,
-                AnimationCatalogDiagnosticCode::ContentHashMismatch,
-                format!("{path}.contentHash"),
-                "animated mesh content hash must be non-empty",
+                AnimationCatalogDiagnosticCode::IdentityMismatch,
+                format!("{path}.identity"),
+                "animated mesh identity must be non-empty",
             );
         }
         match verify_asset(assets, &asset.asset_id, RenderAssetKind::AnimatedMesh) {

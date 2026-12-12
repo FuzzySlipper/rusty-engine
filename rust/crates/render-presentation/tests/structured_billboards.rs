@@ -48,10 +48,10 @@ fn cue(id: &str, icon: Option<BillboardTextureRef>) -> BillboardStatusCue {
     }
 }
 
-fn texture(asset: &str, content_hash: &str) -> BillboardTextureRef {
+fn texture(asset: &str, identity: &str) -> BillboardTextureRef {
     BillboardTextureRef {
         asset: asset.into(),
-        content_hash: content_hash.into(),
+        identity: identity.into(),
     }
 }
 
@@ -105,7 +105,7 @@ fn descriptor(
         content,
         font: BillboardFontRef::Asset {
             asset: "font/ui".into(),
-            content_hash: "font-hash".into(),
+            identity: "font-hash".into(),
             family: "Rusty UI".into(),
         },
         height_pixels: 24.0,

@@ -65,7 +65,7 @@ struct ResourcesAnswer<'a> {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ResourceBody<'a> {
-    identity: &'a str,
+    resource: &'a str,
     kind: String,
     bytes: usize,
 }
@@ -157,7 +157,7 @@ impl CsharpProductRuntime {
                     .services
                     .renderer_resources()
                     .map(|resource| ResourceBody {
-                        identity: resource.identity(),
+                        resource: resource.resource(),
                         kind: format!("{:?}", resource.kind()),
                         bytes: resource.bytes().len(),
                     })

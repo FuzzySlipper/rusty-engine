@@ -2370,7 +2370,7 @@ mod tests {
             height: 1,
             filter: TextureFilter::Nearest,
             wrap: TextureWrap::Clamp,
-            content_hash: None,
+            identity: None,
             version: 1,
             payload: None,
             deferred: false,
@@ -3193,7 +3193,7 @@ mod joint_attachment_tests {
         let asset = AnimatedMeshAsset {
             asset: "mesh-animation/body".into(),
             runtime_format: AnimatedMeshRuntimeFormat::Glb,
-            content_hash: None,
+            identity: None,
             clips: vec![],
             clip_packs: vec![],
             default_clip: None,

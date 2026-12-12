@@ -165,7 +165,7 @@ fn admit(harness: &mut Harness) -> AnimatedMeshAsset {
         .assets
         .unwrap_or_else(|| panic!("the chain is admitted: {:?}", imported.diagnostics))
         .animated_mesh;
-    let hash = asset.content_hash.clone().expect("content hash");
+    let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",

@@ -62,7 +62,7 @@ impl ContentIdentity {
 
     /// The name renderer, audio and video resources take: `sha256:<hex>`
     /// for a stated body, `engine-content-<n>` for a supplied one.
-    pub(crate) fn content_hash(&self) -> String {
+    pub(crate) fn render_identity(&self) -> String {
         match self {
             Self::Stated(digest) => format!(
                 "sha256:{:016x}{:016x}{:016x}{:016x}",

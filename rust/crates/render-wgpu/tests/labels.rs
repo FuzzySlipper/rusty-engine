@@ -124,7 +124,7 @@ fn icon_texture(harness: &mut Harness) -> BillboardTextureRef {
     harness.apply(vec![define]);
     BillboardTextureRef {
         asset: "texture/label-icon".to_owned(),
-        content_hash: hash,
+        identity: hash,
     }
 }
 
@@ -653,7 +653,7 @@ fn asset_fonts_load_from_resources() {
     let descriptor = BillboardDescriptor {
         font: BillboardFontRef::Asset {
             asset: "font/fixture".to_owned(),
-            content_hash: "sha256:fixture".to_owned(),
+            identity: "sha256:fixture".to_owned(),
             family: "Fixture".to_owned(),
         },
         ..label(
@@ -674,7 +674,7 @@ fn a_label_whose_font_fails_to_load_is_realized_by_a_later_update() {
     let missing_font = BillboardDescriptor {
         font: BillboardFontRef::Asset {
             asset: "font/missing".to_owned(),
-            content_hash: "sha256:missing".to_owned(),
+            identity: "sha256:missing".to_owned(),
             family: "Missing".to_owned(),
         },
         ..label([0.0, 0.6, -4.0], text("Later"), BillboardLayer::AlwaysOnTop)

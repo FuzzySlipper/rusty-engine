@@ -169,15 +169,15 @@ impl RuntimeVideoBridge {
         bytes: crate::ContentBytes,
         identity: &ContentIdentity,
     ) -> Result<NativeVideoPlaybackHandle, CsharpEngineServicesError> {
-        let content_hash = identity.content_hash();
+        let identity = identity.render_identity();
         let resource =
-            CsharpRenderResource::admit_video(format!("content/{path}"), bytes, content_hash);
+            CsharpRenderResource::admit_video(format!("content/{path}"), bytes, identity);
         let staged = self.staged()?;
         let handle = staged.state.next_handle;
         staged.state.next_handle = handle + 1;
         let clip = VideoClipRef {
-            asset: resource.identity().to_owned(),
-            content_hash: resource.content_hash().to_owned(),
+            asset: resource.resource().to_owned(),
+            identity: resource.identity().to_owned(),
             media_type: "video/webm".to_owned(),
         };
         let op = staged

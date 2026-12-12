@@ -3662,7 +3662,7 @@ mod tests {
         assert!(textures.iter().any(|texture| texture.filter
             == render_model::TextureFilter::Nearest
             && texture.wrap == render_model::TextureWrap::Repeat
-            && texture.content_hash.as_deref() == Some(format!("sha256:{texture_hash}").as_str())));
+            && texture.identity.as_deref() == Some(format!("sha256:{texture_hash}").as_str())));
         assert!(textures.iter().any(|texture| texture.filter
             == render_model::TextureFilter::Linear
             && texture.wrap == render_model::TextureWrap::Clamp));

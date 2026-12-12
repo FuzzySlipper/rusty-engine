@@ -92,7 +92,7 @@ fn descriptor(case: &Case) -> AudioSourceDescriptor {
     AudioSourceDescriptor {
         clip: AudioClipRef {
             asset: "audio/noise".to_owned(),
-            content_hash: NOISE.to_owned(),
+            identity: NOISE.to_owned(),
             container: Some(render_model::AudioContainer::Wave),
             duration_seconds: Some(2.0),
         },

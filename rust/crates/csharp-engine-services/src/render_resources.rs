@@ -43,8 +43,8 @@ use std::{
 #[derive(Debug, Clone, PartialEq)]
 pub struct CsharpRenderResource {
     kind: CsharpRenderResourceKind,
+    resource: String,
     identity: String,
-    content_hash: String,
     path: String,
     bytes: ContentBytes,
     texture: Option<TextureDescriptor>,
@@ -125,19 +125,19 @@ impl CsharpRenderResource {
         wrap: NativeTextureWrap,
         color_space: NativeTextureColorSpace,
     ) -> Self {
-        let content_hash = name.to_owned();
+        let identity = name.to_owned();
         let identity_hex = render_model::content_name(name);
-        let mut identity = format!("texture/csharp-product-{identity_hex}");
+        let mut resource_id = format!("texture/csharp-product-{identity_hex}");
         if filter != NativeTextureFilter::Nearest || wrap != NativeTextureWrap::Clamp {
-            identity.push_str(&format!("-f{}-w{}", filter as u32, wrap as u32));
+            resource_id.push_str(&format!("-f{}-w{}", filter as u32, wrap as u32));
         }
         if color_space == NativeTextureColorSpace::Linear {
-            identity.push_str("-linear");
+            resource_id.push_str("-linear");
         }
         let resource_identity = format!("texture-resource/{identity_hex}");
         let mut descriptor = TextureDescriptor::encoded_resource(
-            identity,
-            content_hash.clone(),
+            resource_id,
+            identity.clone(),
             bytes.len() as u32,
             dimensions,
             encoding,
@@ -159,8 +159,8 @@ impl CsharpRenderResource {
         }
         Self {
             kind: CsharpRenderResourceKind::Texture,
-            identity: resource_identity,
-            content_hash,
+            resource: resource_identity,
+            identity,
             path,
             bytes,
             texture: Some(descriptor),
@@ -176,24 +176,24 @@ impl CsharpRenderResource {
     fn admit_texture(
         path: String,
         bytes: ContentBytes,
-        content_hash: String,
+        identity: String,
         dimensions: [u32; 2],
         filter: NativeTextureFilter,
         wrap: NativeTextureWrap,
         color_space: NativeTextureColorSpace,
     ) -> Self {
-        let digest = render_model::content_name(&content_hash);
-        let mut identity = format!("texture/csharp-product-{digest}");
+        let digest = render_model::content_name(&identity);
+        let mut resource_id = format!("texture/csharp-product-{digest}");
         if filter != NativeTextureFilter::Nearest || wrap != NativeTextureWrap::Clamp {
-            identity.push_str(&format!("-f{}-w{}", filter as u32, wrap as u32));
+            resource_id.push_str(&format!("-f{}-w{}", filter as u32, wrap as u32));
         }
         if color_space == NativeTextureColorSpace::Linear {
-            identity.push_str("-linear");
+            resource_id.push_str("-linear");
         }
         let resource_identity = format!("texture-resource/{digest}");
         let mut descriptor = TextureDescriptor::png_rgba8_resource(
-            identity,
-            content_hash.clone(),
+            resource_id,
+            identity.clone(),
             bytes.len() as u32,
             dimensions,
             match filter {
@@ -214,8 +214,8 @@ impl CsharpRenderResource {
         }
         Self {
             kind: CsharpRenderResourceKind::Texture,
-            identity: resource_identity,
-            content_hash,
+            resource: resource_identity,
+            identity,
             path,
             bytes,
             texture: Some(descriptor),
@@ -228,14 +228,11 @@ impl CsharpRenderResource {
 
     /// A packed mesh resource, declared by its `.rmesh` extension; the
     /// bytes are not read here.
-    fn admit_mesh(path: String, bytes: ContentBytes, content_hash: String) -> Self {
+    fn admit_mesh(path: String, bytes: ContentBytes, identity: String) -> Self {
         Self {
             kind: CsharpRenderResourceKind::Mesh,
-            identity: format!(
-                "mesh-resource/{}",
-                render_model::content_name(&content_hash)
-            ),
-            content_hash,
+            resource: format!("mesh-resource/{}", render_model::content_name(&identity)),
+            identity,
             path,
             bytes,
             texture: None,
@@ -247,17 +244,17 @@ impl CsharpRenderResource {
     }
 
     /// A packed mesh resource: `identity` names `bytes`, whose content
-    /// identity is `content_hash`.
+    /// identity is `identity`.
     fn packed_mesh(
         path: String,
+        resource_id: String,
         identity: String,
-        content_hash: String,
         bytes: ContentBytes,
     ) -> Self {
         Self {
             kind: CsharpRenderResourceKind::Mesh,
+            resource: resource_id,
             identity,
-            content_hash,
             path,
             bytes,
             texture: None,
@@ -270,11 +267,11 @@ impl CsharpRenderResource {
 
     /// A render font, declared by its `.woff2` extension; the bytes are not
     /// read here.
-    fn admit_font(path: String, bytes: ContentBytes, content_hash: String) -> Self {
+    fn admit_font(path: String, bytes: ContentBytes, identity: String) -> Self {
         Self {
             kind: CsharpRenderResourceKind::Font,
-            identity: format!("font/{}", render_model::content_name(&content_hash)),
-            content_hash,
+            resource: format!("font/{}", render_model::content_name(&identity)),
+            identity,
             path,
             bytes,
             texture: None,
@@ -293,7 +290,7 @@ impl CsharpRenderResource {
         path: String,
         relative_path: &str,
         bytes: ContentBytes,
-        content_hash: String,
+        identity: String,
         keywords: &[String],
     ) -> Result<Self, CsharpEngineServicesError> {
         std::str::from_utf8(&bytes).map_err(|_| {
@@ -307,9 +304,9 @@ impl CsharpRenderResource {
                 .map_err(|error| CsharpEngineServicesError::new("CSHARP_SHADER", error))?;
         }
         // Each keyword set is its own variant, so its own resource.
-        let identity = format!(
+        let resource_id = format!(
             "shader/{}{}",
-            render_model::content_name(&content_hash),
+            render_model::content_name(&identity),
             keywords
                 .iter()
                 .map(|keyword| format!("+{keyword}"))
@@ -317,8 +314,8 @@ impl CsharpRenderResource {
         );
         Ok(Self {
             kind: CsharpRenderResourceKind::Shader,
+            resource: resource_id,
             identity,
-            content_hash,
             path,
             bytes,
             texture: None,
@@ -336,7 +333,7 @@ impl CsharpRenderResource {
         path: String,
         relative_path: &str,
         bytes: &[u8],
-        content_hash: String,
+        identity: String,
     ) -> Result<Self, CsharpEngineServicesError> {
         let stars = render_model::parse_star_catalogue(bytes).map_err(|error| {
             CsharpEngineServicesError::new(
@@ -346,8 +343,8 @@ impl CsharpRenderResource {
         })?;
         Ok(Self {
             kind: CsharpRenderResourceKind::StarCatalogue,
-            identity: format!("stars/{}", render_model::content_name(&content_hash)),
-            content_hash,
+            resource: format!("stars/{}", render_model::content_name(&identity)),
+            identity,
             path,
             bytes: ContentBytes::from(render_model::pack_star_catalogue(&stars)),
             texture: None,
@@ -360,14 +357,11 @@ impl CsharpRenderResource {
 
     /// A recorded-audio clip. Its extension declares its container
     /// ([`render_model::AudioContainer::from_path`]); the bytes are not read.
-    pub(crate) fn admit_audio(path: String, bytes: ContentBytes, content_hash: String) -> Self {
+    pub(crate) fn admit_audio(path: String, bytes: ContentBytes, identity: String) -> Self {
         Self {
             kind: CsharpRenderResourceKind::Audio,
-            identity: format!(
-                "audio-resource/{}",
-                render_model::content_name(&content_hash)
-            ),
-            content_hash,
+            resource: format!("audio-resource/{}", render_model::content_name(&identity)),
+            identity,
             path,
             bytes,
             texture: None,
@@ -380,14 +374,11 @@ impl CsharpRenderResource {
 
     /// A WebM video: the `Video` API declares the kind, and the bytes are not
     /// read; a body that is not WebM fails where it is decoded.
-    pub(crate) fn admit_video(path: String, bytes: ContentBytes, content_hash: String) -> Self {
+    pub(crate) fn admit_video(path: String, bytes: ContentBytes, identity: String) -> Self {
         Self {
             kind: CsharpRenderResourceKind::Video,
-            identity: format!(
-                "video-resource/{}",
-                render_model::content_name(&content_hash)
-            ),
-            content_hash,
+            resource: format!("video-resource/{}", render_model::content_name(&identity)),
+            identity,
             path,
             bytes,
             texture: None,
@@ -441,14 +432,14 @@ impl CsharpRenderResource {
         embedded_material_slots: Vec<AnimatedMeshEmbeddedMaterialSlot>,
         bounds: MeshBoundsDescriptor,
     ) -> Self {
-        let content_hash = name.to_owned();
+        let identity = name.to_owned();
         let identity_hex = render_model::content_name(name);
         let asset = format!("animated-mesh/glb-{identity_hex}");
-        let identity = format!("animated-mesh-resource/{identity_hex}");
+        let resource_id = format!("animated-mesh-resource/{identity_hex}");
         let animated_mesh = AnimatedMeshAsset {
             asset,
             runtime_format: AnimatedMeshRuntimeFormat::Glb,
-            content_hash: Some(content_hash.clone()),
+            identity: Some(identity.clone()),
             clips: Vec::new(),
             rig: Some(rig),
             clip_packs: Vec::new(),
@@ -460,8 +451,8 @@ impl CsharpRenderResource {
         };
         Self {
             kind: CsharpRenderResourceKind::AnimatedMesh,
+            resource: resource_id,
             identity,
-            content_hash,
             path,
             bytes,
             texture: None,
@@ -508,19 +499,19 @@ impl CsharpRenderResource {
                 },
             )
         })?;
-        let content_hash = imported
+        let identity = imported
             .animated_mesh
-            .content_hash
+            .identity
             .clone()
             .expect("animated import assigns the content digest");
-        let identity = format!(
+        let resource_id = format!(
             "animated-mesh-resource/{}",
-            render_model::content_name(&content_hash)
+            render_model::content_name(&identity)
         );
         Ok(Self {
             kind: CsharpRenderResourceKind::AnimatedMesh,
+            resource: resource_id,
             identity,
-            content_hash,
             path,
             bytes,
             texture: None,
@@ -534,17 +525,17 @@ impl CsharpRenderResource {
     pub const fn kind(&self) -> CsharpRenderResourceKind {
         self.kind
     }
-    pub fn identity(&self) -> &str {
-        &self.identity
+    pub fn resource(&self) -> &str {
+        &self.resource
     }
     pub(crate) fn asset_identity(&self) -> &str {
         self.texture
             .as_ref()
             .map(|texture| texture.id.as_str())
-            .unwrap_or(&self.identity)
+            .unwrap_or(&self.resource)
     }
-    pub fn content_hash(&self) -> &str {
-        &self.content_hash
+    pub fn identity(&self) -> &str {
+        &self.identity
     }
     pub fn path(&self) -> &str {
         &self.path
@@ -585,7 +576,7 @@ impl CsharpRenderResource {
         }
         #[cfg(test)]
         crate::appearance::MODEL_SURFACE_BUILDS.with(|count| count.set(count.get() + 1));
-        let model = asset_import::glb_model_triangles(&self.bytes, &self.content_hash)
+        let model = asset_import::glb_model_triangles(&self.bytes, &self.identity)
             .map_err(|error| format!("the model's triangles could not be read: {error}"))?;
         let surface = ModelSurface::new(&model.positions, model.triangles)
             .map_err(|error| format!("the model is not a surface: {error:?}"))?;
@@ -616,7 +607,7 @@ impl CsharpRenderResource {
     /// A shader resource's renderer definition, its errors naming `path`.
     pub(crate) fn shader(&self) -> Option<render_model::ShaderDescriptor> {
         (self.kind == CsharpRenderResourceKind::Shader).then(|| render_model::ShaderDescriptor {
-            id: self.identity.clone(),
+            id: self.resource.clone(),
             path: self
                 .path
                 .strip_prefix("content/")
@@ -624,7 +615,7 @@ impl CsharpRenderResource {
                 .to_owned(),
             source: String::from_utf8_lossy(&self.bytes).into_owned(),
             keywords: self
-                .identity
+                .resource
                 .split('+')
                 .skip(1)
                 .map(str::to_owned)
@@ -637,8 +628,8 @@ impl CsharpRenderResource {
     pub(crate) fn test_mesh(bytes: ContentBytes) -> Self {
         Self {
             kind: CsharpRenderResourceKind::Mesh,
-            identity: "mesh-resource/performance-probe".to_owned(),
-            content_hash: format!("sha256:{}", "ab".repeat(32)),
+            resource: "mesh-resource/performance-probe".to_owned(),
+            identity: format!("sha256:{}", "ab".repeat(32)),
             path: "content/performance-probe.rmesh".to_owned(),
             bytes,
             texture: None,
@@ -972,7 +963,7 @@ impl RenderResourceRegistry {
     /// Puts `resource` in `handle`'s slot, its identity already recorded.
     fn insert(&mut self, handle: u64, resource: CsharpRenderResource) {
         Arc::make_mut(&mut self.bodies.0)
-            .entry(resource.identity().to_owned())
+            .entry(resource.resource().to_owned())
             .or_insert_with(|| ResourceBody {
                 bytes: resource.shared_bytes(),
                 handles: Vec::new(),
@@ -1055,10 +1046,10 @@ impl RenderResourceRegistry {
         })?;
         self.identities.remove(resource.asset_identity());
         let bodies = Arc::make_mut(&mut self.bodies.0);
-        if let Some(body) = bodies.get_mut(resource.identity()) {
+        if let Some(body) = bodies.get_mut(resource.resource()) {
             body.handles.retain(|candidate| *candidate != handle);
             if body.handles.is_empty() {
-                bodies.remove(resource.identity());
+                bodies.remove(resource.resource());
             }
         }
         match resource.kind() {
@@ -1268,7 +1259,7 @@ impl RenderResourceImports {
         let relative_path = content.path;
         let bytes = content.bytes;
         let browser_path = format!("content/{relative_path}");
-        let content_hash = || content.identity.content_hash();
+        let identity = || content.identity.render_identity();
         match () {
             _ if relative_path.ends_with(".png") => {
                 // The `.png` extension declares the kind; a header the PNG
@@ -1290,7 +1281,7 @@ impl RenderResourceImports {
                 Ok(CsharpRenderResource::admit_texture(
                     browser_path,
                     bytes.clone(),
-                    content_hash(),
+                    identity(),
                     dimensions,
                     filter,
                     wrap,
@@ -1300,26 +1291,26 @@ impl RenderResourceImports {
             _ if relative_path.ends_with(".rmesh") => Ok(CsharpRenderResource::admit_mesh(
                 browser_path,
                 bytes.clone(),
-                content_hash(),
+                identity(),
             )),
             _ if relative_path.ends_with(".woff2") => Ok(CsharpRenderResource::admit_font(
                 browser_path,
                 bytes.clone(),
-                content_hash(),
+                identity(),
             )),
             _ if relative_path.ends_with(".stars.json") => {
                 CsharpRenderResource::admit_star_catalogue(
                     browser_path,
                     &relative_path,
                     &bytes,
-                    content_hash(),
+                    identity(),
                 )
             }
             _ if relative_path.ends_with(".wgsl") => CsharpRenderResource::admit_shader(
                 browser_path,
                 &relative_path,
                 bytes.clone(),
-                content_hash(),
+                identity(),
                 shader_keywords,
             ),
             _ => Err(CsharpEngineServicesError::new(
@@ -1364,7 +1355,7 @@ impl RenderResourceImports {
         }
         {
             let bytes = content.bytes.as_ref();
-            let file_hash = content.identity.content_hash();
+            let file_hash = content.identity.render_identity();
             let (asset, payload, resource) = if content.path.ends_with(STATIC_MESH_EXTENSION) {
                 decode_static_mesh(&content.bytes, file_hash)?
             } else {
@@ -1387,12 +1378,12 @@ impl RenderResourceImports {
                 let packed = packed.resources.pop().expect("one packed inline resource");
                 let path = format!(
                     "content/engine-mesh/{}.rmesh",
-                    render_model::content_name(&packed.content_hash)
+                    render_model::content_name(&packed.identity)
                 );
                 let resource = CsharpRenderResource::packed_mesh(
                     path,
                     packed.resource,
-                    packed.content_hash,
+                    packed.identity,
                     ContentBytes::from(packed.bytes),
                 );
                 (asset, payload, resource)
@@ -1498,9 +1489,9 @@ impl RenderResourceImports {
                 ));
             }
             resource.kind = CsharpRenderResourceKind::AnimationClipPack;
-            resource.identity = format!(
+            resource.resource = format!(
                 "clip-pack-resource/{}",
-                render_model::content_name(&resource.content_hash)
+                render_model::content_name(&resource.identity)
             );
         }
         Ok(resource)
@@ -2465,7 +2456,7 @@ fn import_trusted_glb_closure(
     let path = format!("content/{root_path}");
     let resource = match packed {
         Cow::Borrowed(_) => {
-            let identity = content.identity.content_hash();
+            let identity = content.identity.render_identity();
             CsharpRenderResource::admit_animated_mesh(
                 path,
                 root_bytes.clone(),
@@ -2514,7 +2505,7 @@ fn import_trusted_glb_closure(
 ///
 /// The `.rstatmsh` extension declares the form; the magic is skipped. The
 /// resource is named by the file's content identity, which the Engine
-/// computed: the descriptor's `resource` and `contentHash` are replaced, so a
+/// computed: the descriptor's `resource` and `identity` are replaced, so a
 /// stale value written by a tool cannot name another mesh's resource.
 /// Admission checks only what reading the streams needs: that the descriptor
 /// and resource lie inside the file, that the descriptor's streams lie inside
@@ -2548,8 +2539,8 @@ fn decode_static_mesh(
     let pack_error =
         |detail: String| CsharpEngineServicesError::new("CSHARP_STATIC_MESH_PACK", detail);
     let MeshPayloadSource::Resource {
-        resource: identity,
-        content_hash,
+        resource: resource_id,
+        identity,
         byte_length,
         indices_byte_offset,
         ..
@@ -2566,9 +2557,9 @@ fn decode_static_mesh(
         )));
     }
     let indices_start = *indices_byte_offset as usize;
-    *identity = format!("mesh-resource/{}", render_model::content_name(&file_hash));
-    *content_hash = file_hash;
-    let (identity, content_hash) = (identity.clone(), content_hash.clone());
+    *resource_id = format!("mesh-resource/{}", render_model::content_name(&file_hash));
+    *identity = file_hash;
+    let (resource_id, identity) = (resource_id.clone(), identity.clone());
     asset
         .payload
         .validate()
@@ -2583,13 +2574,13 @@ fn decode_static_mesh(
     let payload = asset.payload.clone();
     let path = format!(
         "content/engine-mesh/{}.rmesh",
-        render_model::content_name(&content_hash)
+        render_model::content_name(&identity)
     );
     // The resource is the file's own tail, shared rather than copied.
     let resource = CsharpRenderResource::packed_mesh(
         path,
+        resource_id,
         identity,
-        content_hash,
         file.slice(header + length..file.len()),
     );
     Ok((asset, payload, resource))
@@ -2813,7 +2804,7 @@ pub(crate) mod tests {
             CsharpRenderResource::admit_texture(
                 "content/atlas.png".to_owned(),
                 crate::ContentBytes::from(RGBA_PNG),
-                crate::content::ContentIdentity::staged(RGBA_PNG).content_hash(),
+                crate::content::ContentIdentity::staged(RGBA_PNG).render_identity(),
                 render_model::encoded_image_dimensions(
                     render_model::TextureEncoding::PngRgba8,
                     RGBA_PNG,
@@ -2846,8 +2837,8 @@ pub(crate) mod tests {
             registry.resource(0).map(|_| ()).unwrap_err().code(),
             "CSHARP_RENDER_RESOURCE_HANDLE"
         );
-        let body = registry.get(nearest).unwrap().identity().to_owned();
-        assert_eq!(registry.get(linear).unwrap().identity(), body);
+        let body = registry.get(nearest).unwrap().resource().to_owned();
+        assert_eq!(registry.get(linear).unwrap().resource(), body);
         let asset = registry.get(linear).unwrap().asset_identity().to_owned();
         let animated = || {
             CsharpRenderResource::admit_animated_mesh_for_test(
@@ -2858,7 +2849,7 @@ pub(crate) mod tests {
         let mesh = registry.admit(animated()).unwrap();
         let mut pack = animated();
         pack.kind = CsharpRenderResourceKind::AnimationClipPack;
-        pack.identity.push_str("-pack");
+        pack.resource.push_str("-pack");
         let pack = registry.admit(pack).unwrap();
         assert_eq!(
             (
@@ -2963,13 +2954,13 @@ pub(crate) mod tests {
             let second = open_file(&mut imports, retained.clone()).unwrap();
             assert_eq!(first, second);
             assert_eq!(first.path(), format!("content/{path}"));
-            let content_hash = retained.identity.content_hash();
-            let digest = render_model::content_name(&content_hash);
+            let identity = retained.identity.render_identity();
+            let digest = render_model::content_name(&identity);
             match path.rsplit_once('.').unwrap().1 {
-                "rmesh" => assert_eq!(first.identity(), packed.resources[0].resource),
+                "rmesh" => assert_eq!(first.resource(), packed.resources[0].resource),
                 "json" => {
                     // The packed catalogue is named by its source's identity.
-                    assert_eq!(first.identity(), format!("stars/{digest}"));
+                    assert_eq!(first.resource(), format!("stars/{digest}"));
                     assert_eq!(render_model::unpack_star_catalogue(first.bytes()).len(), 1);
                 }
                 "png" => {
@@ -2989,13 +2980,13 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_ne!(
-            rgb.identity(),
+            rgb.resource(),
             open_file(
                 &mut imports,
                 content("rgba.png", crate::ContentBytes::from(RGBA_PNG))
             )
             .unwrap()
-            .identity()
+            .resource()
         );
     }
 
@@ -3194,8 +3185,8 @@ pub(crate) mod tests {
         // The resource a JSON static mesh packs to is named as the file is,
         // not by hashing the packed bytes.
         assert_eq!(
-            json_resource.content_hash(),
-            crate::content::ContentIdentity::staged(&json).content_hash()
+            json_resource.identity(),
+            crate::content::ContentIdentity::staged(&json).render_identity()
         );
         // Written from the documented layouts by an independent script.
         let binary = static_mesh_fixture("triangle.rstatmsh");
@@ -3203,12 +3194,12 @@ pub(crate) mod tests {
             import_static_mesh("mesh.rstatmsh", binary.clone()).unwrap();
         assert_eq!(resource.bytes(), json_resource.bytes());
         // The binary form's resource is named by the file's own identity.
-        let file_hash = render_model::mesh_resource_content_hash(&binary);
+        let file_hash = render_model::mesh_resource_identity(&binary);
         assert_eq!(
-            resource.identity(),
+            resource.resource(),
             format!("mesh-resource/{}", render_model::content_name(&file_hash))
         );
-        assert_eq!(resource.content_hash(), file_hash);
+        assert_eq!(resource.identity(), file_hash);
         payload.source = json_payload.source.clone();
         assert_eq!((payload, slots), (json_payload, json_slots));
     }
@@ -3239,7 +3230,7 @@ pub(crate) mod tests {
         let last_index = changed.len() - 4;
         changed[last_index] ^= 3;
         let (_, _, admitted) = import_static_mesh("mesh.rstatmsh", changed.clone()).unwrap();
-        assert_ne!(admitted.identity(), original.identity());
+        assert_ne!(admitted.resource(), original.resource());
         assert_eq!(
             admitted.bytes(),
             &changed[changed.len() - admitted.bytes().len()..]
@@ -3279,7 +3270,7 @@ pub(crate) mod tests {
             else {
                 unreachable!("an admitted binary mesh names its resource");
             };
-            assert_eq!(named, resource.identity());
+            assert_eq!(named, resource.resource());
             handles.push(registry.stage(resource).unwrap());
         }
         assert_ne!(handles[0], handles[1], "each file is its own resource");
@@ -3441,17 +3432,17 @@ pub(crate) mod tests {
         // The packed closure is Engine-made bytes, named from a counter: the
         // fresh admission gets a new name, not the digest of equal bytes.
         assert!(
-            kept.identity().contains("engine-glb-closure-"),
+            kept.resource().contains("engine-glb-closure-"),
             "{}",
-            kept.identity()
+            kept.resource()
         );
-        assert_ne!(changed.identity(), kept.identity());
+        assert_ne!(changed.resource(), kept.resource());
         // Without it the image draws the renderer's fallback, from a fresh
         // admission rather than either earlier one.
         files.remove("texture.png");
         let without = imports.animated(content(&files), false).unwrap();
         assert!(!without.shared_bytes().same(&changed.shared_bytes()));
-        assert_ne!(without.identity(), changed.identity());
+        assert_ne!(without.resource(), changed.resource());
     }
 
     const MATERIAL: NativeMaterialHandle = NativeMaterialHandle { value: 1 };

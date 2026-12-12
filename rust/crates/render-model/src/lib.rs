@@ -43,13 +43,13 @@ pub use texture_period::*;
 mod irradiance;
 pub use irradiance::*;
 
-/// The part of a resource's `content_hash` that names it: a staged file's
+/// The part of a resource's `identity` that names it: a staged file's
 /// SHA-256 hex without its `sha256:` prefix, or any other name as written.
 ///
-/// A `content_hash` is an opaque name. A file read from a bundle or container
+/// An `identity` is an opaque name. A file read from a bundle or container
 /// keeps the `sha256:<hex>` its inventory states; a resource the Engine makes
 /// at runtime has a unique name. The host never parses it or compares it with
 /// the bytes: readers compare it, or derive a resource name from it here.
-pub fn content_name(content_hash: &str) -> &str {
-    content_hash.strip_prefix("sha256:").unwrap_or(content_hash)
+pub fn content_name(identity: &str) -> &str {
+    identity.strip_prefix("sha256:").unwrap_or(identity)
 }

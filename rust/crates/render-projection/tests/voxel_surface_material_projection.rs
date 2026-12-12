@@ -93,17 +93,17 @@ fn canonical_surface_projects_exact_renderer_provenance_without_voxel_authority(
         VoxelSurfaceMappingDescriptor::Atlas {
             atlas,
             atlas_version,
-            atlas_content_hash,
+            atlas_identity,
             texture_version,
-            texture_content_hash,
+            texture_identity,
             region,
             ..
         } => {
             assert_eq!(atlas, "sprite-sheet/voxel-atlas");
             assert_eq!(atlas_version, 3);
-            assert_eq!(atlas_content_hash, format!("sha256:{ATLAS_HASH}"));
+            assert_eq!(atlas_identity, format!("sha256:{ATLAS_HASH}"));
             assert_eq!(texture_version, 2);
-            assert_eq!(texture_content_hash, format!("sha256:{TEXTURE_HASH}"));
+            assert_eq!(texture_identity, format!("sha256:{TEXTURE_HASH}"));
             assert_eq!(region.id, "stone");
         }
         other => panic!("unexpected mapping: {other:?}"),
@@ -144,12 +144,12 @@ fn unpinned_unpadded_surface_projects_the_resolved_content_hashes() {
     assert_eq!(descriptor.validate(), Ok(None));
     match descriptor.voxel_surface.unwrap().mapping {
         VoxelSurfaceMappingDescriptor::Atlas {
-            atlas_content_hash,
-            texture_content_hash,
+            atlas_identity,
+            texture_identity,
             ..
         } => {
-            assert_eq!(atlas_content_hash, format!("sha256:{ATLAS_HASH}"));
-            assert_eq!(texture_content_hash, format!("sha256:{TEXTURE_HASH}"));
+            assert_eq!(atlas_identity, format!("sha256:{ATLAS_HASH}"));
+            assert_eq!(texture_identity, format!("sha256:{TEXTURE_HASH}"));
         }
         other => panic!("unexpected mapping: {other:?}"),
     }

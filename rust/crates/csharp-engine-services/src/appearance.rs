@@ -1732,7 +1732,7 @@ struct AnimationInstance {
     appearance: u64,
     object_id: u64,
     asset: String,
-    content_hash: String,
+    identity: String,
     direct_playback: Option<AnimatedMeshPlaybackCommand>,
     pending_playback: bool,
     last_playback_target: Option<RenderHandle>,
@@ -1994,7 +1994,7 @@ impl RuntimeAppearanceCall {
         };
         let orientation = request.orientation;
         let stars = render_model::StarsDescriptor {
-            catalogue: catalogue.identity().to_owned(),
+            catalogue: catalogue.resource().to_owned(),
             band: band.as_ref().map(|texture| texture.id.clone()),
             orientation: [orientation.x, orientation.y, orientation.z, orientation.w],
             limiting_magnitude: request.limiting_magnitude,
@@ -3494,7 +3494,7 @@ impl RuntimeAppearanceBridge {
             NativePresentationParticleVisual::Billboard => ParticleVisual::Billboard {
                 sprite: ParticleSpriteRef {
                     asset: self.presentation_texture_ref(request.sprite)?.asset,
-                    content_hash: self.presentation_texture_ref(request.sprite)?.content_hash,
+                    identity: self.presentation_texture_ref(request.sprite)?.identity,
                     frame_count: request.sprite_frame_count,
                 },
             },
@@ -3614,7 +3614,7 @@ impl RuntimeAppearanceBridge {
         }
         Ok(BillboardTextureRef {
             asset: resource.asset_identity().to_owned(),
-            content_hash: resource.content_hash().to_owned(),
+            identity: resource.identity().to_owned(),
         })
     }
 
@@ -3636,8 +3636,8 @@ impl RuntimeAppearanceBridge {
                     ));
                 }
                 Ok(BillboardFontRef::Asset {
-                    asset: resource.identity().to_owned(),
-                    content_hash: resource.content_hash().to_owned(),
+                    asset: resource.resource().to_owned(),
+                    identity: resource.identity().to_owned(),
                     family,
                 })
             }
@@ -5092,8 +5092,8 @@ impl RuntimeAppearanceBridge {
                     max: native_vec3_array(request.bounds_max),
                 },
                 source: MeshPayloadSource::Resource {
-                    resource: resource.identity().to_owned(),
-                    content_hash: resource.content_hash().to_owned(),
+                    resource: resource.resource().to_owned(),
+                    identity: resource.identity().to_owned(),
                     byte_length,
                     encoding,
                     positions_byte_offset: request.positions_byte_offset,
@@ -6512,7 +6512,7 @@ impl RuntimeAppearanceBridge {
         }
         let asset = format!(
             "animation-clip-pack/{}",
-            render_model::content_name(pack.content_hash())
+            render_model::content_name(pack.identity())
         );
         // Every open of one model is the same resource, so a later opener
         // associates what an earlier one did, and may do so once an appearance
@@ -6616,13 +6616,13 @@ impl RuntimeAppearanceBridge {
         let clip_pack = AnimationClipPack {
             asset,
             runtime_format: pack_mesh.runtime_format,
-            content_hash: pack.content_hash().to_owned(),
+            identity: pack.identity().to_owned(),
             rig: pack_rig,
             clips: pack_mesh.clips.clone(),
             provenance: AnimationClipPackProvenance {
                 producer,
-                source_hash: pack.content_hash().to_owned(),
-                target_hash: primary.content_hash().to_owned(),
+                source_hash: pack.identity().to_owned(),
+                target_hash: primary.identity().to_owned(),
                 license,
             },
             binding,
@@ -6678,7 +6678,7 @@ impl RuntimeAppearanceBridge {
         let pack = self.resource(request.clip_pack.value)?.clone();
         let asset = format!(
             "animation-clip-pack/{}",
-            render_model::content_name(pack.content_hash())
+            render_model::content_name(pack.identity())
         );
         let staged = self.staged_mut()?;
         if staged
@@ -6939,7 +6939,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeAnimationInstanceRequest,
     ) -> Result<NativeAnimationInstanceHandle, CsharpEngineServicesError> {
-        let (asset, content_hash) = self.animation_instance_mesh(request, None)?;
+        let (asset, identity) = self.animation_instance_mesh(request, None)?;
         let state = &mut *self.staged_mut()?.state;
         let handle = state.next_animation_instance;
         state.next_animation_instance = handle + 1;
@@ -6955,7 +6955,7 @@ impl RuntimeAppearanceBridge {
                 appearance: request.appearance.value,
                 object_id: request.object_id,
                 asset,
-                content_hash,
+                identity,
                 direct_playback: None,
                 pending_playback: false,
                 last_playback_target: None,
@@ -7016,7 +7016,7 @@ impl RuntimeAppearanceBridge {
             })?;
         Ok((
             mesh.asset.clone(),
-            mesh.content_hash.clone().unwrap_or_default(),
+            mesh.identity.clone().unwrap_or_default(),
         ))
     }
 
@@ -7555,7 +7555,7 @@ impl RuntimeAppearanceBridge {
                 catalog_id: format!("csharp/{}", graph.definition.graph_id),
                 assets: vec![AnimationClipAsset {
                     asset_id: mesh.asset.clone(),
-                    content_hash: mesh.content_hash.clone().unwrap_or_default(),
+                    identity: mesh.identity.clone().unwrap_or_default(),
                     clips: mesh_clip_ids(mesh).map(str::to_owned).collect(),
                 }],
                 graphs: vec![graph.definition.clone()],
@@ -8022,7 +8022,7 @@ impl RuntimeAppearanceBridge {
                 &targets,
                 AnimationProjectionTarget {
                     target,
-                    content_hash: instance.content_hash.clone(),
+                    identity: instance.identity.clone(),
                     tick_duration_millis: controller.tick_duration_millis,
                 },
                 &state,
@@ -16066,11 +16066,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         }
         let clamp_resource = bridge.resource(clamp.handle.value).unwrap();
         let repeat_resource = bridge.resource(repeat.handle.value).unwrap();
+        assert_eq!(clamp_resource.resource(), repeat_resource.resource());
         assert_eq!(clamp_resource.identity(), repeat_resource.identity());
-        assert_eq!(
-            clamp_resource.content_hash(),
-            repeat_resource.content_hash()
-        );
         assert_ne!(
             clamp_resource.asset_identity(),
             repeat_resource.asset_identity()
@@ -17284,7 +17281,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mesh = primary.animated_mesh().unwrap();
         assert_eq!(mesh.clip_packs.len(), 1);
         let model = ::animation_pose::PoseModel::decode(mesh, primary.bytes(), |identity| {
-            (identity == pack.identity()).then_some(pack.bytes())
+            (identity == pack.resource()).then_some(pack.bytes())
         })
         .expect("the primary poses with its pack");
         let world = Transform::default();
@@ -18486,10 +18483,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert_eq!(primary_mesh.clip_packs[0].provenance.source_hash, hash);
         assert_eq!(
             primary_mesh.clip_packs[0].provenance.target_hash,
-            primary_mesh
-                .content_hash
-                .clone()
-                .expect("primary content hash")
+            primary_mesh.identity.clone().expect("primary identity")
         );
         let expected_effective_clip_count =
             primary_mesh.clips.len() + primary_mesh.clip_packs[0].clips.len();
@@ -18937,9 +18931,9 @@ fn shade(surface: Surface) -> vec4<f32> {
         let texture = resources.get(sky.value).unwrap();
         assert_eq!(
             resources
-                .by_identity(texture.identity())
-                .map(CsharpRenderResource::identity),
-            Some(texture.identity())
+                .by_identity(texture.resource())
+                .map(CsharpRenderResource::resource),
+            Some(texture.resource())
         );
         assert_eq!(reads(), 0, "no call read the whole resource inventory");
     }

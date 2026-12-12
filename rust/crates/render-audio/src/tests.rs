@@ -26,10 +26,10 @@ impl Clips {
 }
 
 impl AudioClipSource for Clips {
-    fn clip_bytes(&self, content_hash: &str) -> Option<Arc<[u8]>> {
+    fn clip_bytes(&self, identity: &str) -> Option<Arc<[u8]>> {
         self.0
             .iter()
-            .find(|(hash, _)| *hash == content_hash)
+            .find(|(hash, _)| *hash == identity)
             .map(|(_, bytes)| Arc::from(*bytes))
     }
 }
@@ -54,7 +54,7 @@ fn descriptor(hash: &str, looping: bool) -> AudioSourceDescriptor {
     AudioSourceDescriptor {
         clip: AudioClipRef {
             asset: format!("audio/{hash}"),
-            content_hash: hash.to_owned(),
+            identity: hash.to_owned(),
             // The fixtures are named `sha256:<extension>`.
             container: AudioContainer::from_path(&hash.replace("sha256:", ".")),
             duration_seconds: None,

@@ -127,17 +127,17 @@ pub enum VoxelSurfaceMappingDescriptor {
     Repeat {
         texture: String,
         texture_version: u32,
-        texture_content_hash: String,
+        texture_identity: String,
         tile_scale_cells: [f32; 2],
         tile_origin_cells: [f32; 2],
     },
     Atlas {
         atlas: String,
         atlas_version: u32,
-        atlas_content_hash: String,
+        atlas_identity: String,
         texture: String,
         texture_version: u32,
-        texture_content_hash: String,
+        texture_identity: String,
         region: VoxelAtlasRegionDescriptor,
         tile_scale_cells: [f32; 2],
         tile_origin_cells: [f32; 2],
@@ -1075,7 +1075,7 @@ pub struct TexturePayloadDescriptor {
     pub encoding: TextureEncoding,
     pub color_space: TextureColorSpace,
     /// An opaque name for the bytes, taken as written: see [`crate::content_name`].
-    pub content_hash: String,
+    pub identity: String,
     pub byte_length: u32,
     pub source: TexturePayloadSource,
 }
@@ -1089,7 +1089,7 @@ pub struct TextureDescriptor {
     pub filter: TextureFilter,
     pub wrap: TextureWrap,
     /// An opaque name for the bytes, taken as written: see [`crate::content_name`].
-    pub content_hash: Option<String>,
+    pub identity: Option<String>,
     pub version: u32,
     /// Omitted legacy descriptors retain their historical metadata-only,
     /// color-fallback meaning. New retained textures use this exact PNG source.
@@ -1132,7 +1132,7 @@ impl TextureDescriptor {
     /// ([`encoded_image_dimensions`]).
     pub fn png_rgba8_resource(
         id: String,
-        content_hash: String,
+        identity: String,
         byte_length: u32,
         dimensions: [u32; 2],
         filter: TextureFilter,
@@ -1141,7 +1141,7 @@ impl TextureDescriptor {
     ) -> Self {
         Self::encoded_resource(
             id,
-            content_hash,
+            identity,
             byte_length,
             dimensions,
             TextureEncoding::PngRgba8,
@@ -1156,7 +1156,7 @@ impl TextureDescriptor {
     #[allow(clippy::too_many_arguments)]
     pub fn encoded_resource(
         id: String,
-        content_hash: String,
+        identity: String,
         byte_length: u32,
         [width, height]: [u32; 2],
         encoding: TextureEncoding,
@@ -1164,19 +1164,19 @@ impl TextureDescriptor {
         wrap: TextureWrap,
         version: u32,
     ) -> Self {
-        let resource = format!("texture-resource/{}", crate::content_name(&content_hash));
+        let resource = format!("texture-resource/{}", crate::content_name(&identity));
         Self {
             id,
             width,
             height,
             filter,
             wrap,
-            content_hash: Some(content_hash.clone()),
+            identity: Some(identity.clone()),
             version,
             payload: Some(TexturePayloadDescriptor {
                 encoding,
                 color_space: TextureColorSpace::Srgb,
-                content_hash,
+                identity,
                 byte_length,
                 source: TexturePayloadSource::Resource { resource },
             }),
@@ -1819,7 +1819,7 @@ mod tests {
         )
         .expect("admit checked PNG");
         assert_eq!([admitted.width, admitted.height], [2, 1]);
-        assert_eq!(admitted.content_hash.as_deref(), Some(CHECKER_HASH));
+        assert_eq!(admitted.identity.as_deref(), Some(CHECKER_HASH));
         assert_eq!(admitted.version, 3);
         assert!(matches!(
             admitted.payload.as_ref().map(|payload| &payload.source),
@@ -1878,10 +1878,10 @@ mod tests {
             mapping: VoxelSurfaceMappingDescriptor::Atlas {
                 atlas: "sprite-sheet/voxel-surfaces".to_string(),
                 atlas_version: 2,
-                atlas_content_hash: "bb02".to_string(),
+                atlas_identity: "bb02".to_string(),
                 texture: "texture/voxel-surfaces".to_string(),
                 texture_version: 3,
-                texture_content_hash: "aa03".to_string(),
+                texture_identity: "aa03".to_string(),
                 region: VoxelAtlasRegionDescriptor {
                     id: "stone".to_string(),
                     content_min: [2, 2],
@@ -1932,9 +1932,9 @@ mod tests {
         };
         assert_eq!(material.validate(), Ok(None));
         let material_json = serde_json::to_string(&material).unwrap();
-        assert!(material_json.contains("\"textureContentHash\":\"aa03\""));
+        assert!(material_json.contains("\"textureIdentity\":\"aa03\""));
         assert!(material_json.contains("\"tileScaleCells\":[1.0,2.0]"));
-        assert!(!material_json.contains("texture_content_hash"));
+        assert!(!material_json.contains("texture_identity"));
         assert_eq!(
             serde_json::from_str::<RenderMaterialDescriptor>(&material_json).unwrap(),
             material

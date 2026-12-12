@@ -143,7 +143,7 @@ fn harness(cpu_skinning: bool) -> Harness {
         .assets
         .unwrap_or_else(|| panic!("the card is admitted: {:?}", imported.diagnostics))
         .animated_mesh;
-    let hash = asset.content_hash.clone().expect("content hash");
+    let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",

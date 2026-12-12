@@ -22,7 +22,7 @@ pub enum PresentationAssetError {
     WrongKind,
 }
 
-/// The asset `id` is live and of `kind`. Its identity and content hash come
+/// The asset `id` is live and of `kind`. Its identities come
 /// from the Engine that resolved it, so they are not compared again.
 pub(crate) fn verify_asset(
     assets: &impl PresentationAssetLookup,

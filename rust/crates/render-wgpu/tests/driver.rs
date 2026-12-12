@@ -362,7 +362,7 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
         handle,
         clip: VideoClipRef {
             asset: CLIP_RESOURCE.to_owned(),
-            content_hash: "sha256:fixture".to_owned(),
+            identity: "sha256:fixture".to_owned(),
             media_type: "video/webm".to_owned(),
         },
     }]);

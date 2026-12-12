@@ -19,7 +19,7 @@ impl VideoPlaybackHandle {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VideoClipRef {
     pub asset: String,
-    pub content_hash: String,
+    pub identity: String,
     pub media_type: String,
 }
 
@@ -68,7 +68,7 @@ impl VideoProjector {
     ) -> Result<VideoProjectionOp, &'static str> {
         if handle.raw() == 0
             || clip.asset.is_empty()
-            || clip.content_hash.is_empty()
+            || clip.identity.is_empty()
             || clip.media_type != "video/webm"
         {
             return Err("video playback requires a nonzero handle and admitted video/webm clip");

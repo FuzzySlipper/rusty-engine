@@ -878,7 +878,7 @@ Little-endian:
 | --- | --- |
 | Magic | `RSTATMSH` (8 bytes, written by tools, not read) |
 | Descriptor length | u32 |
-| Descriptor | the static mesh JSON document, its `payload.source` a `resource` source: `resource` and `contentHash` strings (required, values ignored), `byteLength`, `encoding` and each stream's byte offset |
+| Descriptor | the static mesh JSON document, its `payload.source` a `resource` source: `resource` and `identity` strings (required, values ignored), `byteLength`, `encoding` and each stream's byte offset |
 | Packed mesh resource | `byteLength` bytes, to the end of the file |
 
 The packed mesh resource is the Engine's `.rmesh` body: an 8-byte magic
@@ -891,8 +891,8 @@ inside the file, that the descriptor's streams lie inside the resource, and
 that every index names a vertex (`CSHARP_STATIC_MESH_PACK` otherwise); it does
 not read the resource header or the other streams. The Engine names the
 resource by the file's own content identity, as it names the resource a JSON
-static mesh packs to, so the descriptor's `resource` and `contentHash` must be
-present but their values are ignored: a stale hash from a tool cannot make two
+static mesh packs to, so the descriptor's `resource` and `identity` must be
+present but their values are ignored: a stale value from a tool cannot make two
 different files share a resource. A group whose material slot the document
 does not bind draws with the lit fallback.
 [`triangle.rstatmsh`](../fixtures/csharp-static-mesh/triangle.rstatmsh) is

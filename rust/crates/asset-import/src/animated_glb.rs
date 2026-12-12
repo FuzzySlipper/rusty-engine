@@ -581,7 +581,7 @@ fn import_glb(
     let animated_mesh = AnimatedMeshAsset {
         asset: asset_id.as_str().to_owned(),
         runtime_format: AnimatedMeshRuntimeFormat::Glb,
-        content_hash: Some(source_hash.clone()),
+        identity: Some(source_hash.clone()),
         clips,
         rig,
         clip_packs: Vec::new(),

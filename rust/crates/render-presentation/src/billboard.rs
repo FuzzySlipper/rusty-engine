@@ -43,7 +43,7 @@ pub struct BillboardTemplateArgument {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BillboardTextureRef {
     pub asset: String,
-    pub content_hash: String,
+    pub identity: String,
 }
 
 /// A host-neutral localized string. Hosts choose the active locale and retain
@@ -243,7 +243,7 @@ pub enum BillboardFontRef {
     },
     Asset {
         asset: String,
-        content_hash: String,
+        identity: String,
         family: String,
     },
 }
@@ -631,7 +631,7 @@ fn validate_texture_ref(
     texture: &BillboardTextureRef,
 ) -> Result<(), BillboardProjectionDiagnosticCode> {
     validate_key(&texture.asset)?;
-    validate_text(&texture.content_hash)?;
+    validate_text(&texture.identity)?;
     verify_asset(assets, &texture.asset, RenderAssetKind::Texture).map_err(asset_diagnostic)
 }
 

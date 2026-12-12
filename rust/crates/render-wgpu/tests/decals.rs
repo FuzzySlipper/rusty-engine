@@ -399,7 +399,7 @@ fn animated_meshes_are_passed_by_unless_the_decal_asks() {
     .assets
     .expect("the body is admitted")
     .animated_mesh;
-    let hash = imported.content_hash.clone().expect("content hash");
+    let hash = imported.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",

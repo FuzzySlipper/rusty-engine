@@ -34,7 +34,7 @@ pub enum ParticleAnchor {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ParticleSpriteRef {
     pub asset: String,
-    pub content_hash: String,
+    pub identity: String,
     pub frame_count: u16,
 }
 
@@ -637,7 +637,7 @@ impl ParticleProjector {
         }
         match &descriptor.visual {
             ParticleVisual::Billboard { sprite } => {
-                if sprite.content_hash.is_empty()
+                if sprite.identity.is_empty()
                     || sprite.frame_count == 0
                     || (sprite.frame_count > 1 && descriptor.flipbook_frames_per_second <= 0.0)
                 {
@@ -645,7 +645,7 @@ impl ParticleProjector {
                 }
                 // Packaged C# graphics admits image bytes as Texture. The
                 // descriptor supplies frame layout; keep that resource's real
-                // identity/hash rather than inventing a sprite alias.
+                // identity rather than inventing a sprite alias.
                 let kind = if assets.presentation_asset_kind(&sprite.asset)
                     == Some(RenderAssetKind::Texture)
                 {

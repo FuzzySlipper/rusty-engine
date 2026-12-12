@@ -284,7 +284,7 @@ fn masks_sample_as_their_materials_do(gpu: &Gpu, none: usize) {
                 mapping: VoxelSurfaceMappingDescriptor::Repeat {
                     texture: texture.id.clone(),
                     texture_version: texture.version,
-                    texture_content_hash: texture.content_hash.clone().expect("admitted"),
+                    texture_identity: texture.identity.clone().expect("admitted"),
                     tile_scale_cells: [1.0, 1.0],
                     tile_origin_cells: [0.0, 0.0],
                 },

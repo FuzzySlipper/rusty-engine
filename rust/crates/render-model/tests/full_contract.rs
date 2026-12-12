@@ -105,12 +105,12 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
         height: 1,
         filter: TextureFilter::Nearest,
         wrap: TextureWrap::Clamp,
-        content_hash: Some(texture_hash.to_string()),
+        identity: Some(texture_hash.to_string()),
         version: 1,
         payload: Some(TexturePayloadDescriptor {
             encoding: TextureEncoding::PngRgba8,
             color_space: TextureColorSpace::Srgb,
-            content_hash: texture_hash.to_string(),
+            identity: texture_hash.to_string(),
             byte_length: texture_bytes.len() as u32,
             source: TexturePayloadSource::Inline {
                 encoded_bytes: texture_bytes,
@@ -141,7 +141,7 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
     let animated_mesh = AnimatedMeshAsset {
         asset: "mesh-animation/character".to_string(),
         runtime_format: AnimatedMeshRuntimeFormat::Glb,
-        content_hash: Some("f00d".to_string()),
+        identity: Some("f00d".to_string()),
         clips: vec![AnimationClipDescriptor {
             id: "idle".to_string(),
             name: Some("idle".to_string()),

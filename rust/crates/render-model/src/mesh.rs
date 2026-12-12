@@ -215,7 +215,7 @@ pub enum MeshPayloadSource {
     Resource {
         resource: String,
         /// An opaque name for the bytes, taken as written: see [`crate::content_name`].
-        content_hash: String,
+        identity: String,
         byte_length: u32,
         encoding: MeshResourceEncoding,
         positions_byte_offset: u32,
@@ -1241,7 +1241,7 @@ pub struct AnimationClipPack {
     pub asset: String,
     pub runtime_format: AnimatedMeshRuntimeFormat,
     /// An opaque name for the pack's bytes, taken as written: see [`crate::content_name`].
-    pub content_hash: String,
+    pub identity: String,
     pub rig: AnimationRigSignature,
     pub clips: Vec<AnimationClipDescriptor>,
     pub provenance: AnimationClipPackProvenance,
@@ -1305,8 +1305,8 @@ impl AnimationClipPack {
         if self.asset.trim().is_empty() {
             return Err(AnimationClipPackError::EmptyAsset);
         }
-        if self.content_hash.is_empty() {
-            return Err(AnimationClipPackError::EmptyContentHash);
+        if self.identity.is_empty() {
+            return Err(AnimationClipPackError::EmptyIdentity);
         }
         if self.provenance.producer.trim().is_empty() || self.provenance.license.trim().is_empty() {
             return Err(AnimationClipPackError::EmptyProvenance);
@@ -1341,7 +1341,7 @@ fn valid_ordered_joint_ids(values: &[String]) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnimationClipPackError {
     EmptyAsset,
-    EmptyContentHash,
+    EmptyIdentity,
     EmptyProvenance,
     InvalidClips,
 }
@@ -1352,7 +1352,7 @@ pub struct AnimatedMeshAsset {
     pub asset: String,
     pub runtime_format: AnimatedMeshRuntimeFormat,
     /// An opaque name for the GLB's bytes, taken as written: see [`crate::content_name`].
-    pub content_hash: Option<String>,
+    pub identity: Option<String>,
     pub clips: Vec<AnimationClipDescriptor>,
     /// Optional importer-derived skeleton metadata. Static and unskinned GLBs
     /// retain the established resource shape but cannot serve as clip-pack
@@ -1384,11 +1384,11 @@ impl AnimatedMeshAsset {
             .validate()
             .map_err(AnimatedMeshAssetError::Bounds)?;
         if self
-            .content_hash
+            .identity
             .as_ref()
             .is_some_and(|hash| hash.trim().is_empty())
         {
-            return Err(AnimatedMeshAssetError::EmptyContentHash);
+            return Err(AnimatedMeshAssetError::EmptyIdentity);
         }
         let mut ids = BTreeSet::new();
         for clip in &self.clips {
@@ -1487,7 +1487,7 @@ pub enum AnimatedMeshEmbeddedMaterialSlotError {
 pub enum AnimatedMeshAssetError {
     Asset(RenderAssetError),
     Bounds(MeshDescriptorError),
-    EmptyContentHash,
+    EmptyIdentity,
     EmptyClipId,
     DuplicateClipId { clip: String },
     InvalidClipDuration { clip: String },
@@ -2578,7 +2578,7 @@ mod tests {
         let mut pack = AnimationClipPack {
             asset: "animation-clip-pack/test".to_owned(),
             runtime_format: AnimatedMeshRuntimeFormat::Glb,
-            content_hash: hash.clone(),
+            identity: hash.clone(),
             rig: AnimationRigSignature {
                 joints: vec![AnimationRigJoint {
                     id: "Root".to_owned(),

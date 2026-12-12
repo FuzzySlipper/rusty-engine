@@ -94,7 +94,7 @@ mod tests {
             &surface(VoxelSurfaceMappingDescriptor::Repeat {
                 texture: "texture/wall".to_owned(),
                 texture_version: 1,
-                texture_content_hash: "h".to_owned(),
+                texture_identity: "h".to_owned(),
                 tile_scale_cells: [2.0, 4.0],
                 tile_origin_cells: [1.0, 0.0],
             }),
@@ -112,10 +112,10 @@ mod tests {
             &surface(VoxelSurfaceMappingDescriptor::Atlas {
                 atlas: "atlas/doom".to_owned(),
                 atlas_version: 1,
-                atlas_content_hash: "a".to_owned(),
+                atlas_identity: "a".to_owned(),
                 texture: "texture/doom".to_owned(),
                 texture_version: 1,
-                texture_content_hash: "h".to_owned(),
+                texture_identity: "h".to_owned(),
                 region: VoxelAtlasRegionDescriptor {
                     id: "stone".to_owned(),
                     content_min: [16, 32],

@@ -81,18 +81,18 @@ const BUSES: [AudioBus; 4] = [
     AudioBus::Music,
 ];
 
-/// Encoded clip bytes by content hash. The Engine owns the bytes; the
+/// Encoded clip bytes by identity. The Engine owns the bytes; the
 /// realizer shares them while it decodes or streams the clip.
 pub trait AudioClipSource {
-    fn clip_bytes(&self, content_hash: &str) -> Option<Arc<[u8]>>;
+    fn clip_bytes(&self, identity: &str) -> Option<Arc<[u8]>>;
 }
 
 impl<F> AudioClipSource for F
 where
     F: Fn(&str) -> Option<Arc<[u8]>>,
 {
-    fn clip_bytes(&self, content_hash: &str) -> Option<Arc<[u8]>> {
-        self(content_hash)
+    fn clip_bytes(&self, identity: &str) -> Option<Arc<[u8]>> {
+        self(identity)
     }
 }
 
@@ -945,7 +945,7 @@ impl<B: Backend> AudioRealizer<B> {
             admitted(hash)
                 || voices
                     .values()
-                    .any(|voice| voice.descriptor.clip.content_hash == *hash)
+                    .any(|voice| voice.descriptor.clip.identity == *hash)
         });
     }
 
@@ -1435,10 +1435,10 @@ impl<B: Backend> AudioRealizer<B> {
         clip: &AudioClipRef,
         clips: &impl AudioClipSource,
     ) -> Result<ClipData, OpError> {
-        if let Some(data) = self.clips.get(&clip.content_hash) {
+        if let Some(data) = self.clips.get(&clip.identity) {
             return Ok(data.clone());
         }
-        let bytes = clips.clip_bytes(&clip.content_hash).ok_or((
+        let bytes = clips.clip_bytes(&clip.identity).ok_or((
             AudioProjectionDiagnosticCode::AssetMissing,
             "audio clip bytes are not admitted".to_owned(),
         ))?;
@@ -1456,7 +1456,7 @@ impl<B: Backend> AudioRealizer<B> {
             streaming_data(Arc::clone(&bytes), opus).map_err(|error| decode_failed(&error))?;
             ClipData::Encoded { bytes, opus }
         };
-        self.clips.insert(clip.content_hash.clone(), data.clone());
+        self.clips.insert(clip.identity.clone(), data.clone());
         Ok(data)
     }
 

@@ -383,11 +383,8 @@ fn channel_targets<H: Hierarchy + ?Sized>(model: &H) -> HashMap<&str, usize> {
 }
 
 /// Resource identity of an admitted GLB (`sha256:<hex>` names `<kind>/<hex>`).
-pub fn resource_identity(kind: &str, content_hash: Option<&str>) -> Option<String> {
-    Some(format!(
-        "{kind}/{}",
-        render_model::content_name(content_hash?)
-    ))
+pub fn resource_identity(kind: &str, identity: Option<&str>) -> Option<String> {
+    Some(format!("{kind}/{}", render_model::content_name(identity?)))
 }
 
 /// The clips `asset` plays, by descriptor id: `primary`'s own clips (from
@@ -419,8 +416,8 @@ pub fn asset_clips<H: Hierarchy + ?Sized, B: AsRef<[u8]>>(
     let by_name = channel_targets(primary);
     let primary_joints: HashSet<usize> = primary.skin_joints().into_iter().collect();
     for pack in &asset.clip_packs {
-        let identity = resource_identity("clip-pack-resource", Some(pack.content_hash.as_str()))
-            .ok_or_else(|| format!("clip pack {} has no content hash", pack.asset))?;
+        let identity = resource_identity("clip-pack-resource", Some(pack.identity.as_str()))
+            .ok_or_else(|| format!("clip pack {} has no identity", pack.asset))?;
         let bytes =
             pack_bytes(&identity).ok_or_else(|| format!("resource {identity} is not available"))?;
         let pack_rig = Rig::decode(bytes.as_ref())?;

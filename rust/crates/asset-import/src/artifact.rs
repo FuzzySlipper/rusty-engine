@@ -69,7 +69,7 @@ pub fn render_animated_glb_artifacts(
             bytes: source.to_vec(),
             sha256: assets
                 .animated_mesh
-                .content_hash
+                .identity
                 .as_deref()
                 .and_then(|hash| hash.strip_prefix("sha256:"))
                 .map(str::to_owned),

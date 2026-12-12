@@ -214,7 +214,7 @@ fn with_pack(
 ) -> (AnimatedMeshAsset, AnimatedMeshPlaybackCommand) {
     let bytes = read(path);
     let pack = admit(path, &bytes);
-    let hash = pack.content_hash.clone().expect("content hash");
+    let hash = pack.identity.clone().expect("identity");
     harness
         .resources
         .insert(&format!("clip-pack-resource/{}", hex(&hash)), bytes);
@@ -231,13 +231,13 @@ fn with_pack(
     asset.clip_packs.push(AnimationClipPack {
         asset: format!("animation-clip-pack/{}", hex(&hash)),
         runtime_format: pack.runtime_format,
-        content_hash: hash.clone(),
+        identity: hash.clone(),
         rig: pack.rig.clone().expect("the clip pack names its rig"),
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "splat_world".to_owned(),
             source_hash: hash,
-            target_hash: body.content_hash.clone().expect("content hash"),
+            target_hash: body.identity.clone().expect("identity"),
             license: "local".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,
@@ -488,7 +488,7 @@ fn main() {
     });
     let bytes = read(&arguments.glb);
     let body = admit(&arguments.glb, &bytes);
-    let hash = body.content_hash.clone().expect("content hash");
+    let hash = body.identity.clone().expect("identity");
     harness
         .resources
         .insert(&format!("animated-mesh-resource/{}", hex(&hash)), bytes);

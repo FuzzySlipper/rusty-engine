@@ -916,7 +916,7 @@ impl RuntimeAppearanceBridge {
                 "a body is fitted to an admitted animation clip pack",
             ));
         }
-        let identity = resource.content_hash().to_owned();
+        let identity = resource.identity().to_owned();
         if let Some((rest_id, cached)) = self.characters.rests.get(&identity) {
             return Ok((Arc::clone(cached), *rest_id));
         }
@@ -1765,10 +1765,7 @@ pub(super) mod tests {
             engine.animated_mesh().unwrap(),
             product.animated_mesh().unwrap(),
         );
-        assert_ne!(
-            engine.content_hash, product.content_hash,
-            "named, not hashed"
-        );
+        assert_ne!(engine.identity, product.identity, "named, not hashed");
         assert!(engine.embedded_material_slots.len() > 1, "skin and pieces");
         assert_eq!(
             engine.embedded_material_slots,

@@ -68,7 +68,7 @@ fn admit_bytes(name: &str, bytes: &[u8]) -> (AnimatedMeshAsset, Vec<u8>) {
 }
 
 fn hold(resources: &mut Resources, asset: &AnimatedMeshAsset, bytes: Vec<u8>) {
-    let hash = asset.content_hash.as_deref().expect("content hash");
+    let hash = asset.identity.as_deref().expect("identity");
     resources.insert(
         &format!(
             "animated-mesh-resource/{}",

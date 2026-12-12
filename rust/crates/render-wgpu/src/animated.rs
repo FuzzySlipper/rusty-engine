@@ -283,8 +283,8 @@ pub fn decode_animated_asset(
     asset: &AnimatedMeshAsset,
     resources: &dyn ResourceSource,
 ) -> Result<(GlbModel, HashMap<String, GlbClip>), String> {
-    let identity = resource_identity("animated-mesh-resource", asset.content_hash.as_deref())
-        .ok_or_else(|| format!("{} has no content hash", asset.asset))?;
+    let identity = resource_identity("animated-mesh-resource", asset.identity.as_deref())
+        .ok_or_else(|| format!("{} has no identity", asset.asset))?;
     let bytes = resources
         .bytes(&identity)
         .ok_or_else(|| format!("resource {identity} is not available"))?;
@@ -327,8 +327,8 @@ impl Renderer {
         asset: &AnimatedMeshAsset,
         resources: &dyn ResourceSource,
     ) -> Result<(), String> {
-        let identity = resource_identity("animated-mesh-resource", asset.content_hash.as_deref())
-            .ok_or_else(|| format!("{} has no content hash", asset.asset))?;
+        let identity = resource_identity("animated-mesh-resource", asset.identity.as_deref())
+            .ok_or_else(|| format!("{} has no identity", asset.asset))?;
         if asset.deferred {
             // The worker decodes the GLB, the bulk of defining it: from the
             // resource when the source shares it, else from the call's copy.

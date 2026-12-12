@@ -1187,9 +1187,9 @@ impl EngineServiceSet {
 
     /// Encoded bytes of an admitted audio clip, on the heap: shared without
     /// copying, or copied once from a container map for the realizer to hold.
-    pub fn audio_clip_bytes(&self, content_hash: &str) -> Option<Arc<[u8]>> {
+    pub fn audio_clip_bytes(&self, identity: &str) -> Option<Arc<[u8]>> {
         self.audio
-            .clip_by_content_hash(content_hash)
+            .clip_by_identity(identity)
             .map(|clip| clip.shared_bytes().shared())
     }
 
@@ -1210,8 +1210,8 @@ impl EngineServiceSet {
     }
 
     /// Whether an audio clip is still admitted.
-    pub fn has_audio_clip(&self, content_hash: &str) -> bool {
-        self.audio.clip_by_content_hash(content_hash).is_some()
+    pub fn has_audio_clip(&self, identity: &str) -> bool {
+        self.audio.clip_by_identity(identity).is_some()
     }
 
     /// A retained renderer resource by identity, borrowed for an in-process
@@ -1223,13 +1223,13 @@ impl EngineServiceSet {
             .or_else(|| {
                 resources
                     .recently_released()
-                    .find(|resource| resource.identity() == identity)
+                    .find(|resource| resource.resource() == identity)
             })
-            .or_else(|| self.audio.clip_by_identity(identity))
+            .or_else(|| self.audio.clip_by_resource(identity))
             .or_else(|| {
                 self.video
                     .render_resources()
-                    .find(|resource| resource.identity() == identity)
+                    .find(|resource| resource.resource() == identity)
             })
     }
 
@@ -1243,7 +1243,7 @@ impl EngineServiceSet {
             resources
                 .recently_released()
                 .chain(self.video.render_resources())
-                .map(|resource| (resource.identity().to_owned(), resource.shared_bytes()))
+                .map(|resource| (resource.resource().to_owned(), resource.shared_bytes()))
                 .collect(),
         )
     }
@@ -2080,7 +2080,7 @@ mod tests {
                 render_model::RenderDiff::SetSkyBackground { background: Some(background) },
             ] if defined.id == background.texture
                 && defined.payload.is_some()
-                && defined.content_hash.is_some()
+                && defined.identity.is_some()
         ));
 
         let attachment_output = services.snapshot_outputs(binding());

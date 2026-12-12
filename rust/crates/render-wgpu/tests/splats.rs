@@ -25,11 +25,7 @@ fn admit(harness: &mut Harness, name: &str, bytes: Vec<u8>) -> AnimatedMeshAsset
     let imported = imported
         .assets
         .unwrap_or_else(|| panic!("{name} is admitted: {:?}", imported.diagnostics));
-    let hash = imported
-        .animated_mesh
-        .content_hash
-        .clone()
-        .expect("content hash");
+    let hash = imported.animated_mesh.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",
@@ -301,7 +297,7 @@ fn admit_pack(harness: &mut Harness, bytes: Vec<u8>) -> AnimatedMeshAsset {
         .assets
         .unwrap_or_else(|| panic!("the pack is admitted: {:?}", imported.diagnostics))
         .animated_mesh;
-    let hash = pack.content_hash.clone().expect("content hash");
+    let hash = pack.identity.clone().expect("identity");
     harness.resources.insert(
         &format!("clip-pack-resource/{}", hash.trim_start_matches("sha256:")),
         bytes,
@@ -339,17 +335,17 @@ fn a_skinned_splat_figure_takes_its_pose_from_a_clip_pack_bound_by_joint_names()
     );
     assert!(body.rig.is_some(), "a skinned splat GLB names its rig");
     let pack = admit_pack(&mut harness, arm_clip_pack_glb());
-    let hash = pack.content_hash.clone().expect("content hash");
+    let hash = pack.identity.clone().expect("identity");
     body.clip_packs.push(AnimationClipPack {
         asset: format!("animation-clip-pack/{}", hash.trim_start_matches("sha256:")),
         runtime_format: pack.runtime_format,
-        content_hash: hash.clone(),
+        identity: hash.clone(),
         rig: pack.rig.clone().expect("the pack's rig"),
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
             source_hash: hash,
-            target_hash: body.content_hash.clone().expect("content hash"),
+            target_hash: body.identity.clone().expect("identity"),
             license: "CC0".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,
@@ -410,17 +406,17 @@ fn a_wrapped_clip_pack_binds_to_a_hips_rooted_figure() {
         .expect("a skinned splat GLB names its rig");
     assert_eq!(rig.structural_root_ids, ["Hips"]);
     let pack = admit_pack(&mut harness, wrapped_hips_pack_glb());
-    let hash = pack.content_hash.clone().expect("content hash");
+    let hash = pack.identity.clone().expect("identity");
     body.clip_packs.push(AnimationClipPack {
         asset: format!("animation-clip-pack/{}", hash.trim_start_matches("sha256:")),
         runtime_format: pack.runtime_format,
-        content_hash: hash.clone(),
+        identity: hash.clone(),
         rig: pack.rig.clone().expect("the pack's rig"),
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
             source_hash: hash,
-            target_hash: body.content_hash.clone().expect("content hash"),
+            target_hash: body.identity.clone().expect("identity"),
             license: "CC0".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,
@@ -1485,17 +1481,17 @@ fn a_skinned_splat_past_the_edge_of_the_view_shows_its_reach() {
         ),
     );
     let pack = admit_pack(&mut harness, arm_clip_pack_glb());
-    let hash = pack.content_hash.clone().expect("content hash");
+    let hash = pack.identity.clone().expect("identity");
     body.clip_packs.push(AnimationClipPack {
         asset: format!("animation-clip-pack/{}", hash.trim_start_matches("sha256:")),
         runtime_format: pack.runtime_format,
-        content_hash: hash.clone(),
+        identity: hash.clone(),
         rig: pack.rig.clone().expect("the pack's rig"),
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
             source_hash: hash,
-            target_hash: body.content_hash.clone().expect("content hash"),
+            target_hash: body.identity.clone().expect("identity"),
             license: "CC0".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,
@@ -1609,17 +1605,17 @@ fn skinned_arm_figure(
         ),
     );
     let pack = admit_pack(harness, arm_clip_pack_glb());
-    let hash = pack.content_hash.clone().expect("content hash");
+    let hash = pack.identity.clone().expect("identity");
     body.clip_packs.push(AnimationClipPack {
         asset: format!("animation-clip-pack/{}", hash.trim_start_matches("sha256:")),
         runtime_format: pack.runtime_format,
-        content_hash: hash.clone(),
+        identity: hash.clone(),
         rig: pack.rig.clone().expect("the pack's rig"),
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
             source_hash: hash,
-            target_hash: body.content_hash.clone().expect("content hash"),
+            target_hash: body.identity.clone().expect("identity"),
             license: "CC0".to_owned(),
         },
         binding: AnimationClipPackBinding::JointNames,

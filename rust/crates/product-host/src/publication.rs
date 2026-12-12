@@ -123,7 +123,7 @@ mod tests {
                     descriptor: AudioSourceDescriptor {
                         clip: AudioClipRef {
                             asset: "audio/footstep".to_owned(),
-                            content_hash: "aa".to_owned(),
+                            identity: "aa".to_owned(),
                             container: None,
                             duration_seconds: None,
                         },

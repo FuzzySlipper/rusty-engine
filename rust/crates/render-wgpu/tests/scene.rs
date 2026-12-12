@@ -145,7 +145,7 @@ fn voxel_scene_chunks_sample_repeat_and_atlas_surfaces_and_replace_only_changed_
                 Some(VoxelSurfaceMappingDescriptor::Repeat {
                     texture: stone.id.clone(),
                     texture_version: stone.version,
-                    texture_content_hash: stone.content_hash.clone().unwrap(),
+                    texture_identity: stone.identity.clone().unwrap(),
                     tile_scale_cells: [2.0, 2.0],
                     tile_origin_cells: [0.0, 0.0],
                 }),
@@ -160,10 +160,10 @@ fn voxel_scene_chunks_sample_repeat_and_atlas_surfaces_and_replace_only_changed_
                 Some(VoxelSurfaceMappingDescriptor::Atlas {
                     atlas: "sprite-sheet/voxel-atlas".to_owned(),
                     atlas_version: 1,
-                    atlas_content_hash: "atlas-fixture".to_owned(),
+                    atlas_identity: "atlas-fixture".to_owned(),
                     texture: atlas.id.clone(),
                     texture_version: atlas.version,
-                    texture_content_hash: atlas.content_hash.clone().unwrap(),
+                    texture_identity: atlas.identity.clone().unwrap(),
                     region: VoxelAtlasRegionDescriptor {
                         id: "brick".to_owned(),
                         content_min: [17, 1],
@@ -782,7 +782,7 @@ fn layered_material(
         let mapping = VoxelSurfaceMappingDescriptor::Repeat {
             texture: texture.id.clone(),
             texture_version: texture.version,
-            texture_content_hash: texture.content_hash.clone().unwrap(),
+            texture_identity: texture.identity.clone().unwrap(),
             tile_scale_cells: [1.0, 1.0],
             tile_origin_cells: [0.0, 0.0],
         };
@@ -1058,7 +1058,7 @@ fn static_mesh_layer_weights_blend_a_terrain_layer_material_across_the_mesh() {
     let repeat = |texture: &TextureDescriptor| VoxelSurfaceMappingDescriptor::Repeat {
         texture: texture.id.clone(),
         texture_version: texture.version,
-        texture_content_hash: texture.content_hash.clone().unwrap(),
+        texture_identity: texture.identity.clone().unwrap(),
         tile_scale_cells: [1.0, 1.0],
         tile_origin_cells: [0.0, 0.0],
     };
@@ -1191,7 +1191,7 @@ fn materials_share_a_pipeline_per_feature_set_made_when_the_material_is_defined(
                 Some(VoxelSurfaceMappingDescriptor::Repeat {
                     texture: String::new(),
                     texture_version: 0,
-                    texture_content_hash: String::new(),
+                    texture_identity: String::new(),
                     tile_scale_cells: [1.0, 1.0],
                     tile_origin_cells: [0.0, 0.0],
                 }),
@@ -1505,7 +1505,7 @@ fn a_voxel_surface_normal_map_follows_its_tiles_without_seams() {
             Some(VoxelSurfaceMappingDescriptor::Repeat {
                 texture: stone.id.clone(),
                 texture_version: stone.version,
-                texture_content_hash: stone.content_hash.clone().unwrap(),
+                texture_identity: stone.identity.clone().unwrap(),
                 tile_scale_cells: [1.0, 1.0],
                 tile_origin_cells: [0.0, 0.0],
             }),
@@ -1628,7 +1628,7 @@ fn a_triplanar_material_keeps_block_faces_as_box_projection_draws_them() {
             Some(VoxelSurfaceMappingDescriptor::Repeat {
                 texture: stone.id.clone(),
                 texture_version: stone.version,
-                texture_content_hash: stone.content_hash.clone().unwrap(),
+                texture_identity: stone.identity.clone().unwrap(),
                 tile_scale_cells: [2.0, 2.0],
                 tile_origin_cells: [0.5, 0.0],
             }),
@@ -1725,7 +1725,7 @@ fn a_triplanar_material_draws_a_dual_contoured_mound_without_chart_seams() {
             Some(VoxelSurfaceMappingDescriptor::Repeat {
                 texture: rock.id.clone(),
                 texture_version: rock.version,
-                texture_content_hash: rock.content_hash.clone().unwrap(),
+                texture_identity: rock.identity.clone().unwrap(),
                 tile_scale_cells: [4.0, 4.0],
                 tile_origin_cells: [0.0, 0.0],
             }),
@@ -1986,7 +1986,7 @@ fn terrain_layers_blend_sand_into_rock_over_the_chosen_width() {
             let repeat = |texture: &TextureDescriptor| VoxelSurfaceMappingDescriptor::Repeat {
                 texture: texture.id.clone(),
                 texture_version: texture.version,
-                texture_content_hash: texture.content_hash.clone().unwrap(),
+                texture_identity: texture.identity.clone().unwrap(),
                 tile_scale_cells: [2.0, 2.0],
                 tile_origin_cells: [0.0, 0.0],
             };
@@ -2179,7 +2179,7 @@ fn a_terrain_layer_normal_map_shades_its_layer_as_its_own_material_does() {
         let repeat = VoxelSurfaceMappingDescriptor::Repeat {
             texture: white.id.clone(),
             texture_version: white.version,
-            texture_content_hash: white.content_hash.clone().unwrap(),
+            texture_identity: white.identity.clone().unwrap(),
             tile_scale_cells: [2.0, 2.0],
             tile_origin_cells: [0.0, 0.0],
         };
@@ -2263,7 +2263,7 @@ fn a_high_contrast_keeps_a_blend_between_non_base_layers() {
         let repeat = |texture: &TextureDescriptor| VoxelSurfaceMappingDescriptor::Repeat {
             texture: texture.id.clone(),
             texture_version: texture.version,
-            texture_content_hash: texture.content_hash.clone().unwrap(),
+            texture_identity: texture.identity.clone().unwrap(),
             tile_scale_cells: [2.0, 2.0],
             tile_origin_cells: [0.0, 0.0],
         };
@@ -2388,7 +2388,7 @@ fn a_session_of_six_terrain_layers_draws_each_chunk_as_the_layers_it_weighs() {
         let repeat = |texture: &TextureDescriptor| VoxelSurfaceMappingDescriptor::Repeat {
             texture: texture.id.clone(),
             texture_version: texture.version,
-            texture_content_hash: texture.content_hash.clone().unwrap(),
+            texture_identity: texture.identity.clone().unwrap(),
             tile_scale_cells: [2.0, 2.0],
             tile_origin_cells: [0.0, 0.0],
         };
@@ -2680,7 +2680,7 @@ fn six_ground_materials_blend_on_one_dual_contoured_session() {
             let mapping = VoxelSurfaceMappingDescriptor::Repeat {
                 texture: texture.id.clone(),
                 texture_version: texture.version,
-                texture_content_hash: texture.content_hash.clone().unwrap(),
+                texture_identity: texture.identity.clone().unwrap(),
                 tile_scale_cells: [2.0, 2.0],
                 tile_origin_cells: [0.0, 0.0],
             };

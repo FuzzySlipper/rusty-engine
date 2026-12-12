@@ -4,7 +4,7 @@ fn audio() -> AudioSourceDescriptor {
     AudioSourceDescriptor {
         clip: AudioClipRef {
             asset: "audio/pulse".into(),
-            content_hash: "aa".into(),
+            identity: "aa".into(),
             container: None,
             duration_seconds: None,
         },
@@ -72,7 +72,7 @@ fn retired_audio_signals_cross_a_rebind_as_transient_events() {
 fn legacy_sprite_descriptor_decodes_and_new_writers_emit_visual() {
     let legacy = r#"{
       "anchor":{"kind":"world","position":[0.0,1.0,0.0]},
-      "sprite":{"asset":"sprite-sheet/sparks","contentHash":"dd","frameCount":4},
+      "sprite":{"asset":"sprite-sheet/sparks","identity":"dd","frameCount":4},
       "ratePerSecond":8.0,"burstCount":4,"lifetimeSeconds":[0.2,0.6],
       "velocityMin":[-1.0,1.0,-1.0],"velocityMax":[1.0,2.0,1.0],
       "acceleration":[0.0,-4.0,0.0],

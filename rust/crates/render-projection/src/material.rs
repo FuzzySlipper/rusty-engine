@@ -113,7 +113,7 @@ fn project_surface(
         } => VoxelSurfaceMappingDescriptor::Repeat {
             texture: texture.id().as_str().to_string(),
             texture_version: *texture_version,
-            texture_content_hash: content_hash(texture_hash.as_ref())?,
+            texture_identity: catalog_identity(texture_hash.as_ref())?,
             tile_scale_cells: *tile_scale_cells,
             tile_origin_cells: *tile_origin_cells,
         },
@@ -130,10 +130,10 @@ fn project_surface(
         } => VoxelSurfaceMappingDescriptor::Atlas {
             atlas: atlas.id().as_str().to_string(),
             atlas_version: *atlas_version,
-            atlas_content_hash: content_hash(atlas_hash.as_ref())?,
+            atlas_identity: catalog_identity(atlas_hash.as_ref())?,
             texture: texture.id().as_str().to_string(),
             texture_version: *texture_version,
-            texture_content_hash: content_hash(texture_hash.as_ref())?,
+            texture_identity: catalog_identity(texture_hash.as_ref())?,
             region: VoxelAtlasRegionDescriptor {
                 id: region.id.clone(),
                 content_min: region.content_min,
@@ -173,8 +173,9 @@ fn surface_texture_id(surface: &ResolvedVoxelSurface) -> &str {
     }
 }
 
-/// The content hash of the entry a surface reference resolved to.
-fn content_hash(
+/// The identity the renderer takes for the catalog entry a surface reference
+/// resolved to: its catalog hash as `sha256:<hex>`.
+fn catalog_identity(
     hash: Option<&core_assets::AssetHash>,
 ) -> Result<String, CatalogMaterialProjectionError> {
     let digest = hash

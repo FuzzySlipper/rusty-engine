@@ -15,7 +15,7 @@ pub const MESH_RESOURCE_MAGIC_V3: [u8; 8] = *b"RMSHLE03";
 pub struct PackedMeshResource {
     pub resource: String,
     /// An opaque name for the bytes, taken as written: see [`crate::content_name`].
-    pub content_hash: String,
+    pub identity: String,
     pub bytes: Vec<u8>,
 }
 
@@ -35,10 +35,10 @@ impl PackedMeshResource {
             });
         }
         validate_mesh_resource_header(&self.bytes)?;
-        let actual = mesh_resource_content_hash(&self.bytes);
-        if actual != self.content_hash {
+        let actual = mesh_resource_identity(&self.bytes);
+        if actual != self.identity {
             return Err(MeshResourceError::ContentHashMismatch {
-                expected: self.content_hash.clone(),
+                expected: self.identity.clone(),
                 actual,
             });
         }
@@ -59,10 +59,10 @@ pub fn pack_mesh_resources(
     payloads: &[MeshPayloadDescriptor],
     maximum_resource_bytes: u32,
 ) -> Result<PackedMeshResourceSet, MeshResourceError> {
-    pack_named_mesh_resources(payloads, maximum_resource_bytes, mesh_resource_content_hash)
+    pack_named_mesh_resources(payloads, maximum_resource_bytes, mesh_resource_identity)
 }
 
-/// [`pack_mesh_resources`], with each packed resource's `content_hash` given
+/// [`pack_mesh_resources`], with each packed resource's `identity` given
 /// by `name` from its bytes instead of hashed: for a caller that already
 /// holds a name for what it packs. The resource is `mesh-resource/` and the
 /// name's [`crate::content_name`].
@@ -196,8 +196,8 @@ pub fn pack_named_mesh_resources(
         let byte_length = u32::try_from(bytes.len())
             .map_err(|_| MeshResourceError::ResourceTooLarge { bytes: bytes.len() })?;
         bytes[8..12].copy_from_slice(&byte_length.to_le_bytes());
-        let content_hash = name(&bytes);
-        let resource = format!("mesh-resource/{}", crate::content_name(&content_hash));
+        let identity = name(&bytes);
+        let resource = format!("mesh-resource/{}", crate::content_name(&identity));
 
         for (local_index, payload_index) in range.clone().enumerate() {
             let (
@@ -210,7 +210,7 @@ pub fn pack_named_mesh_resources(
             let payload = &payloads[payload_index];
             let source = MeshPayloadSource::Resource {
                 resource: resource.clone(),
-                content_hash: content_hash.clone(),
+                identity: identity.clone(),
                 byte_length,
                 encoding,
                 positions_byte_offset,
@@ -226,7 +226,7 @@ pub fn pack_named_mesh_resources(
             .entry(resource.clone())
             .or_insert(PackedMeshResource {
                 resource,
-                content_hash,
+                identity,
                 bytes,
             });
     }
@@ -302,7 +302,7 @@ pub fn validate_mesh_resource_header(bytes: &[u8]) -> Result<(), MeshResourceErr
     Ok(())
 }
 
-pub fn mesh_resource_content_hash(bytes: &[u8]) -> String {
+pub fn mesh_resource_identity(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
@@ -682,7 +682,7 @@ mod tests {
         let legacy = pack_mesh_resources(&[triangle(0.0)], 1024).unwrap();
         assert_eq!(legacy.resources[0].bytes[..8], MESH_RESOURCE_MAGIC);
         assert_eq!(
-            legacy.resources[0].content_hash,
+            legacy.resources[0].identity,
             "sha256:daeca78b7e966826d5311bf7aeb02e11baf414a6fe2fd395d00e9782f21d3659"
         );
         assert!(matches!(
@@ -767,15 +767,15 @@ mod tests {
     fn refresh_resource_identity(payload: &mut MeshPayloadDescriptor, bytes: &[u8]) {
         let MeshPayloadSource::Resource {
             resource,
-            content_hash,
+            identity,
             byte_length,
             ..
         } = &mut payload.source
         else {
             unreachable!("test payload is resource-backed")
         };
-        *content_hash = mesh_resource_content_hash(bytes);
-        *resource = format!("mesh-resource/{}", crate::content_name(content_hash));
+        *identity = mesh_resource_identity(bytes);
+        *resource = format!("mesh-resource/{}", crate::content_name(identity));
         *byte_length = u32::try_from(bytes.len()).unwrap();
     }
 
@@ -791,14 +791,14 @@ mod tests {
         refresh_resource_identity(&mut packed.payloads[0], &resource.bytes);
         let MeshPayloadSource::Resource {
             resource: id,
-            content_hash,
+            identity,
             ..
         } = &packed.payloads[0].source
         else {
             unreachable!();
         };
         resource.resource = id.clone();
-        resource.content_hash = content_hash.clone();
+        resource.identity = identity.clone();
         resource.validate().unwrap();
         let decoded = decode_mesh_resource_payload(&packed.payloads[0], &resource.bytes).unwrap();
         assert_eq!(decoded.source, original.source);

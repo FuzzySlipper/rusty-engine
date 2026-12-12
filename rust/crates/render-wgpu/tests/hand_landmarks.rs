@@ -169,7 +169,7 @@ fn hand_scene(harness: &mut Harness, joints: &Joints) -> impl Fn(&str) -> u32 {
         .iter()
         .map(|joint| joint.id.clone())
         .collect();
-    let hash = asset.content_hash.clone().expect("content hash");
+    let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",

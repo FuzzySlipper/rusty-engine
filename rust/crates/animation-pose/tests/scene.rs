@@ -61,7 +61,7 @@ impl Scene {
         let imported = imported
             .assets
             .unwrap_or_else(|| panic!("{path} is admitted: {:?}", imported.diagnostics));
-        let hash = imported.animated_mesh.content_hash.clone().unwrap();
+        let hash = imported.animated_mesh.identity.clone().unwrap();
         self.resources.insert(
             format!(
                 "animated-mesh-resource/{}",
@@ -132,7 +132,7 @@ fn decoded(
     resources: &HashMap<String, Vec<u8>>,
     asset: &AnimatedMeshAsset,
 ) -> Option<Arc<PoseModel>> {
-    let hash = asset.content_hash.as_deref()?;
+    let hash = asset.identity.as_deref()?;
     let bytes = resources.get(&format!(
         "animated-mesh-resource/{}",
         hash.trim_start_matches("sha256:")
@@ -388,7 +388,7 @@ fn current_playback_is_what_the_scene_evaluates() {
                 received_seconds: None,
                 target: RenderHandle::new(BODY),
                 asset: "graph/character".to_owned(),
-                content_hash: "sha256:controller-fixture".to_owned(),
+                identity: "sha256:controller-fixture".to_owned(),
                 tick_duration_millis: 16,
                 controller: AnimationControllerProjectionState {
                     entity: BODY,
@@ -448,7 +448,7 @@ fn clip_layers_from_a_skeleton_only_pack_evaluate_as_sampled() {
     .assets
     .expect("a skeleton-only pack is admitted")
     .animated_mesh;
-    let hash = pack.content_hash.clone().expect("content hash");
+    let hash = pack.identity.clone().expect("identity");
     scene.resources.insert(
         format!("clip-pack-resource/{}", hash.trim_start_matches("sha256:")),
         pack_bytes,
@@ -456,13 +456,13 @@ fn clip_layers_from_a_skeleton_only_pack_evaluate_as_sampled() {
     body.clip_packs.push(AnimationClipPack {
         asset: format!("animation-clip-pack/{}", hash.trim_start_matches("sha256:")),
         runtime_format: pack.runtime_format,
-        content_hash: hash.clone(),
+        identity: hash.clone(),
         rig: pack.rig.clone().expect("the pack's rig"),
         clips: pack.clips.clone(),
         provenance: AnimationClipPackProvenance {
             producer: "fixture".to_owned(),
             source_hash: hash,
-            target_hash: body.content_hash.clone().unwrap(),
+            target_hash: body.identity.clone().unwrap(),
             license: "CC0".to_owned(),
         },
         binding: Default::default(),

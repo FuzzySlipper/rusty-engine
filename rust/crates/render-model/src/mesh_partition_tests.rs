@@ -248,7 +248,7 @@ fn rejects_invalid_cells_and_non_inline_sources() {
     let mut resource = mesh;
     resource.source = MeshPayloadSource::Resource {
         resource: "mesh/sha256:fixture".to_owned(),
-        content_hash: "sha256:fixture".to_owned(),
+        identity: "sha256:fixture".to_owned(),
         byte_length: 480,
         encoding: MeshResourceEncoding::PackedStreamsLeV3,
         positions_byte_offset: 0,

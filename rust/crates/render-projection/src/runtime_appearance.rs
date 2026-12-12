@@ -1181,7 +1181,7 @@ mod tests {
             height: 1,
             filter: render_model::TextureFilter::Nearest,
             wrap: render_model::TextureWrap::Repeat,
-            content_hash: None,
+            identity: None,
             version: 1,
             payload: None,
             deferred: false,
@@ -1359,7 +1359,7 @@ mod tests {
         AnimatedMeshAsset {
             asset: "mesh-animation/character".to_string(),
             runtime_format: AnimatedMeshRuntimeFormat::Glb,
-            content_hash: Some("first".to_string()),
+            identity: Some("first".to_string()),
             clips: vec![AnimationClipDescriptor {
                 id: "idle".to_string(),
                 name: Some("Idle".to_string()),

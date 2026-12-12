@@ -175,7 +175,7 @@ fn render(glb: Vec<u8>, lights: Vec<RenderDiff>) -> Vec<u8> {
         .assets
         .unwrap_or_else(|| panic!("the fixture plane is admitted: {:?}", imported.diagnostics));
     let asset = imported.animated_mesh;
-    let hash = asset.content_hash.clone().expect("content hash");
+    let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",
@@ -558,7 +558,7 @@ fn render_pair(
         .unwrap_or_else(|| panic!("the fixture plane is admitted: {:?}", imported.diagnostics));
     let asset = imported.animated_mesh;
     assert_eq!(asset.embedded_material_slots[0].slot, 0);
-    let hash = asset.content_hash.clone().expect("content hash");
+    let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",

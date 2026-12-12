@@ -85,7 +85,7 @@ pub enum AudioEmitter {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AudioClipRef {
     pub asset: String,
-    pub content_hash: String,
+    pub identity: String,
     /// The container the clip's extension declared, which picks its decoder.
     /// `None` streams it through the general decoder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -653,7 +653,7 @@ fn validate_values(
         || !descriptor.max_distance.is_finite()
         || descriptor.max_distance <= 0.0
         || !emitter_is_finite(&descriptor.emitter)
-        || descriptor.clip.content_hash.is_empty()
+        || descriptor.clip.identity.is_empty()
         || descriptor
             .clip
             .duration_seconds

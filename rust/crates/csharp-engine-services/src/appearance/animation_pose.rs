@@ -54,14 +54,12 @@ fn decoded_model(
     resources: &RenderResourceRegistry,
     asset: &AnimatedMeshAsset,
 ) -> Option<Arc<::animation_pose::PoseModel>> {
-    let identity = ::animation_pose::resource_identity(
-        "animated-mesh-resource",
-        asset.content_hash.as_deref(),
-    )?;
+    let identity =
+        ::animation_pose::resource_identity("animated-mesh-resource", asset.identity.as_deref())?;
     let body = resources.by_identity(&identity).or_else(|| {
         resources
             .recently_released()
-            .find(|resource| resource.identity() == identity)
+            .find(|resource| resource.resource() == identity)
     })?;
     body.pose_model(|pack| resources.by_identity(pack).map(|pack| pack.shared_bytes()))
         .ok()

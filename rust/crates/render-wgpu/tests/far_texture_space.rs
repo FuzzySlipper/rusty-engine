@@ -120,7 +120,7 @@ fn voxel_surface(texture: &TextureDescriptor) -> VoxelSurfaceDescriptor {
         mapping: VoxelSurfaceMappingDescriptor::Repeat {
             texture: texture.id.clone(),
             texture_version: texture.version,
-            texture_content_hash: texture.content_hash.clone().expect("admitted"),
+            texture_identity: texture.identity.clone().expect("admitted"),
             tile_scale_cells: [6.0, 8.0],
             tile_origin_cells: [0.0, 0.0],
         },
