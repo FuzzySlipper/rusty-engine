@@ -182,15 +182,15 @@ impl CsharpRenderResource {
         wrap: NativeTextureWrap,
         color_space: NativeTextureColorSpace,
     ) -> Self {
-        let digest = render_model::content_name(&identity);
-        let mut resource_id = format!("texture/csharp-product-{digest}");
+        let name = render_model::content_name(&identity);
+        let mut resource_id = format!("texture/csharp-product-{name}");
         if filter != NativeTextureFilter::Nearest || wrap != NativeTextureWrap::Clamp {
             resource_id.push_str(&format!("-f{}-w{}", filter as u32, wrap as u32));
         }
         if color_space == NativeTextureColorSpace::Linear {
             resource_id.push_str("-linear");
         }
-        let resource_identity = format!("texture-resource/{digest}");
+        let resource_identity = format!("texture-resource/{name}");
         let mut descriptor = TextureDescriptor::png_rgba8_resource(
             resource_id,
             identity.clone(),
@@ -503,7 +503,7 @@ impl CsharpRenderResource {
             .animated_mesh
             .identity
             .clone()
-            .expect("animated import assigns the content digest");
+            .expect("animated import assigns the identity");
         let resource_id = format!(
             "animated-mesh-resource/{}",
             render_model::content_name(&identity)
@@ -2992,12 +2992,12 @@ pub(crate) mod tests {
             assert_eq!(first, second);
             assert_eq!(first.path(), format!("content/{path}"));
             let identity = retained.identity.render_identity();
-            let digest = render_model::content_name(&identity);
+            let name = render_model::content_name(&identity);
             match path.rsplit_once('.').unwrap().1 {
                 "rmesh" => assert_eq!(first.resource(), packed.resources[0].resource),
                 "json" => {
                     // The packed catalogue is named by its source's identity.
-                    assert_eq!(first.resource(), format!("stars/{digest}"));
+                    assert_eq!(first.resource(), format!("stars/{name}"));
                     assert_eq!(render_model::unpack_star_catalogue(first.bytes()).len(), 1);
                 }
                 "png" => {

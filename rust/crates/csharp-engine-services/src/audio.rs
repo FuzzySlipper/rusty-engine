@@ -40,21 +40,19 @@ struct AudioClip {
     owners: u32,
 }
 
-/// The live clips' presentation assets, from the digest index: a clip's
-/// asset is `audio/<digest>`.
+/// The live clips' presentation assets, from the name index: a clip's
+/// asset is `audio/<name>`.
 struct ClipAssets<'a>(&'a BTreeMap<String, u64>);
 
 impl PresentationAssetLookup for ClipAssets<'_> {
     fn presentation_asset_kind(&self, id: &str) -> Option<RenderAssetKind> {
-        let digest = id.strip_prefix("audio/")?;
-        self.0
-            .contains_key(digest)
-            .then_some(RenderAssetKind::Audio)
+        let name = id.strip_prefix("audio/")?;
+        self.0.contains_key(name).then_some(RenderAssetKind::Audio)
     }
 }
 
 /// The name an admitted clip's identity gives it (`content_name`).
-fn clip_digest(identity: &str) -> String {
+fn clip_name(identity: &str) -> String {
     render_model::content_name(identity).to_owned()
 }
 
@@ -74,10 +72,11 @@ fn count_clip_user(users: &mut BTreeMap<u64, u32>, clip: u64, add: bool) {
 struct AudioState {
     projector: AudioProjector,
     clips: BTreeMap<u64, AudioClip>,
-    /// Each clip by the hex SHA-256 digest of its body, which names both its
-    /// identity (`sha256:<digest>`) and its resource
-    /// (`audio-resource/<digest>`).
-    digests: BTreeMap<String, u64>,
+    /// Each clip by the name its identity gives it ([`clip_name`]: the hex
+    /// of a staged `sha256:<hex>`, or an Engine-made name as written), which
+    /// also names its resource (`audio-resource/<name>`) and asset
+    /// (`audio/<name>`).
+    names: BTreeMap<String, u64>,
     voices: BTreeMap<u64, AudioHandle>,
     voice_clips: BTreeMap<u64, u64>,
     one_shot_clips: BTreeMap<u64, u64>,
@@ -232,7 +231,7 @@ impl RuntimeAudioBridge {
             state: AudioState {
                 projector: AudioProjector::default(),
                 clips: BTreeMap::new(),
-                digests: BTreeMap::new(),
+                names: BTreeMap::new(),
                 voices: BTreeMap::new(),
                 voice_clips: BTreeMap::new(),
                 one_shot_clips: BTreeMap::new(),
@@ -382,16 +381,16 @@ impl RuntimeAudioBridge {
 
     /// The admitted clip with this identity.
     pub(crate) fn clip_by_identity(&self, identity: &str) -> Option<&CsharpRenderResource> {
-        self.clip_by_digest(render_model::content_name(identity))
+        self.clip_by_name(render_model::content_name(identity))
     }
 
-    /// The admitted clip with this resource (`audio-resource/<digest>`).
+    /// The admitted clip with this resource (`audio-resource/<name>`).
     pub(crate) fn clip_by_resource(&self, resource: &str) -> Option<&CsharpRenderResource> {
-        self.clip_by_digest(resource.strip_prefix("audio-resource/")?)
+        self.clip_by_name(resource.strip_prefix("audio-resource/")?)
     }
 
-    fn clip_by_digest(&self, digest: &str) -> Option<&CsharpRenderResource> {
-        let handle = self.state.digests.get(digest)?;
+    fn clip_by_name(&self, name: &str) -> Option<&CsharpRenderResource> {
+        let handle = self.state.names.get(name)?;
         Some(&self.state.clips.get(handle)?.resource)
     }
 
@@ -550,7 +549,7 @@ impl RuntimeAudioBridge {
         let staged = self.staged_mut()?;
         let Some(handle) = resource_identity
             .strip_prefix("audio-resource/")
-            .and_then(|digest| staged.state.digests.get(digest))
+            .and_then(|name| staged.state.names.get(name))
             .copied()
         else {
             return Ok(None);
@@ -590,7 +589,7 @@ impl RuntimeAudioBridge {
         let staged = self.staged_mut()?;
         let handle = staged.state.next_clip;
         staged.state.next_clip = handle + 1;
-        staged.state.digests.insert(clip_digest(&identity), handle);
+        staged.state.names.insert(clip_name(&identity), handle);
         staged.state.clips.insert(
             handle,
             AudioClip {
@@ -727,7 +726,7 @@ impl RuntimeAudioBridge {
         let projected = staged
             .state
             .projector
-            .project_batch(&ClipAssets(&staged.state.digests), ops)
+            .project_batch(&ClipAssets(&staged.state.names), ops)
             .map_err(audio_error)?;
         staged
             .frame
@@ -984,7 +983,7 @@ impl RuntimeAudioBridge {
             .clips
             .remove(&clip.value)
             .expect("checked clip");
-        staged.state.digests.remove(&clip_digest(&clip.identity));
+        staged.state.names.remove(&clip_name(&clip.identity));
         Ok(())
     }
 
@@ -3198,7 +3197,7 @@ mod tests {
             "path does not alias immutable content versions"
         );
         let state = &bridge.staged_ref().expect("audio call").state;
-        assert_eq!(state.digests.len(), 2);
+        assert_eq!(state.names.len(), 2);
         assert_ne!(
             state.clips[&first.value].asset, state.clips[&second.value].asset,
             "render assets are keyed by immutable body identity"
