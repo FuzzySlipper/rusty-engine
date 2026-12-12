@@ -30,9 +30,12 @@ A tether has a caller-selected ID, two endpoints and a maximum distance. An
 endpoint is a world point or a body plus local anchor. A world point becomes a
 collider-free fixed Rapier body owned by the tether. A new attachment must be
 within reach (0.001 m tolerance). Otherwise the joint would pull the bodies
-together in one step, so it is refused as `dynamics-tether-out-of-reach`. Both
-endpoints on the same body are refused. Destroying a body removes its ropes,
-which then read as invalidated.
+together in one step, so it is refused as `dynamics-tether-out-of-reach`. A
+rope with both endpoints on the same body is held and does nothing, and a
+length at or below zero counts as zero; each warns once with its code
+(`invalid-dynamics-tether-anchor`, `invalid-dynamics-tether`). A length or
+anchor that is not finite and a reel speed that is negative or not finite are
+refused. Destroying a body removes its ropes, which then read as invalidated.
 
 A chain is an anchored series of sphere beads joined by tethers. It models beads
 on massless links, not a solid rod or continuous cable. Adjacent beads do not
@@ -183,7 +186,7 @@ river current on a tether.
   - slack catch, swing and release energy;
   - off-centre anchors with unequal masses;
   - reeling rate and edit continuity;
-  - reach and anchor refusal;
+  - reach refusal;
   - locked axes;
   - a settling stack;
   - static-scene rebinding;

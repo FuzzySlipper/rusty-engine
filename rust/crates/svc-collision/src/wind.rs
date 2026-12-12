@@ -17,8 +17,16 @@ pub struct DynamicsWind {
 }
 
 impl DynamicsWind {
-    pub(crate) fn is_valid(&self) -> bool {
-        self.wind.iter().copied().all(f64::is_finite) && self.drag.is_finite() && self.drag >= 0.0
+    /// Admits a trusted wind. It refuses only a value that is not finite (a
+    /// NaN push spreads from the body to every body it touches). Otherwise
+    /// it returns whether the drag is negative, which it takes as zero.
+    pub(crate) fn admit(&mut self) -> Result<bool, ()> {
+        if !(self.wind.iter().copied().all(f64::is_finite) && self.drag.is_finite()) {
+            return Err(());
+        }
+        let perceived = self.drag < 0.0;
+        self.drag = self.drag.max(0.0);
+        Ok(perceived)
     }
 }
 

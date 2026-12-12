@@ -143,35 +143,39 @@ struct Built {
     offset: Vector,
 }
 
+/// Builds a trusted shape. It refuses only one that is not finite (parry's
+/// GJK asserts its bounds are finite); a negative size is taken as its
+/// magnitude, and a zero radius is a segment or point parry holds. The
+/// caller's boundary is where such a size is perceived.
 fn build(shape: ContactShape) -> Result<Built, ContactQueryError> {
     let built = match shape {
         ContactShape::Box {
             center,
             half_extents,
         } => {
-            if !finite(&center) || !finite(&half_extents) || half_extents.iter().any(|h| *h < 0.0) {
+            if !finite(&center) || !finite(&half_extents) {
                 return Err(ContactQueryError::InvalidShape);
             }
             Built {
-                shape: Box::new(Cuboid::new(vector(half_extents))),
+                shape: Box::new(Cuboid::new(vector(half_extents.map(f64::abs)))),
                 offset: vector(center),
             }
         }
         ContactShape::Capsule { a, b, radius } => {
-            if !finite(&a) || !finite(&b) || !radius.is_finite() || radius <= 0.0 {
+            if !finite(&a) || !finite(&b) || !radius.is_finite() {
                 return Err(ContactQueryError::InvalidShape);
             }
             Built {
-                shape: Box::new(Capsule::new(vector(a), vector(b), radius)),
+                shape: Box::new(Capsule::new(vector(a), vector(b), radius.abs())),
                 offset: Vector::ZERO,
             }
         }
         ContactShape::Sphere { center, radius } => {
-            if !finite(&center) || !radius.is_finite() || radius <= 0.0 {
+            if !finite(&center) || !radius.is_finite() {
                 return Err(ContactQueryError::InvalidShape);
             }
             Built {
-                shape: Box::new(Ball::new(radius)),
+                shape: Box::new(Ball::new(radius.abs())),
                 offset: vector(center),
             }
         }
@@ -826,18 +830,52 @@ mod tests {
     }
 
     #[test]
-    fn invalid_shapes_and_poses_are_refused() {
+    fn non_finite_shapes_and_zero_rotations_are_refused_and_negative_sizes_are_taken_as_magnitudes()
+    {
         let projection = empty();
         let refused = projection.overlap_contacts(
             ContactShape::Sphere {
                 center: [0.0; 3],
-                radius: 0.0,
+                radius: f64::NAN,
             },
             ContactPose::at([0.0; 3]),
             &[],
             true,
         );
         assert_eq!(refused, Err(ContactQueryError::InvalidShape));
+        let target = |radius| ContactTarget {
+            entity: 2,
+            part: 0,
+            holder: 0,
+            shape: ContactShape::Sphere {
+                center: [0.0; 3],
+                radius,
+            },
+            pose: ContactPose::at([0.0; 3]),
+        };
+        let probe = ContactShape::Sphere {
+            center: [0.0; 3],
+            radius: -0.5,
+        };
+        let mirrored = projection
+            .overlap_contacts(probe, ContactPose::at([0.0; 3]), &[target(-0.5)], true)
+            .unwrap();
+        let ContactShape::Sphere { center, .. } = probe else {
+            unreachable!()
+        };
+        let given = projection
+            .overlap_contacts(
+                ContactShape::Sphere {
+                    center,
+                    radius: 0.5,
+                },
+                ContactPose::at([0.0; 3]),
+                &[target(0.5)],
+                true,
+            )
+            .unwrap();
+        assert_eq!(mirrored, given);
+        assert_eq!(given.len(), 1);
         let refused = projection.overlap_contacts(
             blade(),
             ContactPose {

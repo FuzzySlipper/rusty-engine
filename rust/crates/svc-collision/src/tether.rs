@@ -112,12 +112,19 @@ pub(crate) struct SolverTether {
 }
 
 impl SolverTether {
-    pub(crate) fn validate(definition: &DynamicsTether) -> Result<(), DynamicsTetherError> {
+    /// Admits a trusted rope. It refuses only a reel speed that is negative
+    /// or not finite (the reel's `f64::clamp` between minus and plus it
+    /// panics), and a length or anchor that is not finite (a NaN rope limit
+    /// or anchor passes the joint solve's clamp into both bodies).
+    /// Otherwise it returns the code of another documented rule the rope
+    /// breaks, going on with a length at or below zero as zero and a rope
+    /// from a body to itself (Rapier holds it, and it does nothing).
+    pub(crate) fn admit(
+        definition: &mut DynamicsTether,
+    ) -> Result<Option<&'static str>, DynamicsTetherError> {
         let id = definition.id;
         if !definition.maximum_length.is_finite()
-            || definition.maximum_length <= 0.0
             || !definition.target_length.is_finite()
-            || definition.target_length <= 0.0
             || !definition.reel_speed.is_finite()
             || definition.reel_speed < 0.0
         {
@@ -132,11 +139,18 @@ impl SolverTether {
                 return Err(DynamicsTetherError::InvalidAnchor { id });
             }
         }
-        if definition.first.body().is_some() && definition.first.body() == definition.second.body()
+        let perceived = if definition.maximum_length <= 0.0 || definition.target_length <= 0.0 {
+            Some(DynamicsTetherError::InvalidDefinition { id }.code())
+        } else if definition.first.body().is_some()
+            && definition.first.body() == definition.second.body()
         {
-            return Err(DynamicsTetherError::InvalidAnchor { id });
-        }
-        Ok(())
+            Some(DynamicsTetherError::InvalidAnchor { id }.code())
+        } else {
+            None
+        };
+        definition.maximum_length = definition.maximum_length.max(0.0);
+        definition.target_length = definition.target_length.max(0.0);
+        Ok(perceived)
     }
 
     /// The current distance between the two endpoints, before any joint exists.

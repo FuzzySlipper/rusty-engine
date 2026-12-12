@@ -162,7 +162,6 @@ pub enum DynamicsError {
     Tether(DynamicsTetherError),
     Joint(DynamicsJointError),
     InvalidStep { actual: f64 },
-    DuplicateBody { body: DynamicsBodyId },
     UnknownBody { body: DynamicsBodyId },
     InvalidBody { body: DynamicsBodyId },
     InvalidAction { body: DynamicsBodyId },
@@ -176,7 +175,6 @@ impl DynamicsError {
             Self::Tether(error) => error.code(),
             Self::Joint(error) => error.code(),
             Self::InvalidStep { .. } => "invalid-dynamics-step",
-            Self::DuplicateBody { .. } => "duplicate-dynamics-body",
             Self::UnknownBody { .. } => "unknown-dynamics-body",
             Self::InvalidBody { .. } => "invalid-dynamics-body",
             Self::InvalidAction { .. } => "invalid-dynamics-action",
@@ -345,17 +343,19 @@ impl DynamicsSolver {
         receipt
     }
 
-    pub fn insert_body(&mut self, mut body: DynamicsBodyInput) -> Result<(), DynamicsError> {
-        if self.bodies.contains_key(&body.id) {
-            return Err(DynamicsError::DuplicateBody { body: body.id });
-        }
-        validate_body(&mut body)?;
+    /// Insert a body under an identity its caller allocated. Returns the
+    /// documented rule it broke and went on past ([`admit_body`]).
+    pub fn insert_body(
+        &mut self,
+        mut body: DynamicsBodyInput,
+    ) -> Result<DynamicsPerceived, DynamicsError> {
+        let perceived = admit_body(&mut body)?;
         let (builder, collider) = body_builders(&body);
         let (handle, _) = self.world.insert(builder, collider);
         apply_sleep(&mut self.world.bodies[handle], body.sleep);
         self.bodies.insert(body.id, handle);
         self.shapes.insert(body.id, body.shape);
-        Ok(())
+        Ok(perceived)
     }
 
     /// Remove a body and every rope and joint attached to it. Returns the
@@ -387,11 +387,14 @@ impl DynamicsSolver {
     /// Replace a body's shape, mass and material in place. Attached ropes
     /// stay attached; `body.translation` and `body.rotation` become its pose.
     /// A kinematic body stays kinematic, with any placement it was given.
-    pub fn replace_body(&mut self, mut body: DynamicsBodyInput) -> Result<(), DynamicsError> {
+    pub fn replace_body(
+        &mut self,
+        mut body: DynamicsBodyInput,
+    ) -> Result<DynamicsPerceived, DynamicsError> {
         let Some(previous) = self.bodies.get(&body.id).copied() else {
             return Err(DynamicsError::UnknownBody { body: body.id });
         };
-        validate_body(&mut body)?;
+        let perceived = admit_body(&mut body)?;
         let body_type = self.world.bodies[previous].body_type();
         let attached = self
             .tethers_attached_to(body.id)
@@ -427,7 +430,7 @@ impl DynamicsSolver {
             })?;
             self.tethers.insert(definition.id, tether);
         }
-        Ok(())
+        Ok(perceived)
     }
 
     /// Teleport a body and set its velocity and sleep state. A non-zero
@@ -552,14 +555,21 @@ impl DynamicsSolver {
     /// Create a rope, or edit one. An edit with the same endpoints keeps the
     /// current effective length and reels it toward the new target; different
     /// endpoints make a new attachment, which must be within reach.
-    pub fn set_tether(&mut self, definition: DynamicsTether) -> Result<(), DynamicsError> {
-        SolverTether::validate(&definition)?;
+    ///
+    /// Returns the documented rule the rope broke and went on past
+    /// ([`SolverTether::admit`]).
+    pub fn set_tether(
+        &mut self,
+        mut definition: DynamicsTether,
+    ) -> Result<DynamicsPerceived, DynamicsError> {
+        // The perceived rule is named by its code, as the rope's refusals are.
+        let perceived = SolverTether::admit(&mut definition)?;
         if let Some(existing) = self.tethers.get_mut(&definition.id) {
             if existing.definition.first == definition.first
                 && existing.definition.second == definition.second
             {
                 existing.edit(&mut self.world, definition);
-                return Ok(());
+                return Ok(perceived);
             }
         }
         let bodies = &self.bodies;
@@ -575,7 +585,7 @@ impl DynamicsSolver {
         self.tethers.insert(definition.id, tether);
         self.tether_readouts
             .retain(|readout| readout.id != definition.id);
-        Ok(())
+        Ok(perceived)
     }
 
     pub fn remove_tether(&mut self, id: u64) -> bool {
@@ -600,8 +610,14 @@ impl DynamicsSolver {
     /// Create a limited joint, or replace the one with its identity. The
     /// joint holds the bodies' current placement as their frames say; bodies
     /// that do not meet it are pulled together.
-    pub fn set_joint(&mut self, definition: DynamicsJoint) -> Result<(), DynamicsError> {
-        SolverJoint::validate(&definition)?;
+    ///
+    /// Returns the documented rule the joint broke and went on past
+    /// ([`SolverJoint::admit`]).
+    pub fn set_joint(
+        &mut self,
+        mut definition: DynamicsJoint,
+    ) -> Result<DynamicsPerceived, DynamicsError> {
+        let perceived = SolverJoint::admit(&mut definition)?;
         let resolve = |body: DynamicsBodyId| {
             self.bodies
                 .get(&body)
@@ -619,16 +635,18 @@ impl DynamicsSolver {
             definition.id,
             SolverJoint::insert(definition, &mut self.world, first, second),
         );
-        Ok(())
+        Ok(perceived.then_some("joint"))
     }
 
     /// Drive joint `id` with `motor`, or stop driving it with `None`.
     /// Replacing the joint with `set_joint` stops its motor.
+    ///
+    /// Returns the documented rule the motor broke and went on past.
     pub fn set_joint_motor(
         &mut self,
         id: u64,
         motor: Option<DynamicsJointMotor>,
-    ) -> Result<(), DynamicsError> {
+    ) -> Result<DynamicsPerceived, DynamicsError> {
         let joint = self
             .joints
             .get_mut(&id)
@@ -637,8 +655,8 @@ impl DynamicsSolver {
             self.bodies[&joint.definition.first],
             self.bodies[&joint.definition.second],
         );
-        joint.set_motor(motor, &mut self.world, first, second)?;
-        Ok(())
+        let perceived = joint.set_motor(motor, &mut self.world, first, second)?;
+        Ok(perceived.then_some("motor"))
     }
 
     pub fn joint_motor(&self, id: u64) -> Option<DynamicsJointMotor> {
@@ -737,13 +755,19 @@ impl DynamicsSolver {
     /// own plane ([`Self::set_body_water`]) if it has one, else the first
     /// plane whose rectangle holds its centre; out of every plane, or above
     /// its surface, nothing acts on it.
+    ///
+    /// Returns the documented rule a plane broke and went on past
+    /// ([`DynamicsWaterPlane::admit`]).
     pub fn set_water(
         &mut self,
-        planes: Vec<DynamicsWaterPlane>,
+        mut planes: Vec<DynamicsWaterPlane>,
         bodies: impl IntoIterator<Item = DynamicsBodyId>,
-    ) -> Result<(), DynamicsError> {
-        if let Some(plane) = planes.iter().position(|plane| !plane.is_valid()) {
-            return Err(DynamicsError::InvalidWater { plane });
+    ) -> Result<DynamicsPerceived, DynamicsError> {
+        let mut perceived = false;
+        for (index, plane) in planes.iter_mut().enumerate() {
+            perceived |= plane
+                .admit()
+                .map_err(|()| DynamicsError::InvalidWater { plane: index })?;
         }
         let mut floating = BTreeMap::new();
         for body in bodies {
@@ -763,19 +787,17 @@ impl DynamicsSolver {
         }
         self.water = planes;
         self.floating = floating;
-        Ok(())
+        Ok(perceived.then_some("water"))
     }
 
     /// Give a floating body its own plane for the following steps, wherever
-    /// it moves (the water a field reports under it), or clear it.
+    /// it moves (the water a field reports under it), or clear it. The
+    /// plane is the caller's sample of water it admitted.
     pub fn set_body_water(
         &mut self,
         id: DynamicsBodyId,
         plane: Option<DynamicsWaterPlane>,
     ) -> Result<(), DynamicsError> {
-        if plane.is_some_and(|plane| !plane.is_valid()) {
-            return Err(DynamicsError::InvalidWater { plane: 0 });
-        }
         let floating = self
             .floating
             .get_mut(&id)
@@ -785,21 +807,25 @@ impl DynamicsSolver {
     }
 
     /// Blow air past a body in every substep from the next step on, or stop.
+    /// Returns the documented rule the wind broke and went on past
+    /// ([`DynamicsWind::admit`]).
     pub fn set_body_wind(
         &mut self,
         id: DynamicsBodyId,
         wind: Option<DynamicsWind>,
-    ) -> Result<(), DynamicsError> {
+    ) -> Result<DynamicsPerceived, DynamicsError> {
         self.handle(id)?;
         match wind {
-            Some(wind) if !wind.is_valid() => Err(DynamicsError::InvalidBody { body: id }),
-            Some(wind) => {
+            Some(mut wind) => {
+                let perceived = wind
+                    .admit()
+                    .map_err(|()| DynamicsError::InvalidBody { body: id })?;
                 self.blown.insert(id, wind);
-                Ok(())
+                Ok(perceived.then_some("wind"))
             }
             None => {
                 self.blown.remove(&id);
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -1197,8 +1223,18 @@ fn body_builders(body: &DynamicsBodyInput) -> (RigidBodyBuilder, ColliderBuilder
     (builder, collider)
 }
 
-/// Refuses what Rapier cannot hold, and normalizes a non-zero rotation.
-fn validate_body(body: &mut DynamicsBodyInput) -> Result<(), DynamicsError> {
+/// Admits a trusted body. It refuses only what would put a NaN or infinity
+/// into Rapier's state, which spreads through contact friction and joints to
+/// the bodies it touches: a pose, velocity, mass, damping, gravity scale,
+/// shape size or mass property that is not finite, and a zero rotation or
+/// principal inertia frame (each normalizes to NaN). It normalizes a non-zero
+/// rotation, and returns the first other documented rule the body breaks,
+/// going on with a negative mass, damping, inertia, friction or restitution (or a NaN
+/// friction or restitution) as zero, a negative shape size as its magnitude
+/// (a zero size is a point or segment Rapier holds), and a principal inertia
+/// frame normalized.
+fn admit_body(body: &mut DynamicsBodyInput) -> Result<DynamicsPerceived, DynamicsError> {
+    let refused = DynamicsError::InvalidBody { body: body.id };
     let finite = body
         .translation
         .into_iter()
@@ -1209,42 +1245,85 @@ fn validate_body(body: &mut DynamicsBodyInput) -> Result<(), DynamicsError> {
             body.linear_damping,
             body.angular_damping,
             body.gravity_scale,
-            body.friction,
-            body.restitution,
         ])
+        .chain(shape_sizes(body.shape))
         .all(f64::is_finite);
-    let shape_valid = match body.shape {
-        DynamicsShape::Sphere { radius } => positive(radius),
-        DynamicsShape::Cuboid { half_extents } => half_extents.into_iter().all(positive),
+    let rotation = unit_rotation(body.rotation).ok_or(refused.clone())?;
+    if !finite {
+        return Err(refused);
+    }
+    let mass_frame = match body.mass_properties {
+        Some(properties) => Some(
+            unit_rotation(properties.principal_inertia_local_frame)
+                .filter(|_| {
+                    properties
+                        .center_of_mass
+                        .into_iter()
+                        .chain(properties.principal_inertia)
+                        .all(f64::is_finite)
+                })
+                .ok_or(refused)?,
+        ),
+        None => None,
+    };
+    body.rotation = rotation;
+    let perceived = !shape_sizes(body.shape).into_iter().all(|size| size > 0.0)
+        || body.mass <= 0.0
+        || body.linear_damping < 0.0
+        || body.angular_damping < 0.0
+        || !(body.friction.is_finite() && body.friction >= 0.0)
+        || !(body.restitution.is_finite() && body.restitution >= 0.0)
+        || body.mass_properties.is_some_and(|properties| {
+            !properties
+                .principal_inertia
+                .into_iter()
+                .all(|value| value > 0.0)
+                || (norm_squared(properties.principal_inertia_local_frame) - 1.0).abs()
+                    > MASS_PROPERTIES_FRAME_NORMALIZATION_TOLERANCE
+        });
+    body.shape = match body.shape {
+        DynamicsShape::Sphere { radius } => DynamicsShape::Sphere {
+            radius: radius.abs(),
+        },
+        DynamicsShape::Cuboid { half_extents } => DynamicsShape::Cuboid {
+            half_extents: half_extents.map(f64::abs),
+        },
         DynamicsShape::CapsuleY {
             half_height,
             radius,
-        } => positive(half_height) && positive(radius),
+        } => DynamicsShape::CapsuleY {
+            half_height: half_height.abs(),
+            radius: radius.abs(),
+        },
     };
-    match unit_rotation(body.rotation) {
-        Some(rotation)
-            if finite
-                && shape_valid
-                && positive(body.mass)
-                && body.mass_properties.is_none_or(valid_mass_properties) =>
-        {
-            body.rotation = rotation;
-            Ok(())
-        }
-        _ => Err(DynamicsError::InvalidBody { body: body.id }),
+    body.mass = body.mass.max(0.0);
+    // Rapier damps by `v / (1 + dt * damping)`: a negative damping can
+    // divide by zero.
+    body.linear_damping = body.linear_damping.max(0.0);
+    body.angular_damping = body.angular_damping.max(0.0);
+    body.friction = body.friction.max(0.0);
+    body.restitution = body.restitution.max(0.0);
+    if let (Some(properties), Some(frame)) = (body.mass_properties.as_mut(), mass_frame) {
+        properties.principal_inertia = properties.principal_inertia.map(|value| value.max(0.0));
+        properties.principal_inertia_local_frame = frame;
+    }
+    Ok(perceived.then_some("body"))
+}
+
+fn shape_sizes(shape: DynamicsShape) -> [f64; 3] {
+    match shape {
+        DynamicsShape::Sphere { radius } => [radius; 3],
+        DynamicsShape::Cuboid { half_extents } => half_extents,
+        DynamicsShape::CapsuleY {
+            half_height,
+            radius,
+        } => [half_height, radius, radius],
     }
 }
 
-fn valid_mass_properties(properties: DynamicsMassProperties) -> bool {
-    properties.center_of_mass.into_iter().all(f64::is_finite)
-        && properties.principal_inertia.into_iter().all(positive)
-        && properties
-            .principal_inertia_local_frame
-            .into_iter()
-            .all(f64::is_finite)
-        && (norm_squared(properties.principal_inertia_local_frame) - 1.0).abs()
-            <= MASS_PROPERTIES_FRAME_NORMALIZATION_TOLERANCE
-}
+/// The documented rule a trusted request broke and went on past, named for
+/// the warning its caller publishes; `None` when it broke none.
+pub type DynamicsPerceived = Option<&'static str>;
 
 /// The unit quaternion of a finite, non-zero one. Rapier and glam turn a
 /// zero or non-finite rotation into NaN poses.
@@ -1320,10 +1399,6 @@ fn vector3(value: [f64; 4]) -> Vector {
 
 fn rotation(value: [f64; 4]) -> Rotation {
     Rotation::from_xyzw(value[0], value[1], value[2], value[3])
-}
-
-fn positive(value: f64) -> bool {
-    value.is_finite() && value > 0.0
 }
 
 fn dynamic_id(user_data: u128) -> Option<DynamicsBodyId> {
@@ -1500,9 +1575,21 @@ mod tests {
                 .set_body_wind(DynamicsBodyId(id), Some(wind))
                 .unwrap();
         }
+        // A non-finite wind is refused and leaves the body's wind as it was.
         assert!(solver
-            .set_body_wind(DynamicsBodyId(1), Some(DynamicsWind { drag: -1.0, ..wind }))
+            .set_body_wind(
+                DynamicsBodyId(1),
+                Some(DynamicsWind {
+                    drag: f64::NAN,
+                    ..wind
+                })
+            )
             .is_err());
+        // A negative drag counts as zero (edge-on, body 2 feels none anyway).
+        assert_eq!(
+            solver.set_body_wind(DynamicsBodyId(2), Some(DynamicsWind { drag: -1.0, ..wind })),
+            Ok(Some("wind"))
+        );
         solver.step(TICK, 1, &[]).unwrap();
         // 0.6 × 1 m² × 10² on 1 kg for a tick.
         let face_on = solver.body(DynamicsBodyId(1)).unwrap().linear_velocity;
@@ -1939,17 +2026,17 @@ mod tests {
     }
 
     #[test]
-    fn invalid_mass_properties_and_nonfinite_actions_are_refused() {
+    fn non_finite_mass_properties_and_actions_are_refused() {
         let mut solver = DynamicsSolver::new([0.0; 3]);
         let mut body = explicit_body();
-        body.mass_properties.as_mut().unwrap().principal_inertia[0] = 0.0;
+        body.mass_properties.as_mut().unwrap().principal_inertia[0] = f64::NAN;
         assert_eq!(
             solver.insert_body(body),
             Err(DynamicsError::InvalidBody {
                 body: DynamicsBodyId(1)
             })
         );
-        solver.insert_body(explicit_body()).unwrap();
+        assert_eq!(solver.insert_body(explicit_body()), Ok(None));
         let mut action = DynamicsAction::impulse(DynamicsBodyId(1), [1.0, 0.0, 0.0]);
         action.force[0] = f64::NAN;
         let good = DynamicsAction::impulse(DynamicsBodyId(1), [1.0, 0.0, 0.0]);
@@ -1969,6 +2056,55 @@ mod tests {
             })
         );
         assert_eq!(output(&solver, 1).linear_velocity, [0.0; 3]);
+    }
+
+    #[test]
+    fn a_body_outside_its_documented_ranges_is_held_clamped_and_perceived() {
+        let mut solver = DynamicsSolver::new([0.0, -9.81, 0.0]);
+        let mut body = explicit_body();
+        body.mass = -2.0;
+        body.linear_damping = -60.0;
+        body.angular_damping = -60.0;
+        body.friction = f64::NAN;
+        body.restitution = -0.5;
+        body.shape = DynamicsShape::Cuboid {
+            half_extents: [-0.5, 0.5, 0.5],
+        };
+        let properties = body.mass_properties.as_mut().unwrap();
+        properties.principal_inertia[0] = -1.0;
+        properties.principal_inertia_local_frame = [0.0, 0.0, 0.0, 2.0];
+        assert_eq!(solver.insert_body(body), Ok(Some("body")));
+        for _ in 0..30 {
+            solver.step(TICK, 1, &[]).unwrap();
+        }
+        let output = output(&solver, 1);
+        assert!(output
+            .translation
+            .into_iter()
+            .chain(output.linear_velocity)
+            .chain(output.angular_velocity)
+            .all(f64::is_finite));
+    }
+
+    #[test]
+    fn a_negative_damping_is_taken_as_zero_and_perceived() {
+        // At 60 Hz a damping of -60 would make Rapier's `1 / (1 + dt *
+        // damping)` divide by zero.
+        let mut solver = DynamicsSolver::new([0.0, 0.0, 0.0]);
+        let mut body = explicit_body();
+        body.linear_velocity = [1.0, 0.0, 0.0];
+        body.angular_velocity = [0.0, 1.0, 0.0];
+        body.linear_damping = -60.0;
+        body.angular_damping = -60.0;
+        assert_eq!(solver.insert_body(body), Ok(Some("body")));
+        solver.step(TICK, 1, &[]).unwrap();
+        let output = output(&solver, 1);
+        assert!((output.linear_velocity[0] - 1.0).abs() < 1.0e-9);
+        assert!(output
+            .linear_velocity
+            .into_iter()
+            .chain(output.angular_velocity)
+            .all(f64::is_finite));
     }
 
     #[test]

@@ -221,7 +221,9 @@ engine.Dynamics.SetRagdollDrive(new(ragdoll, weak, DynamicsRagdollRoot.Simulated
   order: a spring of `Stiffness` (N·m per radian) with `Damping`
   (N·m·s per radian), never with more than `MaxTorque` (N·m) about each
   axis. All zero leaves a link limp. Set the drive again at any time to
-  change strengths; an empty list stops driving.
+  change strengths; an empty list stops driving. Links past a shorter list
+  go limp and a negative strength counts as zero, each with one
+  `CSHARP_RAGDOLL` warning; a strength that is not finite is refused.
 - **Root.** `Kinematic` moves the root bones (those no link has as its
   child) to their place in the pose by the end of each step, at an even pace
   through its substeps, as animated bones move, so the character stays

@@ -37,14 +37,16 @@ impl RuntimeDynamicsBridge {
         &mut self,
         request: NativeDynamicsChainLengthRequest,
     ) -> Result<(), CsharpEngineServicesError> {
+        // As for a rope: a reel speed that is negative or not finite would
+        // panic its reel's clamp, and a length that is not finite would put
+        // a NaN into its joints. A length at or below zero counts as zero.
         if !request.target_length.is_finite()
-            || request.target_length <= 0.0
             || !request.reel_speed.is_finite()
             || request.reel_speed < 0.0
         {
             return Err(error(
                 "invalid-dynamics-chain-length",
-                "invalid chain length control",
+                "a chain's target length and reel speed are finite, and the reel speed not negative",
             ));
         }
         let world = self.active_world_mut(request.world.value)?;
@@ -61,6 +63,11 @@ impl RuntimeDynamicsBridge {
                 .solver
                 .set_tether(definition)
                 .map_err(|failure| error(failure.code(), failure.code()))?;
+        }
+        if request.target_length <= 0.0 {
+            self.warnings.warn("invalid-dynamics-chain-length", || {
+                "a chain's target length was at or below zero; it went on as zero".to_owned()
+            });
         }
         Ok(())
     }
@@ -100,17 +107,20 @@ impl RuntimeDynamicsBridge {
                 "chain identity already exists; remove before recreation",
             ));
         }
-        if config.bead_count == 0
-            || !config.link_length.is_finite()
-            || config.link_length <= 0.0
-            || !config.radius.is_finite()
-            || config.radius <= 0.0
-        {
+        // A chain of no beads has no first link to read; a length or radius
+        // that is not finite would put a NaN into its beads. A link length
+        // at or below zero counts as zero, and a bead radius as a body's.
+        if config.bead_count == 0 || !config.link_length.is_finite() || !config.radius.is_finite() {
             return Err(error(
                 "invalid-dynamics-chain-configuration",
-                "invalid chain configuration",
+                "a chain has at least one bead, and a finite link length and radius",
             ));
         }
+        let perceived = config.link_length <= 0.0 || config.radius <= 0.0;
+        let config = NativeDynamicsChainConfig {
+            link_length: config.link_length.max(0.0),
+            ..config
+        };
         let start = endpoint_point(world, anchor);
         // An end beyond the links' total length lays the chain out straight
         // toward it. A new link must start within its length: Rapier would
@@ -139,6 +149,11 @@ impl RuntimeDynamicsBridge {
         }
         world.invalidated_chains.remove(&config.id);
         world.chains.insert(config.id, chain);
+        if perceived {
+            self.warnings.warn("invalid-dynamics-chain-configuration", || {
+                "a chain's link length or bead radius was at or below zero; it went on with the length as zero and the radius as its magnitude".to_owned()
+            });
+        }
         Ok(())
     }
 

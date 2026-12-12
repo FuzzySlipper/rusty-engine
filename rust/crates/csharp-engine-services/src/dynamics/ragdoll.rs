@@ -148,7 +148,8 @@ impl RuntimeDynamicsBridge {
             anchor: vec3_f64(native_vec3_value(anchor)),
             rotation: quat_f64(native_quat_value(rotation)),
         };
-        self.active_world_mut(request.world.value)?
+        let perceived = self
+            .active_world_mut(request.world.value)?
             .solver
             .set_joint(DynamicsJoint {
                 id: request.id,
@@ -160,7 +161,9 @@ impl RuntimeDynamicsBridge {
                 damping: f64::from(request.limits.damping),
                 contacts_enabled: request.contacts_enabled,
             })
-            .map_err(solver_error("CSHARP_DYNAMICS_JOINT"))
+            .map_err(solver_error("CSHARP_DYNAMICS_JOINT"))?;
+        self.warn("CSHARP_DYNAMICS_JOINT", perceived);
+        Ok(())
     }
 
     fn remove_joint(
@@ -248,7 +251,8 @@ impl RuntimeDynamicsBridge {
             linear_damping: f64::from(request.linear_damping),
             angular_damping: f64::from(request.angular_damping),
         };
-        self.active_world_mut(request.world.value)?
+        let perceived = self
+            .active_world_mut(request.world.value)?
             .solver
             .insert_ragdoll(&solver_bones, &solver_links, material, &spawn)
             .map_err(solver_error("CSHARP_RAGDOLL"))?;
@@ -266,6 +270,7 @@ impl RuntimeDynamicsBridge {
             }),
         );
         self.place_ragdoll(handle)?;
+        self.warn("CSHARP_RAGDOLL", perceived);
         Ok(NativeDynamicsRagdollHandle { value: handle })
     }
 
@@ -391,11 +396,13 @@ impl RuntimeDynamicsBridge {
             .collect();
         let world = ragdoll.world;
         let solver = &mut self.active_world_mut(world)?.solver;
+        let mut perceived = None;
         for body in bodies {
-            solver
+            perceived = perceived.or(solver
                 .set_body_wind(body, blown)
-                .map_err(solver_error("CSHARP_RAGDOLL"))?;
+                .map_err(solver_error("CSHARP_RAGDOLL"))?);
         }
+        self.warn("CSHARP_RAGDOLL", perceived);
         Ok(())
     }
 
@@ -407,29 +414,30 @@ impl RuntimeDynamicsBridge {
             unsafe { borrowed_slice(request.drives, request.drives_len, "ragdoll drives") }?;
         let handle = request.ragdoll.value;
         let ragdoll = self.active_ragdoll(handle)?;
-        if !drives.is_empty() && drives.len() != ragdoll.links.len() {
-            return Err(ragdoll_error(format!(
-                "{} drives for {} links: give one per link, or none",
-                drives.len(),
-                ragdoll.links.len()
-            )));
-        }
-        let strength = |value: f32| value.is_finite() && value >= 0.0;
+        // Links past the drives given go undriven, and drives past the
+        // links are not read. A drive that is not finite would put a NaN
+        // into the motors; a negative one is taken as zero.
+        let mut perceived = !drives.is_empty() && drives.len() != ragdoll.links.len();
         if drives.iter().any(|drive| {
-            !(strength(drive.stiffness) && strength(drive.damping) && strength(drive.max_torque))
+            ![drive.stiffness, drive.damping, drive.max_torque]
+                .iter()
+                .all(|value| value.is_finite())
         }) {
             return Err(ragdoll_error(
-                "a drive's stiffness, damping and max torque are finite and not negative",
+                "a drive's stiffness, damping and max torque are finite",
             ));
         }
+        perceived |= drives
+            .iter()
+            .any(|drive| drive.stiffness < 0.0 || drive.damping < 0.0 || drive.max_torque < 0.0);
         let drive = (!drives.is_empty()).then(|| {
             (
                 drives
                     .iter()
                     .map(|drive| RagdollDrive {
-                        stiffness: f64::from(drive.stiffness),
-                        damping: f64::from(drive.damping),
-                        max_torque: f64::from(drive.max_torque),
+                        stiffness: f64::from(drive.stiffness.max(0.0)),
+                        damping: f64::from(drive.damping.max(0.0)),
+                        max_torque: f64::from(drive.max_torque.max(0.0)),
                     })
                     .collect(),
                 request.root == NativeDynamicsRagdollRoot::Kinematic,
@@ -459,14 +467,17 @@ impl RuntimeDynamicsBridge {
                     })
                 })
                 .collect::<Vec<_>>();
-            self.active_world_mut(world)?
+            let perceived = self
+                .active_world_mut(world)?
                 .solver
                 .drive_ragdoll(&bones, &links, &limp, &target, false)
                 .map_err(solver_error("CSHARP_RAGDOLL"))?;
+            self.warn("CSHARP_RAGDOLL", perceived);
         }
         if let Some(RagdollSlot::Active(ragdoll)) = self.ragdolls.get_mut(&handle) {
             ragdoll.drive = drive;
         }
+        self.warn("CSHARP_RAGDOLL", perceived.then_some("drive"));
         Ok(())
     }
 
@@ -547,10 +558,12 @@ impl RuntimeDynamicsBridge {
                 )
             });
             let (bones, links) = (ragdoll.bones.clone(), ragdoll.links.clone());
-            self.active_world_mut(world)?
+            let perceived = self
+                .active_world_mut(world)?
                 .solver
                 .drive_ragdoll(&bones, &links, &drives, &target, kinematic)
                 .map_err(solver_error("CSHARP_RAGDOLL"))?;
+            self.warn("CSHARP_RAGDOLL", perceived);
         }
         Ok(())
     }
@@ -989,7 +1002,10 @@ mod tests {
         end_call_posed(&mut appearance, &mut scene, 0.0);
 
         let spatial = crate::spatial::RuntimeSpatialBridge::new();
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
         let mut dynamics = RuntimeDynamicsBridge::new(spatial.collision_source());
+        dynamics.bind_diagnostics_sink(sink.clone());
         dynamics.bind_appearance(&mut appearance);
         appearance.begin_call();
         let world = dynamics
@@ -1070,10 +1086,41 @@ mod tests {
                 root,
             })
         };
-        // One drive per link, or none.
-        assert!(drive(
+        // One drive per link, or none: fewer leave the rest undriven, and a
+        // negative strength counts as zero, each with one warning. One that
+        // is not finite is refused.
+        let codes = |sink: &runtime_diagnostics::RuntimeDiagnosticsSink| {
+            sink.snapshot()
+                .events
+                .iter()
+                .filter(|event| event.code() == "CSHARP_RAGDOLL")
+                .count()
+        };
+        let before = codes(&sink);
+        drive(
             &mut dynamics,
             &strong[..1],
+            NativeDynamicsRagdollRoot::Kinematic,
+        )
+        .unwrap();
+        let negative = [NativeDynamicsRagdollLinkDrive {
+            stiffness: -1.0,
+            ..strong[0]
+        }; 2];
+        drive(
+            &mut dynamics,
+            &negative,
+            NativeDynamicsRagdollRoot::Kinematic,
+        )
+        .unwrap();
+        assert_eq!(codes(&sink), before.max(1));
+        let unbounded = [NativeDynamicsRagdollLinkDrive {
+            damping: f32::NAN,
+            ..strong[0]
+        }; 2];
+        assert!(drive(
+            &mut dynamics,
+            &unbounded,
             NativeDynamicsRagdollRoot::Kinematic
         )
         .is_err());

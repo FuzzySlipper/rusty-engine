@@ -178,7 +178,7 @@ impl DynamicsSolver {
         links: &[RagdollLink],
         material: RagdollMaterial,
         spawn: &RagdollSpawn,
-    ) -> Result<(), DynamicsError> {
+    ) -> Result<crate::dynamics::DynamicsPerceived, DynamicsError> {
         let invalid = || DynamicsError::InvalidBody {
             body: bones.first().map_or(DynamicsBodyId(0), |bone| bone.body),
         };
@@ -195,7 +195,6 @@ impl DynamicsSolver {
             || links.iter().any(|link| {
                 link.parent >= bones.len()
                     || link.child >= bones.len()
-                    || link.parent == link.child
                     || !positive(Vector::from_array(link.axis).length())
             })
         {
@@ -205,7 +204,8 @@ impl DynamicsSolver {
         let body_pose =
             |placements: &[DynamicsPlacement], bone: usize| placements[bone].pose() * offsets[bone];
         let mut inserted = Vec::new();
-        let mut result = Ok(());
+        let mut perceived = None;
+        let mut result = Ok(None);
         for (index, bone) in bones.iter().enumerate() {
             let pose = body_pose(&spawn.current, index);
             let (linear, angular) = match &spawn.previous {
@@ -244,8 +244,9 @@ impl DynamicsSolver {
                 continuous_collision: false,
                 sleep: Default::default(),
             });
-            if result.is_err() {
-                break;
+            match result {
+                Ok(body) => perceived = perceived.or(body),
+                Err(_) => break,
             }
             inserted.push(bone.body);
         }
@@ -273,8 +274,9 @@ impl DynamicsSolver {
                     damping: link.damping,
                     contacts_enabled: false,
                 });
-                if result.is_err() {
-                    break;
+                match result {
+                    Ok(joint) => perceived = perceived.or(joint),
+                    Err(_) => break,
                 }
                 joined.push(link.joint);
             }
@@ -287,7 +289,7 @@ impl DynamicsSolver {
                 self.remove_body(body);
             }
         }
-        result
+        result.map(|_| perceived)
     }
 
     /// Drive each link toward the turn its child bone has from its parent
@@ -303,12 +305,14 @@ impl DynamicsSolver {
         drives: &[RagdollDrive],
         target: &[DynamicsPlacement],
         kinematic_root: bool,
-    ) -> Result<(), DynamicsError> {
-        if drives.len() != links.len() || target.len() != bones.len() {
+    ) -> Result<crate::dynamics::DynamicsPerceived, DynamicsError> {
+        if target.len() != bones.len() {
             return Err(DynamicsError::InvalidBody {
                 body: bones.first().map_or(DynamicsBodyId(0), |bone| bone.body),
             });
         }
+        // Links past the drives given go undriven.
+        let mut perceived = (drives.len() != links.len()).then_some("drives");
         let body_pose = |bone: usize| target[bone].pose() * bone_offset(&bones[bone]);
         for (link, drive) in links.iter().zip(drives) {
             let Some(joint) = self.joint(link.joint) else {
@@ -333,7 +337,7 @@ impl DynamicsSolver {
                     max_torque: drive.max_torque,
                 }
             });
-            self.set_joint_motor(link.joint, motor)?;
+            perceived = perceived.or(self.set_joint_motor(link.joint, motor)?);
         }
         for (index, bone) in bones.iter().enumerate() {
             let root = !links.iter().any(|link| link.child == index);
@@ -349,7 +353,7 @@ impl DynamicsSolver {
             });
             self.set_body_kinematic(bone.body, placement)?;
         }
-        Ok(())
+        Ok(perceived)
     }
 
     /// Where each bone's joint is, from its body. `None` for a bone whose

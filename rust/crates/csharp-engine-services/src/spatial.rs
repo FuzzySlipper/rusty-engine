@@ -4327,7 +4327,27 @@ impl RuntimeSpatialBridge {
         self.capsule_query(request, true)
     }
 
+    /// A capsule query, with a negative half height, radius or contact skin
+    /// taken as zero (svc-collision's capsule admission) and warned of once
+    /// it is answered.
     fn capsule_query(
+        &mut self,
+        request: &NativeSpatialCapsuleQueryRequest,
+        overlap: bool,
+    ) -> Result<NativeSpatialHit, CsharpEngineServicesError> {
+        let hit = self.answer_capsule_query(request, overlap)?;
+        if request.half_height < 0.0
+            || request.radius < 0.0
+            || (!overlap && request.contact_skin < 0.0)
+        {
+            self.request_warnings.warn("CSHARP_SPATIAL_CAPSULE", || {
+                "a capsule query's half height, radius or contact skin was negative; the query took it as zero".to_owned()
+            });
+        }
+        Ok(hit)
+    }
+
+    fn answer_capsule_query(
         &mut self,
         request: &NativeSpatialCapsuleQueryRequest,
         overlap: bool,

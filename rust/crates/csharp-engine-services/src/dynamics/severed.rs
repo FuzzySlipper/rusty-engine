@@ -70,7 +70,7 @@ impl RuntimeDynamicsBridge {
             angular_damping: f64::from(request.angular_damping),
         };
         let solver = &mut self.active_world_mut(request.world.value)?.solver;
-        solver
+        let perceived = solver
             .insert_ragdoll(&[bone], &[], material, &spawn)
             .map_err(solver_error("CSHARP_SEVERED_PART"))?;
         // The product's push, over the motion the pose had.
@@ -108,6 +108,7 @@ impl RuntimeDynamicsBridge {
             }),
         );
         self.place_severed_part(handle)?;
+        self.warn("CSHARP_SEVERED_PART", perceived);
         Ok(NativeDynamicsSeveredPartHandle { value: handle })
     }
 

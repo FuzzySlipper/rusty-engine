@@ -44,7 +44,13 @@ impl DynamicsWaterPlane {
             && point.z <= self.max[1]
     }
 
-    pub(crate) fn is_valid(&self) -> bool {
+    /// Admits a trusted plane. It refuses only a value that is not finite: a
+    /// NaN or infinite buoyancy or drag impulse would spread from the body
+    /// to every body it touches. Otherwise it returns whether the plane
+    /// breaks another documented rule, going on with a negative density or
+    /// drag as zero and a minimum past its maximum as given (a plane that
+    /// holds nothing).
+    pub(crate) fn admit(&mut self) -> Result<bool, ()> {
         let finite = self
             .min
             .into_iter()
@@ -57,12 +63,18 @@ impl DynamicsWaterPlane {
                 self.angular_drag,
             ])
             .all(f64::is_finite);
-        finite
-            && self.min[0] <= self.max[0]
-            && self.min[1] <= self.max[1]
-            && self.density >= 0.0
-            && self.linear_drag >= 0.0
-            && self.angular_drag >= 0.0
+        if !finite {
+            return Err(());
+        }
+        let perceived = self.min[0] > self.max[0]
+            || self.min[1] > self.max[1]
+            || self.density < 0.0
+            || self.linear_drag < 0.0
+            || self.angular_drag < 0.0;
+        self.density = self.density.max(0.0);
+        self.linear_drag = self.linear_drag.max(0.0);
+        self.angular_drag = self.angular_drag.max(0.0);
+        Ok(perceived)
     }
 }
 

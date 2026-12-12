@@ -592,12 +592,6 @@ fn settings_shape_and_material_are_checked_and_soft_bodies_are_removed() {
         ))
         .is_err());
     solver.insert_soft_body(banner()).unwrap();
-    assert!(matches!(
-        solver.insert_soft_body(banner()),
-        Err(DynamicsError::SoftBody(
-            DynamicsSoftBodyError::Duplicate { .. }
-        ))
-    ));
     assert!(solver
         .configure_soft_bodies(DynamicsSoftBodySettings {
             substeps: 0,

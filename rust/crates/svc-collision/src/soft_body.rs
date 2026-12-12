@@ -455,9 +455,6 @@ pub(crate) struct SolverSoftBody {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DynamicsSoftBodyError {
-    Duplicate {
-        body: DynamicsSoftBodyId,
-    },
     Unknown {
         body: DynamicsSoftBodyId,
     },
@@ -474,7 +471,6 @@ pub enum DynamicsSoftBodyError {
 impl DynamicsSoftBodyError {
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::Duplicate { .. } => "duplicate-dynamics-soft-body",
             Self::Unknown { .. } => "unknown-dynamics-soft-body",
             Self::Invalid { .. } => "invalid-dynamics-soft-body",
             Self::Particle { .. } => "invalid-dynamics-soft-body-particle",
@@ -509,11 +505,9 @@ impl DynamicsSolver {
         self.soft_bodies.len()
     }
 
+    /// Insert a soft body under an identity its caller allocated.
     pub fn insert_soft_body(&mut self, input: DynamicsSoftBodyInput) -> Result<(), DynamicsError> {
         let id = input.id;
-        if self.soft_bodies.contains_key(&id) {
-            return Err(DynamicsSoftBodyError::Duplicate { body: id }.into());
-        }
         let invalid = || DynamicsError::from(DynamicsSoftBodyError::Invalid { body: id });
         if !valid_input(&input) {
             return Err(invalid());

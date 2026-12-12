@@ -498,7 +498,8 @@ impl EngineServiceSet {
         let mut spatial = crate::spatial::RuntimeSpatialBridge::new();
         spatial.bind_diagnostics_sink(diagnostics_sink.clone());
         let perception = crate::perception::RuntimePerceptionBridge::new(&spatial);
-        let dynamics = crate::dynamics::RuntimeDynamicsBridge::new(spatial.collision_source());
+        let mut dynamics = crate::dynamics::RuntimeDynamicsBridge::new(spatial.collision_source());
+        dynamics.bind_diagnostics_sink(diagnostics_sink.clone());
         let content = Box::new(RuntimeContentBridge::new(content_resources.clone()));
         spatial.bind_content(&content);
         let mut authored_content = RuntimeAuthoredContentBridge::new();

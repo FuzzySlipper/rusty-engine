@@ -28,6 +28,7 @@ use crate::composition::{
     CsharpEngineServicesError, ABI_OK,
 };
 use crate::spatial::SpatialCollisionSource;
+use runtime_diagnostics::RuntimeDiagnosticsSink;
 
 /// Engine-owned Dynamics worlds. Each world keeps one live solver; C# holds
 /// typed world and body handles, and a body handle is also its solver identity.
@@ -60,6 +61,8 @@ pub(crate) struct RuntimeDynamicsBridge {
     /// The sibling WaterField bridge water field entries sample
     /// (`bind_water_fields`).
     water_fields: Option<*mut crate::water_field::RuntimeWaterFieldBridge>,
+    /// What requests perceived and went on past.
+    warnings: crate::diagnostics::RequestWarnings,
 }
 
 #[allow(
@@ -192,7 +195,7 @@ impl RuntimeDynamicsBridge {
         second: DynamicsTetherEndpoint,
     ) -> Result<(), CsharpEngineServicesError> {
         let world = self.active_world_mut(world)?;
-        world
+        let perceived = world
             .solver
             .set_tether(DynamicsTether {
                 id: config.id,
@@ -205,6 +208,11 @@ impl RuntimeDynamicsBridge {
             })
             .map_err(|error| CsharpEngineServicesError::new(error.code(), error.code()))?;
         world.invalidated_tethers.remove(&config.id);
+        if let Some(code) = perceived {
+            self.warnings.warn(code, || {
+                "a Dynamics rope had a length at or below zero or both ends on one body; it went on with the length as zero".to_owned()
+            });
+        }
         Ok(())
     }
 
@@ -300,6 +308,31 @@ impl RuntimeDynamicsBridge {
             soft_particles: Vec::new(),
             appearance: None,
             water_fields: None,
+            warnings: Default::default(),
+        }
+    }
+
+    /// Binds where requests warn of what they went on past.
+    pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
+        self.warnings.bind(sink);
+    }
+
+    /// Warns once per code of a rule an applied request broke.
+    fn warn(&mut self, code: &'static str, perceived: engine_spatial::DynamicsPerceived) {
+        if let Some(what) = perceived {
+            self.warnings.warn(code, || {
+                format!("a Dynamics {what} request broke a documented rule; it went on as given or with the value clamped")
+            });
+        }
+    }
+
+    /// A body has no scale: a scaled transform is placed unscaled.
+    fn warn_scale(&mut self, transform: &EntityTransform) {
+        if transform.scale != Vec3::ONE {
+            self.warnings.warn("CSHARP_DYNAMICS_TRANSFORM", || {
+                "a Dynamics body transform had a scale; bodies have none, so it was placed unscaled"
+                    .to_owned()
+            });
         }
     }
 
@@ -467,7 +500,7 @@ impl RuntimeDynamicsBridge {
         self.active_world(world_handle)?;
         let handle = Self::allocate(&mut self.next_body);
         let world = self.active_world_mut(world_handle)?;
-        world
+        let perceived = world
             .solver
             .insert_body(body_input(
                 handle,
@@ -483,6 +516,8 @@ impl RuntimeDynamicsBridge {
                 world: world_handle,
             },
         );
+        self.warn("CSHARP_DYNAMICS_BODY", perceived);
+        self.warn_scale(&config.transform);
         Ok(NativeDynamicsBodyHandle { value: handle })
     }
 
@@ -646,20 +681,30 @@ impl RuntimeDynamicsBridge {
             self.world_body(request.world.value, body.value, "CSHARP_DYNAMICS_WATER")?;
         }
         let water_fields = self.water_fields();
+        // A field entry's density and drags become a plane under each body
+        // it floats, every step: not finite, they would spread a NaN impulse;
+        // negative, they count as zero.
+        let mut negative_entry = false;
+        let mut entries = Vec::with_capacity(fields.len());
         for entry in fields {
             if !water_fields.is_some_and(|bridge| bridge.lives(entry.field.value)) {
                 return Err(refused(
                     "a Dynamics water field entry names a water field that does not live",
                 ));
             }
-            let finite = [entry.density, entry.linear_drag, entry.angular_drag]
-                .iter()
-                .all(|value| value.is_finite() && *value >= 0.0);
-            if !finite {
+            let values = [entry.density, entry.linear_drag, entry.angular_drag];
+            if !values.iter().all(|value| value.is_finite()) {
                 return Err(refused(
-                    "a water field entry's density and drags are finite and not negative",
+                    "a water field entry's density and drags are finite",
                 ));
             }
+            negative_entry |= values.iter().any(|value| *value < 0.0);
+            entries.push(NativeDynamicsWaterFieldEntry {
+                density: entry.density.max(0.0),
+                linear_drag: entry.linear_drag.max(0.0),
+                angular_drag: entry.angular_drag.max(0.0),
+                ..*entry
+            });
         }
         let planes: Vec<DynamicsWaterPlane> = planes
             .iter()
@@ -674,18 +719,25 @@ impl RuntimeDynamicsBridge {
             })
             .collect();
         let world = self.active_world_mut(request.world.value)?;
-        world
+        let perceived = world
             .solver
-            .set_water(planes.clone(), bodies.iter().map(|body| DynamicsBodyId(body.value)))
+            .set_water(
+                planes.clone(),
+                bodies.iter().map(|body| DynamicsBodyId(body.value)),
+            )
             .map_err(|error| match error {
-                DynamicsError::InvalidWater { plane } => refused(&format!(
-                    "Dynamics water plane {plane} is not finite, has a negative density or drag, or a minimum past its maximum"
-                )),
+                DynamicsError::InvalidWater { plane } => {
+                    refused(&format!("Dynamics water plane {plane} is not finite"))
+                }
                 other => solver_error("CSHARP_DYNAMICS_WATER")(other),
             })?;
         world.water_planes = planes;
-        world.water_fields = fields.to_vec();
+        world.water_fields = entries;
         world.floating = bodies.iter().map(|body| body.value).collect();
+        self.warn(
+            "CSHARP_DYNAMICS_WATER",
+            perceived.or(negative_entry.then_some("water field")),
+        );
         Ok(NativeDynamicsWaterReceipt {
             planes: request.planes_len as u32,
             fields: request.fields_len as u32,
@@ -784,7 +836,7 @@ impl RuntimeDynamicsBridge {
         request: NativeDynamicsResetRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let world = self.active_body(request.body.value)?;
-        let transform = checked_transform(request.transform)?;
+        let transform = checked_transform(request.transform);
         let world = self.active_world_mut(world)?;
         world
             .solver
@@ -796,7 +848,9 @@ impl RuntimeDynamicsBridge {
                 vec3_f64(native_vec3_value(request.angular_velocity)),
                 request.sleeping,
             )
-            .map_err(solver_error("CSHARP_DYNAMICS_RESET"))
+            .map_err(solver_error("CSHARP_DYNAMICS_RESET"))?;
+        self.warn_scale(&transform);
+        Ok(())
     }
 
     /// Move a body kinematically to the request's placement over the next
@@ -806,7 +860,7 @@ impl RuntimeDynamicsBridge {
         request: NativeDynamicsBodyKinematicRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let world = self.active_body(request.body.value)?;
-        let transform = checked_transform(request.transform)?;
+        let transform = checked_transform(request.transform);
         self.active_world_mut(world)?
             .solver
             .set_body_kinematic(
@@ -816,7 +870,9 @@ impl RuntimeDynamicsBridge {
                     quat_f64(transform.rotation),
                 )),
             )
-            .map_err(solver_error("CSHARP_DYNAMICS_KINEMATIC"))
+            .map_err(solver_error("CSHARP_DYNAMICS_KINEMATIC"))?;
+        self.warn_scale(&transform);
+        Ok(())
     }
 
     /// Make a body simulated again, keeping the velocity it moved with.
@@ -899,12 +955,13 @@ impl RuntimeDynamicsBridge {
         );
         input.translation = pose.translation;
         input.rotation = pose.rotation;
-        world
+        let perceived = world
             .solver
             .replace_body(input)
             .map_err(solver_error("CSHARP_DYNAMICS_UPDATE"))?;
         world.bodies.insert(handle, body);
         world.contacts.remove(&handle);
+        self.warn("CSHARP_DYNAMICS_UPDATE", perceived);
         Ok(())
     }
 
@@ -1167,7 +1224,7 @@ struct BodyConfig {
 fn cuboid_body_config(
     value: NativeDynamicsBodyConfig,
 ) -> Result<BodyConfig, CsharpEngineServicesError> {
-    let transform = checked_transform(value.transform)?;
+    let transform = checked_transform(value.transform);
     let shape = RigidBodyShape::Cuboid {
         half_extents: native_vec3_value(value.half_extents),
     };
@@ -1177,7 +1234,7 @@ fn cuboid_body_config(
 fn sphere_body_config(
     value: NativeDynamicsSphereBodyConfig,
 ) -> Result<BodyConfig, CsharpEngineServicesError> {
-    let transform = checked_transform(value.transform)?;
+    let transform = checked_transform(value.transform);
     body_config(
         transform,
         RigidBodyShape::Sphere {
@@ -1193,7 +1250,7 @@ fn sphere_body_config(
 fn cuboid_body_properties_config(
     value: NativeDynamicsCuboidBodyConfig,
 ) -> Result<BodyConfig, CsharpEngineServicesError> {
-    let transform = checked_transform(value.transform)?;
+    let transform = checked_transform(value.transform);
     body_config_with_properties(
         transform,
         RigidBodyShape::Cuboid {
@@ -1206,7 +1263,7 @@ fn cuboid_body_properties_config(
 fn sphere_body_properties_config(
     value: NativeDynamicsSphereBodyPropertiesConfig,
 ) -> Result<BodyConfig, CsharpEngineServicesError> {
-    let transform = checked_transform(value.transform)?;
+    let transform = checked_transform(value.transform);
     body_config_with_properties(
         transform,
         RigidBodyShape::Sphere {
@@ -1219,7 +1276,7 @@ fn sphere_body_properties_config(
 fn capsule_body_config(
     value: NativeDynamicsCapsuleBodyConfig,
 ) -> Result<BodyConfig, CsharpEngineServicesError> {
-    let transform = checked_transform(value.transform)?;
+    let transform = checked_transform(value.transform);
     body_config_with_properties(
         transform,
         RigidBodyShape::CapsuleY {
@@ -1371,19 +1428,14 @@ fn record_contact(
     entry.count = entry.count.saturating_add(1);
 }
 
-/// A body's pose. Bodies have no scale, so a scaled transform would collide
-/// unscaled; the solver refuses a non-finite pose or a zero rotation, and
-/// takes any other rotation normalized.
-fn checked_transform(value: NativeTransform) -> Result<EntityTransform, CsharpEngineServicesError> {
-    if native_vec3_value(value.scale) != Vec3::ONE {
-        return Err(CsharpEngineServicesError::new(
-            "CSHARP_DYNAMICS_TRANSFORM",
-            "a body transform has unit scale",
-        ));
-    }
+/// A body's pose. Bodies have no scale, so a scaled transform is placed
+/// unscaled (its scale is kept here only to warn of it); the solver refuses a
+/// non-finite pose or a zero rotation, and takes any other rotation
+/// normalized.
+fn checked_transform(value: NativeTransform) -> EntityTransform {
     let rotation = native_quat_value(value.rotation);
     let length = rotation.norm_squared().sqrt();
-    Ok(EntityTransform {
+    EntityTransform {
         translation: native_vec3_value(value.translation),
         rotation: if length.is_finite() && length > 0.0 {
             Quat::new(
@@ -1395,8 +1447,8 @@ fn checked_transform(value: NativeTransform) -> Result<EntityTransform, CsharpEn
         } else {
             rotation
         },
-        scale: Vec3::ONE,
-    })
+        scale: native_vec3_value(value.scale),
+    }
 }
 
 fn finite_vec3(value: Vec3) -> bool {
@@ -2223,7 +2275,7 @@ mod tests {
         invalid.config.bead_count = 0;
         assert!(bridge.create_body_chain(invalid).is_err());
         invalid = request;
-        invalid.config.properties.mass = -1.0;
+        invalid.config.properties.mass = f32::NAN;
         assert!(bridge.create_body_chain(invalid).is_err());
         // A NaN end gives the first bead a NaN position, which body
         // admission refuses.
@@ -3444,7 +3496,7 @@ mod tests {
                 body: config,
             })
             .unwrap();
-        config.properties.mass = -1.0;
+        config.properties.mass = f32::NAN;
         let generic_error = bridge
             .replace_body(NativeDynamicsReplaceBodyRequest {
                 body,
@@ -3468,9 +3520,12 @@ mod tests {
     }
 
     #[test]
-    fn body_transforms_normalize_rotations_and_refuse_scale() {
+    fn body_transforms_normalize_rotations_and_place_a_scaled_body_unscaled_with_a_warning() {
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
         let spatial = crate::spatial::RuntimeSpatialBridge::new();
         let mut bridge = RuntimeDynamicsBridge::new(spatial.collision_source());
+        bridge.bind_diagnostics_sink(sink.clone());
         let world = bridge
             .create_world(NativeDynamicsWorldConfig {
                 gravity: NativeVec3::default(),
@@ -3551,18 +3606,26 @@ mod tests {
             .unwrap();
         assert!((norm(read.transform.rotation) - 1.0).abs() < 1e-6);
 
-        // Bodies have no scale.
+        // Bodies have no scale: a scaled one is placed unscaled. A negative
+        // friction is taken as zero. Each warns once, after it is applied.
+        assert!(sink.snapshot().events.is_empty());
         config.transform.scale.x = 2.0;
-        assert_eq!(
+        config.properties.friction = -1.0;
+        for _ in 0..2 {
             bridge
                 .create_body(&NativeDynamicsCreateBodyRequest {
                     world,
-                    body: config
+                    body: config,
                 })
-                .unwrap_err()
-                .code(),
-            "CSHARP_DYNAMICS_TRANSFORM"
-        );
+                .unwrap();
+        }
+        let codes = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(codes, ["CSHARP_DYNAMICS_BODY", "CSHARP_DYNAMICS_TRANSFORM"]);
     }
 
     #[test]

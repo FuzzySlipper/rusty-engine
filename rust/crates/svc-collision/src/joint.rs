@@ -77,11 +77,21 @@ pub struct DynamicsJointMotor {
 }
 
 impl DynamicsJointMotor {
-    fn valid(&self) -> bool {
-        crate::dynamics::unit_rotation(self.target).is_some()
-            && [self.stiffness, self.damping, self.max_torque]
-                .into_iter()
-                .all(|value| value.is_finite() && value >= 0.0)
+    /// Admits a trusted motor. It refuses only a target with no unit
+    /// rotation and a stiffness, damping or torque that is not finite: a NaN
+    /// passes the joint solve's clamp into both bodies. Otherwise it returns
+    /// whether one of them is negative, which it takes as zero.
+    fn admit(&mut self) -> Result<bool, ()> {
+        let values = [self.stiffness, self.damping, self.max_torque];
+        if crate::dynamics::unit_rotation(self.target).is_none()
+            || !values.into_iter().all(f64::is_finite)
+        {
+            return Err(());
+        }
+        self.stiffness = self.stiffness.max(0.0);
+        self.damping = self.damping.max(0.0);
+        self.max_torque = self.max_torque.max(0.0);
+        Ok(values.into_iter().any(|value| value < 0.0))
     }
 
     /// Rapier's angular motor drives `2 asin` of each imaginary part of the
@@ -108,7 +118,6 @@ const ANGULAR_AXES: [JointAxis; 3] = [JointAxis::AngX, JointAxis::AngY, JointAxi
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DynamicsJointError {
     Invalid { id: u64 },
-    SameBody { id: u64 },
     UnknownBody { id: u64, body: DynamicsBodyId },
 }
 
@@ -116,7 +125,6 @@ impl DynamicsJointError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Invalid { .. } => "invalid-dynamics-joint",
-            Self::SameBody { .. } => "dynamics-joint-same-body",
             Self::UnknownBody { .. } => "dynamics-joint-unknown-body",
         }
     }
@@ -132,11 +140,16 @@ pub(crate) struct SolverJoint {
 }
 
 impl SolverJoint {
-    pub(crate) fn validate(joint: &DynamicsJoint) -> Result<(), DynamicsJointError> {
+    /// Admits a trusted joint. It refuses only a frame, limit angle or
+    /// damping that is not finite and a frame rotation that has no unit: each
+    /// puts a NaN into the joint solve, whose clamp passes it into both
+    /// bodies. Otherwise it returns whether the joint breaks another
+    /// documented rule, going on with a joint of a body to itself (Rapier
+    /// holds it, and it does nothing), a limit past a half turn or with its
+    /// minimum past its maximum or a negative swing as given, and a negative
+    /// damping as zero.
+    pub(crate) fn admit(joint: &mut DynamicsJoint) -> Result<bool, DynamicsJointError> {
         let invalid = DynamicsJointError::Invalid { id: joint.id };
-        if joint.first == joint.second {
-            return Err(DynamicsJointError::SameBody { id: joint.id });
-        }
         let frames = [joint.first_frame, joint.second_frame];
         let finite = frames
             .iter()
@@ -147,25 +160,28 @@ impl SolverJoint {
         let rotations = frames
             .iter()
             .all(|frame| crate::dynamics::unit_rotation(frame.rotation).is_some());
-        let angle = |value: f64| value.is_finite() && value.abs() <= std::f64::consts::PI;
-        let limits = match joint.limit {
-            DynamicsJointLimit::Hinge { min, max } => angle(min) && angle(max) && min <= max,
+        let (angles, ordered) = match joint.limit {
+            DynamicsJointLimit::Hinge { min, max } => ([min, max, 0.0], min <= max),
             DynamicsJointLimit::Cone {
                 swing,
                 twist_min,
                 twist_max,
-            } => {
-                angle(swing)
-                    && swing >= 0.0
-                    && angle(twist_min)
-                    && angle(twist_max)
-                    && twist_min <= twist_max
-            }
+            } => (
+                [swing, twist_min, twist_max],
+                swing >= 0.0 && twist_min <= twist_max,
+            ),
         };
-        if !finite || !rotations || !limits || joint.damping < 0.0 {
+        if !finite || !rotations || !angles.into_iter().all(f64::is_finite) {
             return Err(invalid);
         }
-        Ok(())
+        let perceived = joint.first == joint.second
+            || !ordered
+            || angles
+                .into_iter()
+                .any(|angle| angle.abs() > std::f64::consts::PI)
+            || joint.damping < 0.0;
+        joint.damping = joint.damping.max(0.0);
+        Ok(perceived)
     }
 
     pub(crate) fn insert(
@@ -231,16 +247,17 @@ impl SolverJoint {
     /// without stiffness, which pulls toward no target.
     pub(crate) fn set_motor(
         &mut self,
-        motor: Option<DynamicsJointMotor>,
+        mut motor: Option<DynamicsJointMotor>,
         world: &mut PhysicsWorld,
         first: RigidBodyHandle,
         second: RigidBodyHandle,
-    ) -> Result<(), DynamicsJointError> {
-        if motor.is_some_and(|motor| !motor.valid()) {
-            return Err(DynamicsJointError::Invalid {
+    ) -> Result<bool, DynamicsJointError> {
+        let perceived = match motor.as_mut() {
+            Some(motor) => motor.admit().map_err(|()| DynamicsJointError::Invalid {
                 id: self.definition.id,
-            });
-        }
+            })?,
+            None => false,
+        };
         match (motor, &mut self.motor) {
             (Some(motor), Some((current, handle))) => {
                 let target = if motor.stiffness == 0.0 {
@@ -271,7 +288,7 @@ impl SolverJoint {
             }
             (None, None) => {}
         }
-        Ok(())
+        Ok(perceived)
     }
 
     pub(crate) fn attaches(&self, body: DynamicsBodyId) -> bool {
@@ -420,6 +437,8 @@ mod tests {
         assert_eq!(solver.joint_count(), 1, "replacing a body keeps its joints");
         solver.remove_body(DynamicsBodyId(2));
         assert_eq!(solver.joint_count(), 0, "removing a body drops its joints");
+        // A joint of a body to itself, an inverted limit and a negative
+        // damping are held as a joint that does nothing, and perceived.
         assert_eq!(
             solver.set_joint(DynamicsJoint {
                 id: 2,
@@ -427,14 +446,23 @@ mod tests {
                 second: DynamicsBodyId(1),
                 first_frame: DynamicsJointFrame::of(Pose::IDENTITY),
                 second_frame: DynamicsJointFrame::of(Pose::IDENTITY),
-                limit: DynamicsJointLimit::Hinge { min: 0.0, max: 0.0 },
-                damping: 0.0,
+                limit: DynamicsJointLimit::Hinge {
+                    min: 0.5,
+                    max: -0.5
+                },
+                damping: -1.0,
                 contacts_enabled: false,
             }),
-            Err(crate::DynamicsError::Joint(DynamicsJointError::SameBody {
-                id: 2
-            }))
+            Ok(Some("joint"))
         );
+        assert_eq!(solver.joint(2).unwrap().damping, 0.0);
+        solver.step(TICK, 1, &[]).unwrap();
+        assert!(solver
+            .body(DynamicsBodyId(1))
+            .unwrap()
+            .translation
+            .iter()
+            .all(|value| value.is_finite()));
     }
 
     #[test]

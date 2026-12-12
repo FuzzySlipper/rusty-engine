@@ -31,6 +31,22 @@ fn shape(value: NativeSpatialShape) -> ContactShape {
     }
 }
 
+/// Whether a shape has a negative size or a zero radius, which the query
+/// takes as its magnitude.
+fn shape_perceived(value: NativeSpatialShape) -> bool {
+    match value.kind {
+        NativeSpatialShapeKind::Box => [
+            value.half_extents.x,
+            value.half_extents.y,
+            value.half_extents.z,
+        ]
+        .into_iter()
+        .any(|half| half < 0.0),
+        NativeSpatialShapeKind::Capsule | NativeSpatialShapeKind::Sphere => value.radius <= 0.0,
+        NativeSpatialShapeKind::Segment => false,
+    }
+}
+
 fn pose(value: NativeSpatialPose) -> ContactPose {
     let NativeQuat { x, y, z, w } = value.rotation;
     let rotation = if [x, y, z, w] == [0.0; 4] {
@@ -183,6 +199,12 @@ impl RuntimeSpatialBridge {
             source_revision: scene.source_revision().raw(),
         };
         self.borrowed.hold(readout);
+        let parts = unsafe { borrowed_slice(request.parts, request.parts_len, "spatial parts") }?;
+        if shape_perceived(request.shape) || parts.iter().any(|part| shape_perceived(part.shape)) {
+            self.request_warnings.warn("CSHARP_SPATIAL_CONTACT", || {
+                "a contact query shape had a negative size or a zero radius; the query took its magnitude".to_owned()
+            });
+        }
         Ok(result)
     }
 }

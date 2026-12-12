@@ -65,7 +65,8 @@ pub use tether::{
 pub use dynamics::{
     DynamicsAction, DynamicsAnchorObservation, DynamicsBodyId, DynamicsBodyInput,
     DynamicsBodyOutput, DynamicsContact, DynamicsEnvironmentReceipt, DynamicsError,
-    DynamicsMassProperties, DynamicsShape, DynamicsSleep, DynamicsSolver, DynamicsStepReceipt,
+    DynamicsMassProperties, DynamicsPerceived, DynamicsShape, DynamicsSleep, DynamicsSolver,
+    DynamicsStepReceipt,
 };
 pub use joint::{
     DynamicsJoint, DynamicsJointError, DynamicsJointFrame, DynamicsJointLimit, DynamicsJointMotor,
@@ -535,7 +536,7 @@ pub fn cast_character_capsule_against_obstacles_with_stats(
     ),
     CharacterCollisionQueryError,
 > {
-    validate_character_query(capsule, translation, contact_skin)?;
+    let (capsule, contact_skin) = admit_character_query(capsule, translation, contact_skin)?;
     let moving_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
     let moving_shape = Capsule::new_y(capsule.half_height, capsule.radius);
     let velocity = Vector::new(translation.x, translation.y, translation.z);
@@ -599,7 +600,7 @@ pub fn character_capsule_overlap_obstacles_with_stats(
     ),
     CharacterCollisionQueryError,
 > {
-    validate_character_query(capsule, WorldVec::ZERO, 0.0)?;
+    let (capsule, _) = admit_character_query(capsule, WorldVec::ZERO, 0.0)?;
     let capsule_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
     let capsule_shape = Capsule::new_y(capsule.half_height, capsule.radius);
     let mut best = None;
@@ -772,7 +773,7 @@ impl CollisionProjection {
         ),
         CharacterCollisionQueryError,
     > {
-        validate_character_query(capsule, translation, contact_skin)?;
+        let (capsule, contact_skin) = admit_character_query(capsule, translation, contact_skin)?;
         let moving_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
         let moving_shape = Capsule::new_y(capsule.half_height, capsule.radius);
         let velocity = Vector::new(translation.x, translation.y, translation.z);
@@ -855,7 +856,7 @@ impl CollisionProjection {
         &self,
         capsule: CharacterCapsule,
     ) -> Result<bool, CharacterCollisionQueryError> {
-        validate_character_query(capsule, WorldVec::ZERO, 0.0)?;
+        let (capsule, _) = admit_character_query(capsule, WorldVec::ZERO, 0.0)?;
         let capsule_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
         let capsule_shape = Capsule::new_y(capsule.half_height, capsule.radius);
         let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
@@ -895,7 +896,7 @@ impl CollisionProjection {
         ),
         CharacterCollisionQueryError,
     > {
-        validate_character_query(capsule, WorldVec::ZERO, 0.0)?;
+        let (capsule, _) = admit_character_query(capsule, WorldVec::ZERO, 0.0)?;
         let capsule_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
         let capsule_shape = Capsule::new_y(capsule.half_height, capsule.radius);
         let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
@@ -981,7 +982,8 @@ impl CollisionProjection {
             half_height: 0.0,
             radius,
         };
-        validate_character_query(probe, WorldVec::ZERO, reach)?;
+        let (probe, reach) = admit_character_query(probe, WorldVec::ZERO, reach)?;
+        let radius = probe.radius;
         let ball_pose = Pose::translation(center.x, center.y, center.z);
         let ball = Ball::new(radius);
         let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
@@ -1049,7 +1051,7 @@ impl CollisionProjection {
         translation: WorldVec,
         contact_skin: f64,
     ) -> Result<Option<CharacterCapsuleCastHit>, CharacterCollisionQueryError> {
-        validate_character_query(capsule, translation, contact_skin)?;
+        let (capsule, contact_skin) = admit_character_query(capsule, translation, contact_skin)?;
         let moving_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
         let moving_shape = Capsule::new_y(capsule.half_height, capsule.radius);
         let velocity = Vector::new(translation.x, translation.y, translation.z);
@@ -1905,11 +1907,16 @@ fn character_query_may_intersect(query: Option<WorldAabb>, collider: Option<Worl
     }
 }
 
-fn validate_character_query(
-    capsule: CharacterCapsule,
+/// Admits a capsule query. It refuses only a capsule, translation or contact
+/// skin that is not finite: parry's GJK asserts its bounds are finite
+/// (`gjk.rs` `closest_points` and `minkowski_ray_cast`). A negative half
+/// height, radius or skin is taken as zero (a zero radius is a segment parry
+/// holds); its caller's configuration is where such a value is perceived.
+fn admit_character_query(
+    mut capsule: CharacterCapsule,
     translation: WorldVec,
     contact_skin: f64,
-) -> Result<(), CharacterCollisionQueryError> {
+) -> Result<(CharacterCapsule, f64), CharacterCollisionQueryError> {
     if ![
         capsule.center.x,
         capsule.center.y,
@@ -1919,8 +1926,6 @@ fn validate_character_query(
     ]
     .into_iter()
     .all(f64::is_finite)
-        || capsule.half_height < 0.0
-        || capsule.radius <= 0.0
     {
         return Err(CharacterCollisionQueryError::InvalidCapsule);
     }
@@ -1930,12 +1935,17 @@ fn validate_character_query(
     {
         return Err(CharacterCollisionQueryError::InvalidTranslation);
     }
-    if !contact_skin.is_finite() || contact_skin < 0.0 {
+    if !contact_skin.is_finite() {
         return Err(CharacterCollisionQueryError::InvalidContactSkin);
     }
-    Ok(())
+    capsule.half_height = capsule.half_height.max(0.0);
+    capsule.radius = capsule.radius.max(0.0);
+    Ok((capsule, contact_skin.max(0.0)))
 }
 
+/// An obstacle box that is not finite would reach parry's GJK assertion.
+/// Its velocities are not read by a query (the character controller reads
+/// them, and goes on without a non-finite one).
 fn validate_obstacle(obstacle: CharacterObstacle) -> Result<(), CharacterCollisionQueryError> {
     if ![
         obstacle.center.x,
@@ -1944,12 +1954,6 @@ fn validate_obstacle(obstacle: CharacterObstacle) -> Result<(), CharacterCollisi
         obstacle.half_extents.x,
         obstacle.half_extents.y,
         obstacle.half_extents.z,
-        obstacle.linear_velocity.x,
-        obstacle.linear_velocity.y,
-        obstacle.linear_velocity.z,
-        obstacle.angular_velocity.x,
-        obstacle.angular_velocity.y,
-        obstacle.angular_velocity.z,
     ]
     .into_iter()
     .all(f64::is_finite)
