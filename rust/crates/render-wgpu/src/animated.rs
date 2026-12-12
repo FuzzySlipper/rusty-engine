@@ -379,10 +379,17 @@ impl Renderer {
         // are reused, so its cleanup cannot remove the replacements.
         self.release_animated_mesh_resources(&asset.asset);
         let label = asset.asset.clone();
+        // What was repaired or left out to draw it, reported for this asset
+        // once it is installed.
+        let mut repairs: Vec<String> = model
+            .cut_parents
+            .iter()
+            .map(|node| format!("{label}: node {node}'s parent link closed a cycle and was cut"))
+            .collect();
         let textures: Vec<String> = (0..model.textures.len())
             .map(|index| format!("{label}#texture/{index}"))
             .collect();
-        for (id, texture) in textures.iter().zip(&model.textures) {
+        for (index, (id, texture)) in textures.iter().zip(&model.textures).enumerate() {
             let white = || {
                 crate::apply::upload_rgba_texture(
                     &self.gpu, id, 1, 1, &[255; 4], true, true, false, false,
@@ -402,7 +409,10 @@ impl Renderer {
                     texture.repeat,
                     texture.mipmaps,
                 )
-                .or_else(|_| white()),
+                .or_else(|error| {
+                    repairs.push(format!("{label}: texture {index} drawn white: {error}"));
+                    white()
+                }),
                 None => white(),
             };
             let Ok(uploaded) = uploaded else {
@@ -440,6 +450,10 @@ impl Renderer {
                     texture.repeat,
                     texture.mipmaps,
                 ) else {
+                    repairs.push(format!(
+                        "{label}: texture {}'s linear copy could not be uploaded and is left out",
+                        slot.texture
+                    ));
                     continue;
                 };
                 self.tables.textures.insert(id.clone(), uploaded);
@@ -745,7 +759,12 @@ impl Renderer {
         for handle in self.instances_of(slot) {
             refusal = self.reset_animated_instance(handle).or(refusal);
         }
-        refusal.map_or(Ok(()), Err)
+        repairs.extend(refusal);
+        if repairs.is_empty() {
+            Ok(())
+        } else {
+            Err(repairs.join("; "))
+        }
     }
 
     pub(crate) fn release_animated_mesh(&mut self, asset: &str) {

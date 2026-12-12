@@ -566,6 +566,7 @@ mod tests {
             skins: Vec::new(),
             clips: Vec::new(),
             morph_targets: Vec::new(),
+            cut_parents: Vec::new(),
         }
     }
 
@@ -1113,6 +1114,7 @@ mod tests {
             skins: Vec::new(),
             clips: Vec::new(),
             morph_targets: Vec::new(),
+            cut_parents: Vec::new(),
         }
     }
 
@@ -1190,6 +1192,7 @@ mod tests {
             skins: Vec::new(),
             clips: Vec::new(),
             morph_targets: Vec::new(),
+            cut_parents: Vec::new(),
         };
         let rig = [0, 1, 2, 3, 4].map(Some);
         let degrees_off =

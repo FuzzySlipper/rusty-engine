@@ -253,6 +253,9 @@ pub struct GlbModel {
     /// The morph targets an instance's weights name, in weight order
     /// (`animation_pose::morph_targets`).
     pub morph_targets: Vec<String>,
+    /// The nodes whose parent link closed a cycle and was cut as the
+    /// document decoded (`animation_pose::decode_nodes`), to report.
+    pub cut_parents: Vec<usize>,
 }
 
 impl animation_pose::Hierarchy for GlbModel {
@@ -300,7 +303,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
     };
     let document = &gltf.document;
 
-    let (rig_nodes, order) = animation_pose::decode_nodes(document)?;
+    let (rig_nodes, order, cut_parents) = animation_pose::decode_nodes(document)?;
     let nodes: Vec<GlbNode> = rig_nodes
         .into_iter()
         .zip(document.nodes())
@@ -570,6 +573,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         materials,
         textures,
         morph_targets,
+        cut_parents,
     })
 }
 

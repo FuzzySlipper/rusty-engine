@@ -152,3 +152,117 @@ fn a_texture_the_device_cannot_hold_is_refused_alone() {
     );
     assert_eq!(harness.gpu.lost(), None);
 }
+
+/// A GLB of `json` and `bin`.
+fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
+    let mut json = json.as_bytes().to_vec();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let mut bin = bin.to_vec();
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let mut bytes = Vec::new();
+    for word in [
+        0x4654_6c67,
+        2,
+        (28 + json.len() + bin.len()) as u32,
+        json.len() as u32,
+        0x4e4f_534a,
+    ] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    bytes.extend(json);
+    bytes.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&0x004e_4942u32.to_le_bytes());
+    bytes.extend(bin);
+    bytes
+}
+
+/// An animated mesh `name` drawing `body`, held as its resource.
+fn animated(harness: &mut Harness, name: &str, body: Vec<u8>) -> RenderDiff {
+    harness
+        .resources
+        .0
+        .insert(format!("animated-mesh-resource/{name}"), body);
+    RenderDiff::DefineAnimatedMesh {
+        asset: AnimatedMeshAsset {
+            asset: format!("animated/{name}"),
+            runtime_format: AnimatedMeshRuntimeFormat::Glb,
+            content_hash: Some(name.to_owned()),
+            clips: Vec::new(),
+            rig: None,
+            clip_packs: Vec::new(),
+            default_clip: None,
+            embedded_material_slots: Vec::new(),
+            material_slots: Vec::new(),
+            bounds: MeshBoundsDescriptor {
+                min: [0.0; 3],
+                max: [1.0; 3],
+            },
+            deferred: false,
+        },
+    }
+}
+
+/// #11549: a GLB whose node tree is cyclic, and one whose embedded image (a
+/// normal map) is wider than any device's textures, are defined (the cycle
+/// cut, the image drawn white and its linear copy left out) and each repair
+/// is reported for its own asset, while a texture defined beside them is
+/// not.
+#[test]
+fn a_repaired_animated_mesh_is_reported_for_its_asset() {
+    let mut harness = Harness::on(limited(), RendererOptions::default());
+    let cyclic = glb(
+        r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[2]},{"children":[1]}]}"#,
+        &[],
+    );
+    let png = render_wgpu::encode_png(65_536, 1, &vec![255; 65_536 * 4]).expect("a wide PNG");
+    let wide = glb(
+        &format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[]}}],"buffers":[{{"byteLength":{}}}],"bufferViews":[{{"buffer":0,"byteLength":{}}}],"images":[{{"bufferView":0,"mimeType":"image/png"}}],"textures":[{{"source":0}}],"materials":[{{"normalTexture":{{"index":0}}}}]}}"#,
+            png.len().next_multiple_of(4),
+            png.len()
+        ),
+        &png,
+    );
+    let ops = vec![
+        animated(&mut harness, "cyclic", cyclic),
+        animated(&mut harness, "wide", wide),
+        raw_texture("texture/fits", 4, 4),
+    ];
+    let delta = harness
+        .world
+        .apply(RenderFrameDiff {
+            publication: None,
+            ops,
+        })
+        .expect("retained model admits the meshes");
+    let issues = harness.renderer.apply(&delta, &harness.resources);
+    let details: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.op, issue.detail.as_str()))
+        .collect();
+    assert_eq!(details.len(), 2, "{details:?}");
+    assert_eq!(details[0].0, "defineAnimatedMesh");
+    assert_eq!(
+        details[0].1,
+        "animated/cyclic: node 2's parent link closed a cycle and was cut"
+    );
+    assert_eq!(details[1].0, "defineAnimatedMesh");
+    assert!(
+        details[1]
+            .1
+            .starts_with("animated/wide: texture 0 drawn white: animated/wide#texture/0 (65536x1)"),
+        "{details:?}"
+    );
+    // Its linear copy, for the normal map, is left out.
+    assert!(
+        details[1].1.ends_with(
+            "animated/wide: texture 0's linear copy could not be uploaded and is left out"
+        ),
+        "{details:?}"
+    );
+    assert_eq!(harness.gpu.lost(), None);
+}

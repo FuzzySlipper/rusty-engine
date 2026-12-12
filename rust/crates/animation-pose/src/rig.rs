@@ -34,9 +34,14 @@ pub fn decode_glb(bytes: &[u8]) -> Result<gltf::Gltf, String> {
     })
 }
 
-/// A document's nodes with their rest transforms and parents, and the order
-/// that visits parents before children (the default scene's nodes only).
-pub fn decode_nodes(document: &gltf::Document) -> Result<(Vec<RigNode>, Vec<usize>), String> {
+/// A document's nodes with their rest transforms and parents, the order
+/// that visits parents before children (the default scene's nodes only),
+/// and the nodes whose parent link closed a cycle and was cut, for the
+/// caller to report.
+#[allow(clippy::type_complexity)]
+pub fn decode_nodes(
+    document: &gltf::Document,
+) -> Result<(Vec<RigNode>, Vec<usize>, Vec<usize>), String> {
     let mut nodes: Vec<RigNode> = document
         .nodes()
         .map(|node| {
@@ -62,12 +67,16 @@ pub fn decode_nodes(document: &gltf::Document) -> Result<(Vec<RigNode>, Vec<usiz
     // stop): the parent link closing a cycle is cut, and a node is visited
     // once. Each node is walked once, at the first walk reaching it.
     let mut reached = vec![usize::MAX; nodes.len()];
+    let mut cut = Vec::new();
     for start in 0..nodes.len() {
         let mut at = start;
         while reached[at] == usize::MAX {
             reached[at] = start;
             match nodes[at].parent {
-                Some(parent) if reached[parent] == start => nodes[at].parent = None,
+                Some(parent) if reached[parent] == start => {
+                    nodes[at].parent = None;
+                    cut.push(at);
+                }
                 Some(parent) => at = parent,
                 None => {}
             }
@@ -91,7 +100,7 @@ pub fn decode_nodes(document: &gltf::Document) -> Result<(Vec<RigNode>, Vec<usiz
         children.reverse();
         stack.extend(children);
     }
-    Ok((nodes, order))
+    Ok((nodes, order, cut))
 }
 
 /// A document's clips, in document order. Morph target weights are not
@@ -169,6 +178,9 @@ pub struct Rig {
     pub clips: Vec<Clip>,
     /// The morph targets an instance's weights name ([`morph_targets`]).
     pub morph_targets: Vec<String>,
+    /// The nodes whose parent link closed a cycle and was cut as the rig
+    /// decoded ([`decode_nodes`]): the hierarchy is not the document's.
+    pub cut_parents: Vec<usize>,
 }
 
 /// A document's morph targets as an instance's weights name them, and
@@ -239,7 +251,7 @@ impl Rig {
             gltf::buffer::Source::Uri(_) => None,
         };
         let document = &gltf.document;
-        let (nodes, order) = decode_nodes(document)?;
+        let (nodes, order, cut_parents) = decode_nodes(document)?;
         let skins = document
             .skins()
             .map(|skin| skin.joints().map(|joint| joint.index()).collect())
@@ -252,6 +264,7 @@ impl Rig {
             skins,
             clips,
             morph_targets,
+            cut_parents,
         })
     }
 }
@@ -684,8 +697,12 @@ mod tests {
         glb.extend_from_slice(b"JSON");
         glb.extend_from_slice(&json);
         let document = decode_glb(&glb).unwrap().document;
-        let (nodes, order) = decode_nodes(&document).unwrap();
+        let (nodes, order, cut) = decode_nodes(&document).unwrap();
         assert_eq!(order, [0, 1, 2]);
+        // Node 1's parent is 2 (the last to name it) and 2's is 1: 2's link
+        // closes the cycle, is cut and is named for the caller to report.
+        assert_eq!(cut, [2]);
+        assert_eq!(Rig::decode(&glb).unwrap().cut_parents, [2]);
         for start in 0..nodes.len() {
             let mut at = Some(start);
             for _ in 0..=nodes.len() {
@@ -747,6 +764,7 @@ mod tests {
             skins: vec![vec![0, 2]],
             clips: Vec::new(),
             morph_targets: Vec::new(),
+            cut_parents: Vec::new(),
         };
         let targets = channel_targets(&model);
         assert_eq!(targets["RightHand"], 0);
