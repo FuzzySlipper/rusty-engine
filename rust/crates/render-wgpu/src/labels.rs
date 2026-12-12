@@ -24,7 +24,7 @@ use render_presentation::{
     BillboardEdgeBehavior, BillboardFontRef, BillboardHandle, BillboardIndicator, BillboardLayer,
     BillboardLayoutPolicy, BillboardLayoutSizing, BillboardMeter, BillboardMeterFillDirection,
     BillboardOverlapBehavior, BillboardProjectionOp, BillboardTemplateArgument,
-    BillboardTextureRef,
+    BillboardTextureRef, MAX_LABEL_SIDE_PIXELS,
 };
 
 use crate::camera::CameraMatrices;
@@ -388,14 +388,14 @@ struct Canvas {
 
 impl Canvas {
     /// A canvas `width` × `height` CSS pixels at `raster.scale`, each side
-    /// at most the device's texture limit: past it the label's upload is a
-    /// wgpu validation panic (and a 1e30 px indicator a canvas of u32::MAX
-    /// columns), so a very long text or a very wide indicator draws what
-    /// fits.
+    /// at most `MAX_LABEL_SIDE_PIXELS` and the device's texture limit: past
+    /// the limit the label's upload is a wgpu validation panic (and a 1e30
+    /// px indicator a canvas of u32::MAX columns), and past the budget a
+    /// 32768 px side was a 16 GiB canvas, so a very long text or a very
+    /// wide indicator draws what fits.
     fn new(width: f32, height: f32, raster: Raster) -> Self {
-        let side = |length: f32| {
-            ((length * raster.scale).ceil().max(1.0) as u32).min(raster.max_extent.max(1))
-        };
+        let limit = raster.max_extent.clamp(1, MAX_LABEL_SIDE_PIXELS);
+        let side = |length: f32| ((length * raster.scale).ceil().max(1.0) as u32).min(limit);
         let (width, height) = (side(width), side(height));
         Self {
             width,
@@ -1488,6 +1488,27 @@ mod tests {
         assert!(canvas.pixels.iter().all(|pixel| pixel[3] == 1.0));
         let image = canvas.into_image(1.0);
         assert_eq!(image.rgba.len(), 64 * 20 * 4);
+    }
+
+    #[test]
+    fn a_label_past_the_budget_draws_what_fits_on_a_device_that_takes_more() {
+        // A 32768 px device limit let a 20000 px indicator size a canvas of
+        // 20000 x 20000 f32 pixels (6.4 GB) before anything was drawn.
+        let large = Raster {
+            scale: 1.0,
+            max_extent: 32768,
+        };
+        let canvas = Canvas::new(20_000.0, 20_000.0, large);
+        assert_eq!(
+            (canvas.width, canvas.height),
+            (MAX_LABEL_SIDE_PIXELS, MAX_LABEL_SIDE_PIXELS)
+        );
+        let small = Raster {
+            scale: 1.0,
+            max_extent: 2048,
+        };
+        assert_eq!(Canvas::new(20_000.0, 10.0, small).width, 2048);
+        assert_eq!(Canvas::new(300.0, 10.0, large).width, 300);
     }
 
     #[test]

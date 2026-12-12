@@ -301,6 +301,20 @@ fn indicator_extents_and_layout_policy_refuse_only_what_breaks_placement() {
             "an indicator narrower than 1 pixel or with negative spacing"
         ))
     );
+    // Past the label budget an indicator draws what fits, perceived.
+    for (width, spacing) in [(5000.0, 4.0), (120.0, 2100.0)] {
+        let mut clipped = structured_descriptor();
+        if let BillboardContent::Structured { indicator } = &mut clipped.content {
+            indicator.width_pixels = width;
+            indicator.spacing_pixels = spacing;
+        }
+        assert_eq!(
+            project(&mut BillboardProjector::default(), 3, clipped),
+            Ok(Some(
+                "an indicator wider or spaced past the label budget, which draws what fits"
+            ))
+        );
+    }
     let mut infinite_width = structured_descriptor();
     if let BillboardContent::Structured { indicator } = &mut infinite_width.content {
         indicator.width_pixels = f32::INFINITY;

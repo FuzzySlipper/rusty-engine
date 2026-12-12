@@ -476,6 +476,12 @@ impl BillboardProjector {
     }
 }
 
+/// A label canvas's longest side in pixels (smaller where the device's
+/// largest texture is): its f32 canvas grows as the square of its side, so
+/// a very wide indicator sized to the device's 32768 px was a 16 GiB
+/// canvas and an allocation abort. A larger label draws what fits.
+pub const MAX_LABEL_SIDE_PIXELS: u32 = 4096;
+
 /// The tallest billboard text, in CSS pixels: the label's canvas is sized
 /// from it, and a taller one passes the device's largest texture.
 pub(crate) const MAX_BILLBOARD_HEIGHT_PIXELS: f32 = 256.0;
@@ -583,12 +589,17 @@ fn validate_indicator(
     }
     let extent = (indicator.width_pixels < 1.0 || indicator.spacing_pixels < 0.0)
         .then_some("an indicator narrower than 1 pixel or with negative spacing");
+    // Twice the spacing insets the indicator, so either past the budget
+    // draws only what fits on `MAX_LABEL_SIDE_PIXELS`.
+    let budget = MAX_LABEL_SIDE_PIXELS as f32;
+    let clipped = (indicator.width_pixels > budget || 2.0 * indicator.spacing_pixels > budget)
+        .then_some("an indicator wider or spaced past the label budget, which draws what fits");
     let meters = indicator
         .meters
         .iter()
         .any(|meter| !meter_in_range(meter))
         .then_some("a meter whose values are not ordered and within its range");
-    Ok(extent.or(meters))
+    Ok(extent.or(clipped).or(meters))
 }
 
 /// A meter's values finite, its minimum below its maximum and its current
