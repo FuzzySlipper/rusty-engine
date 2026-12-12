@@ -675,7 +675,7 @@ pub struct NativeCloudRegionRemoval {
 /// setting is on. `density` (extinction per metre at `base_height`; 0 fills
 /// no air, so only fog volumes draw) falls by e every `falloff_height`
 /// metres up (0: one density everywhere); `albedo` is the colour it
-/// scatters; `anisotropy` (-0.9 to 0.9) scatters forward when positive, so
+/// scatters; `anisotropy` (-1 to 1) scatters forward when positive, so
 /// it glows toward the sun; `distance` (above 0, in metres) is how far the
 /// fog grid reaches; `ambient` scales the ambient and sky light it scatters.
 #[repr(C)]

@@ -186,9 +186,9 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
                     ))
                     }
                 };
-                if !descriptor.valid() {
+                if descriptor.check() != Ok(None) {
                     return Err(format!(
-                        "--indirect-light: the box, spacing (0.5 to 8) or bounces (1 to 4) are out of range, or more than 262,144 probes\n{USAGE}"
+                        "--indirect-light: the box, spacing (0.5 to 8) or bounces (at most 4) are out of range, or more than 262,144 probes\n{USAGE}"
                     ));
                 }
                 indirect_light = Some(descriptor);

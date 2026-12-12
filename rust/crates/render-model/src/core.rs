@@ -38,16 +38,32 @@ impl SkyBackgroundDescriptor {
     }
 }
 
-/// Environment values feed state the renderer keeps across frames (fog and
-/// cloud histories, auto exposure), where one NaN would persist after the
-/// product fixed it, so they are finite. Their upper bounds are a look the
-/// product chooses, not a limit.
-fn non_negative(value: f32) -> bool {
-    value.is_finite() && value >= 0.0
+/// What a product's environment value's check found. Product requests are
+/// trusted, so a finite value outside the range a field documents is drawn
+/// as given and named here (`Ok(Some)`), to warn of once. A value is
+/// refused (`Err`) where going on would break: any value that is not
+/// finite, since the retained description keeps it and a scene snapshot
+/// cannot write it as JSON, besides what state the renderer keeps (auto
+/// exposure, the cloud and volumetric fog histories, the fog regions'
+/// cells, the sky's light capture with the probe bake and the ray-traced
+/// light cache that read it) would hold; a finite value those divide by or
+/// overflow on; and a count past what a draw or texture holds. Upper bounds
+/// are a look the product chooses, not a limit.
+pub type EnvironmentCheck = Result<Option<&'static str>, &'static str>;
+
+/// The first of `perceived` whose condition holds.
+fn first_perceived(perceived: &[(bool, &'static str)]) -> Option<&'static str> {
+    perceived
+        .iter()
+        .find_map(|&(holds, what)| holds.then_some(what))
 }
 
-fn positive(value: f32) -> bool {
-    value.is_finite() && value > 0.0
+fn finite(values: &[f32]) -> bool {
+    values.iter().all(|value| value.is_finite())
+}
+
+fn negative(values: &[f32]) -> bool {
+    values.iter().any(|value| *value < 0.0)
 }
 
 /// Distance fog over everything drawn in the world (not the background),
@@ -82,17 +98,26 @@ impl FogDescriptor {
         }
     }
 
-    pub fn valid(&self) -> bool {
-        let color = self.color();
-        color.iter().all(|value| value.is_finite() && *value >= 0.0)
-            && match *self {
-                Self::Linear { start, end, .. } => {
-                    start.is_finite() && end.is_finite() && start >= 0.0 && end > start
-                }
-                Self::Exponential { density, .. } | Self::ExponentialSquared { density, .. } => {
-                    density.is_finite() && density > 0.0
-                }
+    /// Refuses a value that is not finite. A negative colour, linear fog
+    /// that is not `0 <= start < end` and exponential fog whose density is
+    /// not above 0 are drawn as given: each frame's finish fogs with them.
+    pub fn check(&self) -> EnvironmentCheck {
+        let (in_range, values) = match *self {
+            Self::Linear { start, end, .. } => (start >= 0.0 && end > start, [start, end]),
+            Self::Exponential { density, .. } | Self::ExponentialSquared { density, .. } => {
+                (density > 0.0, [density, density])
             }
+        };
+        if !finite(&self.color()) || !finite(&values) {
+            return Err("fog values must be finite");
+        }
+        Ok(first_perceived(&[
+            (negative(&self.color()), "the fog colour is negative"),
+            (
+                !in_range,
+                "linear fog is not 0 <= start < end, or exponential fog's density is not above 0",
+            ),
+        ]))
     }
 }
 
@@ -130,9 +155,16 @@ pub struct BloomDescriptor {
 }
 
 impl BloomDescriptor {
-    /// A finite non-negative threshold and intensity.
-    pub fn valid(&self) -> bool {
-        non_negative(self.threshold) && non_negative(self.intensity)
+    /// Refuses a value that is not finite. A negative threshold is drawn as
+    /// given, and an intensity at or below 0 is no bloom.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&[self.threshold, self.intensity]) {
+            return Err("bloom values must be finite");
+        }
+        Ok(first_perceived(&[(
+            self.threshold < 0.0,
+            "the bloom threshold is negative",
+        )]))
     }
 }
 
@@ -161,17 +193,40 @@ impl AutoExposureDescriptor {
         Self::MIDDLE_GREY
     }
 
-    /// A finite positive speed and target, and a finite positive, ordered
-    /// range.
-    pub fn valid(&self) -> bool {
-        self.speed.is_finite()
-            && self.speed > 0.0
-            && self.target_luminance.is_finite()
-            && self.target_luminance > 0.0
-            && self.min_exposure.is_finite()
-            && self.min_exposure > 0.0
-            && self.max_exposure.is_finite()
-            && self.max_exposure >= self.min_exposure
+    /// Refuses a value that is not finite and a negative speed, which
+    /// extrapolates the adapted exposure, kept from frame to frame
+    /// (`post.wgsl` `fs_adapt`), toward infinity. A speed of 0 (the exposure
+    /// holds), a target or range end at or below 0 (the adaptation floors
+    /// the exposure it moves toward at 1e-6) and a range out of order are
+    /// drawn as given.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&[
+            self.speed,
+            self.target_luminance,
+            self.min_exposure,
+            self.max_exposure,
+        ]) || self.speed < 0.0
+        {
+            return Err("auto exposure values must be finite and its speed not negative");
+        }
+        Ok(first_perceived(&[
+            (
+                self.speed == 0.0,
+                "the auto exposure speed is 0, so the exposure holds",
+            ),
+            (
+                self.target_luminance <= 0.0,
+                "the auto exposure target luminance is not above 0",
+            ),
+            (
+                self.min_exposure <= 0.0 || self.max_exposure <= 0.0,
+                "an end of the auto exposure range is not above 0",
+            ),
+            (
+                self.max_exposure < self.min_exposure,
+                "the auto exposure range's maximum is below its minimum",
+            ),
+        ]))
     }
 }
 
@@ -237,19 +292,39 @@ pub struct AtmosphereDescriptor {
 }
 
 impl AtmosphereDescriptor {
-    /// Finite values, all but the fog base height and the sky sun
-    /// direction non-negative.
-    pub fn valid(&self) -> bool {
-        self.fog_base_height.is_finite()
-            && non_negative(self.fog_falloff_height)
-            && self.haze_color.iter().all(|&value| non_negative(value))
-            && non_negative(self.haze_exponent)
-            && non_negative(self.sun_radius_degrees)
-            && non_negative(self.sun_halo)
-            && non_negative(self.sun_radiance)
-            && self.sky_sun_direction.iter().all(|value| value.is_finite())
-            && self.sky_sun_color.iter().all(|&value| non_negative(value))
-            && non_negative(self.sky_sun_intensity)
+    /// Refuses a value that is not finite: besides each frame's fog, the
+    /// sky's sun lights the volumetric clouds, whose history keeps it, and
+    /// the disc is drawn into the sky's light capture, which the probe bake
+    /// and the ray-traced light cache keep. Negative values are drawn as
+    /// given; a sky sun direction without length takes the brightest light,
+    /// and a falloff, haze exponent or radiance at or below 0 is that part
+    /// left out.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.haze_color)
+            || !finite(&self.sky_sun_direction)
+            || !finite(&self.sky_sun_color)
+            || !finite(&[
+                self.fog_base_height,
+                self.fog_falloff_height,
+                self.haze_exponent,
+                self.sun_radius_degrees,
+                self.sun_halo,
+                self.sun_radiance,
+                self.sky_sun_intensity,
+            ])
+        {
+            return Err("atmosphere values must be finite");
+        }
+        Ok(first_perceived(&[(
+            negative(&self.haze_color)
+                || negative(&self.sky_sun_color)
+                || negative(&[
+                    self.sky_sun_intensity,
+                    self.sun_radius_degrees,
+                    self.sun_halo,
+                ]),
+            "the atmosphere's haze colour, sky sun or sun disc is negative",
+        )]))
     }
 }
 
@@ -265,9 +340,13 @@ pub struct SunShaftsDescriptor {
 }
 
 impl SunShaftsDescriptor {
-    /// A finite non-negative intensity and a length within `0..=1`.
-    pub fn valid(&self) -> bool {
-        non_negative(self.intensity) && (0.0..=1.0).contains(&self.length)
+    /// Refuses a value that is not finite. An intensity at or below 0 is no
+    /// shafts, and a length that is not above 0 the default.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&[self.intensity, self.length]) {
+            return Err("sun shafts values must be finite");
+        }
+        Ok(None)
     }
 }
 
@@ -304,25 +383,38 @@ pub struct MoonDescriptor {
 pub const MOON_SLOTS: usize = 4;
 
 impl MoonDescriptor {
-    /// A finite direction with some length, a phase and earthshine within
-    /// `0..=1`, and every other value finite and non-negative.
-    pub fn valid(&self) -> bool {
-        let [x, y, z] = self.direction;
-        let unit = 0.0..=1.0;
-        [x, y, z].iter().all(|value| value.is_finite())
-            && x * x + y * y + z * z > 0.0
-            && non_negative(self.radius_degrees)
-            && self.color.iter().all(|&channel| non_negative(channel))
-            && non_negative(self.radiance)
-            && unit.contains(&self.phase)
-            && unit.contains(&self.earthshine)
-            && non_negative(self.halo)
-            && non_negative(self.light_intensity)
-            && self
-                .uv_min
-                .iter()
-                .chain(&self.uv_max)
-                .all(|value| value.is_finite())
+    /// Refuses a value that is not finite: the moon lights the volumetric
+    /// clouds, whose history keeps it, and its disc is drawn into the sky's
+    /// light capture, which the probe bake and the ray-traced light cache
+    /// keep. Negative values are drawn as given; a direction without length
+    /// places the moon nowhere.
+    pub fn check(&self) -> EnvironmentCheck {
+        let values = [
+            self.radius_degrees,
+            self.radiance,
+            self.phase,
+            self.earthshine,
+            self.halo,
+            self.light_intensity,
+        ];
+        if !finite(&values)
+            || !finite(&self.direction)
+            || !finite(&self.color)
+            || !finite(&self.uv_min)
+            || !finite(&self.uv_max)
+        {
+            return Err("a moon's values must be finite");
+        }
+        Ok(first_perceived(&[(
+            negative(&self.color)
+                || negative(&[
+                    self.radius_degrees,
+                    self.radiance,
+                    self.halo,
+                    self.light_intensity,
+                ]),
+            "a moon's radius, colour, radiance, halo or light is negative",
+        )]))
     }
 }
 
@@ -341,15 +433,15 @@ pub struct WindDescriptor {
 }
 
 impl WindDescriptor {
-    /// A finite direction with some length, a finite non-negative strength
-    /// and a gust share within `0..=1`.
-    pub fn valid(&self) -> bool {
-        let [x, z] = self.direction;
-        x.is_finite()
-            && z.is_finite()
-            && (x * x + z * z) > 0.0
-            && non_negative(self.strength)
-            && (0.0..=1.0).contains(&self.gust)
+    /// Refuses a value that is not finite: the ray-traced scene's
+    /// instances lean in the wind, and an acceleration structure built over
+    /// non-finite transforms is not defined. A direction without length
+    /// leans nothing, and a strength at or below 0 is no wind.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.direction) || !finite(&[self.strength, self.gust]) {
+            return Err("the wind's direction, strength and gust must be finite");
+        }
+        Ok(None)
     }
 
     /// The direction at unit length.
@@ -424,11 +516,13 @@ impl BackdropDescriptor {
 }
 
 impl WetnessDescriptor {
-    /// Wetness, puddles and frozen within `0..=1`.
-    pub fn valid(&self) -> bool {
-        [self.wetness, self.puddles, self.frozen]
-            .iter()
-            .all(|value| (0.0..=1.0).contains(value))
+    /// Refuses a value that is not finite. A wetness at or below 0 is no
+    /// wetness.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&[self.wetness, self.puddles, self.frozen]) {
+            return Err("wetness values must be finite");
+        }
+        Ok(None)
     }
 }
 
@@ -461,16 +555,22 @@ impl CloudRegionDescriptor {
     /// The most cloud regions a scene holds.
     pub const MAX_REGIONS: usize = 32;
 
-    /// A finite centre and drift, a finite radius above 0, a coverage and
-    /// darkness within `0..=1` and a finite non-negative thickness.
-    pub fn valid(&self) -> bool {
-        let finite = |values: &[f32]| values.iter().all(|value| value.is_finite());
-        finite(&self.center)
-            && finite(&self.drift)
-            && positive(self.radius)
-            && (0.0..=1.0).contains(&self.coverage)
-            && (0.0..=1.0).contains(&self.darkness)
-            && non_negative(self.thickness)
+    /// Refuses a value that is not finite and a radius of 0 (its fade is
+    /// 0/0 at the centre): the cloud and volumetric fog histories keep what
+    /// the region gives. A negative radius (an inverted fade) is drawn as
+    /// given; a thickness that is not above 0 takes the layer's.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.center)
+            || !finite(&self.drift)
+            || !finite(&[self.radius, self.coverage, self.darkness, self.thickness])
+            || self.radius == 0.0
+        {
+            return Err("a cloud region's values must be finite and its radius other than 0");
+        }
+        Ok(first_perceived(&[(
+            self.radius < 0.0,
+            "a cloud region's radius is negative",
+        )]))
     }
 }
 
@@ -487,7 +587,7 @@ pub struct VolumetricFogDescriptor {
     pub density: f32,
     /// The colour the fog scatters, linear (0 or more a channel).
     pub albedo: [f32; 3],
-    /// Henyey–Greenstein anisotropy (-0.9 to 0.9): positive scatters forward,
+    /// Henyey–Greenstein anisotropy (-1 to 1): positive scatters forward,
     /// so fog glows looking toward a light and shafts read against it.
     pub anisotropy: f32,
     /// The height `density` holds at, in world units.
@@ -513,17 +613,37 @@ impl VolumetricFogDescriptor {
         ambient: 1.0,
     };
 
-    /// Finite values: a non-negative density, albedo, falloff and ambient,
-    /// an anisotropy within `-0.9..=0.9` (Henyey–Greenstein's domain) and a
-    /// distance above 0 (the history reprojection divides by it).
-    pub fn valid(&self) -> bool {
-        non_negative(self.density)
-            && self.albedo.iter().all(|&channel| non_negative(channel))
-            && (-0.9..=0.9).contains(&self.anisotropy)
-            && self.base_height.is_finite()
-            && non_negative(self.falloff_height)
-            && positive(self.distance)
-            && non_negative(self.ambient)
+    /// Refuses a value that is not finite and a distance of 0: the fog
+    /// history keeps what the medium scatters and its reprojection divides
+    /// by the distance. A negative density, albedo, ambient or distance and
+    /// an anisotropy outside `-1..=1` (which the camera view clamps: past it
+    /// the phase is negative, and its square overflows) are drawn as given;
+    /// a density at or below 0 is no medium and a falloff that is not above
+    /// 0 one density everywhere.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.albedo)
+            || !finite(&[
+                self.density,
+                self.anisotropy,
+                self.base_height,
+                self.falloff_height,
+                self.distance,
+                self.ambient,
+            ])
+            || self.distance == 0.0
+        {
+            return Err("volumetric fog values must be finite and its distance other than 0");
+        }
+        Ok(first_perceived(&[
+            (
+                negative(&self.albedo) || self.ambient < 0.0 || self.distance < 0.0,
+                "volumetric fog's albedo, ambient or distance is negative",
+            ),
+            (
+                !(-1.0..=1.0).contains(&self.anisotropy),
+                "volumetric fog's anisotropy is outside -1 to 1, and drawn clamped to it",
+            ),
+        ]))
     }
 }
 
@@ -633,21 +753,31 @@ impl FogVolumeDescriptor {
     /// The most fog volumes a scene holds.
     pub const MAX_VOLUMES: usize = 64;
 
-    /// Finite values: half extents above 0, a non-negative density, albedo,
-    /// emission and noise scale, and an edge and noise strength within
-    /// `0..=1`.
-    pub fn valid(&self) -> bool {
-        let finite = |values: &[f32]| values.iter().all(|value| value.is_finite());
-        finite(&self.center)
-            && finite(&self.noise_velocity)
-            && self.yaw_degrees.is_finite()
-            && self.half_extents.iter().all(|&half| positive(half))
-            && non_negative(self.density)
-            && self.albedo.iter().all(|&channel| non_negative(channel))
-            && self.emission.iter().all(|&channel| non_negative(channel))
-            && (0.0..=1.0).contains(&self.edge)
-            && non_negative(self.noise_scale)
-            && (0.0..=1.0).contains(&self.noise_strength)
+    /// Refuses a value that is not finite: the fog history keeps what the
+    /// volume scatters and gives off. A negative albedo or emission is drawn
+    /// as given; any other value out of its range draws nothing where it
+    /// lands (`volumetric_fog.wgsl` adds a volume only where its amount is
+    /// above 0).
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.center)
+            || !finite(&self.half_extents)
+            || !finite(&self.albedo)
+            || !finite(&self.emission)
+            || !finite(&self.noise_velocity)
+            || !finite(&[
+                self.yaw_degrees,
+                self.density,
+                self.edge,
+                self.noise_scale,
+                self.noise_strength,
+            ])
+        {
+            return Err("a fog volume's values must be finite");
+        }
+        Ok(first_perceived(&[(
+            negative(&self.albedo) || negative(&self.emission),
+            "a fog volume's albedo or emission is negative",
+        )]))
     }
 }
 
@@ -711,28 +841,57 @@ impl FogRegionDescriptor {
         })
     }
 
-    /// Finite values: half extents, cell size and settle time above 0; a
-    /// non-negative density, albedo, emission and noise scale; an edge and
-    /// noise strength within `0..=1`; and cells within a region's limits.
-    pub fn valid(&self) -> bool {
-        let finite = |values: &[f32]| values.iter().all(|value| value.is_finite());
-        let values = finite(&self.center)
-            && finite(&self.current)
-            && self.yaw_degrees.is_finite()
-            && self.half_extents.iter().all(|&half| positive(half))
-            && positive(self.cell_size)
-            && positive(self.settle_seconds)
-            && non_negative(self.density)
-            && self.albedo.iter().all(|&channel| non_negative(channel))
-            && self.emission.iter().all(|&channel| non_negative(channel))
-            && (0.0..=1.0).contains(&self.edge)
-            && non_negative(self.noise_scale)
-            && (0.0..=1.0).contains(&self.noise_strength);
-        values && {
-            let cells = self.cells();
-            cells.iter().all(|&n| n <= Self::MAX_CELLS_PER_AXIS)
-                && cells.iter().product::<u32>() <= Self::MAX_CELLS
+    /// Refuses a value that is not finite, a half extent of 0 or one whose
+    /// double is not finite (the flow divides by it), and more than
+    /// `MAX_CELLS_PER_AXIS` cells along an axis (the cell counts are u32
+    /// products and offsets): the region's cells keep its flow. Negative
+    /// half extents, a cell size at or below 0, more than `MAX_CELLS` cells
+    /// (a region drawn while the scene's `MAX_SCENE_CELLS` hold it) and a
+    /// negative albedo or emission are drawn as given; the rest is as a fog
+    /// volume's.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.center)
+            || !finite(&self.current)
+            || !finite(&self.albedo)
+            || !finite(&self.emission)
+            || !finite(&[
+                self.yaw_degrees,
+                self.cell_size,
+                self.density,
+                self.edge,
+                self.noise_scale,
+                self.noise_strength,
+                self.settle_seconds,
+            ])
+            || self
+                .half_extents
+                .iter()
+                .any(|half| !(2.0 * half).is_finite() || *half == 0.0)
+        {
+            return Err("a fog region's values must be finite and its half extents other than 0");
         }
+        let cells = self.cells();
+        if cells.iter().any(|&n| n > Self::MAX_CELLS_PER_AXIS) {
+            return Err("a fog region holds at most 128 cells along an axis");
+        }
+        Ok(first_perceived(&[
+            (
+                negative(&self.half_extents),
+                "a fog region's half extents are negative",
+            ),
+            (
+                self.cell_size <= 0.0,
+                "a fog region's cell size is not above 0",
+            ),
+            (
+                cells.iter().product::<u32>() > Self::MAX_CELLS,
+                "a fog region holds more than 131072 cells, and is drawn only while the scene's 262144 hold it",
+            ),
+            (
+                negative(&self.albedo) || negative(&self.emission),
+                "a fog region's albedo or emission is negative",
+            ),
+        ]))
     }
 }
 
@@ -758,13 +917,16 @@ impl FogStirrerDescriptor {
     /// The most fog stirrers a scene holds.
     pub const MAX_STIRRERS: usize = 32;
 
-    /// Finite values, a radius above 0, and a push and clear within `0..=1`.
-    pub fn valid(&self) -> bool {
-        self.position.iter().all(|value| value.is_finite())
-            && self.velocity.iter().all(|value| value.is_finite())
-            && positive(self.radius)
-            && (0.0..=1.0).contains(&self.push)
-            && (0.0..=1.0).contains(&self.clear)
+    /// Refuses a value that is not finite: the fog regions' cells keep the
+    /// flow and clearing it stirs. A radius at or below 0 stirs nothing.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.position)
+            || !finite(&self.velocity)
+            || !finite(&[self.radius, self.push, self.clear])
+        {
+            return Err("a fog stirrer's values must be finite");
+        }
+        Ok(None)
     }
 }
 
@@ -809,21 +971,38 @@ impl PrecipitationDescriptor {
     /// The most drops one volume draws: the draw's instance count.
     pub const MAX_DROPS: u32 = 200_000;
 
-    /// Drops within `MAX_DROPS`; a finite velocity; a finite size above 0;
-    /// a finite non-negative streak time and colour channels with alpha
-    /// within `0..=1`; a finite radius and height of at least 1 m; and a
-    /// finite non-negative pixel size.
-    pub fn valid(&self) -> bool {
-        let extent = |value: f32| value.is_finite() && value >= 1.0;
-        self.drops <= Self::MAX_DROPS
-            && self.velocity.iter().all(|value| value.is_finite())
-            && positive(self.size)
-            && non_negative(self.streak_seconds)
-            && self.color[..3].iter().all(|&channel| non_negative(channel))
+    /// Refuses more than `MAX_DROPS` (the draw's instance count) and a
+    /// value that is not finite. The rest reaches only each frame's world
+    /// pass, so a size that is not above 0, a negative streak time, colour
+    /// or pixel size, an alpha outside `0..=1` and a radius or height under
+    /// 1 m are drawn as given.
+    pub fn check(&self) -> EnvironmentCheck {
+        if self.drops > Self::MAX_DROPS {
+            return Err("precipitation draws at most 200000 drops");
+        }
+        if !finite(&self.velocity)
+            || !finite(&self.color)
+            || !finite(&[
+                self.size,
+                self.streak_seconds,
+                self.radius,
+                self.height,
+                self.pixel_size,
+            ])
+        {
+            return Err("precipitation values must be finite");
+        }
+        let in_range = self.size > 0.0
+            && self.streak_seconds >= 0.0
+            && !negative(&self.color[..3])
             && (0.0..=1.0).contains(&self.color[3])
-            && extent(self.radius)
-            && extent(self.height)
-            && non_negative(self.pixel_size)
+            && self.radius >= 1.0
+            && self.height >= 1.0
+            && self.pixel_size >= 0.0;
+        Ok(first_perceived(&[(
+            !in_range,
+            "precipitation values are outside their ranges",
+        )]))
     }
 }
 
@@ -838,18 +1017,6 @@ pub struct ImageEffectDescriptor {
     pub parameters: [[f32; 4]; 4],
     #[serde(default)]
     pub textures: [Option<String>; 2],
-}
-
-impl ImageEffectDescriptor {
-    /// A named shader and finite parameters.
-    pub fn valid(&self) -> bool {
-        !self.shader.is_empty()
-            && self
-                .parameters
-                .iter()
-                .flatten()
-                .all(|value| value.is_finite())
-    }
 }
 
 /// What clouds a layer or a region holds, which shapes the volumetric
@@ -925,20 +1092,39 @@ pub struct CloudsDescriptor {
 }
 
 impl CloudsDescriptor {
-    /// Coverage within `0..=1`, a finite drift, a finite altitude and scale
-    /// above 0, and a finite non-negative thickness, colour, twilight, cell
-    /// size, edge sharpness and detail erosion.
-    pub fn valid(&self) -> bool {
-        (0.0..=1.0).contains(&self.coverage)
-            && self.drift.iter().all(|value| value.is_finite())
-            && positive(self.altitude)
-            && positive(self.scale)
-            && non_negative(self.thickness)
-            && self.color.iter().all(|&channel| non_negative(channel))
-            && non_negative(self.twilight_degrees)
-            && non_negative(self.pixel_metres)
-            && non_negative(self.edge_sharpness)
-            && non_negative(self.detail_erosion)
+    /// Refuses a value that is not finite and a scale of 0 (the noise
+    /// divides by it): the cloud and volumetric fog histories and the sky's
+    /// light capture keep what the clouds give. An altitude at or below 0, a
+    /// negative scale and a negative colour are drawn as given; a
+    /// thickness, twilight, cell size, edge sharpness or detail erosion at
+    /// or below 0 is that part's default or none.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.drift)
+            || !finite(&self.color)
+            || !finite(&[
+                self.coverage,
+                self.altitude,
+                self.scale,
+                self.thickness,
+                self.twilight_degrees,
+                self.pixel_metres,
+                self.edge_sharpness,
+                self.detail_erosion,
+            ])
+            || self.scale == 0.0
+        {
+            return Err("cloud values must be finite and their scale other than 0");
+        }
+        Ok(first_perceived(&[
+            (
+                self.altitude <= 0.0,
+                "the cloud layer's altitude is not above 0",
+            ),
+            (
+                self.scale < 0.0 || negative(&self.color),
+                "the cloud layer's scale or colour is negative",
+            ),
+        ]))
     }
 }
 
@@ -983,24 +1169,45 @@ impl IndirectLightDescriptor {
     /// the volume texture's depth and stay within any adapter's 3D texture size.
     pub const MAX_AXIS: u64 = 512;
 
-    /// Probes per axis for the box and spacing.
+    /// Probes per axis for the box and spacing; one past `u64::MAX` stays
+    /// there, so a spacing tiny for its extent reads as too many probes.
     pub fn dims(&self) -> [u64; 3] {
-        [0, 1, 2].map(|axis| ((2.0 * self.extent[axis] / self.spacing).floor() as u64 + 1).max(2))
+        [0, 1, 2].map(|axis| {
+            ((2.0 * self.extent[axis] / self.spacing).floor() as u64)
+                .saturating_add(1)
+                .max(2)
+        })
     }
 
-    /// Finite values, a non-negative extent, a spacing within
-    /// `MIN_SPACING..=MAX_SPACING`, bounces within `1..=MAX_BOUNCES` and at
-    /// most `MAX_PROBES` probes.
-    pub fn valid(&self) -> bool {
-        let finite = |values: &[f32; 3]| values.iter().all(|value| value.is_finite());
-        finite(&self.center)
-            && finite(&self.extent)
-            && self.extent.iter().all(|value| *value >= 0.0)
-            && self.spacing.is_finite()
-            && (Self::MIN_SPACING..=Self::MAX_SPACING).contains(&self.spacing)
-            && (1..=Self::MAX_BOUNCES).contains(&self.bounces)
-            && self.dims().iter().product::<u64>() <= Self::MAX_PROBES
-            && self.dims().iter().all(|dim| *dim <= Self::MAX_AXIS)
+    /// Refuses a centre, extent or spacing that is not finite (the retained
+    /// description keeps it), a spacing at or below 0 (the probe lattice
+    /// divides by it), more than
+    /// `MAX_BOUNCES` bounces (bake passes over every brick) and more than
+    /// `MAX_PROBES` probes or `MAX_AXIS` along an axis (the volume's
+    /// allocation and 3D texture). A negative extent (two probes on that
+    /// axis) and a spacing outside `MIN_SPACING..=MAX_SPACING` are drawn as
+    /// given, and 0 bounces bakes one.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.center)
+            || !finite(&self.extent)
+            || !self.spacing.is_finite()
+            || self.spacing <= 0.0
+            || self.bounces > Self::MAX_BOUNCES
+            || self.dims().iter().any(|dim| *dim > Self::MAX_AXIS)
+            || self.dims().iter().product::<u64>() > Self::MAX_PROBES
+        {
+            return Err("indirect light needs a finite centre and extent, a finite spacing above 0, at most 4 bounces and at most 262,144 probes, 512 along an axis");
+        }
+        Ok(first_perceived(&[
+            (
+                negative(&self.extent),
+                "the indirect light extent is negative",
+            ),
+            (
+                !(Self::MIN_SPACING..=Self::MAX_SPACING).contains(&self.spacing),
+                "the indirect light spacing is outside 0.5 to 8 m",
+            ),
+        ]))
     }
 }
 
@@ -1014,18 +1221,29 @@ pub struct SkyLightDescriptor {
 }
 
 impl SkyLightDescriptor {
-    /// A finite non-negative intensity.
-    pub fn valid(&self) -> bool {
-        non_negative(self.intensity)
+    /// Refuses an intensity that is not finite: the probe bake, the
+    /// volumetric fog history and the ray-traced light cache keep the sky's
+    /// light. One at or below 0 is no sky light.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !self.intensity.is_finite() {
+            return Err("sky light intensity must be finite");
+        }
+        Ok(None)
     }
 }
 
 impl ColorGradingDescriptor {
-    /// Every control finite and within -1 to 1.
-    pub fn valid(&self) -> bool {
-        [self.temperature, self.tint, self.contrast, self.saturation]
-            .iter()
-            .all(|value| (-1.0..=1.0).contains(value))
+    /// Refuses a control that is not finite. One outside -1 to 1 is drawn
+    /// as given: each frame's finish grades with it.
+    pub fn check(&self) -> EnvironmentCheck {
+        let controls = [self.temperature, self.tint, self.contrast, self.saturation];
+        if !finite(&controls) {
+            return Err("colour grading controls must be finite");
+        }
+        Ok(first_perceived(&[(
+            !controls.iter().all(|value| (-1.0..=1.0).contains(value)),
+            "a colour grading control is outside -1 to 1",
+        )]))
     }
 }
 
@@ -1254,12 +1472,10 @@ impl AmbientOcclusionSettings {
         radius: 0.75,
     };
 
-    /// A finite non-negative strength and a finite positive radius.
+    /// A finite strength and a finite positive radius. A strength at or
+    /// below 0 is no occlusion, and the passes take at most 1.
     pub fn valid(&self) -> bool {
-        self.strength.is_finite()
-            && self.strength >= 0.0
-            && self.radius.is_finite()
-            && self.radius > 0.0
+        self.strength.is_finite() && self.radius.is_finite() && self.radius > 0.0
     }
 }
 
@@ -2059,12 +2275,32 @@ mod tests {
         let auto: AutoExposureDescriptor =
             serde_json::from_str(r#"{"speed":0.05,"minExposure":1.0,"maxExposure":2.5}"#).unwrap();
         assert_eq!(auto.target_luminance, AutoExposureDescriptor::MIDDLE_GREY);
-        assert!(auto.valid());
-        assert!(!AutoExposureDescriptor {
+        assert_eq!(auto.check(), Ok(None));
+        assert!(AutoExposureDescriptor {
             target_luminance: 0.0,
             ..auto
         }
-        .valid());
+        .check()
+        .is_ok_and(|perceived| perceived.is_some()));
+    }
+
+    #[test]
+    fn a_spacing_tiny_for_its_extent_is_too_many_probes_not_an_overflow() {
+        let volume = IndirectLightDescriptor {
+            center: [0.0; 3],
+            extent: [1.0; 3],
+            spacing: 1e-19,
+            bounces: 1,
+            ambient: IndirectAmbient::Sky,
+        };
+        assert_eq!(volume.dims(), [u64::MAX; 3]);
+        assert!(volume.check().is_err());
+        let fine = IndirectLightDescriptor {
+            spacing: 0.25,
+            ..volume
+        };
+        assert_eq!(fine.dims(), [9; 3]);
+        assert!(fine.check().is_ok_and(|perceived| perceived.is_some()));
     }
 
     #[test]

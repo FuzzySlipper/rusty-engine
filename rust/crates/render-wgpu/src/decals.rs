@@ -268,8 +268,13 @@ fn build(
         };
         let (xs, zs) = (cells(low[0], high[0]), cells(low[2], high[2]));
         buckets.clear();
-        let span = (xs.end() - xs.start() + 1) as usize * (zs.end() - zs.start() + 1) as usize;
-        if span >= BUCKETS {
+        // Widened: a footprint wider than i32 cells (a huge finite size)
+        // saturates its ends, and its span is then every bucket.
+        let width = |cells: &std::ops::RangeInclusive<i32>| {
+            u64::try_from(i64::from(*cells.end()) - i64::from(*cells.start()) + 1).unwrap_or(0)
+        };
+        let span = width(&xs).saturating_mul(width(&zs));
+        if span >= BUCKETS as u64 {
             buckets.extend(0..BUCKETS);
         } else {
             for x in xs {
@@ -422,6 +427,20 @@ mod tests {
             fade_start: 0.0,
             fade_end: 0.0,
         }
+    }
+
+    /// A decal wider than i32 cells is listed in every bucket, and one
+    /// placed past them in one, without its span overflowing.
+    #[test]
+    fn a_huge_finite_decal_lies_in_every_bucket() {
+        let decals = BTreeMap::from([
+            (1, decal([0.0, 0.0, 0.0], [1e10, 1.0, 1.0])),
+            (2, decal([3e38, 0.0, -3e38], [1.0, 1.0, 1.0])),
+        ]);
+        let (mut words, mut readout) = (Vec::new(), DecalReadout::default());
+        build(&decals, false, false, &mut words, &mut readout);
+        assert_eq!(words[0], 2);
+        assert_eq!(readout.entries as usize, BUCKETS + 1);
     }
 
     /// A decal is listed once in every bucket of the cells its box reaches,

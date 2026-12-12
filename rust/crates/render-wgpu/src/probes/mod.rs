@@ -135,8 +135,11 @@ impl Grid {
             let lo = f64::from(descriptor.center[axis] - descriptor.extent[axis]);
             let hi = f64::from(descriptor.center[axis] + descriptor.extent[axis]);
             let k0 = ((lo - f64::from(offset)) / f64::from(spacing)).ceil() as i64;
-            let k1 = (((hi - f64::from(offset)) / f64::from(spacing)).floor() as i64).max(k0 + 1);
-            dims[axis] = (k1 - k0 + 1) as u32;
+            let k1 = (((hi - f64::from(offset)) / f64::from(spacing)).floor() as i64)
+                .max(k0.saturating_add(1));
+            // Saturating: a lattice too wide for its counts reads as the
+            // most probes, never wraps.
+            dims[axis] = u32::try_from(k1.saturating_sub(k0).saturating_add(1)).unwrap_or(u32::MAX);
             min[axis] = (f64::from(offset) + k0 as f64 * f64::from(spacing)) as f32;
         }
         Self {

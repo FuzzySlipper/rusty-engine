@@ -516,6 +516,8 @@ impl EngineServiceSet {
         let mut camera_view = Box::new(RuntimeCameraViewBridge::new());
         camera_view.bind_spatial(spatial.collision_source());
         camera_view.bind_diagnostics_sink(diagnostics_sink.clone());
+        let mut renderer_settings = crate::renderer_settings::RuntimeRendererSettingsBridge::new();
+        renderer_settings.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut appearance = crate::appearance::create(catalog.0, content_resources.clone());
         appearance.bind_camera_view(&camera_view);
         appearance.bind_diagnostics_sink(diagnostics_sink.clone());
@@ -548,7 +550,7 @@ impl EngineServiceSet {
             video,
             render_output: crate::render_output::RuntimeRenderOutputBridge::new(),
             camera_view,
-            renderer_settings: crate::renderer_settings::RuntimeRendererSettingsBridge::new(),
+            renderer_settings,
             dynamics,
             spatial,
             perception,
@@ -2014,6 +2016,26 @@ mod tests {
         )
     }
 
+    /// A service set publishing its diagnostics to `sink`.
+    fn services_warning_to(sink: &RuntimeDiagnosticsSink) -> EngineServiceSet {
+        EngineServiceSet::new(
+            parse_runtime_appearance_catalog(None).expect("default catalog"),
+            BTreeMap::new(),
+            None,
+            sink.clone(),
+        )
+        .expect("service set")
+    }
+
+    /// The codes `sink` was warned of, in order.
+    fn warned(sink: &RuntimeDiagnosticsSink) -> Vec<String> {
+        sink.snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect()
+    }
+
     fn navigation_request(
         session: NativeSpatialSessionHandle,
         cells: &[NativePlanarNavCell],
@@ -2622,18 +2644,12 @@ mod tests {
 
     #[test]
     fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_report() {
-        use crate::operation_diagnostics::{empty_receipt, receipt_codes};
         use csharp_engine_abi::{
             NativeAmbientOcclusionMode, NativeAntialiasing, NativeRendererSettingRefusal,
             NativeRendererSettingsReadout, NativeRendererSettingsRequest,
         };
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let request = NativeRendererSettingsRequest {
             shadows: true,
             backdrop_shadows: false,
@@ -2742,13 +2758,17 @@ mod tests {
             NativeAmbientOcclusionMode::ScreenSpace
         );
         assert_eq!(read.vsync_refusal, NativeRendererSettingRefusal::NoDisplay);
-        let mut refusal = empty_receipt();
+        // Requests are trusted: a negative strength is no occlusion, and a
+        // render scale past its range is published as given (the renderer
+        // draws it clamped) with one warning. One that is not finite is
+        // refused: the retained description keeps it.
+        let mut refusal = crate::operation_diagnostics::empty_receipt();
         assert_eq!(
             unsafe {
                 (api.renderer_settings.set)(
                     api.renderer_settings.context,
                     &NativeRendererSettingsRequest {
-                        ambient_occlusion_strength: -1.0,
+                        render_scale: f32::NAN,
                         ..request
                     },
                     &mut refusal,
@@ -2756,16 +2776,49 @@ mod tests {
             },
             0
         );
-        assert_eq!(receipt_codes(&refusal), ["CSHARP_RENDERER_SETTINGS"]);
-        let mut call = services.finish_call().expect("released call");
-        assert!(call.take_output().frames.is_empty());
+        assert_eq!(
+            crate::operation_diagnostics::receipt_codes(&refusal),
+            ["CSHARP_RENDERER_SETTINGS"]
+        );
+        for render_scale in [0.75, 4.0, 0.1] {
+            assert_eq!(
+                unsafe {
+                    (api.renderer_settings.set)(
+                        api.renderer_settings.context,
+                        &NativeRendererSettingsRequest {
+                            ambient_occlusion_strength: -1.0,
+                            render_scale,
+                            ..request
+                        },
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+            assert_eq!(
+                warned(&sink),
+                if render_scale == 0.75 {
+                    Vec::<String>::new()
+                } else {
+                    vec!["CSHARP_RENDERER_SETTINGS".to_owned()]
+                }
+            );
+        }
+        let mut call = services.finish_call().expect("trusted call");
+        let render_model::RenderDiff::SetRendererSettings { settings } =
+            call.take_output().frames[0].ops[0]
+        else {
+            panic!("renderer settings");
+        };
+        assert_eq!(settings.ambient_occlusion.strength, -1.0);
+        assert_eq!(settings.render_scale, 0.1);
     }
 
     /// Look values above the old ranges publish as they are, share values
-    /// clamp into 0 to 1, and a non-finite value is still refused, as the
-    /// renderer keeps environment state across frames.
+    /// clamp into 0 to 1, and an infinite fog density is still refused, as
+    /// the fog history would keep it.
     #[test]
-    fn environment_look_values_publish_shares_clamp_and_non_finite_is_refused() {
+    fn environment_look_values_publish_shares_clamp_and_an_infinite_density_is_refused() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};
         let mut services = EngineServiceSet::new(
             parse_runtime_appearance_catalog(None).expect("default catalog"),
@@ -2820,7 +2873,7 @@ mod tests {
             );
             let mut refusal = empty_receipt();
             assert_eq!(
-                (view.set_volumetric_fog)(view.context, &fog(f32::NAN), &mut refusal),
+                (view.set_volumetric_fog)(view.context, &fog(f32::INFINITY), &mut refusal),
                 0
             );
             assert_eq!(receipt_codes(&refusal), ["CSHARP_VOLUMETRIC_FOG"]);
@@ -2859,15 +2912,10 @@ mod tests {
     }
 
     #[test]
-    fn bloom_and_auto_exposure_publish_as_retained_environment_and_refuse_invalid_values() {
+    fn bloom_and_auto_exposure_publish_as_retained_environment_and_warn_of_values_out_of_range() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let auto = |enabled, speed, min_exposure, max_exposure| NativeAutoExposureRequest {
             enabled,
             speed,
@@ -2916,8 +2964,11 @@ mod tests {
         };
         assert!(selected.iter().all(|op| frame.ops.contains(op)));
 
-        // Invalid values are refused; zero intensity and disabled turn them
-        // off.
+        // A bloom threshold or exposure range out of range, a range ending at
+        // 0 among them, is drawn as given and warned of once; a negative
+        // speed, which drives the adapted exposure's history toward
+        // infinity, and a value that is not finite are refused; zero
+        // intensity and disabled turn them off.
         services.begin_call(binding());
         let api = services.api();
         let bloom = |request: NativeBloomRequest, refusal| unsafe {
@@ -2935,12 +2986,34 @@ mod tests {
                 },
                 &mut refusal
             ),
+            ABI_OK
+        );
+        assert_eq!(
+            exposure(auto(true, 1.0, 2.0, 1.0), std::ptr::null_mut()),
+            ABI_OK
+        );
+        assert_eq!(
+            exposure(auto(true, 1.0, 0.0, 1.0), std::ptr::null_mut()),
+            ABI_OK
+        );
+        let mut refusal = empty_receipt();
+        assert_eq!(
+            bloom(
+                NativeBloomRequest {
+                    threshold: f32::NAN,
+                    intensity: 1.0,
+                },
+                &mut refusal
+            ),
             0
         );
         assert_eq!(receipt_codes(&refusal), ["CSHARP_BLOOM"]);
-        let mut refusal = empty_receipt();
-        assert_eq!(exposure(auto(true, 1.0, 2.0, 1.0), &mut refusal), 0);
-        assert_eq!(receipt_codes(&refusal), ["CSHARP_AUTO_EXPOSURE"]);
+        for refused in [auto(true, -1.0, 0.5, 1.0), auto(true, f32::NAN, 0.5, 1.0)] {
+            let mut refusal = empty_receipt();
+            assert_eq!(exposure(refused, &mut refusal), 0);
+            assert_eq!(receipt_codes(&refusal), ["CSHARP_AUTO_EXPOSURE"]);
+        }
+        assert_eq!(warned(&sink), ["CSHARP_BLOOM", "CSHARP_AUTO_EXPOSURE"]);
         assert_eq!(
             bloom(
                 NativeBloomRequest {
@@ -3010,12 +3083,16 @@ mod tests {
                 refusal,
             )
         };
-        for intensity in [-1.0, f32::NAN] {
+        // An intensity that is not finite would stay in the probe bake and
+        // the fog history; a negative one is no sky light, as 0 is.
+        for refused in [f32::INFINITY, f32::NAN] {
             let mut refusal = empty_receipt();
-            assert_eq!(set(intensity, &mut refusal), 0);
+            assert_eq!(set(refused, &mut refusal), 0);
             assert_eq!(receipt_codes(&refusal), ["CSHARP_SKY_LIGHT"]);
         }
-        assert_eq!(set(0.0, std::ptr::null_mut()), ABI_OK);
+        for intensity in [-1.0, 0.0] {
+            assert_eq!(set(intensity, std::ptr::null_mut()), ABI_OK);
+        }
         let mut call = services.finish_call().expect("off");
         assert_eq!(
             call.take_output().frames[0].ops,
@@ -3026,13 +3103,8 @@ mod tests {
     #[test]
     fn the_moon_publishes_as_retained_environment_and_zero_radiance_takes_it_away() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let request = |radiance, phase| NativeMoonRequest {
             direction: NativeVec3 {
                 x: 0.3,
@@ -3103,11 +3175,20 @@ mod tests {
             slot: render_model::MOON_SLOTS as u32,
             ..request(4.0, 0.5)
         };
-        for refused in [request(4.0, f32::NAN), request(-1.0, 0.5), nowhere, no_slot] {
+        // A slot past the sky's and a value that is not finite (the clouds'
+        // history and the sky's light keep it) are refused, and warn of
+        // nothing; a negative radiance is drawn as given and warned of, and a
+        // direction without length places the moon nowhere.
+        for refused in [request(4.0, f32::NAN), no_slot] {
             let mut refusal = empty_receipt();
             assert_eq!(set(refused, &mut refusal), 0);
             assert_eq!(receipt_codes(&refusal), ["CSHARP_MOON"]);
         }
+        assert!(warned(&sink).is_empty());
+        for drawn in [request(-1.0, 0.5), nowhere] {
+            assert_eq!(set(drawn, std::ptr::null_mut()), ABI_OK);
+        }
+        assert_eq!(warned(&sink), ["CSHARP_MOON"]);
         // The default request takes it away.
         let off: NativeMoonRequest = unsafe { std::mem::zeroed() };
         assert_eq!(set(off, std::ptr::null_mut()), ABI_OK);
@@ -3653,6 +3734,7 @@ mod tests {
     #[test]
     fn a_star_field_publishes_its_catalogue_and_band_and_holds_them_while_it_draws() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
         let catalogue = br#"{"format": "rusty.stars.v1", "stars": [[0, 1, 0, 2, 1, 1, 1], [1, 0, 0, 4, 1, 0.9, 0.8]]}"#;
         let mut services = EngineServiceSet::new(
             parse_runtime_appearance_catalog(None).unwrap(),
@@ -3671,7 +3753,7 @@ mod tests {
                 ),
             ]),
             None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
+            sink.clone(),
         )
         .unwrap();
         services.begin_call(binding());
@@ -3717,11 +3799,19 @@ mod tests {
             (api.camera_view.set_stars)(api.camera_view.context, &request, refusal)
         };
         assert_eq!(set(request(5.0, 0.5), std::ptr::null_mut()), ABI_OK);
+        // A value that is not finite, or a band strength past 1 that would
+        // overflow the sky's light capture, is refused; a limiting magnitude
+        // past 30 or a negative band strength is drawn as given and warned
+        // of.
         for refused in [request(f32::NAN, 0.5), request(5.0, 2.0)] {
             let mut refusal = empty_receipt();
             assert_eq!(set(refused, &mut refusal), 0);
             assert_eq!(receipt_codes(&refusal), ["CSHARP_STARS"]);
         }
+        assert!(!warned(&sink).iter().any(|code| code == "CSHARP_STARS"));
+        assert_eq!(set(request(40.0, -0.5), std::ptr::null_mut()), ABI_OK);
+        assert!(warned(&sink).iter().any(|code| code == "CSHARP_STARS"));
+        assert_eq!(set(request(5.0, 0.5), std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("stars call");
         let ops = call.take_output().frames[0].ops.clone();
         let Some(render_model::RenderDiff::SetStars { stars: Some(field) }) = ops.last() else {
@@ -3783,14 +3873,8 @@ mod tests {
 
     #[test]
     fn sun_shafts_publish_as_retained_environment_and_zero_intensity_turns_them_off() {
-        use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         services.begin_call(binding());
         let api = services.api();
         let set = |intensity, length, refusal| unsafe {
@@ -3827,12 +3911,20 @@ mod tests {
                 refusal,
             )
         };
-        for (intensity, length) in [(-1.0, 0.5), (1.0, f32::NAN), (f32::NAN, 0.5)] {
-            let mut refusal = empty_receipt();
+        // A value that is not finite is refused; a negative intensity is no
+        // shafts.
+        for (intensity, length) in [(1.0, f32::NAN), (f32::NAN, 0.5), (f32::INFINITY, 0.5)] {
+            let mut refusal = crate::operation_diagnostics::empty_receipt();
             assert_eq!(set(intensity, length, &mut refusal), 0);
-            assert_eq!(receipt_codes(&refusal), ["CSHARP_SUN_SHAFTS"]);
+            assert_eq!(
+                crate::operation_diagnostics::receipt_codes(&refusal),
+                ["CSHARP_SUN_SHAFTS"]
+            );
         }
-        assert_eq!(set(0.0, 0.5, std::ptr::null_mut()), ABI_OK);
+        for (intensity, length) in [(-1.0, 0.5), (0.0, 0.5)] {
+            assert_eq!(set(intensity, length, std::ptr::null_mut()), ABI_OK);
+        }
+        assert!(warned(&sink).is_empty());
         let mut call = services.finish_call().expect("off");
         assert_eq!(
             call.take_output().frames[0].ops,
@@ -3895,15 +3987,21 @@ mod tests {
                 refusal,
             )
         };
+        // The ray-traced scene's instances lean in the wind: a direction or
+        // gust that is not finite and an infinite strength are refused. A
+        // direction without length leans nothing and a negative strength is
+        // no wind.
         for (x, y, strength, gust) in [
-            (0.0, 0.0, 1.0, 0.0),
-            (1.0, 0.0, -1.0, 0.0),
             (1.0, 0.0, 1.0, f32::NAN),
             (f32::NAN, 0.0, 1.0, 0.0),
+            (1.0, 0.0, f32::INFINITY, 0.0),
         ] {
             let mut refusal = empty_receipt();
             assert_eq!(set(x, y, strength, gust, &mut refusal), 0);
             assert_eq!(receipt_codes(&refusal), ["CSHARP_WIND"]);
+        }
+        for (x, y, strength) in [(0.0, 0.0, 1.0), (1.0, 0.0, -1.0)] {
+            assert_eq!(set(x, y, strength, 0.0, std::ptr::null_mut()), ABI_OK);
         }
         assert_eq!(set(1.0, 0.0, 0.0, 0.5, std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("still");
@@ -3915,14 +4013,8 @@ mod tests {
 
     #[test]
     fn an_image_effect_refuses_unfinite_values_and_shader_zero_removes_it_or_nothing() {
-        use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let row = |x| NativeVec4 {
             x,
             y: 0.0,
@@ -3943,11 +4035,17 @@ mod tests {
         let set = |request: NativeImageEffectRequest, refusal| unsafe {
             (api.camera_view.set_image_effect)(api.camera_view.context, &request, refusal)
         };
-        let mut refusal = empty_receipt();
+        // The retained description keeps an effect's parameters: a NaN one
+        // is refused, and warns of nothing.
+        let mut refusal = crate::operation_diagnostics::empty_receipt();
         assert_eq!(set(request(7, f32::NAN), &mut refusal), 0);
-        assert_eq!(receipt_codes(&refusal), ["CSHARP_IMAGE_EFFECT"]);
+        assert_eq!(
+            crate::operation_diagnostics::receipt_codes(&refusal),
+            ["CSHARP_IMAGE_EFFECT"]
+        );
+        assert!(warned(&sink).is_empty());
         assert_eq!(set(request(0, 1.0), std::ptr::null_mut()), ABI_OK);
-        // No effect was set, so removing it changes nothing.
+        // No effect was committed, so removing it changes nothing.
         let mut call = services.finish_call().expect("removal");
         assert!(call
             .take_output()
@@ -3959,13 +4057,8 @@ mod tests {
     #[test]
     fn precipitation_publishes_as_retained_environment_and_no_drops_stops_it() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let request = |drops, fall: f32, size, radius| NativePrecipitationRequest {
             drops,
             shape: NativePrecipitationShape::Flake,
@@ -4026,9 +4119,19 @@ mod tests {
         let set = |request: NativePrecipitationRequest, refusal| unsafe {
             (api.camera_view.set_precipitation)(api.camera_view.context, &request, refusal)
         };
+        // More drops than the draw holds and a value that is not finite are
+        // refused and warn of nothing; finite values that reach only each
+        // frame's world pass are drawn as given and warned of once.
         for refused in [
             request(300_000, -1.5, 0.1, 20.0),
             request(5_000, f32::NAN, 0.1, 20.0),
+        ] {
+            let mut refusal = empty_receipt();
+            assert_eq!(set(refused, &mut refusal), 0);
+            assert_eq!(receipt_codes(&refusal), ["CSHARP_PRECIPITATION"]);
+        }
+        assert!(warned(&sink).is_empty());
+        for drawn in [
             request(5_000, -1.5, 0.0, 20.0),
             request(5_000, -1.5, 0.1, 0.5),
             NativePrecipitationRequest {
@@ -4036,10 +4139,9 @@ mod tests {
                 ..request(5_000, -1.5, 0.1, 20.0)
             },
         ] {
-            let mut refusal = empty_receipt();
-            assert_eq!(set(refused, &mut refusal), 0);
-            assert_eq!(receipt_codes(&refusal), ["CSHARP_PRECIPITATION"]);
+            assert_eq!(set(drawn, std::ptr::null_mut()), ABI_OK);
         }
+        assert_eq!(warned(&sink), ["CSHARP_PRECIPITATION"]);
         assert_eq!(
             set(request(0, -1.5, 0.1, 20.0), std::ptr::null_mut()),
             ABI_OK
@@ -4055,14 +4157,8 @@ mod tests {
 
     #[test]
     fn wetness_publishes_as_retained_environment_reads_back_and_zero_dries() {
-        use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let read = |api: &NativeEngineApi| unsafe {
             let mut readout = NativeWetnessReadout::default();
             assert_eq!(
@@ -4123,15 +4219,22 @@ mod tests {
                 refusal,
             )
         };
+        // A NaN is refused: the retained description keeps it. Values past
+        // 0 to 1 are clamped into it, so nothing is warned of.
         for (wetness, puddles, frozen) in [
             (f32::NAN, 0.0, 0.0),
             (0.5, f32::NAN, 0.0),
             (0.5, 0.5, f32::NAN),
         ] {
-            let mut refusal = empty_receipt();
+            let mut refusal = crate::operation_diagnostics::empty_receipt();
             assert_eq!(set(wetness, puddles, frozen, &mut refusal), 0);
-            assert_eq!(receipt_codes(&refusal), ["CSHARP_WETNESS"]);
+            assert_eq!(
+                crate::operation_diagnostics::receipt_codes(&refusal),
+                ["CSHARP_WETNESS"]
+            );
         }
+        assert_eq!(read(&api), (0.7, 0.4, 1.0), "a refusal changes nothing");
+        assert!(warned(&sink).is_empty());
         assert_eq!(set(0.0, 1.0, 1.0, std::ptr::null_mut()), ABI_OK);
         assert_eq!(read(&api), (0.0, 0.0, 0.0));
         let mut call = services.finish_call().expect("dry");
@@ -4143,14 +4246,8 @@ mod tests {
 
     #[test]
     fn snow_publishes_as_retained_environment_reads_back_and_zero_clears() {
-        use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let vec3 = |x, y, z| NativeVec3 { x, y, z };
         let read = |api: &NativeEngineApi| unsafe {
             let mut readout = NativeSnowReadout::default();
@@ -4220,15 +4317,27 @@ mod tests {
                 refusal,
             )
         };
+        // A value that is not finite is refused: the retained description
+        // keeps it. Snow reaches only each frame's world pass, so a negative
+        // colour is drawn as given and warned of.
         for (amount, color, texels) in [
             (f32::NAN, vec3(1.0, 1.0, 1.0), 0.0),
-            (0.5, vec3(-1.0, 1.0, 1.0), 0.0),
             (0.5, vec3(1.0, 1.0, 1.0), f32::INFINITY),
         ] {
-            let mut refusal = empty_receipt();
+            let mut refusal = crate::operation_diagnostics::empty_receipt();
             assert_eq!(set(amount, color, texels, &mut refusal), 0);
-            assert_eq!(receipt_codes(&refusal), ["CSHARP_SNOW"]);
+            assert_eq!(
+                crate::operation_diagnostics::receipt_codes(&refusal),
+                ["CSHARP_SNOW"]
+            );
         }
+        assert_eq!(read(&api).amount, 1.0, "a refusal changes nothing");
+        assert!(warned(&sink).is_empty());
+        assert_eq!(
+            set(0.5, vec3(-1.0, 1.0, 1.0), 0.0, std::ptr::null_mut()),
+            ABI_OK
+        );
+        assert_eq!(warned(&sink), ["CSHARP_SNOW"]);
         // No colour takes the Engine's snow white.
         assert_eq!(
             set(0.25, vec3(0.0, 0.0, 0.0), 0.0, std::ptr::null_mut()),
@@ -4413,26 +4522,12 @@ mod tests {
             ),
             ABI_OK
         );
+        // A centre or size that is not finite would overflow the decal's
+        // span of bucket cells: refused, so nothing is placed.
         let mut refused = decal_request(3, 0.0, 0.0);
-        let mut refusal = empty_receipt();
-        assert_eq!(
-            set(
-                NativeDecalRequest {
-                    emission: NativeVec3 {
-                        x: -1.0,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                    ..refused
-                },
-                &mut refusal
-            ),
-            0
-        );
-        assert_eq!(receipt_codes(&refusal), ["CSHARP_DECAL"]);
         for bad in [
             NativeVec3 {
-                x: 0.0,
+                x: f32::INFINITY,
                 y: 1.0,
                 z: 1.0,
             },
@@ -4447,6 +4542,15 @@ mod tests {
             assert_eq!(set(refused, &mut refusal), 0);
             assert_eq!(receipt_codes(&refusal), ["CSHARP_DECAL"]);
         }
+        refused.size = NativeVec3 {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        };
+        refused.center.x = f32::NEG_INFINITY;
+        let mut refusal = empty_receipt();
+        assert_eq!(set(refused, &mut refusal), 0);
+        assert_eq!(receipt_codes(&refusal), ["CSHARP_DECAL"]);
         assert_eq!((read().decals, read().emissive), (2, 1));
         let mut call = services.finish_call().expect("decal call");
         let ops = call.take_output().frames[0].ops.clone();
@@ -4571,7 +4675,7 @@ mod tests {
             assert_eq!(receipt_codes(&refusal), ["CSHARP_VOLUMETRIC_FOG"]);
             let mut refusal = empty_receipt();
             assert_eq!(
-                (view.set_fog_volume)(view.context, &volume(4, f32::NAN), &mut refusal),
+                (view.set_fog_volume)(view.context, &volume(4, f32::INFINITY), &mut refusal),
                 0
             );
             assert_eq!(receipt_codes(&refusal), ["CSHARP_FOG_VOLUME"]);
@@ -4667,7 +4771,7 @@ mod tests {
             assert_eq!(receipt_codes(&refusal), ["CSHARP_FOG_REGION"]);
             let mut refusal = empty_receipt();
             assert_eq!(
-                (view.set_fog_stirrer)(view.context, &stirrer(8, 0.0), &mut refusal),
+                (view.set_fog_stirrer)(view.context, &stirrer(8, f32::NAN), &mut refusal),
                 0
             );
             assert_eq!(receipt_codes(&refusal), ["CSHARP_FOG_STIRRER"]);
@@ -5052,13 +5156,8 @@ mod tests {
     #[test]
     fn clouds_publish_as_retained_environment_and_zero_coverage_keeps_the_layer_for_regions() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let request = |coverage, drift: f32, altitude, scale, red| NativeCloudsRequest {
             coverage,
             drift: NativeVec2 { x: drift, y: 2.0 },
@@ -5118,9 +5217,34 @@ mod tests {
         let set = |request: NativeCloudsRequest, refusal| unsafe {
             (api.camera_view.set_clouds)(api.camera_view.context, &request, refusal)
         };
+        // What the cloud and fog histories would keep is refused, and warns
+        // of nothing.
         for refused in [
             request(f32::NAN, 8.0, 1500.0, 600.0, 1.0),
             request(0.5, f32::NAN, 1500.0, 600.0, 1.0),
+            request(0.5, 8.0, 1500.0, 0.0, 1.0),
+            NativeCloudsRequest {
+                twilight_degrees: f32::NAN,
+                ..request(0.5, 8.0, 1500.0, 600.0, 1.0)
+            },
+            NativeCloudsRequest {
+                edge_sharpness: f32::INFINITY,
+                ..request(0.5, 8.0, 1500.0, 600.0, 1.0)
+            },
+            NativeCloudsRequest {
+                detail_erosion: f32::NAN,
+                ..request(0.5, 8.0, 1500.0, 600.0, 1.0)
+            },
+        ] {
+            let mut refusal = empty_receipt();
+            assert_eq!(set(refused, &mut refusal), 0);
+            assert_eq!(receipt_codes(&refusal), ["CSHARP_CLOUDS"]);
+        }
+        assert!(warned(&sink).is_empty());
+        // A finite altitude at 0, a negative scale or colour is drawn as given
+        // and warned of once; a negative twilight, cell size or edge
+        // sharpness is that part's none or default.
+        for drawn in [
             request(0.5, 8.0, 0.0, 600.0, 1.0),
             request(0.5, 8.0, 1500.0, -1.0, 1.0),
             request(0.5, 8.0, 1500.0, 600.0, -1.0),
@@ -5136,15 +5260,10 @@ mod tests {
                 edge_sharpness: -1.0,
                 ..request(0.5, 8.0, 1500.0, 600.0, 1.0)
             },
-            NativeCloudsRequest {
-                detail_erosion: f32::NAN,
-                ..request(0.5, 8.0, 1500.0, 600.0, 1.0)
-            },
         ] {
-            let mut refusal = empty_receipt();
-            assert_eq!(set(refused, &mut refusal), 0);
-            assert_eq!(receipt_codes(&refusal), ["CSHARP_CLOUDS"]);
+            assert_eq!(set(drawn, std::ptr::null_mut()), ABI_OK);
         }
+        assert_eq!(warned(&sink), ["CSHARP_CLOUDS"]);
         assert_eq!(
             set(request(0.0, 8.0, 1500.0, 600.0, 1.0), std::ptr::null_mut()),
             ABI_OK
@@ -5176,13 +5295,8 @@ mod tests {
     #[test]
     fn the_atmosphere_publishes_as_retained_environment_and_all_zero_turns_it_off() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let request = |falloff: f32, radius: f32| NativeAtmosphereRequest {
             fog_base_height: 40.0,
             fog_falloff_height: falloff,
@@ -5245,15 +5359,17 @@ mod tests {
         let set = |request: NativeAtmosphereRequest, refusal| unsafe {
             (api.camera_view.set_atmosphere)(api.camera_view.context, &request, refusal)
         };
+        // A value that is not finite is refused: the retained description
+        // keeps it, the sky's sun lights the clouds' history and the disc is
+        // drawn into the sky's light capture.
         for refused in [
-            request(-1.0, 1.0),
             request(10.0, f32::NAN),
             NativeAtmosphereRequest {
-                sun_radiance: -1.0,
+                sky_sun_intensity: f32::INFINITY,
                 ..request(10.0, 1.0)
             },
             NativeAtmosphereRequest {
-                sky_sun_intensity: f32::INFINITY,
+                fog_base_height: f32::NAN,
                 ..request(10.0, 1.0)
             },
         ] {
@@ -5261,6 +5377,22 @@ mod tests {
             assert_eq!(set(refused, &mut refusal), 0);
             assert_eq!(receipt_codes(&refusal), ["CSHARP_ATMOSPHERE"]);
         }
+        // A negative falloff is fog of one density and a negative radiance
+        // follows the light: drawn as given, and a negative halo warned of.
+        for drawn in [
+            request(-1.0, 1.0),
+            NativeAtmosphereRequest {
+                sun_radiance: -1.0,
+                ..request(10.0, 1.0)
+            },
+            NativeAtmosphereRequest {
+                sun_halo: -1.0,
+                ..request(10.0, 1.0)
+            },
+        ] {
+            assert_eq!(set(drawn, std::ptr::null_mut()), ABI_OK);
+        }
+        assert_eq!(warned(&sink), ["CSHARP_ATMOSPHERE"]);
         let off = NativeAtmosphereRequest {
             fog_base_height: 0.0,
             fog_falloff_height: 0.0,
@@ -5297,14 +5429,8 @@ mod tests {
 
     #[test]
     fn colour_grading_publishes_as_retained_environment_and_neutral_turns_it_off() {
-        use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let request = |temperature, tint, contrast, saturation| NativeColorGradingRequest {
             temperature,
             tint,
@@ -5344,12 +5470,20 @@ mod tests {
         let grade = |request: NativeColorGradingRequest, refusal| unsafe {
             (api.camera_view.set_color_grading)(api.camera_view.context, &request, refusal)
         };
-        let mut refusal = empty_receipt();
-        assert_eq!(grade(request(0.0, 0.0, 1.5, 0.0), &mut refusal), 0);
-        assert_eq!(receipt_codes(&refusal), ["CSHARP_COLOR_GRADING"]);
-        let mut refusal = empty_receipt();
+        // Grading reaches only each frame's finish: a control outside -1 to
+        // 1 is drawn as given and warned of once. One that is not finite is
+        // refused: the retained description keeps it.
+        let mut refusal = crate::operation_diagnostics::empty_receipt();
         assert_eq!(grade(request(f32::NAN, 0.0, 0.0, 0.0), &mut refusal), 0);
-        assert_eq!(receipt_codes(&refusal), ["CSHARP_COLOR_GRADING"]);
+        assert_eq!(
+            crate::operation_diagnostics::receipt_codes(&refusal),
+            ["CSHARP_COLOR_GRADING"]
+        );
+        assert_eq!(
+            grade(request(0.0, 0.0, 1.5, 0.0), std::ptr::null_mut()),
+            ABI_OK
+        );
+        assert_eq!(warned(&sink), ["CSHARP_COLOR_GRADING"]);
         assert_eq!(
             grade(request(0.0, 0.0, 0.0, 0.0), std::ptr::null_mut()),
             ABI_OK
@@ -5364,15 +5498,9 @@ mod tests {
     }
 
     #[test]
-    fn fog_and_tone_mapping_publish_as_retained_environment_and_refuse_invalid_values() {
-        use crate::operation_diagnostics::{empty_receipt, receipt_codes};
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).expect("default catalog"),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .expect("service set");
+    fn fog_and_tone_mapping_publish_as_retained_environment_and_warn_of_values_out_of_range() {
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
         let fog = |mode, start, end, density| NativeFogRequest {
             mode,
             color: NativeColor {
@@ -5436,37 +5564,65 @@ mod tests {
         };
         assert!(selected.iter().all(|op| frame.ops.contains(op)));
 
-        // Invalid values are refused at the call, and nothing is staged.
+        // Fog and tone mapping reach only each frame's finish: finite values
+        // out of range are drawn as given and warned of once per code, and
+        // values that are not finite refused.
         services.begin_call(binding());
         let api = services.api();
-        for (request, code) in [
-            (fog(NativeFogMode::Linear, 10.0, 5.0, 0.0), "CSHARP_FOG"),
-            (fog(NativeFogMode::Exponential, 0.0, 0.0, 0.0), "CSHARP_FOG"),
+        for request in [
+            fog(NativeFogMode::Linear, 10.0, 5.0, 0.0),
+            fog(NativeFogMode::Exponential, 0.0, 0.0, 0.0),
         ] {
-            let mut refusal = empty_receipt();
             assert_eq!(
                 unsafe {
-                    (api.camera_view.set_fog)(api.camera_view.context, &request, &mut refusal)
+                    (api.camera_view.set_fog)(
+                        api.camera_view.context,
+                        &request,
+                        std::ptr::null_mut(),
+                    )
                 },
-                0
+                ABI_OK
             );
-            assert_eq!(receipt_codes(&refusal), [code]);
         }
-        let mut refusal = empty_receipt();
         assert_eq!(
             unsafe {
                 (api.camera_view.set_tone_mapping)(
                     api.camera_view.context,
                     &NativeToneMappingRequest {
                         operator: NativeToneMappingOperator::Neutral,
-                        exposure: f32::NAN,
+                        exposure: -1.0,
                     },
-                    &mut refusal,
+                    std::ptr::null_mut(),
                 )
             },
-            0
+            ABI_OK
         );
-        assert_eq!(receipt_codes(&refusal), ["CSHARP_TONE_MAPPING"]);
+        assert_eq!(warned(&sink), ["CSHARP_FOG", "CSHARP_TONE_MAPPING"]);
+        for (fog_request, exposure) in [
+            (fog(NativeFogMode::Exponential, 0.0, 0.0, f32::NAN), 1.0),
+            (fog(NativeFogMode::Off, 0.0, 0.0, 0.0), f32::INFINITY),
+        ] {
+            let mut refusal = crate::operation_diagnostics::empty_receipt();
+            let status = unsafe {
+                if exposure.is_finite() {
+                    (api.camera_view.set_fog)(api.camera_view.context, &fog_request, &mut refusal)
+                } else {
+                    (api.camera_view.set_tone_mapping)(
+                        api.camera_view.context,
+                        &NativeToneMappingRequest {
+                            operator: NativeToneMappingOperator::Neutral,
+                            exposure,
+                        },
+                        &mut refusal,
+                    )
+                }
+            };
+            assert_eq!(status, 0);
+            assert_eq!(
+                crate::operation_diagnostics::receipt_codes(&refusal).len(),
+                1
+            );
+        }
         assert_eq!(
             unsafe {
                 (api.camera_view.set_fog)(
@@ -5478,9 +5634,16 @@ mod tests {
             ABI_OK
         );
         let mut call = services.finish_call().expect("fog off");
-        assert_eq!(
-            call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetFog { fog: None }]
+        let ops = &call.take_output().frames[0].ops;
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [
+                    render_model::RenderDiff::SetFog { fog: None },
+                    render_model::RenderDiff::SetToneMapping { tone_mapping },
+                ] if tone_mapping.exposure == -1.0
+            ),
+            "{ops:?}"
         );
     }
 

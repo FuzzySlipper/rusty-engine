@@ -151,7 +151,9 @@ fn fs_adapt() -> @location(0) vec4<f32> {
     }
     let last = textureLoad(previous, vec2<u32>(0u), 0).r;
     let step = 1.0 - exp(-seconds * params.adapt.x);
-    let exposure = exp2(mix(log2(max(last, 1e-6)), log2(target_exposure), step));
+    // Both ends floored: a range at or below 0 moves toward the least
+    // exposure, never a log2 of 0 kept in the history.
+    let exposure = exp2(mix(log2(max(last, 1e-6)), log2(max(target_exposure, 1e-6)), step));
     return vec4<f32>(exposure, 0.0, 0.0, 1.0);
 }
 

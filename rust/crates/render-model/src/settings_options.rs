@@ -677,7 +677,11 @@ impl RendererSettingsOverrides {
         }
     }
 
-    /// Chooses `value` for the option `id`, or says why not.
+    /// Chooses `value` for the option `id`, or says why not: an option this
+    /// pair does not have, a value of the wrong type (a number an f32 does
+    /// not hold among them) or a choice the option does not offer. A number
+    /// outside the option's range is chosen as given: the renderer draws
+    /// the render scale clamped to its range.
     pub fn choose(&mut self, id: &str, value: &Value) -> Result<(), String> {
         let option = RENDERER_SETTING_OPTIONS
             .iter()
@@ -694,8 +698,8 @@ impl RendererSettingsOverrides {
             };
             value
                 .as_f64()
-                .filter(|number| number.is_finite() && (min..=max).contains(number))
                 .map(|number| number as f32)
+                .filter(|number| number.is_finite())
                 .ok_or_else(|| format!("{id} takes a number from {min} to {max}"))
         };
         let choice = || -> Result<&str, String> {
@@ -732,13 +736,7 @@ impl RendererSettingsOverrides {
                 })
             }
             "ambientOcclusionStrength" => self.ambient_occlusion_strength = Some(number()?),
-            "ambientOcclusionRadius" => {
-                let radius = number()?;
-                if radius <= 0.0 {
-                    return Err(format!("{id} must be above 0"));
-                }
-                self.ambient_occlusion_radius = Some(radius);
-            }
+            "ambientOcclusionRadius" => self.ambient_occlusion_radius = Some(number()?),
             "volumetricClouds" => {
                 self.volumetric_clouds = Some(match choice()? {
                     "low" => VolumetricCloudsQuality::Low,
@@ -993,13 +991,21 @@ mod tests {
     }
 
     #[test]
-    fn out_of_range_and_unknown_choices_are_refused() {
+    fn unknown_choices_and_values_of_the_wrong_type_are_refused_and_numbers_chosen_as_given() {
         let mut overrides = RendererSettingsOverrides::default();
-        assert!(overrides.choose("renderScale", &json!(0.25)).is_err());
         assert!(overrides.choose("antialiasing", &json!("8x")).is_err());
         assert!(overrides.choose("vsync", &json!("yes")).is_err());
+        assert!(overrides.choose("renderScale", &json!("half")).is_err());
+        assert!(overrides.choose("renderScale", &json!(1e39)).is_err());
         assert!(overrides.choose("bloom", &json!(true)).is_err());
         assert!(overrides.is_empty());
+        assert_eq!(overrides.choose("renderScale", &json!(0.25)), Ok(()));
+        assert_eq!(overrides.render_scale, Some(0.25));
+        assert_eq!(
+            overrides.choose("ambientOcclusionRadius", &json!(0)),
+            Ok(())
+        );
+        assert_eq!(overrides.ambient_occlusion_radius, Some(0.0));
     }
 
     #[test]

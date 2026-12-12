@@ -282,7 +282,12 @@ internal static class EngineTestHostChecks
             AutoExposureRequest set = new(true, 1.5f, 0.25f, 4, 0.03f);
             Require(set.TargetLuminance == 0.03f, $"A set target was {set.TargetLuminance}.");
             engine.CameraView.SetAutoExposure(set);
-            ExpectRefusal(() => engine.CameraView.SetAutoExposure(grey with { TargetLuminance = 0 }), "CSHARP_AUTO_EXPOSURE");
+            // A target or range end at 0 is drawn as given (the adaptation
+            // floors the exposure it moves toward); a negative speed would
+            // drive the adapted exposure's history toward infinity.
+            engine.CameraView.SetAutoExposure(grey with { TargetLuminance = 0, MinExposure = 0 });
+            ExpectRefusal(() => engine.CameraView.SetAutoExposure(grey with { Speed = -1 }), "CSHARP_AUTO_EXPOSURE");
+            engine.CameraView.SetAutoExposure(set);
 
             // Gameplay time answers as the standard 60 Hz realtime runtime: a
             // request reads back within its call, and a refusal keeps the last

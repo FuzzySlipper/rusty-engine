@@ -456,7 +456,11 @@ impl RendererOptions {
         self.dlss = settings.antialiasing == Antialiasing::Dlss;
         self.vsync = settings.vsync;
         self.window_mode = settings.window_mode;
-        self.render_scale = settings.render_scale;
+        // Drawn within its range: past 1 the render target could outgrow the
+        // device's texture size, which wgpu refuses.
+        self.render_scale = settings
+            .render_scale
+            .clamp(RendererSettingsDescriptor::MIN_RENDER_SCALE, 1.0);
         self.clustered_lighting = settings.clustered_lighting;
         self.gpu_culling = settings.gpu_culling;
         self.occlusion_culling = settings.occlusion_culling;

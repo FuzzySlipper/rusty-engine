@@ -190,6 +190,16 @@ impl RuntimeCameraViewCall {
     }
 }
 
+/// What an environment value's check found
+/// (`render_model::EnvironmentCheck`): a refusal with its setter's code, or
+/// what it perceived and draws as given.
+fn environment_checked(
+    code: &'static str,
+    check: render_model::EnvironmentCheck,
+) -> Result<Option<&'static str>, CsharpEngineServicesError> {
+    check.map_err(|what| CsharpEngineServicesError::new(code, what))
+}
+
 /// The moon a request draws, without its texture, which resolves when the
 /// call finishes.
 fn moon_descriptor(request: &NativeMoonRequest) -> render_model::MoonDescriptor {
@@ -379,6 +389,14 @@ impl RuntimeCameraViewBridge {
     fn warn_perceived(&mut self, perceived: Perceived) {
         for (code, message) in perceived {
             self.warnings.warn(code, || message);
+        }
+    }
+
+    /// Warns of what an environment setter perceived and drew as given,
+    /// once its change is applied.
+    fn warn_drawn(&mut self, code: &'static str, perceived: Option<&'static str>) {
+        if let Some(what) = perceived {
+            self.warnings.warn(code, || what.to_owned());
         }
     }
 
@@ -993,19 +1011,23 @@ impl RuntimeCameraViewBridge {
             request.color.b,
             request.color.a,
         ];
-        if !color
-            .iter()
-            .all(|component| component.is_finite() && *component >= 0.0)
-            || request.color.a != 1.0
-        {
+        // A colour that is not finite is refused: the retained description
+        // keeps it, and the clear colour lights the world through the sky's
+        // light, which the probe bake and the ray-traced light cache keep. A
+        // negative colour is drawn as given and the alpha is not drawn.
+        if !color.iter().all(|component| component.is_finite()) {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_BACKGROUND_COLOR",
-                "background color must be finite, non-negative and opaque",
+                "background color must be finite",
             ));
         }
         let staged = self.staged_mut()?;
         staged.state.background = CameraBackground::Color(color);
         staged.background = Some(staged.state.background);
+        let perceived = (color[..3].iter().any(|component| *component < 0.0)
+            || request.color.a != 1.0)
+            .then_some("the background colour is negative or not opaque");
+        self.warn_drawn("CSHARP_BACKGROUND_COLOR", perceived);
         Ok(())
     }
 
@@ -1027,14 +1049,12 @@ impl RuntimeCameraViewBridge {
                 density: request.density,
             }),
         };
-        if fog.is_some_and(|fog| !fog.valid()) {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_FOG",
-                "fog needs a finite non-negative colour; linear fog 0 <= start < end; \
-                 exponential fog density > 0",
-            ));
-        }
+        let perceived = match fog {
+            Some(fog) => environment_checked("CSHARP_FOG", fog.check())?,
+            None => None,
+        };
         self.staged_mut()?.fog = Some(fog);
+        self.warn_drawn("CSHARP_FOG", perceived);
         Ok(())
     }
 
@@ -1082,12 +1102,15 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeToneMappingRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        if !request.exposure.is_finite() || request.exposure < 0.0 {
+        // The exposure reaches only each frame's finish: a negative one is
+        // drawn as given.
+        if !request.exposure.is_finite() {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_TONE_MAPPING",
-                "tone mapping exposure must be finite and non-negative",
+                "tone mapping exposure must be finite",
             ));
         }
+        let perceived = request.exposure < 0.0;
         self.staged_mut()?.tone_mapping = Some(ToneMappingDescriptor {
             operator: match request.operator {
                 NativeToneMappingOperator::None => ToneMappingOperator::None,
@@ -1097,6 +1120,10 @@ impl RuntimeCameraViewBridge {
             },
             exposure: request.exposure,
         });
+        self.warn_drawn(
+            "CSHARP_TONE_MAPPING",
+            perceived.then_some("the tone mapping exposure is negative"),
+        );
         Ok(())
     }
 }
@@ -1107,13 +1134,9 @@ impl RuntimeCameraViewBridge {
             threshold: request.threshold,
             intensity: request.intensity,
         };
-        if !bloom.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_BLOOM",
-                "bloom threshold and intensity must be finite and non-negative",
-            ));
-        }
+        let perceived = environment_checked("CSHARP_BLOOM", bloom.check())?;
         self.staged_mut()?.bloom = Some((request.intensity > 0.0).then_some(bloom));
+        self.warn_drawn("CSHARP_BLOOM", perceived);
         Ok(())
     }
 
@@ -1127,13 +1150,13 @@ impl RuntimeCameraViewBridge {
             max_exposure: request.max_exposure,
             target_luminance: request.target_luminance,
         };
-        if request.enabled && !auto_exposure.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_AUTO_EXPOSURE",
-                "auto exposure speed and target must be positive and its exposure range positive and ordered",
-            ));
-        }
+        let perceived = if request.enabled {
+            environment_checked("CSHARP_AUTO_EXPOSURE", auto_exposure.check())?
+        } else {
+            None
+        };
         self.staged_mut()?.auto_exposure = Some(request.enabled.then_some(auto_exposure));
+        self.warn_drawn("CSHARP_AUTO_EXPOSURE", perceived);
         Ok(())
     }
 
@@ -1147,15 +1170,11 @@ impl RuntimeCameraViewBridge {
             contrast: request.contrast,
             saturation: request.saturation,
         };
-        if !grading.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_COLOR_GRADING",
-                "colour grading temperature, tint, contrast and saturation must each be within -1 to 1",
-            ));
-        }
+        let perceived = environment_checked("CSHARP_COLOR_GRADING", grading.check())?;
         // All zero grades nothing: the finish skips grading.
         let graded = grading != ColorGradingDescriptor::default();
         self.staged_mut()?.color_grading = Some(graded.then_some(grading));
+        self.warn_drawn("CSHARP_COLOR_GRADING", perceived);
         Ok(())
     }
 
@@ -1187,15 +1206,11 @@ impl RuntimeCameraViewBridge {
             ],
             sky_sun_intensity: request.sky_sun_intensity,
         };
-        if !atmosphere.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_ATMOSPHERE",
-                "atmosphere values must be finite, and all but the fog base height and sky sun direction non-negative",
-            ));
-        }
+        let perceived = environment_checked("CSHARP_ATMOSPHERE", atmosphere.check())?;
         // All zero is no atmosphere.
         let set = atmosphere != AtmosphereDescriptor::default();
         self.staged_mut()?.atmosphere = Some(set.then_some(atmosphere));
+        self.warn_drawn("CSHARP_ATMOSPHERE", perceived);
         Ok(())
     }
 
@@ -1207,12 +1222,7 @@ impl RuntimeCameraViewBridge {
             intensity: request.intensity,
             length: request.length.clamp(0.0, 1.0),
         };
-        if !shafts.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_SUN_SHAFTS",
-                "sun shafts intensity must be finite and non-negative, and length finite",
-            ));
-        }
+        environment_checked("CSHARP_SUN_SHAFTS", shafts.check())?;
         self.staged_mut()?.sun_shafts = Some((request.intensity > 0.0).then_some(shafts));
         Ok(())
     }
@@ -1233,12 +1243,7 @@ impl RuntimeCameraViewBridge {
             StagedMoon::stage(&mut staged.moons, StagedMoon::off(request.slot));
             return Ok(());
         }
-        if !moon.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_MOON",
-                "the moon needs a finite direction with some length, and finite values otherwise, all but the phase and earthshine non-negative",
-            ));
-        }
+        let perceived = environment_checked("CSHARP_MOON", moon.check())?;
         let staged = self.staged_mut()?;
         staged.state.moons[slot] = Some(request);
         StagedMoon::stage(
@@ -1249,6 +1254,7 @@ impl RuntimeCameraViewBridge {
                 texture: request.texture,
             },
         );
+        self.warn_drawn("CSHARP_MOON", perceived);
         Ok(())
     }
 
@@ -1266,23 +1272,48 @@ impl RuntimeCameraViewBridge {
             request.orientation.z,
             request.orientation.w,
         ];
-        let unit = 0.0..=1.0;
-        let valid = [x, y, z, w].iter().all(|value| value.is_finite())
-            && x * x + y * y + z * z + w * w > 0.0
-            && request.limiting_magnitude.is_finite()
-            && request.limiting_magnitude.abs() <= render_model::MAX_STAR_MAGNITUDE
-            && (0.0..=render_model::StarsDescriptor::MAX_BRIGHTNESS).contains(&request.brightness)
-            && unit.contains(&request.band_strength)
-            && unit.contains(&request.twinkle);
-        if !valid {
+        // The stars are drawn into the sky's light capture (Rgba16Float),
+        // which the probe bake and the ray-traced light cache keep: values
+        // that are not finite, an orientation without length (a NaN
+        // rotation), and a brightness past `MAX_BRIGHTNESS` or a band
+        // strength or twinkle past 1 that multiply it (a bright star
+        // overflows the capture to infinity) are refused. A limiting
+        // magnitude past 30 either side of 0 and negative values are drawn
+        // as given.
+        let finite = [
+            x,
+            y,
+            z,
+            w,
+            request.limiting_magnitude,
+            request.brightness,
+            request.band_strength,
+            request.twinkle,
+        ]
+        .iter()
+        .all(|value| value.is_finite());
+        if !finite
+            || x * x + y * y + z * z + w * w == 0.0
+            || request.brightness > render_model::StarsDescriptor::MAX_BRIGHTNESS
+            || request.band_strength > 1.0
+            || request.twinkle > 1.0
+        {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_STARS",
-                "a star field needs a finite orientation with some length, a limiting magnitude within -30 to 30, a brightness within 0 to 1000, and a band strength and twinkle within 0 to 1",
+                "a star field needs a finite orientation with some length, a finite limiting magnitude, a finite brightness of at most 1000, and a finite band strength and twinkle of at most 1",
             ));
         }
+        let in_range = request.limiting_magnitude.abs() <= render_model::MAX_STAR_MAGNITUDE
+            && request.brightness >= 0.0
+            && request.band_strength >= 0.0
+            && request.twinkle >= 0.0;
         let staged = self.staged_mut()?;
         staged.stars = Some(Some(request));
         staged.state.stars = Some(request);
+        self.warn_drawn(
+            "CSHARP_STARS",
+            (!in_range).then_some("a star field's limiting magnitude is outside -30 to 30, or its brightness, band strength or twinkle negative"),
+        );
         Ok(())
     }
 
@@ -1292,12 +1323,7 @@ impl RuntimeCameraViewBridge {
             strength: request.strength,
             gust: request.gust.clamp(0.0, 1.0),
         };
-        if !wind.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_WIND",
-                "wind direction must be finite with some length, strength finite and non-negative and gust finite",
-            ));
-        }
+        environment_checked("CSHARP_WIND", wind.check())?;
         self.staged_mut()?.wind = Some((request.strength > 0.0).then_some(wind));
         Ok(())
     }
@@ -1320,15 +1346,11 @@ impl RuntimeCameraViewBridge {
             edge_sharpness: request.edge_sharpness,
             detail_erosion: request.detail_erosion,
         };
-        if !clouds.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_CLOUDS",
-                "clouds need a finite coverage and drift, an altitude and scale above 0, and a non-negative thickness, colour, twilight, cell size, edge sharpness and detail erosion, all finite",
-            ));
-        }
+        let perceived = environment_checked("CSHARP_CLOUDS", clouds.check())?;
         // Coverage 0 draws no layer, but its altitude, scale, drift, kind and
         // twilight still shape the cloud regions under it.
         self.staged_mut()?.clouds = Some(Some(clouds));
+        self.warn_drawn("CSHARP_CLOUDS", perceived);
         Ok(())
     }
 
@@ -1341,12 +1363,7 @@ impl RuntimeCameraViewBridge {
             puddles: request.puddles.clamp(0.0, 1.0),
             frozen: request.frozen.clamp(0.0, 1.0),
         };
-        if !wetness.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_WETNESS",
-                "wetness, puddles and frozen must each be finite",
-            ));
-        }
+        environment_checked("CSHARP_WETNESS", wetness.check())?;
         let wetness = (wetness.wetness > 0.0).then_some(wetness);
         let staged = self.staged_mut()?;
         staged.state.wetness = wetness;
@@ -1377,22 +1394,31 @@ impl RuntimeCameraViewBridge {
             color: if color == [0.0; 3] { SNOW_WHITE } else { color },
             texels_per_metre: request.texels_per_metre,
         };
-        if !snow.amount.is_finite()
-            || !snow
-                .color
-                .iter()
-                .chain([&snow.texels_per_metre])
-                .all(|value| value.is_finite() && *value >= 0.0)
+        // Snow reaches only each frame's world pass, but the retained
+        // description keeps it: a value that is not finite is refused. An
+        // amount at or below 0 is no snow, texels at or below 0 a smooth
+        // edge, and a negative colour is drawn as given.
+        if !snow
+            .color
+            .iter()
+            .chain([&snow.amount, &snow.texels_per_metre])
+            .all(|value| value.is_finite())
         {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_SNOW",
-                "the snow's amount must be finite, and its colour and texels per metre finite and not negative",
+                "snow values must be finite",
             ));
         }
+        let perceived = snow
+            .color
+            .iter()
+            .any(|value| *value < 0.0)
+            .then_some("the snow's colour is negative");
         let snow = (snow.amount > 0.0).then_some(snow);
         let staged = self.staged_mut()?;
         staged.state.snow = snow;
         staged.snow = Some(snow);
+        self.warn_drawn("CSHARP_SNOW", snow.and(perceived));
         Ok(())
     }
 
@@ -1493,15 +1519,11 @@ impl RuntimeCameraViewBridge {
             kind: cloud_kind(request.kind),
             thickness: request.thickness,
         };
-        if !region.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_CLOUD_REGION",
-                "a cloud region needs a finite centre, drift, coverage and darkness, a finite radius above 0 and a finite non-negative thickness",
-            ));
-        }
+        let perceived = environment_checked("CSHARP_CLOUD_REGION", region.check())?;
         self.staged_mut()?
             .cloud_regions
             .push((request.id, Some(region)));
+        self.warn_drawn("CSHARP_CLOUD_REGION", perceived);
         Ok(())
     }
 
@@ -1517,7 +1539,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeVolumetricFogRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let fog = render_model::VolumetricFogDescriptor {
+        let mut fog = render_model::VolumetricFogDescriptor {
             density: request.density,
             albedo: [request.albedo.x, request.albedo.y, request.albedo.z],
             anisotropy: request.anisotropy,
@@ -1526,13 +1548,12 @@ impl RuntimeCameraViewBridge {
             distance: request.distance,
             ambient: request.ambient,
         };
-        if !fog.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_VOLUMETRIC_FOG",
-                "volumetric fog needs finite values: non-negative density, albedo, falloff height and ambient, anisotropy within -0.9 to 0.9 and a distance above 0",
-            ));
-        }
+        let perceived = environment_checked("CSHARP_VOLUMETRIC_FOG", fog.check())?;
+        // Past ±1 the Henyey–Greenstein phase is negative, and its square
+        // overflows for a huge anisotropy.
+        fog.anisotropy = fog.anisotropy.clamp(-1.0, 1.0);
         self.staged_mut()?.volumetric_fog = Some(fog);
+        self.warn_drawn("CSHARP_VOLUMETRIC_FOG", perceived);
         Ok(())
     }
 
@@ -1557,15 +1578,11 @@ impl RuntimeCameraViewBridge {
             noise_strength: request.noise_strength.clamp(0.0, 1.0),
             noise_velocity: vec3(request.noise_velocity),
         };
-        if !volume.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_FOG_VOLUME",
-                "a fog volume needs finite values: half extents above 0, and a non-negative density, albedo, emission and noise scale",
-            ));
-        }
+        let perceived = environment_checked("CSHARP_FOG_VOLUME", volume.check())?;
         self.staged_mut()?
             .fog_volumes
             .push((request.id, Some(volume)));
+        self.warn_drawn("CSHARP_FOG_VOLUME", perceived);
         Ok(())
     }
 
@@ -1599,26 +1616,31 @@ impl RuntimeCameraViewBridge {
         ];
         let center = vec3(request.center);
         let size = vec3(request.size);
-        let finite = center
+        // A value that is not finite is refused: the retained description
+        // keeps it, and a decal's fade times follow its life. The rest
+        // reaches only each frame's world pass: a size that is not above 0
+        // and a negative emission are drawn as given, and a life or fade that
+        // is not above 0 is a decal that stays or the shortest fade.
+        let emission = vec3(request.emission);
+        let finite = rotation
             .iter()
-            .chain(&rotation)
             .chain(&uv_rect)
             .chain(&color)
-            .chain([&request.roughness, &request.normal_strength])
+            .chain(&center)
+            .chain(&size)
+            .chain(&emission)
+            .chain([
+                &request.roughness,
+                &request.normal_strength,
+                &request.life_seconds,
+                &request.fade_seconds,
+            ])
             .all(|value| value.is_finite());
-        let emission = vec3(request.emission);
-        let times = [request.life_seconds, request.fade_seconds];
-        if !finite
-            || !size.iter().all(|value| value.is_finite() && *value > 0.0)
-            || !emission
-                .iter()
-                .all(|value| value.is_finite() && *value >= 0.0)
-            || !times.iter().all(|value| value.is_finite() && *value >= 0.0)
-        {
-            return Err(refused(
-                "a decal needs finite values: a size above 0 along each axis, an emission of 0 or more, and a life and fade of 0 or more seconds",
-            ));
+        if !finite {
+            return Err(refused("a decal's values must be finite"));
         }
+        let in_range =
+            size.iter().all(|value| *value > 0.0) && emission.iter().all(|value| *value >= 0.0);
         let staged = self.staged_mut()?;
         if !staged.state.decals.contains_key(&request.id)
             && staged.state.decals.len() >= render_model::DecalDescriptor::MAX_DECALS
@@ -1657,6 +1679,10 @@ impl RuntimeCameraViewBridge {
                 fade: f64::from(request.fade_seconds),
             }),
         ));
+        self.warn_drawn(
+            "CSHARP_DECAL",
+            (!in_range).then_some("a decal's size is not above 0, or its emission negative"),
+        );
         Ok(())
     }
 
@@ -1727,15 +1753,11 @@ impl RuntimeCameraViewBridge {
             current: vec3(request.current),
             settle_seconds: request.settle_seconds,
         };
-        if !region.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_FOG_REGION",
-                "a fog region needs finite values: half extents, cell size and settle seconds above 0, a non-negative density, albedo, emission and noise scale, and at most 128 cells along an axis and 131072 in all",
-            ));
-        }
+        let perceived = environment_checked("CSHARP_FOG_REGION", region.check())?;
         self.staged_mut()?
             .fog_regions
             .push((request.id, Some(region)));
+        self.warn_drawn("CSHARP_FOG_REGION", perceived);
         Ok(())
     }
 
@@ -1759,12 +1781,7 @@ impl RuntimeCameraViewBridge {
             push: request.push.clamp(0.0, 1.0),
             clear: request.clear.clamp(0.0, 1.0),
         };
-        if !stirrer.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_FOG_STIRRER",
-                "a fog stirrer needs a finite position and velocity and a radius above 0",
-            ));
-        }
+        environment_checked("CSHARP_FOG_STIRRER", stirrer.check())?;
         self.staged_mut()?
             .fog_stirrers
             .push((request.id, Some(stirrer)));
@@ -1795,13 +1812,14 @@ impl RuntimeCameraViewBridge {
                 .iter()
                 .all(|value| value.is_finite())
         });
-        if !finite {
+        let effect = (request.shader.value != 0).then_some(request);
+        // The retained description keeps an effect's parameters.
+        if effect.is_some() && !finite {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_IMAGE_EFFECT",
-                "an image effect's parameters must be finite",
+                "image effect parameters must be finite",
             ));
         }
-        let effect = (request.shader.value != 0).then_some(request);
         let staged = self.staged_mut()?;
         staged.image_effect = Some(effect);
         staged.state.image_effect = effect;
@@ -1832,13 +1850,10 @@ impl RuntimeCameraViewBridge {
             height: request.height,
             pixel_size: request.pixel_size,
         };
-        if !precipitation.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_PRECIPITATION",
-                "precipitation needs at most 200000 drops and finite values: a size above 0, a non-negative streak time and pixel size, colour with alpha within 0 to 1, and a radius and height of at least 1 m",
-            ));
-        }
-        self.staged_mut()?.precipitation = Some((request.drops > 0).then_some(precipitation));
+        let perceived = environment_checked("CSHARP_PRECIPITATION", precipitation.check())?;
+        let precipitation = (request.drops > 0).then_some(precipitation);
+        self.staged_mut()?.precipitation = Some(precipitation);
+        self.warn_drawn("CSHARP_PRECIPITATION", precipitation.and(perceived));
         Ok(())
     }
 
@@ -1857,13 +1872,13 @@ impl RuntimeCameraViewBridge {
             },
         };
         let off = descriptor.extent.iter().all(|value| *value == 0.0);
-        if !off && !descriptor.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_INDIRECT_LIGHT",
-                "indirect light needs a finite centre and extent, a spacing from 0.5 to 8 m, 1 to 4 bounces and at most 262,144 probes",
-            ));
-        }
+        let perceived = if off {
+            None
+        } else {
+            environment_checked("CSHARP_INDIRECT_LIGHT", descriptor.check())?
+        };
         self.staged_mut()?.indirect_light = Some((!off).then_some(descriptor));
+        self.warn_drawn("CSHARP_INDIRECT_LIGHT", perceived);
         Ok(())
     }
 
@@ -1874,12 +1889,7 @@ impl RuntimeCameraViewBridge {
         let sky_light = SkyLightDescriptor {
             intensity: request.intensity,
         };
-        if !sky_light.valid() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_SKY_LIGHT",
-                "sky light intensity must be finite and non-negative",
-            ));
-        }
+        environment_checked("CSHARP_SKY_LIGHT", sky_light.check())?;
         self.staged_mut()?.sky_light = Some((request.intensity > 0.0).then_some(sky_light));
         Ok(())
     }
@@ -3826,6 +3836,159 @@ mod tests {
         &bridge.staged.as_ref().expect("inside a call").state
     }
 
+    /// Environment values that reach only one frame, or that the renderer
+    /// draws past their documented range without breaking, are staged as
+    /// given (the fog anisotropy clamped to -1..=1) and warned of once per
+    /// code; a value that is not finite, what a history would divide by,
+    /// or a count past its storage, is refused and warns of nothing.
+    #[test]
+    fn environment_values_past_their_ranges_are_staged_and_warned_of_once_per_code() {
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
+        let mut bridge = RuntimeCameraViewBridge::new();
+        bridge.bind_diagnostics_sink(sink.clone());
+        bridge.begin_call();
+        let codes = |sink: &runtime_diagnostics::RuntimeDiagnosticsSink| {
+            sink.snapshot()
+                .events
+                .iter()
+                .map(|event| event.code().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let vec2 = |x, y| NativeVec2 { x, y };
+        let vec3 = |x, y, z| NativeVec3 { x, y, z };
+        let background = |r, a| NativeSetBackgroundColorRequest {
+            color: NativeColor {
+                r,
+                g: 0.2,
+                b: 0.3,
+                a,
+            },
+        };
+        let fog = |anisotropy, distance| NativeVolumetricFogRequest {
+            density: 0.01,
+            albedo: vec3(1.0, 1.0, 1.0),
+            anisotropy,
+            base_height: 0.0,
+            falloff_height: 0.0,
+            distance,
+            ambient: 1.0,
+        };
+        let cloud_region = |radius| NativeCloudRegionRequest {
+            id: 1,
+            center: vec2(0.0, 0.0),
+            radius,
+            coverage: 0.8,
+            darkness: 0.5,
+            drift: vec2(0.0, 0.0),
+            kind: NativeCloudKind::Cumulonimbus,
+            thickness: 0.0,
+        };
+        let fog_region = |half_x, cell_size| NativeFogRegionRequest {
+            id: 2,
+            center: vec3(0.0, 0.0, 0.0),
+            half_extents: vec3(half_x, 2.0, 2.0),
+            yaw_degrees: 0.0,
+            cell_size,
+            density: 0.5,
+            albedo: vec3(1.0, 1.0, 1.0),
+            emission: vec3(0.0, 0.0, 0.0),
+            edge: 0.2,
+            noise_scale: 0.0,
+            noise_strength: 0.0,
+            current: vec3(0.0, 0.0, 0.0),
+            settle_seconds: 2.0,
+        };
+        let decal = NativeDecalRequest {
+            id: 3,
+            center: vec3(0.0, 0.0, 0.0),
+            rotation: NativeQuat::default(),
+            size: vec3(0.0, 1.0, 1.0),
+            region: NativeVec4::default(),
+            color: NativeColor {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            },
+            roughness: 0.0,
+            normal_strength: 0.0,
+            emission: vec3(-1.0, 0.0, 0.0),
+            angle_falloff: false,
+            on_vegetation: false,
+            on_animated_meshes: false,
+            life_seconds: 0.0,
+            fade_seconds: -1.0,
+        };
+
+        // Refused: a non-finite clear colour (the sky's light keeps it), a
+        // zero fog distance (the history divides by it), a zero cloud region
+        // radius (its fade is 0/0), a zero half extent (the region's flow
+        // divides by it) and more cells along an axis than the region holds.
+        assert!(bridge
+            .set_background_color(background(f32::NAN, 1.0))
+            .is_err());
+        assert!(bridge.set_volumetric_fog(fog(0.5, 0.0)).is_err());
+        assert!(bridge.set_cloud_region(cloud_region(0.0)).is_err());
+        assert!(bridge.set_fog_region(fog_region(0.0, 0.5)).is_err());
+        assert!(bridge.set_fog_region(fog_region(100.0, 0.5)).is_err());
+        // Values that are not finite are refused everywhere: the retained
+        // description keeps them. So is a half extent whose double is not.
+        assert!(bridge.set_volumetric_fog(fog(f32::INFINITY, 50.0)).is_err());
+        assert!(bridge.set_fog_region(fog_region(4.0, f32::NAN)).is_err());
+        assert!(bridge.set_fog_region(fog_region(-2e38, 0.5)).is_err());
+        assert!(bridge
+            .set_decal(NativeDecalRequest {
+                life_seconds: f32::INFINITY,
+                ..decal
+            })
+            .is_err());
+        assert!(codes(&sink).is_empty(), "a refusal warns of nothing");
+
+        bridge
+            .set_background_color(background(-1.0, 0.5))
+            .expect("a negative, translucent clear colour is drawn as given");
+        bridge
+            .set_volumetric_fog(fog(1.5, -50.0))
+            .expect("an anisotropy past 1 is drawn clamped");
+        let staged = |bridge: &RuntimeCameraViewBridge| {
+            bridge
+                .staged
+                .as_ref()
+                .expect("inside a call")
+                .volumetric_fog
+        };
+        assert_eq!(staged(&bridge).map(|fog| fog.anisotropy), Some(1.0));
+        bridge
+            .set_volumetric_fog(fog(-1e20, 50.0))
+            .expect("one past -1 too");
+        bridge
+            .set_cloud_region(cloud_region(-300.0))
+            .expect("a negative radius inverts the fade");
+        bridge
+            .set_fog_region(fog_region(-4.0, -1.0))
+            .expect("negative half extents and cell size are drawn as given");
+        bridge
+            .set_decal(decal)
+            .expect("a flat decal with a negative emission is placed");
+        bridge
+            .set_decal(NativeDecalRequest { id: 4, ..decal })
+            .expect("warned once");
+        let call = bridge.take_staged_call().expect("inside a call");
+        assert_eq!(call.volumetric_fog.map(|fog| fog.anisotropy), Some(-1.0));
+        assert_eq!(call.decals.len(), 2);
+        assert_eq!(
+            codes(&sink),
+            [
+                "CSHARP_BACKGROUND_COLOR",
+                "CSHARP_VOLUMETRIC_FOG",
+                "CSHARP_CLOUD_REGION",
+                "CSHARP_FOG_REGION",
+                "CSHARP_DECAL",
+            ]
+        );
+    }
+
     /// Where the composition's identifiers live: a patch keeps them, a
     /// rebuild makes new ones.
     fn identifier_addresses(composition: &RetainedComposition) -> Vec<*const u8> {
@@ -4781,7 +4944,10 @@ mod viewmodel_field_of_view {
 
     #[test]
     fn an_indirect_light_request_is_staged_whole_and_a_zero_extent_turns_it_off() {
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
         let mut bridge = RuntimeCameraViewBridge::new();
+        bridge.bind_diagnostics_sink(sink.clone());
         let request = NativeIndirectLightRequest {
             center: NativeVec3 {
                 x: 1.0,
@@ -4815,13 +4981,37 @@ mod viewmodel_field_of_view {
         bridge.commit(call);
 
         bridge.begin_call();
+        for spacing in [0.0, -1.0, f32::NAN] {
+            let refused = bridge
+                .set_indirect_light(NativeIndirectLightRequest { spacing, ..request })
+                .expect_err("the probe lattice divides by the spacing");
+            assert_eq!(refused.code(), "CSHARP_INDIRECT_LIGHT");
+        }
         let refused = bridge
             .set_indirect_light(NativeIndirectLightRequest {
-                spacing: 0.1,
+                bounces: 5,
                 ..request
             })
-            .expect_err("a spacing under half a metre is refused");
+            .expect_err("each bounce is a bake pass over every brick");
         assert_eq!(refused.code(), "CSHARP_INDIRECT_LIGHT");
+        assert!(
+            sink.snapshot().events.is_empty(),
+            "a refusal warns of nothing"
+        );
+        bridge
+            .set_indirect_light(NativeIndirectLightRequest {
+                spacing: 0.25,
+                bounces: 0,
+                ..request
+            })
+            .expect("a spacing under half a metre is drawn as given");
+        let codes = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(codes, ["CSHARP_INDIRECT_LIGHT"]);
         let refused = bridge
             .set_indirect_light(NativeIndirectLightRequest {
                 spacing: 0.5,

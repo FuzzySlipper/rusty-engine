@@ -34,10 +34,11 @@ pub(crate) struct VideoOptions {
 
 impl VideoOptions {
     /// The choices stored under `persistence_root`, or none; a store that
-    /// cannot be read, or holds a choice that is not a valid renderer
-    /// setting, is reported and ignored, so a damaged file never stops a game from
-    /// starting. The renderer takes the choices as they come from here and
-    /// from `answer`, without checking them again.
+    /// cannot be read as choices is reported and ignored, so a damaged file
+    /// never stops a game from starting. The renderer takes the choices as
+    /// they come from here and from `answer`, without checking them again:
+    /// the Engine wrote the store, and the renderer draws a render scale
+    /// clamped to its range.
     pub(crate) fn open(persistence_root: Option<&Path>, streamed: bool) -> Self {
         let file = persistence_root.map(|root| root.join(VIDEO_OPTIONS_FILE));
         let choices = file
@@ -78,10 +79,6 @@ impl VideoOptions {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut next = *choices;
             apply_change(&mut next, &change)?;
-            let readout = driver.settings_readout();
-            if !next.apply(readout.product).valid() {
-                return Err("those choices together are not a valid renderer setting".to_owned());
-            }
             if let Some(file) = &self.file {
                 write_store(file, &next)?;
             }
@@ -271,14 +268,6 @@ fn read_store(path: &Path) -> Result<Option<RendererSettingsOverrides>, String> 
     }
     let choices: RendererSettingsOverrides = serde_json::from_value(value["choices"].clone())
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    // Each choice replaces its whole setting, so over any valid request the
-    // choices are valid exactly when they are over the default one.
-    if !choices.apply(RendererSettingsDescriptor::DEFAULT).valid() {
-        return Err(format!(
-            "{}: a choice is not a valid renderer setting",
-            path.display()
-        ));
-    }
     Ok(Some(choices))
 }
 
@@ -363,21 +352,16 @@ mod tests {
         assert!(read_store(&path).is_err());
         assert!(VideoOptions::open(Some(&root), false).choices().is_empty());
         assert_eq!(read_store(&root.join("absent.json")).unwrap(), None);
-        // A number past f32 reads as infinity: the store is refused whole.
-        for choices in [
-            "{\"renderScale\":1e39}",
-            "{\"renderScale\":0.25,\"vsync\":false}",
-            "{\"ambientOcclusionStrength\":-1e39}",
-            "{\"ambientOcclusionRadius\":0}",
-        ] {
-            fs::write(&path, format!("{{\"version\":1,\"choices\":{choices}}}")).unwrap();
-            let error = read_store(&path).unwrap_err();
-            assert!(
-                error.contains("not a valid renderer setting"),
-                "{choices}: {error}"
-            );
-            assert!(VideoOptions::open(Some(&root), false).choices().is_empty());
-        }
+        // The Engine wrote the store, so its numbers are read as they are:
+        // the renderer draws a render scale clamped to its range.
+        fs::write(
+            &path,
+            "{\"version\":1,\"choices\":{\"renderScale\":0.25,\"vsync\":false}}",
+        )
+        .unwrap();
+        let read = read_store(&path).unwrap().unwrap();
+        assert_eq!(read.render_scale, Some(0.25));
+        assert_eq!(read.vsync, Some(false));
         // A sample count antialiasing does not name is refused as it reads.
         fs::write(&path, "{\"version\":1,\"choices\":{\"antialiasing\":3}}").unwrap();
         assert!(read_store(&path).unwrap_err().contains("antialiasing 3"));

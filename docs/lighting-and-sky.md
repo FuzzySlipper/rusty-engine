@@ -445,9 +445,11 @@ than 17 sampled textures per shader stage), `NoRayQueries` (a ray-traced setting
 queries, or not on Vulkan), `NeedsDlss` (global illumination without `Dlss`
 antialiasing), and for DLSS `NotBuilt`, `UnsupportedAdapter` and
 `InitializationFailed` ([DLSS](#dlss)). A refused
-setting is not an error: `Set` accepts any finite, non-negative strength, positive
-radius and render scale from 0.33 to 1, and refuses only values outside
-those ranges.
+setting is not an error. `Set` refuses a strength, radius or render scale
+that is not finite (`CSHARP_RENDERER_SETTINGS`) and takes the rest as
+given: a strength at or under 0 turns the occlusion off, a render scale
+outside 0.33 to 1 draws clamped to that range and a radius at or under 0
+is drawn as given, the last two warned of once with the same code.
 `engine.renderer` reports the same under `settings`
 ([renderer statistics](performance.md#renderer-statistics)). The
 `csharp-lighting-sky` fixture's `lighting.settings`, `lighting.antialiasing`,
@@ -640,8 +642,9 @@ them, and a choice the player forgets returns to the game's value. `Read()`
 reports `Requested` with the player's choices in it. The choices are kept for
 the install in `engine-video-options.json` under the persistence root, read
 at startup; a game run without a persistence root keeps them for the session
-only, and a damaged file, or one holding a choice that is not a valid
-renderer setting, is reported and ignored.
+only, and a damaged file, or one holding a choice the options do not name,
+is reported and ignored. A number outside its option's range is chosen as
+given; the renderer draws the render scale clamped to its range.
 
 | Option | Group | Values |
 | --- | --- | --- |
@@ -2025,8 +2028,9 @@ engine.CameraView.RemoveFogVolume(new(1));
 - **The medium.** `SetVolumetricFog` fills the air: `Density` (extinction
   per metre at `BaseHeight`; 0 fills none, so only fog volumes
   draw) thinning by e every `FalloffHeight` metres up (0: one density
-  everywhere); `Albedo` the colour it scatters; `Anisotropy` (-0.9 to 0.9)
-  scatters forward when positive, so fog glows looking toward a light;
+  everywhere); `Albedo` the colour it scatters; `Anisotropy` (-1 to 1,
+  drawn clamped to it) scatters forward when positive, so fog glows
+  looking toward a light;
   `Distance` (above 0, in metres; 96 by default) how far the fog grid
   reaches; `Ambient` how much ambient and sky light it scatters.
 - **Fog volumes.** `SetFogVolume` places or replaces a box or ellipsoid by
@@ -2095,9 +2099,9 @@ engine.CameraView.RemoveFogRegion(new(1));
 - **A region** (`SetFogRegion`, at most 8, by `Id`): `Density` at rest,
   `Albedo`, `Emission`, `Edge` and the noise as a fog volume's, turned
   `YawDegrees` about the vertical. `CellSize` (above 0) sets its cells: at
-  most 128 along an axis and 131,072 in all, or the call is refused; all
-  regions together hold at most 262,144, and a region that would go past
-  that, in id order, is not drawn. `Current` (metres per second) is the
+  most 128 along an axis, or the call is refused, and 131,072 in all, or
+  it is warned of; all regions together hold at most 262,144, and a region
+  that would go past that, in id order, is not drawn. `Current` (metres per second) is the
   flow at rest: it carries the noise as a fog volume's `NoiseVelocity`
   does. Over `SettleSeconds` (above 0; about two thirds gone after that
   long) a disturbance settles: density refills to 1 and the flow returns

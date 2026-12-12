@@ -37,6 +37,7 @@ pub(crate) struct RuntimeRendererSettingsBridge {
     /// the next call so the borrowed result stays valid.
     catalogue: DescribedCatalogue,
     operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
+    warnings: crate::diagnostics::RequestWarnings,
 }
 
 #[derive(Default)]
@@ -86,7 +87,15 @@ impl RuntimeRendererSettingsBridge {
             },
             catalogue: DescribedCatalogue::default(),
             operation_diagnostics: Default::default(),
+            warnings: Default::default(),
         }
+    }
+
+    pub(crate) fn bind_diagnostics_sink(
+        &mut self,
+        sink: runtime_diagnostics::RuntimeDiagnosticsSink,
+    ) {
+        self.warnings.bind(sink);
     }
 
     /// The catalogue with this product's values (`RendererSettings.Describe`).
@@ -203,10 +212,15 @@ impl RuntimeRendererSettingsBridge {
         request: NativeRendererSettingsRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let settings = renderer_settings_descriptor(&request);
-        if !settings.valid() {
+        // The retained description keeps them.
+        let occlusion = settings.ambient_occlusion;
+        if ![occlusion.strength, occlusion.radius, settings.render_scale]
+            .iter()
+            .all(|value| value.is_finite())
+        {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_RENDERER_SETTINGS",
-                "ambient occlusion strength must be finite and at least 0, its radius finite and above 0, and the render scale from 0.33 to 1",
+                "ambient occlusion strength and radius and the render scale must be finite",
             ));
         }
         let staged = self.staged.as_mut().ok_or_else(|| {
@@ -216,6 +230,16 @@ impl RuntimeRendererSettingsBridge {
             )
         })?;
         staged.settings = Some(settings);
+        // Requests are trusted: the renderer draws a render scale outside
+        // 0.33 to 1 clamped to it, and an occlusion radius as given.
+        if !settings.valid() {
+            self.warnings.warn("CSHARP_RENDERER_SETTINGS", || {
+                format!(
+                    "the ambient occlusion radius {} is not above 0, or the render scale {} is outside 0.33 to 1 and is drawn clamped to it",
+                    settings.ambient_occlusion.radius, settings.render_scale
+                )
+            });
+        }
         Ok(())
     }
 }

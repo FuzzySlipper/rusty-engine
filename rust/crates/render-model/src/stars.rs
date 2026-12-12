@@ -107,23 +107,6 @@ pub struct StarsDescriptor {
 impl StarsDescriptor {
     /// The largest brightness a product may set.
     pub const MAX_BRIGHTNESS: f32 = 1000.0;
-
-    /// A catalogue named, a finite orientation with some length, a finite
-    /// limiting magnitude within `±MAX_STAR_MAGNITUDE`, a brightness within
-    /// `0..=MAX_BRIGHTNESS`, and a band strength and twinkle within `0..=1`.
-    pub fn valid(&self) -> bool {
-        let unit = 0.0..=1.0;
-        let length_squared: f32 = self.orientation.iter().map(|value| value * value).sum();
-        !self.catalogue.is_empty()
-            && self.band.as_ref().is_none_or(|band| !band.is_empty())
-            && self.orientation.iter().all(|value| value.is_finite())
-            && length_squared > 0.0
-            && self.limiting_magnitude.is_finite()
-            && self.limiting_magnitude.abs() <= MAX_STAR_MAGNITUDE
-            && (0.0..=Self::MAX_BRIGHTNESS).contains(&self.brightness)
-            && unit.contains(&self.band_strength)
-            && unit.contains(&self.twinkle)
-    }
 }
 
 #[cfg(test)]
