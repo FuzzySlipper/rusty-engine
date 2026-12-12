@@ -20,6 +20,20 @@ pub struct RigNode {
     pub rest: Trs,
 }
 
+/// The JSON document and BIN chunk of a binary GLB, not validated (admitted
+/// content is trusted). Animated meshes and clip packs reach a host only as
+/// GLBs, declared by the API that admitted them, so the body is read as the
+/// binary container and never tried as JSON glTF; a body that is not one is
+/// the binary parser's error.
+pub fn decode_glb(bytes: &[u8]) -> Result<gltf::Gltf, String> {
+    let glb = gltf::binary::Glb::from_slice(bytes).map_err(|error| format!("glb: {error}"))?;
+    let root = gltf::json::Root::from_slice(&glb.json).map_err(|error| format!("glb: {error}"))?;
+    Ok(gltf::Gltf {
+        document: gltf::Document::from_json_without_validation(root),
+        blob: glb.bin.map(std::borrow::Cow::into_owned),
+    })
+}
+
 /// A document's nodes with their rest transforms and parents, and the order
 /// that visits parents before children (the default scene's nodes only).
 pub fn decode_nodes(document: &gltf::Document) -> Result<(Vec<RigNode>, Vec<usize>), String> {
@@ -198,8 +212,7 @@ impl Rig {
     }
 
     fn decode_trusted(bytes: &[u8]) -> Result<Self, String> {
-        let gltf = gltf::Gltf::from_slice_without_validation(bytes)
-            .map_err(|error| format!("glb: {error}"))?;
+        let gltf = decode_glb(bytes)?;
         let blob = gltf.blob.as_deref();
         let data = |buffer: gltf::Buffer<'_>| match buffer.source() {
             gltf::buffer::Source::Bin => blob,
@@ -573,6 +586,17 @@ pub fn posed_joints(rig: &[Option<usize>], pose: &[Mat4], world: Mat4) -> Vec<Po
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body is read as the GLB the API declared, never tried as JSON glTF:
+    /// a JSON document is the binary parser's error.
+    #[test]
+    fn a_json_body_is_not_read_as_gltf() {
+        let json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"root"}]}"#;
+        let error = Rig::decode(json)
+            .map(|_| ())
+            .expect_err("JSON is not a GLB");
+        assert!(error.starts_with("glb: "), "{error}");
+    }
 
     /// A one-node GLB whose clip has a good translation channel, a rotation
     /// channel with fewer values than its keys and, with `empty_keys`, a scale

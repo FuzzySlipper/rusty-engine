@@ -292,8 +292,7 @@ pub(crate) fn decode(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String>
 }
 
 fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
-    let gltf = gltf::Gltf::from_slice_without_validation(bytes)
-        .map_err(|error| format!("glb: {error}"))?;
+    let gltf = animation_pose::decode_glb(bytes)?;
     let blob = gltf.blob.as_deref();
     let data = |buffer: gltf::Buffer<'_>| match buffer.source() {
         gltf::buffer::Source::Bin => blob,
