@@ -666,7 +666,7 @@ impl Effects {
                 descriptor.texel_snap,
                 camera,
                 viewport,
-            ),
+            )?,
             None => {
                 let pixels = (descriptor.size_mode == SpriteSizeMode::Pixel)
                     .then_some([descriptor.scale; 2]);
@@ -2046,7 +2046,8 @@ fn sprite_quad(
 /// each texel is a whole number of the viewport's pixels (where at least
 /// one fits) and the rig's origin, on which its texel grid lies, is on a
 /// pixel corner, so each pixel's centre lies in exactly one texel. It draws
-/// only inside its frame (`effects.wgsl` `shaded_parts_rig`).
+/// only inside its frame (`effects.wgsl` `shaded_parts_rig`). None when the
+/// matrix is not finite: the rig is then not drawn that frame.
 fn rig_viewport_model(
     rectangle: SpriteViewportPlacement,
     frame: [f32; 4],
@@ -2054,7 +2055,7 @@ fn rig_viewport_model(
     texel_snap: f32,
     camera: &CameraMatrices,
     viewport: PixelRect,
-) -> Mat4 {
+) -> Option<Mat4> {
     /// How far below a whole number of pixels per texel a fit still counts
     /// as it: a 381-pixel square over 127 texels is 3, not 2.9999998.
     const WHOLE_PIXELS: f32 = 1e-3;
@@ -2103,12 +2104,17 @@ fn rig_viewport_model(
     let right = (world([origin[0] + scale[0] * frame_width, origin[1]]) - at) / frame_width;
     let up = (world([origin[0], origin[1] + scale[1] * frame_height]) - at) / frame_height;
     let facing = right.cross(up).try_normalize().unwrap_or(Vec3::Z);
-    Mat4::from_cols(
+    let model = Mat4::from_cols(
         right.extend(0.0),
         up.extend(0.0),
         facing.extend(0.0),
         at.extend(1.0),
-    )
+    );
+    // Finite values can still overflow here: a frame with no width (the
+    // fit divides by it), a tiny one, a huge rectangle or minimum, or a
+    // huge texel snap gives an infinite scale or origin, and the matrix a
+    // NaN that would reach the rig's vertices and its draw's sort depth.
+    model.is_finite().then_some(model)
 }
 
 /// `rectangle` at the rect an anchor reports (normalized to the target with a
@@ -3257,6 +3263,69 @@ mod tests {
             assert_eq!(
                 rig.view_seen(&world.to_cols_array_2d(), &rig_camera(&camera)),
                 view
+            );
+        }
+    }
+
+    /// A viewport placement whose finite values overflow the fit gives no
+    /// matrix, so the rig is not drawn that frame, rather than a NaN one.
+    #[test]
+    fn a_placement_that_overflows_its_fit_is_not_drawn() {
+        let camera = camera_matrices(
+            CameraPose {
+                position: Vec3::new(0.0, 1.0, 4.0),
+                orientation: Quat::IDENTITY,
+            },
+            &RendererCameraProjection::Perspective {
+                fov_y_degrees: 50.0,
+                near: 0.1,
+                far: 100.0,
+            },
+            16.0 / 9.0,
+        );
+        let viewport = PixelRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let rectangle = SpriteViewportPlacement {
+            minimum: [0.25, 0.25],
+            size: [0.5, 0.5],
+            alignment: [0.5, 0.5],
+            fit: SpriteViewportFit::Contain,
+        };
+        let model = |rectangle, frame, texel_snap| {
+            rig_viewport_model(rectangle, frame, 1.0, texel_snap, &camera, viewport)
+        };
+        assert!(model(rectangle, [-1.0, -1.0, 1.0, 1.0], 0.0).is_some());
+        assert!(model(rectangle, [-1.0, -1.0, 1.0, 1.0], 0.1).is_some());
+        for (rectangle, frame, texel_snap) in [
+            (rectangle, [0.0, 0.0, 1e-38, 1e-38], 0.0),
+            (rectangle, [-3e38, -1.0, 3e38, 1.0], 0.0),
+            (rectangle, [0.0; 4], 0.0),
+            (
+                SpriteViewportPlacement {
+                    size: [1e36, 1e36],
+                    ..rectangle
+                },
+                [-1.0, -1.0, 1.0, 1.0],
+                0.0,
+            ),
+            (
+                SpriteViewportPlacement {
+                    minimum: [1e36, 0.0],
+                    ..rectangle
+                },
+                [-1.0, -1.0, 1.0, 1.0],
+                0.0,
+            ),
+            (rectangle, [-1.0, -1.0, 1.0, 1.0], 1e38),
+        ] {
+            assert_eq!(
+                model(rectangle, frame, texel_snap),
+                None,
+                "{rectangle:?} {frame:?} snap {texel_snap}"
             );
         }
     }
