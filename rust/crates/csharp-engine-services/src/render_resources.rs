@@ -2417,7 +2417,7 @@ fn import_trusted_glb_closure(
             None => missing.push(content_path),
         }
     }
-    let packed = admit_glb_source(&GlbSourceClosure {
+    let (packed, short_buffers) = admit_glb_source(&GlbSourceClosure {
         root: &root,
         resources: found_uris
             .into_iter()
@@ -2430,6 +2430,16 @@ fn import_trusted_glb_closure(
         uris: ResourceUris::AsWritten,
     })
     .map_err(closure_error)?;
+    for short in short_buffers {
+        warn_on_admission(
+            diagnostics,
+            "CSHARP_ANIMATION_GLB_SHORT_BUFFER",
+            format!(
+                "animated GLB `{root_path}` {}: {}",
+                short.locus, short.message
+            ),
+        );
+    }
     // The packer refused any missing buffer, so what is left are images.
     if !missing.is_empty() {
         warn_on_admission(
@@ -2647,6 +2657,112 @@ pub(crate) mod tests {
         rewritten.extend_from_slice(&json);
         rewritten.extend_from_slice(&source[old_json_end..]);
         rewritten
+    }
+
+    /// `source`, a GLB, with its BIN moved to an external buffer
+    /// `character.bin` beside a 4-byte embedded BIN: the root, and the
+    /// external file's bytes.
+    fn external_bin_glb(source: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let json_end = 20 + u32::from_le_bytes(source[12..16].try_into().unwrap()) as usize;
+        let bin_length =
+            u32::from_le_bytes(source[json_end..json_end + 4].try_into().unwrap()) as usize;
+        let bin = source[json_end + 8..json_end + 8 + bin_length].to_vec();
+        let mut root = with_glb_json(&source[..json_end], |root| {
+            let declared = root["buffers"][0]["byteLength"].clone();
+            root["buffers"] = serde_json::json!([
+                {"byteLength": 4},
+                {"uri": "character.bin", "byteLength": declared},
+            ]);
+            for view in root["bufferViews"].as_array_mut().unwrap() {
+                view["buffer"] = 1.into();
+            }
+        });
+        root.extend_from_slice(&4u32.to_le_bytes());
+        root.extend_from_slice(&0x004e_4942u32.to_le_bytes());
+        root.extend_from_slice(&[0; 4]);
+        let total = root.len() as u32;
+        root[8..12].copy_from_slice(&total.to_le_bytes());
+        (root, bin)
+    }
+
+    /// A companion buffer longer than its declared `byteLength` is packed as
+    /// it is, with nothing to warn of, and draws the same model. One shorter
+    /// is padded with zeros and admitted with one warning; a body that reads
+    /// zeros everywhere (indices, joints, weights, inverse binds, keys)
+    /// decodes and poses without a panic.
+    #[test]
+    fn a_closure_admits_a_longer_buffer_and_pads_a_shorter_one() {
+        let (root, bin) = external_bin_glb(CHARACTER_GLB);
+        let sink =
+            RuntimeDiagnosticsSink::new(runtime_diagnostics::RuntimeDiagnosticsConfig::default())
+                .unwrap();
+        let codes = || {
+            sink.snapshot()
+                .events
+                .iter()
+                .map(|event| event.code().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let admit = |companion: Vec<u8>| {
+            import_animated_glb_closure(
+                &RetainedContent {
+                    path: "actors/character.glb".to_owned(),
+                    identity: Default::default(),
+                    bytes: ContentBytes::from(root.clone()),
+                    transient: true,
+                    files: crate::content::ContentFiles::supplied(BTreeMap::from([(
+                        "actors/character.bin".to_owned(),
+                        ContentBytes::from(companion),
+                    )])),
+                },
+                Some(&sink),
+            )
+            .map(|imported| imported.resource)
+        };
+        let triangles = |bytes: &[u8]| asset_import::glb_model_triangles(bytes, "sha256:0");
+
+        let mut longer = bin.clone();
+        longer.extend_from_slice(b"appended, unread");
+        let packed = admit(longer).expect("a longer buffer is admitted");
+        assert!(codes().is_empty(), "{:?}", codes());
+        assert_eq!(
+            triangles(packed.bytes()).unwrap(),
+            triangles(CHARACTER_GLB).unwrap()
+        );
+
+        // The file ends after the inverse binds: every key and the image
+        // read zeros.
+        const THROUGH_INVERSE_BINDS: usize = 86_592;
+        let short =
+            admit(bin[..THROUGH_INVERSE_BINDS].to_vec()).expect("a shorter buffer is admitted");
+        assert_eq!(codes(), ["CSHARP_ANIMATION_GLB_SHORT_BUFFER"]);
+        short.model_surface().expect("its surface is built");
+
+        // Packed from an empty file, every accessor reads zeros. The import
+        // finds no triangles in that and refuses; the readers of an admitted
+        // body still read it without a panic.
+        let parsed = ParsedGlb::decode(&root).unwrap();
+        let (zeros, warnings) = admit_glb_source(&GlbSourceClosure {
+            root: &parsed,
+            resources: vec![GltfResource {
+                uri: "character.bin".to_owned(),
+                bytes: Cow::Borrowed(&[]),
+            }],
+            uris: ResourceUris::AsWritten,
+        })
+        .unwrap();
+        assert_eq!(warnings.len(), 1);
+        let rig = ::animation_pose::Rig::decode(&zeros).expect("a zero rig decodes");
+        assert!(!rig.clips.is_empty());
+        for (index, clip) in rig.clips.iter().enumerate() {
+            for time in [0.0, clip.duration * 0.5, clip.duration, 1.0] {
+                let locals =
+                    ::animation_pose::sample_locals(&rig, &rig.clips, &[(index, time, 1.0)]);
+                let _ = ::animation_pose::compose(&rig, &locals);
+            }
+        }
+        let _ = rig.rest_joints();
+        assert!(triangles(&zeros).is_err(), "no triangle has an area");
     }
 
     /// A trusted import warns of what it perceives and goes on: an unnamed

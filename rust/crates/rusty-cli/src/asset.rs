@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 /// first step's refusal, or the import's diagnostics.
 pub(crate) fn check_glb(file_name: &str, bytes: Vec<u8>) -> (bool, Vec<ImportDiagnostic>) {
     let admitted = ParsedGlb::parse(&bytes).and_then(|root| {
-        let packed = admit_glb_source(&GlbSourceClosure {
+        let (packed, _) = admit_glb_source(&GlbSourceClosure {
             root: &root,
             resources: Vec::new(),
             uris: ResourceUris::Canonical,

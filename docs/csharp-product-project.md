@@ -448,7 +448,10 @@ one above the content root, draws the renderer's white fallback, with one
 image. So does an image with no `mimeType` and no `.png`, `.jpg` or `.jpeg`
 extension, whose kind nothing declares, with one
 `CSHARP_ANIMATION_GLB_IMAGE_KIND` warning. A missing buffer refuses with
-`CSHARP_ANIMATION_GLB_CLOSURE`. Opening
+`CSHARP_ANIMATION_GLB_CLOSURE`. A buffer file longer than its declared
+`byteLength` is packed as it is. One shorter reads zeros for the rest, with one
+`CSHARP_ANIMATION_GLB_SHORT_BUFFER` warning naming the buffer and both lengths.
+Opening
 an unrelated bundle cannot change resolution. After admission, the Engine resource retains its own payload
 and does not need the source reference or bundle. Appearance keeps imported
 results for the current service lifetime so repeated opens of the same admitted

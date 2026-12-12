@@ -716,6 +716,7 @@ fn an_as_written_glb_closure_leaves_a_missing_or_undeclared_image_and_refuses_a_
         uris: ResourceUris::AsWritten,
     })
     .expect("a missing image is admitted")
+    .0
     .into_owned();
     assert_eq!(
         ParsedGlb::parse(&packed)
@@ -757,6 +758,7 @@ fn an_as_written_glb_closure_leaves_a_missing_or_undeclared_image_and_refuses_a_
         uris: ResourceUris::AsWritten,
     })
     .expect("an undeclared image is admitted")
+    .0
     .into_owned();
     assert_eq!(
         ParsedGlb::parse(&packed)
@@ -788,6 +790,81 @@ fn an_as_written_glb_closure_leaves_a_missing_or_undeclared_image_and_refuses_a_
     })
     .expect_err("a missing buffer refuses");
     assert_eq!(error.code, ImportCode::ExternalResource);
+}
+
+/// Trusted content is packed as its files hold it: a buffer file longer than
+/// its declared `byteLength` is admitted with no warning and its views read
+/// what they read before, and a shorter one is padded with zeros to the
+/// declared length, with one warning, so its views read zeros and never the
+/// next buffer's bytes. The tool's rules still refuse both.
+#[test]
+fn a_trusted_closure_packs_a_longer_buffer_and_pads_a_shorter_one() {
+    let root = test_glb(
+        r#"{
+          "asset":{"version":"2.0"},
+          "buffers":[
+            {"byteLength":4},
+            {"uri":"short.bin","byteLength":8},
+            {"uri":"next.bin","byteLength":8}
+          ],
+          "bufferViews":[
+            {"buffer":1,"byteLength":8},
+            {"buffer":2,"byteLength":8}
+          ]
+        }"#,
+        &[0; 4],
+    );
+    let parsed = ParsedGlb::parse(&root).unwrap();
+    let admit = |uris, short: &'static [u8]| {
+        admit_glb_source(&GlbSourceClosure {
+            root: &parsed,
+            resources: vec![
+                GltfResource {
+                    uri: "short.bin".to_owned(),
+                    bytes: short.into(),
+                },
+                GltfResource {
+                    uri: "next.bin".to_owned(),
+                    bytes: (&[0xff; 8][..]).into(),
+                },
+            ],
+            uris,
+        })
+        .map(|(packed, warnings)| (packed.into_owned(), warnings))
+    };
+    let views = |packed: &[u8]| {
+        let gltf = voxel_convert::decode_glb_document(packed).unwrap();
+        let blob = gltf.blob.unwrap();
+        gltf.document
+            .views()
+            .map(|view| blob[view.offset()..view.offset() + view.length()].to_vec())
+            .collect::<Vec<_>>()
+    };
+
+    let (packed, warnings) = admit(ResourceUris::AsWritten, &[1, 2, 3, 4]).unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].severity, ImportSeverity::Warning);
+    assert_eq!(warnings[0].locus, "source.buffers[1]");
+    assert!(
+        warnings[0].message.contains("byteLength 8") && warnings[0].message.contains("4 bytes"),
+        "{}",
+        warnings[0].message
+    );
+    assert_eq!(
+        views(&packed),
+        [vec![1, 2, 3, 4, 0, 0, 0, 0], vec![0xff; 8]]
+    );
+
+    let longer: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    let (packed, warnings) = admit(ResourceUris::AsWritten, longer).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(views(&packed), [longer[..8].to_vec(), vec![0xff; 8]]);
+
+    for bytes in [&[1, 2, 3, 4][..], longer] {
+        let refused = admit(ResourceUris::Canonical, bytes).unwrap_err();
+        assert_eq!(refused.code, ImportCode::InvalidContainer);
+        assert_eq!(refused.locus, "source.buffers[1].byteLength");
+    }
 }
 
 #[test]
@@ -2369,7 +2446,7 @@ fn admit_glb(root: &[u8], resources: Vec<GltfResource<'_>>) -> Result<Vec<u8>, I
         resources,
         uris: ResourceUris::Canonical,
     })
-    .map(|packed| packed.into_owned())
+    .map(|(packed, _)| packed.into_owned())
 }
 
 fn relative_uris(root: &[u8]) -> Result<Vec<String>, ImportDiagnostic> {

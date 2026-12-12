@@ -873,6 +873,21 @@ where
 mod tests {
     use super::*;
 
+    /// A body whose BIN reads zeros everywhere, as a companion buffer padded
+    /// from an empty file is admitted: zero indices, joints, weights,
+    /// inverse binds, keys and image bytes decode without a panic.
+    #[test]
+    fn a_body_of_zeros_decodes() {
+        let mut zeros = include_bytes!(
+            "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
+        )
+        .to_vec();
+        let json_end = 20 + u32::from_le_bytes(zeros[12..16].try_into().unwrap()) as usize;
+        zeros[json_end + 8..].fill(0);
+        let model = decode(&zeros, true).expect("a body of zeros decodes");
+        assert!(!model.skins.is_empty() && !model.clips.is_empty());
+    }
+
     fn textured_glb(image: &[u8], mime_type: &str) -> Vec<u8> {
         glb_with_texture(image, mime_type, r#"{"source":0}"#)
     }

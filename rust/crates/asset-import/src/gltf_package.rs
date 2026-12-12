@@ -40,7 +40,8 @@ pub enum ResourceUris {
     /// percent-decoded where it decodes, and looked up by its owner. An
     /// image the closure does not hold stays a URI in the packed GLB, so the
     /// renderer draws its fallback; a missing buffer still refuses, as there
-    /// is no geometry to read without it.
+    /// is no geometry to read without it. A buffer's file is packed as it
+    /// is, padded with zeros up to a `byteLength` it falls short of.
     AsWritten,
 }
 
@@ -294,10 +295,11 @@ pub fn admit_gltf_source(source: &GltfSourceClosure) -> Result<PackedGltfSource,
 /// BIN chunk plus any relative buffers/images into one self-contained
 /// GLB for the ordinary renderer resource path. A root that is already
 /// self-contained is returned as it is, borrowed, and its parse serves the
-/// import.
+/// import. The warnings are what [`ResourceUris::AsWritten`] perceived and
+/// went on past: a buffer shorter than its declared `byteLength`.
 pub fn admit_glb_source<'a>(
     source: &GlbSourceClosure<'_, 'a>,
-) -> Result<Cow<'a, [u8]>, ImportDiagnostic> {
+) -> Result<(Cow<'a, [u8]>, Vec<ImportDiagnostic>), ImportDiagnostic> {
     let parsed = &source.root.gltf;
     let uris = source.uris;
     let resources = validate_resources(&source.resources, uris)?;
@@ -315,7 +317,7 @@ pub fn admit_glb_source<'a>(
             .buffers()
             .all(|buffer| matches!(buffer.source(), BufferSource::Bin))
     {
-        return Ok(Cow::Borrowed(source.root.bytes));
+        return Ok((Cow::Borrowed(source.root.bytes), Vec::new()));
     }
 
     let mut root = glb_json_document(source.root.bytes, "source")?;
@@ -337,6 +339,7 @@ pub fn admit_glb_source<'a>(
         )
     })?;
     let mut embedded_seen = false;
+    let mut warnings = Vec::new();
     let mut packed_bin = Vec::new();
     let mut buffer_offsets = Vec::new();
     for buffer in parsed.document.buffers() {
@@ -364,7 +367,8 @@ pub fn admit_glb_source<'a>(
                 uris,
             )?,
         };
-        if matches!(buffer.source(), BufferSource::Uri(_)) && bytes.len() != buffer.length() {
+        let external = matches!(buffer.source(), BufferSource::Uri(_));
+        if external && uris == ResourceUris::Canonical && bytes.len() != buffer.length() {
             return Err(error(
                 ImportCode::InvalidContainer,
                 format!("source.buffers[{}].byteLength", buffer.index()),
@@ -378,6 +382,23 @@ pub fn admit_glb_source<'a>(
         }
         buffer_offsets.push(packed_bin.len());
         packed_bin.extend_from_slice(&bytes);
+        // Trusted content: a longer buffer is packed whole, which changes
+        // nothing a view reads. A shorter one is padded with zeros to its
+        // declared length, so every view still reads inside its own buffer,
+        // never a neighbour's bytes or past the BIN.
+        if external && bytes.len() < buffer.length() {
+            packed_bin.resize(packed_bin.len() + buffer.length() - bytes.len(), 0);
+            warnings.push(ImportDiagnostic::warning(
+                ImportCode::InvalidContainer,
+                format!("source.buffers[{}]", buffer.index()),
+                format!(
+                    "declares byteLength {} but its file holds {} bytes; the rest reads as zeros",
+                    buffer.length(),
+                    bytes.len()
+                ),
+                "write the whole buffer, or its byteLength",
+            ));
+        }
     }
     if !embedded_seen {
         return Err(error(
@@ -405,7 +426,7 @@ pub fn admit_glb_source<'a>(
             "repair the source document",
         )
     })?;
-    encode_glb(json, packed_bin).map(Cow::Owned)
+    Ok((Cow::Owned(encode_glb(json, packed_bin)?), warnings))
 }
 
 fn require_exact_resources(
