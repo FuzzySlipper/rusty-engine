@@ -211,8 +211,9 @@ fn buoyancy_settles_at_surface_without_floor_snap() {
 }
 
 #[test]
-fn modes_reject_invalid_environment_before_moving() {
+fn modes_validate_their_environment_and_steps_go_on_past_all_but_a_value_that_is_not_finite() {
     let config = CharacterControllerConfig::default();
+    let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
     for movement in [
         CharacterMovementRequest {
             maximum: Vec3::ZERO,
@@ -227,17 +228,55 @@ fn modes_reject_invalid_environment_before_moving() {
             ..Default::default()
         },
         CharacterMovementRequest {
-            speed: f32::NAN,
+            speed: -1.0,
             ..water()
         },
+        // An inverted rail holds its top.
+        CharacterMovementRequest {
+            mode: CharacterMovementMode::Climbing,
+            minimum: Vec3::new(0.0, 4.0, 0.0),
+            maximum: Vec3::ZERO,
+            climb_reach: 1.0,
+            ..Default::default()
+        },
     ] {
-        assert!(CharacterControllerCommand {
+        let command = CharacterControllerCommand {
             movement,
             ..CharacterControllerCommand::idle(1.0 / 60.0, 1)
-        }
-        .validate_against(&config)
-        .is_err());
+        };
+        assert!(command.validate_against(&config).is_err());
+        let (id, mut entities) = state(Vec3::ZERO);
+        let receipt = CharacterControllerService::default()
+            .step(&mut entities, &scene, id, &config, command)
+            .unwrap();
+        assert_eq!(receipt.perceived.command, Some("movement"));
+        assert!(receipt
+            .motion_after
+            .controlled_velocity
+            .to_array()
+            .iter()
+            .all(|value| value.is_finite()));
     }
+    // A value that is not finite would stay in the velocity the step
+    // returns.
+    let unbounded = CharacterMovementRequest {
+        speed: f32::NAN,
+        ..water()
+    };
+    let (id, mut entities) = state(Vec3::ZERO);
+    assert!(matches!(
+        CharacterControllerService::default().step(
+            &mut entities,
+            &scene,
+            id,
+            &config,
+            CharacterControllerCommand {
+                movement: unbounded,
+                ..CharacterControllerCommand::idle(1.0 / 60.0, 1)
+            },
+        ),
+        Err(engine_spatial::CharacterControllerError::InvalidCommand)
+    ));
 }
 
 #[test]

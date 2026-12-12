@@ -1433,15 +1433,20 @@ fn one_hertz_steps_fall_land_and_jump_within_the_solver_envelope() {
 }
 
 #[test]
-fn steps_are_admitted_from_a_millisecond_to_a_second() {
+fn steps_are_solved_up_to_a_second_and_under_a_millisecond_with_a_perception() {
     let scene = floor_scene();
     let config = CharacterControllerConfig::default();
-    for (seconds, admitted) in [
-        (0.0005, false),
-        (0.001, true),
-        (1.0 / 15.0 + 0.01, true),
-        (1.0, true),
-        (1.01, false),
+    for (seconds, admitted, perceived) in [
+        (0.0, false, None),
+        (-0.01, false, None),
+        (f32::NAN, false, None),
+        // Its reciprocal overflows: the step divides by it.
+        (1.0e-39, false, None),
+        (0.0005, true, Some("stepSeconds")),
+        (0.001, true, None),
+        (1.0 / 15.0 + 0.01, true, None),
+        (1.0, true, None),
+        (1.01, false, None),
     ] {
         let (entity, mut state) = character(1.9);
         let mut service = CharacterControllerService::default();
@@ -1449,13 +1454,44 @@ fn steps_are_admitted_from_a_millisecond_to_a_second() {
         input.step_seconds = seconds;
         let result = service.step(&mut state, &scene, entity, &config, input);
         assert_eq!(result.is_ok(), admitted, "{seconds} s: {result:?}");
-        if !admitted {
-            assert!(matches!(
-                result,
-                Err(CharacterControllerError::InvalidCommand)
-            ));
+        match result {
+            Ok(receipt) => assert_eq!(receipt.perceived.command, perceived, "{seconds} s"),
+            Err(error) => assert!(matches!(error, CharacterControllerError::InvalidCommand)),
         }
     }
+}
+
+#[test]
+fn an_intent_past_one_is_clamped_and_perceived() {
+    let scene = floor_scene();
+    let config = CharacterControllerConfig::default();
+    let solve = |intent| {
+        let (entity, mut state) = character(1.9);
+        CharacterControllerService::default()
+            .step(&mut state, &scene, entity, &config, command(1, intent))
+            .unwrap()
+    };
+    let within = solve(Vec2::new(0.0, 1.0));
+    let past = solve(Vec2::new(0.0, 1.01));
+    assert_eq!(within.perceived.command, None);
+    assert_eq!(past.perceived.command, Some("planarIntent"));
+    assert_eq!(past.wish_velocity, within.wish_velocity);
+    assert_eq!(past.motion_after, within.motion_after);
+    assert!(matches!(
+        command(1, Vec2::new(0.0, 1.01)).validate_against(&config),
+        Err(CharacterControllerError::InvalidCommand)
+    ));
+    let (entity, mut state) = character(1.9);
+    assert!(matches!(
+        CharacterControllerService::default().step(
+            &mut state,
+            &scene,
+            entity,
+            &config,
+            command(1, Vec2::new(f32::NAN, 0.0))
+        ),
+        Err(CharacterControllerError::InvalidCommand)
+    ));
 }
 
 #[test]

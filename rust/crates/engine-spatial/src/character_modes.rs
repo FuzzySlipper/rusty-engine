@@ -40,10 +40,43 @@ pub struct CharacterMovementFact {
 }
 
 impl CharacterMovementRequest {
-    pub fn validate(self) -> Result<(), CharacterControllerError> {
+    /// Admits a trusted movement request. It refuses only a value that is
+    /// not finite. Otherwise it returns `Some("movement")` when the request
+    /// breaks another documented rule, which the step goes on past: a
+    /// negative speed, acceleration or drag counts as zero, a climb rail
+    /// whose bottom is above its top holds its top, and the rest is used as
+    /// given.
+    pub fn admit(self) -> Result<Option<&'static str>, CharacterControllerError> {
         if self.mode == CharacterMovementMode::Walking {
-            return Ok(());
+            return Ok(None);
         }
+        // A value that is not finite would stay in the velocity the step
+        // returns, or refuse every step at its collision query.
+        if ![
+            self.vertical_intent,
+            self.speed,
+            self.acceleration,
+            self.drag,
+            self.minimum.x,
+            self.minimum.y,
+            self.minimum.z,
+            self.maximum.x,
+            self.maximum.y,
+            self.maximum.z,
+            self.gravity_scale,
+            self.buoyancy,
+            self.climb_reach,
+        ]
+        .into_iter()
+        .all(f32::is_finite)
+        {
+            return Err(CharacterControllerError::InvalidCommand);
+        }
+        Ok(self.documented().then_some("movement"))
+    }
+
+    /// Whether the request breaks a rule its fields document.
+    fn documented(self) -> bool {
         let values = [
             self.vertical_intent,
             self.speed,
@@ -59,35 +92,27 @@ impl CharacterMovementRequest {
             self.buoyancy,
             self.climb_reach,
         ];
-        if !values.into_iter().all(f32::is_finite)
+        !values.into_iter().all(f32::is_finite)
             || self.vertical_intent.abs() > 1.0
             || self.speed < 0.0
             || self.acceleration < 0.0
             || self.drag < 0.0
             || self.gravity_scale < 0.0
             || self.buoyancy < 0.0
-        {
-            return Err(CharacterControllerError::InvalidCommand);
-        }
-        match self.mode {
-            CharacterMovementMode::Swimming
-                if self.minimum.x >= self.maximum.x
-                    || self.minimum.y >= self.maximum.y
-                    || self.minimum.z >= self.maximum.z =>
-            {
-                return Err(CharacterControllerError::InvalidCommand)
+            || match self.mode {
+                CharacterMovementMode::Swimming => {
+                    self.minimum.x >= self.maximum.x
+                        || self.minimum.y >= self.maximum.y
+                        || self.minimum.z >= self.maximum.z
+                }
+                CharacterMovementMode::Climbing => {
+                    self.minimum.y >= self.maximum.y
+                        || self.minimum.x != self.maximum.x
+                        || self.minimum.z != self.maximum.z
+                        || self.climb_reach <= 0.0
+                }
+                _ => false,
             }
-            CharacterMovementMode::Climbing
-                if self.minimum.y >= self.maximum.y
-                    || self.minimum.x != self.maximum.x
-                    || self.minimum.z != self.maximum.z
-                    || self.climb_reach <= 0.0 =>
-            {
-                return Err(CharacterControllerError::InvalidCommand)
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     pub fn observe(self, center: Vec3, height: f32) -> CharacterMovementFact {
@@ -136,25 +161,31 @@ impl CharacterMovementRequest {
         gravity: f32,
         dt: f32,
     ) -> Vec3 {
+        // A negative or NaN speed, acceleration or drag counts as zero.
+        let speed = self.speed.max(0.0);
+        let acceleration = self.acceleration.max(0.0);
+        let drag = self.drag.max(0.0);
         if fact.mode == CharacterMovementMode::Climbing {
             // Approach the rail through the collision sweep, never teleport to it.
             let offset = Vec3::new(self.minimum.x - center.x, 0.0, self.minimum.z - center.z);
-            let planar = limit(offset * (1.0 / dt), self.speed);
-            let target_y = (center.y + self.vertical_intent * self.speed * dt)
-                .clamp(self.minimum.y, self.maximum.y);
+            let planar = limit(offset * (1.0 / dt), speed);
+            // Max then min, not `clamp`: an inverted rail holds its top.
+            let target_y = (center.y + self.vertical_intent * speed * dt)
+                .max(self.minimum.y)
+                .min(self.maximum.y);
             return Vec3::new(planar.x, (target_y - center.y) / dt, planar.z);
         }
         let direction = limit(
             Vec3::new(planar_direction.x, self.vertical_intent, planar_direction.z),
             1.0,
         );
-        let target = direction * self.speed;
-        let mut velocity = current + limit(target - current, self.acceleration * dt);
+        let target = direction * speed;
+        let mut velocity = current + limit(target - current, acceleration * dt);
         if fact.mode == CharacterMovementMode::Swimming {
             velocity.y += gravity * (self.buoyancy * fact.immersion - self.gravity_scale) * dt;
-            velocity = velocity * (-self.drag * fact.immersion * dt).exp();
+            velocity = velocity * (-drag * fact.immersion * dt).exp();
         } else {
-            velocity = velocity * (-self.drag * dt).exp();
+            velocity = velocity * (-drag * dt).exp();
         }
         velocity
     }

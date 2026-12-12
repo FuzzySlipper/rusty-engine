@@ -35,17 +35,18 @@ use core_space::{ChunkDims, GridId, VoxelCoord, VoxelGridSpec};
 use csharp_engine_abi::*;
 use engine_spatial::{
     character_edge_outcome, character_edge_outcome_between_clear_supports, character_jump_plan,
-    CharacterCapsule, CharacterCollisionQueryStats, CharacterCollisionSource, CharacterContactFact,
-    CharacterContactKind, CharacterControllerCommand, CharacterControllerConfig,
-    CharacterControllerError, CharacterControllerReceipt, CharacterControllerService,
-    CharacterEdgeOutcome, CharacterGroundFact, CharacterJumpOutcome, CharacterJumpPlan,
-    CharacterMeshInstance as SpatialCharacterMeshInstance, CharacterObstacle,
-    CharacterStepColliders, CharacterStepSubject, CharacterStepWorld, MaterialVoxel, ShapeContact,
-    SpatialOcclusionCollider, SpatialOcclusionQuery, SpatialOcclusionService, StaticMeshAssetId,
-    StaticMeshBaked, StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId,
-    StaticMeshResidencyPlan, StaticMeshTransform, SurfaceMeshOptions, SurfaceMode, TriggerCollider,
-    TriggerGeometrySource, TriggerOverlapFact, TriggerOverlapFactKind, TriggerReconcileCause,
-    TriggerVolumeError, TriggerVolumeSystem, VoxelCollisionScene, VoxelPickRay, VoxelPickService,
+    CharacterCapsule, CharacterCollisionQueryStats, CharacterCollisionSource, CharacterConfigError,
+    CharacterContactFact, CharacterContactKind, CharacterControllerCommand,
+    CharacterControllerConfig, CharacterControllerError, CharacterControllerReceipt,
+    CharacterControllerService, CharacterEdgeOutcome, CharacterGroundFact, CharacterJumpOutcome,
+    CharacterJumpPlan, CharacterMeshInstance as SpatialCharacterMeshInstance, CharacterObstacle,
+    CharacterRequestPerception, CharacterStepColliders, CharacterStepSubject, CharacterStepWorld,
+    MaterialVoxel, ShapeContact, SpatialOcclusionCollider, SpatialOcclusionQuery,
+    SpatialOcclusionService, StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset,
+    StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshResidencyPlan, StaticMeshTransform,
+    SurfaceMeshOptions, SurfaceMode, TriggerCollider, TriggerGeometrySource, TriggerOverlapFact,
+    TriggerOverlapFactKind, TriggerReconcileCause, TriggerVolumeError, TriggerVolumeSystem,
+    VoxelCollisionScene, VoxelPickRay, VoxelPickService,
 };
 use entity_state::{
     CharacterMotionComponent, CharacterStance, EntityTransform, Quat, TransformComponent,
@@ -1837,7 +1838,8 @@ impl RuntimeSpatialBridge {
         }
     }
 
-    /// Binds where sessions report deferred changes they could not install.
+    /// Binds where sessions report deferred changes they could not install
+    /// and where requests warn of what they went on past.
     pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
         self.request_warnings.bind(sink.clone());
         self.diagnostics = Some(sink);
@@ -3921,13 +3923,14 @@ impl RuntimeSpatialBridge {
         poses.extend(obstacle_poses);
         apply_character_support(&mut poses, request.motion, request.support);
         let world = CharacterCallWorld { poses };
+        let (config, narrowed) = character_config_saturating(request.config);
         let receipt = session
             .controller
             .step_subject(
                 &world,
                 &session.scene,
                 subject,
-                &character_config(request.config)?,
+                &config,
                 CharacterControllerCommand {
                     tether: character_tether(request.tether),
                     ..character_command(request.command)
@@ -3949,7 +3952,45 @@ impl RuntimeSpatialBridge {
             impulse: native_vec3(receipt.tether.reaction_impulse),
         };
         self.last_character_query_stats = query_stats;
+        self.warn_character_perceived(narrowed, receipt.perceived);
         Ok(native_receipt)
+    }
+
+    /// Warns once per code of what an applied character step went on past.
+    fn warn_character_perceived(
+        &mut self,
+        narrowed: Option<(&'static str, &'static str)>,
+        perceived: CharacterRequestPerception,
+    ) {
+        if let Some((field, kind)) = narrowed {
+            self.request_warnings.warn("CSHARP_CHARACTER_CONFIG", || {
+                format!("{field} exceeded {kind}; the solver used the largest it holds")
+            });
+        }
+        if let Some(field) = perceived.config {
+            self.request_warnings.warn(
+                CharacterControllerError::InvalidConfig(CharacterConfigError { field }).code(),
+                || format!("character controller config field {field} is outside its documented range; the step used it as given"),
+            );
+        }
+        if let Some(what) = perceived.command {
+            self.request_warnings
+                .warn(CharacterControllerError::InvalidCommand.code(), || {
+                    format!("character controller command {what} is outside its documented range; the step went on past it")
+                });
+        }
+        if let Some(what) = perceived.tether {
+            self.request_warnings
+                .warn(CharacterControllerError::InvalidTether.code(), || {
+                    format!("character {what} request is outside its documented range; the step went on past it")
+                });
+        }
+        if let Some(instance) = perceived.mesh_motion {
+            self.request_warnings.warn(
+                CharacterControllerError::InvalidMeshMotion { instance }.code(),
+                || format!("character mesh instance {instance:?} has a non-finite velocity; its support carried the character without it"),
+            );
+        }
     }
 
     fn take_character_query_stats(&mut self) -> CharacterCollisionQueryStats {
@@ -4944,23 +4985,34 @@ fn character_obstacles(
     (poses, obstacles)
 }
 
+/// The configuration, refusing a solver count that does not fit the
+/// controller's field: for validation and the services that refuse it.
 fn character_config(
     value: NativeCharacterControllerConfig,
 ) -> Result<CharacterControllerConfig, CsharpEngineServicesError> {
-    let u8_field = |value: u32, field| {
-        u8::try_from(value).map_err(|_| {
-            CsharpEngineServicesError::new(
-                "CSHARP_CHARACTER_CONFIG",
-                format!("{field} exceeded u8"),
-            )
-        })
-    };
-    let u16_field = |value: u32, field| {
-        u16::try_from(value).map_err(|_| {
-            CsharpEngineServicesError::new(
-                "CSHARP_CHARACTER_CONFIG",
-                format!("{field} exceeded u16"),
-            )
+    match character_config_saturating(value) {
+        (config, None) => Ok(config),
+        (_, Some((field, kind))) => Err(CsharpEngineServicesError::new(
+            "CSHARP_CHARACTER_CONFIG",
+            format!("{field} exceeded {kind}"),
+        )),
+    }
+}
+
+/// The configuration as a step reads it, with a solver count too large for
+/// the controller's field saturated to the largest it holds (a count only
+/// bounds a loop), and the first such count's field and type.
+fn character_config_saturating(
+    value: NativeCharacterControllerConfig,
+) -> (
+    CharacterControllerConfig,
+    Option<(&'static str, &'static str)>,
+) {
+    let mut narrowed = None;
+    let mut u8_field = |value: u32, field| {
+        u8::try_from(value).unwrap_or_else(|_| {
+            narrowed = narrowed.or(Some((field, "u8")));
+            u8::MAX
         })
     };
     let mut config = CharacterControllerConfig::responsive_fps();
@@ -5019,24 +5071,30 @@ fn character_config(
     config.external_motion.dynamic_impulse_factor = value.external_motion.dynamic_impulse_factor;
     config.external_motion.maximum_dynamic_impulse = value.external_motion.maximum_dynamic_impulse;
     config.solver.maximum_slide_planes =
-        u8_field(value.solver.maximum_slide_planes, "maximumSlidePlanes")?;
+        u8_field(value.solver.maximum_slide_planes, "maximumSlidePlanes");
     config.solver.maximum_cast_iterations = u8_field(
         value.solver.maximum_cast_iterations,
         "maximumCastIterations",
-    )?;
+    );
     config.solver.maximum_recovery_passes = u8_field(
         value.solver.maximum_recovery_passes,
         "maximumRecoveryPasses",
-    )?;
-    config.solver.maximum_contacts = u16_field(value.solver.maximum_contacts, "maximumContacts")?;
+    );
     config.solver.maximum_step_attempts =
-        u8_field(value.solver.maximum_step_attempts, "maximumStepAttempts")?;
+        u8_field(value.solver.maximum_step_attempts, "maximumStepAttempts");
+    let mut u16_field = |value: u32, field| {
+        u16::try_from(value).unwrap_or_else(|_| {
+            narrowed = narrowed.or(Some((field, "u16")));
+            u16::MAX
+        })
+    };
+    config.solver.maximum_contacts = u16_field(value.solver.maximum_contacts, "maximumContacts");
     config.solver.maximum_displacement_per_step = value.solver.maximum_displacement_per_step;
     config.solver.maximum_queries_per_step = u16_field(
         value.solver.maximum_queries_per_step,
         "maximumQueriesPerStep",
-    )?;
-    Ok(config)
+    );
+    (config, narrowed)
 }
 
 fn native_character_config(value: CharacterControllerConfig) -> NativeCharacterControllerConfig {
@@ -9649,6 +9707,83 @@ mod tests {
             .expect("empty obstacle input is a valid borrowed span");
 
         assert_eq!(receipt.command_sequence, 1);
+    }
+
+    #[test]
+    fn a_character_step_goes_on_past_a_perceived_request_and_warns_once_per_code() {
+        let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+            .expect("diagnostics sink");
+        let mut bridge = RuntimeSpatialBridge::new();
+        bridge.bind_diagnostics_sink(sink.clone());
+        let session = bridge
+            .create(NativeSpatialSessionConfig {
+                collision_voxel_size: 1.0,
+                collision_chunk_size: 8,
+                voxel_surface_mode: NativeVoxelSurfaceMode::GreedyCubes,
+            })
+            .expect("character session creates");
+        let mut config = bridge.default_character_controller_config();
+        config.shape.crouched_height = config.shape.standing_height;
+        config.solver.maximum_contacts = u32::MAX;
+        let request =
+            |config, intent: f32, step_seconds: f32, sequence| NativeCharacterStepRequest {
+                tether: NativeCharacterTetherRequest::default(),
+                session,
+                position: NativeVec3 {
+                    x: 0.0,
+                    y: 2.0,
+                    z: 0.0,
+                },
+                motion: NativeCharacterMotion {
+                    stance: NativeCharacterStance::Standing,
+                    fall_origin_y: 2.0,
+                    peak_y: 2.0,
+                    ..Default::default()
+                },
+                support: NativeCharacterSupport::default(),
+                obstacles: std::ptr::null(),
+                obstacles_len: 0,
+                mesh_instances: std::ptr::null(),
+                mesh_instances_len: 0,
+                config,
+                command: NativeCharacterControllerCommand {
+                    movement: Default::default(),
+                    planar_intent: NativeVec2 { x: intent, y: 0.0 },
+                    heading_yaw_radians: 0.0,
+                    jump_pressed: false,
+                    jump_held: false,
+                    crouch_requested: false,
+                    external_velocity: NativeVec3::default(),
+                    external_impulse: NativeVec3::default(),
+                    step_seconds,
+                    sequence,
+                },
+            };
+        // A refused step warns of nothing.
+        assert!(bridge
+            .propose_character(request(config, 1.5, 1.5, 1))
+            .is_err());
+        assert!(sink.snapshot().events.is_empty());
+        for sequence in 2..=3 {
+            bridge
+                .propose_character(request(config, 1.5, 1.0 / 60.0, sequence))
+                .expect("a perceived request is solved");
+        }
+        let codes = sink
+            .snapshot()
+            .events
+            .iter()
+            .map(|event| event.code().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            codes,
+            [
+                "CSHARP_CHARACTER_CONFIG",
+                "invalid-character-controller-config",
+                "invalid-character-controller-command",
+            ],
+            "one warning per code"
+        );
     }
 
     #[test]

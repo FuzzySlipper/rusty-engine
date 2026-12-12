@@ -37,25 +37,41 @@ impl CharacterTetherRequest {
         }
     }
 
-    pub(crate) fn validate(self) -> Result<(), CharacterControllerError> {
+    /// Admits a trusted tether request. It refuses a length, reel speed,
+    /// anchor velocity or anchor response that is not finite: each would
+    /// stay in the motion the step returns. It refuses a length at or below
+    /// zero: the rope length the step keeps in the character's motion would
+    /// be one the motion component refuses when it is published, and a
+    /// negative one makes the taut correction NaN at the anchor. Otherwise it
+    /// returns `Some("tether")` when the request breaks another documented
+    /// rule, which the step goes on past: a negative reel speed does not
+    /// reel, and an immobile anchor's velocity is ignored. An anchor point
+    /// that is not finite is refused where the step measures its distance.
+    pub(crate) fn admit(&mut self) -> Result<Option<&'static str>, CharacterControllerError> {
+        // The lengths and reel speed stay in the tether's motion, and the
+        // anchor's velocity and response in the velocity and anchor point
+        // the solve returns: none may be other than finite. A local anchor
+        // or anchor point that is not finite gives a distance that is not,
+        // which `prepare` refuses.
+        let finite = |vector: Vec3| vector.to_array().into_iter().all(f32::is_finite);
         if ![self.maximum_length, self.target_length, self.reel_speed]
             .into_iter()
             .all(f32::is_finite)
+            || !finite(self.anchor_velocity)
+            || !self.anchor_response.into_iter().all(finite)
             || self.maximum_length <= 0.0
             || self.target_length <= 0.0
-            || self.reel_speed < 0.0
-            || ![self.local_anchor, self.anchor_point, self.anchor_velocity]
-                .into_iter()
-                .all(|point| point.to_array().into_iter().all(f32::is_finite))
-            || !self
-                .anchor_response
-                .into_iter()
-                .all(|column| column.to_array().into_iter().all(f32::is_finite))
-            || (self.anchor_id == 0 && self.anchor_velocity != Vec3::ZERO)
         {
             return Err(CharacterControllerError::InvalidTether);
         }
-        Ok(())
+        let perceived =
+            self.reel_speed < 0.0 || (self.anchor_id == 0 && self.anchor_velocity != Vec3::ZERO);
+        // A negative reel speed does not reel.
+        self.reel_speed = self.reel_speed.max(0.0);
+        if self.anchor_id == 0 {
+            self.anchor_velocity = Vec3::ZERO;
+        }
+        Ok(perceived.then_some("tether"))
     }
 }
 
@@ -150,7 +166,8 @@ impl CharacterTetherSolve {
         };
         let length = previous_length
             + (request.target_length - previous_length)
-                .clamp(-request.reel_speed * dt, request.reel_speed * dt);
+                .max(-request.reel_speed * dt)
+                .min(request.reel_speed * dt);
         solve.previous_taut = continuing && motion.tether_taut;
         solve.dynamic = request.anchor_id != 0;
         solve.remaining_velocity_change = if solve.dynamic {

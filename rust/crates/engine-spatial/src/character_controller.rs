@@ -162,15 +162,41 @@ impl CharacterControllerConfig {
         Self::default()
     }
 
+    /// Every rule the configuration documents: the product's own validation
+    /// (`ValidateCharacterControllerConfig`). A step refuses less; see
+    /// [`Self::admit`].
     pub fn validate(&self) -> Result<(), CharacterConfigError> {
-        positive("shape.standingHeight", self.shape.standing_height)?;
-        positive("shape.crouchedHeight", self.shape.crouched_height)?;
-        positive("shape.radius", self.shape.radius)?;
-        if self.shape.standing_height <= self.shape.crouched_height
-            || self.shape.crouched_height < self.shape.radius * 2.0
-        {
-            return Err(CharacterConfigError::new("shape.crouchedHeight"));
+        match self.rules().first {
+            Some(broken) => Err(broken),
+            None => Ok(()),
         }
+    }
+
+    /// What a step needs of a trusted configuration. It refuses a value
+    /// that is not finite, which would stay in the motion the step returns
+    /// or refuse every step at its collision query, and an authored mass
+    /// that is not positive, which the tether divides by. Otherwise it
+    /// returns the first other documented rule the configuration breaks, if
+    /// any, which the step goes on past with the value as given.
+    pub fn admit(&self) -> Result<Option<CharacterConfigError>, CharacterConfigError> {
+        let rules = self.rules();
+        match rules.refused {
+            Some(refused) => Err(refused),
+            None => Ok(rules.first),
+        }
+    }
+
+    /// Every rule, in order.
+    fn rules(&self) -> ConfigRules {
+        let mut rules = ConfigRules::default();
+        rules.positive("shape.standingHeight", self.shape.standing_height);
+        rules.positive("shape.crouchedHeight", self.shape.crouched_height);
+        rules.positive("shape.radius", self.shape.radius);
+        rules.documents(
+            "shape.crouchedHeight",
+            self.shape.standing_height > self.shape.crouched_height
+                && self.shape.crouched_height >= self.shape.radius * 2.0,
+        );
         for (field, value) in [
             ("shape.contactSkin", self.shape.contact_skin),
             ("shape.clearancePadding", self.shape.clearance_padding),
@@ -265,47 +291,96 @@ impl CharacterControllerConfig {
                 self.solver.maximum_displacement_per_step,
             ),
         ] {
-            nonnegative(field, value)?;
+            rules.nonnegative(field, value);
         }
-        range(
+        rules.range(
             "ground.directionChangeMultiplier",
             self.ground.direction_change_multiplier,
             0.0,
             10.0,
-        )?;
-        range("air.lateralControl", self.air.lateral_control, 0.0, 10.0)?;
-        range(
+        );
+        rules.range("air.lateralControl", self.air.lateral_control, 0.0, 10.0);
+        rules.range(
             "surface.maximumSlopeRadians",
             self.surface.maximum_slope_radians,
             0.0,
             std::f32::consts::FRAC_PI_2,
-        )?;
-        range(
+        );
+        rules.range(
             "surface.slopeHysteresisRadians",
             self.surface.slope_hysteresis_radians,
             0.0,
             0.25,
-        )?;
-        range(
+        );
+        rules.range(
             "surface.ledgeSupportFraction",
             self.surface.ledge_support_fraction,
             0.0,
             1.0,
-        )?;
-        positive(
+        );
+        // The tether divides by the mass and by one plus it times an inverse
+        // mass (`character_tether.rs`): it must be finite and positive.
+        rules.refuses_unless(
             "externalMotion.authoredMass",
-            self.external_motion.authored_mass,
-        )?;
-        if self.solver.maximum_slide_planes < 3
-            || self.solver.maximum_cast_iterations == 0
-            || self.solver.maximum_recovery_passes == 0
-            || self.solver.maximum_contacts == 0
-            || self.solver.maximum_step_attempts == 0
-            || self.solver.maximum_queries_per_step == 0
-        {
-            return Err(CharacterConfigError::new("solver"));
+            self.external_motion.authored_mass.is_finite()
+                && self.external_motion.authored_mass > 0.0,
+        );
+        // The move's collision cast is what refuses a velocity the step made
+        // not finite; with no cast it would stay in the returned motion.
+        rules.refuses_unless(
+            "solver",
+            self.solver.maximum_cast_iterations != 0 && self.solver.maximum_queries_per_step != 0,
+        );
+        rules.documents(
+            "solver",
+            self.solver.maximum_slide_planes >= 3
+                && self.solver.maximum_recovery_passes != 0
+                && self.solver.maximum_contacts != 0
+                && self.solver.maximum_step_attempts != 0,
+        );
+        rules
+    }
+}
+
+/// The configuration's rules walked in order: the first it breaks, and the
+/// first it breaks that a step cannot go on past.
+#[derive(Default)]
+struct ConfigRules {
+    first: Option<CharacterConfigError>,
+    refused: Option<CharacterConfigError>,
+}
+
+impl ConfigRules {
+    fn documents(&mut self, field: &'static str, holds: bool) {
+        if !holds && self.first.is_none() {
+            self.first = Some(CharacterConfigError::new(field));
         }
-        Ok(())
+    }
+
+    fn refuses_unless(&mut self, field: &'static str, holds: bool) {
+        self.documents(field, holds);
+        if !holds && self.refused.is_none() {
+            self.refused = Some(CharacterConfigError::new(field));
+        }
+    }
+
+    /// Every value must be finite: one that is not stays in the motion the
+    /// step returns, or refuses every step at its collision query.
+    fn finite(&mut self, field: &'static str, value: f32, holds: bool) {
+        self.refuses_unless(field, value.is_finite());
+        self.documents(field, holds);
+    }
+
+    fn positive(&mut self, field: &'static str, value: f32) {
+        self.finite(field, value, value > 0.0);
+    }
+
+    fn nonnegative(&mut self, field: &'static str, value: f32) {
+        self.finite(field, value, value >= 0.0);
+    }
+
+    fn range(&mut self, field: &'static str, value: f32, min: f32, max: f32) {
+        self.finite(field, value, (min..=max).contains(&value));
     }
 }
 
@@ -345,7 +420,9 @@ pub struct CharacterControllerCommand {
     pub external_impulse: Vec3,
     /// The interval this command covers, from 1 ms to 1 s, so any fixed step
     /// the runtime admits. A step longer than 1/15 s is solved as equal
-    /// sub-steps; the receipt reports the whole command.
+    /// sub-steps; the receipt reports the whole command. A step must be
+    /// finite, above zero and at most 1 s; a shorter one than 1 ms is solved
+    /// as given.
     pub step_seconds: f32,
     pub sequence: u64,
 }
@@ -378,9 +455,11 @@ impl CharacterControllerCommand {
         }
     }
 
-    /// Validates this complete command against the same configuration and
-    /// admission envelope used by an actual character-controller proposal.
-    /// This performs no scene lookup and mutates no controller state.
+    /// Validates this complete command against every rule the command and
+    /// configuration document, and the admission envelope: the product's own
+    /// validation (`ValidateCharacterControllerCommand`). A step refuses
+    /// less and goes on past the rest. This performs no scene lookup and
+    /// mutates no controller state.
     pub fn validate_against(
         self,
         config: &CharacterControllerConfig,
@@ -388,7 +467,19 @@ impl CharacterControllerCommand {
         config
             .validate()
             .map_err(CharacterControllerError::InvalidConfig)?;
-        validate_command(self, config)
+        let (_, perceived) = admit_command(self)?;
+        if perceived.command.is_some() {
+            return Err(CharacterControllerError::InvalidCommand);
+        }
+        if perceived.tether.is_some() {
+            return Err(CharacterControllerError::InvalidTether);
+        }
+        if (self.external_velocity + self.external_impulse).length()
+            > config.solver.maximum_displacement_per_step / solver_steps(self.step_seconds).1
+        {
+            return Err(CharacterControllerError::InvalidCommand);
+        }
+        Ok(())
     }
 }
 
@@ -550,6 +641,26 @@ pub struct CharacterControllerReceipt {
     pub collision_query_stats: CharacterCollisionQueryStats,
     pub recovery_passes: u8,
     pub recovery_distance: f32,
+    /// What the step perceived about its trusted request and went on past.
+    /// Not copied into the generated product receipt/ABI; the C# bridge warns
+    /// of it.
+    pub perceived: CharacterRequestPerception,
+}
+
+/// The first documented rule each part of a step's request broke, where the
+/// step went on past it with the value as given (or clamped as named on the
+/// rule). Nothing here was refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CharacterRequestPerception {
+    /// The configuration field, as [`CharacterConfigError::field`].
+    pub config: Option<&'static str>,
+    /// The command or its movement request.
+    pub command: Option<&'static str>,
+    /// The tether request.
+    pub tether: Option<&'static str>,
+    /// A mesh instance whose velocity is not finite; the support it gives
+    /// moves at the rigid body's velocity or none.
+    pub mesh_motion: Option<StaticMeshInstanceId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -694,6 +805,7 @@ struct CharacterStepSolution {
     collision_query_stats: CharacterCollisionQueryStats,
     recovery_passes: u8,
     recovery_distance: f32,
+    perceived: CharacterRequestPerception,
 }
 
 impl CharacterStepSolution {
@@ -774,6 +886,7 @@ impl CharacterStepSolution {
             collision_query_stats: stats(self.collision_query_stats, next.collision_query_stats),
             recovery_passes: self.recovery_passes.saturating_add(next.recovery_passes),
             recovery_distance: self.recovery_distance + next.recovery_distance,
+            perceived: self.perceived,
         }
     }
 }
@@ -817,10 +930,11 @@ impl CharacterStepWorld for EntityState {
 pub struct CharacterControllerService {
     generation: u64,
     last_readout: Option<CharacterControllerReadout>,
-    /// The configuration this service last validated. A step validates its
+    /// The configuration this service last admitted, with the field it
+    /// perceived outside its documented range. A step admits its
     /// configuration only when it differs from this one, so an unchanged
     /// configuration is checked once rather than on every command.
-    admitted_config: Option<CharacterControllerConfig>,
+    admitted_config: Option<(CharacterControllerConfig, Option<&'static str>)>,
 }
 
 /// Why a directed support-to-support surface edge is or is not traversable.
@@ -1553,9 +1667,10 @@ impl CharacterControllerService {
         command: CharacterControllerCommand,
         colliders: CharacterStepColliders<'_>,
     ) -> Result<CharacterControllerReceipt, CharacterControllerError> {
-        self.admit_config(config)?;
-        validate_mesh_motion(colliders.mesh_instances)?;
-        let solution = self.solve(world, scene, subject, config, command, colliders)?;
+        let config_perceived = self.admit_config(config)?;
+        let mut solution = self.solve(world, scene, subject, config, command, colliders)?;
+        solution.perceived.config = config_perceived;
+        solution.perceived.mesh_motion = mesh_motion_perceived(colliders.mesh_instances);
         self.finish(solution, 0, 0)
     }
 
@@ -1592,7 +1707,7 @@ impl CharacterControllerService {
         command: CharacterControllerCommand,
         colliders: CharacterStepColliders<'_>,
     ) -> Result<EntityCharacterStep, CharacterControllerError> {
-        self.admit_config(config)?;
+        let config_perceived = self.admit_config(config)?;
         let core = entities
             .core(entity)
             .ok_or(CharacterControllerError::UnknownEntity { entity })?;
@@ -1620,26 +1735,33 @@ impl CharacterControllerService {
             transform,
             motion,
         };
+        let mut solution = self.solve(entities, scene, subject, config, command, colliders)?;
+        solution.perceived.config = config_perceived;
+        solution.perceived.mesh_motion = mesh_motion_perceived(colliders.mesh_instances);
         Ok(EntityCharacterStep {
             transform_revision,
             motion_revision,
-            solution: self.solve(entities, scene, subject, config, command, colliders)?,
+            solution,
         })
     }
 
-    /// Validate `config` unless it is the configuration this service already
-    /// admitted.
+    /// Admit `config` unless it is the configuration this service already
+    /// admitted, and return the field it perceived outside its range.
     fn admit_config(
         &mut self,
         config: &CharacterControllerConfig,
-    ) -> Result<(), CharacterControllerError> {
-        if self.admitted_config.as_ref() != Some(config) {
-            config
-                .validate()
-                .map_err(CharacterControllerError::InvalidConfig)?;
-            self.admitted_config = Some(config.clone());
+    ) -> Result<Option<&'static str>, CharacterControllerError> {
+        match &self.admitted_config {
+            Some((admitted, perceived)) if admitted == config => Ok(*perceived),
+            _ => {
+                let perceived = config
+                    .admit()
+                    .map_err(CharacterControllerError::InvalidConfig)?
+                    .map(|error| error.field);
+                self.admitted_config = Some((config.clone(), perceived));
+                Ok(perceived)
+            }
         }
-        Ok(())
     }
 
     /// Solves one command, as sub-steps when it is longer than the solver
@@ -1655,7 +1777,7 @@ impl CharacterControllerService {
         command: CharacterControllerCommand,
         colliders: CharacterStepColliders<'_>,
     ) -> Result<CharacterStepSolution, CharacterControllerError> {
-        validate_command(command, config)?;
+        let (command, perceived) = admit_command(command)?;
         if subject.transform.scale != Vec3::ONE {
             return Err(CharacterControllerError::NonUnitScale {
                 entity: subject.entity,
@@ -1710,6 +1832,7 @@ impl CharacterControllerService {
             last_tether = next.tether;
             solution = solution.then(next, config);
         }
+        solution.perceived = perceived;
         Ok(solution)
     }
 
@@ -1903,10 +2026,12 @@ impl CharacterControllerService {
                 motion.grounded = false;
                 clear_support(&mut motion);
             } else if !motion.grounded || controlled.y > 0.0 {
-                controlled.y = (controlled.y - config.vertical.gravity * dt).clamp(
-                    -config.vertical.terminal_fall_speed,
-                    config.vertical.terminal_rise_speed,
-                );
+                // Written as max then min, not `clamp`: a fall speed whose
+                // negation is above the rise speed limits to the rise speed
+                // rather than panicking.
+                controlled.y = (controlled.y - config.vertical.gravity * dt)
+                    .max(-config.vertical.terminal_fall_speed)
+                    .min(config.vertical.terminal_rise_speed);
             } else {
                 controlled.y = -config.vertical.grounded_downward_bias;
             }
@@ -2191,6 +2316,7 @@ impl CharacterControllerService {
             collision_query_stats: query_stats,
             recovery_passes,
             recovery_distance,
+            perceived: CharacterRequestPerception::default(),
         })
     }
 
@@ -2279,6 +2405,7 @@ impl CharacterControllerService {
             collision_query_stats: prepared.collision_query_stats,
             recovery_passes: prepared.recovery_passes,
             recovery_distance: prepared.recovery_distance,
+            perceived: prepared.perceived,
         })
     }
 }
@@ -2796,7 +2923,12 @@ fn accelerate(mut current: Vec3, wish: Vec3, acceleration: f32, braking: f32, dt
     }
     let direction = wish * (1.0 / speed);
     let current_along = current.dot(direction);
-    let add = (speed - current_along).clamp(0.0, acceleration * speed * dt);
+    // Written as min then max, not `clamp`: a negative acceleration, or a
+    // speed so large that `0 * inf` makes the bound NaN, adds nothing
+    // rather than panicking.
+    let add = (speed - current_along)
+        .min(acceleration * speed * dt)
+        .max(0.0);
     current + direction * add
 }
 
@@ -2900,37 +3032,58 @@ fn stance_height(config: &CharacterControllerConfig, stance: CharacterStance) ->
     }
 }
 
-fn validate_command(
-    command: CharacterControllerCommand,
-    config: &CharacterControllerConfig,
-) -> Result<(), CharacterControllerError> {
-    command.movement.validate()?;
-    if let Some(tether) = command.tether {
-        tether.validate()?;
+/// Admits a trusted command: the command a step solves, and what it
+/// perceived outside the documented ranges.
+///
+/// It refuses only what the solver cannot go on past: a step that is not
+/// finite, at or below zero or so short that its reciprocal overflows (the
+/// solver divides by it) or over 1 s (the sub-step count would be
+/// unbounded), and a planar intent, heading, external velocity or impulse
+/// that is not finite (it would stay in the motion the step returns or
+/// reach the collision cast), plus the movement and tether requests' own
+/// refusals. A step under 1 ms is solved as given and an intent axis outside
+/// -1..1 is clamped to it. The admission envelope is checked on the
+/// displacement each sub-step actually requests.
+fn admit_command(
+    mut command: CharacterControllerCommand,
+) -> Result<(CharacterControllerCommand, CharacterRequestPerception), CharacterControllerError> {
+    let mut perceived = CharacterRequestPerception {
+        command: command.movement.admit()?,
+        ..Default::default()
+    };
+    if let Some(tether) = command.tether.as_mut() {
+        perceived.tether = tether.admit()?;
     }
-    let vectors = [
+    // A value that is not finite would stay in the motion the step returns
+    // or reach the collision cast.
+    if ![
         command.planar_intent.x,
         command.planar_intent.y,
         command.heading_yaw_radians,
-        command.external_velocity.x,
-        command.external_velocity.y,
-        command.external_velocity.z,
-        command.external_impulse.x,
-        command.external_impulse.y,
-        command.external_impulse.z,
         command.step_seconds,
-    ];
-    if !vectors.into_iter().all(f32::is_finite)
-        || command.planar_intent.x.abs() > 1.0
-        || command.planar_intent.y.abs() > 1.0
-        || !(0.001..=MAXIMUM_STEP_SECONDS).contains(&command.step_seconds)
-        || (command.external_velocity + command.external_impulse).length()
-            > config.solver.maximum_displacement_per_step / solver_steps(command.step_seconds).1
+    ]
+    .into_iter()
+    .chain(command.external_velocity.to_array())
+    .chain(command.external_impulse.to_array())
+    .all(f32::is_finite)
+        || command.step_seconds <= 0.0
+        // The tether correction and platform carry divide by the step.
+        || !(1.0 / command.step_seconds).is_finite()
+        || command.step_seconds > MAXIMUM_STEP_SECONDS
     {
-        Err(CharacterControllerError::InvalidCommand)
-    } else {
-        Ok(())
+        return Err(CharacterControllerError::InvalidCommand);
     }
+    if command.planar_intent.x.abs() > 1.0 || command.planar_intent.y.abs() > 1.0 {
+        perceived.command = perceived.command.or(Some("planarIntent"));
+        command.planar_intent = Vec2::new(
+            command.planar_intent.x.clamp(-1.0, 1.0),
+            command.planar_intent.y.clamp(-1.0, 1.0),
+        );
+    }
+    if command.step_seconds < 0.001 {
+        perceived.command = perceived.command.or(Some("stepSeconds"));
+    }
+    Ok((command, perceived))
 }
 
 /// How a step is solved: the number of sub-steps and the length of each.
@@ -3109,32 +3262,29 @@ fn validate_mesh_instances(
             });
         }
     }
-    validate_mesh_motion(mesh_instances)
+    Ok(())
 }
 
-/// Mesh velocities feed the support velocity the character keeps, so a
-/// non-finite one would persist in its motion.
-fn validate_mesh_motion(
-    mesh_instances: &[CharacterMeshInstance],
-) -> Result<(), CharacterControllerError> {
-    for mesh in mesh_instances {
-        if ![
-            mesh.linear_velocity.x,
-            mesh.linear_velocity.y,
-            mesh.linear_velocity.z,
-            mesh.angular_velocity.x,
-            mesh.angular_velocity.y,
-            mesh.angular_velocity.z,
-        ]
-        .into_iter()
-        .all(f64::is_finite)
-        {
-            return Err(CharacterControllerError::InvalidMeshMotion {
-                instance: mesh.instance,
-            });
-        }
-    }
-    Ok(())
+/// The first mesh instance whose velocity is not finite. Its support gives
+/// the character the rigid body's velocity or none instead
+/// (`update_platform_support`'s `vec3_from_world(..).ok()?`), so none persists in its
+/// motion.
+fn mesh_motion_perceived(mesh_instances: &[CharacterMeshInstance]) -> Option<StaticMeshInstanceId> {
+    mesh_instances
+        .iter()
+        .find(|mesh| {
+            ![
+                mesh.linear_velocity.x,
+                mesh.linear_velocity.y,
+                mesh.linear_velocity.z,
+                mesh.angular_velocity.x,
+                mesh.angular_velocity.y,
+                mesh.angular_velocity.z,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+        })
+        .map(|mesh| mesh.instance)
 }
 
 fn hash_obstacles(obstacles: &[CharacterObstacle]) -> u64 {
@@ -3639,30 +3789,6 @@ fn wrap_radians(value: f32) -> f32 {
     (value + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
-fn positive(field: &'static str, value: f32) -> Result<(), CharacterConfigError> {
-    if value.is_finite() && value > 0.0 {
-        Ok(())
-    } else {
-        Err(CharacterConfigError::new(field))
-    }
-}
-
-fn nonnegative(field: &'static str, value: f32) -> Result<(), CharacterConfigError> {
-    if value.is_finite() && value >= 0.0 {
-        Ok(())
-    } else {
-        Err(CharacterConfigError::new(field))
-    }
-}
-
-fn range(field: &'static str, value: f32, min: f32, max: f32) -> Result<(), CharacterConfigError> {
-    if value.is_finite() && (min..=max).contains(&value) {
-        Ok(())
-    } else {
-        Err(CharacterConfigError::new(field))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3755,22 +3881,113 @@ mod tests {
             service
                 .step(&mut state, &scene, entity, &config, idle(sequence))
                 .unwrap();
-            assert_eq!(service.admitted_config.as_ref(), Some(&config));
+            assert_eq!(service.admitted_config, Some((config.clone(), None)));
         }
         let mut invalid = config.clone();
-        invalid.vertical.terminal_fall_speed = -1.0;
+        invalid.vertical.terminal_fall_speed = f32::NAN;
         assert!(matches!(
             service.step(&mut state, &scene, entity, &invalid, idle(4)),
             Err(CharacterControllerError::InvalidConfig(error))
                 if error.field == "vertical.terminalFallSpeed"
         ));
-        assert_eq!(service.admitted_config.as_ref(), Some(&config));
+        assert_eq!(service.admitted_config, Some((config.clone(), None)));
         let mut faster = config.clone();
         faster.ground.forward_speed = 7.0;
         service
             .step(&mut state, &scene, entity, &faster, idle(4))
             .unwrap();
-        assert_eq!(service.admitted_config.as_ref(), Some(&faster));
+        assert_eq!(service.admitted_config, Some((faster.clone(), None)));
+        // A field outside its documented range is admitted, remembered and
+        // reported on every receipt; validation still names it.
+        let mut narrow = faster.clone();
+        narrow.shape.crouched_height = narrow.shape.standing_height;
+        let receipt = service
+            .step(&mut state, &scene, entity, &narrow, idle(5))
+            .unwrap();
+        assert_eq!(receipt.perceived.config, Some("shape.crouchedHeight"));
+        let receipt = service
+            .step(&mut state, &scene, entity, &narrow, idle(6))
+            .unwrap();
+        assert_eq!(receipt.perceived.config, Some("shape.crouchedHeight"));
+        assert_eq!(narrow.validate().unwrap_err().field, "shape.crouchedHeight");
+        // Every value must be finite, and the authored mass positive: the
+        // solver runs with none of these.
+        for (field, broken) in [
+            (
+                "surface.steepSlideAcceleration",
+                CharacterControllerConfig {
+                    surface: CharacterSurfaceConfig {
+                        steep_slide_acceleration: f32::NAN,
+                        ..config.surface
+                    },
+                    ..config.clone()
+                },
+            ),
+            (
+                "platform.departureVelocityFactor",
+                CharacterControllerConfig {
+                    platform: CharacterPlatformConfig {
+                        departure_velocity_factor: f32::INFINITY,
+                        ..config.platform
+                    },
+                    ..config.clone()
+                },
+            ),
+            (
+                "externalMotion.authoredMass",
+                CharacterControllerConfig {
+                    external_motion: CharacterExternalMotionConfig {
+                        authored_mass: -1.0,
+                        ..config.external_motion
+                    },
+                    ..config.clone()
+                },
+            ),
+            (
+                "solver",
+                CharacterControllerConfig {
+                    solver: CharacterSolverConfig {
+                        maximum_cast_iterations: 0,
+                        ..config.solver
+                    },
+                    ..config.clone()
+                },
+            ),
+            (
+                "solver",
+                CharacterControllerConfig {
+                    solver: CharacterSolverConfig {
+                        maximum_queries_per_step: 0,
+                        ..config.solver
+                    },
+                    ..config.clone()
+                },
+            ),
+        ] {
+            assert!(matches!(
+                service.step(&mut state, &scene, entity, &broken, idle(7)),
+                Err(CharacterControllerError::InvalidConfig(error)) if error.field == field
+            ));
+        }
+        // A negative acceleration, or a speed so large that its wish
+        // overflows, goes on: the acceleration step adds nothing.
+        let mut reckless = config.clone();
+        reckless.ground.acceleration = -1.0;
+        let receipt = service
+            .step(&mut state, &scene, entity, &reckless, idle(8))
+            .unwrap();
+        assert_eq!(receipt.perceived.config, Some("ground.acceleration"));
+        let mut huge = config.clone();
+        huge.ground.forward_speed = 1.0e20;
+        huge.ground.acceleration = 0.0;
+        let mut forward = idle(9);
+        forward.planar_intent = Vec2::new(0.0, 1.0);
+        // It no longer panics; its overflowing speed is refused where the
+        // move reaches collision.
+        assert!(matches!(
+            service.step(&mut state, &scene, entity, &huge, forward),
+            Err(CharacterControllerError::Collision(_))
+        ));
     }
 
     #[test]

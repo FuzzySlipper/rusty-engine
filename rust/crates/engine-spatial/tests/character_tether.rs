@@ -158,6 +158,23 @@ fn invalid_attachment_and_stale_step_do_not_mutate_character() {
         Err(CharacterControllerError::TetherOutOfReach)
     ));
     assert_eq!(before, entities.revision());
+    // A rope of no length would keep one the motion component refuses.
+    for length in [0.0, -1.0] {
+        assert!(matches!(
+            service.step(
+                &mut entities,
+                &scene,
+                EntityId::new(1),
+                &config,
+                command(
+                    1,
+                    Some(CharacterTetherRequest::fixed(1, Vec3::ZERO, length))
+                )
+            ),
+            Err(CharacterControllerError::InvalidTether)
+        ));
+    }
+    assert_eq!(before, entities.revision());
     let rope = CharacterTetherRequest::fixed(1, Vec3::ZERO, 4.0);
     let prepared = service
         .prepare(

@@ -60,12 +60,12 @@ pub use character_controller::{
     CharacterControllerService, CharacterEdgeOutcome, CharacterExternalMotionConfig,
     CharacterGroundConfig, CharacterGroundFact, CharacterJumpConfig, CharacterJumpOutcome,
     CharacterJumpPlan, CharacterMeshInstance, CharacterPlatformConfig, CharacterPlatformFact,
-    CharacterRecoveryConfig, CharacterShapeConfig, CharacterSolverConfig, CharacterStanceFact,
-    CharacterStepColliders, CharacterStepFact, CharacterStepSubject, CharacterStepWorld,
-    CharacterSurfaceConfig, CharacterVerticalConfig, DynamicImpulseProposal,
-    FirstPersonLookCommand, FirstPersonLookConfig, FirstPersonLookDiagnostic, FirstPersonLookError,
-    FirstPersonLookReceipt, FirstPersonLookService, FirstPersonLookState,
-    PreparedCharacterControllerStep,
+    CharacterRecoveryConfig, CharacterRequestPerception, CharacterShapeConfig,
+    CharacterSolverConfig, CharacterStanceFact, CharacterStepColliders, CharacterStepFact,
+    CharacterStepSubject, CharacterStepWorld, CharacterSurfaceConfig, CharacterVerticalConfig,
+    DynamicImpulseProposal, FirstPersonLookCommand, FirstPersonLookConfig,
+    FirstPersonLookDiagnostic, FirstPersonLookError, FirstPersonLookReceipt,
+    FirstPersonLookService, FirstPersonLookState, PreparedCharacterControllerStep,
 };
 pub use core_space::{GlobalPosition, WorldOrigin};
 pub use entity_motion::{
