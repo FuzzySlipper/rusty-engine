@@ -144,7 +144,6 @@ struct SpatialContentNavigationCell {
 #[derive(Debug, Clone, Copy)]
 struct SpatialContentIdentity {
     content_reference: NativeContentReferenceHandle,
-    content_sha256: NativeContentSha256,
     collision_revision: u64,
     navigation_revision: u64,
     collision_vertex_count: u64,
@@ -162,13 +161,18 @@ struct ContentNavigationCells {
     cells: Vec<(VoxelCoord, f64)>,
 }
 
-/// A spatial content artifact as admitted: its collider asset, named by its
-/// content digest, and its navigation cells. One is parsed per digest and
-/// shared, unchanged, by the base artifact and every placement of those
-/// bytes; other bytes, such as a reloaded file's, have another digest.
+/// A spatial content artifact as admitted: its collider asset, under an id
+/// given at admission, and its navigation cells. One is parsed per content
+/// admission (`ContentIdentity`) and shared, unchanged, by the base artifact
+/// and every placement of it; a reloaded file is a new admission.
 struct AdmittedSpatialContent {
     /// The content path it was first admitted from, for inspection.
     path: String,
+    /// Held, never read, so that its key names no other admission while
+    /// this lives.
+    _identity: crate::content::ContentIdentity,
+    /// Its collider asset's id, and the base artifact's instance id.
+    asset_id: StaticMeshAssetId,
     collision: Option<StaticMeshColliderAsset>,
     navigation: ContentNavigationCells,
 }
@@ -180,7 +184,7 @@ impl AdmittedSpatialContent {
 }
 
 /// A placed artifact: its collision is the static-mesh instance under its
-/// product identity, of the asset its content digest names.
+/// product identity, of its content's asset.
 #[derive(Clone)]
 struct PlacedContentArtifact {
     content: Arc<AdmittedSpatialContent>,
@@ -2347,7 +2351,7 @@ impl RuntimeSpatialBridge {
             .content
             .base
             .as_ref()
-            .map(|(identity, _)| spatial_content_asset_id(identity.content_sha256));
+            .map(|(_, admitted)| admitted.asset_id.0);
         let placing: BTreeSet<u64> = session.static_deferred.placing().collect();
         let composed = removed_instances
             .iter()
@@ -2430,9 +2434,11 @@ impl RuntimeSpatialBridge {
         // removes or replaces here leaves the composition, with its
         // navigation cells and, once nothing else uses it, its asset. The
         // base artifact's instance id is its asset id.
-        let base_asset = session.content.base.as_ref().map(|(identity, _)| {
-            StaticMeshAssetId(spatial_content_asset_id(identity.content_sha256))
-        });
+        let base_asset = session
+            .content
+            .base
+            .as_ref()
+            .map(|(_, admitted)| admitted.asset_id);
         let mut leaving = BTreeSet::new();
         let mut base_leaves = false;
         if let Some((_, removed_instances)) = removed {
@@ -2639,7 +2645,6 @@ impl RuntimeSpatialBridge {
         );
         let identity = SpatialContentIdentity {
             content_reference: request.content,
-            content_sha256: content.sha256(),
             collision_revision: collision.revision_after,
             navigation_revision,
             collision_vertex_count,
@@ -2655,7 +2660,6 @@ impl RuntimeSpatialBridge {
         session.content = composition;
         Ok(NativeSpatialContentArtifactReplaceReceipt {
             content_reference_value: identity.content_reference.value,
-            content_sha256: identity.content_sha256,
             collision_revision_before: collision.revision_before,
             collision_revision_after: identity.collision_revision,
             navigation_revision: identity.navigation_revision,
@@ -2825,7 +2829,6 @@ impl RuntimeSpatialBridge {
         Ok(NativeSpatialContentArtifactReadout {
             present: true,
             content_reference_value: identity.content_reference.value,
-            content_sha256: identity.content_sha256,
             collision_revision: session.scene.static_mesh_collision_revision(),
             navigation_revision: session.navigation_revision,
             collision_vertex_count: identity.collision_vertex_count,
@@ -6605,23 +6608,33 @@ fn asset_used_after(
         || instances.iter().any(|instance| instance.asset == asset)
 }
 
-/// Admitted spatial content by content digest while a session uses it,
+/// Admitted spatial content by `ContentIdentity::key` (a bundle entry's
+/// stated digest, or a loose file's admission) while a session uses it,
 /// shared with the workers that admit deferred placements.
-type AdmittedContentCache = Arc<Mutex<BTreeMap<[u64; 4], Weak<AdmittedSpatialContent>>>>;
+type AdmittedContentCache = Arc<Mutex<ContentAdmissions>>;
+
+#[derive(Default)]
+struct ContentAdmissions {
+    admitted: BTreeMap<crate::content::ContentKey, Weak<AdmittedSpatialContent>>,
+    /// How many collider asset ids admissions have taken. Ids count down
+    /// from `u64::MAX`, the top of the range the digest-derived ids spread
+    /// over, away from the ids products choose for their own assets.
+    assets_taken: u64,
+}
 
 /// The admitted form of a spatial content artifact, parsed the first time a
-/// session uses its digest and shared while any session does.
+/// session uses that content and shared while any session does.
 fn admit_content(
-    cache: &Mutex<BTreeMap<[u64; 4], Weak<AdmittedSpatialContent>>>,
+    cache: &Mutex<ContentAdmissions>,
     content: &crate::content::RetainedContent,
     diagnostics: Option<&RuntimeDiagnosticsSink>,
 ) -> Result<Arc<AdmittedSpatialContent>, CsharpEngineServicesError> {
-    let digest = content.sha256();
-    let key = [digest.word0, digest.word1, digest.word2, digest.word3];
+    let key = content.identity.key();
     let cached = || {
         cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .admitted
             .get(&key)
             .and_then(Weak::upgrade)
     };
@@ -6629,35 +6642,42 @@ fn admit_content(
         return Ok(admitted);
     }
     let artifact = parse_spatial_content_artifact(&content.path, &content.bytes, diagnostics)?;
+    let asset_id = {
+        let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = StaticMeshAssetId(u64::MAX - cache.assets_taken);
+        cache.assets_taken += 1;
+        id
+    };
     let navigation = content_navigation_cells(&artifact.navigation);
     let positions = artifact.collision.positions;
     let collision = (!positions.is_empty())
         .then(|| {
-            StaticMeshColliderAsset::new(
-                StaticMeshAssetId(spatial_content_asset_id(digest)),
-                positions,
-                artifact.collision.triangles,
+            StaticMeshColliderAsset::new(asset_id, positions, artifact.collision.triangles).map_err(
+                |error| {
+                    CsharpEngineServicesError::new(
+                        "CSHARP_SPATIAL_CONTENT_COLLISION",
+                        format!("{error:?}"),
+                    )
+                },
             )
-            .map_err(|error| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_SPATIAL_CONTENT_COLLISION",
-                    format!("{error:?}"),
-                )
-            })
         })
         .transpose()?;
     let admitted = Arc::new(AdmittedSpatialContent {
         path: content.path.clone(),
+        _identity: content.identity.clone(),
+        asset_id,
         collision,
         navigation,
     });
     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    // A worker may have admitted the same bytes meanwhile.
-    if let Some(admitted) = cache.get(&key).and_then(Weak::upgrade) {
+    // A worker may have admitted the same content meanwhile.
+    if let Some(admitted) = cache.admitted.get(&key).and_then(Weak::upgrade) {
         return Ok(admitted);
     }
-    cache.retain(|_, admitted| admitted.strong_count() > 0);
-    cache.insert(key, Arc::downgrade(&admitted));
+    cache
+        .admitted
+        .retain(|_, admitted| admitted.strong_count() > 0);
+    cache.admitted.insert(key, Arc::downgrade(&admitted));
     Ok(admitted)
 }
 
@@ -6674,7 +6694,7 @@ struct ContentArrival {
 impl ContentArrival {
     fn admit(
         self,
-        cache: &Mutex<BTreeMap<[u64; 4], Weak<AdmittedSpatialContent>>>,
+        cache: &Mutex<ContentAdmissions>,
         diagnostics: Option<&RuntimeDiagnosticsSink>,
     ) -> Result<(u64, PlacedContentArtifact), CsharpEngineServicesError> {
         Ok((
@@ -6832,7 +6852,7 @@ fn plan_content_residency(
     let base_asset = composition
         .base
         .as_ref()
-        .map(|(identity, _)| StaticMeshAssetId(spatial_content_asset_id(identity.content_sha256)));
+        .map(|(_, admitted)| admitted.asset_id);
     let composed = |asset: StaticMeshAssetId| {
         projection.asset_users(asset).any(|instance| {
             composition.placed.contains_key(&instance.0)
@@ -7073,14 +7093,6 @@ fn compose_content_navigation<'a>(
         grid_origin,
         edge_kinds: None,
     })
-}
-
-pub(crate) fn spatial_content_asset_id(digest: NativeContentSha256) -> u64 {
-    let value = digest.word0
-        ^ digest.word1.rotate_left(13)
-        ^ digest.word2.rotate_left(29)
-        ^ digest.word3.rotate_left(47);
-    value.max(1)
 }
 
 fn spatial_error(code: &'static str, detail: impl Into<String>) -> CsharpEngineServicesError {
@@ -11219,6 +11231,114 @@ mod tests {
         let released = Arc::downgrade(changed);
         residency(&mut bridge, &[], &[4]);
         assert!(released.upgrade().is_none());
+    }
+
+    #[test]
+    fn spatial_content_is_admitted_once_per_file_and_hashed_never() {
+        let path = "floor.json";
+        let mut content = crate::content::RuntimeContentBridge::new(BTreeMap::from([(
+            path.to_owned(),
+            spatial_artifact("floor", 1.0, &[(0, 0, 0, 0.0)]),
+        )]));
+        let cache = std::sync::Mutex::new(ContentAdmissions::default());
+        let hashes = crate::content::tests::body_hashes();
+        let first =
+            admit_content(&cache, &content.retained_path(path).unwrap(), None).expect("admitted");
+        let again =
+            admit_content(&cache, &content.retained_path(path).unwrap(), None).expect("admitted");
+        assert!(Arc::ptr_eq(&first, &again), "one admission per file");
+        assert_eq!(first.asset_id, StaticMeshAssetId(u64::MAX));
+        assert_eq!(first.asset(), Some(first.asset_id));
+        assert_eq!(
+            crate::content::tests::body_hashes(),
+            hashes,
+            "admission hashes nothing"
+        );
+
+        // A reloaded file is a new admission with the next id.
+        content.reload(BTreeMap::from([(
+            path.to_owned(),
+            spatial_artifact("floor", 1.0, &[(0, 0, 0, 0.0), (1, 0, 0, 0.0)]),
+        )]));
+        let hashes = crate::content::tests::body_hashes();
+        let reloaded =
+            admit_content(&cache, &content.retained_path(path).unwrap(), None).expect("admitted");
+        assert!(!Arc::ptr_eq(&first, &reloaded));
+        assert_eq!(reloaded.asset_id, StaticMeshAssetId(u64::MAX - 1));
+        assert_eq!(reloaded.navigation.cells.len(), 2);
+        assert_eq!(crate::content::tests::body_hashes(), hashes);
+    }
+
+    #[test]
+    fn two_references_to_one_bundle_file_share_one_admission() {
+        use sha2::Digest as _;
+        // A staged build bundle, whose inventory states each file's SHA-256
+        // as `rusty dev` staging and packing write it.
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = spatial_artifact("floor", 1.0, &[(0, 0, 0, 0.0)]);
+        std::fs::create_dir(directory.path().join("levels")).unwrap();
+        std::fs::write(directory.path().join("levels/floor.json"), bytes.as_ref()).unwrap();
+        std::fs::write(
+            directory.path().join(".rusty-bundles.json"),
+            serde_json::to_vec(
+                &serde_json::json!({"bundles": [{"id": "levels", "root": "levels",
+                "files": [{"path": "floor.json", "byteLength": bytes.len(),
+                    "sha256": format!("{:x}", sha2::Sha256::digest(bytes.as_ref()))}]}]}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let bundles = crate::content::ProductContentBundles::admit(
+            &product_container::ProductSource::open(directory.path()).unwrap(),
+            "",
+        )
+        .unwrap();
+        let mut content = crate::content::RuntimeContentBridge::new(BTreeMap::new());
+        content.bind_bundles(bundles);
+        let api = crate::content::api(&mut content);
+        let mut bundle = csharp_engine_abi::NativeContentBundleHandle::default();
+        assert_eq!(
+            unsafe {
+                (api.open_bundle)(
+                    api.context,
+                    &csharp_engine_abi::NativeContentBundleOpenRequest { id: utf8("levels") },
+                    &mut bundle,
+                )
+            },
+            ABI_OK
+        );
+        let reference = || {
+            let mut reference = NativeContentReferenceHandle::default();
+            assert_eq!(
+                unsafe {
+                    (api.open_bundle_reference)(
+                        api.context,
+                        &csharp_engine_abi::NativeContentBundleReferenceRequest {
+                            bundle,
+                            path: utf8("floor.json"),
+                        },
+                        &mut reference,
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+            reference
+        };
+        let (first, second) = (reference(), reference());
+        assert_ne!(first.value, second.value);
+
+        let cache = std::sync::Mutex::new(ContentAdmissions::default());
+        let hashes = crate::content::tests::body_hashes();
+        let admit = |handle| {
+            admit_content(&cache, &content.retained_content(handle).unwrap(), None)
+                .expect("admitted")
+        };
+        let (one, two) = (admit(first), admit(second));
+        assert!(Arc::ptr_eq(&one, &two), "one admission per bundle file");
+        assert_eq!(one.asset_id, two.asset_id);
+        assert_eq!(cache.lock().unwrap().assets_taken, 1);
+        assert_eq!(crate::content::tests::body_hashes(), hashes);
     }
 
     /// A spatial content artifact of 1 m cells `(column, row, level,

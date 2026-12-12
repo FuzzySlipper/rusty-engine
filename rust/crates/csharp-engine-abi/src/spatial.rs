@@ -812,7 +812,6 @@ pub struct NativeSpatialContentArtifactReplaceReceipt {
     /// Non-owning identity of the Content reference used for this admission.
     /// The original managed `ContentReference` retains sole disposal ownership.
     pub content_reference_value: u64,
-    pub content_sha256: NativeContentSha256,
     pub collision_revision_before: u64,
     pub collision_revision_after: u64,
     pub navigation_revision: u64,
@@ -835,7 +834,6 @@ pub struct NativeSpatialContentArtifactReadout {
     pub present: bool,
     /// Non-owning identity of the Content reference used for this admission.
     pub content_reference_value: u64,
-    pub content_sha256: NativeContentSha256,
     pub collision_revision: u64,
     pub navigation_revision: u64,
     pub collision_vertex_count: u64,

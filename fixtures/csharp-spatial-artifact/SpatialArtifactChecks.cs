@@ -26,14 +26,13 @@ internal static class SpatialArtifactChecks
         SpatialContentArtifactReplaceReceipt admitted = engine.Spatial.ReplaceContentArtifact(request);
         Require(admitted.CollisionTriangleCount == 2 && admitted.NavigationCellCount == 3,
             "artifact did not install collision and navigation together");
-        ContentReferenceInfo source = engine.Content.ReadReferenceInfo(valid).Span[0];
-        Require(admitted.ContentSha256 == source.Sha256, "admission lost immutable content identity");
+        Require(admitted.ContentReferenceValue == valid.Handle.Value, "admission lost its content reference");
         Require(engine.Voxel.ReadScene(new(session)) == resident, "artifact admission changed voxel residency");
         CheckQueries(engine, session);
 
         // The binary encoding of the same facts admits the same collision and
-        // navigation. Its collision projection hash differs: the collider asset
-        // is named by the artifact's content digest.
+        // navigation. Its collision projection hash differs: each admitted
+        // file's collider asset has its own id.
         using (ContentReference binary = engine.Content.OpenReference(new(BinaryPath)))
         {
             SpatialContentArtifactReplaceReceipt packed = engine.Spatial.ReplaceContentArtifact(request with { Content = binary });
@@ -42,8 +41,7 @@ internal static class SpatialArtifactChecks
                 && packed.NavigationCellCount == admitted.NavigationCellCount
                 && packed.NavigationProjectionHash == admitted.NavigationProjectionHash,
                 $"binary artifact admitted different facts than its JSON form: {packed} against {admitted}");
-            Require(packed.ContentSha256 == engine.Content.ReadReferenceInfo(binary).Span[0].Sha256,
-                "binary admission lost its content identity");
+            Require(packed.ContentReferenceValue == binary.Handle.Value, "binary admission lost its content reference");
             CheckQueries(engine, session);
         }
         admitted = engine.Spatial.ReplaceContentArtifact(request);

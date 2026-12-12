@@ -1411,10 +1411,13 @@ catch (EngineCallException error)
 ```
 
 The Engine resolves the immutable reference and parses the artifact once per
-content digest: later admissions and placements of the same bytes reuse it,
-and a reloaded file, being other bytes, is parsed anew. The artifact is
-trusted generator output. Admission refuses a schema it cannot read, a level
-quantum it cannot divide by, a navigation cell size the grid cannot use, and
+admitted file: later admissions and placements through any reference to it
+reuse it, and a file `rusty dev` reloads is admitted anew and parsed anew.
+Nothing hashes the artifact. Its collider asset takes an id the Engine gives,
+which is also the base artifact's instance id and is not stable across
+sessions. The artifact is trusted generator output. Admission refuses a
+schema it cannot read, a level quantum it cannot divide by, a navigation cell
+size the grid cannot use, and
 collision geometry the collision owner refuses (such as a triangle naming a
 vertex the mesh lacks); bounds, ids and the derivation settings describe the
 artifact and are not checked against its geometry. It prepares collision and
@@ -1439,7 +1442,7 @@ its first eight bytes, `RSPATIAL`. It is admitted through the same call with
 the same refusals, so a binary file and the JSON file of the
 same facts install the same collision and navigation: the receipt's counts and
 navigation projection hash match. Its collision projection hash differs,
-because the collider asset is named by the artifact's content digest. Use it for large
+because each admitted file's collider asset has its own id. Use it for large
 navigation sets: it is smaller than the JSON and parses faster. Write
 little-endian, with no padding:
 
@@ -1545,8 +1548,8 @@ floor document is a product/generator format and must be converted to this
 Engine format before admission. Spatial accepts precomputed navigation facts;
 it does not rederive support or enforce that every region connects. For
 navigation derived from live collision, use `ReplaceCollisionNavigation`.
-Content supplies the artifact byte digest; `Content.ResolveReference` can select
-an expected path/digest before spatial admission. Spatial does not interpret a
+`Content.ResolveReference` can select an expected path/digest before spatial
+admission; the receipt does not repeat it. Spatial does not interpret a
 Procgen payload hash. These semantic checks belong in the generator/importer or
 product before this call.
 

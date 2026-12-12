@@ -21,17 +21,50 @@ pub use product_container::ContentBytes;
 /// of the admitted content, so unused files are never hashed and used files
 /// are hashed once.
 #[derive(Clone, Default)]
-pub(crate) struct ContentIdentity(Arc<OnceLock<NativeContentSha256>>);
+pub(crate) struct ContentIdentity {
+    cell: Arc<OnceLock<NativeContentSha256>>,
+    /// Whether an inventory stated it (a bundle or container entry), rather
+    /// than it being computed here on first request.
+    stated: bool,
+}
+
+/// What names one body without hashing it (`ContentIdentity::key`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ContentKey {
+    /// The SHA-256 an inventory states: every lookup of the entry, and any
+    /// entry with those bytes, has it.
+    Stated([u64; 4]),
+    /// A loose file's admission: the address of the identity every
+    /// reference to it shares, unique only while that identity is held.
+    Admitted(usize),
+}
 
 impl ContentIdentity {
     /// An identity the owner already verified, such as a bundle manifest hash.
     fn known(value: NativeContentSha256) -> Self {
-        Self(Arc::new(OnceLock::from(value)))
+        Self {
+            cell: Arc::new(OnceLock::from(value)),
+            stated: true,
+        }
+    }
+
+    /// Names this body without hashing it. A stated identity is its digest,
+    /// so each lookup of a bundle entry, which makes a new identity, names
+    /// the same body. A loose file is named by its admission: every reference
+    /// to it shares the identity, a reloaded file gets a new one, and a
+    /// digest computed later does not change the key.
+    pub(crate) fn key(&self) -> ContentKey {
+        match self.cell.get() {
+            Some(digest) if self.stated => {
+                ContentKey::Stated([digest.word0, digest.word1, digest.word2, digest.word3])
+            }
+            _ => ContentKey::Admitted(Arc::as_ptr(&self.cell) as usize),
+        }
     }
 
     /// `bytes` must be the body this identity was admitted with.
     pub(crate) fn of(&self, bytes: &[u8]) -> NativeContentSha256 {
-        *self.0.get_or_init(|| sha256(bytes))
+        *self.cell.get_or_init(|| sha256(bytes))
     }
 
     /// The identity as `sha256:<hex>`, the form renderer resources name.
@@ -115,6 +148,7 @@ pub(crate) struct RetainedContent {
     pub(crate) files: ContentFiles,
 }
 
+#[cfg(test)]
 impl RetainedContent {
     pub(crate) fn sha256(&self) -> NativeContentSha256 {
         self.identity.of(&self.bytes)

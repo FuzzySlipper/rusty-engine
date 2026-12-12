@@ -5372,7 +5372,10 @@ mod tests {
             ABI_OK
         );
         assert!(readout.present);
-        assert_eq!(readout.content_sha256, receipt.content_sha256);
+        assert_eq!(
+            readout.content_reference_value,
+            receipt.content_reference_value
+        );
         assert_eq!(
             readout.collision_projection_hash,
             receipt.collision_projection_hash
@@ -5460,7 +5463,8 @@ mod tests {
         // Collision residency that removes the base artifact's instance takes
         // the base out of the composition: its cells leave navigation in the
         // same call. Its asset stays while an ordinary instance uses it.
-        let base_asset = crate::spatial::spatial_content_asset_id(receipt.content_sha256);
+        // The first admission's collider asset id, counted down from the top.
+        let base_asset = u64::MAX;
         let collision_residency = |instances: &[NativeStaticMeshInstance],
                                    removed_instances: &[u64]| {
             let mut collision = NativeCollisionReplaceReceipt::default();
