@@ -340,10 +340,16 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                 continue;
             }
             let positions_len = positions.len();
+            // Per-vertex streams are indexed by vertex at install and draw
+            // (`animated.rs`), so one whose count is not POSITION's panicked
+            // there: it is dropped, as if the primitive had none (normals
+            // +Y, tangents generated, unskinned).
+            let per_vertex = |len: usize| len == positions_len;
             let normals = reader
                 .read_normals()
-                .map(Iterator::collect)
-                .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
+                .map(Iterator::collect::<Vec<_>>)
+                .filter(|normals| per_vertex(normals.len()))
+                .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions_len]);
             let mut indices: Vec<u32> = match reader.read_indices() {
                 Some(indices) => indices.into_u32().collect(),
                 None => (0..positions.len() as u32).collect(),
@@ -363,8 +369,20 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                             [1.0, 0.0, 0.0, 0.0]
                         }
                     })
-                    .collect()
+                    .collect::<Vec<_>>()
             });
+            let joints = reader
+                .read_joints(0)
+                .map(|joints| joints.into_u16().collect::<Vec<_>>());
+            // Skinning reads a vertex's joints and weights together: one
+            // stream of the wrong count drops both.
+            let (joints, weights) = if joints.as_ref().is_none_or(|j| per_vertex(j.len()))
+                && weights.as_ref().is_none_or(|w| per_vertex(w.len()))
+            {
+                (joints, weights)
+            } else {
+                (None, None)
+            };
             primitives.push(GlbPrimitive {
                 uvs: reader
                     .read_tex_coords(0)
@@ -372,13 +390,14 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                 uvs1: reader
                     .read_tex_coords(1)
                     .map(|uvs| uvs.into_f32().collect()),
-                tangents: reader.read_tangents().map(Iterator::collect),
+                tangents: reader
+                    .read_tangents()
+                    .map(Iterator::collect::<Vec<_>>)
+                    .filter(|tangents| per_vertex(tangents.len())),
                 colors: reader
                     .read_colors(0)
                     .map(|colors| colors.into_rgba_f32().collect()),
-                joints: reader
-                    .read_joints(0)
-                    .map(|joints| joints.into_u16().collect()),
+                joints,
                 weights,
                 positions,
                 normals,
@@ -691,18 +710,6 @@ fn decode_splats<'a, 's>(
                 .ok_or_else(|| format!("glb: accessor {index} has no data"))
         })
         .transpose()?;
-    let count = centres.len();
-    if [rotations.len(), scales.len()]
-        .iter()
-        .chain(cards.is_none().then_some(colors.len()).as_ref())
-        .chain(cards.as_ref().map(|cards| cards.tiles.len()).as_ref())
-        .chain(normals.as_ref().map(Vec::len).as_ref())
-        .chain(albedos.as_ref().map(Vec::len).as_ref())
-        .chain(groups.as_ref().map(Vec::len).as_ref())
-        .any(|len| *len != count)
-    {
-        return Err("glb: splat attributes differ in count".to_owned());
-    }
     let reader = primitive.reader(data);
     let joints: Option<Vec<[u16; 4]>> = reader
         .read_joints(0)
@@ -720,6 +727,22 @@ fn decode_splats<'a, 's>(
             })
             .collect()
     });
+    // Every stream is indexed by Gaussian (`splats.rs`), the skin's too, so
+    // one of another count would panic there.
+    let count = centres.len();
+    if [rotations.len(), scales.len()]
+        .iter()
+        .chain(cards.is_none().then_some(colors.len()).as_ref())
+        .chain(cards.as_ref().map(|cards| cards.tiles.len()).as_ref())
+        .chain(normals.as_ref().map(Vec::len).as_ref())
+        .chain(albedos.as_ref().map(Vec::len).as_ref())
+        .chain(groups.as_ref().map(Vec::len).as_ref())
+        .chain(joints.as_ref().map(Vec::len).as_ref())
+        .chain(weights.as_ref().map(Vec::len).as_ref())
+        .any(|len| *len != count)
+    {
+        return Err("glb: splat attributes differ in count".to_owned());
+    }
     Ok(GlbSplats {
         centres,
         rotations,
@@ -996,6 +1019,91 @@ mod tests {
     #[test]
     fn a_primitive_with_empty_positions_is_left_out() {
         check_uneven_primitives(&uneven_primitives_glb(true));
+    }
+
+    /// One primitive (`mode`, `attributes` as JSON naming the accessors
+    /// below) over 64 bytes of floats: three positions (accessor 0), and two
+    /// items each of VEC3, VEC4 and u16 VEC4 (accessors 1-3), three VEC4
+    /// (accessor 4).
+    fn counted_glb(mode: u32, attributes: &str) -> Vec<u8> {
+        let mut bin = Vec::new();
+        for index in 0..16 {
+            bin.extend_from_slice(&(index as f32 * 0.1).to_le_bytes());
+        }
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"buffers":[{{"byteLength":64}}],"bufferViews":[{{"buffer":0,"byteLength":64}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,1]}},{{"bufferView":0,"componentType":5126,"count":2,"type":"VEC3"}},{{"bufferView":0,"componentType":5126,"count":2,"type":"VEC4"}},{{"bufferView":0,"componentType":5123,"count":2,"type":"VEC4"}},{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC4"}}],"meshes":[{{"primitives":[{{"mode":{mode},"attributes":{attributes}}}]}}]}}"#
+        );
+        let mut json = json.into_bytes();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let mut bytes = Vec::new();
+        for word in [
+            0x4654_6c67,
+            2,
+            (28 + json.len() + bin.len()) as u32,
+            json.len() as u32,
+            0x4e4f_534a,
+        ] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend(json);
+        bytes.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x004e_4942u32.to_le_bytes());
+        bytes.extend(bin);
+        bytes
+    }
+
+    /// #11569: a triangle primitive's NORMAL, TANGENT, JOINTS_0 or
+    /// WEIGHTS_0 with fewer items than POSITION is dropped, as if absent,
+    /// instead of being indexed past its end at install.
+    #[test]
+    fn per_vertex_streams_of_another_count_are_dropped() {
+        let model = decode(
+            &counted_glb(
+                4,
+                r#"{"POSITION":0,"NORMAL":1,"TANGENT":2,"JOINTS_0":3,"WEIGHTS_0":2}"#,
+            ),
+            false,
+        )
+        .unwrap();
+        let primitive = &model.meshes[0][0];
+        assert_eq!(primitive.normals, [[0.0, 1.0, 0.0]; 3]);
+        assert!(primitive.tangents.is_none());
+        assert!(primitive.joints.is_none() && primitive.weights.is_none());
+        // Of POSITION's count, they are kept.
+        let model = decode(
+            &counted_glb(4, r#"{"POSITION":0,"TANGENT":4,"WEIGHTS_0":4}"#),
+            false,
+        )
+        .unwrap();
+        let primitive = &model.meshes[0][0];
+        assert_eq!(primitive.tangents.as_ref().map(Vec::len), Some(3));
+        assert_eq!(primitive.weights.as_ref().map(Vec::len), Some(3));
+    }
+
+    /// #11569: a splat primitive's JOINTS_0 or WEIGHTS_0 of another count
+    /// than its centres joins the count refusal instead of being indexed
+    /// past its end by Gaussian.
+    #[test]
+    fn splat_skin_streams_of_another_count_are_refused() {
+        let splat = |skin: &str| {
+            decode(
+                &counted_glb(
+                    0,
+                    &format!(r#"{{"POSITION":0,"_ROTATION":4,"_SCALE":0,"_COLOR":4{skin}}}"#),
+                ),
+                false,
+            )
+        };
+        assert!(splat("").is_ok());
+        for skin in [r#","JOINTS_0":3"#, r#","WEIGHTS_0":2"#] {
+            assert_eq!(
+                splat(skin).err().as_deref(),
+                Some("glb: splat attributes differ in count"),
+                "{skin}"
+            );
+        }
     }
 
     /// A quad facing +Z with u along +X and v down the image (glTF): the
