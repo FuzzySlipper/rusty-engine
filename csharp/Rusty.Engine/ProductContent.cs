@@ -36,11 +36,11 @@ public sealed class ProductContent
     /// <c>RustyEngineLiveContent</c>), before the update that reports them. Earlier reads keep the
     /// memory they returned.
     /// </summary>
-    internal void Reload(ReadOnlySpan<ContentReferenceInfo> changes)
+    internal void Reload(ReadOnlySpan<ContentChange> changes)
     {
         if (changes.IsEmpty || service is null) return;
         ProductContentFile[] files = Files.ToArray();
-        foreach (ContentReferenceInfo change in changes)
+        foreach (ContentChange change in changes)
         {
             using ContentReference reference = service.OpenReference(new(change.Path));
             ReadOnlyMemory<byte> bytes = service.ReadBytes(new(reference, 0, checked((uint)change.ByteLength)));

@@ -444,12 +444,17 @@ impl EngineServiceSet {
         self.content_source.bind(source);
     }
 
-    /// Reads the bound source content, for the Engine's own debug commands.
+    /// Reads the bound source content, for the Engine's own debug commands,
+    /// with the SHA-256 their edit command takes as its compare-and-swap
+    /// token (a product's `ReadDocument` hashes its own read the same way).
     pub fn read_content_source(
         &self,
         path: &str,
     ) -> Result<(Vec<u8>, [u8; 32]), CsharpEngineServicesError> {
-        self.content_source.read(path)
+        use sha2::Digest as _;
+        let bytes = self.content_source.read(path)?;
+        let sha256 = sha2::Sha256::digest(&bytes).into();
+        Ok((bytes, sha256))
     }
 
     /// Edits the bound source content, for the Engine's own debug commands.
@@ -464,11 +469,11 @@ impl EngineServiceSet {
 
     /// Re-admits changed loose content files after a development edit: later
     /// opens by path read the new bytes; open references keep theirs. Returns
-    /// each file's path, new identity and length.
+    /// each file's path and new length.
     pub fn reload_content_files(
         &mut self,
         changed: BTreeMap<String, crate::ContentBytes>,
-    ) -> Vec<(String, NativeContentSha256, u64)> {
+    ) -> Vec<(String, u64)> {
         self.content.reload(changed)
     }
 

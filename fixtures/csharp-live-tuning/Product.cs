@@ -74,7 +74,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     public ProductUpdateResult Update(ProductUpdate update)
     {
-        foreach (ContentReferenceInfo change in update.ContentChanges)
+        foreach (ContentChange change in update.ContentChanges)
         {
             if (change.Path != TuningPath) continue;
             Values = Tuning.Read(content.ReadText(TuningPath));

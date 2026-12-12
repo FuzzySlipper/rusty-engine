@@ -303,7 +303,7 @@ public static unsafe class ProductBridge
             *result = NativeProductUpdateResult.NativeProductUpdateResult_None;
             ProductLifetime lifetime = Get(handle);
             ProductUpdateFacts facts = NativeConversions.FromNative(args->facts);
-            ContentReferenceInfo[] contentChanges = CopyContentChanges(args->content_changes, args->content_change_count);
+            ContentChange[] contentChanges = CopyContentChanges(args->content_changes, args->content_change_count);
             lifetime.Content.Reload(contentChanges);
             ProductUpdateResult productResult = lifetime.Product.Update(new ProductUpdate(facts, CopyInput(lifetime, args->events, args->event_count), contentChanges));
             *result = productResult switch
@@ -641,16 +641,15 @@ public static unsafe class ProductBridge
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    private static ContentReferenceInfo[] CopyContentChanges(NativeContentReferenceInfo* source, nuint count)
+    private static ContentChange[] CopyContentChanges(NativeContentChange* source, nuint count)
     {
         if (count == 0) return [];
-        ContentReferenceInfo[] changes = new ContentReferenceInfo[checked((int)count)];
+        ContentChange[] changes = new ContentChange[checked((int)count)];
         for (nuint index = 0; index < count; index++)
         {
-            NativeContentReferenceInfo change = source[index];
-            changes[checked((int)index)] = new ContentReferenceInfo(
+            NativeContentChange change = source[index];
+            changes[checked((int)index)] = new ContentChange(
                 Encoding.UTF8.GetString(CopyBytes(change.path.bytes, change.path.len).Span),
-                NativeConversions.FromNative(change.sha256),
                 change.byte_length);
         }
         return changes;

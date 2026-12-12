@@ -202,13 +202,10 @@ impl RuntimeContentBridge {
     }
 
     /// Re-admits changed loose files in place: later opens by path read the
-    /// new bytes under new identities, in a new dependency snapshot. Open
-    /// references keep the content they hold. Returns each file's path,
-    /// identity and length.
-    pub(crate) fn reload(
-        &mut self,
-        changed: BTreeMap<String, ContentBytes>,
-    ) -> Vec<(String, NativeContentSha256, u64)> {
+    /// new bytes under new identities, in a new dependency snapshot, hashed
+    /// only when first asked for. Open references keep the content they hold.
+    /// Returns each file's path and length.
+    pub(crate) fn reload(&mut self, changed: BTreeMap<String, ContentBytes>) -> Vec<(String, u64)> {
         let ContentFiles::Snapshot(previous) = &self.snapshot else {
             unreachable!("loose content is a snapshot");
         };
@@ -232,9 +229,9 @@ impl RuntimeContentBridge {
                     transient: false,
                     files: self.snapshot.clone(),
                 };
-                let identity = (content.sha256(), content.bytes.len() as u64);
+                let length = content.bytes.len() as u64;
                 self.catalog.insert(path.clone(), content);
-                (path, identity.0, identity.1)
+                (path, length)
             })
             .collect()
     }
@@ -864,12 +861,14 @@ pub(crate) mod tests {
         ]);
         let mut bridge = RuntimeContentBridge::new(files);
         let before = bridge.retain(bridge.catalog["tuning.json"].clone());
+        let hashes = body_hashes();
         let changed = bridge.reload(BTreeMap::from([(
             "tuning.json".to_owned(),
             crate::ContentBytes::from(&b"{\"a\":2}"[..]),
         )]));
+        assert_eq!(changed, [("tuning.json".to_owned(), 7)]);
+        assert_eq!(body_hashes(), hashes, "a reload hashes nothing");
         let sha = sha256_words(&Sha256::digest(b"{\"a\":2}"));
-        assert_eq!(changed, [("tuning.json".to_owned(), sha, 7)]);
         assert_eq!(
             bridge.references[&before.value].bytes.as_ref(),
             b"{\"a\":1}"

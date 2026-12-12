@@ -283,8 +283,8 @@ as files or directories relative to the content root:
 Staging writes the list into `product.json` as `content.live`, which
 `rusty dev` reads. An edit to a declared file restages that file and
 re-admits it in the running product: `ProductContent` reads the new bytes from then on (earlier reads keep
-theirs), and the next `Update` lists it in `ProductUpdate.ContentChanges` with
-its path, new SHA-256 and length. The owner of that file reads it again and
+theirs), and the next `Update` lists it in `ProductUpdate.ContentChanges` as a
+`ContentChange` with its path and new length; nothing hashes it. The owner of that file reads it again and
 applies it (Read, Decide, Apply, Publish). Held time, the camera, the runtime
 binding and the step count are untouched. A product whose time is held, by
 `GameplayTime` or by `engine.time.mode manual`, gets the change in an `Update`

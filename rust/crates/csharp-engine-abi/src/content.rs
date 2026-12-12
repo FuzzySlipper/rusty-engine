@@ -58,6 +58,16 @@ pub struct NativeContentReferenceInfo {
     pub byte_length: u64,
 }
 
+/// A loose content file the Engine re-admitted (`rusty dev` live content):
+/// its content-root-relative path and new length. Opening it reads the new
+/// bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeContentChange {
+    pub path: NativeUtf8Slice,
+    pub byte_length: u64,
+}
+
 /// Exact immutable reference identity, borrowed until the next Content call
 /// and copied by generated bindings before they return.
 #[repr(C)]

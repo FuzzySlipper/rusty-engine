@@ -815,8 +815,8 @@ pub struct CsharpProductRuntime {
     content_source: ProductSource,
     content_root: String,
     /// Loose content files re-admitted since the last update, by path, with
-    /// their new identity and length; the next update hands them over.
-    content_changes: BTreeMap<String, (NativeContentSha256, u64)>,
+    /// their new length; the next update hands them over.
+    content_changes: BTreeMap<String, u64>,
     initial_output: Option<Vec<RuntimePublication>>,
     renderer_metrics_visible: bool,
     shutdown_called: bool,
@@ -1835,12 +1835,11 @@ impl CsharpProductRuntime {
         let content_changes = std::mem::take(&mut self.content_changes);
         let content_changes = content_changes
             .iter()
-            .map(|(path, (sha256, byte_length))| NativeContentReferenceInfo {
+            .map(|(path, byte_length)| NativeContentChange {
                 path: NativeUtf8Slice {
                     bytes: path.as_ptr(),
                     len: path.len(),
                 },
-                sha256: *sha256,
                 byte_length: *byte_length,
             })
             .collect::<Vec<_>>();
@@ -3274,7 +3273,7 @@ impl ProductHostRuntime for CsharpProductRuntime {
 
     /// Re-admits the named loose files from the staged content root: opens by
     /// path read the new bytes, open references keep theirs, and the next
-    /// update carries each path and new identity. Every file is read before
+    /// update carries each path and new length. Every file is read before
     /// any is swapped, so a failed read leaves the old ones in place.
     fn reload_content_files(&mut self, paths: &[String]) -> Result<(), ProductHostRuntimeError> {
         let changed = paths
@@ -3286,8 +3285,8 @@ impl ProductHostRuntime for CsharpProductRuntime {
                     .map_err(|error| ProductHostRuntimeError::new(error.code(), error.to_string()))
             })
             .collect::<Result<BTreeMap<_, ContentBytes>, _>>()?;
-        for (path, sha256, length) in self.services.reload_content_files(changed) {
-            self.content_changes.insert(path, (sha256, length));
+        for (path, length) in self.services.reload_content_files(changed) {
+            self.content_changes.insert(path, length);
         }
         Ok(())
     }

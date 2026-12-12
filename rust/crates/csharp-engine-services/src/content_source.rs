@@ -54,8 +54,8 @@ impl ContentSource {
         })
     }
 
-    /// The source bytes of the content-root-relative `path` and their SHA-256.
-    pub fn read(&self, path: &str) -> Result<(Vec<u8>, [u8; 32]), CsharpEngineServicesError> {
+    /// The source bytes of the content-root-relative `path`.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, CsharpEngineServicesError> {
         let file = self.roots()?.source.join(path);
         let bytes = fs::read(&file).map_err(|failure| {
             error(
@@ -63,8 +63,7 @@ impl ContentSource {
                 format!("`{path}` could not be read from the source content: {failure}"),
             )
         })?;
-        let sha256 = Sha256::digest(&bytes).into();
-        Ok((bytes, sha256))
+        Ok(bytes)
     }
 
     /// Applies `edits` to the source JSON at `path`, which must still have
@@ -78,7 +77,10 @@ impl ContentSource {
         edits: &[JsonEdit],
     ) -> Result<[u8; 32], CsharpEngineServicesError> {
         let roots = self.roots()?;
-        let (bytes, sha256) = self.read(path)?;
+        // The compare-and-swap token: the source may have changed outside
+        // since the product read it.
+        let bytes = self.read(path)?;
+        let sha256: [u8; 32] = Sha256::digest(&bytes).into();
         if sha256 != expected {
             return Err(error(
                 "CONTENT_SOURCE_STALE",
@@ -213,10 +215,7 @@ impl RuntimeContentSourceBridge {
         self.source = source;
     }
 
-    pub(crate) fn read(
-        &self,
-        path: &str,
-    ) -> Result<(Vec<u8>, [u8; 32]), CsharpEngineServicesError> {
+    pub(crate) fn read(&self, path: &str) -> Result<Vec<u8>, CsharpEngineServicesError> {
         self.source.read(path)
     }
 
@@ -264,7 +263,7 @@ unsafe extern "C" fn read(
     let bridge = unsafe { &mut *context.cast::<RuntimeContentSourceBridge>() };
     let read = unsafe { borrowed_utf8(request.path.bytes, request.path.len, "content path") }
         .and_then(|path| bridge.read(path));
-    let (bytes, _) = match read {
+    let bytes = match read {
         Ok(read) => read,
         Err(refusal) => return refuse(&refusal, error),
     };
@@ -332,8 +331,10 @@ mod tests {
     #[test]
     fn an_edit_changes_one_line_of_the_source_and_its_staged_copy() {
         let (directory, source) = session();
-        let (bytes, sha256) = source.read("tuning/marker.json").unwrap();
+        let bytes = source.read("tuning/marker.json").unwrap();
         assert_eq!(bytes, TEXT.as_bytes());
+        // The token is the reader's own hash, as the SDK's `ReadDocument` makes it.
+        let sha256: [u8; 32] = Sha256::digest(&bytes).into();
         let edits =
             parse_edits(r#"[{"op":"replace","path":"/marker/size","value":1.25}]"#).unwrap();
         let written = source.edit("tuning/marker.json", sha256, &edits).unwrap();
@@ -356,7 +357,7 @@ mod tests {
     #[test]
     fn refusals_name_their_cause() {
         let (_directory, source) = session();
-        let (_, sha256) = source.read("tuning/marker.json").unwrap();
+        let sha256: [u8; 32] = Sha256::digest(source.read("tuning/marker.json").unwrap()).into();
         let replace = parse_edits(r#"[{"op":"replace","path":"/marker/size","value":2}]"#).unwrap();
         assert_eq!(
             code(source.edit("tuning/marker.json", [0; 32], &replace)),
@@ -366,7 +367,7 @@ mod tests {
             code(source.read("tuning/none.json")),
             "CONTENT_SOURCE_MISSING"
         );
-        let (_, notes) = source.read("notes.txt").unwrap();
+        let notes: [u8; 32] = Sha256::digest(source.read("notes.txt").unwrap()).into();
         assert_eq!(
             code(source.edit("notes.txt", notes, &replace)),
             "CONTENT_SOURCE_NOT_JSON"
