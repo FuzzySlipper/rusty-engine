@@ -1531,26 +1531,35 @@ impl Renderer {
             for (id, level) in ids.iter().zip(&part_levels) {
                 levels[usize::from(*level)].push(*id);
             }
-            let first = levels[0][0];
-            let copies = self.tables.parts.state[first as usize]
-                .copies
-                .expect("a level-0 scatter part holds rows");
-            self.tables.scatter_runs.insert(
-                handle,
-                crate::tables::ScatterRun {
-                    copies,
-                    part: first,
-                    levels,
-                    starts: level_starts,
-                    band: patch.lod_band,
-                    thinning: patch.thinning.points.clone(),
-                    max_scale: patch.thinning.max_scale,
-                    radius: copy_radius,
-                    casts,
-                    last_mesh_level,
-                },
-            );
-            self.tables.scatter_runs_changed = true;
+            // A level-0 mesh with no groups (an empty mesh is admitted with
+            // none) gives level 0 no part, and so no copies: indexing its
+            // first part panicked here. The patch draws nothing, its farther
+            // levels included.
+            if let Some(&first) = levels[0].first() {
+                let copies = self.tables.parts.state[first as usize]
+                    .copies
+                    .expect("a level-0 scatter part holds rows");
+                self.tables.scatter_runs.insert(
+                    handle,
+                    crate::tables::ScatterRun {
+                        copies,
+                        part: first,
+                        levels,
+                        starts: level_starts,
+                        band: patch.lod_band,
+                        thinning: patch.thinning.points.clone(),
+                        max_scale: patch.thinning.max_scale,
+                        radius: copy_radius,
+                        casts,
+                        last_mesh_level,
+                    },
+                );
+                self.tables.scatter_runs_changed = true;
+            } else {
+                for id in ids.drain(..) {
+                    self.tables.parts.remove(id);
+                }
+            }
         }
         used.sort_unstable();
         used.dedup();

@@ -2093,3 +2093,60 @@ fn the_wind_leans_a_billboard_copy() {
         "the top leans along the wind"
     );
 }
+
+/// A mesh with nothing in it: no vertices, no indices and, unless `group`,
+/// no groups. Admission takes it (the groups tile zero indices).
+fn empty_mesh(group: bool) -> MeshPayloadDescriptor {
+    let mut payload = payload(Vec::new(), Vec::new(), Vec::new());
+    if !group {
+        payload.groups.clear();
+    }
+    payload.bounds = MeshBoundsDescriptor {
+        min: [0.0; 3],
+        max: [0.0; 3],
+    };
+    payload
+}
+
+/// #11577: a patch over a groupless empty mesh has no level-0 part and draws
+/// nothing, with or without a farther level, instead of panicking when its
+/// run is built; an empty mesh with an empty group draws nothing either.
+#[test]
+fn a_patch_over_an_empty_mesh_draws_nothing() {
+    const EMPTY: &str = "empty";
+    const EMPTY_GROUP: &str = "empty-group";
+    let mut harness = harness(false);
+    let mut ops = stage(false);
+    ops.extend(coloured_mesh(EMPTY, empty_mesh(false), [0.9; 4]));
+    ops.extend(coloured_mesh(EMPTY_GROUP, empty_mesh(true), [0.9; 4]));
+    ops.extend(coloured_mesh(RED_POST, post(), [0.9, 0.05, 0.05, 1.0]));
+    let over = |handle: u64, mesh: &str, lods: Vec<ScatterLod>| {
+        let mut created = patch(handle, 5, whole(), ScatterFade::default(), true);
+        if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+            patch.asset = format!("mesh/{mesh}");
+            patch.lods = lods;
+        }
+        created
+    };
+    let farther = ScatterLod {
+        asset: format!("mesh/{RED_POST}"),
+        material_overrides: Vec::new(),
+        start: 0.0,
+        impostor: false,
+    };
+    ops.push(over(20, EMPTY, Vec::new()));
+    ops.push(over(21, EMPTY, vec![farther]));
+    ops.push(over(22, EMPTY_GROUP, Vec::new()));
+    ops.push(instance(
+        23,
+        Some(5),
+        EMPTY_GROUP,
+        transform([0.0; 3], 0.0, 1.0),
+    ));
+    harness.apply(ops);
+    for _ in 0..3 {
+        let (_, frame) = render(&mut harness);
+        assert_eq!(bright(&frame), 0, "nothing stands on the floor");
+        assert_eq!(red(&frame), 0, "the farther level draws no copies");
+    }
+}
