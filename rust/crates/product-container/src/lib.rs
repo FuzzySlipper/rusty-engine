@@ -18,12 +18,14 @@
 mod bytes;
 mod container;
 mod exclude;
+mod index;
 mod pack;
 mod source;
 
 pub use bytes::{ContentBytes, WeakContentBytes};
 pub use container::{write, Body, Bundle, Container, Entry, NewEntry, WriteReport};
 pub use exclude::{Exclusion, EXCLUDE_FILE};
+pub use index::{ContentIndex, IndexedFile, CONTENT_INDEX};
 pub use pack::{pack_content, pack_product, unpack_content, PackReport, CONTAINER_NAME};
 pub use source::ProductSource;
 

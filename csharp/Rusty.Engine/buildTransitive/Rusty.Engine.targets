@@ -1,13 +1,14 @@
 <Project>
-  <!-- Keep bundle inventory generation in the packaged SDK. Products only
-       declare their content groups; this task owns validation and inventory
-       bytes after the ordinary content copy has completed. -->
-  <UsingTask TaskName="RustyEngineContentBundleManifestTask"
+  <!-- Keep content inventory generation in the packaged SDK. Products only
+       declare their content groups; this task writes the content index (every
+       staged file's SHA-256) and the bundle inventory after the ordinary
+       content copy has completed. -->
+  <UsingTask TaskName="RustyEngineContentIndexTask"
              TaskFactory="RoslynCodeTaskFactory"
              AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
     <Task>
       <Code Type="Class" Language="cs"
-            Source="$(MSBuildThisFileDirectory)Tasks/RustyEngineContentBundleManifestTask.cs" />
+            Source="$(MSBuildThisFileDirectory)Tasks/RustyEngineContentIndexTask.cs" />
     </Task>
   </UsingTask>
 
@@ -274,8 +275,9 @@
       <_RustyEngineContentFiles Remove="@(_RustyEngineExcludedContentFiles)" />
       <_RustyEngineStagedUiFiles Include="@(_RustyEngineUiFiles->'$(RustyEngineStagedProductDirectory)/ui/%(RecursiveDir)%(Filename)%(Extension)')" />
       <_RustyEngineStagedContentFiles Include="@(_RustyEngineContentFiles->'$(RustyEngineStagedProductDirectory)/content/%(RecursiveDir)%(Filename)%(Extension)')" />
+      <!-- The inventories stay: the next index reuses their digests. -->
       <_RustyEngineRemovedStagedFiles Include="$(RustyEngineStagedProductDirectory)/ui/**/*;$(RustyEngineStagedProductDirectory)/content/**/*"
-                                      Exclude="@(_RustyEngineStagedUiFiles);@(_RustyEngineStagedContentFiles)" />
+                                      Exclude="@(_RustyEngineStagedUiFiles);@(_RustyEngineStagedContentFiles);$(RustyEngineStagedProductDirectory)/content/.rusty-content.json;$(RustyEngineStagedProductDirectory)/content/.rusty-bundles.json" />
     </ItemGroup>
     <!-- Unchanged UI and content (same size and timestamp) are not copied again. -->
     <Delete Files="@(_RustyEngineRemovedStagedFiles)" />
@@ -285,8 +287,7 @@
     <Copy SourceFiles="@(_RustyEngineContentFiles)"
           DestinationFiles="@(_RustyEngineStagedContentFiles)"
           SkipUnchangedFiles="true" />
-    <RustyEngineContentBundleManifestTask
-        Condition="'@(RustyEngineContentBundle)' != ''"
+    <RustyEngineContentIndexTask
         ContentRoot="$(RustyEngineProductContentRoot)"
         StagedContentRoot="$(RustyEngineStagedProductDirectory)/content"
         Bundles="@(RustyEngineContentBundle)" />

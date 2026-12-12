@@ -165,7 +165,20 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         tuning.FloorShade,
         reloads,
         lastChange,
+        tuningSha256 = TuningSha256(),
     });
+
+    /// <summary>
+    /// The SHA-256 the Engine states for the tuning file it holds now: the
+    /// digest staging wrote in the content index, never one hashed at runtime.
+    /// </summary>
+    private string TuningSha256()
+    {
+        using ContentReference file = engine.Content.OpenReference(new(TuningPath));
+        ContentReferenceInfo info = engine.Content.ReadReferenceInfo(file).Span[0];
+        ContentSha256 digest = info.Sha256;
+        return info.HasSha256 ? $"{digest.Word0:x16}{digest.Word1:x16}{digest.Word2:x16}{digest.Word3:x16}" : "none";
+    }
 
     [DebugCommand("livetuning.source.size", Description = "Saves a marker size into the source tuning file through the ContentSource service, keeping every other byte, and applies it live.")]
     public string SaveSize(float size)

@@ -1063,14 +1063,10 @@ impl CsharpProductRuntime {
                 .expect("collected product paths are UTF-8")
                 .to_owned()
         };
-        let content_resources = content
-            .iter()
-            .map(|file| (path(file), file.bytes.clone()))
-            .collect();
-        let content_identities = content
-            .iter()
-            .filter_map(|file| Some((path(file), file.sha256?)))
-            .collect();
+        let mut content_resources = csharp_engine_services::StagedContent::default();
+        for file in &content {
+            content_resources.insert(path(file), file.bytes.clone(), file.sha256);
+        }
         // The generated ABI stores raw context pointers. Boxing the whole
         // service set keeps every callback context at one stable address for
         // the complete lifetime of the product.
@@ -1082,7 +1078,6 @@ impl CsharpProductRuntime {
             config.direct_intents.clone(),
         )?);
         services.bind_content_bundles(bundles);
-        services.bind_content_identities(content_identities);
         if let Some(directory) = &config.installed_content {
             services.bind_installed_content(directory.clone());
         }
@@ -3271,20 +3266,37 @@ impl ProductHostRuntime for CsharpProductRuntime {
         Ok(())
     }
 
-    /// Re-admits the named loose files from the staged content root: opens by
+    /// Re-admits the named loose files from the staged content root, each
+    /// with the SHA-256 the restage wrote in the content index: opens by
     /// path read the new bytes, open references keep theirs, and the next
     /// update carries each path and new length. Every file is read before
     /// any is swapped, so a failed read leaves the old ones in place.
     fn reload_content_files(&mut self, paths: &[String]) -> Result<(), ProductHostRuntimeError> {
-        let changed = paths
-            .iter()
-            .map(|path| {
-                self.content_source
-                    .content(&product_container::join(&self.content_root, path))
-                    .map(|bytes| (path.clone(), bytes))
-                    .map_err(|error| ProductHostRuntimeError::new(error.code(), error.to_string()))
-            })
-            .collect::<Result<BTreeMap<_, ContentBytes>, _>>()?;
+        let failed = |error: product_container::Error| {
+            ProductHostRuntimeError::new(error.code(), error.to_string())
+        };
+        let stated: BTreeMap<String, String> =
+            product_container::ContentIndex::read(&self.content_source, &self.content_root)
+                .map_err(failed)?
+                .map(|index| {
+                    index
+                        .files
+                        .into_iter()
+                        .map(|file| (file.path, file.sha256))
+                        .collect()
+                })
+                .unwrap_or_default();
+        let mut changed = csharp_engine_services::StagedContent::default();
+        for path in paths {
+            let bytes = self
+                .content_source
+                .content(&product_container::join(&self.content_root, path))
+                .map_err(failed)?;
+            let sha256 = stated
+                .get(path)
+                .and_then(|digest| product_container::hex_digest(digest));
+            changed.insert(path.clone(), bytes, sha256);
+        }
         for (path, length) in self.services.reload_content_files(changed) {
             self.content_changes.insert(path, length);
         }
@@ -4678,7 +4690,7 @@ fn operation_name(operation: ProductHostOperationKind) -> &'static str {
 struct ContentFile {
     path: Vec<u8>,
     bytes: ContentBytes,
-    /// The SHA-256 a container entry already states, `None` for a loose file.
+    /// The SHA-256 the content index or the container entry states.
     sha256: Option<[u8; 32]>,
 }
 
@@ -4703,32 +4715,67 @@ impl CsharpProductContent {
 
     /// Admits the content under `root` in a staged Product, loose or packed.
     /// Bundle members are left for `OpenBundle`; every other file is read now.
+    /// Loose content is the files staging listed in the content index, with
+    /// the SHA-256 it wrote for each, taken as written; a container's entries
+    /// state their own. A loose root without an index was never staged and
+    /// refuses.
     pub fn admit_from(
         source: &ProductSource,
         root: &str,
     ) -> Result<Self, CsharpProductRuntimeError> {
         let bundles = csharp_engine_services::ProductContentBundles::admit(source, root)
             .map_err(|error| CsharpProductRuntimeError::new("CSHARP_CONTENT_BUNDLES", error))?;
-        let relative = |path: &str| match root {
-            "" => path.to_owned(),
-            root => path[root.len() + 1..].to_owned(),
+        let listed: Vec<(String, Option<[u8; 32]>)> = match source.container() {
+            Some(container) => {
+                let relative = |path: &str| match root {
+                    "" => path.to_owned(),
+                    root => path[root.len() + 1..].to_owned(),
+                };
+                source
+                    .files(root)
+                    .map_err(content_error)?
+                    .into_iter()
+                    .map(|path| relative(&path))
+                    .filter(|path| !bundles.owns_path(path))
+                    .map(|path| {
+                        let sha256 = container
+                            .entry(&product_container::join(root, &path))
+                            .and_then(|entry| product_container::hex_digest(&entry.sha256));
+                        (path, sha256)
+                    })
+                    .collect()
+            }
+            None => product_container::ContentIndex::read(source, root)
+                .map_err(content_error)?
+                .ok_or_else(|| {
+                    CsharpProductRuntimeError::new(
+                        "CSHARP_CONTENT_UNSTAGED",
+                        format!(
+                            "the content root `{root}` has no {}: it was not staged. Run `rusty dev`, or build the product, and launch the staged Product it writes",
+                            product_container::CONTENT_INDEX
+                        ),
+                    )
+                })?
+                .files
+                .into_iter()
+                .filter(|file| !bundles.owns_path(&file.path))
+                .map(|file| {
+                    let sha256 = product_container::hex_digest(&file.sha256);
+                    (file.path, sha256)
+                })
+                .collect(),
         };
-        let paths: Vec<String> = source
-            .files(root)
-            .map_err(content_error)?
-            .into_iter()
-            .filter(|path| !bundles.owns_path(&relative(path)))
+        let paths: Vec<String> = listed
+            .iter()
+            .map(|(path, _)| product_container::join(root, path))
             .collect();
         let files = read_content(source, &paths)?
             .into_iter()
-            .zip(&paths)
-            .map(|(bytes, path)| ContentFile {
-                path: relative(path).into_bytes(),
+            .zip(listed)
+            .map(|(bytes, (path, sha256))| ContentFile {
+                path: path.into_bytes(),
                 bytes,
-                sha256: source
-                    .container()
-                    .and_then(|container| container.entry(path))
-                    .and_then(|entry| product_container::hex_digest(&entry.sha256)),
+                sha256,
             })
             .collect::<Vec<_>>();
         let appearance_catalog = files
@@ -6487,7 +6534,7 @@ mod tests {
         wav[36..40].copy_from_slice(b"data");
         wav[40..44].copy_from_slice(&0_u32.to_le_bytes());
         fs::write(root.join("audio/dispose.wav"), wav).expect("audio fixture WAV");
-        let content = CsharpProductContent::admit(&root).expect("audio fixture content");
+        let content = staged_content(&root).expect("audio fixture content");
         AUDIO_DISPOSE_FIXTURE_ENABLED.store(true, Ordering::SeqCst);
         let runtime = CsharpProductRuntime::load_admitted_with(
             content,
@@ -6506,7 +6553,7 @@ mod tests {
     fn declared_mappings_are_refused_before_the_product_loads() {
         let root = content_fixture_root("mapping-refusal");
         fs::create_dir_all(&root).expect("mapping fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("mapping fixture content");
+        let content = staged_content(&root).expect("mapping fixture content");
         let config = CsharpProductRuntimeConfig::new(
             RuntimeInstanceId::new(1),
             CsharpProductRuntime::standard_realtime_config(),
@@ -6546,7 +6593,7 @@ mod tests {
     ) -> (CsharpProductRuntime, PathBuf) {
         let root = content_fixture_root(label);
         fs::create_dir_all(&root).expect("drop fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("drop fixture content");
+        let content = staged_content(&root).expect("drop fixture content");
         let runtime = CsharpProductRuntime::load_admitted_with(
             content,
             CsharpProductRuntimeConfig::new(
@@ -6566,7 +6613,7 @@ mod tests {
     ) -> (CsharpProductRuntime, PathBuf) {
         let root = content_fixture_root(label);
         fs::create_dir_all(&root).expect("drop fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("drop fixture content");
+        let content = staged_content(&root).expect("drop fixture content");
         let runtime = CsharpProductRuntime::load_admitted_with(
             content,
             CsharpProductRuntimeConfig::new(
@@ -6584,7 +6631,7 @@ mod tests {
     fn direct_input_fixture_runtime(label: &str) -> (CsharpProductRuntime, PathBuf) {
         let root = content_fixture_root(label);
         fs::create_dir_all(&root).expect("direct-input fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("direct-input fixture content");
+        let content = staged_content(&root).expect("direct-input fixture content");
         let descriptor = DirectInputIntentDescriptor::product_payload(
             "fixture.product.payload",
             "fixture.product.payload.v1",
@@ -6605,7 +6652,7 @@ mod tests {
     fn remapping_fixture_runtime(label: &str) -> (CsharpProductRuntime, PathBuf) {
         let root = content_fixture_root(label);
         fs::create_dir_all(&root).expect("remapping fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("remapping fixture content");
+        let content = staged_content(&root).expect("remapping fixture content");
         let descriptor =
             DirectInputIntentDescriptor::new("fixture.attack", IntentValueKind::Digital)
                 .expect("remapping descriptor");
@@ -6636,8 +6683,7 @@ mod tests {
     fn callback_remapping_fixture_runtime(label: &str) -> (CsharpProductRuntime, PathBuf) {
         let root = content_fixture_root(label);
         fs::create_dir_all(&root).expect("callback remapping fixture content root");
-        let content =
-            CsharpProductContent::admit(&root).expect("callback remapping fixture content");
+        let content = staged_content(&root).expect("callback remapping fixture content");
         let descriptor =
             DirectInputIntentDescriptor::new("fixture.attack", IntentValueKind::Digital)
                 .expect("callback remapping descriptor");
@@ -6671,7 +6717,7 @@ mod tests {
     ) -> (CsharpProductRuntime, PathBuf) {
         let root = content_fixture_root(label);
         fs::create_dir_all(&root).expect("voxel failure fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("voxel failure fixture content");
+        let content = staged_content(&root).expect("voxel failure fixture content");
         let runtime = CsharpProductRuntime::load_admitted_with(
             content,
             CsharpProductRuntimeConfig::new(
@@ -7016,7 +7062,7 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner);
         let root = content_fixture_root("configured-runtime-incarnation");
         fs::create_dir_all(&root).expect("create fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("admit fixture content");
+        let content = staged_content(&root).expect("admit fixture content");
         let runtime = CsharpProductRuntime::load_admitted_with(
             content,
             CsharpProductRuntimeConfig::new(
@@ -7464,7 +7510,7 @@ mod tests {
 
         let root = content_fixture_root("product-create-diagnostic");
         fs::create_dir_all(&root).expect("product error fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("product error fixture content");
+        let content = staged_content(&root).expect("product error fixture content");
         let error = match CsharpProductRuntime::load_admitted_with(
             content,
             CsharpProductRuntimeConfig::new(
@@ -8092,6 +8138,63 @@ mod tests {
         );
     }
 
+    /// Writes the content index staging would for every file under `root`
+    /// (a test stands in for the SDK's stage), then admits `root`.
+    fn staged_content(root: &Path) -> Result<CsharpProductContent, CsharpProductRuntimeError> {
+        use sha2::Digest as _;
+        let source = ProductSource::open(root).map_err(content_error)?;
+        let files: Vec<serde_json::Value> = source
+            .files("")
+            .map_err(content_error)?
+            .into_iter()
+            .filter(|path| {
+                path != ".rusty-bundles.json" && path != product_container::CONTENT_INDEX
+            })
+            .map(|path| {
+                let bytes = fs::read(root.join(&path)).unwrap();
+                serde_json::json!({"path": path, "byteLength": bytes.len(),
+                    "sha256": format!("{:x}", sha2::Sha256::digest(&bytes))})
+            })
+            .collect();
+        fs::write(
+            root.join(product_container::CONTENT_INDEX),
+            serde_json::to_vec(&serde_json::json!({ "files": files })).unwrap(),
+        )
+        .unwrap();
+        CsharpProductContent::admit(root)
+    }
+
+    #[test]
+    fn unstaged_content_refuses_with_what_to_run() {
+        let root = content_fixture_root("unstaged-content");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        let error = CsharpProductContent::admit(&root).err().expect("no index");
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(error.code(), "CSHARP_CONTENT_UNSTAGED");
+        assert!(error.to_string().contains("rusty dev"), "{error}");
+    }
+
+    #[test]
+    fn content_is_what_the_index_lists_with_its_stated_digest() {
+        let root = content_fixture_root("indexed-content");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("listed.txt"), b"listed").unwrap();
+        fs::write(root.join("unlisted.txt"), b"unlisted").unwrap();
+        // A digest staging wrote, not one computed from the bytes here.
+        let stated = "07".repeat(32);
+        fs::write(
+            root.join(product_container::CONTENT_INDEX),
+            format!(r#"{{"files":[{{"path":"listed.txt","byteLength":6,"sha256":"{stated}"}}]}}"#),
+        )
+        .unwrap();
+        let content = CsharpProductContent::admit(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(content.files.len(), 1, "an unlisted file is not admitted");
+        assert_eq!(content.files[0].path, b"listed.txt");
+        assert_eq!(content.files[0].sha256, Some([7; 32]));
+    }
+
     fn content_fixture_root(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "csharp-product-runtime-{label}-{}-{}",
@@ -8130,48 +8233,10 @@ mod tests {
         fs::create_dir_all(&root).expect("content root");
         fs::write(root.join("unrelated-ui.png"), b"not an RGBA PNG").expect("content file");
 
-        let content = CsharpProductContent::admit(&root)
-            .expect("collect content without admitting resources");
+        let content = staged_content(&root).expect("collect content without admitting resources");
         fs::remove_dir_all(&root).expect("remove fixture");
 
         assert_eq!(content.files.len(), 1);
-    }
-
-    #[test]
-    fn content_admission_excludes_independent_bundle_payloads() {
-        let root = content_fixture_root("bundle-content");
-        fs::create_dir_all(root.join("rules")).unwrap();
-        fs::write(root.join("legacy.txt"), b"legacy").unwrap();
-        fs::write(root.join("rules/body.bin"), b"not the inventory hash").unwrap();
-        fs::write(root.join(".rusty-bundles.json"), format!(
-            r#"{{"bundles":[{{"id":"rules","root":"rules","files":[{{"path":"body.bin","byteLength":8,"sha256":"{}"}}]}}]}}"#,
-            "0".repeat(64))).unwrap();
-        let content = CsharpProductContent::admit(&root).unwrap();
-        assert_eq!(content.files.len(), 1);
-        assert_eq!(content.files[0].path, b"legacy.txt");
-        assert!(content.bundles.owns_path("rules/body.bin"));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn content_admission_sorts_canonical_nested_paths() {
-        let root = content_fixture_root("sorted-content");
-        fs::create_dir_all(root.join("nested")).expect("nested content root");
-        fs::write(root.join("z-last.txt"), b"z").expect("last content file");
-        fs::write(root.join("nested").join("middle.txt"), b"middle").expect("nested content file");
-        fs::write(root.join("a-first.txt"), b"a").expect("first content file");
-
-        let content = CsharpProductContent::admit(&root).expect("admit valid content");
-        fs::remove_dir_all(&root).expect("remove fixture");
-
-        assert_eq!(
-            content
-                .files
-                .iter()
-                .map(|file| String::from_utf8(file.path.clone()).expect("UTF-8 path"))
-                .collect::<Vec<_>>(),
-            ["a-first.txt", "nested/middle.txt", "z-last.txt"]
-        );
     }
 
     #[test]
@@ -8183,89 +8248,10 @@ mod tests {
             .unwrap()
             .set_len(size)
             .unwrap();
-        let content = CsharpProductContent::admit(&root).unwrap();
+        let content = staged_content(&root).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(content.files.len(), 1);
         assert_eq!(content.files[0].bytes.len() as u64, size);
-    }
-
-    #[test]
-    fn content_admission_rejects_legacy_normalization_collision() {
-        let root = content_fixture_root("noncanonical-content");
-        fs::create_dir_all(root.join("nested")).expect("content root");
-        fs::write(root.join("nested").join("file.txt"), b"canonical path")
-            .expect("canonical content path");
-        fs::write(root.join("nested\\file.txt"), b"ambiguous path")
-            .expect("noncanonical content path");
-
-        let error = CsharpProductContent::admit(&root)
-            .err()
-            .expect("reject backslash component");
-        fs::remove_dir_all(&root).expect("remove fixture");
-
-        assert_eq!(error.code(), "CSHARP_CONTENT_PATH");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn content_admission_rejects_symlinks_and_special_entries() {
-        use std::os::unix::{fs::symlink, net::UnixListener};
-
-        let root = content_fixture_root("symlink-content");
-        let outside = content_fixture_root("outside-content");
-        fs::create_dir_all(&root).expect("content root");
-        fs::write(&outside, b"outside content").expect("outside content file");
-        symlink(&outside, root.join("linked-file")).expect("symlink fixture");
-
-        let error = CsharpProductContent::admit(&root)
-            .err()
-            .expect("reject file symlink");
-        assert_eq!(error.code(), "CSHARP_CONTENT_ENTRY");
-        fs::remove_file(&outside).expect("remove outside content");
-        fs::remove_dir_all(&root).expect("remove symlink fixture");
-
-        let target = content_fixture_root("symlink-root-target");
-        let root = content_fixture_root("symlink-root");
-        fs::create_dir_all(&target).expect("target content root");
-        symlink(&target, &root).expect("root symlink fixture");
-
-        let error = CsharpProductContent::admit(&root)
-            .err()
-            .expect("reject symlink root");
-        assert_eq!(error.code(), "CSHARP_CONTENT_ENTRY");
-        fs::remove_file(&root).expect("remove root symlink");
-        fs::remove_dir_all(&target).expect("remove target root");
-
-        let root = content_fixture_root("special-content");
-        fs::create_dir_all(&root).expect("content root");
-        let socket = UnixListener::bind(root.join("content.socket")).expect("socket fixture");
-
-        let error = CsharpProductContent::admit(&root)
-            .err()
-            .expect("reject socket entry");
-        assert_eq!(error.code(), "CSHARP_CONTENT_ENTRY");
-        drop(socket);
-        fs::remove_dir_all(&root).expect("remove special fixture");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn content_admission_rejects_non_utf8_paths() {
-        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
-
-        let root = content_fixture_root("nonutf8-content");
-        fs::create_dir_all(&root).expect("content root");
-        fs::write(
-            root.join(OsString::from_vec(b"not-utf8-\xff.txt".to_vec())),
-            b"invalid name",
-        )
-        .expect("non-UTF-8 content file");
-
-        let error = CsharpProductContent::admit(&root)
-            .err()
-            .expect("reject non-UTF-8 path");
-        assert_eq!(error.code(), "CSHARP_CONTENT_PATH");
-        fs::remove_dir_all(&root).expect("remove non-UTF-8 fixture");
     }
 
     static MANUAL_UPDATE_FACTS: Mutex<Vec<NativeProductUpdateFacts>> = Mutex::new(Vec::new());
@@ -8454,7 +8440,7 @@ mod tests {
         TWEEN_FIXTURE_UPDATES.store(0, Ordering::SeqCst);
         let root = content_fixture_root("tween-presentation-cadence");
         fs::create_dir_all(&root).expect("tween fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("tween fixture content");
+        let content = staged_content(&root).expect("tween fixture content");
         let mut runtime = CsharpProductRuntime::load_admitted_with(
             content,
             CsharpProductRuntimeConfig::new(
@@ -8558,7 +8544,7 @@ mod tests {
         let root = content_fixture_root("live-content-reload");
         fs::create_dir_all(root.join("tuning")).expect("content root");
         fs::write(root.join("tuning/marker.json"), b"{\"size\":1}").unwrap();
-        let content = CsharpProductContent::admit(&root).expect("fixture content");
+        let content = staged_content(&root).expect("fixture content");
         let mut runtime = CsharpProductRuntime::load_admitted_with(
             content,
             CsharpProductRuntimeConfig::new(
@@ -8595,9 +8581,51 @@ mod tests {
             ProductHostRuntimeScheduleState::Held
         );
         fs::write(root.join("tuning/marker.json"), b"{\"size\":2.5}").unwrap();
+        // The restage's index: a digest the runtime takes as written.
+        fs::write(
+            root.join(product_container::CONTENT_INDEX),
+            format!(
+                r#"{{"files":[{{"path":"tuning/marker.json","byteLength":12,"sha256":"{}"}}]}}"#,
+                "07".repeat(32)
+            ),
+        )
+        .unwrap();
         runtime
             .reload_content_files(&["tuning/marker.json".to_owned()])
             .unwrap();
+        let content = runtime.services.api().content;
+        let path = "tuning/marker.json";
+        let mut reference = NativeContentReferenceHandle::default();
+        let mut info = NativeContentReferenceInfoResult {
+            references: std::ptr::null(),
+            references_len: 0,
+        };
+        unsafe {
+            (content.open_reference)(
+                content.context,
+                &NativeContentOpenRequest {
+                    path: NativeUtf8Slice {
+                        bytes: path.as_ptr(),
+                        len: path.len(),
+                    },
+                },
+                &mut reference,
+                std::ptr::null_mut(),
+            );
+            (content.read_reference_info)(content.context, reference, &mut info);
+        }
+        let info = unsafe { &*info.references };
+        assert!(info.has_sha256);
+        assert_eq!(
+            info.sha256,
+            NativeContentSha256 {
+                word0: 0x0707_0707_0707_0707,
+                word1: 0x0707_0707_0707_0707,
+                word2: 0x0707_0707_0707_0707,
+                word3: 0x0707_0707_0707_0707,
+            },
+            "the reloaded file has the restage's digest"
+        );
         assert_eq!(
             runtime.realtime_schedule_state(),
             ProductHostRuntimeScheduleState::Running,
@@ -8635,7 +8663,7 @@ mod tests {
         TWEEN_FIXTURE_UPDATES.store(0, Ordering::SeqCst);
         let root = content_fixture_root("tween-presentation-ticks");
         fs::create_dir_all(&root).expect("tween fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("tween fixture content");
+        let content = staged_content(&root).expect("tween fixture content");
         let cadence = PresentationCadence::default();
         cadence.set(std::time::Duration::from_millis(10));
         let mut runtime = CsharpProductRuntime::load_admitted_with(
@@ -8985,7 +9013,7 @@ mod tests {
     fn gameplay_input_run(label: &str) -> (GameplayTimeRun, PathBuf) {
         let root = content_fixture_root(label);
         fs::create_dir_all(&root).expect("gameplay input fixture content root");
-        let content = CsharpProductContent::admit(&root).expect("gameplay input fixture content");
+        let content = staged_content(&root).expect("gameplay input fixture content");
         let attack = DirectInputIntentDescriptor::new("fixture.attack", IntentValueKind::Digital)
             .expect("attack descriptor");
         let look = DirectInputIntentDescriptor::new("fixture.look", IntentValueKind::Axis)

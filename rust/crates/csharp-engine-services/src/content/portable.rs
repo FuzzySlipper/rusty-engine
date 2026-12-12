@@ -386,7 +386,7 @@ mod tests {
     fn source(prefix: &str) -> AdmittedContent {
         let body = crate::ContentBytes::from(br#"{"schemaVersion":1,"assets":[{"id":"body","kind":"model","path":"body.glb","clips":{"idle":"Idle"}},{"id":"draft-no-kind"},{"id":"draft-required-field","kind":"attachment"}]}"#.as_slice());
         let path = format!("{prefix}asset.json");
-        let files = super::ContentFiles::snapshot(BTreeMap::from([
+        let files = super::ContentFiles::supplied(BTreeMap::from([
             (path.clone(), body.clone()),
             (
                 format!("{prefix}body.glb"),
@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn a_readout_lists_the_closure_resolved_at_load() {
         let body = crate::ContentBytes::from(br#"{"schemaVersion":1,"assets":[{"id":"body","kind":"model","path":"body.glb","clips":{"idle":"Idle"},"materials":{"Body":"paint"}},{"id":"paint","kind":"material","textures":{"baseColor":"color"}},{"id":"color","kind":"texture","path":"color.png"},{"id":"unrelated-draft"}]}"#.as_slice());
-        let files = super::ContentFiles::snapshot(BTreeMap::from([
+        let files = super::ContentFiles::supplied(BTreeMap::from([
             ("asset.json".to_owned(), body.clone()),
             (
                 "body.glb".to_owned(),
@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn reference_context_does_not_fall_back_to_unrelated_catalog_files() {
         let mut isolated = source("bundle/");
-        isolated.files = super::ContentFiles::snapshot(BTreeMap::new());
+        isolated.files = super::ContentFiles::supplied(BTreeMap::new());
         let error = match build(isolated, "body".into()) {
             Ok(_) => panic!("missing member accepted"),
             Err(e) => e,

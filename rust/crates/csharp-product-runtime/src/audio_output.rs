@@ -644,11 +644,13 @@ mod tests {
     fn an_inspection_advance_moves_held_device_audio_to_the_world_moment() {
         let mut services = EngineServiceSet::new(
             csharp_engine_services::parse_runtime_appearance_catalog(None).unwrap(),
-            [(
-                "tone.wav".to_owned(),
-                csharp_engine_services::ContentBytes::from(TONE),
-            )]
-            .into(),
+            csharp_engine_services::StagedContent::hashing(
+                [(
+                    "tone.wav".to_owned(),
+                    csharp_engine_services::ContentBytes::from(TONE),
+                )]
+                .into(),
+            ),
             None,
             product_host::ProductHostLog::new(Default::default())
                 .unwrap()

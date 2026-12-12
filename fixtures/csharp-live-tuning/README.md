@@ -28,8 +28,10 @@ Live-debug commands, beside the panel's `tunables.*` and the Engine's
 `engine.content.source.*`:
 
 - `livetuning.observe` is read-only. It reports the applied tuning, the
-  reloads the product took, the last change, and a name for this product
-  instance, which a runtime replacement would change.
+  reloads the product took, the last change, a name for this product
+  instance, which a runtime replacement would change, and the SHA-256 the
+  Engine states for the tuning file it holds (the one staging wrote; compare
+  it with `sha256sum` of the staged copy).
 - `livetuning.source.size SIZE` saves a marker size through the C#
   ContentSource service and applies it.
 

@@ -1,7 +1,13 @@
 //! Developer-only reads and JSON pointer edits of a product's source content,
 //! in a `rusty dev` session whose staged manifest names the source content
 //! root. An edit writes the source file and its staged copy, so `rusty dev`
-//! sees bytes it already staged and neither restages nor reloads.
+//! sees bytes it already staged and neither restages nor reloads. The
+//! content index still states the file's old digest until the next stage,
+//! which hashes the file again because its write time changed. `rusty dev`
+//! restages before every reload, replacement and restart. The exception is
+//! a save that lands between a stage and the reload that stage sends: that
+//! reload states the staged digest for the saved bytes, until the file is
+//! staged again.
 
 use std::{
     ffi::c_void,

@@ -1936,7 +1936,7 @@ mod tests {
     fn an_implicit_stamp_carves_as_the_brush_of_its_shape() {
         let mut appearance = crate::appearance::RuntimeAppearanceBridge::new(
             render_projection::RuntimeAppearanceCatalog::default(),
-            Default::default(),
+            crate::StagedContent::default(),
         );
         let mut implicit = crate::implicit_surfaces::RuntimeImplicitBridge::new();
         implicit.begin_call();

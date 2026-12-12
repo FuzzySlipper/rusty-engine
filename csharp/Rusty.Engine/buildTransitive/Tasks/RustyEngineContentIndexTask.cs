@@ -4,12 +4,26 @@ using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Build.Framework;
 using Microsoft.Build.Utilities;
 
-public sealed class RustyEngineContentBundleManifestTask : Task
+/// Writes the staged content's inventories: `.rusty-content.json`, every
+/// staged content file with its length, write time and SHA-256, which the
+/// running product takes as written; and `.rusty-bundles.json`, each declared
+/// bundle's files, from the same digests. A file whose length and write time
+/// both equal its previous entry keeps that entry's digest; any other is
+/// hashed, in parallel.
+public sealed class RustyEngineContentIndexTask : Task
 {
     private const string ManifestFileName = ".rusty-bundles.json";
+    private const string IndexFileName = ".rusty-content.json";
+
+    // One entry as this task writes it. The path is kept in its written JSON
+    // form, the key a current file is looked up by.
+    private static readonly Regex IndexEntry = new Regex(
+        "\\{\"path\":(\"(?:[^\"\\\\]|\\\\.)*\"),\"byteLength\":(\\d+),\"writeTime\":(-?\\d+),\"sha256\":\"([0-9a-f]{64})\"\\}",
+        RegexOptions.CultureInvariant);
 
     [Required]
     public string ContentRoot { get; set; } = string.Empty;
@@ -21,11 +35,6 @@ public sealed class RustyEngineContentBundleManifestTask : Task
 
     public override bool Execute()
     {
-        if (Bundles.Length == 0)
-        {
-            return true;
-        }
-
         var sourceContentRoot = Path.GetFullPath(ContentRoot);
         var stagedContentRoot = Path.GetFullPath(StagedContentRoot);
         if (!Directory.Exists(sourceContentRoot))
@@ -40,25 +49,21 @@ public sealed class RustyEngineContentBundleManifestTask : Task
             return false;
         }
 
-        var sourceManifestPath = Path.Combine(sourceContentRoot, ManifestFileName);
-        if (File.Exists(sourceManifestPath))
+        foreach (var reserved in new[] { ManifestFileName, IndexFileName })
         {
-            Log.LogError(
-                "ProductContent reserves {0} for the Engine-generated bundle inventory; remove the input file at {1}.",
-                ManifestFileName,
-                sourceManifestPath);
-            return false;
+            var sourcePath = Path.Combine(sourceContentRoot, reserved);
+            if (File.Exists(sourcePath))
+            {
+                Log.LogError(
+                    "ProductContent reserves {0} for an Engine-generated content inventory; remove the input file at {1}.",
+                    reserved,
+                    sourcePath);
+                return false;
+            }
         }
 
         var stagedManifestPath = Path.Combine(stagedContentRoot, ManifestFileName);
-        if (File.Exists(stagedManifestPath))
-        {
-            Log.LogError(
-                "ProductContent copied a reserved bundle inventory input to {0}; remove {1} from RustyEngineProductContentRoot.",
-                stagedManifestPath,
-                ManifestFileName);
-            return false;
-        }
+        var stagedIndexPath = Path.Combine(stagedContentRoot, IndexFileName);
 
         var bundleDefinitions = new List<BundleDefinition>();
         var bundleIds = new HashSet<string>(StringComparer.Ordinal);
@@ -110,6 +115,13 @@ public sealed class RustyEngineContentBundleManifestTask : Task
             return false;
         }
 
+        var digests = WriteIndex(stagedContentRoot, stagedIndexPath);
+        if (bundleDefinitions.Count == 0)
+        {
+            File.Delete(stagedManifestPath);
+            return true;
+        }
+
         bundleDefinitions.Sort((left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
         var manifest = new StringBuilder();
         manifest.Append("{\"bundles\":[");
@@ -146,7 +158,7 @@ public sealed class RustyEngineContentBundleManifestTask : Task
                 manifest.Append(",\"byteLength\":");
                 manifest.Append(new FileInfo(filePath).Length.ToString(CultureInfo.InvariantCulture));
                 manifest.Append(",\"sha256\":");
-                AppendJsonString(manifest, ComputeSha256(filePath));
+                AppendJsonString(manifest, digests[Path.GetFullPath(filePath)]);
                 manifest.Append('}');
             }
 
@@ -154,8 +166,94 @@ public sealed class RustyEngineContentBundleManifestTask : Task
         }
 
         manifest.Append("]}");
-        File.WriteAllText(stagedManifestPath, manifest.ToString(), new UTF8Encoding(false));
+        WriteWhole(stagedManifestPath, manifest.ToString());
         return true;
+    }
+
+    /// Writes the content index for every file under the staged content root
+    /// but the two inventories, reusing each previous digest whose length and
+    /// write time are unchanged, and returns every digest by full path.
+    /// Write times are UTC ticks (100 ns), as .NET reads them on Windows and
+    /// Linux; reuse needs both values equal, so a file replaced by older or
+    /// same-length bytes is hashed again.
+    private static Dictionary<string, string> WriteIndex(string stagedContentRoot, string indexPath)
+    {
+        var previous = new Dictionary<string, (long Length, long WriteTime, string Sha256)>(StringComparer.Ordinal);
+        if (File.Exists(indexPath))
+        {
+            foreach (Match entry in IndexEntry.Matches(File.ReadAllText(indexPath)))
+            {
+                previous[entry.Groups[1].Value] = (
+                    long.Parse(entry.Groups[2].Value, CultureInfo.InvariantCulture),
+                    long.Parse(entry.Groups[3].Value, CultureInfo.InvariantCulture),
+                    entry.Groups[4].Value);
+            }
+        }
+
+        var files = new List<IndexedFile>();
+        foreach (var fullPath in Directory.EnumerateFiles(stagedContentRoot, "*", SearchOption.AllDirectories))
+        {
+            var path = ToBundleRelativePath(stagedContentRoot, fullPath);
+            if (path == ManifestFileName || path == IndexFileName)
+            {
+                continue;
+            }
+
+            var info = new FileInfo(fullPath);
+            var key = new StringBuilder();
+            AppendJsonString(key, path);
+            var file = new IndexedFile(Path.GetFullPath(fullPath), key.ToString(), info.Length, info.LastWriteTimeUtc.Ticks);
+            if (previous.TryGetValue(file.Key, out var known) && known.Length == file.Length && known.WriteTime == file.WriteTime)
+            {
+                file.Sha256 = known.Sha256;
+            }
+
+            files.Add(file);
+        }
+
+        System.Threading.Tasks.Parallel.ForEach(
+            files.FindAll(file => file.Sha256 == null),
+            file => file.Sha256 = ComputeSha256(file.FullPath));
+
+        files.Sort((left, right) => StringComparer.Ordinal.Compare(left.Key, right.Key));
+        var index = new StringBuilder();
+        index.Append("{\"files\":[");
+        var digests = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var fileIndex = 0; fileIndex < files.Count; fileIndex++)
+        {
+            var file = files[fileIndex];
+            if (fileIndex > 0)
+            {
+                index.Append(',');
+            }
+
+            index.Append("{\"path\":").Append(file.Key)
+                .Append(",\"byteLength\":").Append(file.Length.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"writeTime\":").Append(file.WriteTime.ToString(CultureInfo.InvariantCulture))
+                .Append(",\"sha256\":\"").Append(file.Sha256).Append("\"}");
+            digests[file.FullPath] = file.Sha256;
+        }
+
+        index.Append("]}");
+        WriteWhole(indexPath, index.ToString());
+        return digests;
+    }
+
+    /// Writes an inventory under a temporary name and moves it over the old
+    /// one, so a host reading it while a build stages beside a running
+    /// `rusty dev` sees the old inventory or the new, never part of one.
+    private static void WriteWhole(string path, string text)
+    {
+        string temporary = path + ".writing";
+        File.WriteAllText(temporary, text, new UTF8Encoding(false));
+        if (File.Exists(path))
+        {
+            File.Replace(temporary, path, null);
+        }
+        else
+        {
+            File.Move(temporary, path);
+        }
     }
 
     private static string ToBundleRelativePath(string bundleRoot, string path)
@@ -207,6 +305,28 @@ public sealed class RustyEngineContentBundleManifestTask : Task
         }
 
         builder.Append('"');
+    }
+
+    private sealed class IndexedFile
+    {
+        public IndexedFile(string fullPath, string key, long length, long writeTime)
+        {
+            FullPath = fullPath;
+            Key = key;
+            Length = length;
+            WriteTime = writeTime;
+        }
+
+        public string FullPath { get; }
+
+        /// The content-relative path as written in the index.
+        public string Key { get; }
+
+        public long Length { get; }
+
+        public long WriteTime { get; }
+
+        public string Sha256 { get; set; }
     }
 
     private sealed class BundleDefinition

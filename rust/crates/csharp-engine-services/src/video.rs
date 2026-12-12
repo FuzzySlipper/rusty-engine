@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, VecDeque},
-    ffi::c_void,
-};
+use std::{collections::VecDeque, ffi::c_void};
 
 use csharp_engine_abi::*;
 use render_presentation::{video_frame, VideoClipRef, VideoPlaybackHandle, VideoProjector};
@@ -58,7 +55,7 @@ impl VideoRealizationFact {
 
 pub(crate) struct RuntimeVideoBridge {
     state: VideoState,
-    content_resources: BTreeMap<String, crate::ContentBytes>,
+    content_resources: crate::StagedContent,
     staged: Option<RuntimeVideoCall>,
     operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     facts: VecDeque<VideoRealizationFact>,
@@ -71,7 +68,8 @@ pub(crate) struct RuntimeVideoBridge {
 }
 
 impl RuntimeVideoBridge {
-    pub(crate) fn new(content_resources: BTreeMap<String, crate::ContentBytes>) -> Self {
+    pub(crate) fn new(content_resources: impl Into<crate::StagedContent>) -> Self {
+        let content_resources = content_resources.into();
         Self {
             state: VideoState {
                 projector: VideoProjector::default(),
@@ -171,7 +169,7 @@ impl RuntimeVideoBridge {
         bytes: crate::ContentBytes,
         identity: &ContentIdentity,
     ) -> Result<NativeVideoPlaybackHandle, CsharpEngineServicesError> {
-        let content_hash = identity.content_hash(&bytes);
+        let content_hash = identity.content_hash();
         let resource =
             CsharpRenderResource::admit_video(format!("content/{path}"), bytes, content_hash);
         let staged = self.staged()?;
@@ -204,13 +202,13 @@ impl RuntimeVideoBridge {
         {
             return self.play_selected(path, content.bytes, &content.identity);
         }
-        let bytes = self.content_resources.get(path).cloned().ok_or_else(|| {
+        let file = self.content_resources.get(path).cloned().ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_VIDEO_RESOURCE_UNKNOWN",
                 format!("product content has no video resource `{path}`"),
             )
         })?;
-        self.play_selected(path, bytes, &ContentIdentity::default())
+        self.play_selected(path, file.bytes, &file.identity)
     }
     fn play_from_content(
         &mut self,

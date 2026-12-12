@@ -258,6 +258,9 @@ names another. A library from a different pair refuses with
 `CSHARP_TEST_HOST_ABI`. Input and product lifecycle are not part of the test
 host; drive those through `rusty dev` or the host exercise.
 
+The test host is a tool, so it states each supplied file's SHA-256 by hashing
+it at admission, as staging does for a running product.
+
 Content bundles open as in a loose staged Product when `Content` includes
 the SDK-staged `.rusty-bundles.json` with the files it lists, by their
 content-relative paths (link the staged `content/` tree, for example).

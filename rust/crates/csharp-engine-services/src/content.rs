@@ -1,10 +1,6 @@
 //! One Engine-owned immutable catalog of already-admitted product content.
 
-use std::{
-    collections::BTreeMap,
-    ffi::c_void,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 
 use crate::operation_diagnostics::{clear_receipt, refuse};
 use csharp_engine_abi::*;
@@ -17,63 +13,156 @@ mod portable;
 pub use bundles::ProductContentBundles;
 pub use product_container::ContentBytes;
 
-/// A body's SHA-256, computed when first requested and shared by every clone
-/// of the admitted content, so unused files are never hashed and used files
-/// are hashed once.
-#[derive(Clone, Default)]
-pub(crate) struct ContentIdentity {
-    cell: Arc<OnceLock<NativeContentSha256>>,
-    /// Whether an inventory stated it (a bundle or container entry), rather
-    /// than it being computed here on first request.
-    stated: bool,
+/// What names a content body. A staged file, a bundle file and a container
+/// entry carry the SHA-256 their inventory states; bytes the product supplies
+/// at runtime (`AdmitReference`) have no digest and take a counted id. The
+/// running product never hashes a body to make either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContentIdentity {
+    Stated(NativeContentSha256),
+    Made(u64),
 }
 
-/// What names one body without hashing it (`ContentIdentity::key`).
+/// What keys one body (`ContentIdentity::key`): its stated SHA-256, so equal
+/// stated bytes share a key, or a supplied body's counted id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ContentKey {
-    /// The SHA-256 an inventory states: every lookup of the entry, and any
-    /// entry with those bytes, has it.
     Stated([u64; 4]),
-    /// A loose file's admission: the address of the identity every
-    /// reference to it shares, unique only while that identity is held.
-    Admitted(usize),
+    Made(u64),
 }
 
 impl ContentIdentity {
-    /// An identity the owner already verified, such as a bundle manifest hash.
-    fn known(value: NativeContentSha256) -> Self {
-        Self {
-            cell: Arc::new(OnceLock::from(value)),
-            stated: true,
-        }
+    /// An identity an inventory states.
+    pub(crate) fn stated(digest: &[u8; 32]) -> Self {
+        Self::Stated(sha256_words(digest))
     }
 
-    /// Names this body without hashing it. A stated identity is its digest,
-    /// so each lookup of a bundle entry, which makes a new identity, names
-    /// the same body. A loose file is named by its admission: every reference
-    /// to it shares the identity, a reloaded file gets a new one, and a
-    /// digest computed later does not change the key.
+    /// A supplied body's identity: unique in this process, never a digest.
+    pub(crate) fn made() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self::Made(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
     pub(crate) fn key(&self) -> ContentKey {
-        match self.cell.get() {
-            Some(digest) if self.stated => {
+        match self {
+            Self::Stated(digest) => {
                 ContentKey::Stated([digest.word0, digest.word1, digest.word2, digest.word3])
             }
-            _ => ContentKey::Admitted(Arc::as_ptr(&self.cell) as usize),
+            Self::Made(id) => ContentKey::Made(*id),
         }
     }
 
-    /// `bytes` must be the body this identity was admitted with.
-    pub(crate) fn of(&self, bytes: &[u8]) -> NativeContentSha256 {
-        *self.cell.get_or_init(|| sha256(bytes))
+    /// The stated SHA-256, or none for supplied bytes.
+    pub(crate) fn sha256(&self) -> Option<NativeContentSha256> {
+        match self {
+            Self::Stated(digest) => Some(*digest),
+            Self::Made(_) => None,
+        }
     }
 
-    /// The identity as `sha256:<hex>`, the form renderer resources name.
-    pub(crate) fn content_hash(&self, bytes: &[u8]) -> String {
-        let digest = self.of(bytes);
-        format!(
-            "sha256:{:016x}{:016x}{:016x}{:016x}",
-            digest.word0, digest.word1, digest.word2, digest.word3
-        )
+    /// The name renderer, audio and video resources take: `sha256:<hex>`
+    /// for a stated body, `engine-content-<n>` for a supplied one.
+    pub(crate) fn content_hash(&self) -> String {
+        match self {
+            Self::Stated(digest) => format!(
+                "sha256:{:016x}{:016x}{:016x}{:016x}",
+                digest.word0, digest.word1, digest.word2, digest.word3
+            ),
+            Self::Made(id) => format!("engine-content-{id}"),
+        }
+    }
+}
+
+/// A content file's bytes and identity.
+#[derive(Clone)]
+pub(crate) struct ContentFile {
+    pub(crate) bytes: ContentBytes,
+    pub(crate) identity: ContentIdentity,
+}
+
+/// Every loose content file a Product staged, by content-root-relative path,
+/// with the SHA-256 staging (or the container) states for it.
+#[derive(Clone, Default)]
+pub struct StagedContent(BTreeMap<String, ContentFile>);
+
+impl StagedContent {
+    /// Adds a file with the SHA-256 its inventory states. A file with none
+    /// (an entry whose SHA-256 is not hex) takes a counted id and reads out
+    /// no digest.
+    pub fn insert(&mut self, path: String, bytes: ContentBytes, sha256: Option<[u8; 32]>) {
+        let identity = sha256.map_or_else(ContentIdentity::made, |digest| {
+            ContentIdentity::stated(&digest)
+        });
+        self.0.insert(path, ContentFile { bytes, identity });
+    }
+
+    /// States each body by hashing it. For tools and tests, which are a
+    /// boundary where hashing belongs; a running product's content comes
+    /// staged, with its digests.
+    pub fn hashing(files: BTreeMap<String, ContentBytes>) -> Self {
+        let mut staged = Self::default();
+        for (path, bytes) in files {
+            let digest: [u8; 32] = Sha256::digest(&bytes).into();
+            staged.insert(path, bytes, Some(digest));
+        }
+        staged
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn get(&self, path: &str) -> Option<&ContentFile> {
+        self.0.get(path)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The files as a dependency snapshot.
+    pub(crate) fn files(&self) -> ContentFiles {
+        ContentFiles::snapshot(self.0.clone())
+    }
+
+    /// The bytes alone, by path.
+    pub fn bytes(&self) -> BTreeMap<String, ContentBytes> {
+        self.0
+            .iter()
+            .map(|(path, file)| (path.clone(), file.bytes.clone()))
+            .collect()
+    }
+}
+
+/// A test's stand-in identity: unique, as a supplied body's is.
+#[cfg(test)]
+impl Default for ContentIdentity {
+    fn default() -> Self {
+        Self::made()
+    }
+}
+
+#[cfg(test)]
+impl ContentIdentity {
+    /// The identity staging would state for `bytes`.
+    pub(crate) fn staged(bytes: &[u8]) -> Self {
+        Self::stated(&Sha256::digest(bytes).into())
+    }
+}
+
+#[cfg(test)]
+impl StagedContent {
+    /// Adds a file stated by hashing it, as staging would.
+    pub(crate) fn add(&mut self, path: String, bytes: ContentBytes) {
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        self.insert(path, bytes, Some(digest));
+    }
+}
+
+#[cfg(test)]
+impl From<BTreeMap<String, ContentBytes>> for StagedContent {
+    fn from(files: BTreeMap<String, ContentBytes>) -> Self {
+        Self::hashing(files)
     }
 }
 
@@ -81,13 +170,26 @@ impl ContentIdentity {
 /// snapshot, or an open bundle whose bodies are read once, when first used.
 #[derive(Clone)]
 pub(crate) enum ContentFiles {
-    Snapshot(Arc<BTreeMap<String, ContentBytes>>),
+    Snapshot(Arc<BTreeMap<String, ContentFile>>),
     Bundle(Arc<bundles::BundleFiles>),
 }
 
 impl ContentFiles {
-    pub(crate) fn snapshot(files: BTreeMap<String, ContentBytes>) -> Self {
+    pub(crate) fn snapshot(files: BTreeMap<String, ContentFile>) -> Self {
         Self::Snapshot(Arc::new(files))
+    }
+
+    /// Supplied files, each with its own counted identity.
+    pub(crate) fn supplied(files: BTreeMap<String, ContentBytes>) -> Self {
+        Self::snapshot(
+            files
+                .into_iter()
+                .map(|(path, bytes)| {
+                    let identity = ContentIdentity::made();
+                    (path, ContentFile { bytes, identity })
+                })
+                .collect(),
+        )
     }
 
     /// The file's bytes, or none when there is no such file. A bundle file
@@ -97,24 +199,23 @@ impl ContentFiles {
         path: &str,
     ) -> Result<Option<ContentBytes>, crate::composition::CsharpEngineServicesError> {
         match self {
-            Self::Snapshot(files) => Ok(files.get(path).cloned()),
+            Self::Snapshot(files) => Ok(files.get(path).map(|file| file.bytes.clone())),
             Self::Bundle(files) => files.bytes(path),
         }
     }
 
-    /// The file as admitted content, or none when there is no such file. A
-    /// bundle file keeps the identity its inventory states; a snapshot file
-    /// is hashed when its identity is first asked for.
+    /// The file as admitted content, or none when there is no such file,
+    /// with the identity its inventory states (or its supplier's count).
     fn content(
         &self,
         path: &str,
         transient: bool,
     ) -> Result<Option<AdmittedContent>, crate::composition::CsharpEngineServicesError> {
         match self {
-            Self::Snapshot(files) => Ok(files.get(path).map(|bytes| AdmittedContent {
+            Self::Snapshot(files) => Ok(files.get(path).map(|file| AdmittedContent {
                 path: path.to_owned(),
-                identity: ContentIdentity::default(),
-                bytes: bytes.clone(),
+                identity: file.identity,
+                bytes: file.bytes.clone(),
                 transient,
                 files: self.clone(),
             })),
@@ -132,12 +233,6 @@ struct AdmittedContent {
     files: ContentFiles,
 }
 
-impl AdmittedContent {
-    fn sha256(&self) -> NativeContentSha256 {
-        self.identity.of(&self.bytes)
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct RetainedContent {
     pub(crate) path: String,
@@ -150,8 +245,8 @@ pub(crate) struct RetainedContent {
 
 #[cfg(test)]
 impl RetainedContent {
-    pub(crate) fn sha256(&self) -> NativeContentSha256 {
-        self.identity.of(&self.bytes)
+    pub(crate) fn sha256(&self) -> Option<NativeContentSha256> {
+        self.identity.sha256()
     }
 }
 
@@ -172,17 +267,19 @@ pub(crate) struct RuntimeContentBridge {
 }
 
 impl RuntimeContentBridge {
-    pub(crate) fn new(content_resources: BTreeMap<String, ContentBytes>) -> Self {
-        let files = ContentFiles::snapshot(content_resources.clone());
-        let catalog = content_resources
+    pub(crate) fn new(content: impl Into<StagedContent>) -> Self {
+        let content = content.into();
+        let files = ContentFiles::snapshot(content.0.clone());
+        let catalog = content
+            .0
             .into_iter()
-            .map(|(path, bytes)| {
+            .map(|(path, file)| {
                 (
                     path.clone(),
                     AdmittedContent {
                         path,
-                        identity: ContentIdentity::default(),
-                        bytes,
+                        identity: file.identity,
+                        bytes: file.bytes,
                         transient: false,
                         files: files.clone(),
                     },
@@ -202,30 +299,28 @@ impl RuntimeContentBridge {
     }
 
     /// Re-admits changed loose files in place: later opens by path read the
-    /// new bytes under new identities, in a new dependency snapshot, hashed
-    /// only when first asked for. Open references keep the content they hold.
-    /// Returns each file's path and length.
-    pub(crate) fn reload(&mut self, changed: BTreeMap<String, ContentBytes>) -> Vec<(String, u64)> {
+    /// new bytes under the SHA-256 the restage stated, in a new dependency
+    /// snapshot. Open references keep the content they hold. Returns each
+    /// file's path and length.
+    pub(crate) fn reload(&mut self, changed: impl Into<StagedContent>) -> Vec<(String, u64)> {
+        let changed = changed.into();
         let ContentFiles::Snapshot(previous) = &self.snapshot else {
             unreachable!("loose content is a snapshot");
         };
         let mut files = (**previous).clone();
-        files.extend(
-            changed
-                .iter()
-                .map(|(path, bytes)| (path.clone(), bytes.clone())),
-        );
+        files.extend(changed.0.clone());
         self.snapshot = ContentFiles::snapshot(files);
         for content in self.catalog.values_mut() {
             content.files = self.snapshot.clone();
         }
         changed
+            .0
             .into_iter()
-            .map(|(path, bytes)| {
+            .map(|(path, file)| {
                 let content = AdmittedContent {
                     path: path.clone(),
-                    identity: ContentIdentity::default(),
-                    bytes,
+                    identity: file.identity,
+                    bytes: file.bytes,
                     transient: false,
                     files: self.snapshot.clone(),
                 };
@@ -263,7 +358,7 @@ impl RuntimeContentBridge {
             .get(&reference.value)
             .map(|content| RetainedContent {
                 path: content.path.clone(),
-                identity: content.identity.clone(),
+                identity: content.identity,
                 bytes: content.bytes.clone(),
                 transient: content.transient,
                 files: content.files.clone(),
@@ -276,7 +371,7 @@ impl RuntimeContentBridge {
         let content = self.catalog.get(path)?;
         Some(RetainedContent {
             path: content.path.clone(),
-            identity: content.identity.clone(),
+            identity: content.identity,
             bytes: content.bytes.clone(),
             transient: content.transient,
             files: content.files.clone(),
@@ -290,14 +385,16 @@ impl RuntimeContentBridge {
         let content = self.references.get(&reference.value)?.clone();
         self.retain_info(vec![(
             content.path.clone(),
-            content.sha256(),
+            content.identity.sha256(),
             content.bytes.len() as u64,
         )])
     }
 
+    /// Borrows each entry's readout. An entry with no digest (supplied
+    /// bytes) reports `has_sha256` false and zero words.
     fn retain_info(
         &mut self,
-        entries: Vec<(String, NativeContentSha256, u64)>,
+        entries: Vec<(String, Option<NativeContentSha256>, u64)>,
     ) -> Option<NativeContentReferenceInfoResult> {
         let paths: Vec<String> = entries.iter().map(|entry| entry.0.clone()).collect();
         let references = paths
@@ -309,7 +406,8 @@ impl RuntimeContentBridge {
                         bytes: path.as_ptr(),
                         len: path.len(),
                     },
-                    sha256,
+                    has_sha256: sha256.is_some(),
+                    sha256: sha256.unwrap_or_default(),
                     byte_length,
                 },
             )
@@ -328,16 +426,6 @@ impl RuntimeContentBridge {
 
     pub(crate) fn bind_installed_content(&mut self, directory: std::path::PathBuf) {
         self.installed = Some(directory);
-    }
-
-    /// Takes the SHA-256 each named file already has, such as a container
-    /// entry's, as its identity, so the file is never hashed here.
-    pub(crate) fn know_identities(&mut self, digests: BTreeMap<String, [u8; 32]>) {
-        for (path, digest) in digests {
-            if let Some(content) = self.catalog.get_mut(&path) {
-                content.identity = ContentIdentity::known(sha256_words(&digest));
-            }
-        }
     }
 
     fn read_bytes(&mut self, request: NativeContentReadBytesRequest) -> Option<NativeByteResult> {
@@ -424,12 +512,17 @@ pub(crate) unsafe extern "C" fn admit_reference(
         };
         files.insert(path, bytes);
     }
+    // Supplied bytes have no stated digest: each file takes a counted id.
+    let files = ContentFiles::supplied(files);
+    let ContentFiles::Snapshot(supplied) = &files else {
+        unreachable!("supplied files are a snapshot");
+    };
     let content = AdmittedContent {
+        identity: supplied[&path].identity,
         path,
-        identity: ContentIdentity::default(),
         bytes,
         transient: true,
-        files: ContentFiles::snapshot(files),
+        files,
     };
     let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
     let handle = bridge.retain(content);
@@ -482,7 +575,7 @@ unsafe extern "C" fn resolve_reference(
     let catalog = bridge
         .catalog
         .get(path)
-        .filter(|content| content.sha256() == request.sha256)
+        .filter(|content| content.identity.sha256() == Some(request.sha256))
         .cloned();
     let content = match catalog {
         Some(content) => content,
@@ -544,12 +637,6 @@ unsafe extern "C" fn read_bytes(
     ABI_OK
 }
 
-fn sha256(bytes: &[u8]) -> NativeContentSha256 {
-    #[cfg(test)]
-    tests::BODY_HASHES.with(|count| count.set(count.get() + 1));
-    sha256_words(&Sha256::digest(bytes))
-}
-
 fn sha256_words(digest: &[u8]) -> NativeContentSha256 {
     let word =
         |start| u64::from_be_bytes(digest[start..start + 8].try_into().expect("SHA-256 word"));
@@ -565,54 +652,46 @@ fn sha256_words(digest: &[u8]) -> NativeContentSha256 {
 pub(crate) mod tests {
     use super::*;
 
-    thread_local! {
-        pub(super) static BODY_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
+    /// A digest staging never computed from these bytes: reading it back
+    /// shows the runtime took it as written and hashed nothing.
+    const STATED: [u8; 32] = [7; 32];
 
-    /// Content bodies hashed on this thread so far.
-    pub(crate) fn body_hashes() -> usize {
-        BODY_HASHES.with(std::cell::Cell::get)
+    #[test]
+    fn staged_content_reads_out_the_digest_staging_stated() {
+        let mut staged = StagedContent::default();
+        staged.insert(
+            "used.bin".to_owned(),
+            crate::ContentBytes::from(&b"first body"[..]),
+            Some(STATED),
+        );
+        let mut bridge = RuntimeContentBridge::new(staged);
+        let first = bridge.retain(bridge.catalog["used.bin"].clone());
+        let second = bridge.retain(bridge.catalog["used.bin"].clone());
+        let stated = Some(sha256_words(&STATED));
+        assert_eq!(bridge.retained_content(first).unwrap().sha256(), stated);
+        assert_eq!(bridge.retained_content(second).unwrap().sha256(), stated);
+        assert_eq!(bridge.retained_path("used.bin").unwrap().sha256(), stated);
+        let info = bridge.read_info(first).unwrap();
+        let info = unsafe { &*info.references };
+        assert!(info.has_sha256);
+        assert_eq!(Some(info.sha256), stated);
     }
 
     #[test]
-    fn loose_content_is_hashed_once_on_first_identity_request() {
-        let files = (0..200)
-            .map(|index| {
-                (
-                    format!("unused/{index}.bin"),
-                    crate::ContentBytes::from(vec![index as u8; 64 * 1024]),
-                )
-            })
-            .chain([(
-                "used.bin".to_owned(),
-                crate::ContentBytes::from(&b"first body"[..]),
-            )])
-            .collect::<BTreeMap<String, crate::ContentBytes>>();
-        let before = body_hashes();
-        let mut bridge = RuntimeContentBridge::new(files);
-        assert_eq!(body_hashes(), before, "startup hashes no bodies");
-
-        let first = bridge.retain(bridge.catalog["used.bin"].clone());
-        let second = bridge.retain(bridge.catalog["used.bin"].clone());
-        assert_eq!(body_hashes(), before, "opening a reference hashes nothing");
-        let identity = bridge.retained_content(first).unwrap().sha256();
-        assert_eq!(identity, sha256_words(&Sha256::digest(b"first body")));
-        assert_eq!(body_hashes(), before + 1, "first request hashes once");
-        assert_eq!(bridge.retained_content(second).unwrap().sha256(), identity);
-        assert_eq!(bridge.retained_path("used.bin").unwrap().sha256(), identity);
-        assert_eq!(bridge.catalog["used.bin"].sha256(), identity);
-        assert_eq!(
-            body_hashes(),
-            before + 1,
-            "repeat reads share the memoized identity"
-        );
-
-        // A changed admitted body is a new catalog with its own identity.
-        let changed = RuntimeContentBridge::new(BTreeMap::from([(
-            "used.bin".to_owned(),
-            crate::ContentBytes::from(&b"second body"[..]),
+    fn supplied_bytes_read_out_no_digest() {
+        let mut bridge = RuntimeContentBridge::new(StagedContent::default());
+        let files = ContentFiles::supplied(BTreeMap::from([(
+            "made.png".to_owned(),
+            crate::ContentBytes::from(&b"generated"[..]),
         )]));
-        assert_ne!(changed.catalog["used.bin"].sha256(), identity);
+        let content = files.content("made.png", true).unwrap().unwrap();
+        assert!(matches!(content.identity, ContentIdentity::Made(_)));
+        let reference = bridge.retain(content);
+        let info = bridge.read_info(reference).unwrap();
+        let info = unsafe { &*info.references };
+        assert!(!info.has_sha256);
+        assert_eq!(info.sha256, NativeContentSha256::default());
+        assert_eq!(info.byte_length, 9);
     }
 
     #[test]
@@ -861,14 +940,16 @@ pub(crate) mod tests {
         ]);
         let mut bridge = RuntimeContentBridge::new(files);
         let before = bridge.retain(bridge.catalog["tuning.json"].clone());
-        let hashes = body_hashes();
-        let changed = bridge.reload(BTreeMap::from([(
+        let mut restaged = StagedContent::default();
+        restaged.insert(
             "tuning.json".to_owned(),
             crate::ContentBytes::from(&b"{\"a\":2}"[..]),
-        )]));
+            Some(STATED),
+        );
+        let changed = bridge.reload(restaged);
         assert_eq!(changed, [("tuning.json".to_owned(), 7)]);
-        assert_eq!(body_hashes(), hashes, "a reload hashes nothing");
-        let sha = sha256_words(&Sha256::digest(b"{\"a\":2}"));
+        // The restage's digest, taken as written.
+        let sha = Some(sha256_words(&STATED));
         assert_eq!(
             bridge.references[&before.value].bytes.as_ref(),
             b"{\"a\":1}"

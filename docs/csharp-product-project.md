@@ -257,6 +257,16 @@ special Engine meaning: a product may find that conventional filename, read
 authored ordering/IDs and build its own dictionary without embedding each
 definition's filename in code. Do not depend on an index occupying element zero.
 
+Staging also writes Engine-owned `.rusty-content.json` beside the content:
+every staged file's path, length, write time and SHA-256, bundle members
+included. The content is the files it lists, and each file's identity is the
+SHA-256 it states; the running product hashes no content body. A restage
+hashes a file again unless its length and write time both equal its entry's,
+in parallel for the rest. Do not author that file. A loose content directory
+without one was never staged and refuses at launch with
+`CSHARP_CONTENT_UNSTAGED`; run `rusty dev` or build the product and launch
+the staged Product. A listed file missing at launch stops it, naming the file.
+
 `Files` exposes the whole snapshot as UTF-8 `Path` and `Bytes` pairs. Content
 is an eagerly admitted memory snapshot, held once: `Bytes` reads the Engine's
 own copy in place, which stays until the product is gone, so do not keep it
@@ -284,7 +294,8 @@ Staging writes the list into `product.json` as `content.live`, which
 `rusty dev` reads. An edit to a declared file restages that file and
 re-admits it in the running product: `ProductContent` reads the new bytes from then on (earlier reads keep
 theirs), and the next `Update` lists it in `ProductUpdate.ContentChanges` as a
-`ContentChange` with its path and new length; nothing hashes it. The owner of that file reads it again and
+`ContentChange` with its path and new length. The restage states its new
+SHA-256 and the running product hashes nothing. The owner of that file reads it again and
 applies it (Read, Decide, Apply, Publish). Held time, the camera, the runtime
 binding and the step count are untouched. A product whose time is held, by
 `GameplayTime` or by `engine.time.mode manual`, gets the change in an `Update`
@@ -652,7 +663,10 @@ not filesystem access instructions. Dependency names are in the same logical
 root as the source; GLB URIs resolve relative to its directory. Use an empty
 dependency array for a self-contained GLB. Admission copies the source and
 companions once into Engine ownership and never changes the startup catalog or
-other references. `ResolveReference` does not reopen a transient snapshot;
+other references. Nothing states a digest for supplied bytes and the Engine
+does not hash them: `ReadReferenceInfo` reports `HasSha256` false, with a zero
+`Sha256`, and resources made from them are named by a counted id.
+`ResolveReference` does not reopen a transient snapshot;
 re-admit current bytes when restoring an editor selection.
 
 The animated-mesh path preserves materials, textures, skins and clips;

@@ -288,6 +288,7 @@ cat > "$consumer_dir/product-ui/main.js" <<'EOF'
 // package-only staged product UI
 EOF
 printf 'package-only staged content\n' > "$consumer_dir/content/trial.txt"
+printf 'index reuse one\n' > "$consumer_dir/content/reuse.txt"
 printf '{"order":["enemy"]}' > "$consumer_dir/content/rules/_index.json"
 printf '{"id":"enemy"}' > "$consumer_dir/content/rules/renamed.json"
 printf '{}' > "$consumer_dir/content/rules/nested/other.json"
@@ -556,6 +557,42 @@ source_identity=$(packed_identity "$consumer_dir/content/mixed" mixed-source)
 staged_identity=$(packed_identity "$staged_product_directory/content/mixed" mixed-staged)
 [[ ${#inventory_identity} == 64 && "$inventory_identity" == "$source_identity" && "$source_identity" == "$staged_identity" ]] || {
     echo "test-csharp-sdk-package: mixed bundle identities differ: inventory $inventory_identity, pack-content $source_identity, staged pack $staged_identity." >&2
+    exit 1
+}
+# The content index lists every staged file, bundle members included, with
+# the SHA-256 staging wrote; the runtime takes it as written.
+content_index="$staged_product_directory/content/.rusty-content.json"
+index_sha() {
+    jq -r --arg path "$1" '.files[] | select(.path == $path) | .sha256' "$content_index"
+}
+reuse_sha=$(sha256sum "$staged_product_directory/content/reuse.txt" | cut -d' ' -f1)
+[[ "$(index_sha reuse.txt)" == "$reuse_sha" && "$(index_sha mixed/texture.png)" == "$(sha256sum "$staged_product_directory/content/mixed/texture.png" | cut -d' ' -f1)" ]] || {
+    echo "test-csharp-sdk-package: the content index does not state the staged files' SHA-256." >&2
+    exit 1
+}
+restage_assets() {
+    (
+        cd "$consumer_dir"
+        DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
+            dotnet msbuild Consumer.csproj -t:StageRustyEngineProductAssets > "$work_dir/asset-staging.log" 2>&1
+    )
+}
+# A file whose length and write time are unchanged keeps its digest: a
+# planted one survives the restage, so staging hashed nothing for it.
+# (In place: the task reads back only the compact form it writes.)
+planted=$(printf '%064d' 0)
+sed -i "s/$reuse_sha/$planted/" "$content_index"
+restage_assets
+[[ "$(index_sha reuse.txt)" == "$planted" ]] || {
+    echo "test-csharp-sdk-package: restaging hashed a file whose length and write time were unchanged." >&2
+    exit 1
+}
+# Bytes of the same length with an older write time are hashed again.
+printf 'index reuse two\n' > "$consumer_dir/content/reuse.txt"
+touch -d '2001-01-01 00:00:00' "$consumer_dir/content/reuse.txt"
+restage_assets
+[[ "$(index_sha reuse.txt)" == "$(sha256sum "$consumer_dir/content/reuse.txt" | cut -d' ' -f1)" ]] || {
+    echo "test-csharp-sdk-package: restaging reused a digest for changed bytes of equal length and an older write time." >&2
     exit 1
 }
 jq -e '.coreclr.assembly == "coreclr/Consumer.dll" and .coreclr.runtimeconfig == "coreclr/Consumer.runtimeconfig.json" and (.nativeAot | not)' \

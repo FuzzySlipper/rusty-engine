@@ -302,6 +302,21 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
                             }),
                         );
                         thread::sleep(backoff);
+                        // A ContentSource edit writes a staged file without
+                        // a restage, so the content index can still state the
+                        // file's old digest: restage before the host reads
+                        // it. A failed stage pauses like an exhausted budget;
+                        // the next edit restages the whole product.
+                        if let Err(error) = stage_assets(&options) {
+                            if let Some(session) = session {
+                                session.paused_fault();
+                            }
+                            diagnostic(
+                                "restage-failed",
+                                serde_json::json!({ "phase": "restart", "error": error }),
+                            );
+                            continue;
+                        }
                         let restarted = SupervisedHost::start(
                             &runtime.host,
                             &staged,

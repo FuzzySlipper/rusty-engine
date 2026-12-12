@@ -2016,7 +2016,7 @@ pub(crate) struct RuntimeAppearanceBridge {
     pub(crate) state: RuntimeAppearanceState,
     /// Held in `state` while a product call owns the real state.
     idle_state: RuntimeAppearanceState,
-    content_resources: BTreeMap<String, crate::ContentBytes>,
+    content_resources: crate::StagedContent,
     imports: RenderResourceImports,
     /// Parahuman character bundles the product opened (`Characters`).
     characters: characters::CharacterLibrary,
@@ -2056,8 +2056,9 @@ pub(crate) struct RuntimeAppearanceBridge {
 impl RuntimeAppearanceBridge {
     pub(crate) fn new(
         catalog: RuntimeAppearanceCatalog,
-        content_resources: BTreeMap<String, crate::ContentBytes>,
+        content_resources: impl Into<crate::StagedContent>,
     ) -> Self {
+        let content_resources = content_resources.into();
         let state = RuntimeAppearanceState::from(RuntimeAppearanceData {
             projector: RuntimeAppearanceProjector::new(catalog),
             preparation_batch: 0,
@@ -2190,7 +2191,7 @@ impl RuntimeAppearanceBridge {
         {
             return Ok(content);
         }
-        let bytes = self.content_resources.get(path).cloned().ok_or_else(|| {
+        let file = self.content_resources.get(path).cloned().ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_RENDER_RESOURCE_UNKNOWN",
                 format!("product content has no renderer resource `{path}`"),
@@ -2198,10 +2199,10 @@ impl RuntimeAppearanceBridge {
         })?;
         Ok(crate::content::RetainedContent {
             path: path.to_owned(),
-            identity: Default::default(),
-            bytes,
+            identity: file.identity,
+            bytes: file.bytes,
             transient: false,
-            files: crate::content::ContentFiles::snapshot(self.content_resources.clone()),
+            files: self.content_resources.files(),
         })
     }
 
@@ -9071,7 +9072,7 @@ fn sample_sprite_playback_at(
 
 pub(crate) fn create(
     catalog: RuntimeAppearanceCatalog,
-    content_resources: BTreeMap<String, crate::ContentBytes>,
+    content_resources: impl Into<crate::StagedContent>,
 ) -> RuntimeAppearanceBridge {
     RuntimeAppearanceBridge::new(catalog, content_resources)
 }
@@ -15732,7 +15733,6 @@ fn shade(surface: Surface) -> vec4<f32> {
             RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
         bridge.bind_content(&content);
         bridge.begin_call();
-        let hashes = crate::content::tests::body_hashes();
         let first = bridge.open_resource(&resource_request(TEXTURE)).unwrap();
         let again = bridge.open_resource(&resource_request(TEXTURE)).unwrap();
         let mut repeat = resource_request(TEXTURE);
@@ -15740,7 +15740,6 @@ fn shade(surface: Surface) -> vec4<f32> {
         let repeat = bridge.open_resource(&repeat).unwrap();
         assert_eq!(first.handle, again.handle);
         assert_ne!(first.handle, repeat.handle);
-        assert_eq!(crate::content::tests::body_hashes(), hashes + 1);
         assert_eq!(
             [first.byte_length, repeat.byte_length],
             [RGBA_PNG.len() as u32; 2]
@@ -15755,7 +15754,6 @@ fn shade(surface: Surface) -> vec4<f32> {
         )]));
         let reloaded = bridge.open_resource(&resource_request(TEXTURE)).unwrap();
         assert_ne!(reloaded.handle, first.handle);
-        assert_eq!(crate::content::tests::body_hashes(), hashes + 2);
         let reloaded = bridge
             .resource(reloaded.handle.value)
             .unwrap()
@@ -15855,13 +15853,11 @@ fn shade(surface: Surface) -> vec4<f32> {
                 a: 1.0,
             },
         };
-        let hashes = crate::content::tests::body_hashes();
         for _ in 0..2 {
             bridge
                 .create_static_mesh_from_content(&mesh_request)
                 .unwrap();
         }
-        assert_eq!(crate::content::tests::body_hashes(), hashes + 1);
         let state = &bridge.staged.as_ref().unwrap().state;
         let meshes = state
             .render_resources
@@ -17839,7 +17835,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             ["texture.png"]
         );
         bridge.destroy_resource(fallback).unwrap();
-        external_content.files = crate::content::ContentFiles::snapshot(BTreeMap::from([(
+        external_content.files = crate::content::ContentFiles::supplied(BTreeMap::from([(
             "texture.png".into(),
             crate::ContentBytes::from(RGBA_PNG),
         )]));
@@ -18214,7 +18210,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             let content = ["primary.glb", "pack.glb"]
                 .map(|path| (path.to_owned(), crate::ContentBytes::from(CHARACTER_GLB)))
                 .into_iter()
-                .collect();
+                .collect::<BTreeMap<_, _>>();
             let mut colliding =
                 RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
             colliding.bind_diagnostics_sink(sink.clone());
@@ -18516,14 +18512,14 @@ fn shade(surface: Surface) -> vec4<f32> {
         // Many unrelated resources beside the ones the calls name.
         bridge
             .content_resources
-            .insert("sky.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
+            .add("sky.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
         let fonts: Vec<String> = (0..200_u32).map(|n| format!("fonts/{n}.woff2")).collect();
         for (n, path) in fonts.iter().enumerate() {
             let mut bytes = b"wOF2".to_vec();
             bytes.extend_from_slice(&(n as u32).to_le_bytes());
             bridge
                 .content_resources
-                .insert(path.clone(), crate::ContentBytes::from(bytes));
+                .add(path.clone(), crate::ContentBytes::from(bytes));
         }
         let open = |bridge: &mut RuntimeAppearanceBridge, path: &str| {
             let mut request = resource_request("");

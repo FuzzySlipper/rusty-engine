@@ -1281,7 +1281,7 @@ impl RenderResourceImports {
         let relative_path = content.path;
         let bytes = content.bytes;
         let browser_path = format!("content/{relative_path}");
-        let content_hash = || content.identity.content_hash(&bytes);
+        let content_hash = || content.identity.content_hash();
         match () {
             _ if relative_path.ends_with(".png") => {
                 // The `.png` extension declares the kind; a header the PNG
@@ -1375,7 +1375,7 @@ impl RenderResourceImports {
         }
         {
             let bytes = content.bytes.as_ref();
-            let file_hash = content.identity.content_hash(bytes);
+            let file_hash = content.identity.content_hash();
             let (asset, payload, resource) = if content.path.ends_with(STATIC_MESH_EXTENSION) {
                 decode_static_mesh(&content.bytes, file_hash)?
             } else {
@@ -2442,7 +2442,7 @@ fn import_trusted_glb_closure(
     let path = format!("content/{root_path}");
     let resource = match packed {
         Cow::Borrowed(_) => {
-            let identity = content.identity.content_hash(root_bytes);
+            let identity = content.identity.content_hash();
             CsharpRenderResource::admit_animated_mesh(
                 path,
                 root_bytes.clone(),
@@ -2684,7 +2684,7 @@ pub(crate) mod tests {
             CsharpRenderResource::admit_texture(
                 "content/atlas.png".to_owned(),
                 crate::ContentBytes::from(RGBA_PNG),
-                crate::content::ContentIdentity::default().content_hash(RGBA_PNG),
+                crate::content::ContentIdentity::staged(RGBA_PNG).content_hash(),
                 render_model::encoded_image_dimensions(
                     render_model::TextureEncoding::PngRgba8,
                     RGBA_PNG,
@@ -2830,17 +2830,11 @@ pub(crate) mod tests {
             ("sky/небо.stars.json", stars.to_vec()),
         ] {
             let retained = content(path, crate::ContentBytes::from(bytes));
-            let hashes = crate::content::tests::body_hashes();
             let first = open_file(&mut imports, retained.clone()).expect(path);
             let second = open_file(&mut imports, retained.clone()).unwrap();
             assert_eq!(first, second);
             assert_eq!(first.path(), format!("content/{path}"));
-            assert_eq!(
-                crate::content::tests::body_hashes(),
-                hashes + 1,
-                "{path} is hashed once, by its content identity"
-            );
-            let content_hash = retained.identity.content_hash(&retained.bytes);
+            let content_hash = retained.identity.content_hash();
             let digest = render_model::content_name(&content_hash);
             match path.rsplit_once('.').unwrap().1 {
                 "rmesh" => assert_eq!(first.identity(), packed.resources[0].resource),
@@ -2926,10 +2920,10 @@ pub(crate) mod tests {
     fn content(path: &str, bytes: ContentBytes) -> RetainedContent {
         RetainedContent {
             path: path.to_owned(),
-            identity: Default::default(),
+            identity: crate::content::ContentIdentity::staged(&bytes),
             bytes,
             transient: false,
-            files: crate::content::ContentFiles::snapshot(BTreeMap::new()),
+            files: crate::content::ContentFiles::supplied(BTreeMap::new()),
         }
     }
 
@@ -3007,7 +3001,7 @@ pub(crate) mod tests {
         // not by hashing the packed bytes.
         assert_eq!(
             json_resource.content_hash(),
-            crate::content::ContentIdentity::default().content_hash(&json)
+            crate::content::ContentIdentity::staged(&json).content_hash()
         );
         // Written from the documented layouts by an independent script.
         let binary = static_mesh_fixture("triangle.rstatmsh");
@@ -3217,7 +3211,7 @@ pub(crate) mod tests {
             identity: Default::default(),
             bytes: files["character.glb"].clone(),
             transient: false,
-            files: crate::content::ContentFiles::snapshot(files.clone()),
+            files: crate::content::ContentFiles::supplied(files.clone()),
         };
         let mut imports = RenderResourceImports::default();
         let mut registry = RenderResourceRegistry::default();

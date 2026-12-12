@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::{
     is_relative_path, join, write, Body, Bundle, Container, Error, Exclusion, NewEntry,
-    ProductSource, WriteReport,
+    ProductSource, WriteReport, CONTENT_INDEX,
 };
 
 /// The container's file name in a release directory.
@@ -98,7 +98,10 @@ pub fn pack_product(staged: &Path, release: &Path, compress: bool) -> Result<Pac
     let mut packed = BTreeSet::from([MANIFEST.to_owned()]);
     packed.extend(source.files(&ui)?);
     packed.extend(source.files(&content)?);
+    // The staged inventories: the container states the same facts.
+    let content_index = join(&content, CONTENT_INDEX);
     packed.remove(&index);
+    packed.remove(&content_index);
     let entries = packed
         .iter()
         .map(|path| NewEntry {
@@ -113,7 +116,7 @@ pub fn pack_product(staged: &Path, release: &Path, compress: bool) -> Result<Pac
     let loose: Vec<String> = source
         .files("")?
         .into_iter()
-        .filter(|path| !packed.contains(path) && *path != index)
+        .filter(|path| !packed.contains(path) && *path != index && *path != content_index)
         .collect();
 
     fs::create_dir_all(release).map_err(Error::io(release))?;

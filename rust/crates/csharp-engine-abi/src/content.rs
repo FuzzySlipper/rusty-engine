@@ -54,6 +54,9 @@ pub struct NativeContentReadBytesRequest {
 #[derive(Debug, Clone, Copy)]
 pub struct NativeContentReferenceInfo {
     pub path: NativeUtf8Slice,
+    /// False for bytes the product supplied (`admit_reference`): nothing
+    /// stated a digest for them, and `sha256` is zero.
+    pub has_sha256: bool,
     pub sha256: NativeContentSha256,
     pub byte_length: u64,
 }

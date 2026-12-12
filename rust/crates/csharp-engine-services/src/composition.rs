@@ -3,7 +3,7 @@
 //! This crate owns the callback contexts and their Engine state. The runtime
 //! crate only composes this service family with a loaded product.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use core_math::Vec3;
 use csharp_engine_abi::*;
@@ -424,12 +424,6 @@ impl EngineServiceSet {
         self.content.bind_bundles(bundles);
     }
 
-    /// Takes the SHA-256 the Product already holds for each named eager
-    /// content file, such as its container entry's, as that file's identity.
-    pub fn bind_content_identities(&mut self, digests: BTreeMap<String, [u8; 32]>) {
-        self.content.know_identities(digests);
-    }
-
     /// Binds the directory a relative `OpenContainer` path resolves in, the
     /// Product's installed-content directory. Without one, a relative path
     /// resolves in the process working directory.
@@ -467,19 +461,20 @@ impl EngineServiceSet {
         self.content_source.edit(path, expected, edits)
     }
 
-    /// Re-admits changed loose content files after a development edit: later
-    /// opens by path read the new bytes; open references keep theirs. Returns
-    /// each file's path and new length.
+    /// Re-admits changed loose content files after a development edit, with
+    /// the SHA-256 the restage stated for each: later opens by path read the
+    /// new bytes; open references keep theirs. Returns each file's path and
+    /// new length.
     pub fn reload_content_files(
         &mut self,
-        changed: BTreeMap<String, crate::ContentBytes>,
+        changed: impl Into<crate::StagedContent>,
     ) -> Vec<(String, u64)> {
-        self.content.reload(changed)
+        self.content.reload(changed.into())
     }
 
     pub fn new(
         catalog: CsharpAppearanceCatalog,
-        content_resources: BTreeMap<String, crate::ContentBytes>,
+        content_resources: impl Into<crate::StagedContent>,
         persistence_root: Option<PathBuf>,
         diagnostics_sink: RuntimeDiagnosticsSink,
     ) -> Result<Self, CsharpEngineServicesError> {
@@ -494,11 +489,12 @@ impl EngineServiceSet {
 
     pub fn with_direct_intents(
         catalog: CsharpAppearanceCatalog,
-        content_resources: BTreeMap<String, crate::ContentBytes>,
+        content_resources: impl Into<crate::StagedContent>,
         persistence_root: Option<PathBuf>,
         diagnostics_sink: RuntimeDiagnosticsSink,
         direct_intents: Vec<runtime_input::DirectInputIntentDescriptor>,
     ) -> Result<Self, CsharpEngineServicesError> {
+        let content_resources = content_resources.into();
         let mut spatial = crate::spatial::RuntimeSpatialBridge::new();
         spatial.bind_diagnostics_sink(diagnostics_sink.clone());
         let perception = crate::perception::RuntimePerceptionBridge::new(&spatial);
@@ -1417,6 +1413,7 @@ impl std::error::Error for CsharpEngineServicesError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn settlement_builds_no_effect_or_media_baseline_until_a_snapshot_reads_it() {

@@ -428,7 +428,7 @@ fn main() {
         RuntimeDiagnosticsSink::new(RuntimeDiagnosticsConfig::default()).expect("diagnostics sink");
     let mut services = EngineServiceSet::new(
         parse_runtime_appearance_catalog(None).expect("default catalog"),
-        content.clone(),
+        csharp_engine_services::StagedContent::hashing(content.clone()),
         None,
         sink.clone(),
     )

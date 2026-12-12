@@ -8,8 +8,9 @@ internal static class ProductContentBundleChecks
     internal static void Run(ProductCreateContext context)
     {
         ProductContent content = context.Content;
-        // trial.txt plus the three spatial artifacts and particle texture.
-        Require(content.Files.Length == 6 && content.ReadText("trial.txt").Contains("package-only"), "legacy snapshot excludes bundle bodies and inventory");
+        // trial.txt, the content-index reuse probe, module-library.txt, the
+        // three spatial artifacts and the particle texture.
+        Require(content.Files.Length == 7 && content.ReadText("trial.txt").Contains("package-only"), "legacy snapshot excludes bundle bodies and inventory");
         Require(content.ListBundles().ToArray().Single(bundle => bundle.Id == "rules").Id == "rules", "rules metadata discovery");
         try { content.OpenBundle("missing"); throw new Exception("missing bundle accepted"); }
         catch (IOException) { }

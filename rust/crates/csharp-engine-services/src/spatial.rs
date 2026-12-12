@@ -163,14 +163,12 @@ struct ContentNavigationCells {
 
 /// A spatial content artifact as admitted: its collider asset, under an id
 /// given at admission, and its navigation cells. One is parsed per content
-/// admission (`ContentIdentity`) and shared, unchanged, by the base artifact
-/// and every placement of it; a reloaded file is a new admission.
+/// identity (`ContentIdentity`) and shared, unchanged, by the base artifact
+/// and every placement of it; a reloaded file with new bytes has a new
+/// identity and is a new admission.
 struct AdmittedSpatialContent {
     /// The content path it was first admitted from, for inspection.
     path: String,
-    /// Held, never read, so that its key names no other admission while
-    /// this lives.
-    _identity: crate::content::ContentIdentity,
     /// Its collider asset's id, and the base artifact's instance id.
     asset_id: StaticMeshAssetId,
     collision: Option<StaticMeshColliderAsset>,
@@ -6608,8 +6606,9 @@ fn asset_used_after(
         || instances.iter().any(|instance| instance.asset == asset)
 }
 
-/// Admitted spatial content by `ContentIdentity::key` (a bundle entry's
-/// stated digest, or a loose file's admission) while a session uses it,
+/// Admitted spatial content by `ContentIdentity::key` (the SHA-256 staging
+/// or an inventory stated, or a supplied body's counted id) while a session
+/// uses it,
 /// shared with the workers that admit deferred placements.
 type AdmittedContentCache = Arc<Mutex<ContentAdmissions>>;
 
@@ -6664,7 +6663,6 @@ fn admit_content(
         .transpose()?;
     let admitted = Arc::new(AdmittedSpatialContent {
         path: content.path.clone(),
-        _identity: content.identity.clone(),
         asset_id,
         collision,
         navigation,
@@ -11234,14 +11232,13 @@ mod tests {
     }
 
     #[test]
-    fn spatial_content_is_admitted_once_per_file_and_hashed_never() {
+    fn spatial_content_is_admitted_once_per_file() {
         let path = "floor.json";
         let mut content = crate::content::RuntimeContentBridge::new(BTreeMap::from([(
             path.to_owned(),
             spatial_artifact("floor", 1.0, &[(0, 0, 0, 0.0)]),
         )]));
         let cache = std::sync::Mutex::new(ContentAdmissions::default());
-        let hashes = crate::content::tests::body_hashes();
         let first =
             admit_content(&cache, &content.retained_path(path).unwrap(), None).expect("admitted");
         let again =
@@ -11249,24 +11246,36 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again), "one admission per file");
         assert_eq!(first.asset_id, StaticMeshAssetId(u64::MAX));
         assert_eq!(first.asset(), Some(first.asset_id));
-        assert_eq!(
-            crate::content::tests::body_hashes(),
-            hashes,
-            "admission hashes nothing"
-        );
 
         // A reloaded file is a new admission with the next id.
         content.reload(BTreeMap::from([(
             path.to_owned(),
             spatial_artifact("floor", 1.0, &[(0, 0, 0, 0.0), (1, 0, 0, 0.0)]),
         )]));
-        let hashes = crate::content::tests::body_hashes();
         let reloaded =
             admit_content(&cache, &content.retained_path(path).unwrap(), None).expect("admitted");
         assert!(!Arc::ptr_eq(&first, &reloaded));
         assert_eq!(reloaded.asset_id, StaticMeshAssetId(u64::MAX - 1));
         assert_eq!(reloaded.navigation.cells.len(), 2);
-        assert_eq!(crate::content::tests::body_hashes(), hashes);
+    }
+
+    #[test]
+    fn two_loose_files_with_equal_bytes_share_one_admission() {
+        let floor = spatial_artifact("floor", 1.0, &[(0, 0, 0, 0.0)]);
+        let content = crate::content::RuntimeContentBridge::new(BTreeMap::from([
+            ("a/floor.json".to_owned(), floor.clone()),
+            ("b/floor.json".to_owned(), floor),
+        ]));
+        let cache = std::sync::Mutex::new(ContentAdmissions::default());
+        let admit = |path| {
+            admit_content(&cache, &content.retained_path(path).unwrap(), None).expect("admitted")
+        };
+        let (one, two) = (admit("a/floor.json"), admit("b/floor.json"));
+        assert!(
+            Arc::ptr_eq(&one, &two),
+            "equal stated digests share one admission"
+        );
+        assert_eq!(cache.lock().unwrap().assets_taken, 1);
     }
 
     #[test]
@@ -11329,7 +11338,6 @@ mod tests {
         assert_ne!(first.value, second.value);
 
         let cache = std::sync::Mutex::new(ContentAdmissions::default());
-        let hashes = crate::content::tests::body_hashes();
         let admit = |handle| {
             admit_content(&cache, &content.retained_content(handle).unwrap(), None)
                 .expect("admitted")
@@ -11338,7 +11346,6 @@ mod tests {
         assert!(Arc::ptr_eq(&one, &two), "one admission per bundle file");
         assert_eq!(one.asset_id, two.asset_id);
         assert_eq!(cache.lock().unwrap().assets_taken, 1);
-        assert_eq!(crate::content::tests::body_hashes(), hashes);
     }
 
     /// A spatial content artifact of 1 m cells `(column, row, level,

@@ -5,7 +5,7 @@ use super::*;
 use crate::composition::CsharpEngineServicesError;
 use product_container::{collection_identity, hex_digest, join, Container, ProductSource};
 use serde::Deserialize;
-use std::path::Path;
+use std::{path::Path, sync::OnceLock};
 
 pub const INDEX: &str = ".rusty-bundles.json";
 
@@ -298,7 +298,7 @@ impl BundleFiles {
 
     /// The file at content path `path` as admitted content, if listed, with
     /// the identity its inventory states. An entry whose recorded SHA-256 is
-    /// not hex is hashed when its identity is first asked for.
+    /// not hex has no digest and takes a counted id.
     pub(super) fn content(
         self: &Arc<Self>,
         path: &str,
@@ -310,8 +310,8 @@ impl BundleFiles {
             path: path.to_owned(),
             identity: self
                 .digest(path)
-                .map(|digest| super::ContentIdentity::known(sha256_words(&digest)))
-                .unwrap_or_default(),
+                .map(|digest| super::ContentIdentity::stated(&digest))
+                .unwrap_or_else(super::ContentIdentity::made),
             bytes,
             transient: false,
             files: super::ContentFiles::Bundle(Arc::clone(self)),
@@ -597,7 +597,11 @@ pub(super) unsafe extern "C" fn read_bundle_files(
     let Some(bundle) = bridge.bundles.open.get(&bundle.value) else {
         return 0;
     };
-    let entries = bundle.entries();
+    let entries = bundle
+        .entries()
+        .into_iter()
+        .map(|(path, sha256, length)| (path, Some(sha256), length))
+        .collect();
     let Some(value) = bridge.retain_info(entries) else {
         return 0;
     };
@@ -819,7 +823,10 @@ mod tests {
         assert_eq!(a.bytes.as_ref(), b"{\"a\":1}");
         let same = open.reference("same.txt").unwrap().unwrap();
         assert_eq!(same.bytes.as_ref(), b"after, and longer");
-        assert_eq!(same.sha256(), sha256_words(&Sha256::digest(b"before")));
+        assert_eq!(
+            same.identity.sha256(),
+            Some(sha256_words(&Sha256::digest(b"before")))
+        );
         let refusal = open.reference("gone.bin").err().unwrap();
         assert_eq!(refusal.code(), "PRODUCT_SOURCE_MISSING");
         assert!(
@@ -920,8 +927,18 @@ mod tests {
             loose.reference("a.json").unwrap().unwrap().bytes.as_ref()
         );
         assert_eq!(
-            packed.reference("a.json").unwrap().unwrap().sha256(),
-            loose.reference("a.json").unwrap().unwrap().sha256()
+            packed
+                .reference("a.json")
+                .unwrap()
+                .unwrap()
+                .identity
+                .sha256(),
+            loose
+                .reference("a.json")
+                .unwrap()
+                .unwrap()
+                .identity
+                .sha256()
         );
     }
 

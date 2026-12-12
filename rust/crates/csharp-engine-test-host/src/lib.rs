@@ -174,9 +174,11 @@ unsafe fn create(
         })?;
     // The service table holds raw pointers into the set, so it is boxed once
     // and never moves until destroy.
+    // A test host is a tool, where hashing belongs: it states each supplied
+    // file's SHA-256 at admission, as staging does for a running product.
     let mut services = Box::new(EngineServiceSet::new(
         catalog,
-        content,
+        csharp_engine_services::StagedContent::hashing(content),
         persistence_root,
         diagnostics,
     )?);

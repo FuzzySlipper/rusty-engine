@@ -209,7 +209,7 @@ pub(crate) struct RuntimeAudioCall {
 /// runtime's audio output; post-Create admission retains the selected body in this owner.
 pub(crate) struct RuntimeAudioBridge {
     state: AudioState,
-    content_resources: BTreeMap<String, crate::ContentBytes>,
+    content_resources: crate::StagedContent,
     staged: Option<RuntimeAudioCall>,
     operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     realized_facts: VecDeque<AudioRealizationFact>,
@@ -226,7 +226,8 @@ pub(crate) struct RuntimeAudioBridge {
 }
 
 impl RuntimeAudioBridge {
-    pub(crate) fn new(content_resources: BTreeMap<String, crate::ContentBytes>) -> Self {
+    pub(crate) fn new(content_resources: impl Into<crate::StagedContent>) -> Self {
+        let content_resources = content_resources.into();
         Self {
             state: AudioState {
                 projector: AudioProjector::default(),
@@ -509,8 +510,7 @@ impl RuntimeAudioBridge {
             .or_else(|| {
                 self.content_resources
                     .get(relative_path)
-                    .cloned()
-                    .map(|bytes| (relative_path.to_owned(), bytes, ContentIdentity::default()))
+                    .map(|file| (relative_path.to_owned(), file.bytes.clone(), file.identity))
             });
         retained.ok_or_else(|| {
             CsharpEngineServicesError::new(
@@ -575,7 +575,7 @@ impl RuntimeAudioBridge {
         &mut self,
         (relative_path, bytes, identity): ClipSource,
     ) -> Result<NativeAudioClipHandle, CsharpEngineServicesError> {
-        let content_hash = identity.content_hash(&bytes);
+        let content_hash = identity.content_hash();
         let resource = CsharpRenderResource::admit_audio(
             format!("content/{relative_path}"),
             bytes,
@@ -1883,6 +1883,15 @@ pub(crate) fn api(bridge: &mut RuntimeAudioBridge) -> NativeAudioApi {
 mod tests {
     use super::*;
 
+    /// A clip as loose content stages it: equal bytes, equal identity.
+    fn staged_clip(
+        path: String,
+        bytes: crate::ContentBytes,
+    ) -> (String, crate::ContentBytes, ContentIdentity) {
+        let identity = ContentIdentity::staged(&bytes);
+        (path, bytes, identity)
+    }
+
     /// Copies a borrowed result slice before the next call, as generated C# does.
     fn copied<T: Copy>(values: *const T, len: usize) -> Vec<T> {
         if len == 0 {
@@ -1918,10 +1927,9 @@ mod tests {
                 let mut bytes = wav().to_vec();
                 bytes[44] = n;
                 bridge
-                    .admit_clip((
+                    .admit_clip(staged_clip(
                         format!("audio/{n}.wav"),
                         crate::ContentBytes::from(bytes),
-                        ContentIdentity::default(),
                     ))
                     .unwrap()
             })
@@ -1950,10 +1958,9 @@ mod tests {
         let mut bytes = wav().to_vec();
         bytes[44] = 7;
         let shared = bridge
-            .admit_clip((
+            .admit_clip(staged_clip(
                 "audio/again.wav".to_owned(),
                 crate::ContentBytes::from(bytes),
-                ContentIdentity::default(),
             ))
             .unwrap();
         assert_eq!(shared, handles[7]);
@@ -2002,15 +2009,11 @@ mod tests {
         for (extension, bytes) in samples {
             let path = format!("audio/tone.{extension}");
             let first = bridge
-                .admit_clip((
-                    path.clone(),
-                    crate::ContentBytes::from(*bytes),
-                    Default::default(),
-                ))
+                .admit_clip(staged_clip(path.clone(), crate::ContentBytes::from(*bytes)))
                 .unwrap();
             assert_eq!(
                 bridge
-                    .admit_clip((path, crate::ContentBytes::from(*bytes), Default::default()))
+                    .admit_clip(staged_clip(path, crate::ContentBytes::from(*bytes)))
                     .unwrap()
                     .value,
                 first.value
@@ -2031,10 +2034,9 @@ mod tests {
             let mut bytes = samples[3].1.to_vec();
             bytes.extend_from_slice(&n.to_le_bytes());
             bridge
-                .admit_clip((
+                .admit_clip(staged_clip(
                     format!("audio/{n}.mp3"),
                     crate::ContentBytes::from(bytes),
-                    Default::default(),
                 ))
                 .unwrap();
         }
@@ -2042,10 +2044,9 @@ mod tests {
             let mut bytes = source.to_vec();
             bytes.resize(9 * 1024 * 1024, index as u8);
             bridge
-                .admit_clip((
+                .admit_clip(staged_clip(
                     format!("audio/large.{extension}"),
                     crate::ContentBytes::from(bytes),
-                    Default::default(),
                 ))
                 .unwrap();
         }
@@ -2066,10 +2067,9 @@ mod tests {
         // extension the Engine does not name is admitted with no container,
         // and fails where it is decoded if it is not audio.
         let unknown = bridge
-            .admit_clip((
+            .admit_clip(staged_clip(
                 "audio/unknown.aac".into(),
                 crate::ContentBytes::from(b"not audio".as_slice()),
-                Default::default(),
             ))
             .unwrap();
         let clip = &bridge.staged_ref().unwrap().state.clips[&unknown.value];
@@ -2418,10 +2418,9 @@ mod tests {
             .admit_clip(("audio/first.wav".to_owned(), wav(), Default::default()))
             .expect("first clip");
         let second = bridge
-            .admit_clip((
+            .admit_clip(staged_clip(
                 "audio/second.wav".to_owned(),
                 crate::ContentBytes::from(other),
-                Default::default(),
             ))
             .expect("second clip");
         let a = bridge
@@ -2891,11 +2890,9 @@ mod tests {
                 len: PATH.len(),
             },
         };
-        let hashes = crate::content::tests::body_hashes();
         let first = bridge.open_clip(&request).unwrap();
         let second = bridge.open_clip(&request).unwrap();
         let preloaded = bridge.preload_optional(&request).unwrap();
-        assert_eq!(crate::content::tests::body_hashes(), hashes + 1);
         assert_eq!([second, preloaded.clip], [first; 2]);
         let state = &bridge.staged_ref().unwrap().state;
         let clip = &state.clips[&first.value];
@@ -3204,10 +3201,9 @@ mod tests {
             .admit_clip(("audio/revision.wav".to_owned(), first, Default::default()))
             .expect("first content version");
         let second = bridge
-            .admit_clip((
+            .admit_clip(staged_clip(
                 "audio/revision.wav".to_owned(),
                 crate::ContentBytes::from(second),
-                Default::default(),
             ))
             .expect("second content version");
         assert_ne!(
