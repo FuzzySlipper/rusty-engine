@@ -35,7 +35,7 @@ struct Arguments {
     in_dir: PathBuf,
     out_dir: PathBuf,
     clip_pack: PathBuf,
-    clip: String,
+    clip: Option<String>,
     walk_time: f64,
     tile: u32,
     baselines: Option<PathBuf>,
@@ -43,6 +43,10 @@ struct Arguments {
 }
 
 fn default_clip_pack() -> PathBuf {
+    let mixamo = PathBuf::from("/home/agent/dev/parahuman-baselines/clips/mixamo_walking.glb");
+    if mixamo.exists() {
+        return mixamo;
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../fixtures/csharp-cloak-comparison/content/mage.clips.glb")
 }
@@ -52,8 +56,8 @@ fn arguments() -> Result<Arguments, String> {
         in_dir: PathBuf::new(),
         out_dir: PathBuf::new(),
         clip_pack: default_clip_pack(),
-        clip: "walk".to_owned(),
-        walk_time: 0.35,
+        clip: None,
+        walk_time: 0.42,
         tile: 960,
         baselines: None,
         only: None,
@@ -65,7 +69,7 @@ fn arguments() -> Result<Arguments, String> {
             "--in" => a.in_dir = PathBuf::from(value()?),
             "--out" => a.out_dir = PathBuf::from(value()?),
             "--clip-pack" => a.clip_pack = PathBuf::from(value()?),
-            "--clip" => a.clip = value()?,
+            "--clip" => a.clip = Some(value()?),
             "--walk-time" => {
                 a.walk_time = value()?
                     .parse()
@@ -314,6 +318,22 @@ fn main() {
         .content_hash
         .clone()
         .expect("clip pack hash");
+    let clip_name = a.clip.clone().unwrap_or_else(|| {
+        clip_pack_asset
+            .clips
+            .first()
+            .and_then(|c| c.name.clone())
+            .expect("clip pack has at least one animation clip")
+    });
+    let clip_hips_y = animation_pose::Rig::decode(&clip_pack_bytes)
+        .ok()
+        .and_then(|rig| {
+            let (js, _) = rig.rest_joints();
+            js.into_iter()
+                .find(|j| j.name == "mixamorig:Hips")
+                .map(|j| j.translation[1])
+        })
+        .filter(|&y| y > 0.1);
 
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
@@ -399,9 +419,30 @@ fn main() {
         let hash = asset.content_hash.clone().expect("asset content hash");
         let asset_name = format!("animated-mesh/proof-{idx}-{id}");
         asset.asset = asset_name.clone();
+        let body_hips_y = animation_pose::Rig::decode(&bytes)
+            .ok()
+            .and_then(|rig| {
+                let (js, _) = rig.rest_joints();
+                js.into_iter()
+                    .find(|j| j.name == "mixamorig:Hips")
+                    .map(|j| j.translation[1])
+            })
+            .filter(|&y| y > 0.1);
         harness
             .resources
             .insert(&format!("animated-mesh-resource/{}", hex(&hash)), bytes);
+        let translation_fits = match (body_hips_y, clip_hips_y) {
+            (Some(by), Some(cy)) => {
+                let k = by / cy;
+                vec![AnimationClipTranslationFit {
+                    clip: clip_name.clone(),
+                    joint: "mixamorig:Hips".to_owned(),
+                    scale: [k, k, k],
+                    offset: [0.0, 0.0, 0.0],
+                }]
+            }
+            _ => Vec::new(),
+        };
 
         asset.clip_packs.push(AnimationClipPack {
             asset: format!("animation-clip-pack/{}", hex(&clip_pack_hash)),
@@ -419,7 +460,7 @@ fn main() {
                 license: "local".to_owned(),
             },
             binding: AnimationClipPackBinding::JointNames,
-            translation_fits: Vec::new(),
+            translation_fits,
         });
 
         let rest_handle = FIGURE_BASE + (idx as u64) * 2;
@@ -487,7 +528,7 @@ fn main() {
                     visible: true,
                     material_overrides: Vec::new(),
                     playback: Some(AnimatedMeshPlaybackCommand::Play {
-                        clip: a.clip.clone(),
+                        clip: clip_name.clone(),
                         r#loop: AnimationLoopMode::Repeat,
                         speed: 1.0,
                         weight: 1.0,
