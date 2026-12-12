@@ -93,6 +93,20 @@ contract and may be borrowed. Copy only where an API needs its own storage
 Build/import content identity and cache invalidation remain separate concerns.
 Add runtime verification only for a concrete identified requirement.
 
+- What admission perceives about trusted content is a warning in the runtime
+  diagnostics, where the session log and playtest warning capture read it,
+  and admission goes on. A service warns through
+  `diagnostics::warn_on_admission`, once per staged or imported body. A
+  refusal is for where going on would crash or corrupt memory.
+- A resource's kind comes from what declares it (the API called, a glTF
+  `mimeType`, a manifest field, a file extension, the store that wrote a
+  file), never from its first bytes.
+- No hash is computed to make a name. An identity an inventory or the SDK
+  already states is used as written; a resource the Engine makes at runtime
+  gets a plain unique name or counted id. The tool that stages or packs
+  content states identities, and the running product never hashes a content
+  body; bytes a product supplies at runtime get a counted id and no digest.
+
 ## Lifecycle and data movement
 
 1. The packaged Rust runtime loads the staged Product through CoreCLR during

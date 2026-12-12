@@ -45,6 +45,19 @@ Read [the architecture overview](docs/architecture.md) and
   is not recomputed on bundle open). This holds even when a task, a plan or
   Patch appears to ask for a check: double-check that it is really needed, and
   ask before adding it if the reason is not concrete.
+- All Engine and product runtime content is trusted; validation belongs at a
+  build, export, pack or tool boundary, never in the running app. A check on
+  trusted content warns (through the runtime diagnostics) and goes on. It
+  refuses only where going on would crash or corrupt memory: an
+  out-of-bounds index, an ABI or layout violation, a use of a freed resource.
+- Never pick a kind from a body's first bytes. The kind comes from what
+  declares it: the API the product called, a glTF `mimeType`, a manifest or
+  catalog field, a file extension, the store or layout the Engine wrote.
+- No hash exists to make a name. Take an identity the Engine or SDK already
+  computed as written; give a resource the Engine makes at runtime a plain
+  unique name, not a digest of anything. The tool that stages or packs
+  content states identities, and the running product never hashes a content
+  body; bytes a product supplies at runtime get a counted id and no digest.
 
 ## Den and missing capabilities
 
