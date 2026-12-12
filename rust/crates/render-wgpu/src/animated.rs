@@ -289,9 +289,12 @@ pub fn decode_animated_asset(
         .bytes(&identity)
         .ok_or_else(|| format!("resource {identity} is not available"))?;
     let model = glb::decode(&bytes, true)?;
-    let clips = animation_pose::asset_clips(asset, &model, model.clips.clone(), |identity| {
-        resources.bytes(identity)
-    })?;
+    // A clip pack's repairs are reported where its clips pose the asset (the
+    // pose model's `repairs`); this reads the clips as they were posed.
+    let (clips, _pack_repairs) =
+        animation_pose::asset_clips(asset, &model, model.clips.clone(), |identity| {
+            resources.bytes(identity)
+        })?;
     Ok((model, clips))
 }
 
@@ -381,11 +384,7 @@ impl Renderer {
         let label = asset.asset.clone();
         // What was repaired or left out to draw it, reported for this asset
         // once it is installed.
-        let mut repairs: Vec<String> = model
-            .cut_parents
-            .iter()
-            .map(|node| format!("{label}: node {node}'s parent link closed a cycle and was cut"))
-            .collect();
+        let mut repairs = animation_pose::cut_parent_repairs(&label, &model.cut_parents);
         let textures: Vec<String> = (0..model.textures.len())
             .map(|index| format!("{label}#texture/{index}"))
             .collect();

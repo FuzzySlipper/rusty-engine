@@ -27,8 +27,9 @@ pub use playback::ControllerPlayback;
 pub use pose::{compose, controlled, IkSolve};
 pub use render_model::{wrap, ClipAction, DirectPlayback, PlaybackFade, PlaybackState};
 pub use rig::{
-    asset_clips, decode_clips, decode_glb, decode_nodes, joint_nodes, morph_targets, posed_joints,
-    resource_identity, rig_nodes, transform_matrix, transform_of, RestJoint, Rig, RigNode,
+    asset_clips, cut_parent_repairs, decode_clips, decode_glb, decode_nodes, joint_nodes,
+    morph_targets, posed_joints, resource_identity, rig_nodes, transform_matrix, transform_of,
+    RestJoint, Rig, RigNode,
 };
 pub use scene::{node_cuts, AnimatedScene, Completion, JointReading, PosedJoints, Settled};
 
@@ -64,6 +65,8 @@ pub struct PoseModel {
     joints: Vec<Option<usize>>,
     /// The skin joints children attach to, by name ([`joint_nodes`]).
     attach: HashMap<String, usize>,
+    /// What decoding the GLB and its clip packs repaired ([`Self::repairs`]).
+    repairs: Vec<String>,
 }
 
 impl PoseModel {
@@ -76,7 +79,9 @@ impl PoseModel {
     ) -> Result<Self, String> {
         let mut rig = Rig::decode(bytes)?;
         let own = std::mem::take(&mut rig.clips);
-        let by_id = asset_clips(asset, &rig, own, pack_bytes)?;
+        let (by_id, pack_repairs) = asset_clips(asset, &rig, own, pack_bytes)?;
+        let mut repairs = cut_parent_repairs(&asset.asset, &rig.cut_parents);
+        repairs.extend(pack_repairs);
         let joints = rig_nodes(asset, &rig);
         let attach = joint_nodes(&rig);
         let mut clip_ids = HashMap::with_capacity(by_id.len());
@@ -94,7 +99,16 @@ impl PoseModel {
             clip_ids,
             joints,
             attach,
+            repairs,
         })
+    }
+
+    /// What decoding repaired to pose the asset, one line each naming the
+    /// asset or clip pack and the node: a parent link that closed a cycle in
+    /// the GLB or a clip pack's GLB, cut so the hierarchy ends. The caller
+    /// reports these for the asset; the model poses the repaired hierarchy.
+    pub fn repairs(&self) -> &[String] {
+        &self.repairs
     }
 
     /// The morph targets an instance's weights name, in weight order

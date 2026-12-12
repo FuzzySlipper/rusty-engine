@@ -387,16 +387,27 @@ pub fn resource_identity(kind: &str, identity: Option<&str>) -> Option<String> {
     Some(format!("{kind}/{}", render_model::content_name(identity?)))
 }
 
+/// What a caller reports for `label`'s nodes whose parent link closed a
+/// cycle and was cut as the GLB decoded ([`Rig::cut_parents`]).
+pub fn cut_parent_repairs(label: &str, cut: &[usize]) -> Vec<String> {
+    cut.iter()
+        .map(|node| format!("{label}: node {node}'s parent link closed a cycle and was cut"))
+        .collect()
+}
+
 /// The clips `asset` plays, by descriptor id: `primary`'s own clips (from
 /// `own`, in document order) by name, then its clip packs', whose channels
 /// bind to the primary by node name. `pack_bytes` gives a clip pack's GLB by
-/// resource identity (`clip-pack-resource/<hex>`).
+/// resource identity (`clip-pack-resource/<hex>`). Beside the clips come the
+/// repairs made decoding the packs ([`cut_parent_repairs`]), for the caller
+/// to report.
+#[allow(clippy::type_complexity)]
 pub fn asset_clips<H: Hierarchy + ?Sized, B: AsRef<[u8]>>(
     asset: &AnimatedMeshAsset,
     primary: &H,
     own: Vec<Clip>,
     mut pack_bytes: impl FnMut(&str) -> Option<B>,
-) -> Result<HashMap<String, Clip>, String> {
+) -> Result<(HashMap<String, Clip>, Vec<String>), String> {
     let names = |clips: &[Clip]| -> HashMap<String, usize> {
         clips
             .iter()
@@ -405,6 +416,7 @@ pub fn asset_clips<H: Hierarchy + ?Sized, B: AsRef<[u8]>>(
             .collect()
     };
     let mut clips = HashMap::new();
+    let mut repairs = Vec::new();
     let own_names = names(&own);
     let mut own: Vec<Option<Clip>> = own.into_iter().map(Some).collect();
     for descriptor in &asset.clips {
@@ -421,6 +433,7 @@ pub fn asset_clips<H: Hierarchy + ?Sized, B: AsRef<[u8]>>(
         let bytes =
             pack_bytes(&identity).ok_or_else(|| format!("resource {identity} is not available"))?;
         let pack_rig = Rig::decode(bytes.as_ref())?;
+        repairs.extend(cut_parent_repairs(&pack.asset, &pack_rig.cut_parents));
         let pack_names = names(&pack_rig.clips);
         let mut pack_clips: Vec<Option<Clip>> = pack_rig.clips.iter().cloned().map(Some).collect();
         for descriptor in &pack.clips {
@@ -468,7 +481,7 @@ pub fn asset_clips<H: Hierarchy + ?Sized, B: AsRef<[u8]>>(
             clips.insert(descriptor.id.clone(), clip);
         }
     }
-    Ok(clips)
+    Ok((clips, repairs))
 }
 
 /// For a top joint (one whose parent is not a joint) the static placement of
@@ -681,18 +694,7 @@ mod tests {
     /// forever.
     #[test]
     fn a_cyclic_node_tree_decodes_each_node_once() {
-        let json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[2]},{"children":[1]}]}"#;
-        let mut json = json.to_vec();
-        while !json.len().is_multiple_of(4) {
-            json.push(b' ');
-        }
-        let mut glb = Vec::new();
-        glb.extend_from_slice(b"glTF");
-        glb.extend_from_slice(&2u32.to_le_bytes());
-        glb.extend_from_slice(&((20 + json.len()) as u32).to_le_bytes());
-        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        glb.extend_from_slice(b"JSON");
-        glb.extend_from_slice(&json);
+        let glb = cyclic_glb();
         let document = decode_glb(&glb).unwrap().document;
         let (nodes, order, cut) = decode_nodes(&document).unwrap();
         assert_eq!(order, [0, 1, 2]);
@@ -707,6 +709,98 @@ mod tests {
             }
             assert_eq!(at, None, "node {start}'s parents end");
         }
+    }
+
+    /// A JSON-only GLB of `nodes`.
+    fn nodes_glb(nodes: &str) -> Vec<u8> {
+        let mut json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":{nodes}}}"#
+        )
+        .into_bytes();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let mut glb = Vec::new();
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((20 + json.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        glb
+    }
+
+    /// Nodes 0 → 1 → 2 → 1: node 2's parent link closes the cycle.
+    fn cyclic_glb() -> Vec<u8> {
+        nodes_glb(r#"[{"children":[1]},{"children":[2]},{"children":[1]}]"#)
+    }
+
+    fn animated_asset(packs: Vec<render_model::AnimationClipPack>) -> AnimatedMeshAsset {
+        AnimatedMeshAsset {
+            asset: "animated-mesh/fixture".to_owned(),
+            runtime_format: Default::default(),
+            identity: Some("fixture".to_owned()),
+            clips: Vec::new(),
+            rig: None,
+            clip_packs: packs,
+            default_clip: None,
+            embedded_material_slots: Vec::new(),
+            material_slots: Vec::new(),
+            bounds: render_model::MeshBoundsDescriptor {
+                min: [0.0; 3],
+                max: [1.0; 3],
+            },
+            deferred: false,
+        }
+    }
+
+    /// Posing without a renderer, a cyclic GLB or clip pack is posed with
+    /// the closing link cut, and the cut comes back to the caller naming
+    /// the asset or pack and the node.
+    #[test]
+    fn a_pose_model_reports_the_links_its_glb_and_clip_packs_cut() {
+        let cyclic = cyclic_glb();
+        let model =
+            crate::PoseModel::decode(&animated_asset(Vec::new()), &cyclic, |_| None::<Vec<u8>>)
+                .unwrap();
+        assert_eq!(
+            model.repairs(),
+            ["animated-mesh/fixture: node 2's parent link closed a cycle and was cut"]
+        );
+
+        let pack = render_model::AnimationClipPack {
+            asset: "animation-clip-pack/cyclic".to_owned(),
+            runtime_format: Default::default(),
+            identity: "cyclic".to_owned(),
+            rig: render_model::AnimationRigSignature {
+                joints: Vec::new(),
+                bind_rest: Vec::new(),
+                bind_rest_convention: render_model::AnimationBindRestConvention::LocalMatrixV1,
+                root_convention: render_model::AnimationRootConvention::InPlace,
+                root_joint_id: String::new(),
+                structural_root_ids: Vec::new(),
+                designated_motion_root_ids: Vec::new(),
+                authored_pose_translation_joint_ids: Vec::new(),
+            },
+            clips: Vec::new(),
+            provenance: render_model::AnimationClipPackProvenance {
+                producer: "fixture".to_owned(),
+                source_identity: "cyclic".to_owned(),
+                target_identity: "fixture".to_owned(),
+                license: "CC0".to_owned(),
+            },
+            binding: Default::default(),
+            translation_fits: Vec::new(),
+        };
+        let acyclic = nodes_glb(r#"[{"children":[1]},{}]"#);
+        let model = crate::PoseModel::decode(&animated_asset(vec![pack]), &acyclic, |identity| {
+            (identity == "clip-pack-resource/cyclic").then(|| cyclic.clone())
+        })
+        .unwrap();
+        assert_eq!(
+            model.repairs(),
+            ["animation-clip-pack/cyclic: node 2's parent link closed a cycle and was cut"]
+        );
     }
 
     /// Sampling reads each key's values, so decoding leaves out a channel

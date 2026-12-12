@@ -2676,6 +2676,43 @@ pub(crate) mod tests {
         (root, bin)
     }
 
+    /// A GLB whose node tree is cyclic is refused at admission, naming the
+    /// cycle, so a pose model is only ever decoded from an acyclic tree here;
+    /// a pose-only reader outside admission gets the cut from
+    /// `PoseModel::repairs` instead.
+    #[test]
+    fn a_cyclic_glb_is_refused_at_admission_before_any_pose_decodes() {
+        let cyclic = with_glb_json(CHARACTER_GLB, |root| {
+            let nodes = root["nodes"].as_array_mut().unwrap();
+            let (parent, child) = nodes
+                .iter()
+                .enumerate()
+                .find_map(|(index, node)| Some((index, node["children"].get(0)?.as_u64()?)))
+                .unwrap();
+            let child = &mut nodes[child as usize];
+            if child.get("children").is_none() {
+                child["children"] = serde_json::json!([]);
+            }
+            child["children"]
+                .as_array_mut()
+                .unwrap()
+                .push(parent.into());
+        });
+        let error = import_animated_glb_closure(
+            &RetainedContent {
+                path: "actors/cyclic.glb".to_owned(),
+                identity: Default::default(),
+                bytes: ContentBytes::from(cyclic),
+                transient: true,
+                files: crate::content::ContentFiles::supplied(BTreeMap::new()),
+            },
+            None,
+        )
+        .err()
+        .expect("a cyclic GLB is refused");
+        assert!(error.detail().contains("contains a cycle"), "{error:?}");
+    }
+
     /// A companion buffer longer than its declared `byteLength` is packed as
     /// it is, with nothing to warn of, and draws the same model. One shorter
     /// is padded with zeros and admitted with one warning; a body that reads
