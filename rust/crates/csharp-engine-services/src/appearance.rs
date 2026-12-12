@@ -2059,7 +2059,7 @@ pub(crate) struct RuntimeAppearanceBridge {
     authored_content: Option<*const crate::authored_content::RuntimeAuthoredContentBridge>,
     diagnostics_sink: Option<RuntimeDiagnosticsSink>,
     reported_recoverable_codes: BTreeSet<&'static str>,
-    request_warnings: crate::diagnostics::RequestWarnings,
+    pub(crate) request_warnings: crate::diagnostics::RequestWarnings,
     /// The world time tweens last saw owed toward the next step.
     tween_owed_seconds: f64,
     /// The presentation timeline when the next call starts, and how far that
@@ -13968,7 +13968,7 @@ pub(super) mod tests {
     }
 
     /// A plain opaque material for generated mesh tests.
-    fn plain_material(bridge: &mut RuntimeAppearanceBridge) -> NativeMaterialHandle {
+    pub(crate) fn plain_material(bridge: &mut RuntimeAppearanceBridge) -> NativeMaterialHandle {
         let white = NativeColor {
             r: 1.0,
             g: 1.0,

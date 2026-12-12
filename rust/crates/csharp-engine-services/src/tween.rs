@@ -12,8 +12,9 @@ use std::ffi::c_void;
 use csharp_engine_abi::*;
 use render_model::{Material, RenderDiff, RenderFrameDiff, RenderHandle, Transform};
 use render_presentation::{
-    EaseFamily, EaseMode, Easing, TweenChannel, TweenClock, TweenDefinition, TweenLayer,
-    TweenMarker, TweenOffset, TweenPlayback, TweenRepeat, TweenSegment, TweenShape, TweenState,
+    EaseFamily, EaseMode, Easing, TweenChannel, TweenClock, TweenDefinition, TweenDefinitionError,
+    TweenLayer, TweenMarker, TweenOffset, TweenPlayback, TweenRepeat, TweenSegment, TweenShape,
+    TweenState,
 };
 use render_projection::Appearance;
 
@@ -395,31 +396,26 @@ impl RuntimeAppearanceBridge {
         } else {
             TweenRepeat::Count(request.iterations)
         };
-        let mut definition = TweenDefinition::new(segments, markers, repeat, request.yoyo)
-            .map_err(|error| {
-                tween_error(
-                    "CSHARP_TWEEN_DEFINITION",
-                    format!("tween is invalid: {error:?}"),
-                )
-            })?;
-        let elapsed = elapsed_seconds(request.elapsed_seconds)?;
+        let (mut definition, perceived) = definition(segments, markers, repeat, request.yoyo)?;
+        let (elapsed, early) = elapsed_seconds(request.elapsed_seconds)?;
         let staged = self.staged_mut()?;
         let RuntimeAppearanceData {
             projector, tweens, ..
         } = &mut *staged.state;
         let object_id = request.object_id;
-        let (published, appearance) = projector.object_projection(object_id).ok_or_else(|| {
-            tween_error(
-                "CSHARP_TWEEN_OBJECT",
-                format!("object {object_id} is not in the published scene"),
-            )
-        })?;
-        if definition.animates(TweenChannel::Tint) && appearance_color(appearance).is_none() {
-            return Err(tween_error(
-                "CSHARP_TWEEN_TINT",
-                format!("object {object_id} shows no colour a tint can change: tint sprites and primitives"),
-            ));
-        }
+        // A tween of an object that is not published ends as it starts, as
+        // settle ends the tweens of an object removed.
+        let Some((published, appearance)) = projector.object_projection(object_id) else {
+            tweens.next_tween += 1;
+            let handle = tweens.next_tween;
+            self.request_warnings.warn("CSHARP_TWEEN_OBJECT", || {
+                format!("object {object_id} is not in the published scene: its tween ends at once")
+            });
+            return Ok(ended(handle));
+        };
+        // A tint on an object with no colour changes nothing.
+        let colourless =
+            definition.animates(TweenChannel::Tint) && appearance_color(appearance).is_none();
         match request.start {
             NativeTweenStart::Layer => {}
             NativeTweenStart::Replace => tweens.end_object_tweens(object_id),
@@ -448,7 +444,31 @@ impl RuntimeAppearanceBridge {
                 playback,
             },
         );
-        Ok(readout(handle, &tweens.tweens[&handle]))
+        let readout = readout(handle, &tweens.tweens[&handle]);
+        if colourless {
+            self.request_warnings.warn("CSHARP_TWEEN_TINT", || {
+                format!(
+                    "object {object_id} shows no colour a tint can change: tint sprites and primitives"
+                )
+            });
+        }
+        self.warn_definition(perceived, early);
+        Ok(readout)
+    }
+
+    /// Warns of what a tween's timeline and elapsed time were perceived to
+    /// be, once the call that took them is applied.
+    fn warn_definition(&mut self, perceived: Option<TweenDefinitionError>, early: Option<f64>) {
+        if let Some(error) = perceived {
+            self.request_warnings.warn("CSHARP_TWEEN_DEFINITION", || {
+                format!("tween is taken as given: {error:?}")
+            });
+        }
+        if let Some(seconds) = early {
+            self.request_warnings.warn("CSHARP_TWEEN_DEFINITION", || {
+                format!("elapsed seconds {seconds} are negative: the tween is at its start")
+            });
+        }
     }
 
     pub(crate) fn tween_control(
@@ -456,7 +476,7 @@ impl RuntimeAppearanceBridge {
         request: NativeTweenControlRequest,
     ) -> Result<NativeTweenReadout, CsharpEngineServicesError> {
         let tweens = &mut self.staged_mut()?.state.tweens;
-        let handle = issued(tweens, request.tween)?;
+        let handle = request.tween.value;
         let Some(tween) = tweens.tweens.get_mut(&handle) else {
             return Ok(ended(handle));
         };
@@ -476,9 +496,12 @@ impl RuntimeAppearanceBridge {
                 return Ok(ended(handle));
             }
             NativeTweenControl::Seek => {
-                tween
-                    .playback
-                    .seek(elapsed_seconds(request.elapsed_seconds)?);
+                let (elapsed, early) = elapsed_seconds(request.elapsed_seconds)?;
+                tween.playback.seek(elapsed);
+                tweens.dirty.insert(object_id);
+                let readout = readout(handle, &tweens.tweens[&handle]);
+                self.warn_definition(None, early);
+                return Ok(readout);
             }
         }
         tweens.dirty.insert(object_id);
@@ -490,7 +513,7 @@ impl RuntimeAppearanceBridge {
         tween: NativeTweenHandle,
     ) -> Result<NativeTweenReadout, CsharpEngineServicesError> {
         let tweens = &self.staged_ref()?.state.tweens;
-        let handle = issued(tweens, tween)?;
+        let handle = tween.value;
         Ok(tweens
             .tweens
             .get(&handle)
@@ -512,7 +535,7 @@ impl RuntimeAppearanceBridge {
 
 impl RuntimeAppearanceBridge {
     pub(crate) fn tween_sample(
-        &self,
+        &mut self,
         request: &NativeTweenSampleRequest,
     ) -> Result<NativeTweenSample, CsharpEngineServicesError> {
         let native_segments =
@@ -522,22 +545,18 @@ impl RuntimeAppearanceBridge {
         } else {
             TweenRepeat::Count(request.iterations)
         };
-        let definition = TweenDefinition::new(
+        let (definition, perceived) = definition(
             native_segments.iter().map(segment).collect(),
             Vec::new(),
             repeat,
             request.yoyo,
-        )
-        .map_err(|error| {
-            tween_error(
-                "CSHARP_TWEEN_DEFINITION",
-                format!("tween is invalid: {error:?}"),
-            )
-        })?;
+        )?;
+        let (elapsed, early) = elapsed_seconds(request.elapsed_seconds)?;
         // Where a tween playing the timeline would be.
         let mut playback = TweenPlayback::new(definition, TweenClock::World);
-        playback.seek(elapsed_seconds(request.elapsed_seconds)?);
+        playback.seek(elapsed);
         let offset = playback.offset();
+        self.warn_definition(perceived, early);
         let [x, y, z] = offset.translation;
         let [rx, ry, rz, rw] = offset.rotation;
         let [sx, sy, sz] = offset.scale;
@@ -572,28 +591,38 @@ pub(crate) fn evaluate_easing(request: NativeTweenEasingSampleRequest) -> Native
     }
 }
 
-fn elapsed_seconds(seconds: f64) -> Result<f64, CsharpEngineServicesError> {
-    if seconds.is_finite() && seconds >= 0.0 {
-        Ok(seconds)
-    } else {
-        Err(tween_error(
+/// A timeline as the product gave it, and what was perceived in it.
+/// Refused where a start, duration or value is not finite: it samples a NaN
+/// or infinite offset into the object's retained transform or colour,
+/// written again every call while the tween plays.
+fn definition(
+    segments: Vec<TweenSegment>,
+    markers: Vec<TweenMarker>,
+    repeat: TweenRepeat,
+    yoyo: bool,
+) -> Result<(TweenDefinition, Option<TweenDefinitionError>), CsharpEngineServicesError> {
+    TweenDefinition::new(segments, markers, repeat, yoyo).map_err(|error| {
+        tween_error(
             "CSHARP_TWEEN_DEFINITION",
-            format!("elapsed seconds must be finite and not negative, not {seconds}"),
-        ))
-    }
+            format!("tween is invalid: {error:?}"),
+        )
+    })
 }
 
-fn issued(
-    tweens: &RuntimeTweens,
-    tween: NativeTweenHandle,
-) -> Result<u64, CsharpEngineServicesError> {
-    if tween.value == 0 || tween.value > tweens.next_tween {
+/// Seconds after a tween's start, and the negative time perceived. One
+/// that is not finite is refused: a seek stores NaN as it is, and a tween
+/// that plays forever sought to infinity shows NaN, a NaN transform held
+/// while it plays. (A finite time so far into a tween that plays forever
+/// that its place in the iteration overflows `f32` still shows NaN on a
+/// shake; that is not guarded.) A negative time is sought to the start.
+fn elapsed_seconds(seconds: f64) -> Result<(f64, Option<f64>), CsharpEngineServicesError> {
+    if !seconds.is_finite() {
         return Err(tween_error(
-            "CSHARP_TWEEN_HANDLE",
-            format!("tween {} was never started", tween.value),
+            "CSHARP_TWEEN_DEFINITION",
+            format!("elapsed seconds must be finite, not {seconds}"),
         ));
     }
-    Ok(tween.value)
+    Ok((seconds, (seconds < 0.0).then_some(seconds)))
 }
 
 fn readout(handle: u64, tween: &RuntimeTween) -> NativeTweenReadout {

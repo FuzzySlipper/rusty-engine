@@ -194,7 +194,8 @@ pub enum NativeTweenState {
     /// Reached its end in this update; it ends after the update.
     Completed = 2,
     /// Completed, cancelled, replaced, or its object removed. Its offset no
-    /// longer shows.
+    /// longer shows. Also what a handle never started reads, and what a
+    /// tween started on an object not in the published scene reads at once.
     Ended = 3,
 }
 

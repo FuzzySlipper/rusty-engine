@@ -34,7 +34,9 @@ fn segment(
 }
 
 fn definition(segments: Vec<TweenSegment>) -> TweenDefinition {
-    TweenDefinition::new(segments, Vec::new(), TweenRepeat::Count(1), false).unwrap()
+    TweenDefinition::new(segments, Vec::new(), TweenRepeat::Count(1), false)
+        .unwrap()
+        .0
 }
 
 fn hop() -> TweenSegment {
@@ -176,7 +178,7 @@ fn rotation_turns_the_short_way_and_overshoots_with_the_easing() {
         peak > quarter[1] + 0.01,
         "back-out turns past the target: {peak}"
     );
-    // Unnormalized input is normalized, a zero quaternion refused.
+    // Unnormalized input is normalized.
     let scaled = definition(vec![segment(
         TweenChannel::Rotation,
         0.0,
@@ -185,16 +187,20 @@ fn rotation_turns_the_short_way_and_overshoots_with_the_easing() {
         quarter,
     )]);
     assert_vec(&scaled.sample(0.0).rotation, &[0.0, 0.0, 0.0, 1.0]);
-    let error = TweenDefinition::new(
+    // A rotation with no length is taken as no rotation, and perceived.
+    let (unrotated, perceived) = TweenDefinition::new(
         vec![segment(TweenChannel::Rotation, 0.0, 1.0, [0.0; 4], quarter)],
         Vec::new(),
         TweenRepeat::Count(1),
         false,
-    );
+    )
+    .unwrap();
     assert_eq!(
-        error,
-        Err(TweenDefinitionError::InvalidValue { segment: 0 })
+        perceived,
+        Some(TweenDefinitionError::InvalidValue { segment: 0 })
     );
+    assert_vec(&unrotated.sample(0.0).rotation, &[0.0, 0.0, 0.0, 1.0]);
+    assert_vec(&unrotated.sample(1.0).rotation, &quarter);
 }
 
 #[test]
@@ -268,10 +274,14 @@ fn splines_pass_through_their_points_with_continuous_tangents() {
 #[test]
 fn repeats_and_yoyo_map_elapsed_time_to_iterations() {
     let fade = segment(TweenChannel::Tint, 0.0, 1.0, [1.0, 1.0, 1.0, 0.0], [1.0; 4]);
-    let twice = TweenDefinition::new(vec![fade], Vec::new(), TweenRepeat::Count(2), false).unwrap();
+    let twice = TweenDefinition::new(vec![fade], Vec::new(), TweenRepeat::Count(2), false)
+        .unwrap()
+        .0;
     assert_eq!(twice.total_seconds(), Some(2.0));
     assert!(close(twice.sample(1.25).tint[3], 0.25));
-    let yoyo = TweenDefinition::new(vec![fade], Vec::new(), TweenRepeat::Count(2), true).unwrap();
+    let yoyo = TweenDefinition::new(vec![fade], Vec::new(), TweenRepeat::Count(2), true)
+        .unwrap()
+        .0;
     assert!(
         close(yoyo.sample(1.25).tint[3], 0.75),
         "the second iteration plays back"
@@ -280,11 +290,15 @@ fn repeats_and_yoyo_map_elapsed_time_to_iterations() {
         close(yoyo.sample(2.0).tint[3], 0.0),
         "and ends where the first began"
     );
-    let breathe = TweenDefinition::new(vec![fade], Vec::new(), TweenRepeat::Forever, true).unwrap();
+    let breathe = TweenDefinition::new(vec![fade], Vec::new(), TweenRepeat::Forever, true)
+        .unwrap()
+        .0;
     assert_eq!(breathe.total_seconds(), None);
     assert!(close(breathe.sample(101.25).tint[3], 0.75));
     // Zero counts as one; a timeline with no length ends at once.
-    let once = TweenDefinition::new(vec![fade], Vec::new(), TweenRepeat::Count(0), false).unwrap();
+    let once = TweenDefinition::new(vec![fade], Vec::new(), TweenRepeat::Count(0), false)
+        .unwrap()
+        .0;
     assert_eq!(once.total_seconds(), Some(1.0));
     let instant = TweenDefinition::new(
         vec![segment(TweenChannel::Tint, 0.0, 0.0, [0.5; 4], [1.0; 4])],
@@ -292,7 +306,8 @@ fn repeats_and_yoyo_map_elapsed_time_to_iterations() {
         TweenRepeat::Forever,
         false,
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert_eq!(instant.total_seconds(), Some(0.0));
 }
 
@@ -316,7 +331,8 @@ fn a_yoyo_crosses_its_markers_where_its_pose_passes_them() {
         TweenRepeat::Count(2),
         true,
     )
-    .unwrap();
+    .unwrap()
+    .0;
     let crossings = |from: f64, to: f64| {
         let mut crossed = Vec::new();
         tween.crossings(from, to, &mut crossed);
@@ -372,7 +388,8 @@ fn markers_are_crossed_once_per_iteration_in_time_order() {
         TweenRepeat::Count(3),
         true,
     )
-    .unwrap();
+    .unwrap()
+    .0;
     let mut crossed = Vec::new();
     tween.crossings(0.0, 0.5, &mut crossed);
     assert_eq!(
@@ -391,19 +408,24 @@ fn markers_are_crossed_once_per_iteration_in_time_order() {
     // iteration end never does.
     tween.crossings(2.6, 50.0, &mut crossed);
     assert!(crossed.is_empty());
-    let error = TweenDefinition::new(
-        Vec::new(),
+    // A marker time that is not finite is perceived, and never fires.
+    let (unmarked, perceived) = TweenDefinition::new(
+        vec![segment(TweenChannel::Scale, 0.0, 1.0, [1.0; 4], [2.0; 4])],
         vec![TweenMarker {
             marker_id: 1,
             time_seconds: f32::NAN,
         }],
         TweenRepeat::Count(1),
         false,
-    );
+    )
+    .unwrap();
     assert_eq!(
-        error,
-        Err(TweenDefinitionError::InvalidMarker { marker: 0 })
+        perceived,
+        Some(TweenDefinitionError::InvalidMarker { marker: 0 })
     );
+    crossed.clear();
+    unmarked.crossings(0.0, 1.0, &mut crossed);
+    assert!(crossed.is_empty());
 }
 
 #[test]
@@ -458,6 +480,7 @@ fn seeking_shows_the_pose_an_advance_by_that_time_shows() {
             true,
         )
         .unwrap()
+        .0
     };
     let mut crossed = Vec::new();
     for elapsed in [0.0, 0.05, 0.3, 0.45, 0.6, 0.7, 0.95] {
@@ -552,16 +575,9 @@ fn offsets_apply_over_a_published_transform_and_can_be_recovered() {
 }
 
 #[test]
-fn invalid_times_and_values_are_refused() {
+fn times_and_values_that_are_not_finite_are_refused_and_negative_times_perceived() {
     let base = segment(TweenChannel::Scale, 0.0, 1.0, [1.0; 4], [2.0; 4]);
     for (bad, error) in [
-        (
-            TweenSegment {
-                start_seconds: -1.0,
-                ..base
-            },
-            TweenDefinitionError::InvalidTime { segment: 0 },
-        ),
         (
             TweenSegment {
                 duration_seconds: f32::INFINITY,
@@ -589,4 +605,30 @@ fn invalid_times_and_values_are_refused() {
             Err(error)
         );
     }
+    // A negative start began before 0; a negative duration steps at its
+    // start. Both are taken and perceived.
+    for early in [
+        TweenSegment {
+            start_seconds: -1.0,
+            ..base
+        },
+        TweenSegment {
+            duration_seconds: -1.0,
+            ..base
+        },
+    ] {
+        let (timeline, perceived) =
+            TweenDefinition::new(vec![early], Vec::new(), TweenRepeat::Count(1), false).unwrap();
+        assert_eq!(
+            perceived,
+            Some(TweenDefinitionError::InvalidTime { segment: 0 })
+        );
+        assert_vec(&timeline.sample(0.0).scale, &[2.0; 3]);
+    }
+    assert_eq!(
+        TweenDefinition::new(vec![base], Vec::new(), TweenRepeat::Count(1), false)
+            .unwrap()
+            .1,
+        None
+    );
 }

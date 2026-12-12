@@ -1,4 +1,4 @@
-use super::tests::primitive_request;
+use super::tests::{plain_material, primitive_request};
 use super::*;
 
 const OBJECT: u64 = 7;
@@ -201,13 +201,14 @@ fn a_hop_plays_from_its_start_without_republishing_and_reports_completion() {
         NativeTweenState::Ended
     );
     assert!(end(&mut bridge).is_empty());
+    // A handle never started reads as ended too.
     bridge.begin_call();
     assert_eq!(
         bridge
             .tween_read(NativeTweenHandle { value: 99 })
-            .unwrap_err()
-            .code(),
-        "CSHARP_TWEEN_HANDLE"
+            .unwrap()
+            .state,
+        NativeTweenState::Ended
     );
     bridge.end_call();
 }
@@ -456,8 +457,11 @@ fn tint_multiplies_a_primitive_colour_and_ending_restores_it() {
 }
 
 #[test]
-fn a_tween_needs_a_published_object_and_ends_when_it_is_removed() {
+fn a_tween_of_an_unpublished_object_ends_at_once_and_one_ends_when_its_object_is_removed() {
     let (mut bridge, _) = published_cube();
+    let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+        .expect("diagnostics sink");
+    bridge.bind_diagnostics_sink(sink.clone());
     bridge.begin_call();
     let elsewhere = NativeTweenStartRequest {
         object_id: 99,
@@ -468,25 +472,38 @@ fn a_tween_needs_a_published_object_and_ends_when_it_is_removed() {
             NativeTweenStart::Replace,
         )
     };
-    assert_eq!(
-        bridge.tween_start(&elsewhere).unwrap_err().code(),
-        "CSHARP_TWEEN_OBJECT"
-    );
-    let invalid = NativeTweenSegment {
+    for _ in 0..2 {
+        let ended = bridge.tween_start(&elsewhere).unwrap();
+        assert_eq!(ended.state, NativeTweenState::Ended);
+        assert_eq!(
+            bridge.tween_read(ended.tween).unwrap().state,
+            NativeTweenState::Ended
+        );
+    }
+    // A negative duration steps to its end at its start: taken, warned of.
+    let stepped = NativeTweenSegment {
         duration_seconds: -1.0,
         ..hop()
     };
+    let stepping = bridge
+        .tween_start(&request(
+            &[stepped],
+            &[],
+            NativeTweenClock::World,
+            NativeTweenStart::Replace,
+        ))
+        .unwrap();
+    assert_eq!(stepping.state, NativeTweenState::Playing);
+    let codes = sink
+        .snapshot()
+        .events
+        .iter()
+        .map(|event| event.code().to_owned())
+        .collect::<Vec<_>>();
     assert_eq!(
-        bridge
-            .tween_start(&request(
-                &[invalid],
-                &[],
-                NativeTweenClock::World,
-                NativeTweenStart::Replace
-            ))
-            .unwrap_err()
-            .code(),
-        "CSHARP_TWEEN_DEFINITION"
+        codes,
+        ["CSHARP_TWEEN_OBJECT", "CSHARP_TWEEN_DEFINITION"],
+        "one warning per code"
     );
     let started = bridge
         .tween_start(&request(
@@ -626,7 +643,20 @@ fn a_tween_started_part_way_shows_what_one_advanced_that_far_shows() {
     part_way.end_call();
 
     part_way.begin_call();
-    for refused in [-1.0, f64::NAN, f64::INFINITY] {
+    // A negative time starts at the start.
+    let early = part_way
+        .tween_start(&NativeTweenStartRequest {
+            elapsed_seconds: -1.0,
+            ..request(
+                &[hop()],
+                &[],
+                NativeTweenClock::World,
+                NativeTweenStart::Replace,
+            )
+        })
+        .unwrap();
+    assert_eq!(early.elapsed_seconds, 0.0);
+    for refused in [f64::NAN, f64::INFINITY] {
         let error = part_way
             .tween_start(&NativeTweenStartRequest {
                 elapsed_seconds: refused,
@@ -670,18 +700,17 @@ fn a_paused_tween_sought_shows_that_pose_and_stays_paused() {
     bridge.begin_call();
     control(&mut bridge, hop, NativeTweenControl::Seek, 0.0).unwrap();
     assert_near(shown(&mut bridge), [1.0, 0.0, 0.0]);
+    // A negative time seeks to the start.
+    bridge.begin_call();
+    let before = control(&mut bridge, hop, NativeTweenControl::Seek, -0.5).unwrap();
+    assert_eq!(before.elapsed_seconds, 0.0);
+    end(&mut bridge);
     bridge.begin_call();
     let past_end = control(&mut bridge, hop, NativeTweenControl::Seek, 9.0).unwrap();
     assert_eq!(past_end.elapsed_seconds, f64::from(HOP_SECONDS));
     assert_eq!(past_end.state, NativeTweenState::Paused);
     assert_near(shown(&mut bridge), [2.0, 0.0, 0.0]);
     bridge.begin_call();
-    assert_eq!(
-        control(&mut bridge, hop, NativeTweenControl::Seek, -0.5)
-            .unwrap_err()
-            .code(),
-        "CSHARP_TWEEN_DEFINITION"
-    );
     // Resumed at its end, it completes at the next update.
     control(&mut bridge, hop, NativeTweenControl::Resume, 0.0).unwrap();
     end(&mut bridge);
@@ -827,4 +856,105 @@ fn evaluated_easings_and_sampled_timelines_match_what_tweens_show() {
         [-0.5, 1.0, 1.0, 1.0, 1.0]
     );
     bridge.end_call();
+}
+
+/// A one-triangle static mesh appearance: an object with no colour a tint
+/// can change.
+fn colourless(bridge: &mut RuntimeAppearanceBridge) -> NativeAppearanceHandle {
+    let positions = [
+        vec3(0.0, 0.0, 0.0),
+        vec3(1.0, 0.0, 0.0),
+        vec3(0.0, 1.0, 0.0),
+    ];
+    let normals = [vec3(0.0, 0.0, 1.0); 3];
+    let indices = [0u32, 1, 2];
+    let groups = [NativeMeshGroup {
+        material_slot: 0,
+        start: 0,
+        count: 3,
+    }];
+    let bindings = [NativeMeshMaterialBinding {
+        material_slot: 0,
+        material: plain_material(bridge),
+    }];
+    let request = NativeMeshResourceCreateRequest {
+        positions: positions.as_ptr(),
+        positions_len: positions.len(),
+        normals: normals.as_ptr(),
+        normals_len: normals.len(),
+        uvs: std::ptr::null(),
+        uvs_len: 0,
+        colors: std::ptr::null(),
+        colors_len: 0,
+        indices: indices.as_ptr(),
+        indices_len: indices.len(),
+        groups: groups.as_ptr(),
+        groups_len: groups.len(),
+        bindings: bindings.as_ptr(),
+        bindings_len: bindings.len(),
+        layer_weights: std::ptr::null(),
+        layer_weights_len: 0,
+        layer_palette: std::ptr::null(),
+        layer_palette_len: 0,
+        billboard: false,
+        deferred: false,
+        product_data: std::ptr::null(),
+        product_data_len: 0,
+    };
+    let resource = unsafe { crate::render_resources::create_generated_mesh(bridge, &request) }
+        .expect("a triangle mesh");
+    let mut handle = NativeAppearanceHandle::default();
+    let mut error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
+    assert_eq!(
+        unsafe {
+            create_mesh_appearance(
+                (bridge as *mut RuntimeAppearanceBridge).cast(),
+                resource,
+                &mut handle,
+                &mut error,
+            )
+        },
+        ABI_OK
+    );
+    handle
+}
+
+#[test]
+fn a_tint_on_an_object_with_no_colour_plays_as_given_and_is_warned_of_once() {
+    let mut bridge =
+        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+    let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
+        .expect("diagnostics sink");
+    bridge.bind_diagnostics_sink(sink.clone());
+    bridge.begin_call();
+    let mesh = colourless(&mut bridge);
+    unsafe { bridge.stage_snapshot(&fact(mesh, 2.0), 1) }.unwrap();
+    bridge.end_call();
+    bridge.begin_call();
+    let flash = segment(
+        NativeTweenChannel::Tint,
+        vec4(2.0, 2.0, 2.0, 1.0),
+        vec4(1.0, 1.0, 1.0, 1.0),
+    );
+    for _ in 0..2 {
+        let started = bridge
+            .tween_start(&request(
+                &[flash],
+                &[],
+                NativeTweenClock::World,
+                NativeTweenStart::Replace,
+            ))
+            .unwrap();
+        assert_eq!(started.state, NativeTweenState::Playing);
+    }
+    // The tint changes nothing: no colour is written.
+    assert!(end(&mut bridge).iter().all(|(_, color)| color.is_none()));
+    let codes = sink
+        .snapshot()
+        .events
+        .iter()
+        .map(|event| event.code().to_owned())
+        .filter(|code| code.starts_with("CSHARP_TWEEN"))
+        .collect::<Vec<_>>();
+    assert_eq!(codes, ["CSHARP_TWEEN_TINT"]);
 }

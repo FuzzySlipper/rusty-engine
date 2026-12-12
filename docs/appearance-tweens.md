@@ -119,11 +119,21 @@ changes. `TweenSegment` has `Move`, `Hop`, `Rotate`, `Scale`, `Tint`,
   ends it with no event. Removing the object ends its tweens with no event.
 - `Read` and `Control` return a `TweenReadout`: state, elapsed seconds,
   iteration length, total seconds (infinite when it plays forever) and
-  iteration. An ended tween reads as `Ended` and needs no release.
-- `Start` refuses an object that is not in the published scene
-  (`CSHARP_TWEEN_OBJECT`), invalid times or values (`CSHARP_TWEEN_DEFINITION`),
-  and a tint on an object with no colour to change, such as a mesh
-  (`CSHARP_TWEEN_TINT`).
+  iteration. An ended tween, or a handle never started, reads as `Ended`
+  and needs no release.
+- `Start`, `Sample` and a seek refuse a start, duration, value or elapsed
+  time that is not finite (`CSHARP_TWEEN_DEFINITION`): it would show a NaN
+  or infinite pose. The rest is played as given and warned of once per code
+  in the runtime diagnostics: a negative start or duration (the segment
+  began before 0, or steps), a rotation with no length (no rotation), a
+  marker time that is not finite (it never fires) or negative (it fires
+  that long before each iteration after the first begins, reported with
+  that iteration; in a yoyo's reversed iterations, that long after one
+  ends), and a negative elapsed time (the start), all as
+  `CSHARP_TWEEN_DEFINITION`; a tween of an object not in the published
+  scene, which ends at once and reads as `Ended` (`CSHARP_TWEEN_OBJECT`);
+  and a tint on an object with no colour to change, such as a mesh, which
+  changes nothing (`CSHARP_TWEEN_TINT`).
 
 ## Clocks
 

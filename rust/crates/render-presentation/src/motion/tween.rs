@@ -152,17 +152,24 @@ pub enum TweenRepeat {
     Forever,
 }
 
+/// What a timeline's checks found. A start, duration or value that is not
+/// finite is refused: it samples a NaN or infinite offset into the object's
+/// retained transform or colour, written again every call while the tween
+/// plays. The rest is taken and only perceived (`TweenDefinition::new`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TweenDefinitionError {
-    /// A start, duration or marker time is negative or not finite.
+    /// A start or duration is not finite (refused) or is negative (taken:
+    /// a negative duration steps, a negative start began before 0).
     InvalidTime { segment: usize },
-    /// A value is not finite, or a rotation has no length.
+    /// A value is not finite (refused), or a rotation has no length (taken
+    /// as no rotation).
     InvalidValue { segment: usize },
-    /// A marker time is negative or not finite.
+    /// A marker time is negative or not finite (taken: one that is not
+    /// finite never fires).
     InvalidMarker { marker: usize },
 }
 
-/// One validated tween timeline.
+/// One tween timeline.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TweenDefinition {
     segments: Vec<TweenSegment>,
@@ -173,17 +180,24 @@ pub struct TweenDefinition {
 }
 
 impl TweenDefinition {
-    /// Rotations are normalized. Markers after the iteration end never fire.
+    /// Rotations are normalized; one with no length is no rotation.
+    /// Markers after the iteration end never fire. Refused where a start,
+    /// duration or value is not finite; otherwise the timeline and the first
+    /// thing perceived and taken as given, to warn of.
     pub fn new(
         mut segments: Vec<TweenSegment>,
         markers: Vec<TweenMarker>,
         repeat: TweenRepeat,
         yoyo: bool,
-    ) -> Result<Self, TweenDefinitionError> {
+    ) -> Result<(Self, Option<TweenDefinitionError>), TweenDefinitionError> {
+        let mut perceived = None;
         for (index, segment) in segments.iter_mut().enumerate() {
-            let time_valid = |value: f32| value.is_finite() && value >= 0.0;
-            if !time_valid(segment.start_seconds) || !time_valid(segment.duration_seconds) {
+            let times = [segment.start_seconds, segment.duration_seconds];
+            if !times.iter().all(|value| value.is_finite()) {
                 return Err(TweenDefinitionError::InvalidTime { segment: index });
+            }
+            if times.iter().any(|value| *value < 0.0) {
+                perceived.get_or_insert(TweenDefinitionError::InvalidTime { segment: index });
             }
             let mut values = vec![segment.from, segment.to];
             match segment.shape {
@@ -203,17 +217,20 @@ impl TweenDefinition {
                 return Err(TweenDefinitionError::InvalidValue { segment: index });
             }
             if segment.channel == TweenChannel::Rotation {
-                segment.from = normalize(segment.from)
-                    .ok_or(TweenDefinitionError::InvalidValue { segment: index })?;
-                segment.to = normalize(segment.to)
-                    .ok_or(TweenDefinitionError::InvalidValue { segment: index })?;
+                for rotation in [&mut segment.from, &mut segment.to] {
+                    *rotation = normalize(*rotation).unwrap_or_else(|| {
+                        perceived
+                            .get_or_insert(TweenDefinitionError::InvalidValue { segment: index });
+                        IDENTITY_ROTATION
+                    });
+                }
             }
         }
         if let Some(index) = markers
             .iter()
             .position(|marker| !(marker.time_seconds.is_finite() && marker.time_seconds >= 0.0))
         {
-            return Err(TweenDefinitionError::InvalidMarker { marker: index });
+            perceived.get_or_insert(TweenDefinitionError::InvalidMarker { marker: index });
         }
         // Base tracks are read in start order; equal starts keep request order.
         segments.sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
@@ -221,13 +238,16 @@ impl TweenDefinition {
             .iter()
             .map(TweenSegment::end_seconds)
             .fold(0.0, f32::max);
-        Ok(Self {
-            segments,
-            markers,
-            repeat,
-            yoyo,
-            iteration_seconds,
-        })
+        Ok((
+            Self {
+                segments,
+                markers,
+                repeat,
+                yoyo,
+                iteration_seconds,
+            },
+            perceived,
+        ))
     }
 
     pub fn iteration_seconds(&self) -> f32 {
