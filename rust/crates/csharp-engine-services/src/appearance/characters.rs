@@ -71,11 +71,12 @@ pub(crate) enum CharacterMaterialKey {
         tint_srgb: Option<[u8; 3]>,
     },
     /// A garment shell: its garments-index texture (by index) or none, its
-    /// colour, and whether it is plate armour.
+    /// colour, optional shadow-preserving dye tint, and whether it is plate armour.
     Garment {
         bundle: u64,
         texture: Option<usize>,
         color_srgb: [u8; 3],
+        tint_srgb: Option<[u8; 3]>,
         nearest: bool,
         armor: bool,
     },
@@ -645,6 +646,7 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
                 texture_file: garment.texture_file.clone(),
                 nearest: garment.nearest,
                 color_srgb: garment.color_srgb,
+                tint_srgb: garment.tint_srgb,
             },
             particles: (0..garment.positions.len() / 3)
                 .map(|v| NativeCharacterSoftParticle {
@@ -946,10 +948,10 @@ impl RuntimeAppearanceBridge {
         });
         state
             .character_piece_textures
-            .retain(|&(b, _), _| b != bundle.value);
+            .retain(|&(b, _, _), _| b != bundle.value);
         state
             .character_garment_textures
-            .retain(|&(b, _), _| b != bundle.value);
+            .retain(|&(b, _, _), _| b != bundle.value);
         if !retiring.is_empty() {
             state.retired_character_materials.extend(retiring);
         }
@@ -1064,8 +1066,9 @@ impl RuntimeAppearanceBridge {
     }
 
     /// Shared Engine material `bundle` draws its wardrobe piece `(index, tint_srgb)`
-    /// with, made on first use. One GPU texture per `(bundle, index)` is shared
-    /// across all tint variants (e.g. different beard colours).
+    /// with, made on first use. Textured tintable PNG pieces apply Asset Studio's
+    /// shadow-preserving `dye_tint_rgba` once per `(bundle, index, tint_srgb)`
+    /// and share that GPU texture across crowds.
     fn piece_material(
         &mut self,
         bundle: u64,
@@ -1085,13 +1088,18 @@ impl RuntimeAppearanceBridge {
             }
         }
         let surface = &piece.material;
+        let mut baked_dye_in_texture = false;
         let texture = match &surface.texture {
             Some(image) => {
+                let (encoding, ext) = detect_texture_encoding(&image.mime_type);
+                let dye_rgb = tint_srgb
+                    .filter(|&rgb| encoding == TextureEncoding::PngRgba8 && rgb != [255, 255, 255]);
+                let tex_key = (bundle, index, dye_rgb);
                 let existing = bundle_open
                     .then(|| {
                         self.staged_ref()
                             .ok()
-                            .and_then(|s| s.state.character_piece_textures.get(&(bundle, index)))
+                            .and_then(|s| s.state.character_piece_textures.get(&tex_key))
                             .copied()
                     })
                     .flatten()
@@ -1101,42 +1109,86 @@ impl RuntimeAppearanceBridge {
                             .is_some_and(|s| s.state.render_resources.get(handle).is_some())
                     });
                 if let Some(handle) = existing {
+                    if dye_rgb.is_some() {
+                        baked_dye_in_texture = true;
+                    }
                     handle
                 } else {
-                    let (encoding, ext) = detect_texture_encoding(&image.mime_type);
-                    let dimensions = render_model::encoded_image_dimensions(encoding, &image.bytes)
-                        .unwrap_or_else(|error| {
-                            self.report_character_warning(format!(
-                                "wardrobe piece `{}/{}` texture header unreadable: {error}",
-                                piece.slot, piece.id
-                            ));
-                            [0, 0]
-                        });
-                    let name = format!("parahuman-piece-{bundle}-{index}");
                     let filter = if image.nearest {
                         NativeTextureFilter::NearestMipmapped
                     } else {
                         NativeTextureFilter::Linear
                     };
-                    let resource = CsharpRenderResource::admit_engine_texture(
-                        format!(
-                            "content/parahuman/bundle-{bundle}/wardrobe/{}/{}.{ext}",
-                            piece.slot, piece.id
-                        ),
-                        crate::ContentBytes::from(image.bytes.as_slice()),
-                        &name,
-                        dimensions,
-                        encoding,
-                        filter,
-                        NativeTextureWrap::Repeat,
-                        NativeTextureColorSpace::Srgb,
-                    );
+                    let tinted_rgba = dye_rgb.and_then(|rgb| {
+                        let name = format!("{}/{}", piece.slot, piece.id);
+                        match parahuman_core::face_compose::decode_png_rgba(&name, &image.bytes) {
+                            Ok((w, h, mut rgba)) => {
+                                parahuman_core::dye_tint_rgba(&mut rgba, rgb);
+                                Some(([w, h], rgba))
+                            }
+                            Err(error) => {
+                                self.report_character_warning(format!(
+                                    "wardrobe piece `{}/{}` PNG decode for dye tint failed: {error}",
+                                    piece.slot, piece.id
+                                ));
+                                None
+                            }
+                        }
+                    });
+                    let resource = if let Some((dimensions, rgba)) = tinted_rgba {
+                        baked_dye_in_texture = true;
+                        let rgb = dye_rgb.expect("tinted_rgba implies dye_rgb");
+                        let tag = format!("{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                        let name = format!("parahuman-piece-{bundle}-{index}-{tag}");
+                        CsharpRenderResource::admit_engine_texture(
+                            format!(
+                                "content/parahuman/bundle-{bundle}/wardrobe/{}/{}-{tag}.rgba",
+                                piece.slot, piece.id
+                            ),
+                            crate::ContentBytes::from(rgba),
+                            &name,
+                            dimensions,
+                            TextureEncoding::RawRgba8,
+                            filter,
+                            NativeTextureWrap::Repeat,
+                            NativeTextureColorSpace::Srgb,
+                        )
+                    } else {
+                        let dimensions =
+                            render_model::encoded_image_dimensions(encoding, &image.bytes)
+                                .unwrap_or_else(|error| {
+                                    self.report_character_warning(format!(
+                                        "wardrobe piece `{}/{}` texture header unreadable: {error}",
+                                        piece.slot, piece.id
+                                    ));
+                                    [0, 0]
+                                });
+                        let name = format!("parahuman-piece-{bundle}-{index}");
+                        CsharpRenderResource::admit_engine_texture(
+                            format!(
+                                "content/parahuman/bundle-{bundle}/wardrobe/{}/{}.{ext}",
+                                piece.slot, piece.id
+                            ),
+                            crate::ContentBytes::from(image.bytes.as_slice()),
+                            &name,
+                            dimensions,
+                            encoding,
+                            filter,
+                            NativeTextureWrap::Repeat,
+                            NativeTextureColorSpace::Srgb,
+                        )
+                    };
                     let handle = self.staged_mut()?.state.render_resources.stage(resource)?;
                     if bundle_open {
+                        let store_key = if baked_dye_in_texture {
+                            tex_key
+                        } else {
+                            (bundle, index, None)
+                        };
                         self.staged_mut()?
                             .state
                             .character_piece_textures
-                            .insert((bundle, index), handle);
+                            .insert(store_key, handle);
                     }
                     handle
                 }
@@ -1149,21 +1201,31 @@ impl RuntimeAppearanceBridge {
             b: 1.0,
             a: 1.0,
         };
-        // Beard tint replaces `base_color` RGB directly (preserving alpha),
-        // matching Asset Studio's `mat.color.set(tintHex)` and `glb.rs`.
-        let color = match tint_srgb {
-            Some(rgb) => {
-                let [r, g, b] = srgb_to_linear_rgb(rgb);
-                NativeColor {
-                    r,
-                    g,
-                    b,
-                    a: surface.base_color[3],
-                }
+        // Textured tintable PNGs already have shadow-preserving dye tinting
+        // applied in `texture`; untextured or non-PNG pieces replace
+        // `base_color` RGB directly (preserving alpha).
+        let color = if baked_dye_in_texture {
+            NativeColor {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: surface.base_color[3],
             }
-            None => {
-                let [r, g, b, a] = surface.base_color;
-                NativeColor { r, g, b, a }
+        } else {
+            match tint_srgb {
+                Some(rgb) => {
+                    let [r, g, b] = srgb_to_linear_rgb(rgb);
+                    NativeColor {
+                        r,
+                        g,
+                        b,
+                        a: surface.base_color[3],
+                    }
+                }
+                None => {
+                    let [r, g, b, a] = surface.base_color;
+                    NativeColor { r, g, b, a }
+                }
             }
         };
         let built = self.build_material(default_material_request(
@@ -1195,6 +1257,7 @@ impl RuntimeAppearanceBridge {
         let GlbMaterialKind::Garment {
             slot,
             color_srgb,
+            tint_srgb,
             nearest,
             ..
         } = kind
@@ -1205,6 +1268,7 @@ impl RuntimeAppearanceBridge {
             bundle,
             texture: self.garment_texture_index(source, kind),
             color_srgb: *color_srgb,
+            tint_srgb: *tint_srgb,
             nearest: *nearest,
             armor: slot == "armor",
         };
@@ -1270,13 +1334,14 @@ impl RuntimeAppearanceBridge {
             slot,
             nearest,
             color_srgb,
+            tint_srgb,
             ..
         } = kind
         else {
             unreachable!("only garment slots draw with garment materials");
         };
         let texture = match self.garment_texture_index(source, kind) {
-            Some(index) => self.garment_texture(bundle, source, index, *nearest)?,
+            Some(index) => self.garment_texture(bundle, source, index, *nearest, *tint_srgb)?,
             None => 0,
         };
         let armor = slot == "armor";
@@ -1299,22 +1364,23 @@ impl RuntimeAppearanceBridge {
     }
 
     /// The bundle's texture for garments-index entry `index`, admitted once
-    /// per open bundle.
+    /// per `(bundle, index, tint_srgb)`. When `tint_srgb` is set on a tintable
+    /// garment sheet, applies Asset Studio's shadow-preserving `dye_tint_rgba`
+    /// and uploads raw RGBA8 so crowds sharing a dye swatch reuse one GPU texture.
     fn garment_texture(
         &mut self,
         bundle: u64,
         source: &ParahumanBundle,
         index: usize,
         nearest: bool,
+        tint_srgb: Option<[u8; 3]>,
     ) -> Result<u64, CsharpEngineServicesError> {
+        let dye_rgb = tint_srgb.filter(|&rgb| rgb != [255, 255, 255]);
+        let tex_key = (bundle, index, dye_rgb);
         let bundle_open = self.characters.bundles.contains_key(&bundle);
         if bundle_open {
             let staged = self.staged_ref()?;
-            if let Some(&handle) = staged
-                .state
-                .character_garment_textures
-                .get(&(bundle, index))
-            {
+            if let Some(&handle) = staged.state.character_garment_textures.get(&tex_key) {
                 if staged.state.render_resources.get(handle).is_some() {
                     return Ok(handle);
                 }
@@ -1322,34 +1388,65 @@ impl RuntimeAppearanceBridge {
         }
         let file = &source.garments.textures[index].file;
         let bytes = source.garment_texture_bytes(file).unwrap_or_default();
-        let dimensions = render_model::encoded_image_dimensions(TextureEncoding::PngRgba8, bytes)
-            .unwrap_or_else(|error| {
-                self.report_character_warning(format!(
-                    "garment texture `{file}` header unreadable: {error}"
-                ));
-                [0, 0]
-            });
         let filter = if nearest {
             NativeTextureFilter::NearestMipmapped
         } else {
             NativeTextureFilter::Linear
         };
-        let resource = CsharpRenderResource::admit_engine_texture(
-            format!("content/parahuman/bundle-{bundle}/garments/{file}"),
-            crate::ContentBytes::from(bytes),
-            &format!("parahuman-garment-{bundle}-{index}"),
-            dimensions,
-            TextureEncoding::PngRgba8,
-            filter,
-            NativeTextureWrap::Clamp,
-            NativeTextureColorSpace::Srgb,
-        );
+        let tinted_rgba =
+            dye_rgb.and_then(|rgb| {
+                match parahuman_core::face_compose::decode_png_rgba(file, bytes) {
+                    Ok((w, h, mut rgba)) => {
+                        parahuman_core::dye_tint_rgba(&mut rgba, rgb);
+                        Some(([w, h], rgba))
+                    }
+                    Err(error) => {
+                        self.report_character_warning(format!(
+                            "garment texture `{file}` PNG decode for dye tint failed: {error}"
+                        ));
+                        None
+                    }
+                }
+            });
+        let resource = if let Some((dimensions, rgba)) = tinted_rgba {
+            let rgb = dye_rgb.expect("tinted_rgba implies dye_rgb");
+            let tag = format!("{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+            CsharpRenderResource::admit_engine_texture(
+                format!("content/parahuman/bundle-{bundle}/garments/{file}-{tag}.rgba"),
+                crate::ContentBytes::from(rgba),
+                &format!("parahuman-garment-{bundle}-{index}-{tag}"),
+                dimensions,
+                TextureEncoding::RawRgba8,
+                filter,
+                NativeTextureWrap::Clamp,
+                NativeTextureColorSpace::Srgb,
+            )
+        } else {
+            let dimensions =
+                render_model::encoded_image_dimensions(TextureEncoding::PngRgba8, bytes)
+                    .unwrap_or_else(|error| {
+                        self.report_character_warning(format!(
+                            "garment texture `{file}` header unreadable: {error}"
+                        ));
+                        [0, 0]
+                    });
+            CsharpRenderResource::admit_engine_texture(
+                format!("content/parahuman/bundle-{bundle}/garments/{file}"),
+                crate::ContentBytes::from(bytes),
+                &format!("parahuman-garment-{bundle}-{index}"),
+                dimensions,
+                TextureEncoding::PngRgba8,
+                filter,
+                NativeTextureWrap::Clamp,
+                NativeTextureColorSpace::Srgb,
+            )
+        };
         let handle = self.staged_mut()?.state.render_resources.stage(resource)?;
         if bundle_open {
             self.staged_mut()?
                 .state
                 .character_garment_textures
-                .insert((bundle, index), handle);
+                .insert(tex_key, handle);
         }
         Ok(handle)
     }
@@ -3028,16 +3125,37 @@ pub(super) mod tests {
         // the iris.
         assert_eq!(m1.len(), 3);
         assert_eq!(m2.len(), 3);
-        // Distinct beard tints produce distinct materials, sharing ONE beard texture resource.
+        // Distinct beard dye tints produce distinct shadow-preserving RawRgba8
+        // piece textures; repeating the first tint reuses its cached texture.
         assert_ne!(m1, m2);
+        assert_eq!(
+            bridge
+                .staged_ref()
+                .unwrap()
+                .state
+                .character_piece_textures
+                .len(),
+            2,
+            "two distinct beard dye tints admit two shadow-preserving piece textures"
+        );
+        let mut r3 = r1.clone();
+        r3.params
+            .insert("body.height".to_owned(), serde_json::json!(1.75));
+        let b3 = bridge
+            .create_character_body(NativeCharacterBodyRequest {
+                skin_texture_size: 32,
+                ..body(bundle, &serde_json::to_vec(&r3).unwrap(), pack)
+            })
+            .unwrap();
+        let _a3 = appearance(&mut bridge, b3.mesh);
         let state = &bridge.staged_ref().unwrap().state;
         assert_eq!(
             state.character_piece_textures.len(),
-            1,
-            "two beard tints share one piece texture"
+            2,
+            "repeating an existing dye swatch reuses the cached tinted piece texture"
         );
-        // Skin texture uses RawRgba8 (zero PNG round-trip).
-        let raw_skins = m1
+        // Skin, dye-tinted beard and iris textures use RawRgba8.
+        let raw_rgba8 = m1
             .iter()
             .flat_map(|m| state.material_resources.get(*m).unwrap().clone())
             .filter(|h| {
@@ -3049,7 +3167,89 @@ pub(super) mod tests {
                     .is_some_and(|p| p.encoding == TextureEncoding::RawRgba8)
             })
             .count();
-        assert_eq!(raw_skins, 2, "the skin and the iris use RawRgba8");
+        assert_eq!(raw_rgba8, 3, "skin, dye-tinted beard and iris use RawRgba8");
+    }
+
+    #[test]
+    fn garment_dye_tinting_caches_raw_rgba8_textures_per_swatch() {
+        let mut files = content("");
+        let index_key = "people/parahuman/garments/index.json".to_owned();
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(files.get(&index_key).unwrap().as_ref()).unwrap();
+        doc["textures"][0]["tintable"] = serde_json::json!(true);
+        files.insert(
+            index_key,
+            crate::ContentBytes::from(serde_json::to_vec(&doc).unwrap()),
+        );
+
+        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        bridge.begin_call();
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+
+        let mut r1 = CharacterRecipe::from_bytes(&recipe(&mut bridge, bundle)).unwrap();
+        r1.garment_tints
+            .insert("top".to_owned(), "#4f7c54".to_owned());
+        let mut r2 = r1.clone();
+        r2.garment_tints
+            .insert("top".to_owned(), "#8f4b3c".to_owned());
+        let mut r3 = r1.clone();
+        r3.params
+            .insert("body.height".to_owned(), serde_json::json!(1.72));
+
+        let b1 = bridge
+            .create_character_body(body(bundle, &serde_json::to_vec(&r1).unwrap(), pack))
+            .unwrap();
+        let b2 = bridge
+            .create_character_body(body(bundle, &serde_json::to_vec(&r2).unwrap(), pack))
+            .unwrap();
+        let b3 = bridge
+            .create_character_body(body(bundle, &serde_json::to_vec(&r3).unwrap(), pack))
+            .unwrap();
+        let a1 = appearance(&mut bridge, b1.mesh);
+        let a2 = appearance(&mut bridge, b2.mesh);
+        let a3 = appearance(&mut bridge, b3.mesh);
+        let m1 = bound(&bridge, a1);
+        let m2 = bound(&bridge, a2);
+        let m3 = bound(&bridge, a3);
+
+        let state = &bridge.staged_ref().unwrap().state;
+        assert_eq!(
+            state.character_garment_textures.len(),
+            2,
+            "two distinct dye swatches admit two cached garment textures; repeating swatch 1 reuses it"
+        );
+        // Both dye-tinted garment textures must be uploaded as RawRgba8 with distinct RGB payloads.
+        let mut payloads: Vec<Vec<u8>> = state
+            .character_garment_textures
+            .values()
+            .map(|h| {
+                let resource = state
+                    .render_resources
+                    .get(*h)
+                    .expect("garment texture resource");
+                let p = resource
+                    .texture()
+                    .and_then(|t| t.payload.as_ref())
+                    .expect("garment texture payload");
+                assert_eq!(p.encoding, TextureEncoding::RawRgba8);
+                resource.bytes().to_vec()
+            })
+            .collect();
+        assert_eq!(payloads.len(), 2);
+        let p2 = payloads.pop().unwrap();
+        let p1 = payloads.pop().unwrap();
+        assert_ne!(p1, p2, "distinct dye swatches must produce distinct pixels");
+
+        // Bodies 1 and 3 share the same tunic garment texture handle (same swatch).
+        let garment_tex = |mats: &[u64]| -> u64 {
+            mats.iter()
+                .flat_map(|m| state.material_resources.get(*m).unwrap().iter().copied())
+                .find(|h| state.character_garment_textures.values().any(|g| g == h))
+                .expect("garment texture handle")
+        };
+        assert_eq!(garment_tex(&m1), garment_tex(&m3));
+        assert_ne!(garment_tex(&m1), garment_tex(&m2));
     }
 
     /// The generated recipe wearing the synthetic boots and hair, and no

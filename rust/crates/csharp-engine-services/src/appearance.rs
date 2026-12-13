@@ -1641,11 +1641,13 @@ pub(crate) struct RuntimeAppearanceData {
     /// them; reaped automatically once their last appearance is disposed.
     retired_character_materials: BTreeSet<u64>,
     /// Each open character bundle's staged wardrobe piece texture resource
-    /// handle (shared across tints of the same piece).
-    character_piece_textures: BTreeMap<(u64, usize), u64>,
+    /// handle, keyed by `(bundle, piece_index, dye_tint_srgb)` so identical
+    /// shadow-preserving dye tints share one GPU texture across crowds.
+    character_piece_textures: BTreeMap<(u64, usize, Option<[u8; 3]>), u64>,
     /// Each open character bundle's staged garment texture resource handle,
-    /// by its garments-index position (shared across colours).
-    character_garment_textures: BTreeMap<(u64, usize), u64>,
+    /// keyed by `(bundle, garment_index, dye_tint_srgb)` so identical
+    /// shadow-preserving dye tints share one GPU texture across crowds.
+    character_garment_textures: BTreeMap<(u64, usize, Option<[u8; 3]>), u64>,
     /// Built character bodies, by mesh handle.
     character_bodies: BTreeMap<u64, characters::CharacterBodyState>,
     animation_instances: BTreeMap<u64, AnimationInstance>,
