@@ -106,7 +106,7 @@ svc-water = { path = "rust/crates/svc-water" }
 svc-http = { path = "rust/crates/svc-http" }
 svc-host = { path = "rust/crates/svc-host" }
 svc-session = { path = "rust/crates/svc-session" }
-parahuman-core = { git = "https://github.com/FuzzySlipper/rusty-parahuman", rev = "8e673dd17bce4cb9aba39886c84743aba416ed13", default-features = false }
+parahuman-core = { git = "https://github.com/FuzzySlipper/rusty-parahuman", rev = "7e3aabea716aeaf5dbf37a1a127111b0e2b61fe5", default-features = false }
 ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
