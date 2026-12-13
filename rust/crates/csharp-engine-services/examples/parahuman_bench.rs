@@ -241,6 +241,7 @@ fn measure_core_split(
                     lod,
                     build_expressions: matches!(lod, Lod::Medium),
                     compose_skin_size: None,
+                    headless: false,
                 },
             )
             .expect("assemble");
