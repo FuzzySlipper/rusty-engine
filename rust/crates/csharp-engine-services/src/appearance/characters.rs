@@ -529,6 +529,7 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
                 build_expressions: order.lod == Lod::Medium,
                 compose_skin_size: None,
                 headless: false,
+                ..AssembleOptions::default()
             },
         )
         .map_err(|error| character_error("CSHARP_CHARACTERS_BODY", error.to_string()))?;
