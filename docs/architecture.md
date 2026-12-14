@@ -253,9 +253,13 @@ renderer, shell and CLI crates beyond the platform's own (`PATH`, `HOME`,
   answers with the latest frame newer than `N`, or `204` after a second. Each
   frame is a 40-byte `RSF1` header (sequence, simulation step, size, format,
   held and video flags) and a JPEG (quality 80) payload;
-  `product-host/src/frames.rs` is the format's source. The renderer draws
-  at the most recent viewer's size, and at its pixel ratio (`W / C`): labels,
-  pixel-sized sprites and particle points are CSS pixels
+  `product-host/src/frames.rs` is the format's source. A page states its
+  size only when it attaches, resizes or regains focus, and its other
+  requests leave the size out, so the most recently attached, resized or
+  focused page owns the render size; it also reports its presentation
+  again then. The renderer draws at the size last stated, and at its pixel
+  ratio (`W / C`): labels, pixel-sized sprites and particle points are CSS
+  pixels
   (`Renderer::set_pixel_ratio`). The desktop window uses its scale factor.
 - **Browser.** `product-bootstrap.json` carries `renderer.output`. The
   runtime-pack shell (`product-browser-host` over `application-host`) owns the

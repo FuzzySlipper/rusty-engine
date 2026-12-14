@@ -9,7 +9,9 @@
  * The runtime draws anchored camera views at those rects without a product
  * call, and the product reads the surface through `CameraView.ReadSurface`.
  * This is presentation, not gameplay input: it carries no binding or
- * sequence, and the latest report from any page wins.
+ * sequence, and the latest report from any page wins. A page that regains
+ * focus reports again, so it owns the presentation as it owns the frame
+ * size (`frame-view.ts`).
  *
  * Wire format: `rust/crates/product-host/src/presentation.rs`.
  */
@@ -51,6 +53,11 @@ export function createRustyApplicationPresentationReporter(
   let sent = '';
   let sending = false;
   let disposed = false;
+  const claim = (): void => {
+    if (surface.ownerDocument.visibilityState === 'visible') sent = '';
+  };
+  window?.addEventListener('focus', claim);
+  surface.ownerDocument.addEventListener('visibilitychange', claim);
 
   const measure = (): ProductHostPresentationReport | null => {
     const bounds = surface.getBoundingClientRect();
@@ -102,6 +109,8 @@ export function createRustyApplicationPresentationReporter(
     tick: send,
     dispose: () => {
       disposed = true;
+      window?.removeEventListener('focus', claim);
+      surface.ownerDocument.removeEventListener('visibilitychange', claim);
       anchors.clear();
     },
   };

@@ -84,8 +84,10 @@ Three captures are available, and they show different things:
   `data-rusty-frame-sequence` (and `-step`, `-held`) at capture time, or
   record an `engine.renderer.presentation` answer next to the image.
 
-The stream draws at the most recent viewer's size, so a harness pulling
-`frames` and an attached page change each other's resolution; a harness
+The stream draws at the size last stated, and a page states its size when
+it attaches, resizes or regains focus, so a page attached beside another
+(a capture beside `--headless`'s page) takes the size over and keeps it. A
+harness pulling `frames` with a size changes an attached page's resolution; a harness
 uses `frames/capture` instead. Tool captures are how a harness sees the world
 (crew-services' engine backend names each by its step); a page screenshot is
 for checks that need the product UI in the image. Record the viewport with a page screenshot. Keep product overlays and diagnostics unless the

@@ -506,7 +506,7 @@ pub struct ProductHostComputeLimits {
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostStreamStatistics {
-    /// The size the most recent viewer asked for, in its pixels.
+    /// The size a viewer last stated, in its pixels.
     pub viewer_size: Option<(u32, u32)>,
     pub recent_frames: usize,
     pub frames_per_second: f64,

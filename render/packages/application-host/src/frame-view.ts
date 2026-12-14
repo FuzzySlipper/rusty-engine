@@ -11,6 +11,13 @@
  * view also plays the sound the runtime mixes for its viewers
  * (`audio-stream.ts`).
  *
+ * Several pages may watch one stream (a person's tab, a capture, the page
+ * `rusty dev --headless` keeps open), and the runtime draws at one size. A
+ * page states its size only when it attaches, resizes or regains focus (a
+ * replaced runtime reloads the page); its other requests keep the size
+ * drawn. So the page that did so last owns the size, and pages of
+ * different shapes do not take turns resizing every frame.
+ *
  * Wire format: `rust/crates/product-host/src/frames.rs`, whose header
  * layout is emitted as `FRAME_STREAM_HEADER`.
  */
@@ -115,6 +122,11 @@ export function mountRustyApplicationFrameView(
   let animationFrame: number | null = null;
   let disposed = false;
   const pulling = new AbortController();
+  // The size query this page last stated; null states it on the next request.
+  let stated: string | null = null;
+  const claimSize = (): void => {
+    if (document.visibilityState === 'visible') stated = null;
+  };
 
   // One frame pixel per device pixel, so the world stays sharp on a HiDPI
   // display; the CSS width in each request gives the runtime the ratio.
@@ -165,9 +177,12 @@ export function mountRustyApplicationFrameView(
         // The CSS width gives the runtime this page's pixel ratio, so labels
         // and pixel-sized sprites keep their CSS size in the frame.
         const cssWidth = Math.max(1, Math.round(canvas.clientWidth));
+        const size = `&width=${width}&height=${height}&cssWidth=${cssWidth}`;
+        const states = size !== stated;
+        stated = size;
         try {
           const response = await fetch(
-            `${FRAME_STREAM_PATH}?after=${after}&width=${width}&height=${height}&cssWidth=${cssWidth}`,
+            `${FRAME_STREAM_PATH}?after=${after}${states ? size : ''}`,
             { cache: 'no-store', signal: pulling.signal },
           );
           if (response.status === 204) {
@@ -188,6 +203,7 @@ export function mountRustyApplicationFrameView(
           return;
         } catch {
           if (pulling.signal.aborted) return;
+          stated = null;
           await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
         }
       }
@@ -219,6 +235,8 @@ export function mountRustyApplicationFrameView(
   const audio = streamed ? mountRustyApplicationAudioStream(window) : null;
   if (streamed) {
     resize();
+    window.addEventListener('focus', claimSize);
+    document.addEventListener('visibilitychange', claimSize);
     pull();
   }
   animationFrame = window.requestAnimationFrame(onAnimationFrame);
@@ -232,6 +250,8 @@ export function mountRustyApplicationFrameView(
       if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
       animationFrame = null;
       resizeObserver?.disconnect();
+      window.removeEventListener('focus', claimSize);
+      document.removeEventListener('visibilitychange', claimSize);
       canvas.style.zIndex = restingZIndex;
       latest?.close();
       latest = null;

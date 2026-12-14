@@ -550,7 +550,7 @@ export type ProductHostStreamMedians = { render: number, readback: number, encod
  */
 export type ProductHostStreamStatistics = { 
 /**
- * The size the most recent viewer asked for, in its pixels.
+ * The size a viewer last stated, in its pixels.
  */
 viewerSize: [number, number] | null, recentFrames: number, framesPerSecond: number, medianMs: ProductHostStreamMedians, medianBytesPerFrame: number, bytesPerSecond: number, 
 /**

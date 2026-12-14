@@ -44,6 +44,9 @@ impl HeadlessBrowser {
             .arg("--disable-sync")
             .arg("--hide-scrollbars")
             .arg("--window-size=1920,1080")
+            // New headless otherwise reports an 800x600 screen, smaller than
+            // its window.
+            .arg("--ozone-override-screen-size=1920,1080")
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(url)
             .stdin(Stdio::null())

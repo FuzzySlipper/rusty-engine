@@ -1004,7 +1004,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
      */
     export type ProductHostStreamStatistics = {
         /**
-         * The size the most recent viewer asked for, in its pixels.
+         * The size a viewer last stated, in its pixels.
          */
         viewerSize: [number, number] | null;
         recentFrames: number;

@@ -12,8 +12,10 @@
 //! frames instead of queueing them in socket buffers.
 //!
 //! `width` and `height` state the size the viewer shows, in its pixels. The
-//! renderer draws at the most recent viewer's size; other viewers scale what
-//! they receive. `cssWidth` states the same width in CSS pixels, so
+//! renderer draws at the size last stated; a request without one keeps it,
+//! and other viewers scale what they receive. A page states its size only
+//! when it attaches, resizes or regains focus, so pages of different shapes
+//! do not alternate the drawn size. `cssWidth` states the same width in CSS pixels, so
 //! `width / cssWidth` is the viewer's device pixel ratio: CSS-pixel
 //! presentation (labels, pixel-sized sprites) keeps its size at that ratio.
 //!
@@ -158,7 +160,7 @@ impl ProductHostFrameStream {
             .is_some_and(|started| started.elapsed() < WATCHING_WINDOW)
     }
 
-    /// The most recent viewer's device pixel ratio; 1 until one states it.
+    /// The device pixel ratio last stated; 1 until a viewer states one.
     pub fn wanted_pixel_ratio(&self) -> f32 {
         self.state().pixel_ratio.unwrap_or(1.0)
     }

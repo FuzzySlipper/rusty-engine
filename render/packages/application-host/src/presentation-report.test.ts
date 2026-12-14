@@ -12,24 +12,38 @@ test('an anchored element is normalized to the surface, bottom-left based', () =
 
 test('a report reads its empty response, so the request finishes rather than aborts', async () => {
   let read = false;
+  let posts = 0;
   const original = globalThis.fetch;
-  globalThis.fetch = (async () => ({
-    ok: true,
-    status: 204,
-    arrayBuffer: async () => {
-      read = true;
-      return new ArrayBuffer(0);
-    },
-  })) as unknown as typeof fetch;
+  globalThis.fetch = (async () => {
+    posts += 1;
+    return {
+      ok: true,
+      status: 204,
+      arrayBuffer: async () => {
+        read = true;
+        return new ArrayBuffer(0);
+      },
+    };
+  }) as unknown as typeof fetch;
+  const window = new EventTarget();
+  const document = Object.assign(new EventTarget(), { defaultView: window, visibilityState: 'visible' });
   try {
     const surface = {
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 360 }),
-      ownerDocument: { defaultView: { devicePixelRatio: 1 } },
+      ownerDocument: document,
     } as unknown as HTMLElement;
     const reporter = createRustyApplicationPresentationReporter(surface, () => 1);
     reporter.tick();
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(read, true);
+    reporter.tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(posts, 1, 'an unchanged report is not sent again');
+    // A page that regains focus takes the presentation back from another.
+    window.dispatchEvent(new Event('focus'));
+    reporter.tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(posts, 2);
     reporter.dispose();
   } finally {
     globalThis.fetch = original;
