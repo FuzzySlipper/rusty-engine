@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'rust-toolchain*'
       - 'csharp/**'
       - 'fixtures/csharp-*/**'
       - 'rust/crates/csharp-engine-abi/**'
@@ -22,6 +23,7 @@ on:
       - '.github/workflows/csharp.yml'
   pull_request:
     paths:
+      - 'rust-toolchain*'
       - 'csharp/**'
       - 'fixtures/csharp-*/**'
       - 'rust/crates/csharp-engine-abi/**'
@@ -59,8 +61,14 @@ jobs:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
 
+      - name: Read the Rust toolchain version
+        id: rust
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
 
       - name: Install .NET SDK
         uses: actions/setup-dotnet@v4

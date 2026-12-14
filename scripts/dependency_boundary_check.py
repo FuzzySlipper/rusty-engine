@@ -252,6 +252,7 @@ def find_violations(metadata: dict[str, Any]) -> list[str]:
             )
 
     add_external_owner_violations(metadata, violations)
+    add_lockfile_compat_violations(metadata, violations)
     return sorted(violations)
 
 
@@ -273,6 +274,56 @@ def add_external_owner_violations(metadata: dict[str, Any], violations: set[str]
                     f"{package['name']} depends on {dependency['name']}, "
                     f"which only {', '.join(sorted(owners))} may depend on"
                 )
+
+
+def add_lockfile_compat_violations(metadata: dict[str, Any], violations: set[str]) -> None:
+    """Reject broken lockfile splits on optional Windows-only crates (e.g. DLSS bindgen).
+
+    `bindgen 0.73.2` declares `prettyplease = ">=0.2.7, <0.4"` and `syn = ">=2, <4"`
+    independently; if Cargo resolves `bindgen` to `syn 2.x` while its `prettyplease`
+    resolves to `syn 3.x`, Linux CI stays green while Windows `--dlss` builds fail.
+    """
+    resolve = metadata.get("resolve")
+    if not isinstance(resolve, dict):
+        return
+    pkg_info = {
+        package["id"]: (package.get("name", ""), package.get("version", ""))
+        for package in metadata.get("packages", [])
+    }
+    deps_by_id: dict[str, list[str]] = {
+        node["id"]: [dep["pkg"] for dep in node.get("deps", []) if "pkg" in dep]
+        for node in resolve.get("nodes", [])
+        if "id" in node
+    }
+    for node_id, dep_ids in deps_by_id.items():
+        name, version = pkg_info.get(node_id, ("", ""))
+        if name != "bindgen":
+            continue
+        syn_versions = [
+            pkg_info[dep_id][1]
+            for dep_id in dep_ids
+            if pkg_info.get(dep_id, ("", ""))[0] == "syn"
+        ]
+        prettyplease_ids = [
+            dep_id
+            for dep_id in dep_ids
+            if pkg_info.get(dep_id, ("", ""))[0] == "prettyplease"
+        ]
+        if not syn_versions or not prettyplease_ids:
+            continue
+        bindgen_syn = syn_versions[0]
+        bindgen_syn_major = bindgen_syn.split(".", 1)[0]
+        for pp_id in prettyplease_ids:
+            pp_version = pkg_info[pp_id][1]
+            for pp_dep_id in deps_by_id.get(pp_id, []):
+                dep_name, dep_ver = pkg_info.get(pp_dep_id, ("", ""))
+                if dep_name == "syn" and dep_ver.split(".", 1)[0] != bindgen_syn_major:
+                    violations.add(
+                        f"bindgen {version} resolved syn {bindgen_syn} while its "
+                        f"prettyplease {pp_version} resolved syn {dep_ver} "
+                        "(Windows --dlss build will fail; run cargo update with the "
+                        "pinned rust-toolchain.toml)"
+                    )
 
 
 def add_forbidden_render_paths(

@@ -6,6 +6,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain*'
       - 'rust/**'
       - 'render/packages/*/src/generated/**'
       - 'scripts/audit-standalone.sh'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain*'
       - 'rust/**'
       - 'render/packages/*/src/generated/**'
       - 'scripts/audit-standalone.sh'
@@ -40,9 +42,14 @@ jobs:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
 
+      - name: Read the Rust toolchain version
+        id: rust
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust.outputs.channel }}
           components: rustfmt, clippy
 
       - name: Restore Rust build cache
