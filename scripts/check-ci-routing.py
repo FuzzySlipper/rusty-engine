@@ -152,7 +152,6 @@ def main() -> None:
     require_both_events(event_paths, [".github/workflows/csharp.yml"], {"csharp", "docs"})
     require_both_events(event_paths, [".github/workflows/shaders.yml"], {"shaders", "docs"})
     require_both_events(event_paths, [".github/workflows/verify.yml"], {"verify", "docs"})
-    require_both_events(event_paths, ["rust-toolchain.toml"], {"shaders"})
 
     event_cases = {
         "rust/crates/entity-state/src/lib.rs": ({"verify", "pair"}, {"verify"}),
@@ -173,6 +172,10 @@ def main() -> None:
         ),
         "rust/crates/render-wgpu/src/apply.rs": ({"verify", "pair"}, {"verify"}),
         "Cargo.toml": ({"verify", "pair", "shaders"}, {"verify", "shaders"}),
+        # Every Rust lane reads its channel from the pinned toolchain.
+        "rust-toolchain.toml": (
+            {"verify", "csharp", "pair", "shaders"}, {"verify", "csharp", "shaders"}
+        ),
         "Cargo.lock": ({"verify", "pair", "shaders"}, {"verify", "shaders"}),
     }
     for path, (push_owners, pr_owners) in event_cases.items():
