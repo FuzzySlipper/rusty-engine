@@ -201,13 +201,15 @@ jobs:
         if: steps.published.outputs.skip != 'true'
         run: tar -xzf "$RUNNER_TEMP"/pair/*.tar.gz -C "$RUNNER_TEMP" --wildcards --strip-components=1 '*/sdk-feed'
 
+      # The Windows job may wait up to a day for den-win11 before it starts,
+      # so every artifact outlives that wait plus the builds and publication.
       - name: Keep the SDK feed for the Windows pair
         if: steps.published.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: sdk-feed
           path: ${{ runner.temp }}/sdk-feed
-          retention-days: 1
+          retention-days: 3
 
       - name: Keep the Linux pair for publication
         if: steps.published.outputs.skip != 'true'
@@ -219,7 +221,7 @@ jobs:
             ${{ runner.temp }}/desktop/*.tar.xz*
             ${{ runner.temp }}/release-info
           compression-level: 0
-          retention-days: 1
+          retention-days: 3
 
   # den-win11 (crew-services docs/playtest-windows.md) keeps its Cargo target
   # and Chromium distribution in C:/ci between runs, and holds the DLSS SDK,
@@ -280,7 +282,7 @@ jobs:
             ${{ runner.temp }}/windows/pair/*.tar.gz*
             ${{ runner.temp }}/windows/desktop/*.tar.xz*
           compression-level: 0
-          retention-days: 1
+          retention-days: 3
 
   # The check reviews gate on. It fails when either build failed, so a Windows
   # break fails `pair` on the commit that caused it, and publishes only on main.
