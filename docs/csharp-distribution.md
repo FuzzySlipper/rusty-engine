@@ -159,7 +159,10 @@ same source revision.
   `pair` on the commit that caused it, and publication waits while den-win11
   is offline. Only a push to `main` and a manual dispatch reach the runner,
   never a pull request; a dispatch from another branch builds both targets
-  and publishes nothing.
+  and publishes nothing. GitHub refuses the workflow a release on a commit
+  whose workflow files no branch head has: when `main`'s change during a
+  build, `pair` passes without publishing and a newer `main` pair carries the
+  revision, dispatched if none is waiting.
 - **Which pairs:** a pair whose `pair-release.json` has no
   `targets."win-x64"` has no Windows archives.
 - **Running the build there:** the runner needs the MSVC build tools, Git

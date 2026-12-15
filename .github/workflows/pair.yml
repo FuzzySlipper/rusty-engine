@@ -297,6 +297,10 @@ jobs:
     needs: [pair-linux, pair-windows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Dispatches main's pair when this revision can no longer be published.
+      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -335,6 +339,26 @@ jobs:
         run: |
           linux="$RUNNER_TEMP/targets/pair-linux-x64"
           windows="$RUNNER_TEMP/targets/pair-win-x64"
-          ./scripts/publish-csharp-release-pair.sh "$linux"/pair/*.tar.gz "$linux/release-info" \
+          if ./scripts/publish-csharp-release-pair.sh "$linux"/pair/*.tar.gz "$linux/release-info" \
             --desktop "$linux"/desktop/*.tar.xz --win-x64 "$windows"/pair/*.tar.gz "$windows"/desktop/*.tar.xz \
-            --asset symbols "$linux"/symbols/*.tar.xz --asset symbols "$windows"/symbols/*.tar.xz
+            --asset symbols "$linux"/symbols/*.tar.xz --asset symbols "$windows"/symbols/*.tar.xz; then
+            exit 0
+          fi
+          # GitHub refuses this token a release on a commit whose workflow files
+          # no branch head has (403). When main's changed during the build, a
+          # newer main pair carries this revision: the one already waiting, or
+          # one dispatched here, since the change may not have triggered any.
+          git fetch -q --depth 1 origin main
+          if [[ $(git rev-parse HEAD:.github/workflows) == $(git rev-parse FETCH_HEAD:.github/workflows) ]]; then
+            exit 1
+          fi
+          echo "::notice::main's workflows changed during the build; both targets built, and a newer main pair carries this revision"
+          tag="csharp-sdk-v$(./scripts/build-csharp-release-pair.sh --print-version)"
+          if [[ $(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null) == true ]]; then
+            gh release delete "$tag" --yes
+          fi
+          waiting=$(gh run list --workflow pair.yml --branch main --json databaseId,status \
+            --jq "[.[] | select(.status != \"completed\" and .databaseId > $GITHUB_RUN_ID)] | length")
+          if ((waiting == 0)); then
+            gh workflow run pair.yml --ref main
+          fi
