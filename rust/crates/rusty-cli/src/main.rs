@@ -197,6 +197,7 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
         &staged,
         pinned_selection,
         options.window_ui.as_deref(),
+        &options.project,
     )?;
     let idle_limit = idle_limit(&options, window);
     if let Some(session) = session {
@@ -499,9 +500,12 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
         }
         // An edit can choose Chromium; a host started later needs it there.
         if window {
-            if let Err(error) =
-                chromium_for_window(&runtime.root, &next_staged, options.window_ui.as_deref())
-            {
+            if let Err(error) = chromium_for_window(
+                &runtime.root,
+                &next_staged,
+                options.window_ui.as_deref(),
+                &options.project,
+            ) {
                 diagnostic(
                     "restage-failed",
                     serde_json::json!({ "phase": "chromium", "error": error }),
@@ -2002,6 +2006,7 @@ fn window_runtime(
     staged: &Path,
     pinned_selection: bool,
     window_ui: Option<&str>,
+    project: &Path,
 ) -> Result<RuntimePack, String> {
     if !window_output(staged)? {
         return Ok(runtime);
@@ -2019,17 +2024,29 @@ fn window_runtime(
             desktop
         }
     };
-    chromium_for_window(&desktop.root, staged, window_ui)?;
+    chromium_for_window(&desktop.root, staged, window_ui, project)?;
     Ok(desktop)
 }
 
-/// Puts Chromium's runtime into the desktop pack at `root` when it draws the
-/// staged product's window UI and is not there yet. `window_ui` is
+/// Whether Chromium draws a window for the staged product. `window_ui` is
 /// --window-ui, which overrides the manifest.
-fn chromium_for_window(root: &Path, staged: &Path, window_ui: Option<&str>) -> Result<(), String> {
-    let manifest = staged_manifest(staged)?;
-    let window_ui = window_ui.or(manifest["renderer"]["windowUi"].as_str());
-    if window_ui != Some(CHROMIUM_UI) || root.join(pair::CHROMIUM_DIRECTORY).is_dir() {
+fn chromium_window(manifest: &Value, window_ui: Option<&str>) -> bool {
+    let renderer = &manifest["renderer"];
+    renderer["output"] == "window"
+        && window_ui.or(renderer["windowUi"].as_str()) == Some(CHROMIUM_UI)
+}
+
+/// Puts Chromium's runtime into the desktop pack at `root` when it draws the
+/// staged product's window and is not there yet.
+fn chromium_for_window(
+    root: &Path,
+    staged: &Path,
+    window_ui: Option<&str>,
+    project: &Path,
+) -> Result<(), String> {
+    if !chromium_window(&staged_manifest(staged)?, window_ui)
+        || root.join(pair::CHROMIUM_DIRECTORY).is_dir()
+    {
         return Ok(());
     }
     let pair = installed_pair_of(root, "desktop-pack").ok_or_else(|| {
@@ -2039,7 +2056,14 @@ fn chromium_for_window(root: &Path, staged: &Path, window_ui: Option<&str>) -> R
             pair::CHROMIUM_DIRECTORY
         )
     })?;
-    let downloaded = pair::install_chromium(&pair)?;
+    // Chromium may be this launch's --window-ui rather than the project's.
+    let downloaded = pair::install_chromium(&pair).map_err(|error| {
+        format!(
+            "{}. To fetch it, run the same command again, or `rusty dev --project \"{}\" --output window --window-ui chromium`",
+            error.trim_end_matches('.'),
+            project.display()
+        )
+    })?;
     diagnostic(
         "chromium",
         serde_json::json!({ "runtimePack": root, "downloaded": downloaded }),
@@ -2387,7 +2411,13 @@ fn release_pack(options: &BuildOptions, project: &Path, staged: &Path) -> Result
     } else {
         (runtime_beside_current_executable(project)?, false)
     };
-    let pack = window_runtime(RuntimePack::at(root), staged, pinned_selection, None)?;
+    let pack = window_runtime(
+        RuntimePack::at(root),
+        staged,
+        pinned_selection,
+        None,
+        project,
+    )?;
     pack.verify()?;
     Ok(pack.root)
 }
@@ -4120,6 +4150,22 @@ mod tests {
         assert_eq!(delegated.idle_timeout, Some(45));
         assert_eq!(delegated.port, Some(40000));
         assert!(delegated.allow_ephemeral_port);
+    }
+
+    #[test]
+    fn chromium_is_needed_only_when_it_draws_a_window() {
+        let staged = |output: &str, ui: &str| serde_json::json!({"renderer": {"output": output, "windowUi": ui}});
+        assert!(chromium_window(&staged("window", "chromium"), None));
+        assert!(chromium_window(
+            &staged("window", "servo"),
+            Some("chromium")
+        ));
+        assert!(!chromium_window(
+            &staged("window", "chromium"),
+            Some("servo")
+        ));
+        // A running window's product edited to stream needs no Chromium.
+        assert!(!chromium_window(&staged("stream", "chromium"), None));
     }
 
     #[test]

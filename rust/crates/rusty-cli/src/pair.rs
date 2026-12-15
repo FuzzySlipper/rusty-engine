@@ -575,7 +575,8 @@ fn chromium_archive_name(version: &str) -> String {
 pub const CHROMIUM_DIRECTORY: &str = "lib/cef";
 
 /// Puts Chromium's runtime into the pair's installed desktop pack, for a
-/// product whose window UI it draws, or reports it already there.
+/// product whose window UI it draws, or reports it already there. The caller
+/// adds the command that fetches it again to an error.
 pub fn install_chromium(pair: &InstalledPair) -> Result<bool, String> {
     install_chromium_from(pair, &releases_base())
 }
@@ -594,7 +595,7 @@ fn install_chromium_from(pair: &InstalledPair, releases: &str) -> Result<bool, S
     );
     let missing = |error: String| {
         format!(
-            "RUSTY_CHROMIUM_MISSING: the product's window UI is chromium (RustyEngineProductWindowUi), and its runtime could not be fetched: {error}. Run `rusty dev --output window` again to fetch it"
+            "RUSTY_CHROMIUM_MISSING: Chromium draws this product's window UI, and its runtime could not be fetched: {error}"
         )
     };
     let archive = download_archive(&url, &name, &incoming.path)
@@ -1395,7 +1396,6 @@ mod tests {
         let (pack, _) = install_desktop_pack_from(&pair, &releases).unwrap();
         let error = install_chromium_from(&pair, &releases).unwrap_err();
         assert!(error.contains("RUSTY_CHROMIUM_MISSING"), "{error}");
-        assert!(error.contains("`rusty dev --output window`"), "{error}");
 
         let staged = base.join("stage/desktop-pack").join(CHROMIUM_DIRECTORY);
         fs::create_dir_all(&staged).unwrap();
