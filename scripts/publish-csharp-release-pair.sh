@@ -168,9 +168,19 @@ jq -n \
     [[ -z "$info" ]] || { printf '\n'; cat "$info/release-notes.md"; }
 } > "$work/notes.md"
 
+# GitHub refuses a workflow's token a release on a commit whose workflow files
+# no branch head has. Exit 3 names that refusal of the release itself; every
+# other failure, an asset upload's included, exits as it did.
 gh release create "$tag" "${assets[@]}" \
     --draft --latest=false --target "$revision" --title "C# SDK/runtime $version" \
-    --notes-file "$work/notes.md"
+    --notes-file "$work/notes.md" 2> "$work/create.err" || {
+    status=$?
+    cat "$work/create.err" >&2
+    if grep -qF "HTTP 403: Resource not accessible by integration (https://api.github.com/repos/$repo/releases)" "$work/create.err"; then
+        exit 3
+    fi
+    exit "$status"
+}
 
 # Latest moves forward only: a late publication of an older revision stays
 # available by tag without replacing a newer Latest pair.
