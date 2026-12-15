@@ -1,9 +1,15 @@
 name: pair
 
-# Build, exercise and publish the matched Linux-x64 C# SDK/runtime pair for
-# each main revision that changes what the pair contains. The consumer check
-# and the publication use the same archive. Documentation-only changes do not
-# produce a pair.
+# Build, exercise and publish the matched C# SDK/runtime pair for each main
+# revision that changes what the pair contains: linux-x64 on GitHub's runner,
+# then win-x64 with DLSS on den-win11's self-hosted runner, reusing the Linux
+# pair's SDK package. The `pair` job publishes both targets at once, or nothing
+# when either build fails. The consumer check and the publication use the same
+# archives. Documentation-only changes do not produce a pair.
+#
+# The repository is public: only a push to main and a manual dispatch (which
+# needs write access) reach the self-hosted runner, never a pull request. A
+# dispatch from another branch builds both targets and publishes nothing.
 on:
   push:
     branches: [main]
@@ -21,6 +27,7 @@ on:
       - 'scripts/*-csharp-release-pair.sh'
       - 'scripts/build-csharp-release-info.sh'
       - 'scripts/build-desktop-runtime-pack-archive.sh'
+      - 'scripts/build-windows-pair.sh'
       - 'scripts/fixtures/**'
       - 'scripts/pair-platform.sh'
       - 'scripts/third-party-notices.py'
@@ -38,11 +45,12 @@ permissions:
   contents: write
 
 jobs:
-  pair:
-    if: github.ref == 'refs/heads/main'
+  pair-linux:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      skip: ${{ steps.published.outputs.skip }}
     steps:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
@@ -188,6 +196,135 @@ jobs:
           ./scripts/build-csharp-release-info.sh --pair "$RUNNER_TEMP"/pair/*.tar.gz \
             --output "$RUNNER_TEMP/release-info" "${previous[@]}"
 
-      - name: Publish the exercised pair
+      # The Windows pair reuses this pair's SDK package.
+      - name: Extract the SDK feed for the Windows pair
         if: steps.published.outputs.skip != 'true'
-        run: ./scripts/publish-csharp-release-pair.sh "$RUNNER_TEMP"/pair/*.tar.gz "$RUNNER_TEMP/release-info" --desktop "$RUNNER_TEMP"/desktop/*.tar.xz
+        run: tar -xzf "$RUNNER_TEMP"/pair/*.tar.gz -C "$RUNNER_TEMP" --wildcards --strip-components=1 '*/sdk-feed'
+
+      - name: Keep the SDK feed for the Windows pair
+        if: steps.published.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-feed
+          path: ${{ runner.temp }}/sdk-feed
+          retention-days: 1
+
+      - name: Keep the Linux pair for publication
+        if: steps.published.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pair-linux-x64
+          path: |
+            ${{ runner.temp }}/pair/*.tar.gz*
+            ${{ runner.temp }}/desktop/*.tar.xz*
+            ${{ runner.temp }}/release-info
+          compression-level: 0
+          retention-days: 1
+
+  # den-win11 (crew-services docs/playtest-windows.md) keeps its Cargo target
+  # and Chromium distribution in C:/ci between runs, and holds the DLSS SDK,
+  # which is not redistributable and never leaves the machine.
+  pair-windows:
+    needs: pair-linux
+    if: needs.pair-linux.outputs.skip != 'true'
+    runs-on: [self-hosted, windows, den-win11]
+    env:
+      CARGO_TARGET_DIR: C:/ci/target
+      CEF_PATH: C:/ci/cef
+      # MSBuild reuse nodes and the Nx daemon would outlive the job.
+      MSBUILDDISABLENODEREUSE: '1'
+      NX_DAEMON: 'false'
+    steps:
+      - name: Check out Rusty Engine
+        uses: actions/checkout@v4
+
+      - name: Fetch the Linux pair's SDK feed
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-feed
+          path: ${{ runner.temp }}/sdk-feed
+
+      # C: is the shared box's only disk, and a full disk stalls sshd and
+      # every session there. The warm target goes when free space runs low,
+      # and the build does not start without room for a cold one.
+      - name: Keep room on den-win11
+        shell: powershell
+        run: |
+          $free = (Get-PSDrive C).Free / 1GB
+          if ($free -lt 60 -and (Test-Path $env:CARGO_TARGET_DIR)) {
+            "C: has {0:N0} GB free; removing the warm target $env:CARGO_TARGET_DIR" -f $free
+            cmd /c rd /s /q $env:CARGO_TARGET_DIR
+            $free = (Get-PSDrive C).Free / 1GB
+          }
+          "C: has {0:N0} GB free" -f $free
+          if ($free -lt 40) { throw "den-win11 needs 40 GB free on C: for a cold pair build" }
+
+      - name: Find the MSVC build tools
+        shell: powershell
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          "VS_INSTALL=$vs" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      # Git Bash inside vcvars64's environment, as the pair scripts expect.
+      - name: Build the win-x64 pair and desktop pack
+        shell: cmd
+        run: |
+          call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+          "%ProgramFiles%\Git\bin\bash.exe" scripts/build-windows-pair.sh --sdk-feed "%RUNNER_TEMP%\sdk-feed" --output "%RUNNER_TEMP%\windows" --dlss C:/Users/agent/sdk/nvidia-dlss-310.9.1
+
+      - name: Keep the win-x64 pair for publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: pair-win-x64
+          path: |
+            ${{ runner.temp }}/windows/pair/*.tar.gz*
+            ${{ runner.temp }}/windows/desktop/*.tar.xz*
+          compression-level: 0
+          retention-days: 1
+
+  # The check reviews gate on. It fails when either build failed, so a Windows
+  # break fails `pair` on the commit that caused it, and publishes only on main.
+  pair:
+    needs: [pair-linux, pair-windows]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require both targets
+        id: builds
+        env:
+          LINUX: ${{ needs.pair-linux.result }}
+          SKIP: ${{ needs.pair-linux.outputs.skip }}
+          WINDOWS: ${{ needs.pair-windows.result }}
+        run: |
+          echo "pair-linux: $LINUX, pair-windows: $WINDOWS"
+          if [[ $LINUX == success && $SKIP == true ]]; then
+            echo "this revision's pair is already published"
+          elif [[ $LINUX != success || $WINDOWS != success ]]; then
+            echo "a target failed to build; nothing is published" >&2
+            exit 1
+          elif [[ $GITHUB_REF != refs/heads/main ]]; then
+            echo "$GITHUB_REF is not main; both targets built and nothing is published"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out Rusty Engine
+        if: steps.builds.outputs.publish == 'true'
+        uses: actions/checkout@v4
+
+      - name: Fetch both targets
+        if: steps.builds.outputs.publish == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pair-*
+          path: ${{ runner.temp }}/targets
+
+      - name: Publish the exercised pair
+        if: steps.builds.outputs.publish == 'true'
+        run: |
+          linux="$RUNNER_TEMP/targets/pair-linux-x64"
+          windows="$RUNNER_TEMP/targets/pair-win-x64"
+          ./scripts/publish-csharp-release-pair.sh "$linux"/pair/*.tar.gz "$linux/release-info" \
+            --desktop "$linux"/desktop/*.tar.xz --win-x64 "$windows"/pair/*.tar.gz "$windows"/desktop/*.tar.xz

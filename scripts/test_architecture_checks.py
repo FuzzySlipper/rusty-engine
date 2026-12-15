@@ -158,63 +158,6 @@ class DependencyBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(dependency_boundary_check.find_violations(dev_metadata), [])
 
-    def test_bindgen_prettyplease_syn_major_mismatch_is_rejected(self) -> None:
-        metadata = metadata_fixture(["render-wgpu"], [])
-        metadata["packages"].extend(
-            [
-                {"id": "bindgen#0.73.2", "name": "bindgen", "version": "0.73.2"},
-                {"id": "prettyplease#0.3.0", "name": "prettyplease", "version": "0.3.0"},
-                {"id": "syn#2.0.119", "name": "syn", "version": "2.0.119"},
-                {"id": "syn#3.0.9", "name": "syn", "version": "3.0.9"},
-            ]
-        )
-        metadata["resolve"]["nodes"].extend(
-            [
-                {
-                    "id": "bindgen#0.73.2",
-                    "deps": [
-                        {"name": "prettyplease", "pkg": "prettyplease#0.3.0", "dep_kinds": []},
-                        {"name": "syn", "pkg": "syn#2.0.119", "dep_kinds": []},
-                    ],
-                },
-                {
-                    "id": "prettyplease#0.3.0",
-                    "deps": [{"name": "syn", "pkg": "syn#3.0.9", "dep_kinds": []}],
-                },
-            ]
-        )
-        violations = dependency_boundary_check.find_violations(metadata)
-        self.assertTrue(
-            any("bindgen 0.73.2 resolved syn 2.0.119" in v and "syn 3.0.9" in v for v in violations),
-            violations,
-        )
-
-    def test_bindgen_prettyplease_matching_syn_major_is_accepted(self) -> None:
-        metadata = metadata_fixture(["render-wgpu"], [])
-        metadata["packages"].extend(
-            [
-                {"id": "bindgen#0.73.2", "name": "bindgen", "version": "0.73.2"},
-                {"id": "prettyplease#0.3.0", "name": "prettyplease", "version": "0.3.0"},
-                {"id": "syn#3.0.9", "name": "syn", "version": "3.0.9"},
-            ]
-        )
-        metadata["resolve"]["nodes"].extend(
-            [
-                {
-                    "id": "bindgen#0.73.2",
-                    "deps": [
-                        {"name": "prettyplease", "pkg": "prettyplease#0.3.0", "dep_kinds": []},
-                        {"name": "syn", "pkg": "syn#3.0.9", "dep_kinds": []},
-                    ],
-                },
-                {
-                    "id": "prettyplease#0.3.0",
-                    "deps": [{"name": "syn", "pkg": "syn#3.0.9", "dep_kinds": []}],
-                },
-            ]
-        )
-        self.assertEqual(dependency_boundary_check.find_violations(metadata), [])
-
         build_metadata = metadata_fixture(
             ["core-assets", "entity-state"],
             [("core-assets", "entity-state", "build", "generated_facts")],

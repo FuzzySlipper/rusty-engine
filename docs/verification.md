@@ -14,7 +14,7 @@ gate a review. Pair publications run one at a time.
 | C# | Binding generation, a disposable packaged SDK consumer exercised through the Rust CoreCLR host, fixture compilation, and all eight managed example programs' assertions |
 | Browser | Browser shell and live-debug bundle build, closed-bundle check, compiled unit tests, performance result tooling tests |
 | Docs | Local links and CI owner routing for each push/pull-request event |
-| Pair | On `main`: build, exercise with a packaged consumer, and publish the matched SDK/runtime pair and desktop runtime pack |
+| Pair | On `main`: build the linux-x64 pair and desktop runtime pack and exercise them with a packaged consumer, build the win-x64 pair (with DLSS) and desktop pack on den-win11's self-hosted runner and check them with the pair's verifier, then publish both targets; either failing fails `pair` and publishes nothing ([Windows](csharp-distribution.md#windows)) |
 
 Run the corresponding `scripts/verify.sh`, `scripts/verify-csharp.sh`,
 `pnpm --dir render run verify` (the browser shell and live-debug panel), or
@@ -60,8 +60,9 @@ The headless lanes can run on a den build worker at a commit instead of on
 den-agents: `den-tool build run --repo rusty-engine --lane LANE --ref SHA`
 (lanes `verify`, `verify-csharp`, `shader-matrix` and `pair`; den-services'
 resource operations guide covers `--host` and the workers). The `pair` lane runs
-`scripts/build-and-test-csharp-release-pair.sh`, as the pair workflow does, and
-only proves the pair: publication stays with the workflow. The GPU lane, window
+`scripts/build-and-test-csharp-release-pair.sh`, as the pair workflow's Linux
+job does, and only proves the Linux pair: Windows and publication stay with
+the workflow. The GPU lane, window
 tests, `rusty dev` playtests and performance rides stay on their own hosts.
 
 ## GPU verification

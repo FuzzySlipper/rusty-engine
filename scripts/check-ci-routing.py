@@ -41,6 +41,12 @@ def load_workflow(root: Path, name: str) -> dict[str, list[str]]:
         fail(f"{name} is not valid workflow YAML: {error}")
     if not isinstance(document, dict) or not isinstance(document.get("on"), dict):
         fail(f"{name} has no workflow event map")
+    # The repository is public: a pull request, from a fork too, must never
+    # reach a self-hosted runner (den-win11 runs the pair's Windows build).
+    if any(event.startswith("pull_request") for event in document["on"]):
+        for job_name, job in (document.get("jobs") or {}).items():
+            if "self-hosted" in str(job.get("runs-on", "")):
+                fail(f"{name} runs {job_name} on a self-hosted runner and has a pull request trigger")
 
     # BaseLoader keeps the Actions key `on` as a string instead of YAML 1.1's
     # boolean. Other YAML formatting is handled by the parser.
@@ -188,6 +194,7 @@ def main() -> None:
         "scripts/inventory-validation.py",
         "scripts/build-runtime-pack.sh",
         "scripts/test-csharp-release-pair.sh",
+        "scripts/build-windows-pair.sh",
     ):
         require_routes(event_paths, "push", path, {"pair"})
     require_routes(event_paths, "push", ".github/workflows/pair.yml", {"pair", "docs"})

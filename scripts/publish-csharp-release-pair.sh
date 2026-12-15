@@ -11,10 +11,14 @@ set -euo pipefail
 # Assets go to a draft first; one edit then publishes the release and moves
 # Latest, so a failed upload never changes what is discoverable. The optional
 # release-information directory comes from build-csharp-release-info.sh; the
-# optional desktop pack from build-desktop-runtime-pack-archive.sh.
+# optional desktop pack from build-desktop-runtime-pack-archive.sh. --win-x64
+# adds the same revision's win-x64 pair and desktop pack, built on the Windows
+# pair runner (build-windows-pair.sh), as `targets."win-x64"`.
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-usage="usage: scripts/publish-csharp-release-pair.sh <pair.tar.gz> [<release-info-directory>] [--desktop <desktop-pack.tar.xz>]"
+usage="usage: scripts/publish-csharp-release-pair.sh <pair.tar.gz> [<release-info-directory>] [--desktop <desktop-pack.tar.xz>] [--win-x64 <pair.tar.gz> <desktop-pack.tar.xz>]"
 desktop=""
+win_pair=""
+win_desktop=""
 positional=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -23,6 +27,12 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 ]] || { echo "$usage" >&2; exit 2; }
             desktop=$(realpath -- "$2")
             shift 2
+            ;;
+        --win-x64)
+            [[ $# -ge 3 ]] || { echo "$usage" >&2; exit 2; }
+            win_pair=$(realpath -- "$2")
+            win_desktop=$(realpath -- "$3")
+            shift 3
             ;;
         *) positional+=("$1"); shift ;;
     esac
@@ -77,6 +87,24 @@ if [[ -n "$desktop" ]]; then
         --arg url "https://github.com/$repo/releases/download/$tag/$desktop_name" \
         '{name: $name, sha256: $sha256, bytes: $bytes, url: $url}')
 fi
+# One asset's pair-release.json entry; its .sha256 beside it names the digest.
+asset() {
+    jq -n --arg name "$(basename -- "$1")" --arg sha256 "$(awk 'NF { print $1; exit }' "$1.sha256")" \
+        --argjson bytes "$(wc -c < "$1" | tr -d '[:space:]')" \
+        --arg url "https://github.com/$repo/releases/download/$tag/$(basename -- "$1")" \
+        '{name: $name, sha256: $sha256, bytes: $bytes, url: $url}'
+}
+targets=null
+if [[ -n "$win_pair" ]]; then
+    [[ "$(basename -- "$win_pair")" == "rusty-engine-csharp-pair-$version-win-x64.tar.gz" &&
+        "$(basename -- "$win_desktop")" == "rusty-engine-desktop-pack-$version-win-x64.tar.xz" ]] || {
+        echo "the win-x64 archives $(basename -- "$win_pair") and $(basename -- "$win_desktop") are not this pair's ($version)" >&2
+        exit 1
+    }
+    assets+=("$win_pair" "$win_pair.sha256" "$win_desktop" "$win_desktop.sha256")
+    targets=$(jq -n --argjson archive "$(asset "$win_pair")" --argjson desktop "$(asset "$win_desktop")" \
+        '{"win-x64": {archive: $archive, desktopPack: $desktop}}')
+fi
 release_info=null
 if [[ -n "$info" ]]; then
     download="https://github.com/$repo/releases/download/$tag"
@@ -99,7 +127,7 @@ jq -n \
     --argjson bytes "$(wc -c < "$archive" | tr -d '[:space:]')" \
     --arg url "https://github.com/$repo/releases/download/$tag/$archive_name" \
     --arg run "$run_url" --argjson manifest "$manifest" --argjson info "$release_info" \
-    --argjson desktop "$desktop_pack" '{
+    --argjson desktop "$desktop_pack" --argjson targets "$targets" '{
         artifact: "rusty.engine.csharp-pair-release",
         schemaVersion: 1,
         target: $manifest.target,
@@ -112,9 +140,10 @@ jq -n \
         desktopPack: $desktop,
         publishedBy: (if $run == "" then null else $run end),
         releaseInfo: $info
-    }' > "$work/pair-release.json"
+    } + (if $targets == null then {} else {targets: $targets} end)' > "$work/pair-release.json"
 {
     printf 'Verified Linux-x64 Rusty.Engine C# SDK/runtime pair for %s.\n\nThe SDK feed and runtime pack were built together, exercised by a packaged consumer, and published as these same bytes.\n' "$revision"
+    [[ -z "$win_pair" ]] || printf '\nThe win-x64 pair holds the same SDK package and a runtime pack built at the same revision, checked by its bundled verifier on Windows.\n'
     [[ -z "$info" ]] || { printf '\n'; cat "$info/release-notes.md"; }
 } > "$work/notes.md"
 

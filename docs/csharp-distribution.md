@@ -148,26 +148,26 @@ install`, `update`, `status` and `dev` use these archives. The win-x64 pair
 holds the same SDK package as the Linux one and a runtime pack built at the
 same source revision.
 
-- **Where they are built:** on the Windows playtest machine over SSH, not in
-  CI. CI publishes the Linux pair; nothing waits on Windows.
-  `scripts/publish-windows-pair-packs.sh --host <ssh-host> --checkout <path>`
-  then builds and uploads the Windows archives for the Latest pair (or
-  `--version`), and adds `targets."win-x64"` to its `pair-release.json`.
-  A timer on den-agents runs it with `--if-missing` every 30 minutes, so each
-  new Latest pair gains Windows archives without anyone asking (crew-services
-  `docs/playtest-windows.md`). A pair that is never Latest, because a newer
-  one followed within the interval, gets them only by `--version`.
+- **Where they are built:** in the pair workflow. After the Linux pair
+  builds, the `pair-windows` job builds the win-x64 pair from its SDK package
+  (`scripts/build-windows-pair.sh`) on den-win11, a self-hosted Actions
+  runner (crew-services `docs/playtest-windows.md`), and checks it with the
+  pair's bundled verifier. The `pair` job then publishes both targets at
+  once. A pair is published only when both build, so a Windows break fails
+  `pair` on the commit that caused it, and publication waits while den-win11
+  is offline. Only a push to `main` and a manual dispatch reach the runner,
+  never a pull request; a dispatch from another branch builds both targets
+  and publishes nothing.
 - **Which pairs:** a pair whose `pair-release.json` has no
   `targets."win-x64"` has no Windows archives.
-- **Running the build there:** the machine needs the MSVC build tools, Git Bash,
-  Rust, .NET, Node and pnpm, cmake and ninja (crew-services
-  `docs/playtest-windows.md` sets one up).
+- **Running the build there:** the runner needs the MSVC build tools, Git
+  Bash, Rust, .NET, Node and pnpm, cmake and ninja, and Python 3.
 - **DLSS:** with `--dlss <C:/path>`, the win-x64 runtime and desktop packs are
   built with NVIDIA DLSS from the DLSS SDK at that path on the build machine
-  ([DLSS](lighting-and-sky.md#dlss)); the timer passes den-win11's. The SDK
-  is not redistributable and never leaves that machine: the packs carry only
-  NVIDIA's signed library and its licence text. Linux pairs, built in CI,
-  have no DLSS.
+  ([DLSS](lighting-and-sky.md#dlss)); the pair workflow passes den-win11's.
+  The SDK is not redistributable and never leaves that machine: the packs
+  carry only NVIDIA's signed library and its licence text. Linux pairs have
+  no DLSS.
 
 Latest only makes an update available. A product keeps its explicit pin until
 someone runs `rusty update`. To use another copy of this releases layout,
