@@ -254,13 +254,13 @@ if ((DESKTOP)); then
     # Servo draws with ANGLE (GLES over D3D11), built with it; the host loads
     # its two DLLs from beside itself.
     for dll in libEGL.dll libGLESv2.dll; do
-      built=$(find "$release/build" -path '*mozangle-*' -name "$dll" -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)
+      built=$(find "$release/build" -path '*/mozangle/*' -name "$dll" -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)
       [[ -n $built ]] || { echo "ANGLE's $dll was not built" >&2; exit 1; }
       install -m 755 "$built" "$STAGE/bin/$dll"
     done
     # With Servo the host links nethost dynamically (its static library's C
     # runtime clashes with SpiderMonkey's).
-    nethost=$(find "$release/build" -path '*nethost-sys-*' -name nethost.dll -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)
+    nethost=$(find "$release/build" -path '*/nethost-sys/*' -name nethost.dll -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)
     [[ -n $nethost ]] || { echo "nethost.dll was not downloaded" >&2; exit 1; }
     install -m 755 "$nethost" "$STAGE/bin/nethost.dll"
     angle=$(jq -r '.packages[] | select(.name == "mozangle") | .manifest_path' <<<"$metadata" | head -n 1 | tr -d '\r')
