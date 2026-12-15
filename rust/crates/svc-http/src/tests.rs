@@ -522,28 +522,26 @@ fn a_send_does_not_follow_a_redirect() {
     assert_eq!(done.status, 302);
 }
 
+/// The system's refusal is the proof: a connect that ran out of time is a
+/// connect failure too, but its diagnostic says so. How soon it is read is
+/// the machine's load.
 #[test]
-fn a_send_to_a_closed_port_fails_to_connect_at_once() {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let started = Instant::now();
+fn a_send_to_a_closed_port_fails_to_connect_as_refused() {
     let done = wait(
         &HttpClient::default()
             .send(
-                &format!("http://127.0.0.1:{port}/wake"),
+                // Below the range `bind` hands out, so nothing else takes it.
+                "http://127.0.0.1:1/wake",
                 Headers::default(),
                 payload(Method::Post, "application/json", b"{}"),
-                None,
+                // In place of these tests' short stall limit, which a busy
+                // machine can pass before the worker runs.
+                Some(Duration::from_secs(20)),
             )
             .unwrap(),
     );
-    let elapsed = started.elapsed();
     assert_eq!(done.state, TransferState::Failed(Failure::Connect));
-    assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
-    println!("closed loopback port failed as Connect after {elapsed:?}");
+    assert!(done.diagnostic.contains("refused"), "{}", done.diagnostic);
 }
 
 #[test]

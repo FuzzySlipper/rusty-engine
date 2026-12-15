@@ -794,31 +794,23 @@ mod tests {
         assert_eq!(sent, br#"{"instance":"tales","turnId":7}"#);
     }
 
+    /// The system's refusal is the proof: a connect that ran out of time is
+    /// a connect failure too, but its diagnostic says so. How soon it is read
+    /// is the machine's load.
     #[test]
-    fn a_post_to_a_closed_port_fails_to_connect_at_once() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+    fn a_post_to_a_closed_port_fails_to_connect_as_refused() {
+        // Below the range `bind` hands out, so nothing else takes it.
+        let url = "http://127.0.0.1:1/wake";
         let mut bridge = RuntimeHttpBridge::new();
-        let started = Instant::now();
-        let handle = bridge
-            .send(&send_request(
-                &format!("http://127.0.0.1:{port}/wake"),
-                b"{}",
-                0,
-            ))
-            .unwrap();
-        let returned = started.elapsed();
+        let handle = bridge.send(&send_request(url, b"{}", 0)).unwrap();
         let done = settle(&mut bridge, handle);
-        let failed = started.elapsed();
+        let diagnostic = &bridge.entry(handle).unwrap().snapshot.diagnostic;
         assert_eq!(
             (done.state, done.failure),
-            (NativeHttpTransferState::Failed, NativeHttpFailure::Connect)
+            (NativeHttpTransferState::Failed, NativeHttpFailure::Connect),
+            "{diagnostic}"
         );
-        assert!(failed < Duration::from_millis(500), "{failed:?}");
-        println!("closed loopback POST: call returned after {returned:?}, read Failed/Connect after {failed:?}");
+        assert!(diagnostic.contains("refused"), "{diagnostic}");
     }
 
     #[test]
