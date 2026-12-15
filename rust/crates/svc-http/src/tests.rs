@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, ErrorKind},
     net::{TcpListener, TcpStream},
 };
 
@@ -527,11 +527,15 @@ fn a_send_does_not_follow_a_redirect() {
 /// the machine's load.
 #[test]
 fn a_send_to_a_closed_port_fails_to_connect_as_refused() {
+    // Below the range `bind` hands out, so nothing else takes it.
+    let address = "127.0.0.1:1";
+    // In the system's own words, which follow its language.
+    let refusal = TcpStream::connect(address).unwrap_err();
+    assert_eq!(refusal.kind(), ErrorKind::ConnectionRefused);
     let done = wait(
         &HttpClient::default()
             .send(
-                // Below the range `bind` hands out, so nothing else takes it.
-                "http://127.0.0.1:1/wake",
+                &format!("http://{address}/wake"),
                 Headers::default(),
                 payload(Method::Post, "application/json", b"{}"),
                 // In place of these tests' short stall limit, which a busy
@@ -541,7 +545,11 @@ fn a_send_to_a_closed_port_fails_to_connect_as_refused() {
             .unwrap(),
     );
     assert_eq!(done.state, TransferState::Failed(Failure::Connect));
-    assert!(done.diagnostic.contains("refused"), "{}", done.diagnostic);
+    assert!(
+        done.diagnostic.contains(&refusal.to_string()),
+        "{}",
+        done.diagnostic
+    );
 }
 
 #[test]

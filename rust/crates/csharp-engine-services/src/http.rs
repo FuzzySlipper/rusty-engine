@@ -548,8 +548,8 @@ mod tests {
     use super::*;
     use crate::operation_diagnostics::{empty_receipt, receipt_codes};
     use std::{
-        io::{BufRead, BufReader, Write},
-        net::TcpListener,
+        io::{BufRead, BufReader, ErrorKind, Write},
+        net::{TcpListener, TcpStream},
         time::{Duration, Instant},
     };
 
@@ -800,9 +800,13 @@ mod tests {
     #[test]
     fn a_post_to_a_closed_port_fails_to_connect_as_refused() {
         // Below the range `bind` hands out, so nothing else takes it.
-        let url = "http://127.0.0.1:1/wake";
+        let address = "127.0.0.1:1";
+        // In the system's own words, which follow its language.
+        let refusal = TcpStream::connect(address).unwrap_err();
+        assert_eq!(refusal.kind(), ErrorKind::ConnectionRefused);
+        let url = format!("http://{address}/wake");
         let mut bridge = RuntimeHttpBridge::new();
-        let handle = bridge.send(&send_request(url, b"{}", 0)).unwrap();
+        let handle = bridge.send(&send_request(&url, b"{}", 0)).unwrap();
         let done = settle(&mut bridge, handle);
         let diagnostic = &bridge.entry(handle).unwrap().snapshot.diagnostic;
         assert_eq!(
@@ -810,7 +814,7 @@ mod tests {
             (NativeHttpTransferState::Failed, NativeHttpFailure::Connect),
             "{diagnostic}"
         );
-        assert!(diagnostic.contains("refused"), "{diagnostic}");
+        assert!(diagnostic.contains(&refusal.to_string()), "{diagnostic}");
     }
 
     #[test]
