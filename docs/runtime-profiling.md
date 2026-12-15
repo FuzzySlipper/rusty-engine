@@ -74,13 +74,14 @@ Runtime packs build Rust with release optimization and `line-tables-only`
 debug information. A published pair and its desktop pack ship without it, so
 perf, gdb and Rust backtraces show their native frames without names. Each
 release has it in an optional archive per target,
-`rusty-engine-symbols-<version>-<target>.tar.xz`, which unpacks over the
-installed pair:
+`rusty-engine-symbols-<version>-<target>.tar.xz`, whose `runtime-pack/` and
+`desktop-pack/` unpack over the installed pair's. Take `runtime-pack/` for the
+pair `rusty install` installed:
 
 ```bash
 version=0.1.0-dev.abc123def456
-curl -fL https://github.com/FuzzySlipper/rusty-engine/releases/download/csharp-sdk-v$version/rusty-engine-symbols-$version-linux-x64.tar.xz |
-  tar -xJ -C ~/.cache/rusty-engine/pairs/$version
+curl -fLO https://github.com/FuzzySlipper/rusty-engine/releases/download/csharp-sdk-v$version/rusty-engine-symbols-$version-linux-x64.tar.xz
+tar -xJf rusty-engine-symbols-$version-linux-x64.tar.xz -C ~/.cache/rusty-engine/pairs/$version runtime-pack
 ```
 
 On Windows, in PowerShell:
@@ -88,14 +89,14 @@ On Windows, in PowerShell:
 ```powershell
 $version = "0.1.0-dev.abc123def456"
 curl.exe -fLO https://github.com/FuzzySlipper/rusty-engine/releases/download/csharp-sdk-v$version/rusty-engine-symbols-$version-win-x64.tar.xz
-tar -xf rusty-engine-symbols-$version-win-x64.tar.xz -C $HOME\.cache\rusty-engine\pairs\$version
+tar -xf rusty-engine-symbols-$version-win-x64.tar.xz -C $HOME\.cache\rusty-engine\pairs\$version runtime-pack
 ```
 
-The archive holds `runtime-pack/`, and `desktop-pack/` for the host that
-window output runs. Run the product in a window once before unpacking, or name
-`runtime-pack` at the end of the `tar` command to take only that part:
-`rusty` installs the desktop pack only where no `desktop-pack` directory is.
-`pair-release.json` names the archives under `symbols` and
+Window output runs the desktop pack's host. Once the product has run in a
+window, so that the pair has its `desktop-pack`, run the same `tar` command
+without `runtime-pack` at the end to take both parts. Earlier than that it
+would make a `desktop-pack` directory that `rusty` cannot install the pack
+into. `pair-release.json` names the archives under `symbols` and
 `targets."win-x64".symbols`.
 
 On Linux the file/line mappings sit in `.debug/` beside the stripped binaries
