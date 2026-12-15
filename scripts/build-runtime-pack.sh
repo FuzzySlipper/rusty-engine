@@ -14,7 +14,7 @@ esac
 OUTPUT="$REPO_ROOT/target/runtime-pack/$TARGET"
 
 usage() {
-  echo "usage: scripts/build-runtime-pack.sh [--output <new-directory>] [--symbols <new-directory>] [--desktop] [--dlss <dlss-sdk>]" >&2
+  echo "usage: scripts/build-runtime-pack.sh [--output <new-directory>] [--symbols <new-directory>] [--desktop [--chromium <new-directory>]] [--dlss <dlss-sdk>]" >&2
 }
 
 timed() {
@@ -25,7 +25,7 @@ timed() {
 }
 
 # --desktop builds the host with the desktop shell and both of the window's
-# UI engines: Chromium, whose runtime ships in lib/cef, and Servo
+# UI engines: Chromium, whose runtime goes to lib/cef, and Servo
 # (renderer.windowUi = servo). CEF's build downloads Chromium into CEF_PATH
 # (default target/cef) and needs cmake and ninja; Servo's needs Python 3.
 DESKTOP=0
@@ -38,6 +38,10 @@ DLSS_SDK_DIR=
 # at the paths it has in a pack, instead of into the pack: a published pack
 # ships without it (docs/runtime-profiling.md).
 SYMBOLS=
+# --chromium writes Chromium's runtime to a directory of its own, at the path
+# it has in a pack, instead of into the desktop pack: a published one ships
+# without it, and `rusty` fetches it for a product that chose it.
+CHROMIUM=
 
 while (($#)); do
   case "$1" in
@@ -49,6 +53,11 @@ while (($#)); do
     --symbols)
       (($# >= 2)) || { usage; exit 2; }
       SYMBOLS="$2"
+      shift 2
+      ;;
+    --chromium)
+      (($# >= 2)) || { usage; exit 2; }
+      CHROMIUM="$2"
       shift 2
       ;;
     --desktop)
@@ -325,6 +334,11 @@ if [[ $TARGET == win-x64 ]]; then
   install -m 644 "$release/rusty_engine_test_host.pdb" "$STAGE/lib/rusty_engine_test_host.pdb"
 fi
 
+if [[ -n $CHROMIUM ]]; then
+  install -d "$CHROMIUM/lib"
+  mv -- "$STAGE/lib/cef" "$CHROMIUM/lib/cef"
+fi
+
 if [[ -n $SYMBOLS ]]; then
   while IFS= read -r path; do
     install -d "$SYMBOLS/$(dirname "$path")"
@@ -353,7 +367,7 @@ inventory_started=$SECONDS
 # Hash each staged file once in one process. The inventory is the same one
 # consumers already use; spawning sha256sum/awk/wc/tr per source file was a
 # substantial part of desktop staging.
-"${PYTHON3:-python3}" - "$STAGE" "$TARGET" "$REVISION" "$SOURCE_TIME" "$IDENTITY" > "$STAGE/runtime-manifest.json" <<'PY'
+"${PYTHON3:-python3}" - "$STAGE" "$TARGET" "$REVISION" "$SOURCE_TIME" "$IDENTITY" "$DESKTOP" > "$STAGE/runtime-manifest.json" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -373,6 +387,7 @@ for path in sorted(stage.rglob("*"), key=lambda path: path.relative_to(stage).as
 json.dump({"artifact": "rusty.product.runtime-pack", "schemaVersion": 1,
            "target": sys.argv[2], "sourceRevision": sys.argv[3],
            "sourceTime": int(sys.argv[4]), "runtime": json.loads(sys.argv[5]),
+           "desktop": sys.argv[6] == "1",
            "files": files}, sys.stdout, indent=2)
 sys.stdout.write("\n")
 PY

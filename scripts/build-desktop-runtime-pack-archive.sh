@@ -3,11 +3,16 @@ set -euo pipefail
 
 # Build the desktop runtime pack for this exact revision and archive it beside
 # the C# release pair: rusty-engine-desktop-pack-<version>-<target>.tar.xz and
-# its .sha256. It is the pair's runtime pack built with the desktop shell, both
-# UI engines (Chromium, with its runtime in lib/cef, and Servo) so its ABI
-# fingerprint equals the pair's; the default pack stays free of either.
-# Servo's build needs Python 3. `rusty dev` fetches it on the first
-# window-output run of a pinned product (#8860).
+# its .sha256. It is the pair's runtime pack built with the desktop shell and
+# both UI engines (Chromium and Servo), so its ABI fingerprint equals the
+# pair's; the default pack stays free of either. Servo's build needs Python 3.
+# `rusty dev` fetches it on the first window-output run of a pinned product
+# (#8860).
+#
+# Chromium's runtime goes to an archive of its own in the same directory,
+# rusty-engine-chromium-<version>-<target>.tar.xz, whose desktop-pack/lib/cef
+# is where an installed pair has it. `rusty` fetches it for a product whose
+# window UI is chromium.
 #
 # usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]
 #
@@ -68,21 +73,25 @@ mkdir -p "$(dirname "$output")"
 stage=$(mktemp -d "$(dirname "$output")/.desktop-pack.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
-"$script_dir/build-runtime-pack.sh" --desktop "${dlss[@]}" ${symbols:+--symbols "$symbols/desktop-pack"} --output "$stage/$name" >/dev/null
+"$script_dir/build-runtime-pack.sh" --desktop "${dlss[@]}" ${symbols:+--symbols "$symbols/desktop-pack"} \
+    --chromium "$stage/chromium/desktop-pack" --output "$stage/$name" >/dev/null
 manifest="$stage/$name/runtime-manifest.json"
-if [[ "$(jq -r '.sourceRevision' "$manifest")" != "$revision" ]] || [[ ! -f "$stage/$name/lib/cef/$libcef" ]]; then
-    echo "RUSTY_ENGINE_DESKTOP_PACK_BUILD: the desktop pack is not this revision's, or has no Chromium runtime" >&2
+if [[ "$(jq -r '.sourceRevision' "$manifest")" != "$revision" ]] || [[ ! -f "$stage/chromium/desktop-pack/lib/cef/$libcef" ]]; then
+    echo "RUSTY_ENGINE_DESKTOP_PACK_BUILD: the desktop pack is not this revision's, or Chromium's runtime is missing" >&2
     exit 1
 fi
 
 mkdir "$output"
 install -m 644 "$manifest" "$output/runtime-manifest.json"
 timestamp=$(git show -s --format=%ct HEAD)
-archive_started=$SECONDS
-tar --sort=name --mtime="@$timestamp" --owner=0 --group=0 --numeric-owner \
-    -C "$stage" -cf - "$name" | xz -T0 -1 > "$output/$name.tar.xz"
-printf 'desktop archive compression: %ss\n' "$((SECONDS - archive_started))" >&2
-digest_started=$SECONDS
-(cd "$output" && sha256sum "$name.tar.xz" > "$name.tar.xz.sha256")
-printf 'desktop archive digest: %ss\n' "$((SECONDS - digest_started))" >&2
+# archive <name.tar.xz> <directory> <entry>: the entry and its .sha256.
+archive() {
+    local started=$SECONDS
+    tar --sort=name --mtime="@$timestamp" --owner=0 --group=0 --numeric-owner \
+        -C "$2" -cf - "$3" | xz -T0 -1 > "$output/$1"
+    (cd "$output" && sha256sum "$1" > "$1.sha256")
+    printf '%s: %ss\n' "$1" "$((SECONDS - started))" >&2
+}
+archive "$name.tar.xz" "$stage" "$name"
+archive "rusty-engine-chromium-$version-$pair_target.tar.xz" "$stage/chromium" desktop-pack
 printf '%s\n' "$output/$name.tar.xz"

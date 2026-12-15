@@ -192,7 +192,12 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
     let mut staged = initial.directory;
     verify_staged_product(&staged)?;
     let window = window_output(&staged)?;
-    let runtime = window_runtime(runtime, &staged, pinned_selection)?;
+    let runtime = window_runtime(
+        runtime,
+        &staged,
+        pinned_selection,
+        options.window_ui.as_deref(),
+    )?;
     let idle_limit = idle_limit(&options, window);
     if let Some(session) = session {
         session.idle_limit(&idle_limit);
@@ -491,6 +496,18 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
                 }),
             );
             continue;
+        }
+        // An edit can choose Chromium; a host started later needs it there.
+        if window {
+            if let Err(error) =
+                chromium_for_window(&runtime.root, &next_staged, options.window_ui.as_deref())
+            {
+                diagnostic(
+                    "restage-failed",
+                    serde_json::json!({ "phase": "chromium", "error": error }),
+                );
+                continue;
+            }
         }
         let refreshed_snapshot = match FileSnapshot::capture(&refreshed_watches) {
             Ok(snapshot) => snapshot,
@@ -1942,9 +1959,11 @@ fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// The staged manifest's `renderer.output` is `window`: the runtime presents
-/// to a native window.
-fn window_output(staged: &Path) -> Result<bool, String> {
+/// `renderer.windowUi`'s name for Chromium; Servo, the default, is in every
+/// desktop pack.
+const CHROMIUM_UI: &str = "chromium";
+
+fn staged_manifest(staged: &Path) -> Result<Value, String> {
     let manifest = staged.join("product.json");
     let bytes = fs::read(&manifest).map_err(|error| {
         format!(
@@ -1952,13 +1971,18 @@ fn window_output(staged: &Path) -> Result<bool, String> {
             manifest.display()
         )
     })?;
-    let manifest: Value = serde_json::from_slice(&bytes).map_err(|error| {
+    serde_json::from_slice(&bytes).map_err(|error| {
         format!(
             "RUSTY_DEV_STAGE: `{}` is invalid JSON: {error}",
             manifest.display()
         )
-    })?;
-    Ok(manifest["renderer"]["output"] == "window")
+    })
+}
+
+/// The staged manifest's `renderer.output` is `window`: the runtime presents
+/// to a native window.
+fn window_output(staged: &Path) -> Result<bool, String> {
+    Ok(staged_manifest(staged)?["renderer"]["output"] == "window")
 }
 
 /// Whether `rusty dev` selects the pinned pair's pack itself: neither
@@ -1969,63 +1993,95 @@ fn pinned_selection(options: &DevOptions) -> bool {
     options.runtime.is_none() && options.engine_source.is_none()
 }
 
-/// Window output runs a desktop pack: the same host with the desktop shell
-/// and Chromium's runtime (`lib/cef`). The pinned pair's pack is swapped for
-/// the pair's desktop pack, installed on first use; an explicit runtime pack
-/// must already be one.
+/// Window output runs a desktop pack: the same host with the desktop shell,
+/// and Chromium's runtime when it draws the UI. The pinned pair's pack is
+/// swapped for the pair's desktop pack, installed on first use; an explicit
+/// runtime pack must already be one.
 fn window_runtime(
     runtime: RuntimePack,
     staged: &Path,
     pinned_selection: bool,
+    window_ui: Option<&str>,
 ) -> Result<RuntimePack, String> {
     if !window_output(staged)? {
         return Ok(runtime);
     }
-    let Some(pair) = desktop_pair_for(&runtime.root, pinned_selection)? else {
-        return Ok(runtime);
+    let desktop = match desktop_pair_for(&runtime.root, pinned_selection)? {
+        None => runtime,
+        Some(pair) => {
+            let (root, downloaded) = pair::install_desktop_pack(&pair)?;
+            diagnostic(
+                "desktop-pack",
+                serde_json::json!({ "runtimePack": root, "downloaded": downloaded }),
+            );
+            let desktop = RuntimePack::at(root);
+            desktop.verify()?;
+            desktop
+        }
     };
-    let (root, downloaded) = pair::install_desktop_pack(&pair)?;
-    diagnostic(
-        "desktop-pack",
-        serde_json::json!({ "runtimePack": root, "downloaded": downloaded }),
-    );
-    let desktop = RuntimePack::at(root);
-    desktop.verify()?;
+    chromium_for_window(&desktop.root, staged, window_ui)?;
     Ok(desktop)
 }
 
+/// Puts Chromium's runtime into the desktop pack at `root` when it draws the
+/// staged product's window UI and is not there yet. `window_ui` is
+/// --window-ui, which overrides the manifest.
+fn chromium_for_window(root: &Path, staged: &Path, window_ui: Option<&str>) -> Result<(), String> {
+    let manifest = staged_manifest(staged)?;
+    let window_ui = window_ui.or(manifest["renderer"]["windowUi"].as_str());
+    if window_ui != Some(CHROMIUM_UI) || root.join(pair::CHROMIUM_DIRECTORY).is_dir() {
+        return Ok(());
+    }
+    let pair = installed_pair_of(root, "desktop-pack").ok_or_else(|| {
+        format!(
+            "RUSTY_CHROMIUM_MISSING: the product's window UI is chromium, and the desktop pack `{}` has no {}. Build the pack with scripts/build-runtime-pack.sh --desktop, or omit --runtime to use the pinned pair's",
+            root.display(),
+            pair::CHROMIUM_DIRECTORY
+        )
+    })?;
+    let downloaded = pair::install_chromium(&pair)?;
+    diagnostic(
+        "chromium",
+        serde_json::json!({ "runtimePack": root, "downloaded": downloaded }),
+    );
+    Ok(())
+}
+
+/// The installed pair whose `name` directory (`runtime-pack`, `desktop-pack`)
+/// is `root`.
+fn installed_pair_of(root: &Path, name: &str) -> Option<pair::InstalledPair> {
+    let pair = root.parent()?;
+    (root.file_name() == Some(name.as_ref()) && pair.join("pair-manifest.json").is_file())
+        .then_some(pair::InstalledPair {
+            version: pair.file_name()?.to_str()?.to_owned(),
+            root: pair.to_owned(),
+        })
+}
+
 /// The pair whose desktop pack replaces `root` in window output, or `None`
-/// when `root` already is a desktop pack. Only the pinned pair's selection is
-/// swapped.
+/// when `root` already is a desktop pack, as its manifest says. Only the
+/// pinned pair's selection is swapped.
 fn desktop_pair_for(
     root: &Path,
     pinned_selection: bool,
 ) -> Result<Option<pair::InstalledPair>, String> {
-    if root.join("lib/cef").is_dir() {
+    let desktop = fs::read(root.join("runtime-manifest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|manifest| manifest["desktop"] == true);
+    if desktop {
         return Ok(None);
     }
-    let refused = || {
-        format!(
-            "RUSTY_DEV_WINDOW: window output needs a desktop runtime pack; `{}` has no lib/cef. Pass --runtime <desktop pack>, or omit --runtime to use the pinned pair's",
-            root.display()
-        )
-    };
-    if !pinned_selection {
-        return Err(refused());
-    }
-    root.parent()
-        .filter(|pair| {
-            root.file_name() == Some("runtime-pack".as_ref())
-                && pair.join("pair-manifest.json").is_file()
-        })
-        .and_then(|pair| {
-            Some(pair::InstalledPair {
-                version: pair.file_name()?.to_str()?.to_owned(),
-                root: pair.to_owned(),
-            })
-        })
+    pinned_selection
+        .then_some(root)
+        .and_then(|root| installed_pair_of(root, "runtime-pack"))
         .map(Some)
-        .ok_or_else(refused)
+        .ok_or_else(|| {
+            format!(
+                "RUSTY_DEV_WINDOW: window output needs a desktop runtime pack; the manifest of `{}` does not say it is one. Packs older than this `rusty` do not: run that pack's own bin/rusty, or pass a newer desktop pack. Omit --runtime to use the pinned pair's",
+                root.display()
+            )
+        })
 }
 
 /// Runs the pinned pair's own `rusty dev`, whose supervisor protocol and
@@ -2331,7 +2387,7 @@ fn release_pack(options: &BuildOptions, project: &Path, staged: &Path) -> Result
     } else {
         (runtime_beside_current_executable(project)?, false)
     };
-    let pack = window_runtime(RuntimePack::at(root), staged, pinned_selection)?;
+    let pack = window_runtime(RuntimePack::at(root), staged, pinned_selection, None)?;
     pack.verify()?;
     Ok(pack.root)
 }
@@ -2448,6 +2504,14 @@ fn status(options: &StatusOptions) -> Result<ExitCode, String> {
                     } else {
                         println!(
                             "desktop pack   not installed (fetched on the first window-output run)"
+                        );
+                    }
+                    let chromium = desktop.join(pair::CHROMIUM_DIRECTORY);
+                    if chromium.is_dir() {
+                        println!("chromium       {}", chromium.display());
+                    } else {
+                        println!(
+                            "chromium       not installed (fetched on the first window-output run of a product whose window UI is chromium)"
                         );
                     }
                     println!("sdk feed       {}", pair.sdk_feed().display());
@@ -4078,7 +4142,7 @@ mod tests {
         fs::create_dir_all(&loose).unwrap();
         assert!(desktop_pair_for(&loose, true).is_err(), "no pair beside it");
 
-        fs::create_dir_all(loose.join("lib/cef")).unwrap();
+        fs::write(loose.join("runtime-manifest.json"), r#"{"desktop":true}"#).unwrap();
         assert!(
             desktop_pair_for(&loose, false).unwrap().is_none(),
             "already a desktop pack"

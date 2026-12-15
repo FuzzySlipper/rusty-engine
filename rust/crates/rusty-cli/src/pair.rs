@@ -497,8 +497,8 @@ impl InstalledPair {
         self.root.join("sdk-feed")
     }
 
-    /// The pair's host built with the desktop shell and Chromium's runtime,
-    /// installed beside the pair on first use ([`install_desktop_pack`]).
+    /// The pair's host built with the desktop shell, installed beside the pair
+    /// on first use ([`install_desktop_pack`]).
     pub fn desktop_pack(&self) -> PathBuf {
         self.root.join("desktop-pack")
     }
@@ -567,6 +567,89 @@ fn desktop_archive_name(version: &str) -> String {
     format!("rusty-engine-desktop-pack-{version}-{TARGET}.tar.xz")
 }
 
+fn chromium_archive_name(version: &str) -> String {
+    format!("rusty-engine-chromium-{version}-{TARGET}.tar.xz")
+}
+
+/// Where a desktop pack holds Chromium's runtime, when a product chose it.
+pub const CHROMIUM_DIRECTORY: &str = "lib/cef";
+
+/// Puts Chromium's runtime into the pair's installed desktop pack, for a
+/// product whose window UI it draws, or reports it already there.
+pub fn install_chromium(pair: &InstalledPair) -> Result<bool, String> {
+    install_chromium_from(pair, &releases_base())
+}
+
+fn install_chromium_from(pair: &InstalledPair, releases: &str) -> Result<bool, String> {
+    let chromium = pair.desktop_pack().join(CHROMIUM_DIRECTORY);
+    if chromium.is_dir() {
+        return Ok(false);
+    }
+    let name = chromium_archive_name(&pair.version);
+    let url = format!("{releases}/download/csharp-sdk-v{}/{name}", pair.version);
+    let incoming = IncomingDirectory::create(&pair.root, "chromium")?;
+    eprintln!(
+        "rusty: downloading Chromium's runtime for Engine pair {}",
+        pair.version
+    );
+    let missing = |error: String| {
+        format!(
+            "RUSTY_CHROMIUM_MISSING: the product's window UI is chromium (RustyEngineProductWindowUi), and its runtime could not be fetched: {error}. Run `rusty dev --output window` again to fetch it"
+        )
+    };
+    let archive = download_archive(&url, &name, &incoming.path)
+        .map_err(&missing)?
+        .ok_or_else(|| missing(format!("pair {} has none at {url}", pair.version)))?;
+    extract_xz(&archive, &incoming.path).map_err(&missing)?;
+    // The archive holds the files where an installed pair has them.
+    let extracted = incoming.path.join("desktop-pack").join(CHROMIUM_DIRECTORY);
+    fs::create_dir_all(chromium.parent().expect("lib/cef has a parent"))
+        .and_then(|()| fs::rename(&extracted, &chromium))
+        .or_else(|error| {
+            // Another install of the same files finished first.
+            chromium.is_dir().then_some(()).ok_or_else(|| {
+                format!(
+                    "RUSTY_CACHE: could not move Chromium's runtime into `{}`: {error}",
+                    chromium.display()
+                )
+            })
+        })?;
+    Ok(true)
+}
+
+/// Downloads a release archive and its `.sha256` into `directory` and checks
+/// the one against the other, or reports that the release has no such archive.
+fn download_archive(url: &str, name: &str, directory: &Path) -> Result<Option<PathBuf>, String> {
+    let archive = directory.join(name);
+    if !http_get(
+        &format!("{url}.sha256"),
+        &directory.join(format!("{name}.sha256")),
+    )? || !http_get(url, &archive)?
+    {
+        return Ok(None);
+    }
+    verify_checksum(&archive, None)?;
+    Ok(Some(archive))
+}
+
+fn extract_xz(archive: &Path, directory: &Path) -> Result<(), String> {
+    let status = Command::new("tar")
+        .arg("-xJf")
+        .arg(archive)
+        .arg("-C")
+        .arg(directory)
+        .status()
+        .map_err(|error| format!("RUSTY_PREREQUISITE: could not run tar: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "tar could not extract `{}` ({status}); tar needs xz",
+            archive.file_name().unwrap_or_default().to_string_lossy()
+        ))
+    }
+}
+
 /// Installs the pair's desktop runtime pack for window mode, or reports the
 /// one already installed. It is published beside the pair, and its ABI must
 /// be the pair's own.
@@ -585,35 +668,19 @@ fn install_desktop_pack_from(
     let name = desktop_archive_name(&pair.version);
     let url = format!("{releases}/download/csharp-sdk-v{}/{name}", pair.version);
     let download = IncomingDirectory::create(&pair.root, "desktop-download")?;
-    let archive = download.path.join(&name);
     eprintln!(
         "rusty: downloading the desktop runtime pack for Engine pair {}",
         pair.version
     );
-    if !http_get(
-        &format!("{url}.sha256"),
-        &download.path.join(format!("{name}.sha256")),
-    )? || !http_get(&url, &archive)?
-    {
-        return Err(format!(
+    let archive = download_archive(&url, &name, &download.path)?.ok_or_else(|| {
+        format!(
             "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no desktop runtime pack at {url}. Pairs published before the desktop pack have none; move to a newer pair with `rusty update`.",
             pair.version
-        ));
-    }
-    verify_checksum(&archive, None)?;
+        )
+    })?;
     let incoming = IncomingDirectory::create(&pair.root, "desktop-extract")?;
-    let status = Command::new("tar")
-        .arg("-xJf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&incoming.path)
-        .status()
-        .map_err(|error| format!("RUSTY_PREREQUISITE: could not run tar: {error}"))?;
-    if !status.success() {
-        return Err(format!(
-            "RUSTY_DESKTOP_ARCHIVE: tar could not extract `{name}` ({status}); tar needs xz"
-        ));
-    }
+    extract_xz(&archive, &incoming.path)
+        .map_err(|error| format!("RUSTY_DESKTOP_ARCHIVE: {error}"))?;
     let extracted = incoming.path.join(name.trim_end_matches(".tar.xz"));
     let abi = |pack: &Path| -> Result<Value, String> {
         let path = pack.join("runtime-manifest.json");
@@ -1253,6 +1320,16 @@ mod tests {
         fs::remove_dir_all(base).unwrap();
     }
 
+    fn write_checksum(archive: &Path) {
+        let digest = format!("{:x}", Sha256::digest(fs::read(archive).unwrap()));
+        let name = archive.file_name().unwrap().to_str().unwrap();
+        fs::write(
+            archive.with_file_name(format!("{name}.sha256")),
+            format!("{digest}  {name}\n"),
+        )
+        .unwrap();
+    }
+
     /// A pair in a temporary cache, and a release directory beside it that
     /// publishes a desktop pack with the given ABI fingerprint.
     fn desktop_fixture(label: &str, pack_fingerprint: &str) -> (PathBuf, InstalledPair, String) {
@@ -1275,7 +1352,7 @@ mod tests {
         let name = desktop_archive_name(version);
         let stem = name.trim_end_matches(".tar.xz");
         let staged = base.join("stage").join(stem);
-        fs::create_dir_all(staged.join("lib/cef")).unwrap();
+        fs::create_dir_all(staged.join("bin")).unwrap();
         fs::write(
             staged.join("runtime-manifest.json"),
             manifest(pack_fingerprint),
@@ -1292,15 +1369,7 @@ mod tests {
             .status()
             .unwrap()
             .success());
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(fs::read(release.join(&name)).unwrap())
-        );
-        fs::write(
-            release.join(format!("{name}.sha256")),
-            format!("{digest}  {name}\n"),
-        )
-        .unwrap();
+        write_checksum(&release.join(&name));
         let releases = format!("file://{}", base.join("releases").display());
         (base, pair, releases)
     }
@@ -1311,12 +1380,53 @@ mod tests {
         let (pack, fetched) = install_desktop_pack_from(&pair, &releases).unwrap();
         assert!(fetched);
         assert_eq!(pack, pair.desktop_pack());
-        assert!(pack.join("lib/cef").is_dir());
+        assert!(!pack.join(CHROMIUM_DIRECTORY).exists());
         // The next window run uses it without downloading.
         assert_eq!(
             install_desktop_pack_from(&pair, &releases).unwrap(),
             (pack, false)
         );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn chromium_joins_an_installed_desktop_pack_once() {
+        let (base, pair, releases) = desktop_fixture("chromium", "aa");
+        let (pack, _) = install_desktop_pack_from(&pair, &releases).unwrap();
+        let error = install_chromium_from(&pair, &releases).unwrap_err();
+        assert!(error.contains("RUSTY_CHROMIUM_MISSING"), "{error}");
+        assert!(error.contains("`rusty dev --output window`"), "{error}");
+
+        let staged = base.join("stage/desktop-pack").join(CHROMIUM_DIRECTORY);
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("libcef.so"), b"cef").unwrap();
+        let archive = base.join(format!(
+            "releases/download/csharp-sdk-v{}/{}",
+            pair.version,
+            chromium_archive_name(&pair.version)
+        ));
+        assert!(Command::new("tar")
+            .arg("-cJf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(base.join("stage"))
+            .arg("desktop-pack")
+            .status()
+            .unwrap()
+            .success());
+        let checksum =
+            archive.with_file_name(format!("{}.sha256", chromium_archive_name(&pair.version)));
+        fs::write(&checksum, format!("{}  chromium\n", "0".repeat(64))).unwrap();
+        let error = install_chromium_from(&pair, &releases).unwrap_err();
+        assert!(error.contains("RUSTY_INSTALL_CHECKSUM"), "{error}");
+        assert!(!pack.join(CHROMIUM_DIRECTORY).exists());
+
+        write_checksum(&archive);
+        assert!(install_chromium_from(&pair, &releases).unwrap());
+        assert!(pack.join(CHROMIUM_DIRECTORY).join("libcef.so").is_file());
+        assert!(pack.join("runtime-manifest.json").is_file());
+        // The next run uses it without downloading.
+        assert!(!install_chromium_from(&pair, &releases).unwrap());
         fs::remove_dir_all(base).unwrap();
     }
 

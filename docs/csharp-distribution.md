@@ -6,8 +6,8 @@ pack, and a pairing manifest. Every pair has a version derived from one Engine
 commit, for example `0.1.0-dev.abc123def456`. The archive name, package
 version, SDK-generated ABI metadata, and runtime manifest all name that same
 revision. A published pair also carries a desktop runtime pack: the same host
-built with the desktop shell and both UI engines (Servo, and Chromium with its
-runtime), for window mode. Do not combine
+built with the desktop shell and both UI engines (Servo and Chromium), for
+window mode; Chromium's runtime is an optional archive beside it. Do not combine
 artifacts from different pairs or add compatibility negotiation.
 
 ## Use a pair from a product
@@ -94,7 +94,12 @@ rusty update
   When the staged manifest's `renderer.output` is `window`
   (`RustyEngineProductRenderOutput`, or `rusty dev --output window`), the
   first run downloads the pair's desktop pack into `pairs/<version>/desktop-pack` and checks its SHA-256 and
-  ABI identity.
+  ABI identity. When the product's window UI is Chromium
+  (`RustyEngineProductWindowUi`, or `--window-ui chromium`), that run also
+  downloads and checks [Chromium's runtime](desktop-shell.md#running); no other
+  product downloads it. `rusty build --release` fetches the same two.
+  `rusty install` and `rusty update` fetch neither, so run the product in a
+  window once before going offline.
 - `rusty update` is the only thing that moves the pin. It installs the target
   pair (the newest, or `--to <version>`), rewrites the pin, and lists the
   release notes between the old pin and the new one. Commit the changed
@@ -129,9 +134,10 @@ replace the entire pair with one unmodified matching release artifact.
 
 CI publishes every pair as GitHub release `csharp-sdk-v<version>` with the
 archive, the desktop pack
-(`rusty-engine-desktop-pack-<version>-linux-x64.tar.xz`), their checksums, and
+(`rusty-engine-desktop-pack-<version>-linux-x64.tar.xz`), Chromium's runtime
+(`rusty-engine-chromium-<version>-linux-x64.tar.xz`), their checksums, and
 a small `pair-release.json` that names the version, source revision, archive
-URL and SHA-256, ABI identity and `desktopPack`. The packs' debug information
+URL and SHA-256, ABI identity, `desktopPack` and `chromium`. The packs' debug information
 is in an optional archive, `symbols` there, that only profiling and native
 debugging need ([unpacking it](runtime-profiling.md#optimized-linux-native-capture)). The newest published pair is GitHub's Latest release, so these two URLs are stable:
 

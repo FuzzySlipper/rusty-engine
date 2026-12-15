@@ -238,19 +238,26 @@ rusty dev --project <product.csproj> --output window
 - **Fetching.** The first window run downloads the pinned pair's desktop
   runtime pack into the cache beside the pair (`desktop-pack/`). It is the
   pair's host built with both UI engines (the `desktop` and `servo`
-  features), plus Chromium's runtime.
+  features), without Chromium's runtime.
   - `rusty` checks the pack's checksum, and that its ABI is the pair's.
   - `rusty status` shows whether it is installed.
+  - Chromium's runtime is a download of its own, about 110 MB on Linux and
+    140 MB on Windows, which only a product whose window UI is `chromium`
+    fetches: once, into `desktop-pack/lib/cef`, on its first window run or
+    `rusty build --release`, with its checksum checked like the pack's. A
+    failed download stops the command with `RUSTY_CHROMIUM_MISSING`.
   - A pair published without a desktop pack fails the window run with
     `RUSTY_DESKTOP_NOT_PUBLISHED`; `rusty update` moves to a pair that has one.
 - **Publication.** The pair workflow builds the pack from the pair's revision
   (`scripts/build-desktop-runtime-pack-archive.sh`) and publishes
   `rusty-engine-desktop-pack-<version>-linux-x64.tar.xz` with the pair.
-  `pair-release.json` names it under `desktopPack`. The default
+  `pair-release.json` names it under `desktopPack`, and Chromium's runtime
+  (`rusty-engine-chromium-<version>-linux-x64.tar.xz`) under `chromium`. The default
   pack stays free of either engine. Its debug information is in
   the pair's [symbols archive](runtime-profiling.md#optimized-linux-native-capture).
 - **Contributors.** `scripts/build-runtime-pack.sh --desktop` builds a pack
-  with both UI engines from a checkout; pass it with `--runtime`.
+  with both UI engines and Chromium's runtime from a checkout; pass it with
+  `--runtime`. Its manifest's `desktop` says it opens windows.
   - Building needs `cmake`, `ninja` and, for Servo, Python 3 (`python`
     and `python3` on `PATH`; on Windows `PYTHON3` naming it as well).
   - On Windows it runs in Git Bash inside the MSVC developer environment

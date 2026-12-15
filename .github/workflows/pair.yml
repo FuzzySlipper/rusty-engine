@@ -341,7 +341,10 @@ jobs:
           windows="$RUNNER_TEMP/targets/pair-win-x64"
           status=0
           ./scripts/publish-csharp-release-pair.sh "$linux"/pair/*.tar.gz "$linux/release-info" \
-            --desktop "$linux"/desktop/*.tar.xz --win-x64 "$windows"/pair/*.tar.gz "$windows"/desktop/*.tar.xz \
+            --desktop "$linux"/desktop/rusty-engine-desktop-pack-*.tar.xz \
+            --win-x64 "$windows"/pair/*.tar.gz "$windows"/desktop/rusty-engine-desktop-pack-*.tar.xz \
+            --asset chromium "$linux"/desktop/rusty-engine-chromium-*.tar.xz \
+            --asset chromium "$windows"/desktop/rusty-engine-chromium-*.tar.xz \
             --asset symbols "$linux"/symbols/*.tar.xz --asset symbols "$windows"/symbols/*.tar.xz || status=$?
           # 3: GitHub refuses this token a release on a commit whose workflow
           # files no branch head has. When main's changed during the build, a

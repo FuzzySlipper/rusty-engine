@@ -10,7 +10,8 @@ set -euo pipefail
 # usage: scripts/build-windows-pair.sh --sdk-feed <dir> --output <new-dir> [--dlss <dlss-sdk>]
 #
 # Writes <output>/pair/rusty-engine-csharp-pair-<version>-win-x64.tar.gz and
-# <output>/desktop/rusty-engine-desktop-pack-<version>-win-x64.tar.xz and
+# <output>/desktop/rusty-engine-desktop-pack-<version>-win-x64.tar.xz,
+# <output>/desktop/rusty-engine-chromium-<version>-win-x64.tar.xz and
 # <output>/symbols/rusty-engine-symbols-<version>-win-x64.tar.xz, each with its
 # .sha256. Windows paths are accepted (C:\... or C:/...).
 
