@@ -14,13 +14,15 @@ set -euo pipefail
 # optional desktop pack from build-desktop-runtime-pack-archive.sh. --win-x64
 # adds the same revision's win-x64 pair and desktop pack, built on the Windows
 # pair runner (build-windows-pair.sh), as `targets."win-x64"`.
-# Each --symbols adds one of those builds' debug information archives.
+# Each --asset adds one optional archive that installs over the pair, such as
+# `--asset symbols <rusty-engine-symbols-....tar.xz>`. pair-release.json names
+# it under that name beside the desktopPack of the target its file name ends in.
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-usage="usage: scripts/publish-csharp-release-pair.sh <pair.tar.gz> [<release-info-directory>] [--desktop <desktop-pack.tar.xz>] [--win-x64 <pair.tar.gz> <desktop-pack.tar.xz>] [--symbols <symbols.tar.xz>]..."
+usage="usage: scripts/publish-csharp-release-pair.sh <pair.tar.gz> [<release-info-directory>] [--desktop <desktop-pack.tar.xz>] [--win-x64 <pair.tar.gz> <desktop-pack.tar.xz>] [--asset <name> <archive>]..."
 desktop=""
 win_pair=""
 win_desktop=""
-symbols=()
+optional=()
 positional=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -36,10 +38,10 @@ while [[ $# -gt 0 ]]; do
             win_desktop=$(realpath -- "$3")
             shift 3
             ;;
-        --symbols)
-            [[ $# -ge 2 ]] || { echo "$usage" >&2; exit 2; }
-            symbols+=("$(realpath -- "$2")")
-            shift 2
+        --asset)
+            [[ $# -ge 3 ]] || { echo "$usage" >&2; exit 2; }
+            optional+=("$2" "$(realpath -- "$3")")
+            shift 3
             ;;
         *) positional+=("$1"); shift ;;
     esac
@@ -112,8 +114,17 @@ if [[ -n "$win_pair" ]]; then
     targets=$(jq -n --argjson archive "$(asset "$win_pair")" --argjson desktop "$(asset "$win_desktop")" \
         '{"win-x64": {archive: $archive, desktopPack: $desktop}}')
 fi
-for archive_of_symbols in "${symbols[@]}"; do
-    assets+=("$archive_of_symbols" "$archive_of_symbols.sha256")
+# pair-release.json's entries for the optional archives, merged into it.
+extra='{}'
+for ((index = 0; index < ${#optional[@]}; index += 2)); do
+    file=${optional[index + 1]}
+    case "$(basename -- "$file")" in
+        *"-$version-linux-x64."*) path='[$name]' ;;
+        *"-$version-win-x64."*) path='["targets", "win-x64", $name]' ;;
+        *) echo "$(basename -- "$file") is not this pair's ($version)" >&2; exit 1 ;;
+    esac
+    assets+=("$file" "$file.sha256")
+    extra=$(jq --arg name "${optional[index]}" --argjson asset "$(asset "$file")" "setpath($path; \$asset)" <<<"$extra")
 done
 release_info=null
 if [[ -n "$info" ]]; then
@@ -137,7 +148,7 @@ jq -n \
     --argjson bytes "$(wc -c < "$archive" | tr -d '[:space:]')" \
     --arg url "https://github.com/$repo/releases/download/$tag/$archive_name" \
     --arg run "$run_url" --argjson manifest "$manifest" --argjson info "$release_info" \
-    --argjson desktop "$desktop_pack" --argjson targets "$targets" '{
+    --argjson desktop "$desktop_pack" --argjson targets "$targets" --argjson extra "$extra" '{
         artifact: "rusty.engine.csharp-pair-release",
         schemaVersion: 1,
         target: $manifest.target,
@@ -150,7 +161,7 @@ jq -n \
         desktopPack: $desktop,
         publishedBy: (if $run == "" then null else $run end),
         releaseInfo: $info
-    } + (if $targets == null then {} else {targets: $targets} end)' > "$work/pair-release.json"
+    } + (if $targets == null then {} else {targets: $targets} end) * $extra' > "$work/pair-release.json"
 {
     printf 'Verified Linux-x64 Rusty.Engine C# SDK/runtime pair for %s.\n\nThe SDK feed and runtime pack were built together, exercised by a packaged consumer, and published as these same bytes.\n' "$revision"
     [[ -z "$win_pair" ]] || printf '\nThe win-x64 pair holds the same SDK package and a runtime pack built at the same revision, checked by its bundled verifier on Windows.\n'

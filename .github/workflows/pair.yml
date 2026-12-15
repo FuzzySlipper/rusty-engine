@@ -27,6 +27,7 @@ on:
       - 'scripts/*-csharp-release-pair.sh'
       - 'scripts/build-csharp-release-info.sh'
       - 'scripts/build-desktop-runtime-pack-archive.sh'
+      - 'scripts/build-symbols-archive.sh'
       - 'scripts/build-windows-pair.sh'
       - 'scripts/fixtures/**'
       - 'scripts/pair-platform.sh'
@@ -151,7 +152,7 @@ jobs:
 
       - name: Build the pair and exercise it with a packaged consumer
         if: steps.published.outputs.skip != 'true'
-        run: ./scripts/build-and-test-csharp-release-pair.sh "$RUNNER_TEMP/pair"
+        run: ./scripts/build-and-test-csharp-release-pair.sh "$RUNNER_TEMP/pair" "$RUNNER_TEMP/debug"
 
       # The desktop runtime pack is the same host built with the desktop shell
       # and Chromium's runtime; `rusty dev` fetches it for window mode (#8860).
@@ -177,13 +178,17 @@ jobs:
         env:
           CEF_PATH: ${{ runner.temp }}/cef
         run: |
-          ./scripts/build-desktop-runtime-pack-archive.sh --output "$RUNNER_TEMP/desktop"
+          ./scripts/build-desktop-runtime-pack-archive.sh --symbols "$RUNNER_TEMP/debug" --output "$RUNNER_TEMP/desktop"
           pair_abi=$(jq -cS .runtime.abi "$RUNNER_TEMP/pair/pair-manifest.json")
           desktop_abi=$(jq -cS .runtime.abi "$RUNNER_TEMP/desktop/runtime-manifest.json")
           if [[ "$pair_abi" != "$desktop_abi" ]]; then
             echo "the desktop pack's ABI $desktop_abi is not the pair's $pair_abi" >&2
             exit 1
           fi
+
+      - name: Archive both packs' debug information
+        if: steps.published.outputs.skip != 'true'
+        run: ./scripts/build-symbols-archive.sh --symbols "$RUNNER_TEMP/debug" --output "$RUNNER_TEMP/symbols"
 
       - name: Build release information against the current Latest pair
         if: steps.published.outputs.skip != 'true'
@@ -217,8 +222,9 @@ jobs:
         with:
           name: pair-linux-x64
           path: |
-            ${{ runner.temp }}/pair/*.tar.?z*
+            ${{ runner.temp }}/pair/*.tar.gz*
             ${{ runner.temp }}/desktop/*.tar.xz*
+            ${{ runner.temp }}/symbols/*.tar.xz*
             ${{ runner.temp }}/release-info
           compression-level: 0
           retention-days: 3
@@ -279,8 +285,9 @@ jobs:
         with:
           name: pair-win-x64
           path: |
-            ${{ runner.temp }}/windows/pair/*.tar.?z*
+            ${{ runner.temp }}/windows/pair/*.tar.gz*
             ${{ runner.temp }}/windows/desktop/*.tar.xz*
+            ${{ runner.temp }}/windows/symbols/*.tar.xz*
           compression-level: 0
           retention-days: 3
 
@@ -328,11 +335,6 @@ jobs:
         run: |
           linux="$RUNNER_TEMP/targets/pair-linux-x64"
           windows="$RUNNER_TEMP/targets/pair-win-x64"
-          symbols=()
-          for archive in "$linux"/*/*-symbols-*.tar.xz "$windows"/*/*-symbols-*.tar.xz; do
-            symbols+=(--symbols "$archive")
-          done
           ./scripts/publish-csharp-release-pair.sh "$linux"/pair/*.tar.gz "$linux/release-info" \
-            --desktop "$linux"/desktop/rusty-engine-desktop-pack-*.tar.xz \
-            --win-x64 "$windows"/pair/*.tar.gz "$windows"/desktop/rusty-engine-desktop-pack-*.tar.xz \
-            "${symbols[@]}"
+            --desktop "$linux"/desktop/*.tar.xz --win-x64 "$windows"/pair/*.tar.gz "$windows"/desktop/*.tar.xz \
+            --asset symbols "$linux"/symbols/*.tar.xz --asset symbols "$windows"/symbols/*.tar.xz

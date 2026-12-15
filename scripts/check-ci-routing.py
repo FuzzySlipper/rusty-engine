@@ -194,6 +194,7 @@ def main() -> None:
         "scripts/inventory-validation.py",
         "scripts/build-runtime-pack.sh",
         "scripts/test-csharp-release-pair.sh",
+        "scripts/build-symbols-archive.sh",
         "scripts/build-windows-pair.sh",
     ):
         require_routes(event_paths, "push", path, {"pair"})

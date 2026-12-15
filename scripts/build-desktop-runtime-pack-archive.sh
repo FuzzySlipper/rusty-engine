@@ -9,11 +9,10 @@ set -euo pipefail
 # Servo's build needs Python 3. `rusty dev` fetches it on the first
 # window-output run of a pinned product (#8860).
 #
-# usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--dlss <dlss-sdk>]
+# usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]
 #
-# The pack's debug information goes to an archive of its own beside it,
-# rusty-engine-desktop-symbols-<version>-<target>.tar.xz.
-#
+# --symbols writes the pack's debug information to <directory>/desktop-pack
+# instead of into the pack, for scripts/build-symbols-archive.sh.
 # --dlss builds it with NVIDIA DLSS from that SDK checkout
 # (scripts/build-runtime-pack.sh --dlss).
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -21,6 +20,7 @@ repo_root=$(cd "$script_dir/.." && pwd)
 source "$script_dir/pair-platform.sh"
 
 output=""
+symbols=""
 dlss=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -29,19 +29,25 @@ while [[ $# -gt 0 ]]; do
             output=$2
             shift 2
             ;;
+        --symbols)
+            [[ $# -ge 2 ]] || { echo "--symbols needs a directory" >&2; exit 2; }
+            symbols=$2
+            shift 2
+            ;;
         --dlss)
             [[ $# -ge 2 ]] || { echo "--dlss needs the DLSS SDK directory" >&2; exit 2; }
             dlss=(--dlss "$2")
             shift 2
             ;;
         *)
-            echo "usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--dlss <dlss-sdk>]" >&2
+            echo "usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]" >&2
             exit 2
             ;;
     esac
 done
-[[ -n "$output" ]] || { echo "usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--dlss <dlss-sdk>]" >&2; exit 2; }
+[[ -n "$output" ]] || { echo "usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--symbols <directory>] [--dlss <dlss-sdk>]" >&2; exit 2; }
 [[ "$output" == /* ]] || output="$repo_root/$output"
+[[ -z "$symbols" || "$symbols" == /* ]] || symbols="$repo_root/$symbols"
 
 cd "$repo_root"
 if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
@@ -62,7 +68,7 @@ mkdir -p "$(dirname "$output")"
 stage=$(mktemp -d "$(dirname "$output")/.desktop-pack.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
-"$script_dir/build-runtime-pack.sh" --desktop "${dlss[@]}" --symbols "$stage/symbols" --output "$stage/$name" >/dev/null
+"$script_dir/build-runtime-pack.sh" --desktop "${dlss[@]}" ${symbols:+--symbols "$symbols/desktop-pack"} --output "$stage/$name" >/dev/null
 manifest="$stage/$name/runtime-manifest.json"
 if [[ "$(jq -r '.sourceRevision' "$manifest")" != "$revision" ]] || [[ ! -f "$stage/$name/lib/cef/$libcef" ]]; then
     echo "RUSTY_ENGINE_DESKTOP_PACK_BUILD: the desktop pack is not this revision's, or has no Chromium runtime" >&2
@@ -79,5 +85,4 @@ printf 'desktop archive compression: %ss\n' "$((SECONDS - archive_started))" >&2
 digest_started=$SECONDS
 (cd "$output" && sha256sum "$name.tar.xz" > "$name.tar.xz.sha256")
 printf 'desktop archive digest: %ss\n' "$((SECONDS - digest_started))" >&2
-archive_symbols "$stage/symbols" "$output/rusty-engine-desktop-symbols-$version-$pair_target.tar.xz" "$timestamp"
 printf '%s\n' "$output/$name.tar.xz"

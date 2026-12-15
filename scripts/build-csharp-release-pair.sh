@@ -9,8 +9,9 @@ set -euo pipefail
 # for this revision: the package is the same on every target.
 # --dlss builds the runtime pack with NVIDIA DLSS from that SDK checkout
 # (scripts/build-runtime-pack.sh --dlss).
-# The runtime pack's debug information goes to an archive of its own beside
-# the pair's, rusty-engine-runtime-symbols-<version>-<target>.tar.xz.
+# --symbols writes the runtime pack's debug information to
+# <directory>/runtime-pack instead of into the pack, for
+# scripts/build-symbols-archive.sh.
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$script_dir/.." && pwd)
@@ -18,10 +19,11 @@ source "$script_dir/pair-platform.sh"
 output=""
 print_version=0
 reuse_feed=""
+symbols=""
 dlss=()
 
 usage() {
-    echo "usage: scripts/build-csharp-release-pair.sh (--output <new-directory> [--sdk-feed <pair-sdk-feed>] [--dlss <dlss-sdk>] | --print-version)" >&2
+    echo "usage: scripts/build-csharp-release-pair.sh (--output <new-directory> [--sdk-feed <pair-sdk-feed>] [--symbols <directory>] [--dlss <dlss-sdk>] | --print-version)" >&2
 }
 
 while (($#)); do
@@ -38,6 +40,11 @@ while (($#)); do
         --sdk-feed)
             (($# >= 2)) || { usage; exit 2; }
             reuse_feed=$2
+            shift 2
+            ;;
+        --symbols)
+            (($# >= 2)) || { usage; exit 2; }
+            symbols=$2
             shift 2
             ;;
         --dlss)
@@ -65,6 +72,7 @@ fi
 if [[ "$output" != /* ]]; then
     output="$repo_root/$output"
 fi
+[[ -z "$symbols" || "$symbols" == /* ]] || symbols="$repo_root/$symbols"
 
 cd "$repo_root"
 if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
@@ -102,7 +110,7 @@ fi
     echo "RUSTY_ENGINE_PAIR_SDK_BUILD: SDK pack builder did not produce its declared package" >&2
     exit 1
 }
-"$script_dir/build-runtime-pack.sh" "${dlss[@]}" --symbols "$stage/symbols" --output "$runtime_pack" >/dev/null
+"$script_dir/build-runtime-pack.sh" "${dlss[@]}" ${symbols:+--symbols "$symbols/runtime-pack"} --output "$runtime_pack" >/dev/null
 install -m 755 "$script_dir/verify-csharp-release-pair.sh" "$pair_root/verify-pair.sh"
 
 runtime_manifest="$runtime_pack/runtime-manifest.json"
@@ -172,8 +180,6 @@ printf 'pair archive compression: %ss\n' "$((SECONDS - archive_started))" >&2
 digest_started=$SECONDS
 printf '%s  %s\n' "$(sha256sum "$archive_path" | awk '{print $1}')" "$archive_name" > "$checksum_path"
 printf 'pair archive digest: %ss\n' "$((SECONDS - digest_started))" >&2
-
-archive_symbols "$stage/symbols" "$output/rusty-engine-runtime-symbols-$version-$pair_target.tar.xz" "$timestamp"
 
 printf 'csharp release pair built: %s\n' "$archive_path"
 printf 'checksum: %s\n' "$checksum_path"

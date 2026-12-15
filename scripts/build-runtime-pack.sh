@@ -316,19 +316,21 @@ cp -a rust/vendor/fidget-mesh "$STAGE/share/third-party/fidget-mesh"
 install -D -m 0644 rust/crates/render-wgpu/fonts/LICENSE "$STAGE/share/third-party/dejavu-sans/LICENSE"
 
 if [[ $TARGET == win-x64 ]]; then
-  # MSVC writes symbols beside each binary as a .pdb.
+  # MSVC writes each binary's symbols as a .pdb, whose file name the binary
+  # records: Rust backtraces and debuggers find it beside the binary by that
+  # name alone.
   for binary in rusty-product-host rusty-live-debug rusty-scene-render rusty rusty-launcher; do
-    [[ ! -f "$release/${binary//-/_}.pdb" ]] || install -m 644 "$release/${binary//-/_}.pdb" "$STAGE/symbols/$binary.pdb"
+    install -m 644 "$release/${binary//-/_}.pdb" "$STAGE/bin/${binary//-/_}.pdb"
   done
+  install -m 644 "$release/rusty_engine_test_host.pdb" "$STAGE/lib/rusty_engine_test_host.pdb"
 fi
 
 if [[ -n $SYMBOLS ]]; then
-  mkdir "$SYMBOLS"
-  for path in bin/.debug lib/.debug symbols; do
-    [[ ! -d "$STAGE/$path" ]] || { install -d "$SYMBOLS/$(dirname "$path")"; mv -- "$STAGE/$path" "$SYMBOLS/$path"; }
-  done
-  # build-info.txt, written below, is the pack's provenance and stays in it.
-  install -d "$STAGE/symbols"
+  while IFS= read -r path; do
+    install -d "$SYMBOLS/$(dirname "$path")"
+    mv -- "$STAGE/$path" "$SYMBOLS/$path"
+  done < <(cd "$STAGE" && find bin lib -type f \( -path '*/.debug/*' -o -name '*.pdb' \))
+  find "$STAGE/bin" "$STAGE/lib" -type d -name .debug -empty -delete
 fi
 
 IDENTITY="$("$STAGE/bin/rusty-product-host$EXE" --identity)"

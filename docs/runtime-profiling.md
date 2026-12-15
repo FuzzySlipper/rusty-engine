@@ -71,25 +71,42 @@ frame rate or the number of batched C# callbacks.
 ## Optimized Linux native capture
 
 Runtime packs build Rust with release optimization and `line-tables-only`
-debug information. A published pair and desktop pack ship without it: each has
-a symbols archive in the same release, which unpacks over the installed pack.
+debug information. A published pair and its desktop pack ship without it, so
+perf, gdb and Rust backtraces show their native frames without names. Each
+release has it in an optional archive per target,
+`rusty-engine-symbols-<version>-<target>.tar.xz`, which unpacks over the
+installed pair:
 
 ```bash
 version=0.1.0-dev.abc123def456
-release=https://github.com/FuzzySlipper/rusty-engine/releases/download/csharp-sdk-v$version
-pair=~/.cache/rusty-engine/pairs/$version
-curl -fL $release/rusty-engine-runtime-symbols-$version-linux-x64.tar.xz | tar -xJ -C $pair/runtime-pack
-# The host of a window run is the desktop pack's.
-curl -fL $release/rusty-engine-desktop-symbols-$version-linux-x64.tar.xz | tar -xJ -C $pair/desktop-pack
+curl -fL https://github.com/FuzzySlipper/rusty-engine/releases/download/csharp-sdk-v$version/rusty-engine-symbols-$version-linux-x64.tar.xz |
+  tar -xJ -C ~/.cache/rusty-engine/pairs/$version
 ```
 
-On Linux the file/line mappings land in `.debug/` beside the stripped binaries
+On Windows, in PowerShell:
+
+```powershell
+$version = "0.1.0-dev.abc123def456"
+curl.exe -fLO https://github.com/FuzzySlipper/rusty-engine/releases/download/csharp-sdk-v$version/rusty-engine-symbols-$version-win-x64.tar.xz
+tar -xf rusty-engine-symbols-$version-win-x64.tar.xz -C $HOME\.cache\rusty-engine\pairs\$version
+```
+
+The archive holds `runtime-pack/`, and `desktop-pack/` for the host that
+window output runs. Run the product in a window once before unpacking, or name
+`runtime-pack` at the end of the `tar` command to take only that part:
+`rusty` installs the desktop pack only where no `desktop-pack` directory is.
+`pair-release.json` names the archives under `symbols` and
+`targets."win-x64".symbols`.
+
+On Linux the file/line mappings sit in `.debug/` beside the stripped binaries
 (`bin/.debug/rusty-product-host.debug`,
 `lib/.debug/librusty_engine_test_host.so.debug`), where perf, gdb and Rust
-backtraces find them through each binary's debuglink. Without them a native
-frame has no name. On Windows (`win-x64` in the names) `symbols/` gets the
-matching `.pdb` files. A contributor pack from `scripts/build-runtime-pack.sh`
-holds its debug information already. Every pack's `symbols/build-info.txt`
+backtraces find them through each binary's debuglink. On Windows each `.pdb`
+sits beside its binary under the name the binary records
+(`bin/rusty_product_host.pdb`). `RUST_BACKTRACE=1` prints a backtrace with a
+native panic. A contributor pack from `scripts/build-runtime-pack.sh` holds its
+debug information already, and a [release](desktop-shell.md#shipping-a-product) never
+does. Every pack's `symbols/build-info.txt`
 records the source revision, dirty-state indication, compiler and profile
 information. Keep the entire matching pack and its symbols with the profile. Ordinary product launch still
 needs no source checkout. An investigator uses that revision's source for code
