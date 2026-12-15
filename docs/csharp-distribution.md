@@ -131,7 +131,9 @@ CI publishes every pair as GitHub release `csharp-sdk-v<version>` with the
 archive, the desktop pack
 (`rusty-engine-desktop-pack-<version>-linux-x64.tar.xz`), their checksums, and
 a small `pair-release.json` that names the version, source revision, archive
-URL and SHA-256, ABI identity and `desktopPack`. The newest published pair is GitHub's Latest release, so these two URLs are stable:
+URL and SHA-256, ABI identity and `desktopPack`. The packs' debug information
+is in separate archives that only profiling and native debugging need
+([symbols](runtime-profiling.md#optimized-linux-native-capture)). The newest published pair is GitHub's Latest release, so these two URLs are stable:
 
 ```text
 https://github.com/FuzzySlipper/rusty-engine/releases/latest/download/pair-release.json

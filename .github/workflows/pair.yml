@@ -217,7 +217,7 @@ jobs:
         with:
           name: pair-linux-x64
           path: |
-            ${{ runner.temp }}/pair/*.tar.gz*
+            ${{ runner.temp }}/pair/*.tar.?z*
             ${{ runner.temp }}/desktop/*.tar.xz*
             ${{ runner.temp }}/release-info
           compression-level: 0
@@ -279,7 +279,7 @@ jobs:
         with:
           name: pair-win-x64
           path: |
-            ${{ runner.temp }}/windows/pair/*.tar.gz*
+            ${{ runner.temp }}/windows/pair/*.tar.?z*
             ${{ runner.temp }}/windows/desktop/*.tar.xz*
           compression-level: 0
           retention-days: 3
@@ -328,5 +328,11 @@ jobs:
         run: |
           linux="$RUNNER_TEMP/targets/pair-linux-x64"
           windows="$RUNNER_TEMP/targets/pair-win-x64"
+          symbols=()
+          for archive in "$linux"/*/*-symbols-*.tar.xz "$windows"/*/*-symbols-*.tar.xz; do
+            symbols+=(--symbols "$archive")
+          done
           ./scripts/publish-csharp-release-pair.sh "$linux"/pair/*.tar.gz "$linux/release-info" \
-            --desktop "$linux"/desktop/*.tar.xz --win-x64 "$windows"/pair/*.tar.gz "$windows"/desktop/*.tar.xz
+            --desktop "$linux"/desktop/rusty-engine-desktop-pack-*.tar.xz \
+            --win-x64 "$windows"/pair/*.tar.gz "$windows"/desktop/rusty-engine-desktop-pack-*.tar.xz \
+            "${symbols[@]}"

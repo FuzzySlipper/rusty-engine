@@ -247,7 +247,8 @@ rusty dev --project <product.csproj> --output window
   (`scripts/build-desktop-runtime-pack-archive.sh`) and publishes
   `rusty-engine-desktop-pack-<version>-linux-x64.tar.xz` with the pair.
   `pair-release.json` names it under `desktopPack`. The default
-  pack stays free of either engine.
+  pack stays free of either engine. The pack's debug information is
+  [an archive of its own](runtime-profiling.md#optimized-linux-native-capture).
 - **Contributors.** `scripts/build-runtime-pack.sh --desktop` builds a pack
   with both UI engines from a checkout; pass it with `--runtime`.
   - Building needs `cmake`, `ninja` and, for Servo, Python 3 (`python`
@@ -348,9 +349,10 @@ platform it runs on (linux-x64 or win-x64). The release runs where no `rusty`,
   pack when the product opens a window. `--runtime <pack>` names another
   pack, as for `rusty dev`.
 - **No debug information.** The host, the launcher and the tools' test host
-  library are copied stripped; their debug information stays in the pack
-  (`.debug/` on Linux, `symbols/` on Windows). On linux-x64 the desktop host
-  is about 175 MB and the test host library about 40 MB.
+  library are copied stripped; their debug information is in the pair's
+  [symbols archives](runtime-profiling.md#optimized-linux-native-capture). On
+  linux-x64 the desktop host is about 175 MB and the test host library about
+  40 MB.
 - **The launcher** is the executable a player starts. It is named by
   `RustyEngineProductLauncherName`, which defaults to the assembly name, with
   `.exe` on Windows. It runs `bin/rusty-product-host --product

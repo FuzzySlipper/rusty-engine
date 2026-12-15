@@ -14,7 +14,7 @@ esac
 OUTPUT="$REPO_ROOT/target/runtime-pack/$TARGET"
 
 usage() {
-  echo "usage: scripts/build-runtime-pack.sh [--output <new-directory>] [--desktop] [--dlss <dlss-sdk>]" >&2
+  echo "usage: scripts/build-runtime-pack.sh [--output <new-directory>] [--symbols <new-directory>] [--desktop] [--dlss <dlss-sdk>]" >&2
 }
 
 timed() {
@@ -34,12 +34,21 @@ DESKTOP=0
 # (docs/lighting-and-sky.md#dlss). The build also needs clang and the Vulkan
 # headers under VULKAN_SDK (default /usr on Linux).
 DLSS_SDK_DIR=
+# --symbols writes the binaries' debug information to a directory of its own,
+# at the paths it has in a pack, instead of into the pack: a published pack
+# ships without it (docs/runtime-profiling.md).
+SYMBOLS=
 
 while (($#)); do
   case "$1" in
     --output)
       (($# >= 2)) || { usage; exit 2; }
       OUTPUT="$2"
+      shift 2
+      ;;
+    --symbols)
+      (($# >= 2)) || { usage; exit 2; }
+      SYMBOLS="$2"
       shift 2
       ;;
     --desktop)
@@ -148,9 +157,9 @@ if [[ $TARGET == win-x64 ]]; then
   install -D -m 755 "$release/rusty_engine_test_host.dll" "$STAGE/lib/rusty_engine_test_host.dll"
 else
   install -D -m 755 "$release/librusty_engine_test_host.so" "$STAGE/lib/librusty_engine_test_host.so"
-  # A release copies these binaries, so they carry no debug information. It
-  # stays in the pack: .debug/ beside each one is where perf, gdb and Rust
-  # backtraces find it through the binary's debuglink.
+  # A release copies these binaries, so they carry no debug information.
+  # .debug/ beside each one is where perf, gdb and Rust backtraces find it
+  # through the binary's debuglink.
   for binary in bin/rusty-product-host bin/rusty-live-debug bin/rusty-scene-render bin/rusty bin/rusty-launcher \
     lib/librusty_engine_test_host.so; do
     debug="$(dirname "$STAGE/$binary")/.debug/$(basename "$binary").debug"
@@ -311,6 +320,15 @@ if [[ $TARGET == win-x64 ]]; then
   for binary in rusty-product-host rusty-live-debug rusty-scene-render rusty rusty-launcher; do
     [[ ! -f "$release/${binary//-/_}.pdb" ]] || install -m 644 "$release/${binary//-/_}.pdb" "$STAGE/symbols/$binary.pdb"
   done
+fi
+
+if [[ -n $SYMBOLS ]]; then
+  mkdir "$SYMBOLS"
+  for path in bin/.debug lib/.debug symbols; do
+    [[ ! -d "$STAGE/$path" ]] || { install -d "$SYMBOLS/$(dirname "$path")"; mv -- "$STAGE/$path" "$SYMBOLS/$path"; }
+  done
+  # build-info.txt, written below, is the pack's provenance and stays in it.
+  install -d "$STAGE/symbols"
 fi
 
 IDENTITY="$("$STAGE/bin/rusty-product-host$EXE" --identity)"

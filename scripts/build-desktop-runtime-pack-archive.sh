@@ -11,6 +11,9 @@ set -euo pipefail
 #
 # usage: scripts/build-desktop-runtime-pack-archive.sh --output <new-directory> [--dlss <dlss-sdk>]
 #
+# The pack's debug information goes to an archive of its own beside it,
+# rusty-engine-desktop-symbols-<version>-<target>.tar.xz.
+#
 # --dlss builds it with NVIDIA DLSS from that SDK checkout
 # (scripts/build-runtime-pack.sh --dlss).
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -59,7 +62,7 @@ mkdir -p "$(dirname "$output")"
 stage=$(mktemp -d "$(dirname "$output")/.desktop-pack.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
-"$script_dir/build-runtime-pack.sh" --desktop "${dlss[@]}" --output "$stage/$name" >/dev/null
+"$script_dir/build-runtime-pack.sh" --desktop "${dlss[@]}" --symbols "$stage/symbols" --output "$stage/$name" >/dev/null
 manifest="$stage/$name/runtime-manifest.json"
 if [[ "$(jq -r '.sourceRevision' "$manifest")" != "$revision" ]] || [[ ! -f "$stage/$name/lib/cef/$libcef" ]]; then
     echo "RUSTY_ENGINE_DESKTOP_PACK_BUILD: the desktop pack is not this revision's, or has no Chromium runtime" >&2
@@ -76,4 +79,5 @@ printf 'desktop archive compression: %ss\n' "$((SECONDS - archive_started))" >&2
 digest_started=$SECONDS
 (cd "$output" && sha256sum "$name.tar.xz" > "$name.tar.xz.sha256")
 printf 'desktop archive digest: %ss\n' "$((SECONDS - digest_started))" >&2
+archive_symbols "$stage/symbols" "$output/rusty-engine-desktop-symbols-$version-$pair_target.tar.xz" "$timestamp"
 printf '%s\n' "$output/$name.tar.xz"

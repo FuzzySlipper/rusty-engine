@@ -151,7 +151,7 @@ dotnet-dump analyze /tmp/game.dmp -c 'clrstack -all' -c exit
 A mini dump is useful for stacks, not complete heap analysis. Collection briefly
 suspends the runtime. See the [managed dump guide](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/debug-linux-dumps).
 For Rust stacks and native/mixed investigation, see [runtime profiling](runtime-profiling.md)
-for the optimized symbol pack and user-mode Linux CPU capture. Use GDB/LLDB for
+for the symbols archives and user-mode Linux CPU capture. Use GDB/LLDB for
 native debugger inspection. `dotnet-dump` is not a native debugger.
 
 NativeAOT is a separate fidelity/release lane. It has no CoreCLR diagnostic socket or

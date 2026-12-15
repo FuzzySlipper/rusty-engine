@@ -14,11 +14,13 @@ set -euo pipefail
 # optional desktop pack from build-desktop-runtime-pack-archive.sh. --win-x64
 # adds the same revision's win-x64 pair and desktop pack, built on the Windows
 # pair runner (build-windows-pair.sh), as `targets."win-x64"`.
+# Each --symbols adds one of those builds' debug information archives.
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-usage="usage: scripts/publish-csharp-release-pair.sh <pair.tar.gz> [<release-info-directory>] [--desktop <desktop-pack.tar.xz>] [--win-x64 <pair.tar.gz> <desktop-pack.tar.xz>]"
+usage="usage: scripts/publish-csharp-release-pair.sh <pair.tar.gz> [<release-info-directory>] [--desktop <desktop-pack.tar.xz>] [--win-x64 <pair.tar.gz> <desktop-pack.tar.xz>] [--symbols <symbols.tar.xz>]..."
 desktop=""
 win_pair=""
 win_desktop=""
+symbols=()
 positional=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -33,6 +35,11 @@ while [[ $# -gt 0 ]]; do
             win_pair=$(realpath -- "$2")
             win_desktop=$(realpath -- "$3")
             shift 3
+            ;;
+        --symbols)
+            [[ $# -ge 2 ]] || { echo "$usage" >&2; exit 2; }
+            symbols+=("$(realpath -- "$2")")
+            shift 2
             ;;
         *) positional+=("$1"); shift ;;
     esac
@@ -105,6 +112,9 @@ if [[ -n "$win_pair" ]]; then
     targets=$(jq -n --argjson archive "$(asset "$win_pair")" --argjson desktop "$(asset "$win_desktop")" \
         '{"win-x64": {archive: $archive, desktopPack: $desktop}}')
 fi
+for archive_of_symbols in "${symbols[@]}"; do
+    assets+=("$archive_of_symbols" "$archive_of_symbols.sha256")
+done
 release_info=null
 if [[ -n "$info" ]]; then
     download="https://github.com/$repo/releases/download/$tag"

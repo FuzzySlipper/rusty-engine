@@ -71,13 +71,27 @@ frame rate or the number of batched C# callbacks.
 ## Optimized Linux native capture
 
 Runtime packs build Rust with release optimization and `line-tables-only`
-debug information. On Linux the binaries are stripped and their file/line
-mappings sit beside them in `.debug/` (`bin/.debug/rusty-product-host.debug`,
-`lib/.debug/librusty_engine_test_host.so.debug`), which perf, gdb and Rust
-backtraces find through each binary's debuglink; on Windows `symbols/` holds
-the matching `.pdb` files. `symbols/build-info.txt` records the source revision, dirty-state
-indication, compiler and profile information.
-Keep the entire matching pack with the profile. Ordinary product launch still
+debug information. A published pair and desktop pack ship without it: each has
+a symbols archive in the same release, which unpacks over the installed pack.
+
+```bash
+version=0.1.0-dev.abc123def456
+release=https://github.com/FuzzySlipper/rusty-engine/releases/download/csharp-sdk-v$version
+pair=~/.cache/rusty-engine/pairs/$version
+curl -fL $release/rusty-engine-runtime-symbols-$version-linux-x64.tar.xz | tar -xJ -C $pair/runtime-pack
+# The host of a window run is the desktop pack's.
+curl -fL $release/rusty-engine-desktop-symbols-$version-linux-x64.tar.xz | tar -xJ -C $pair/desktop-pack
+```
+
+On Linux the file/line mappings land in `.debug/` beside the stripped binaries
+(`bin/.debug/rusty-product-host.debug`,
+`lib/.debug/librusty_engine_test_host.so.debug`), where perf, gdb and Rust
+backtraces find them through each binary's debuglink. Without them a native
+frame has no name. On Windows (`win-x64` in the names) `symbols/` gets the
+matching `.pdb` files. A contributor pack from `scripts/build-runtime-pack.sh`
+holds its debug information already. Every pack's `symbols/build-info.txt`
+records the source revision, dirty-state indication, compiler and profile
+information. Keep the entire matching pack and its symbols with the profile. Ordinary product launch still
 needs no source checkout. An investigator uses that revision's source for code
 inspection. A dirty contributor pack is explicitly identified as such.
 
