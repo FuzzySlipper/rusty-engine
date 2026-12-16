@@ -684,7 +684,7 @@ impl Renderer {
         if self.tables.indirect_light.is_some() {
             // A change inside the volume marks the bricks it reaches; they
             // bake once the scene is still.
-            let now = std::time::Instant::now();
+            let now = crate::Instant::now();
             let mut marked = false;
             if self.probes.stale(self.scene_generation) {
                 let moved_bounds: Vec<_> = moved
@@ -804,7 +804,7 @@ impl Renderer {
         if self.shadows.layers.is_empty() {
             return;
         }
-        let started = std::time::Instant::now();
+        let started = crate::Instant::now();
         let parts = &self.tables.parts;
         // Gathered by the first layer culled from them.
         let candidates = std::cell::OnceCell::new();
@@ -1787,7 +1787,7 @@ impl Renderer {
         let frustum = Frustum::new(view_proj);
         let previous = self.views[slot].take();
         let (list, candidates, frustum_list) = if from_frustum {
-            let started = std::time::Instant::now();
+            let started = crate::Instant::now();
             let full = batch::view_list(&self.tables.parts, layer, &frustum, eye, base);
             self.batch_time += started.elapsed();
             match previous {
@@ -1819,7 +1819,7 @@ impl Renderer {
                     ..
                 }) => candidates,
                 _ => {
-                    let started = std::time::Instant::now();
+                    let started = crate::Instant::now();
                     let list = batch::opaque_candidates(&self.tables.parts, layer, base);
                     self.batch_time += started.elapsed();
                     uploaded += self.upload_instances(base, &list.ids);
@@ -1832,13 +1832,13 @@ impl Renderer {
             // Scatter runs and blended parts follow the candidates in the list
             // region.
             let blended_base = base + candidates.list.instances();
-            let started = std::time::Instant::now();
+            let started = crate::Instant::now();
             let list = batch::cpu_list(&self.tables.parts, layer, &frustum, eye, blended_base);
             self.batch_time += started.elapsed();
             uploaded += self.upload_instances(blended_base, &list.ids);
             (list, Some(candidates), None)
         } else {
-            let started = std::time::Instant::now();
+            let started = crate::Instant::now();
             let list = batch::view_list(&self.tables.parts, layer, &frustum, eye, base);
             self.batch_time += started.elapsed();
             // Lists carry their instance offsets, so a moved base compares

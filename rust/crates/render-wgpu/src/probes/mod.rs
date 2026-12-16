@@ -37,7 +37,9 @@ mod trace;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::Instant;
 
 use glam::{IVec3, Mat4, Vec3};
 use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle, RenderLayer};
@@ -949,7 +951,15 @@ impl ProbeVolume {
                 run_batch(batch, &mut |result| sender.send(result).is_ok());
             });
         if spawned.is_err() {
+            // The batch is dropped: the volume stays as it was (unbaked,
+            // in a browser module, where no thread starts).
             self.job = None;
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                crate::gpu::report(
+                    "render-wgpu: the indirect light volume does not bake: its thread could not start",
+                );
+            });
         }
     }
 

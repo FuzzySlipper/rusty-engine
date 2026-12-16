@@ -217,6 +217,24 @@ impl Gpu {
         Ok((gpu, surface))
     }
 
+    /// A device and a presentation surface for a browser canvas, in a page
+    /// or a worker. The browser answers the adapter and device requests
+    /// later, so this constructor alone does not block.
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    pub async fn for_canvas(
+        canvas: wgpu::web_sys::OffscreenCanvas,
+        width: u32,
+        height: u32,
+    ) -> Result<(Self, crate::WindowSurface), GpuError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas))
+            .map_err(|error| GpuError::Surface(error.to_string()))?;
+        let gpu = Self::make(instance, Some(&surface), None, None, false, None).await?;
+        let surface = crate::WindowSurface::new(&gpu, surface, width, height)?;
+        Ok((gpu, surface))
+    }
+
     /// A device for windows on `display`, before any window exists. Windows
     /// get their surfaces later from [`crate::WindowSurface::create`], so a
     /// renderer can be built on this device first. With `ray_queries`, as
@@ -291,10 +309,29 @@ impl Gpu {
         ray_queries: bool,
         color_bytes_limit: Option<u32>,
     ) -> Result<Self, GpuError> {
-        let adapter = pollster::block_on(wgpu::util::initialize_adapter_from_env_or_default(
-            &instance, surface,
+        pollster::block_on(Self::make(
+            instance,
+            surface,
+            binding_limit,
+            texture_limit,
+            ray_queries,
+            color_bytes_limit,
         ))
-        .map_err(|error| GpuError::NoAdapter(error.to_string()))?;
+    }
+
+    /// The adapter and device, once they answer: at once on a native
+    /// backend, later in a browser ([`Gpu::for_canvas`]).
+    async fn make(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        binding_limit: Option<u64>,
+        texture_limit: Option<u32>,
+        ray_queries: bool,
+        color_bytes_limit: Option<u32>,
+    ) -> Result<Self, GpuError> {
+        let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, surface)
+            .await
+            .map_err(|error| GpuError::NoAdapter(error.to_string()))?;
         let mut descriptor = wgpu::DeviceDescriptor {
             label: Some("render-wgpu"),
             // Timestamp queries time the renderer's GPU passes
@@ -323,25 +360,36 @@ impl Gpu {
             crate::ray_scene::request(&adapter, &mut descriptor);
         }
         #[cfg_attr(not(feature = "dlss"), allow(unused_variables))]
-        let (device, queue, (dlss, ray_reconstruction)) = request_device(&adapter, descriptor)?;
+        let (device, queue, (dlss, ray_reconstruction)) =
+            request_device(&adapter, descriptor).await?;
         let lost = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&lost);
         device.set_device_lost_callback(move |reason, message| {
             let cause = format!("{reason:?}: {message}");
-            eprintln!("render-wgpu: the wgpu device was lost ({cause})");
+            report(&format!("render-wgpu: the wgpu device was lost ({cause})"));
             *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cause);
         });
         // A lost device's resources are all invalid, so every later use of
         // one raises a validation error: those follow from the loss, which
         // is reported, and the renderer goes on without drawing. Any other
         // error is a renderer bug and panics, as wgpu's default handler does.
+        // A browser has already dropped the call that raised it and goes on
+        // safely, and a content-sized allocation's error arrives here too
+        // (`allocating`), so there the error is reported and the renderer
+        // goes on.
         let after_loss = Arc::clone(&lost);
+        let browser = adapter.get_info().backend == wgpu::Backend::BrowserWebGpu;
         device.on_uncaptured_error(Arc::new(move |error| {
             if after_loss
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .is_none()
+                .is_some()
             {
+                return;
+            }
+            if browser {
+                report(&format!("render-wgpu: wgpu error: {error}"));
+            } else {
                 panic!("wgpu error: {error}");
             }
         }));
@@ -359,6 +407,19 @@ impl Gpu {
             lost,
             frames: FrameClock::default(),
         })
+    }
+
+    /// Waits until the GPU has finished the work submitted so far and its
+    /// callbacks have run (a mapped buffer's among them), and says whether
+    /// it did. A browser cannot wait: its callbacks run only after the
+    /// caller has returned to the page, so a readback that needs its bytes
+    /// now has none there.
+    pub(crate) fn wait(&self) -> bool {
+        if self.adapter.get_info().backend == wgpu::Backend::BrowserWebGpu {
+            return false;
+        }
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        true
     }
 
     /// Destroy the device, as a driver reset loses one: for tests of what a
@@ -586,7 +647,7 @@ fn instance(descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
 /// extensions for DLSS super resolution and for Ray Reconstruction. The UI
 /// overlay adds what importing the UI page's
 /// frames needs.
-fn request_device(
+async fn request_device(
     adapter: &wgpu::Adapter,
     #[allow(unused_mut)] mut descriptor: wgpu::DeviceDescriptor<'_>,
 ) -> Result<(wgpu::Device, wgpu::Queue, (bool, bool)), GpuError> {
@@ -658,19 +719,38 @@ fn request_device(
             .map(|(device, queue)| (device, queue, (false, false)))
             .map_err(|error| GpuError::Device(error.to_string()));
     }
-    pollster::block_on(adapter.request_device(&descriptor))
+    adapter
+        .request_device(&descriptor)
+        .await
         .map(|(device, queue)| (device, queue, (false, false)))
         .map_err(|error| GpuError::Device(error.to_string()))
+}
+
+/// Says `message` where a developer reads it: standard error, or a
+/// browser's console, where a module has no standard error.
+pub(crate) fn report(message: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{message}");
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::error_1(&web_sys::wasm_bindgen::JsValue::from_str(message));
 }
 
 /// What `create` makes, or the out-of-memory or validation error raised
 /// while making it, which would otherwise reach the uncaptured-error
 /// handler and panic. For resources sized by product content, which can ask
-/// for more than the device has room for or one buffer may hold.
+/// for more than the device has room for or one buffer may hold. A browser
+/// device returns what it made either way; its error is reported, and what
+/// draws with the resource draws nothing.
 pub(crate) fn allocating<T>(
     device: &wgpu::Device,
     create: impl FnOnce() -> T,
 ) -> Result<T, wgpu::Error> {
+    // A browser answers an error scope only after this call has returned
+    // to the page, so there no scope is pushed: the error reaches the
+    // uncaptured-error handler, which names the resource and goes on.
+    if device.adapter_info().backend == wgpu::Backend::BrowserWebGpu {
+        return Ok(create());
+    }
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let created = create();

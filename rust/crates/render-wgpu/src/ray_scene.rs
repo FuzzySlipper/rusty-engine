@@ -47,16 +47,287 @@
 
 #![allow(unsafe_code)]
 
+use crate::Instant;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Weak};
-use std::time::Instant;
 
 use crate::tables::{CpuGeometry, MaterialRef, MeshRef, PartId, Topology};
 use crate::{Gpu, Renderer, SettingRefusal};
 
-type Vulkan = wgpu::hal::api::Vulkan;
+/// The builds and sizes wgpu-hal answers, on Vulkan. A build for the browser
+/// has no wgpu-hal and its device no ray queries: [`refusal`] refuses every
+/// ray-traced setting there, so nothing reaches a build.
+#[cfg(not(target_arch = "wasm32"))]
+mod vulkan {
+    use super::{Built, VERTEX_BYTES};
+
+    type Vulkan = wgpu::hal::api::Vulkan;
+
+    /// The scratch bytes a TLAS of `capacity` instances needs to build.
+    pub(super) fn tlas_scratch_bytes(
+        device: &wgpu::Device,
+        capacity: u32,
+        flags: wgpu::AccelerationStructureFlags,
+    ) -> Option<u64> {
+        use wgpu::hal::Device as _;
+        let entries = wgpu::hal::AccelerationStructureEntries::Instances(
+            wgpu::hal::AccelerationStructureInstances::<wgpu::hal::vulkan::Buffer> {
+                buffer: None,
+                offset: 0,
+                count: capacity,
+            },
+        );
+        // SAFETY: `as_hal` hands out the device while the guard lives; the
+        // size query only reads the descriptor (no buffer is named, as the
+        // query allows) and creates, uses or destroys nothing.
+        unsafe {
+            let hal = device.as_hal::<Vulkan>()?;
+            let sizes = hal.get_acceleration_structure_build_sizes(
+                &wgpu::hal::GetAccelerationStructureBuildSizesDescriptor {
+                    entries: &entries,
+                    flags,
+                },
+            );
+            Some(sizes.build_scratch_size.max(4))
+        }
+    }
+
+    /// A build's scratch buffer of `size` bytes: made by wgpu-hal, which aligns
+    /// it as acceleration structure builds require (wgpu has no scratch
+    /// usage), and handed to wgpu, which frees it once dropped.
+    pub(super) fn scratch_buffer(device: &wgpu::Device, size: u64) -> Option<wgpu::Buffer> {
+        use wgpu::hal::Device as _;
+        // SAFETY: the hal device makes a buffer the size and usage asked for;
+        // the guard is dropped before wgpu takes the buffer. wgpu takes it as a
+        // storage buffer of the same size, which it never binds: only the
+        // hal-recorded builds use it (`record_tlas_build`), and the ray scene
+        // keeps it until the GPU has finished them (`Retired`).
+        unsafe {
+            let raw = {
+                let hal = device.as_hal::<Vulkan>()?;
+                hal.create_buffer(&wgpu::hal::BufferDescriptor {
+                    label: Some("render-wgpu ray tlas scratch"),
+                    size,
+                    usage: wgpu::BufferUses::ACCELERATION_STRUCTURE_SCRATCH,
+                    memory_flags: wgpu::hal::MemoryFlags::empty(),
+                })
+                .ok()?
+            };
+            Some(device.create_buffer_from_hal::<Vulkan>(
+                raw,
+                &wgpu::BufferDescriptor {
+                    label: Some("render-wgpu ray tlas scratch"),
+                    size,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                },
+            ))
+        }
+    }
+
+    /// Record the TLAS build from the first `rows` of `built.instances` (the
+    /// rows past those written are zero, inactive) in `encoder`, through
+    /// wgpu-hal. Returns whether it was recorded (a Vulkan device).
+    pub(super) fn record_tlas_build(
+        encoder: &mut wgpu::CommandEncoder,
+        built: &mut Built,
+        rows: u32,
+    ) -> bool {
+        use wgpu::hal::CommandEncoder as _;
+        let Built {
+            instances,
+            tlas,
+            scratch,
+            capacity,
+        } = built;
+        let rows = rows.min(*capacity);
+        // The hal handles, one `as_hal` guard at a time: a guard holds the
+        // device's snatch lock, which must not be taken twice on a thread.
+        // SAFETY: each handle stays valid after its guard drops: `built` owns
+        // the resources for the whole call, and wgpu takes a resource's raw
+        // handle only when it is destroyed or dropped, which the ray scene
+        // never does to a resource a build may still use (`Retired`).
+        let handles = unsafe {
+            (
+                instances
+                    .as_hal::<Vulkan>()
+                    .map(|guard| &*guard as *const _),
+                tlas.as_hal::<Vulkan>().map(|guard| &*guard as *const _),
+                scratch.as_hal::<Vulkan>().map(|guard| &*guard as *const _),
+            )
+        };
+        let (Some(instances), Some(tlas), Some(scratch)) = handles else {
+            return false;
+        };
+        // SAFETY:
+        // - Handles: valid while `built` lives (above).
+        // - Instance buffer: written in an earlier command buffer of the same
+        //   submission (the CPU's rows by `write_buffer`, the copies' by the
+        //   instance pass, the rest cleared), which wgpu leaves in the copy or
+        //   storage state it tracks; the barrier below makes those writes
+        //   visible to the build and the one after it returns the buffer to
+        //   those states, so wgpu's later barriers order the next frame's
+        //   writes after this build's reads.
+        // - BLAS: every row names the device address of a BLAS the ray scene
+        //   holds (`RayScene::blases`), built in an earlier submission; a BLAS
+        //   it lets go is retired until the GPU has finished all work submitted
+        //   so far (`Retired`), so no TLAS a submitted command reads names a
+        //   destroyed BLAS. A row whose address is 0 is inactive.
+        // - TLAS and scratch: made for `capacity` instances, at least `rows`,
+        //   with the flags the build uses (`made_for`); the barrier first orders the build after
+        //   any earlier reads of the TLAS and the previous build's scratch use,
+        //   and the barrier after it makes the TLAS readable by shaders. Both
+        //   are retired, not dropped, while a submitted build may use them.
+        // - `encoder` takes no wgpu command while the raw one records.
+        unsafe {
+            let (instances, tlas, scratch): (
+                &wgpu::hal::vulkan::Buffer,
+                &wgpu::hal::vulkan::AccelerationStructure,
+                &wgpu::hal::vulkan::Buffer,
+            ) = (&*instances, &*tlas, &*scratch);
+            encoder.as_hal_mut::<Vulkan, _, _>(|raw| {
+                let Some(raw) = raw else {
+                    return false;
+                };
+                let written = wgpu::BufferUses::COPY_DST | wgpu::BufferUses::STORAGE_READ_WRITE;
+                raw.transition_buffers(
+                    [
+                        wgpu::hal::BufferBarrier {
+                            buffer: instances,
+                            usage: wgpu::hal::StateTransition {
+                                from: written,
+                                to: wgpu::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT,
+                            },
+                        },
+                        wgpu::hal::BufferBarrier {
+                            buffer: scratch,
+                            usage: wgpu::hal::StateTransition {
+                                from: wgpu::BufferUses::ACCELERATION_STRUCTURE_SCRATCH,
+                                to: wgpu::BufferUses::ACCELERATION_STRUCTURE_SCRATCH,
+                            },
+                        },
+                    ]
+                    .into_iter(),
+                );
+                raw.place_acceleration_structure_barrier(wgpu::hal::AccelerationStructureBarrier {
+                    usage: wgpu::hal::StateTransition {
+                        from: wgpu::hal::AccelerationStructureUses::SHADER_INPUT,
+                        to: wgpu::hal::AccelerationStructureUses::BUILD_OUTPUT,
+                    },
+                });
+                let entries = wgpu::hal::AccelerationStructureEntries::Instances(
+                    wgpu::hal::AccelerationStructureInstances {
+                        buffer: Some(instances),
+                        offset: 0,
+                        count: rows,
+                    },
+                );
+                raw.build_acceleration_structures(
+                    1,
+                    [wgpu::hal::BuildAccelerationStructureDescriptor {
+                        entries: &entries,
+                        mode: wgpu::hal::AccelerationStructureBuildMode::Build,
+                        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                        source_acceleration_structure: None,
+                        destination_acceleration_structure: tlas,
+                        scratch_buffer: scratch,
+                        scratch_buffer_offset: 0,
+                    }],
+                );
+                raw.place_acceleration_structure_barrier(wgpu::hal::AccelerationStructureBarrier {
+                    usage: wgpu::hal::StateTransition {
+                        from: wgpu::hal::AccelerationStructureUses::BUILD_OUTPUT,
+                        to: wgpu::hal::AccelerationStructureUses::SHADER_INPUT,
+                    },
+                });
+                raw.transition_buffers(
+                    [wgpu::hal::BufferBarrier {
+                        buffer: instances,
+                        usage: wgpu::hal::StateTransition {
+                            from: wgpu::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT,
+                            to: written,
+                        },
+                    }]
+                    .into_iter(),
+                );
+                true
+            })
+        }
+    }
+
+    /// The bytes the driver says a BLAS of `size` takes when built with
+    /// `flags`, on Vulkan; wgpu does not report it.
+    pub(super) fn built_bytes(
+        device: &wgpu::Device,
+        size: &wgpu::BlasTriangleGeometrySizeDescriptor,
+        flags: wgpu::AccelerationStructureFlags,
+    ) -> Option<u64> {
+        use wgpu::hal::Device as _;
+        let entries = wgpu::hal::AccelerationStructureEntries::Triangles(vec![
+            wgpu::hal::AccelerationStructureTriangles::<wgpu::hal::vulkan::Buffer> {
+                vertex_buffer: None,
+                vertex_format: size.vertex_format,
+                first_vertex: 0,
+                vertex_count: size.vertex_count,
+                vertex_stride: VERTEX_BYTES,
+                indices: size.index_count.map(|count| {
+                    wgpu::hal::AccelerationStructureTriangleIndices {
+                        format: wgpu::IndexFormat::Uint32,
+                        buffer: None,
+                        offset: 0,
+                        count,
+                    }
+                }),
+                transform: None,
+                flags: size.flags,
+            },
+        ]);
+        // SAFETY: `as_hal` hands out the device while the guard lives; the
+        // size query only reads the descriptor (no buffer is named, as the
+        // query allows) and creates, uses or destroys nothing.
+        unsafe {
+            let hal = device.as_hal::<Vulkan>()?;
+            let sizes = hal.get_acceleration_structure_build_sizes(
+                &wgpu::hal::GetAccelerationStructureBuildSizesDescriptor {
+                    entries: &entries,
+                    flags,
+                },
+            );
+            Some(sizes.acceleration_structure_size)
+        }
+    }
+}
+#[cfg(target_arch = "wasm32")]
+mod vulkan {
+    use super::Built;
+
+    pub(super) fn tlas_scratch_bytes(
+        _: &wgpu::Device,
+        _: u32,
+        _: wgpu::AccelerationStructureFlags,
+    ) -> Option<u64> {
+        None
+    }
+
+    pub(super) fn scratch_buffer(_: &wgpu::Device, _: u64) -> Option<wgpu::Buffer> {
+        None
+    }
+
+    pub(super) fn record_tlas_build(_: &mut wgpu::CommandEncoder, _: &mut Built, _: u32) -> bool {
+        false
+    }
+
+    pub(super) fn built_bytes(
+        _: &wgpu::Device,
+        _: &wgpu::BlasTriangleGeometrySizeDescriptor,
+        _: wgpu::AccelerationStructureFlags,
+    ) -> Option<u64> {
+        None
+    }
+}
+use vulkan::{built_bytes, record_tlas_build, scratch_buffer, tlas_scratch_bytes};
 
 /// What a device needs for the ray-traced settings: ray queries, and the
 /// binding arrays a ray's hit reads its material through.
@@ -1499,194 +1770,6 @@ fn made_for(gpu: &Gpu, capacity: u32) -> Option<Built> {
     })
 }
 
-/// The scratch bytes a TLAS of `capacity` instances needs to build.
-fn tlas_scratch_bytes(
-    device: &wgpu::Device,
-    capacity: u32,
-    flags: wgpu::AccelerationStructureFlags,
-) -> Option<u64> {
-    use wgpu::hal::Device as _;
-    let entries = wgpu::hal::AccelerationStructureEntries::Instances(
-        wgpu::hal::AccelerationStructureInstances::<wgpu::hal::vulkan::Buffer> {
-            buffer: None,
-            offset: 0,
-            count: capacity,
-        },
-    );
-    // SAFETY: `as_hal` hands out the device while the guard lives; the
-    // size query only reads the descriptor (no buffer is named, as the
-    // query allows) and creates, uses or destroys nothing.
-    unsafe {
-        let hal = device.as_hal::<Vulkan>()?;
-        let sizes = hal.get_acceleration_structure_build_sizes(
-            &wgpu::hal::GetAccelerationStructureBuildSizesDescriptor {
-                entries: &entries,
-                flags,
-            },
-        );
-        Some(sizes.build_scratch_size.max(4))
-    }
-}
-
-/// A build's scratch buffer of `size` bytes: made by wgpu-hal, which aligns
-/// it as acceleration structure builds require (wgpu has no scratch
-/// usage), and handed to wgpu, which frees it once dropped.
-fn scratch_buffer(device: &wgpu::Device, size: u64) -> Option<wgpu::Buffer> {
-    use wgpu::hal::Device as _;
-    // SAFETY: the hal device makes a buffer the size and usage asked for;
-    // the guard is dropped before wgpu takes the buffer. wgpu takes it as a
-    // storage buffer of the same size, which it never binds: only the
-    // hal-recorded builds use it (`record_tlas_build`), and the ray scene
-    // keeps it until the GPU has finished them (`Retired`).
-    unsafe {
-        let raw = {
-            let hal = device.as_hal::<Vulkan>()?;
-            hal.create_buffer(&wgpu::hal::BufferDescriptor {
-                label: Some("render-wgpu ray tlas scratch"),
-                size,
-                usage: wgpu::BufferUses::ACCELERATION_STRUCTURE_SCRATCH,
-                memory_flags: wgpu::hal::MemoryFlags::empty(),
-            })
-            .ok()?
-        };
-        Some(device.create_buffer_from_hal::<Vulkan>(
-            raw,
-            &wgpu::BufferDescriptor {
-                label: Some("render-wgpu ray tlas scratch"),
-                size,
-                usage: wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            },
-        ))
-    }
-}
-
-/// Record the TLAS build from the first `rows` of `built.instances` (the
-/// rows past those written are zero, inactive) in `encoder`, through
-/// wgpu-hal. Returns whether it was recorded (a Vulkan device).
-fn record_tlas_build(encoder: &mut wgpu::CommandEncoder, built: &mut Built, rows: u32) -> bool {
-    use wgpu::hal::CommandEncoder as _;
-    let Built {
-        instances,
-        tlas,
-        scratch,
-        capacity,
-    } = built;
-    let rows = rows.min(*capacity);
-    // The hal handles, one `as_hal` guard at a time: a guard holds the
-    // device's snatch lock, which must not be taken twice on a thread.
-    // SAFETY: each handle stays valid after its guard drops: `built` owns
-    // the resources for the whole call, and wgpu takes a resource's raw
-    // handle only when it is destroyed or dropped, which the ray scene
-    // never does to a resource a build may still use (`Retired`).
-    let handles = unsafe {
-        (
-            instances
-                .as_hal::<Vulkan>()
-                .map(|guard| &*guard as *const _),
-            tlas.as_hal::<Vulkan>().map(|guard| &*guard as *const _),
-            scratch.as_hal::<Vulkan>().map(|guard| &*guard as *const _),
-        )
-    };
-    let (Some(instances), Some(tlas), Some(scratch)) = handles else {
-        return false;
-    };
-    // SAFETY:
-    // - Handles: valid while `built` lives (above).
-    // - Instance buffer: written in an earlier command buffer of the same
-    //   submission (the CPU's rows by `write_buffer`, the copies' by the
-    //   instance pass, the rest cleared), which wgpu leaves in the copy or
-    //   storage state it tracks; the barrier below makes those writes
-    //   visible to the build and the one after it returns the buffer to
-    //   those states, so wgpu's later barriers order the next frame's
-    //   writes after this build's reads.
-    // - BLAS: every row names the device address of a BLAS the ray scene
-    //   holds (`RayScene::blases`), built in an earlier submission; a BLAS
-    //   it lets go is retired until the GPU has finished all work submitted
-    //   so far (`Retired`), so no TLAS a submitted command reads names a
-    //   destroyed BLAS. A row whose address is 0 is inactive.
-    // - TLAS and scratch: made for `capacity` instances, at least `rows`,
-    //   with the flags the build uses (`made_for`); the barrier first orders the build after
-    //   any earlier reads of the TLAS and the previous build's scratch use,
-    //   and the barrier after it makes the TLAS readable by shaders. Both
-    //   are retired, not dropped, while a submitted build may use them.
-    // - `encoder` takes no wgpu command while the raw one records.
-    unsafe {
-        let (instances, tlas, scratch): (
-            &wgpu::hal::vulkan::Buffer,
-            &wgpu::hal::vulkan::AccelerationStructure,
-            &wgpu::hal::vulkan::Buffer,
-        ) = (&*instances, &*tlas, &*scratch);
-        encoder.as_hal_mut::<Vulkan, _, _>(|raw| {
-            let Some(raw) = raw else {
-                return false;
-            };
-            let written = wgpu::BufferUses::COPY_DST | wgpu::BufferUses::STORAGE_READ_WRITE;
-            raw.transition_buffers(
-                [
-                    wgpu::hal::BufferBarrier {
-                        buffer: instances,
-                        usage: wgpu::hal::StateTransition {
-                            from: written,
-                            to: wgpu::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT,
-                        },
-                    },
-                    wgpu::hal::BufferBarrier {
-                        buffer: scratch,
-                        usage: wgpu::hal::StateTransition {
-                            from: wgpu::BufferUses::ACCELERATION_STRUCTURE_SCRATCH,
-                            to: wgpu::BufferUses::ACCELERATION_STRUCTURE_SCRATCH,
-                        },
-                    },
-                ]
-                .into_iter(),
-            );
-            raw.place_acceleration_structure_barrier(wgpu::hal::AccelerationStructureBarrier {
-                usage: wgpu::hal::StateTransition {
-                    from: wgpu::hal::AccelerationStructureUses::SHADER_INPUT,
-                    to: wgpu::hal::AccelerationStructureUses::BUILD_OUTPUT,
-                },
-            });
-            let entries = wgpu::hal::AccelerationStructureEntries::Instances(
-                wgpu::hal::AccelerationStructureInstances {
-                    buffer: Some(instances),
-                    offset: 0,
-                    count: rows,
-                },
-            );
-            raw.build_acceleration_structures(
-                1,
-                [wgpu::hal::BuildAccelerationStructureDescriptor {
-                    entries: &entries,
-                    mode: wgpu::hal::AccelerationStructureBuildMode::Build,
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    source_acceleration_structure: None,
-                    destination_acceleration_structure: tlas,
-                    scratch_buffer: scratch,
-                    scratch_buffer_offset: 0,
-                }],
-            );
-            raw.place_acceleration_structure_barrier(wgpu::hal::AccelerationStructureBarrier {
-                usage: wgpu::hal::StateTransition {
-                    from: wgpu::hal::AccelerationStructureUses::BUILD_OUTPUT,
-                    to: wgpu::hal::AccelerationStructureUses::SHADER_INPUT,
-                },
-            });
-            raw.transition_buffers(
-                [wgpu::hal::BufferBarrier {
-                    buffer: instances,
-                    usage: wgpu::hal::StateTransition {
-                        from: wgpu::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT,
-                        to: written,
-                    },
-                }]
-                .into_iter(),
-            );
-            true
-        })
-    }
-}
-
 /// Compact the BLAS whose builds have completed, within the budget, and
 /// return how many were: the TLAS must take them in place of the originals.
 fn compact(gpu: &Gpu, scene: &mut RayScene) -> usize {
@@ -1731,48 +1814,6 @@ fn scheduled<K>(wanted: &mut Vec<(K, u64, u64)>, budget: u64) -> Vec<(K, u64, u6
 /// allocation, so another geometry never takes its address.
 fn ptr_eq(source: &Weak<CpuGeometry>, current: &Arc<CpuGeometry>) -> bool {
     std::ptr::eq(source.as_ptr(), Arc::as_ptr(current))
-}
-
-/// The bytes the driver says a BLAS of `size` takes when built with
-/// `flags`, on Vulkan; wgpu does not report it.
-fn built_bytes(
-    device: &wgpu::Device,
-    size: &wgpu::BlasTriangleGeometrySizeDescriptor,
-    flags: wgpu::AccelerationStructureFlags,
-) -> Option<u64> {
-    use wgpu::hal::Device as _;
-    let entries = wgpu::hal::AccelerationStructureEntries::Triangles(vec![
-        wgpu::hal::AccelerationStructureTriangles::<wgpu::hal::vulkan::Buffer> {
-            vertex_buffer: None,
-            vertex_format: size.vertex_format,
-            first_vertex: 0,
-            vertex_count: size.vertex_count,
-            vertex_stride: VERTEX_BYTES,
-            indices: size.index_count.map(|count| {
-                wgpu::hal::AccelerationStructureTriangleIndices {
-                    format: wgpu::IndexFormat::Uint32,
-                    buffer: None,
-                    offset: 0,
-                    count,
-                }
-            }),
-            transform: None,
-            flags: size.flags,
-        },
-    ]);
-    // SAFETY: `as_hal` hands out the device while the guard lives; the
-    // size query only reads the descriptor (no buffer is named, as the
-    // query allows) and creates, uses or destroys nothing.
-    unsafe {
-        let hal = device.as_hal::<Vulkan>()?;
-        let sizes = hal.get_acceleration_structure_build_sizes(
-            &wgpu::hal::GetAccelerationStructureBuildSizesDescriptor {
-                entries: &entries,
-                flags,
-            },
-        );
-        Some(sizes.acceleration_structure_size)
-    }
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 //! filled from their neighbours, and a region of the volume is packed for
 //! upload.
 
-use std::time::Instant;
+use crate::Instant;
 
 use glam::Vec3;
 

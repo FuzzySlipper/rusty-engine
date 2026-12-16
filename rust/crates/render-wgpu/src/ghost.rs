@@ -15,8 +15,8 @@
 //! sector count. A placement or relief change only rewrites the sectors'
 //! uniforms. Nothing recaptures on its own.
 
+use crate::Instant;
 use std::collections::HashMap;
-use std::time::Instant;
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 use render_host_contracts::RendererCameraProjection;

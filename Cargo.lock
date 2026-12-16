@@ -8677,6 +8677,8 @@ dependencies = [
  "svc-mesh",
  "url",
  "uuid 1.28.0",
+ "web-sys",
+ "web-time",
  "welding",
  "wgpu",
  "winit",

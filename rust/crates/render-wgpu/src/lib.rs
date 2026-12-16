@@ -92,6 +92,13 @@ pub mod web;
 
 use std::collections::HashMap;
 
+/// The clock the renderer times its own work with. A browser module has no
+/// `std::time::Instant`; there it is the page's `performance.now()`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web_time::Instant;
+
 use render_model::{
     AmbientOcclusionMode, Antialiasing, IndirectLightDescriptor, RendererSettingsDescriptor,
     RendererSettingsOverrides,
@@ -1607,7 +1614,7 @@ impl Renderer {
     /// follow: a material, a texture or the sky.
     pub(crate) fn touch_indirect_light(&mut self) {
         if self.probes.mark_all() {
-            self.probes.touch(std::time::Instant::now());
+            self.probes.touch(Instant::now());
         }
     }
 

@@ -419,7 +419,9 @@ impl SkyLight {
         gpu.queue.submit([encoder.finish()]);
         let slice = staging.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        if !gpu.wait() {
+            return None;
+        }
         let mapped = slice.get_mapped_range().ok()?;
         let floats: &[f32] = bytemuck::cast_slice(&mapped);
         let mut coefficients = [[0.0; 4]; 9];

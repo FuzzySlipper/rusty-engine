@@ -13,8 +13,8 @@
 //! alone (`impostor/<mesh>` and its materials), so the bake is reproducible
 //! and holds no authored art of its own.
 
+use crate::Instant;
 use std::collections::HashMap;
-use std::time::Instant;
 
 use glam::camera::rh::{proj::directx, view::look_at_mat4};
 use glam::{Vec2, Vec3};

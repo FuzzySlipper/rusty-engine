@@ -380,7 +380,7 @@ impl Renderer {
                 parent,
                 patch,
             } => {
-                let started = std::time::Instant::now();
+                let started = crate::Instant::now();
                 self.insert_node(
                     *handle,
                     *parent,

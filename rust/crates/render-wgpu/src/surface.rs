@@ -91,11 +91,13 @@ impl WindowSurface {
                 .copied()
                 .unwrap_or(wgpu::CompositeAlphaMode::Auto),
             // Overlays blend in gamma space through the non-sRGB view, as a
-            // browser composites its page.
+            // browser composites its page. A surface with no sRGB format (a
+            // browser's canvas) takes the scene through an sRGB view of the
+            // format it has.
             view_formats: if format.is_srgb() {
                 vec![format.remove_srgb_suffix()]
             } else {
-                Vec::new()
+                vec![format.add_srgb_suffix()]
             },
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
@@ -198,7 +200,10 @@ impl WindowSurface {
             }
             _ => return Err(PresentSkip::Unavailable),
         };
-        let view = texture.texture.create_view(&Default::default());
+        let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.config.format.add_srgb_suffix()),
+            ..Default::default()
+        });
         let gamma_view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.config.format.remove_srgb_suffix()),
             ..Default::default()
@@ -226,7 +231,7 @@ impl WindowSurface {
             target::TargetView {
                 color: &frame.view,
                 depth: &self.depth_view,
-                format: self.config.format,
+                format: self.config.format.add_srgb_suffix(),
                 samples: self.samples,
                 width: self.config.width,
                 height: self.config.height,

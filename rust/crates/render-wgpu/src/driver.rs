@@ -17,7 +17,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::Instant;
 
 pub use render_host_contracts::PresentationLead;
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewportAnchors};

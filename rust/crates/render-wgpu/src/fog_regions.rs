@@ -400,8 +400,7 @@ impl FogRegions {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);
         });
-        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-        if !matches!(receiver.recv(), Ok(Ok(()))) {
+        if !gpu.wait() || !matches!(receiver.recv(), Ok(Ok(()))) {
             return FogField::default();
         }
         let Ok(mapped) = slice.get_mapped_range() else {

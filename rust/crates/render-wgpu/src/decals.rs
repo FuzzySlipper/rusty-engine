@@ -183,7 +183,7 @@ impl Decals {
             .and_then(|atlas| atlas.emission.as_ref())
             .and_then(|id| textures.get(id));
         if self.dirty {
-            let started = std::time::Instant::now();
+            let started = crate::Instant::now();
             build(
                 &self.decals,
                 normals.is_some(),

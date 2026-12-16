@@ -298,9 +298,9 @@ impl OffscreenTarget {
         });
         // A lost device or failed map leaves the previous contents; readback
         // has no partial result to report.
-        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let waited = gpu.wait();
         pixels.clear();
-        if !matches!(receiver.recv(), Ok(Ok(()))) {
+        if !waited || !matches!(receiver.recv(), Ok(Ok(()))) {
             return;
         }
         let row = (self.width * 4) as usize;
