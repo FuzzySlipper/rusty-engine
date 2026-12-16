@@ -7214,15 +7214,15 @@ impl RuntimeAppearanceBridge {
         if request.set == 0 {
             return Ok(());
         }
-        let Some(&resource) = state.animated_appearances.get(&instance.appearance) else {
+        // Held for as long as an object shows the appearance, released or
+        // not; without it nothing draws the set.
+        let resource = instance.resource;
+        let Some(body) = state.render_resources.get(resource) else {
             return Ok(());
         };
-        let body = state.render_resources.get(resource);
-        let sets = body
-            .and_then(|body| body.animated_mesh())
-            .map_or(0, |mesh| mesh.splat_color_sets);
+        let sets = body.animated_mesh().map_or(0, |mesh| mesh.splat_color_sets);
         if request.set > sets {
-            let path = body.map_or_else(String::new, |body| body.path().to_owned());
+            let path = body.path().to_owned();
             self.request_warnings.warn_for_part(
                 "CSHARP_SPLAT_COLOR_SET",
                 resource,

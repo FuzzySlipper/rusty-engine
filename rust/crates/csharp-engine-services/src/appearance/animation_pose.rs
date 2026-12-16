@@ -2331,9 +2331,26 @@ mod tests {
             settle_call_posed(&mut bridge, call, &mut world, 0.0);
         }
 
+        // Released while its object shows it, the appearance's mesh still
+        // says which sets there are.
+        bridge.begin_call();
+        let own = held(&mut bridge, instance).appearance;
+        bridge
+            .destroy_appearance(NativeAppearanceHandle { value: own })
+            .unwrap();
+        let call = bridge.take_staged_call();
+        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        for _ in 0..2 {
+            bridge.begin_call();
+            choose(&mut bridge, 5);
+            assert_eq!(warnings(), 3, "set 5, once");
+            let call = bridge.take_staged_call();
+            settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        }
+
         bridge.begin_call();
         choose(&mut bridge, 3);
-        assert_eq!(warnings(), 2, "set 3 has been warned of");
+        assert_eq!(warnings(), 3, "set 3 has been warned of");
         let missing = bridge
             .set_splat_color_set(&NativeSplatColorSetRequest {
                 instance: NativeAnimationInstanceHandle { value: 999 },
