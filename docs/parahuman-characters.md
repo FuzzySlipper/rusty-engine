@@ -29,11 +29,33 @@ read by the path the manifest gives, relative to it:
   `eyes`, `brows`, `lips`, `irises`), and the garment catalog with its
   textures and the wardrobe catalog, where the manifest names them.
 
-A missing or unreadable required file refuses `OpenBundle` with
-`CSHARP_CHARACTERS_BUNDLE`, naming the file. Non-fatal mismatches (such as
-unexpected schema tags or missing optional layers) surface as warnings via
-runtime diagnostics rather than refusing. The bundle is read once per open
-and is shared by every body built from it until `CloseBundle`.
+A missing or unreadable required file refuses `OpenBundle` /
+`OpenBundleFromContent` with `CSHARP_CHARACTERS_BUNDLE`, naming the file.
+Non-fatal mismatches (such as unexpected schema tags or missing optional
+layers) surface as warnings via runtime diagnostics rather than refusing. The
+bundle is read once per open and is shared by every body built from it until
+`CloseBundle`.
+
+A bundle that lives inside a build content bundle or an opened `.rpak`
+container (`ProductContentBundle.OpenContainer`) opens without unpacking to
+product content via `OpenBundleFromContent` and `ExtendBundleFromContent`:
+each `ContentReference` carries its own owning bundle/container context, so
+sibling paths in `manifest.json` resolve against that bundle/container and an
+overlay may come from a different container than the base bundle:
+
+```csharp
+using ProductContentBundle basePak = ProductContentBundle.OpenContainer(engine.Content, basePakPath);
+using ProductContentBundle overlayPak = ProductContentBundle.OpenContainer(engine.Content, overlayPakPath);
+using ContentReference baseManifest = basePak.OpenReference("parahuman/manifest.json");
+using ContentReference overlayManifest = overlayPak.OpenReference("overlay/manifest.json");
+
+CharacterBundleHandle bundle = engine.Characters.OpenBundleFromContent(new(baseManifest));
+engine.Characters.ExtendBundleFromContent(new(bundle, overlayManifest));
+```
+
+Once `OpenBundleFromContent` or `ExtendBundleFromContent` returns, the
+character bundle has read its files and does not depend on the
+`ContentReference` or `ProductContentBundle` staying open.
 
 ## Overlays
 

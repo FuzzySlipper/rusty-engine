@@ -1042,6 +1042,11 @@ internal static class EngineTestHostChecks
         ExpectRefusal(() => engine.Characters.ReadSoftGarment(new(resource, 0)), "CSHARP_CHARACTERS_BODY");
         ExpectRefusal(() => engine.Characters.CreateSoftGarmentMaterial(new(resource, 0)), "CSHARP_CHARACTERS_BODY");
         ExpectRefusal(() => engine.Characters.ExtendBundle(new(new(ObjectId), "models/body.glb")), "CSHARP_CHARACTERS_BUNDLE");
+        using (ContentReference notManifest = engine.Content.OpenReference(new("models/body.glb")))
+        {
+            ExpectRefusal(() => engine.Characters.OpenBundleFromContent(new(notManifest)), "CSHARP_CHARACTERS_BUNDLE");
+            ExpectRefusal(() => engine.Characters.ExtendBundleFromContent(new(new(ObjectId), notManifest)), "CSHARP_CHARACTERS_BUNDLE");
+        }
         engine.Characters.ClearPortrait(instance);
         instance.Dispose();
         body.Dispose();

@@ -830,16 +830,43 @@ impl RuntimeAppearanceBridge {
         }
         .to_owned();
         let manifest = self.content_path(&path)?;
+        self.open_character_bundle_from_retained(manifest)
+    }
+
+    fn open_character_bundle_from_content(
+        &mut self,
+        request: NativeCharacterBundleFromContentRequest,
+    ) -> Result<NativeCharacterBundleHandle, CsharpEngineServicesError> {
+        let manifest = self.content_reference(request.manifest)?;
+        self.open_character_bundle_from_retained(manifest)
+    }
+
+    fn open_character_bundle_from_retained(
+        &mut self,
+        manifest: crate::content::RetainedContent,
+    ) -> Result<NativeCharacterBundleHandle, CsharpEngineServicesError> {
+        let path = manifest.path;
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+        let mut read_error = None;
         let bundle = ParahumanBundle::load(|file| {
+            if read_error.is_some() {
+                return None;
+            }
             if file == "manifest.json" {
                 return Some(manifest.bytes.clone());
             }
-            self.content_path(&join(&dir, file))
-                .ok()
-                .map(|content| content.bytes)
-        })
-        .map_err(|error| {
+            match manifest.files.get(&join(&dir, file)) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    read_error = Some(error);
+                    None
+                }
+            }
+        });
+        if let Some(error) = read_error {
+            return Err(error);
+        }
+        let bundle = bundle.map_err(|error| {
             character_error(
                 "CSHARP_CHARACTERS_BUNDLE",
                 format!("`{path}` is not a parahuman-data/1 bundle the Engine reads: {error}"),
@@ -881,8 +908,25 @@ impl RuntimeAppearanceBridge {
         }
         .to_owned();
         let manifest = self.content_path(&path)?;
-        let handle = request.bundle.value;
-        let open = self.character_bundle(request.bundle)?;
+        self.extend_character_bundle_from_retained(request.bundle, manifest)
+    }
+
+    fn extend_character_bundle_from_content(
+        &mut self,
+        request: &NativeCharacterBundleOverlayFromContentRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let manifest = self.content_reference(request.manifest)?;
+        self.extend_character_bundle_from_retained(request.bundle, manifest)
+    }
+
+    fn extend_character_bundle_from_retained(
+        &mut self,
+        bundle_handle: NativeCharacterBundleHandle,
+        manifest: crate::content::RetainedContent,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let path = manifest.path;
+        let handle = bundle_handle.value;
+        let open = self.character_bundle(bundle_handle)?;
         if open.built {
             return Err(character_error(
                 "CSHARP_CHARACTERS_OVERLAY",
@@ -892,7 +936,7 @@ impl RuntimeAppearanceBridge {
                 ),
             ));
         }
-        // Taken out of the bundles while the overlay reads product content.
+        // Taken out of the bundles while the overlay reads its content source.
         let mut open = self
             .characters
             .bundles
@@ -900,24 +944,35 @@ impl RuntimeAppearanceBridge {
             .expect("the bundle was found above");
         let reported = open.bundle.warnings.len();
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let mut read_error = None;
         // No body holds the bundle before the first one is ordered.
         let extended = Arc::get_mut(&mut open.bundle)
             .expect("no body holds a bundle that has built none")
             .extend_with_overlay(|file| {
+                if read_error.is_some() {
+                    return None;
+                }
                 if file == "manifest.json" {
                     return Some(manifest.bytes.clone());
                 }
-                self.content_path(&join(dir, file))
-                    .ok()
-                    .map(|content| content.bytes)
+                match manifest.files.get(&join(dir, file)) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        read_error = Some(error);
+                        None
+                    }
+                }
             });
         let warnings = open.bundle.warnings[reported..].to_vec();
-        if extended.is_ok() {
+        if read_error.is_none() && extended.is_ok() {
             open.overlays.push(path.clone());
         }
         self.characters.bundles.insert(handle, open);
         for warning in warnings {
             self.report_character_warning(warning);
+        }
+        if let Some(error) = read_error {
+            return Err(error);
         }
         extended.map_err(|error| {
             character_error(
@@ -1946,6 +2001,24 @@ unsafe extern "C" fn open_bundle(
     })
 }
 
+unsafe extern "C" fn open_bundle_from_content(
+    context: *mut c_void,
+    request: *const NativeCharacterBundleFromContentRequest,
+    result: *mut NativeCharacterBundleHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if request.is_null() {
+            return 0;
+        }
+        // SAFETY: the request is read before the direct call returns.
+        let request = unsafe { *request };
+        respond(context, result, |bridge| {
+            bridge.open_character_bundle_from_content(request)
+        })
+    })
+}
+
 unsafe extern "C" fn extend_bundle(
     context: *mut c_void,
     request: *const NativeCharacterBundleOverlayRequest,
@@ -1957,6 +2030,21 @@ unsafe extern "C" fn extend_bundle(
         }
         appearance_void(context, |bridge| {
             bridge.extend_character_bundle(unsafe { &*request })
+        })
+    })
+}
+
+unsafe extern "C" fn extend_bundle_from_content(
+    context: *mut c_void,
+    request: *const NativeCharacterBundleOverlayFromContentRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if request.is_null() {
+            return 0;
+        }
+        appearance_void(context, |bridge| {
+            bridge.extend_character_bundle_from_content(unsafe { &*request })
         })
     })
 }
@@ -2351,7 +2439,9 @@ pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeCharactersApi {
     NativeCharactersApi {
         context: (bridge as *mut RuntimeAppearanceBridge).cast(),
         open_bundle,
+        open_bundle_from_content,
         extend_bundle,
+        extend_bundle_from_content,
         close_bundle,
         generate_recipe,
         create_body,
@@ -4287,6 +4377,243 @@ pub(super) mod tests {
             !rig_warnings[0].contains("LeftEye") && !rig_warnings[0].contains("RightEye"),
             "optional eye joints should not be listed as missing: {}",
             rig_warnings[0]
+        );
+    }
+
+    #[test]
+    fn open_and_extend_bundle_from_separate_rpak_containers_and_build_bundles() {
+        use parahuman_core::synthetic::SKIRT_UV_V1;
+        use std::fs;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        // 1. Pack the synthetic base bundle under a subdirectory (`art/base/...`)
+        //    into one `.rpak` container, and the synthetic overlay at container root
+        //    (`manifest.json`...) into a separate `.rpak` container.
+        let base_dir = dir.path().join("base-src");
+        for (rel, bytes) in parahuman_core::synthetic::bundle_files() {
+            let full = base_dir.join("art/base").join(&rel);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(&full, bytes).unwrap();
+        }
+        let overlay_dir = dir.path().join("overlay-src");
+        for (rel, bytes) in parahuman_core::synthetic::overlay_files() {
+            let full = overlay_dir.join(&rel);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(&full, bytes).unwrap();
+        }
+        let base_pak = dir.path().join("base.rpak");
+        let overlay_pak = dir.path().join("overlay.rpak");
+
+        // Loose product content carries ONLY the clip pack — no parahuman files at all!
+        let mut loose = BTreeMap::new();
+        loose.insert("mage.clips.glb".to_owned(), crate::ContentBytes::from(PACK));
+        let mut content_bridge = crate::content::RuntimeContentBridge::new(loose.clone());
+        let content_api = crate::content::api(&mut content_bridge);
+
+        let pack_pak = |src: &std::path::Path, out: &std::path::Path| {
+            let mut receipt: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
+            let status = unsafe {
+                (content_api.pack_container)(
+                    content_api.context,
+                    &NativeContentContainerPackRequest {
+                        directory: utf8(src.to_str().unwrap()),
+                        output: utf8(out.to_str().unwrap()),
+                        compress: true,
+                    },
+                    &mut receipt,
+                )
+            };
+            assert_eq!(status, ABI_OK, "pack_container({}) failed", out.display());
+        };
+        pack_pak(&base_dir, &base_pak);
+        pack_pak(&overlay_dir, &overlay_pak);
+
+        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), loose);
+        bridge.bind_content(&content_bridge);
+        bridge.begin_call();
+        let characters_api = api(&mut bridge);
+
+        let open_pak = |path: &std::path::Path| -> NativeContentBundleHandle {
+            let path = path.to_str().unwrap();
+            let mut handle = NativeContentBundleHandle::default();
+            let mut receipt: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
+            let status = unsafe {
+                (content_api.open_container)(
+                    content_api.context,
+                    &NativeContentContainerOpenRequest { path: utf8(path) },
+                    &mut handle,
+                    &mut receipt,
+                )
+            };
+            assert_eq!(status, ABI_OK, "open_container({path}) failed");
+            handle
+        };
+        let open_ref =
+            |pak: NativeContentBundleHandle, rel: &str| -> NativeContentReferenceHandle {
+                let mut handle = NativeContentReferenceHandle::default();
+                let mut receipt: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
+                let status = unsafe {
+                    (content_api.open_bundle_reference)(
+                        content_api.context,
+                        &NativeContentBundleReferenceRequest {
+                            bundle: pak,
+                            path: utf8(rel),
+                        },
+                        &mut handle,
+                        &mut receipt,
+                    )
+                };
+                assert_eq!(status, ABI_OK, "open_bundle_reference({rel}) failed");
+                handle
+            };
+
+        let base_bundle = open_pak(&base_pak);
+        let overlay_bundle = open_pak(&overlay_pak);
+        let base_ref = open_ref(base_bundle, "art/base/manifest.json");
+        let overlay_ref = open_ref(overlay_bundle, "manifest.json");
+
+        // Open base bundle from `.rpak` container and extend from separate overlay `.rpak`.
+        let mut chars_handle = NativeCharacterBundleHandle::default();
+        let mut receipt: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
+        let status = unsafe {
+            (characters_api.open_bundle_from_content)(
+                characters_api.context,
+                &NativeCharacterBundleFromContentRequest { manifest: base_ref },
+                &mut chars_handle,
+                &mut receipt,
+            )
+        };
+        assert_eq!(status, ABI_OK, "open_bundle_from_content failed");
+
+        let status = unsafe {
+            (characters_api.extend_bundle_from_content)(
+                characters_api.context,
+                &NativeCharacterBundleOverlayFromContentRequest {
+                    bundle: chars_handle,
+                    manifest: overlay_ref,
+                },
+                &mut receipt,
+            )
+        };
+        assert_eq!(status, ABI_OK, "extend_bundle_from_content failed");
+
+        // Closing the ContentReferences and ContentBundles immediately leaves the
+        // loaded CharacterBundleHandle completely self-contained.
+        unsafe {
+            assert_eq!(
+                (content_api.destroy_reference)(content_api.context, base_ref),
+                ABI_OK
+            );
+            assert_eq!(
+                (content_api.destroy_reference)(content_api.context, overlay_ref),
+                ABI_OK
+            );
+            assert_eq!(
+                (content_api.destroy_bundle)(content_api.context, base_bundle),
+                ABI_OK
+            );
+            assert_eq!(
+                (content_api.destroy_bundle)(content_api.context, overlay_bundle),
+                ABI_OK
+            );
+        }
+
+        // Stale ContentReference is refused with CSHARP_RENDER_CONTENT_REFERENCE.
+        assert_eq!(
+            bridge
+                .open_character_bundle_from_content(NativeCharacterBundleFromContentRequest {
+                    manifest: base_ref,
+                })
+                .unwrap_err()
+                .code(),
+            "CSHARP_RENDER_CONTENT_REFERENCE"
+        );
+        assert_eq!(
+            bridge
+                .extend_character_bundle_from_content(
+                    &NativeCharacterBundleOverlayFromContentRequest {
+                        bundle: chars_handle,
+                        manifest: overlay_ref,
+                    }
+                )
+                .unwrap_err()
+                .code(),
+            "CSHARP_RENDER_CONTENT_REFERENCE"
+        );
+
+        // Build a body using the overlay's `synth-hat` (`tuck-crown`), tintable hair,
+        // v2 tunic, v1 `skirt:long`, and overlay iris.
+        let pack = pack(&mut bridge);
+        let recipe = br##"{
+            "schema": "parahuman/1",
+            "params": {
+                "outfit.top": "tunic",
+                "outfit.bottom": "long-skirt",
+                "style.hairColor": "#b87333"
+            },
+            "wardrobe": { "hat": "synth-hat", "hair": "box" },
+            "garmentTextures": { "top": "synth-tunic", "bottom": "synth-skirt" }
+        }"##;
+        let created = bridge
+            .create_character_body(body(chars_handle, recipe, pack))
+            .expect("body builds from container bundle + container overlay");
+        let resource = bridge.resource(created.mesh.value).unwrap();
+        let glb = ::animation_pose::decode_glb(resource.bytes()).unwrap();
+        let names: Vec<_> = glb
+            .document
+            .materials()
+            .filter_map(|m| m.name().map(str::to_owned))
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "hat/synth-hat"),
+            "overlay hat missing: {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "garment/skirt:long"),
+            "overlay skirt missing: {names:?}"
+        );
+        // Verify skirt:long picked the v1 UV set declared by the overlay texture.
+        let skirt_uv = glb
+            .document
+            .meshes()
+            .flat_map(|m| m.primitives())
+            .find(|p| p.material().name() == Some("garment/skirt:long"))
+            .expect("skirt primitive")
+            .reader(|_| glb.blob.as_deref())
+            .read_tex_coords(0)
+            .expect("skirt UVs")
+            .into_f32()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(skirt_uv, SKIRT_UV_V1);
+
+        // Extending after the first body is refused with CSHARP_CHARACTERS_OVERLAY,
+        // and extending an unknown bundle is refused with CSHARP_CHARACTERS_BUNDLE.
+        let overlay_bundle_2 = open_pak(&overlay_pak);
+        let overlay_ref_2 = open_ref(overlay_bundle_2, "manifest.json");
+        assert_eq!(
+            bridge
+                .extend_character_bundle_from_content(
+                    &NativeCharacterBundleOverlayFromContentRequest {
+                        bundle: chars_handle,
+                        manifest: overlay_ref_2,
+                    }
+                )
+                .unwrap_err()
+                .code(),
+            "CSHARP_CHARACTERS_OVERLAY"
+        );
+        assert_eq!(
+            bridge
+                .extend_character_bundle_from_content(
+                    &NativeCharacterBundleOverlayFromContentRequest {
+                        bundle: NativeCharacterBundleHandle { value: 99_999 },
+                        manifest: overlay_ref_2,
+                    }
+                )
+                .unwrap_err()
+                .code(),
+            "CSHARP_CHARACTERS_BUNDLE"
         );
     }
 }

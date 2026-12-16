@@ -19,9 +19,10 @@
 use std::ffi::c_void;
 
 use crate::{
-    NativeAnimationInstanceHandle, NativeByteResult, NativeByteSlice, NativeDestroyMaterial,
-    NativeDynamicsSoftBodyJointAttachment, NativeMaterialHandle, NativeOperationErrorReceipt,
-    NativeRenderResourceHandle, NativeUtf8Slice, NativeVec2, NativeVec3,
+    NativeAnimationInstanceHandle, NativeByteResult, NativeByteSlice, NativeContentReferenceHandle,
+    NativeDestroyMaterial, NativeDynamicsSoftBodyJointAttachment, NativeMaterialHandle,
+    NativeOperationErrorReceipt, NativeRenderResourceHandle, NativeUtf8Slice, NativeVec2,
+    NativeVec3,
 };
 
 /// A bundle the Engine read from product content.
@@ -39,6 +40,15 @@ pub struct NativeCharacterBundleRequest {
     pub path: NativeUtf8Slice,
 }
 
+/// A bundle's `manifest.json` retained from product content, a build content
+/// bundle, or an opened `.rpak` container (`ProductContentBundle.OpenReference`);
+/// its other files are read relative to it from that same content source.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCharacterBundleFromContentRequest {
+    pub manifest: NativeContentReferenceHandle,
+}
+
 /// A `parahuman-overlay/1` pack's `manifest.json` in product content, layered
 /// onto an open bundle that has built no body yet; its other files are read
 /// from beside it. Its wardrobe pieces, garment textures and face layers add
@@ -49,6 +59,18 @@ pub struct NativeCharacterBundleRequest {
 pub struct NativeCharacterBundleOverlayRequest {
     pub bundle: NativeCharacterBundleHandle,
     pub path: NativeUtf8Slice,
+}
+
+/// A `parahuman-overlay/1` pack's `manifest.json` retained from product content,
+/// a build content bundle, or an opened `.rpak` container, layered onto an open
+/// bundle that has built no body yet; its other files are read relative to it
+/// from that same content source (which may differ from the base bundle's
+/// source).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCharacterBundleOverlayFromContentRequest {
+    pub bundle: NativeCharacterBundleHandle,
+    pub manifest: NativeContentReferenceHandle,
 }
 
 /// The kind of person a seeded recipe draws.
@@ -158,9 +180,20 @@ pub type NativeOpenCharacterBundle = unsafe extern "C" fn(
     *mut NativeCharacterBundleHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeOpenCharacterBundleFromContent = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCharacterBundleFromContentRequest,
+    *mut NativeCharacterBundleHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeExtendCharacterBundle = unsafe extern "C" fn(
     *mut c_void,
     *const NativeCharacterBundleOverlayRequest,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeExtendCharacterBundleFromContent = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCharacterBundleOverlayFromContentRequest,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeCloseCharacterBundle = unsafe extern "C" fn(
@@ -338,7 +371,9 @@ pub type NativeCreateCharacterSoftGarmentMaterial = unsafe extern "C" fn(
 pub struct NativeCharactersApi {
     pub context: *mut c_void,
     pub open_bundle: NativeOpenCharacterBundle,
+    pub open_bundle_from_content: NativeOpenCharacterBundleFromContent,
     pub extend_bundle: NativeExtendCharacterBundle,
+    pub extend_bundle_from_content: NativeExtendCharacterBundleFromContent,
     pub close_bundle: NativeCloseCharacterBundle,
     pub generate_recipe: NativeGenerateCharacterRecipe,
     pub create_body: NativeCreateCharacterBody,
