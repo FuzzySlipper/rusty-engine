@@ -62,7 +62,7 @@ use render_wgpu::{
 };
 use serde_json::{json, Value};
 
-use crate::{CsharpProductRuntimeError, RenderOutput};
+use crate::{CsharpProductRuntimeError, RenderOutput, Simulation};
 
 /// The Engine's realization feedback admits this many facts per report.
 const MAX_FACTS_PER_REPORT: usize = 128;
@@ -951,15 +951,6 @@ fn committed_call(
     }
 }
 
-/// The simulation step a frame shows, whether time is held, and how
-/// presentation time runs on until the next call while it is not.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Simulation {
-    pub held: bool,
-    pub step: u64,
-    pub lead: Option<render_wgpu::PresentationLead>,
-}
-
 /// A renderer change a publication carries, taken out of it.
 fn scene_change(publication: &mut RuntimePublication) -> Option<SceneChange> {
     match publication {
@@ -983,7 +974,12 @@ pub(crate) fn scene_state(services: &EngineServiceSet, simulation: Simulation) -
             .map_or(0, |(_, revision)| *revision),
         step: simulation.step,
         held: simulation.held,
-        lead: simulation.lead,
+        lead: simulation.lead.map(|lead| render_wgpu::PresentationLead {
+            owed_seconds: lead.owed_seconds,
+            rate: lead.rate,
+            step_seconds: lead.step_seconds,
+            observed_ns: lead.observed_ns,
+        }),
         preparation_batch: services.preparation_batch(),
     }
 }

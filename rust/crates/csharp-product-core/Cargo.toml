@@ -1,0 +1,22 @@
+[package]
+name = "csharp-product-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+serde.workspace = true
+csharp-engine-abi.workspace = true
+csharp-engine-services.workspace = true
+product-host.workspace = true
+product-container.workspace = true
+render-host-contracts.workspace = true
+render-presentation.workspace = true
+render-model.workspace = true
+runtime-input.workspace = true
+runtime-lifecycle.workspace = true
+runtime-ui.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+tempfile.workspace = true

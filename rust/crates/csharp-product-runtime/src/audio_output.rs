@@ -34,7 +34,8 @@ use render_audio::{
 use render_host_contracts::{RendererViewComposition, RendererViewTarget};
 use render_presentation::{PresentationFrameDiff, PresentationOp, VideoProjectionOp};
 
-use crate::{native_audio_diagnostic_code, AudioOutputSelection, CsharpProductRuntimeError};
+use crate::{AudioOutputSelection, CsharpProductRuntimeError, WorldTime};
+use csharp_engine_abi::NativeAudioDiagnosticCode;
 
 pub(crate) struct AudioOutput {
     realizer: Realizer,
@@ -169,18 +170,6 @@ const OPEN: VoiceAcoustics = VoiceAcoustics {
     transmission: 1.0,
     low_pass_hz: None,
 };
-
-/// What the device follows of the runtime's time.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) struct WorldTime {
-    /// No host time is admitted (the runtime does not run, or playtest
-    /// inspection owns time): every sound holds.
-    pub(crate) suspended: bool,
-    /// Gameplay time is held: sounds on `World` buses hold.
-    pub(crate) held: bool,
-    /// The gameplay rate `World` buses play at.
-    pub(crate) rate: f64,
-}
 
 /// The one realizer, on a device or mixing for the stream.
 enum Realizer {
@@ -573,6 +562,43 @@ fn recount(frame: &mut PresentationFrameDiff) {
 
 #[cfg(test)]
 mod sound_world;
+
+fn native_audio_diagnostic_code(
+    code: render_presentation::AudioProjectionDiagnosticCode,
+) -> NativeAudioDiagnosticCode {
+    match code {
+        render_presentation::AudioProjectionDiagnosticCode::InvalidDescriptor => {
+            NativeAudioDiagnosticCode::InvalidDescriptor
+        }
+        render_presentation::AudioProjectionDiagnosticCode::AssetMissing => {
+            NativeAudioDiagnosticCode::AssetMissing
+        }
+        render_presentation::AudioProjectionDiagnosticCode::AssetKindMismatch => {
+            NativeAudioDiagnosticCode::AssetKindMismatch
+        }
+        render_presentation::AudioProjectionDiagnosticCode::DuplicateSignal => {
+            NativeAudioDiagnosticCode::DuplicateSignal
+        }
+        render_presentation::AudioProjectionDiagnosticCode::UnknownHandle => {
+            NativeAudioDiagnosticCode::UnknownHandle
+        }
+        render_presentation::AudioProjectionDiagnosticCode::UnavailableHost => {
+            NativeAudioDiagnosticCode::UnavailableHost
+        }
+        render_presentation::AudioProjectionDiagnosticCode::AudioContextBlocked => {
+            NativeAudioDiagnosticCode::AudioContextBlocked
+        }
+        render_presentation::AudioProjectionDiagnosticCode::DecodeFailed => {
+            NativeAudioDiagnosticCode::DecodeFailed
+        }
+        render_presentation::AudioProjectionDiagnosticCode::HostFailure => {
+            NativeAudioDiagnosticCode::HostFailure
+        }
+        render_presentation::AudioProjectionDiagnosticCode::InvalidControl => {
+            NativeAudioDiagnosticCode::InvalidControl
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

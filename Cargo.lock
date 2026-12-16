@@ -2045,11 +2045,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "csharp-product-core"
+version = "0.1.0"
+dependencies = [
+ "csharp-engine-abi",
+ "csharp-engine-services",
+ "product-container",
+ "product-host",
+ "render-host-contracts",
+ "render-model",
+ "render-presentation",
+ "runtime-input",
+ "runtime-lifecycle",
+ "runtime-ui",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "csharp-product-runtime"
 version = "0.1.0"
 dependencies = [
  "csharp-engine-abi",
  "csharp-engine-services",
+ "csharp-product-core",
  "desktop-shell",
  "libc",
  "libloading 0.9.0",

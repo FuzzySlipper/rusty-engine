@@ -116,7 +116,7 @@ fn parse_objects(arguments: &str) -> Result<ObjectsQuery, String> {
     Ok(query)
 }
 
-impl CsharpProductRuntime {
+impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     /// Answers the `engine.scene.*` readings; none for any other command.
     pub(super) fn execute_scene_debug(&self, command: &str) -> Option<ProductHostDebugResult> {
         let command = command.trim();

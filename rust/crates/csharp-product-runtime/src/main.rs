@@ -156,26 +156,28 @@ fn main() -> Result<std::process::ExitCode, String> {
     let (library, runtimeconfig) = args.selected_artifacts()?;
     #[allow(unused_mut)]
     let mut runtime_config = args.runtime_config().with_diagnostics(diagnostics.clone());
+    #[allow(unused_mut)]
+    let mut output_config = args.output_config();
     // Exercise and probe runs assert Engine behaviour and exit; they draw
     // nothing, so they need no GPU.
     if !args.exercise && args.performance_probe.is_none() {
-        runtime_config = runtime_config.with_render_output(render_output);
+        output_config = output_config.with_render_output(render_output);
     }
     #[cfg(feature = "desktop")]
     if let Some(desktop) = &desktop {
-        runtime_config = runtime_config
-            .with_window_gpu(desktop.gpu())
-            .with_presentation_cadence(desktop.presentation_cadence());
+        output_config = output_config.with_window_gpu(desktop.gpu());
+        runtime_config = runtime_config.with_presentation_cadence(desktop.presentation_cadence());
     }
     let mut runtime = match args.loader {
         ProductLoader::NativeAot => {
-            CsharpProductRuntime::load_admitted(library, content, runtime_config)
+            csharp_product_runtime::load_admitted(library, content, runtime_config, output_config)
         }
-        ProductLoader::CoreClr => CsharpProductRuntime::load_coreclr_admitted(
+        ProductLoader::CoreClr => csharp_product_runtime::load_coreclr_admitted(
             library,
             runtimeconfig.expect("CoreCLR Product manifest declares runtimeconfig"),
             content,
             runtime_config,
+            output_config,
         ),
     }
     .map_err(|error| error.to_string())?;
@@ -204,11 +206,11 @@ fn main() -> Result<std::process::ExitCode, String> {
         .with_diagnostics(diagnostics.clone())
         .with_ui_files(runtime.ui_files());
     config = config.with_presentation(runtime.presentation());
-    config = config.with_video_options(runtime.video_options());
-    if let Some(audio) = runtime.audio_stream() {
+    config = config.with_video_options(runtime.outputs().video_options());
+    if let Some(audio) = runtime.outputs().audio_stream() {
         config = config.with_audio_stream(audio);
     }
-    if let Some(frames) = runtime.frame_stream() {
+    if let Some(frames) = runtime.outputs().frame_stream() {
         config = config.with_frame_stream(frames);
     }
     if let Some(file) = &args.activity_file {
@@ -216,10 +218,10 @@ fn main() -> Result<std::process::ExitCode, String> {
             file.clone(),
         )));
     }
-    if let Some(capture) = runtime.frame_capture() {
+    if let Some(capture) = runtime.outputs().frame_capture() {
         config = config.with_frame_capture(capture);
     }
-    if let Some(window) = runtime.window_timing() {
+    if let Some(window) = runtime.outputs().window_timing() {
         config = config.with_window_page(window);
     }
     if let Some(listener) = args.serve_listener_fd {
@@ -244,9 +246,12 @@ fn main() -> Result<std::process::ExitCode, String> {
         config = config.with_listener(platform::take_listener(listener)?);
     }
     #[cfg(feature = "desktop")]
-    let window_scene = runtime.scene_driver().zip(runtime.window_timing());
+    let window_scene = runtime
+        .outputs()
+        .scene_driver()
+        .zip(runtime.outputs().window_timing());
     #[cfg(feature = "desktop")]
-    let host_exit = runtime.host_exit();
+    let host_exit = runtime.outputs().host_exit();
     let host = ProductHost::start(runtime, config).map_err(|error| error.to_string())?;
     if args.exercise {
         let mut stream = TcpStream::connect(host.address()).map_err(|error| error.to_string())?;
@@ -979,6 +984,20 @@ impl Arguments {
         }
     }
 
+    /// The Product's renderer and audio choices, for the outputs.
+    fn output_config(&self) -> csharp_product_runtime::OutputConfig {
+        let config = csharp_product_runtime::OutputConfig::default();
+        let Some(product) = &self.product else {
+            return config;
+        };
+        let (world_lights, viewmodel_lights) = product.default_lights();
+        config
+            .with_default_lights(world_lights, viewmodel_lights)
+            .with_renderer_settings(&product.renderer_settings())
+            .with_audio_output(product.audio_output)
+            .with_product(&product.id, &product.title)
+    }
+
     fn runtime_config(&self) -> CsharpProductRuntimeConfig {
         let (direct_intents, physical_mappings) = self.input_configuration();
         let lifecycle = match &self.product {
@@ -993,13 +1012,8 @@ impl Arguments {
         )
         .with_physical_mappings(physical_mappings);
         if let Some(product) = &self.product {
-            let (world_lights, viewmodel_lights) = product.default_lights();
             config = config
                 .with_input_cursor_mode(product.input_cursor_mode.native())
-                .with_default_lights(world_lights, viewmodel_lights)
-                .with_renderer_settings(&product.renderer_settings())
-                .with_audio_output(product.audio_output)
-                .with_product(&product.id, &product.title)
                 .with_installed_content(product.installed_content.clone())
                 .with_product_tools(product.tools.clone());
             if let Some(source) = &product.content_source {

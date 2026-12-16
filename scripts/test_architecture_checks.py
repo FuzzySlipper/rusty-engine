@@ -258,6 +258,7 @@ class DependencyBoundaryTests(unittest.TestCase):
 # decision 2026-09-30, #8954): settings belong in the product manifest, launch
 # arguments or a config file, where they can be found.
 ENVIRONMENT_CHECKED_CRATES = (
+    "csharp-product-core",
     "csharp-product-runtime",
     "desktop-shell",
     "product-host",

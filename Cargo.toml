@@ -1,5 +1,6 @@
 [workspace]
-exclude = ["rust/vendor/fidget-mesh"]
+# `web` is the browser build's own workspace (web/README.md).
+exclude = ["rust/vendor/fidget-mesh", "web"]
 resolver = "2"
 members = [
     "rust/crates/render-verify",
@@ -9,6 +10,7 @@ members = [
     "rust/crates/runtime-diagnostics",
     "rust/crates/csharp-engine-abi",
     "rust/crates/csharp-engine-services",
+    "rust/crates/csharp-product-core",
     "rust/crates/csharp-product-runtime",
     "rust/crates/csharp-engine-test-host",
     "rust/crates/svc-http",
@@ -64,6 +66,7 @@ product-host = { path = "rust/crates/product-host" }
 runtime-diagnostics = { path = "rust/crates/runtime-diagnostics" }
 csharp-engine-abi = { path = "rust/crates/csharp-engine-abi" }
 csharp-engine-services = { path = "rust/crates/csharp-engine-services" }
+csharp-product-core = { path = "rust/crates/csharp-product-core" }
 product-container = { path = "rust/crates/product-container" }
 cap-primitives = "3"
 runtime-lifecycle = { path = "rust/crates/runtime-lifecycle" }

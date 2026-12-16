@@ -34,7 +34,7 @@ fn digest(hex: &str) -> Option<[u8; 32]> {
     Some(digest)
 }
 
-impl CsharpProductRuntime {
+impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     /// Answers `engine.content.source.read <path>` and
     /// `engine.content.source.edit <path> <sha256> <edits>`, where `edits` is
     /// the rest of the line; none for any other command.

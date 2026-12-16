@@ -179,41 +179,12 @@ pub(crate) fn view_answer(view: &InspectionView, selected: Option<&str>) -> View
     }
 }
 
-impl CsharpProductRuntime {
-    /// Runs a command through the product's debug catalog, as one product
-    /// call.
-    pub(super) fn execute_product_debug(
-        &mut self,
-        command: &str,
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostDebugResult>, ProductHostRuntimeError> {
-        let (execute, release) = (self.api.execute_debug, self.api.release_debug_result);
-        // A debug command reads what the renderer observed up to now, as an
-        // update does (landmark measures, bounds inspections).
-        if let Some(frames) = &mut self.frame_output {
-            frames.report(&mut self.services);
-        }
-
-        // Debug commands may use ordinary generated Engine services, and their
-        // changes stay like any other call's.
-        self.services.begin_call(ui_binding(&self.lifecycle));
-        let callback_result = call_debug(execute, release, self.handle, command);
-        let finished = self.finish_product_call(callback_result.as_ref().err().cloned());
-        self.settle_gameplay_time();
-        match (callback_result, finished.failure) {
-            (Ok(result), None) => Ok(ProductHostRuntimeReceipt::new(result, finished.outputs)),
-            (_, Some(failure)) => {
-                // The next receipt carries what the command did publish.
-                self.pending_recovery_outputs.extend(finished.outputs);
-                Err(self.runtime_error(failure))
-            }
-            (Err(_), None) => unreachable!("a callback error is the call's failure"),
-        }
-    }
-
+impl NativeOutputs {
     /// Answers `engine.inspect.view`; none for any other command. `targets`
     /// is the product's `inspect.targets` answer, for a framing on a target.
     pub(super) fn execute_inspect_view(
         &self,
+        services: &EngineServiceSet,
         command: &str,
         targets: Option<&str>,
     ) -> Option<ProductHostDebugResult> {
@@ -230,11 +201,11 @@ impl CsharpProductRuntime {
         };
         let driver = frames.driver();
         let answer = match rest {
-            ["capture", id, path, more @ ..] => self.capture_view(&driver, id, path, more),
+            ["capture", id, path, more @ ..] => Self::capture_view(&driver, id, path, more),
             ["compare", id, framing, more @ ..] => {
-                self.compare_view(&driver, id, framing, more, targets)
+                Self::compare_view(services, &driver, id, framing, more, targets)
             }
-            _ => self.change_views(&driver, rest, targets).and_then(|()| {
+            _ => Self::change_views(services, &driver, rest, targets).and_then(|()| {
                 let selected = driver.selected_inspection_view();
                 serde_json::to_string(&ViewsAnswer {
                     views: driver
@@ -255,7 +226,7 @@ impl CsharpProductRuntime {
     }
 
     fn change_views(
-        &self,
+        services: &EngineServiceSet,
         driver: &render_wgpu::SceneDriver,
         words: &[&str],
         targets: Option<&str>,
@@ -278,7 +249,7 @@ impl CsharpProductRuntime {
                 if views.iter().any(|view| view.id == *id) {
                     return Err(format!("INSPECT_VIEW_EXISTS: inspection view {id} exists"));
                 }
-                views.push(self.new_view(driver, id, anchor));
+                views.push(Self::new_view(driver, id, anchor));
             }
             ["close", id] => {
                 let index = find(&mut views, id)?;
@@ -351,7 +322,7 @@ impl CsharpProductRuntime {
             }
             ["frame", id, framing, subject] => {
                 let index = find(&mut views, id)?;
-                let (center, radius, rotation) = self.framed(driver, subject)?;
+                let (center, radius, rotation) = Self::framed(services, driver, subject)?;
                 frame(&mut views[index], framing, center, radius, rotation)?;
             }
             _ => return Err(VIEW_USAGE.to_owned()),
@@ -363,7 +334,6 @@ impl CsharpProductRuntime {
     /// A new view to the right of the player's camera, looking at the space
     /// in front of it; at the origin without one.
     fn new_view(
-        &self,
         driver: &render_wgpu::SceneDriver,
         id: &str,
         anchor: Option<String>,
@@ -403,7 +373,7 @@ impl CsharpProductRuntime {
     /// by the player's camera), or the space in front of the player's
     /// camera.
     fn framed(
-        &self,
+        services: &EngineServiceSet,
         driver: &render_wgpu::SceneDriver,
         subject: &str,
     ) -> Result<(V3, f64, [f64; 4]), String> {
@@ -418,7 +388,7 @@ impl CsharpProductRuntime {
             ));
         }
         let handle: u64 = subject.parse().map_err(|_| VIEW_USAGE.to_owned())?;
-        let world = self.services.presentation_world();
+        let world = services.presentation_world();
         let object = world
             .scene_object(render_model::RenderHandle::new(handle))
             .ok_or_else(|| format!("no committed object {handle}"))?;
@@ -452,7 +422,6 @@ impl CsharpProductRuntime {
     }
 
     fn capture_view(
-        &self,
         driver: &render_wgpu::SceneDriver,
         id: &str,
         path: &str,
@@ -495,12 +464,12 @@ impl CsharpProductRuntime {
     }
 }
 
-impl CsharpProductRuntime {
+impl NativeOutputs {
     /// Frames view `id` on a subject, captures it at the reference image's
     /// size and writes capture, reference and optionally an onion-skin
     /// blend of the two side by side in one PNG.
     fn compare_view(
-        &self,
+        services: &EngineServiceSet,
         driver: &render_wgpu::SceneDriver,
         id: &str,
         framing: &str,
@@ -532,7 +501,7 @@ impl CsharpProductRuntime {
             .into_iter()
             .chain(subject.iter().copied())
             .collect();
-        self.change_views(driver, &framed, targets)?;
+        Self::change_views(services, driver, &framed, targets)?;
         let capture = driver
             .capture_view(id, Some((width, height)), overlays)
             .ok_or_else(|| format!("INSPECT_NO_VIEW: no inspection view {id}"))?;

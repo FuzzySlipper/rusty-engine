@@ -362,7 +362,7 @@ fn change(
     Ok(shown)
 }
 
-impl CsharpProductRuntime {
+impl NativeOutputs {
     /// Where collision is read around while it shows: its own point, else
     /// the observer, else the primary camera; none without any.
     fn collision_center(
@@ -377,7 +377,7 @@ impl CsharpProductRuntime {
 
     /// Reads the collision wires again while they show and gives the
     /// renderer their lines. Nothing is read while they are hidden.
-    pub(super) fn refresh_collision_wires(&self) {
+    pub(super) fn refresh_collision_wires(&self, services: &EngineServiceSet) {
         let Some(frames) = self.frame_output.as_ref() else {
             return;
         };
@@ -387,7 +387,7 @@ impl CsharpProductRuntime {
         };
         let lines: Vec<render_wgpu::OverlayLine> = Self::collision_center(&driver, shown)
             .map(|center| {
-                self.services
+                services
                     .inspect_collision(
                         center,
                         shown.radius,
@@ -405,7 +405,7 @@ impl CsharpProductRuntime {
     /// Answers `engine.inspect.collision`: around the collision wires'
     /// place, or the camera's with the default reach, or the given ones.
     fn execute_collision_debug(
-        &self,
+        services: &EngineServiceSet,
         driver: &render_wgpu::SceneDriver,
         rest: &[&str],
     ) -> ProductHostDebugResult {
@@ -439,7 +439,7 @@ impl CsharpProductRuntime {
                 "INSPECT_NO_CAMERA: no observer or primary camera to read collision around; give X Y Z".to_owned(),
             );
         };
-        let inspection = self.services.inspect_collision(
+        let inspection = services.inspect_collision(
             center,
             asked.radius,
             csharp_engine_services::COLLISION_INSPECTION_LINES,
@@ -463,7 +463,11 @@ impl CsharpProductRuntime {
 
     /// Answers `engine.inspect.overlay`, `engine.inspect.landmarks` and
     /// `engine.inspect.collision`; none for any other command.
-    pub(super) fn execute_inspect_debug(&self, command: &str) -> Option<ProductHostDebugResult> {
+    pub(super) fn execute_inspect_debug(
+        &self,
+        services: &EngineServiceSet,
+        command: &str,
+    ) -> Option<ProductHostDebugResult> {
         let words: Vec<&str> = command.split_whitespace().collect();
         let (first, rest) = words.split_first()?;
         if ![OVERLAY_COMMAND, LANDMARKS_COMMAND, COLLISION_COMMAND].contains(first) {
@@ -477,7 +481,7 @@ impl CsharpProductRuntime {
         };
         let driver = frames.driver();
         if *first == COLLISION_COMMAND {
-            return Some(self.execute_collision_debug(&driver, rest));
+            return Some(Self::execute_collision_debug(services, &driver, rest));
         }
         if *first == LANDMARKS_COMMAND {
             let (step, sets) = driver.landmark_sets();
@@ -522,7 +526,7 @@ impl CsharpProductRuntime {
         if driver.collision_shown().is_none() {
             driver.set_collision_lines(&[]);
         }
-        self.refresh_collision_wires();
+        self.refresh_collision_wires(services);
         let (shown, sets) = driver.overlays();
         let answer = OverlayAnswer {
             on: shown.any(),

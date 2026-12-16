@@ -4,7 +4,7 @@ use super::*;
 use product_host::ProductHostTimeAnswer;
 pub(super) use product_host::ProductHostTimeMode as TimeMode;
 
-impl CsharpProductRuntime {
+impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     pub(super) fn execute_time_debug(
         &mut self,
         command: &str,
