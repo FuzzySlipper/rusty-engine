@@ -3,7 +3,9 @@
 //! renderer's readouts.
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use render_presentation::PresentationWorld;
 use render_wgpu::{
@@ -28,19 +30,89 @@ extern "C" {
     fn host_release(held: u32);
 }
 
+/// The calls that wait to be applied, and the bodies read from the product
+/// module for them, by identity. A body crosses from the product module's
+/// memory once however many waiting calls name it (a product's first call
+/// and the baseline that follows it at start name the same ones), and is
+/// let go with the last of them.
+#[derive(Default)]
+struct Waiting {
+    calls: usize,
+    bodies: HashMap<String, Arc<[u8]>>,
+}
+
+thread_local! {
+    static WAITING: RefCell<Waiting> = RefCell::default();
+}
+
 /// A call's resources in the product module, read when the scene applies
 /// the call and released when it has.
-struct Held(u32);
+struct Held {
+    /// The product module's number for the call's resources.
+    set: u32,
+    /// The bodies this call read, which it lends to the renderer.
+    read: OnceLock<Box<Read>>,
+}
+
+/// One body a call read, and the next.
+struct Read {
+    identity: String,
+    body: Arc<[u8]>,
+    next: OnceLock<Box<Read>>,
+}
+
+impl Held {
+    fn new(set: u32) -> Self {
+        WAITING.with_borrow_mut(|waiting| waiting.calls += 1);
+        Self {
+            set,
+            read: OnceLock::new(),
+        }
+    }
+}
 
 impl ResourceSource for Held {
     fn bytes(&self, identity: &str) -> Option<Cow<'_, [u8]>> {
-        host_resource(self.0, identity).map(Cow::Owned)
+        let mut last = &self.read;
+        while let Some(read) = last.get() {
+            if read.identity == identity {
+                return Some(Cow::Borrowed(&read.body));
+            }
+            last = &read.next;
+        }
+        let read = WAITING.with_borrow(|waiting| waiting.bodies.get(identity).cloned());
+        let body = match read {
+            Some(body) => body,
+            None => {
+                let body: Arc<[u8]> = host_resource(self.set, identity)?.into();
+                WAITING.with_borrow_mut(|waiting| {
+                    waiting
+                        .bodies
+                        .insert(identity.to_owned(), Arc::clone(&body));
+                });
+                body
+            }
+        };
+        let read = last.get_or_init(|| {
+            Box::new(Read {
+                identity: identity.to_owned(),
+                body,
+                next: OnceLock::new(),
+            })
+        });
+        Some(Cow::Borrowed(&read.body))
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        host_release(self.0);
+        host_release(self.set);
+        WAITING.with_borrow_mut(|waiting| {
+            waiting.calls -= 1;
+            if waiting.calls == 0 {
+                waiting.bodies.clear();
+            }
+        });
     }
 }
 
@@ -57,7 +129,7 @@ fn committed_call(call: wire::Call) -> CommittedCall {
                 }
             })
             .collect(),
-        resources: Box::new(Held(call.resources)),
+        resources: Box::new(Held::new(call.resources)),
         entities: call.entities.into_iter().collect(),
         state: SceneState {
             elapsed_seconds: call.state.elapsed_seconds,

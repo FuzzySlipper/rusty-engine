@@ -79,10 +79,15 @@ as bytes and the worker's script carries it across (`link` in
 
 Each call keeps the resources it was committed with until the renderer has
 applied it, so a resource the product replaces or releases before the next
-frame still draws as that call left it. Messages are CBOR
-(`wire/src/lib.rs`): JSON has no number for a float that is not finite, and
-one such value would stop a whole call. Nothing here goes through the
-driver's session, so the renderer reads resources while no driver call runs.
+frame still draws as that call left it. A body crosses from the product
+module's memory once for all the calls that wait to be applied: a product's
+first call and the baseline that follows it at start name the same bodies.
+The renderer module lets a body go with the last call that waited.
+
+Messages are CBOR (`wire/src/lib.rs`): JSON has no number for a float that is
+not finite, and one such value would stop a whole call. Nothing here goes
+through the driver's session, so the renderer reads resources while no
+driver call runs.
 
 `run` in `host/driver.mjs` is the page's frame loop: each animation frame
 reports, observes the page's clock, takes what was published, hands the

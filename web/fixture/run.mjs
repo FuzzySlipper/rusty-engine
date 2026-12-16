@@ -161,6 +161,9 @@ if (renderer) {
     // resynchronized binding leaves the picture as it was.
     if (report.attached?.renderer?.rebaselines !== 1) problems.push(`attach: ${JSON.stringify(report.attached?.renderer)}`);
     if (!report.same?.[expected.length]) problems.push('the picture changed after a stale input');
+    // The runner's body crosses from the product module once, though the
+    // first call and the baseline that follows it at start both name it.
+    if (report.link?.resources !== 1) problems.push(`the renderer read ${report.link?.resources} resource bodies (${report.link?.resourceBytes} bytes) for one runner`);
     const late = report.late ?? {};
     if (!late.same || late.pulled?.resources !== report.link?.resources || Object.keys(late.readout?.skippedOps ?? { none: 1 }).length) {
         problems.push(`a renderer handed its calls after the product was destroyed: ${JSON.stringify(late).slice(0, 600)}`);
