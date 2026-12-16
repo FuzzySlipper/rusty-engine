@@ -109,22 +109,23 @@ self.onmessage = async ({ data }) => {
 };
 
 // The page's frame loop on the browser's clock: the page is told the HUD of
-// each step and every input the runtime did not take.
+// each step, with the step of the frame it is shown with, and every input
+// the runtime did not take.
 function live(host, scene, renderer) {
     let binding;
     let sequence = 0;
     press = (edge) => binding && host.input([key(binding, sequence++, edge)]);
-    const taken = (outputs) => {
+    const shown = (outputs, frame) => {
         for (const output of outputs.page) {
             // A new binding restarts the input sequence.
             if (output.kind === 'binding') [binding, sequence] = [output, Number(output.nextInputSequence)];
-            if (output.kind === 'ui-projection') postMessage({ hud: output.envelope.value });
+            if (output.kind === 'ui-projection') postMessage({ hud: output.envelope.value, world: { step: frame.step, held: frame.held } });
         }
         const refusals = outputs.receipts.filter((receipt) => !receipt.result.accepted).map((receipt) => receipt.result);
         if (refusals.length || outputs.refused.length || outputs.error) postMessage({ refusals, refused: outputs.refused, error: outputs.error });
     };
-    taken(host.take());
-    run(host, scene, renderer, device(), taken);
+    // What attaching published is shown with the first frame.
+    run(host, scene, renderer, device(), shown).take();
 }
 
 // A renderer handed nothing until the product is gone: created, attached,

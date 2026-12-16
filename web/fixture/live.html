@@ -15,10 +15,14 @@
     const canvas = document.querySelector('canvas').transferControlToOffscreen();
     const hud = document.querySelector('#hud');
     // What the worker last said, for a check to read.
-    window.fixture = { hud: null, refusals: [], failed: null };
+    // `huds` counts the HUDs shown; `ahead` keeps any that named a step its
+    // frame had not drawn.
+    window.fixture = { hud: null, huds: 0, ahead: [], refusals: [], failed: null };
     worker.onmessage = ({ data }) => {
         if (data.hud) {
             window.fixture.hud = data.hud;
+            window.fixture.huds += 1;
+            if (data.hud.step > data.world.step) window.fixture.ahead.push([data.hud.step, data.world.step]);
             hud.textContent = `step ${data.hud.step}  ${data.hud.held ? 'held' : 'running'}  (hold W)`;
         }
         if (data.refusals || data.refused || data.error) window.fixture.refusals.push(data);

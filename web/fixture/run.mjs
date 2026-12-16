@@ -112,7 +112,7 @@ try {
         steps.push(await step());
         await pause(500);
         steps.push(await step());
-        report.live = { steps, ...(await page.evaluate(() => ({ refusals: window.fixture.refusals, failed: window.fixture.failed }))) };
+        report.live = { steps, ...(await page.evaluate(() => ({ huds: window.fixture.huds, ahead: window.fixture.ahead, refusals: window.fixture.refusals, failed: window.fixture.failed }))) };
         if (option('--out')) await page.screenshot({ path: join(option('--out'), 'live.png') });
     }
     console.log(JSON.stringify({ chromium: browser.version(), files, bytes, report }, null, 1));
@@ -167,6 +167,8 @@ if (renderer) {
     }
     const [before, stood, ran, after] = report.live?.steps ?? [];
     if (report.live?.failed || report.live?.refusals.length) problems.push(`live: ${JSON.stringify(report.live)}`);
+    // No HUD names a step the frame it was shown with had not drawn.
+    if (report.live?.ahead.length) problems.push(`live: ${report.live.ahead.length} of ${report.live.huds} HUDs were ahead of the world: ${JSON.stringify(report.live.ahead.slice(0, 8))}`);
     if (!(before === stood && ran > stood + 20 && after === ran)) problems.push(`live steps ${JSON.stringify(report.live?.steps)}: the world runs only while W is held`);
     // The picture after each observation against the one before it: the
     // same while the step stood, another when it moved.

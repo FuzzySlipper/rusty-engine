@@ -23,6 +23,8 @@ const loading = (async () => {
 })();
 let host;
 let scene;
+// The frame loop, once there is a product to run.
+let loop;
 // The canvas's size in device pixels.
 let drawn = [0, 0];
 
@@ -35,13 +37,18 @@ function outputs(taken) {
     return taken.page.filter((output) => output.kind !== 'complete-baseline');
 }
 
+// The frame loop hands over a take when the frame that shows its calls is
+// finished, so the page's UI never runs ahead of its world. The first one
+// is the page's baseline: the product as attaching found it.
+let baseline = true;
 function publish(taken) {
     const page = outputs(taken);
-    if (page.length) postMessage({ outputs: page, baseline: false });
+    if (baseline || page.length) postMessage({ outputs: page, baseline });
+    baseline = false;
 }
 
 // Starts the renderer on the page's canvas, then creates the product and
-// attaches the page: its first outputs are the page's baseline.
+// attaches the page. The page's baseline arrives with the first frame.
 async function connect(canvas) {
     const loaded = await loading;
     host = loaded.host;
@@ -49,20 +56,16 @@ async function connect(canvas) {
     scene = await loaded.module.Scene.start(canvas, host.rendererOptions());
     const renderer = link(host, scene);
     renderer.report();
-    const started = host.start();
-    const attached = host.take();
-    if (!started) throw new Error(attached.error ?? 'the product did not start');
-    postMessage({ outputs: outputs(attached), baseline: true });
+    if (!host.start()) throw new Error(host.take().error ?? 'the product did not start');
     // A frame loop that stops leaves no game to show: the page says why.
-    run(host, scene, renderer, device(), publish, (failure) => postMessage({ failure }));
-    return attached.receipts.find((receipt) => receipt.kind === 'operation').result;
+    loop = run(host, scene, renderer, device(), publish, (failure) => postMessage({ failure }));
+    return loop.take().receipts.find((receipt) => receipt.kind === 'operation').result;
 }
 
-// Why a driver call answered 0, after what it published all the same.
+// Why a driver call answered 0. What it published all the same reaches the
+// page in its turn.
 function refusal() {
-    const taken = host.take();
-    publish(taken);
-    return new Error(taken.error ?? 'the driver refused the call');
+    return new Error(loop.take().error ?? 'the driver refused the call');
 }
 
 function call(data) {
@@ -74,9 +77,7 @@ function call(data) {
     if (data.lifecycle) {
         if (!(data.lifecycle in LIFECYCLE)) throw new Error(`the game worker has no lifecycle operation ${data.lifecycle}`);
         if (!host.lifecycle(LIFECYCLE[data.lifecycle])) throw refusal();
-        const taken = host.take();
-        publish(taken);
-        return taken.receipts.findLast((receipt) => receipt.kind === 'operation').result;
+        return loop.take().receipts.findLast((receipt) => receipt.kind === 'operation').result;
     }
     if (data.presentation) {
         const report = data.presentation;

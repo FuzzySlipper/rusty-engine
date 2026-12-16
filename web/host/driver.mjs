@@ -121,14 +121,29 @@ export function watchDevice() {
 
 /// The page's frame loop: each animation frame observes the page's clock,
 /// hands the renderer what the product's calls committed, and draws.
-/// `taken` receives what each observation published. No frame is submitted
-/// while the GPU has not finished the one before, which is where the first
-/// frame's pipelines compile; the product goes on being observed meanwhile.
+///
+/// `shown` receives what each observation published, and the frame it is
+/// shown with (`Scene.draw`'s answer), once the GPU has finished that
+/// frame: the page never shows a step's outputs ahead of its world. No
+/// frame is submitted while the GPU has not finished the one before, which
+/// is where the first frame's pipelines compile, and a draw may be skipped
+/// (a surface that has to be reconfigured). The product goes on being
+/// observed meanwhile, and what it publishes waits, in order, for the next
+/// frame that is drawn.
+///
 /// A frame that throws, or a GPU that fails the frame it was given (a lost
 /// device), ends the loop: the reason goes to the console and to `failed`.
-/// Returns what stops the loop.
-export function run(host, scene, renderer, device, taken, failed) {
+/// Returns `stop`, and `take`: the driver's take for a caller outside the
+/// loop (a lifecycle call), whose outputs wait their turn like the loop's.
+export function run(host, scene, renderer, device, shown, failed) {
     let [first, drawing, stopped] = [undefined, false, false];
+    // What was taken since the last frame drawn, oldest first.
+    const waiting = [];
+    const take = () => {
+        const taken = host.take();
+        waiting.push(taken);
+        return taken;
+    };
     const fail = (error) => {
         if (stopped) return;
         stopped = true;
@@ -142,14 +157,19 @@ export function run(host, scene, renderer, device, taken, failed) {
             first ??= now;
             renderer.report();
             host.observe(now - first);
-            taken(host.take());
+            take();
             renderer.deliver();
             if (!drawing) {
-                drawing = true;
-                scene.draw();
-                device.queue.onSubmittedWorkDone().then(() => {
-                    drawing = false;
-                }, fail);
+                const drawn = JSON.parse(scene.draw());
+                if (drawn.skipped === undefined) {
+                    drawing = true;
+                    // This frame shows every call taken so far.
+                    const showing = waiting.splice(0);
+                    device.queue.onSubmittedWorkDone().then(() => {
+                        drawing = false;
+                        if (!stopped) for (const taken of showing) shown(taken, drawn);
+                    }).catch(fail);
+                }
             }
         } catch (error) {
             return fail(error);
@@ -157,7 +177,10 @@ export function run(host, scene, renderer, device, taken, failed) {
         requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
-    return () => {
-        stopped = true;
+    return {
+        take,
+        stop() {
+            stopped = true;
+        },
     };
 }
