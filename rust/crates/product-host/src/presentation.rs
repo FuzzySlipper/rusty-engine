@@ -58,7 +58,7 @@ pub struct ProductHostPresentationLayout {
 
 impl ProductHostPresentationReport {
     /// The layout this report describes, or why it is refused.
-    pub(crate) fn layout(self) -> Result<ProductHostPresentationLayout, &'static str> {
+    fn layout(self) -> Result<ProductHostPresentationLayout, &'static str> {
         let positive = |value: f64| value.is_finite() && value > 0.0;
         if !positive(self.css_width) || !positive(self.css_height) {
             return Err("presentation size must be finite and positive");
@@ -132,7 +132,14 @@ impl ProductHostPresentation {
         self.state().clone()
     }
 
-    pub(crate) fn report(&self, mut layout: ProductHostPresentationLayout) {
+    /// Takes the page's report, however it arrived: the latest wins. A
+    /// report that describes no surface is refused with the reason.
+    pub fn accept(&self, report: ProductHostPresentationReport) -> Result<(), &'static str> {
+        self.report(report.layout()?);
+        Ok(())
+    }
+
+    fn report(&self, mut layout: ProductHostPresentationLayout) {
         let mut state = self.state();
         let previous = state.as_ref();
         let anchors_changed = previous.is_none_or(|previous| previous.anchors != layout.anchors);

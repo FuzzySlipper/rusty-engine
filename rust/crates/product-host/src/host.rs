@@ -2004,11 +2004,8 @@ fn invoke_presentation<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8])
         Ok(value) => value,
         Err(response) => return response,
     };
-    match report.layout() {
-        Ok(layout) => {
-            presentation.report(layout);
-            HttpResponse::bytes(204, "application/json", Vec::new())
-        }
+    match presentation.accept(report) {
+        Ok(()) => HttpResponse::bytes(204, "application/json", Vec::new()),
         Err(detail) => HttpResponse::error(400, "PRODUCT_HOST_PRESENTATION", detail),
     }
 }
