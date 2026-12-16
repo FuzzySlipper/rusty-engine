@@ -7,10 +7,20 @@
 
 use fidget::{
     context::Tree,
-    jit::{JitBulkFn, JitShape},
     mesh::{Octree, Settings},
     shape::{EzShape, ShapeTape},
 };
+
+// Shapes run on fidget's JIT, and on its interpreter where a process cannot
+// map executable memory (Emscripten).
+#[cfg(not(target_os = "emscripten"))]
+pub(crate) use fidget::jit::{JitBulkFn as EvalBulkFn, JitShape as EvalShape};
+#[cfg(not(target_os = "emscripten"))]
+type EvalTape = EvalBulkFn<f32>;
+#[cfg(target_os = "emscripten")]
+pub(crate) use fidget::vm::VmShape as EvalShape;
+#[cfg(target_os = "emscripten")]
+type EvalTape = fidget::vm::GenericVmTape<{ u8::MAX as usize }>;
 use nalgebra::{Matrix4, Vector3};
 use std::{sync::Mutex, time::Instant};
 
@@ -67,7 +77,7 @@ pub struct Field {
     nodes: Vec<Tree>,
     // One immutable tape avoids recompiling the same expression for scalar
     // probes. Bounded to one entry; clones own independent cache lifetimes.
-    sample_tape: Mutex<Option<(Node, ShapeTape<JitBulkFn<f32>>)>>,
+    sample_tape: Mutex<Option<(Node, ShapeTape<EvalTape>)>>,
 }
 
 impl Clone for Field {
@@ -336,7 +346,7 @@ impl Field {
                 .lock()
                 .map_err(|_| Error("field sample cache poisoned".into()))?;
             if cached.as_ref().is_none_or(|(key, _)| *key != node) {
-                let shape = JitShape::from(self.tree(node)?);
+                let shape = EvalShape::from(self.tree(node)?);
                 *cached = Some((node, shape.ez_float_slice_tape()));
             }
             cached.as_ref().expect("tape populated").1.clone()
@@ -351,7 +361,7 @@ impl Field {
         node: Node,
         points: &[[f32; 3]],
     ) -> Result<Vec<(f32, [f32; 3])>, Error> {
-        values_and_gradients(&JitShape::from(self.tree(node)?), points)
+        values_and_gradients(&EvalShape::from(self.tree(node)?), points)
     }
 
     pub fn generate(&self, node: Node, options: GenerateOptions) -> Result<Geometry, Error> {
@@ -369,7 +379,7 @@ impl Field {
         }
         let center = min + extent * 0.5;
         let matrix = Matrix4::new_translation(&center) * Matrix4::new_scaling(extent.max() * 0.5);
-        let shape = JitShape::from(self.tree(node)?);
+        let shape = EvalShape::from(self.tree(node)?);
         let bound = shape
             .clone()
             .try_into()
@@ -440,8 +450,8 @@ fn positive(value: f32, name: &str) -> Result<(), Error> {
     }
 }
 
-fn sample_tape(tape: &ShapeTape<JitBulkFn<f32>>, points: &[[f32; 3]]) -> Result<Vec<f32>, Error> {
-    let mut evaluator = JitShape::new_float_slice_eval();
+fn sample_tape(tape: &ShapeTape<EvalTape>, points: &[[f32; 3]]) -> Result<Vec<f32>, Error> {
+    let mut evaluator = EvalShape::new_float_slice_eval();
     let x: Vec<_> = points.iter().map(|p| p[0]).collect();
     let y: Vec<_> = points.iter().map(|p| p[1]).collect();
     let z: Vec<_> = points.iter().map(|p| p[2]).collect();
@@ -452,7 +462,7 @@ fn sample_tape(tape: &ShapeTape<JitBulkFn<f32>>, points: &[[f32; 3]]) -> Result<
 }
 
 #[cfg(test)]
-fn gradients_shape(shape: &JitShape, points: &[[f32; 3]]) -> Result<Vec<[f32; 3]>, Error> {
+fn gradients_shape(shape: &EvalShape, points: &[[f32; 3]]) -> Result<Vec<[f32; 3]>, Error> {
     Ok(values_and_gradients(shape, points)?
         .into_iter()
         .map(|(_, gradient)| gradient)
@@ -461,11 +471,11 @@ fn gradients_shape(shape: &JitShape, points: &[[f32; 3]]) -> Result<Vec<[f32; 3]
 
 /// The field's value and gradient at each point.
 fn values_and_gradients(
-    shape: &JitShape,
+    shape: &EvalShape,
     points: &[[f32; 3]],
 ) -> Result<Vec<(f32, [f32; 3])>, Error> {
     use fidget::types::Grad;
-    let mut evaluator = JitShape::new_grad_slice_eval();
+    let mut evaluator = EvalShape::new_grad_slice_eval();
     let tape = shape.ez_grad_slice_tape();
     let x: Vec<_> = points
         .iter()
@@ -905,7 +915,7 @@ mod tests {
                 })
                 .collect();
             let gradients =
-                gradients_shape(&JitShape::from(field.tree(root).unwrap()), &centroids).unwrap();
+                gradients_shape(&EvalShape::from(field.tree(root).unwrap()), &centroids).unwrap();
             for (t, gradient) in geometry.triangles.iter().zip(gradients) {
                 let p = t.map(|i| Vector3::from(geometry.positions[i as usize]));
                 let normal = (p[1] - p[0]).cross(&(p[2] - p[0]));

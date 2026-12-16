@@ -6,7 +6,9 @@
 //! changed, so a product meshing it in blocks regenerates only the blocks a
 //! write reaches.
 use super::{Error, Field, Geometry, Node};
-use fidget::{jit::JitShape, shape::EzShape};
+use fidget::shape::EzShape;
+
+use crate::EvalShape;
 use std::collections::BTreeSet;
 use std::time::Instant;
 use svc_mesh::{ScalarRegion, ScalarVolume, SurfaceMaterials, SurfaceMeshLimits};
@@ -300,9 +302,9 @@ impl SampledVolume {
     /// Evaluate an expression at every lattice point with one prepared
     /// evaluator, in batches.
     fn evaluate(&self, field: &Field, source: Node) -> Result<Vec<f32>, Error> {
-        let shape = JitShape::from(field.tree(source)?);
+        let shape = EvalShape::from(field.tree(source)?);
         let tape = shape.ez_float_slice_tape();
-        let mut eval = JitShape::new_float_slice_eval();
+        let mut eval = EvalShape::new_float_slice_eval();
         let d = self.descriptor;
         let [nx, ny, _] = d.dimensions.map(|v| v as usize);
         let mut values = Vec::with_capacity(self.values.len());

@@ -35,14 +35,17 @@ svc-pathfinding.workspace = true
 svc-spatial.workspace = true
 svc-rng.workspace = true
 svc-implicit.workspace = true
-svc-http.workspace = true
 svc-host.workspace = true
-svc-session.workspace = true
 svc-mesh.workspace = true
 svc-water.workspace = true
 sha2.workspace = true
 product-container.workspace = true
 voxel-asset.workspace = true
+
+# Sockets, which Emscripten has none of (`no_network`).
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+svc-http.workspace = true
+svc-session.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # A deferred mesh partition's cut thread runs below normal priority.

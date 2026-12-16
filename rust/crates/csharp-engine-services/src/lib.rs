@@ -15,11 +15,17 @@ mod dynamics;
 mod gameplay_time;
 mod heightfield;
 mod host;
+#[cfg(not(target_os = "emscripten"))]
 mod http;
 mod implicit_surfaces;
 mod input;
 mod kinematic;
 mod motion;
+// Emscripten has no sockets: Http and Session refuse there.
+#[cfg_attr(not(target_os = "emscripten"), allow(dead_code))]
+mod no_network;
+#[cfg(target_os = "emscripten")]
+use no_network::{http, session};
 mod operation_diagnostics;
 mod perception;
 mod persistence;
@@ -28,6 +34,7 @@ mod render_output;
 mod render_resources;
 mod renderer_settings;
 mod rng;
+#[cfg(not(target_os = "emscripten"))]
 mod session;
 mod spatial;
 mod tween;
