@@ -1,0 +1,13 @@
+# The browser build's Rust. It is built for wasm32-unknown-emscripten and is
+# not a member of the root workspace, so no desktop build needs that toolchain
+# (web/README.md).
+[workspace]
+resolver = "2"
+members = ["host"]
+
+[profile.release]
+opt-level = 3
+
+# The root workspace's vendored crate that this dependency tree reaches.
+[patch.crates-io]
+fidget-mesh = { path = "../rust/vendor/fidget-mesh" }

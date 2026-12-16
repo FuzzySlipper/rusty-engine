@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!-- The Gameplay Time fixture as a browser module: its C#, the .NET
+       runtime and the browser driver (web/host) linked into one Emscripten
+       module. web/README.md has the toolchain. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <WasmBuildNative>true</WasmBuildNative>
+    <CompressionEnabled>false</CompressionEnabled>
+    <PublishTrimmed>false</PublishTrimmed>
+    <WasmEnableWebcil>false</WasmEnableWebcil>
+    <!-- Rust converts floats to integers with the saturating instructions. -->
+    <EmccExtraLDFlags>-mnontrapping-fptoint</EmccExtraLDFlags>
+    <RustyEngineProductEntryType>CsharpGameplayTime.Product</RustyEngineProductEntryType>
+    <RustyEngineRoot>$(MSBuildProjectDirectory)/../..</RustyEngineRoot>
+    <RustyWebHostLibrary Condition="'$(RustyWebHostLibrary)' == ''">$(RustyEngineRoot)/target/web/wasm32-unknown-emscripten/release/librusty_web_host.a</RustyWebHostLibrary>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(RustyEngineRoot)/fixtures/csharp-gameplay-time/Product.cs" Link="Product.cs" />
+    <NativeFileReference Include="$(RustyWebHostLibrary)" />
+    <!-- The worker calls the driver directly. -->
+    <EmccExportedFunction Include="_rusty_web_input;_rusty_web_observe;_rusty_web_lifecycle;_rusty_web_take;_rusty_web_stop" />
+    <WasmOptConfigurationFlags Include="--enable-nontrapping-float-to-int" />
+    <!-- The generated bind marshals through IL stubs. -->
+    <_MonoComponent Include="marshal-ilgen" />
+    <CompilerVisibleProperty Include="RustyEngineProductEntryType" />
+    <Reference Include="Rusty.Engine">
+      <HintPath>$(RustyEngineRoot)/csharp/Rusty.Engine/bin/Release/net10.0/Rusty.Engine.dll</HintPath>
+    </Reference>
+    <Analyzer Include="$(RustyEngineRoot)/csharp/Rusty.Engine.ProductGenerator/bin/Release/netstandard2.0/Rusty.Engine.ProductGenerator.dll" />
+    <!-- The staged Product, copied into the module's file system at start.
+         `product/` holds what staging writes for this fixture; nothing
+         stages a Product for the browser yet. -->
+    <EmbeddedResource Include="product/product.json" LogicalName="product.json" />
+    <EmbeddedResource Include="product/content-index.json" LogicalName="content/.rusty-content.json" />
+    <EmbeddedResource Include="$(RustyEngineRoot)/fixtures/csharp-gameplay-time/content/runner.glb" LogicalName="content/runner.glb" />
+  </ItemGroup>
+</Project>

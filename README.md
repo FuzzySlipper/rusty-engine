@@ -22,7 +22,9 @@ mechanisms and the host that makes that product run.
 | --- | --- | --- |
 | Rust ABI declaration | [`rust/crates/csharp-engine-abi`](rust/crates/csharp-engine-abi) | The single C ABI/function-table source. |
 | Rust Engine bridges | [`rust/crates/csharp-engine-services`](rust/crates/csharp-engine-services) | Concrete named Engine service bridges. |
-| Product runtime | [`rust/crates/csharp-product-runtime`](rust/crates/csharp-product-runtime) | Loads staged CoreCLR or NativeAOT products and integrates their lifecycle with the host. |
+| Product calls | [`rust/crates/csharp-product-core`](rust/crates/csharp-product-core) | The bound product's owner: admission, input, call settlement, gameplay time, receipts and publication. Desktop and browser hosts both run it. |
+| Product runtime | [`rust/crates/csharp-product-runtime`](rust/crates/csharp-product-runtime) | The desktop host: loads staged CoreCLR or NativeAOT products and gives them the renderer, sound, window and inspection. |
+| Browser host | [`web`](web) | The product-call library on `wasm32-unknown-emscripten` beside the .NET browser runtime, in its own workspace ([web/README.md](web/README.md)). |
 | Binding generation | [`scripts/generate-csharp-native-bindings.sh`](scripts/generate-csharp-native-bindings.sh) and [`csharp/Rusty.Engine.BindingGenerator`](csharp/Rusty.Engine.BindingGenerator) | Generates native declarations, safe contracts/values, and the SDK's internal interop and service implementations. |
 | Default managed C# assembly | [`csharp/Rusty.Engine`](csharp/Rusty.Engine) | The single runtime assembly containing generated contracts/values, the compiled native bridge, and handwritten managed helpers. |
 | Product bootstrap | [`csharp/Rusty.Engine.ProductGenerator`](csharp/Rusty.Engine.ProductGenerator) | Generates each product's safe CoreCLR/NativeAOT bind export and debug command catalog. |

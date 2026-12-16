@@ -349,9 +349,12 @@ meaning:
   meaning.
 - [`desktop-shell`](../rust/crates/desktop-shell) owns the native window when
   the runtime presents to it ([desktop shell](desktop-shell.md)).
+- [`csharp-product-core`](../rust/crates/csharp-product-core) binds the
+  generated tables and owns the product's calls: admission, input, settlement,
+  gameplay time and publication.
 - [`csharp-product-runtime`](../rust/crates/csharp-product-runtime) loads the
-  product library, binds generated tables, and integrates lifecycle with the
-  host.
+  product library and gives the core the desktop's outputs (renderer, sound,
+  window, captures, inspection).
 
 Renderer, spatial, asset, content, voxel, persistence, and diagnostic crates
 are named Engine owners behind the generated service families. Their Rust

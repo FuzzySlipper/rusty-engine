@@ -1,0 +1,1 @@
+{"content":{"root":"content"},"lifecycle":{"fixedStep":{"hz":60,"maxCatchUpSteps":4}},"input":{"cursorMode":"pointer-lock","intents":[{"id":"gameplay-time.clear","value":"payload:gameplay-time.clear.v1"},{"id":"gameplay-time.quit","value":"payload:gameplay-time.quit.v1"}]}}

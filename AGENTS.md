@@ -87,9 +87,13 @@ Read [the architecture overview](docs/architecture.md) and
 ## Generated C# boundary
 
 - `rust/crates/csharp-engine-abi` is the sole ABI declaration source.
-  `rust/crates/csharp-engine-services` implements named Engine bridges, and
-  `rust/crates/csharp-product-runtime` owns loaded-product binding, lifecycle,
-  and host integration.
+  `rust/crates/csharp-engine-services` implements named Engine bridges.
+  `rust/crates/csharp-product-core` owns the bound product: admission, input,
+  call settlement, gameplay time, receipts and publication, the same on every
+  host. `rust/crates/csharp-product-runtime` is the desktop host around it:
+  the loaders, the process, and the outputs (renderer, sound, window,
+  captures, inspection). A browser host is a second driver of the core
+  (`web/`), never a second copy of its decisions.
 - The current `scripts/generate-csharp-native-bindings.sh` runs pinned cbindgen
   and ClangSharp, generating the header plus raw and safe C# inputs under ignored
   `obj/Generated` paths. Generated files are never edited or checked in.

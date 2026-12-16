@@ -1,0 +1,113 @@
+# Browser host
+
+`web/` builds a C# product for a browser: the product's assemblies, the .NET
+browser runtime (Mono) and the Engine's product-call library linked into one
+Emscripten module. It is its own Cargo workspace, outside the root one, so no
+desktop build, test or CI job needs a Wasm toolchain.
+
+- [`host`](host) (`rusty-web-host`) is the browser driver. It supplies what a
+  page has (the product's bound table, a clock, input) to
+  [`csharp-product-core`](../rust/crates/csharp-product-core) through the same
+  scheduler step the desktop host loop calls
+  (`product_host::advance_realtime_with_input_and_publish`), and hands back
+  what those calls publish. It decides nothing about when a product updates,
+  settles, rebaselines or publishes.
+- [`fixture`](fixture) is the Gameplay Time fixture
+  ([`fixtures/csharp-gameplay-time`](../fixtures/csharp-gameplay-time)) as a
+  browser module, with a worker that drives it and a check that runs the
+  worker in headless Chromium.
+
+Chromium is the supported browser.
+
+## What a page calls
+
+The module exports the driver's C functions (`host/src/exports.rs`). The
+product's C# `Main` copies the staged Product into the module's file system
+and calls `rusty_web_start` with the generated `ProductExports.BindV1`. The
+page's worker then calls:
+
+| Export | Does |
+| --- | --- |
+| `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
+| `rusty_web_observe(ms)` | One observation of the page's clock. Queued input is delivered and realtime advances. |
+| `rusty_web_lifecycle(op)` | Pause (0), resume (1), shut down (2). |
+| `rusty_web_take(&bytes, &len)` | What was published since the last take, as JSON: `page` holds the outputs the desktop event stream carries (binding, baseline markers, UI projections), `renderer` counts the frame, presentation and view publications, `refused` and `error` report failures. |
+| `rusty_web_stop()` | Destroys the product. |
+
+Renderer publications are only counted: there is no browser renderer, so
+nothing reads them yet.
+
+## Toolchain
+
+| Tool | Version used |
+| --- | --- |
+| Rust | stable, with `rustup target add wasm32-unknown-emscripten` |
+| .NET SDK | 10.0, with `dotnet workload install wasm-tools` (Emscripten 3.1.56) |
+| Binaryen | 132 or newer, for a Release link |
+| Chromium and Node | for `fixture/run.mjs`; Playwright comes from `render/` |
+
+The workload's own Binaryen (117) does not know the Wasm features stable Rust
+declares, so a Release link's `wasm-opt` step fails with it. Give the build a
+tool directory whose `bin/` holds the workload's LLVM tools and a newer
+Binaryen's `wasm-*` tools, as `-p:EmscriptenSdkToolsPath=<dir>/`. A link at
+`-p:EmccLinkOptimizationFlag=-O1` skips that step and needs no second
+Binaryen.
+
+## Build and check
+
+```sh
+cd web
+cargo build --release --target wasm32-unknown-emscripten -p rusty-web-host
+```
+
+Rust is built with `-C panic=abort`
+(`CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS`): the .NET module has no
+support for Rust unwinding. The fixture also needs the worktree's
+`Rusty.Engine.dll` and product generator (`dotnet build -c Release` in
+`csharp/Rusty.Engine`, after `scripts/generate-csharp-native-bindings.sh`);
+the desktop-generated bindings serve the browser unchanged.
+
+```sh
+cd web/fixture
+dotnet publish -c Release -p:EmscriptenSdkToolsPath=<tools>/
+node run.mjs --chromium <chromium executable>
+```
+
+`run.mjs` prints the worker's report and `PASS` when the world moved only
+while W was held, as it does under the desktop host.
+
+## What the browser does not have
+
+The driver reuses the product-call library whole. These pieces of the desktop
+host are not in the browser build:
+
+- **Outputs.** The renderer, sound, window, render-output and capture jobs,
+  video options and the inspection views live in `csharp-product-runtime`.
+  The browser runs the core on `()` outputs, and the driver exports no debug
+  command route.
+- **The Product manifest reader.** `rusty-product-host` maps `product.json`
+  to a runtime configuration in its binary. The driver reads the fields it
+  needs itself (content root, fixed step, intents, cursor mode) and ignores
+  physical input mappings.
+- **The host loop and its routes.** The HTTP host, its mailbox, event stream,
+  telemetry and live-debug routes are `product-host`'s desktop loop. A page
+  calls the driver's exports instead.
+- **Loaders and process lifetime.** CoreCLR and NativeAOT loading and the
+  supervisor are desktop only. In the browser the product is part of the
+  module.
+- **Http and Session services.** Their crates do not build for Emscripten;
+  every call to either refuses there (`csharp-engine-services/src/no_network.rs`).
+- **The implicit-surface JIT.** Emscripten cannot run generated machine code;
+  `svc-implicit` evaluates with fidget's VM there.
+- **Threads.** The module is single-threaded: no thread can start. Content
+  is read on the calling thread. A service that works on its own thread
+  (deferred saves and resources, acoustics, water fields, navigation search)
+  has not been run here.
+- **Saves.** The module's file system is in memory.
+
+Mono's interpreter calls a native function pointer through a thunk its build
+makes per signature, and it finds signatures only in P/Invoke declarations.
+The Engine table has a call shape no .NET runtime P/Invoke shares; the
+fixture's `Program.cs` declares it (`rusty_web_signature`). A product that
+reaches another uncovered shape aborts at that call until it is declared the
+same way.
