@@ -37,7 +37,7 @@ A GLB with splat primitives has only splat primitives, and carries no clips
 of its own. The import tools refuse a missing attribute, attributes of
 different lengths, a `_GROUP` that is not one unsigned byte per Gaussian and
 a value that is not finite in any float stream the renderer reads: an
-attribute, a morph target or a skin's inverse bind matrices. A running
+attribute, a morph target's positions or a skin's inverse bind matrices. A running
 product's admission warns of these, except that it does not look for
 non-finite values, and measures the splats it can read. A triangle primitive beside the
 splats is warned of and drawn as any primitive is. Its bounds are the Gaussians' centres to

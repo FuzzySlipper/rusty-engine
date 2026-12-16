@@ -288,8 +288,8 @@ fn measure_splats(
 }
 
 /// A tool refuses a value that is not finite in any float stream the
-/// renderer reads: a primitive's attributes and morph targets, and a skin's
-/// inverse bind matrices. A running product reads none of them for it.
+/// renderer reads: a primitive's attributes, its morph targets' positions and
+/// a skin's inverse bind matrices. A running product reads none of them for it.
 fn check_finite<'a, 's>(
     document: &'a gltf::Document,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
@@ -301,34 +301,27 @@ fn check_finite<'a, 's>(
     let mut streams = Vec::new();
     for mesh in document.meshes() {
         for primitive in mesh.primitives() {
+            let splat = is_splat_primitive(&primitive);
+            if !splat && primitive.mode() != gltf::mesh::Mode::Triangles {
+                continue;
+            }
             let path = format!(
                 "source.meshes[{}].primitives[{}]",
                 mesh.index(),
                 primitive.index()
             );
             for (semantic, accessor) in primitive.attributes() {
-                let read = match &semantic {
-                    gltf::Semantic::Extras(name) => {
-                        SPLAT_ATTRIBUTES.contains(&name.as_str())
-                            || OPTIONAL_SPLAT_ATTRIBUTES.contains(&name.as_str())
-                            || color_set_number(name).is_some()
-                    }
-                    _ => true,
-                };
-                if read {
+                if is_read(&primitive, &semantic) {
                     streams.push((format!("{path}.attributes"), semantic.to_string(), accessor));
                 }
             }
+            if splat {
+                continue;
+            }
             for (index, target) in primitive.morph_targets().enumerate() {
-                for (name, accessor) in [
-                    ("POSITION", target.positions()),
-                    ("NORMAL", target.normals()),
-                    ("TANGENT", target.tangents()),
-                ] {
-                    if let Some(accessor) = accessor {
-                        let name = format!("targets[{index}].{name}");
-                        streams.push((path.clone(), name, accessor));
-                    }
+                if let Some(accessor) = target.positions() {
+                    let name = format!("targets[{index}].POSITION");
+                    streams.push((path.clone(), name, accessor));
                 }
             }
         }
@@ -350,6 +343,30 @@ fn check_finite<'a, 's>(
         }
     }
     Ok(())
+}
+
+/// Whether the renderer reads an attribute of a primitive, one it keeps.
+fn is_read(primitive: &gltf::Primitive<'_>, semantic: &gltf::Semantic) -> bool {
+    use gltf::Semantic;
+    let card = is_card_primitive(primitive);
+    let splat = is_splat_primitive(primitive);
+    match semantic {
+        Semantic::Positions | Semantic::Weights(0) => true,
+        Semantic::Normals
+        | Semantic::Tangents
+        | Semantic::Colors(0)
+        | Semantic::TexCoords(0 | 1) => !splat,
+        Semantic::Extras(name) if card => {
+            CARD_ATTRIBUTES.contains(&name.as_str()) || name == "NORMAL"
+        }
+        Semantic::Extras(name) if splat => {
+            SPLAT_ATTRIBUTES.contains(&name.as_str())
+                || OPTIONAL_SPLAT_ATTRIBUTES.contains(&name.as_str())
+                || color_set_number(name).is_some()
+        }
+        Semantic::Extras(name) => name == "ALBEDO" && is_core_primitive(primitive),
+        _ => false,
+    }
 }
 
 /// Whether an accessor's floats are all finite; one of integers, of a shape
@@ -404,7 +421,8 @@ fn opens(accessor: &gltf::Accessor<'_>) -> bool {
 /// read out of range is refused here on every path: an attribute whose count
 /// differs from POSITION's, a joint past the skin of a node drawing its mesh,
 /// an index past its vertices. A core's own needs (POSITION, NORMAL, COLOR_0)
-/// are perceived faults.
+/// are perceived faults, and a tool refuses a core whose positions or normals
+/// cannot be read.
 fn check_drawn_primitive<'a, 's>(
     document: &gltf::Document,
     mesh: &gltf::Mesh<'_>,
@@ -471,6 +489,26 @@ fn check_drawn_primitive<'a, 's>(
                 ))
             }
             _ => {}
+        }
+    }
+    if core && checks.checks_each_value() {
+        use gltf::accessor::{DataType, Dimensions, Iter};
+        for (name, semantic) in [
+            ("POSITION", gltf::Semantic::Positions),
+            ("NORMAL", gltf::Semantic::Normals),
+        ] {
+            let read = primitive.get(&semantic).is_some_and(|accessor| {
+                accessor.data_type() == DataType::F32
+                    && accessor.dimensions() == Dimensions::Vec3
+                    && opens(&accessor)
+                    && Iter::<[f32; 3]>::new(accessor, data.clone()).is_some()
+            });
+            if !read {
+                return Err(refused(
+                    format!("{path}.attributes.{name}"),
+                    format!("a splat core's {name} cannot be read as three floats a vertex"),
+                ));
+            }
         }
     }
     let reader = primitive.reader(data.clone());
@@ -729,6 +767,9 @@ fn color_stream<'a, 's>(
         let accessor = primitive.get(semantic)?;
         if accessor.dimensions() != Dimensions::Vec4 {
             return Some(ColorStream::NotColors);
+        }
+        if !opens(&accessor) {
+            return None;
         }
         let encoding = accessor.data_type();
         let count = match (encoding, accessor.normalized()) {
@@ -1530,6 +1571,112 @@ mod tests {
             "count": count, "type": kind, "min": vec![0.5; width], "max": vec![0.5; width]}),
         );
         accessors.len() - 1
+    }
+
+    /// A tool refuses a core with vertices whose positions or normals cannot
+    /// be read: the renderer would leave the core out, or draw it with +Y
+    /// normals. A running product does not stop on it.
+    #[test]
+    fn a_core_whose_positions_or_normals_cannot_be_read_is_refused_by_a_tool() {
+        for (name, stream) in [("POSITION", 0), ("NORMAL", 1)] {
+            for (case, member, value) in [
+                ("a short view", "byteLength", 24),
+                ("a short stride", "byteStride", 4),
+            ] {
+                let bytes = glb(
+                    |_| {},
+                    |document| {
+                        let view = document["bufferViews"].as_array().unwrap().len() + stream;
+                        add_core(document, 88, false, |_| {});
+                        document["bufferViews"][view][member] = serde_json::json!(value);
+                    },
+                );
+                let refused = import(&bytes);
+                assert!(refused.assets.is_none(), "{name}, {case}");
+                assert!(
+                    refused
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.is_error() && d.message.contains(name)),
+                    "{name}, {case}: {:?}",
+                    refused.diagnostics
+                );
+                if member == "byteLength" {
+                    let trusted = import_trusted(&bytes);
+                    assert!(
+                        trusted.assets.is_some(),
+                        "{name}: {:?}",
+                        trusted.diagnostics
+                    );
+                }
+            }
+        }
+    }
+
+    /// A stream the renderer does not read does not stop a tool, whatever it
+    /// holds.
+    #[test]
+    fn a_stream_the_renderer_does_not_read_may_hold_any_value() {
+        for (primitive, name, kind) in [
+            (0, "COLOR_0", "VEC4"),
+            (0, "TEXCOORD_0", "VEC2"),
+            (0, "_OTHER", "VEC4"),
+            (1, "TEXCOORD_2", "VEC2"),
+            (1, "COLOR_1", "VEC4"),
+            (1, "_NORMAL", "VEC3"),
+            (1, "targets", "VEC3"),
+        ] {
+            let mut bytes = glb(
+                |_| {},
+                |document| {
+                    add_core(document, 88, false, |_| {});
+                    let stream = spare_stream(document, 2 + primitive, kind);
+                    let drawn = &mut document["meshes"][0]["primitives"][primitive];
+                    if name == "targets" {
+                        drawn[name] = serde_json::json!([{"NORMAL": stream}]);
+                    } else {
+                        drawn["attributes"][name] = serde_json::json!(stream);
+                    }
+                },
+            );
+            let first = bytes.len() - SPARE;
+            bytes[first..first + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+            let outcome = import(&bytes);
+            assert!(
+                outcome.assets.is_some(),
+                "{primitive} {name}: {:?}",
+                outcome.diagnostics
+            );
+        }
+    }
+
+    /// A colour set whose stride is shorter than a colour is reported as one
+    /// that cannot be read, in a tool and in a running product.
+    #[test]
+    fn a_colour_set_with_a_short_stride_is_reported() {
+        let bytes = glb(
+            |_| {},
+            |document| {
+                let base = spare_stream(document, 2, "VEC4");
+                let set = spare_stream(document, 2, "VEC4");
+                let view = document["accessors"][set]["bufferView"].as_u64().unwrap();
+                document["bufferViews"][view as usize]["byteStride"] = serde_json::json!(12);
+                let attributes = &mut document["meshes"][0]["primitives"][0]["attributes"];
+                attributes["_COLOR"] = serde_json::json!(base);
+                attributes["_COLOR_1"] = serde_json::json!(set);
+            },
+        );
+        for (outcome, admitted) in [(import(&bytes), false), (import_trusted(&bytes), true)] {
+            assert_eq!(outcome.assets.is_some(), admitted);
+            assert!(
+                outcome
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.message.contains("_COLOR_1 cannot be read")),
+                "{:?}",
+                outcome.diagnostics
+            );
+        }
     }
 
     /// A stream the gltf crate cannot read is not looked at for its values,
