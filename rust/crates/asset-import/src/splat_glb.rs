@@ -592,12 +592,19 @@ fn check_splat_primitive<'a, 's>(
 }
 
 /// The number `n` of a `_COLOR_n` or `_ALBEDO_n` attribute, whose name is
-/// without the underscore (`COLOR_n`).
+/// without the underscore (`COLOR_n`). The renderer looks a set up by its
+/// plain decimal number, so one spelled otherwise (`01`, `+1`) is 0, which
+/// is no set.
 fn color_set_number(name: &str) -> Option<u32> {
-    name.strip_prefix("COLOR_")
-        .or_else(|| name.strip_prefix("ALBEDO_"))?
-        .parse()
-        .ok()
+    let number = name
+        .strip_prefix("COLOR_")
+        .or_else(|| name.strip_prefix("ALBEDO_"))?;
+    let digits = number.strip_prefix('+').unwrap_or(number);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let set = number.parse::<u32>().unwrap_or(0);
+    Some(if set.to_string() == number { set } else { 0 })
 }
 
 /// What a colour set's stream holds, read as the renderer reads one
@@ -1170,6 +1177,35 @@ mod tests {
                 "{named}: {:?}",
                 refused.diagnostics
             );
+        }
+    }
+
+    /// A set's number is spelled as the renderer looks it up: any other
+    /// spelling is refused by a tool and warned of by a running product.
+    #[test]
+    fn a_colour_set_number_spelled_otherwise_is_refused_or_warned_of() {
+        for name in ["_ALBEDO_01", "_ALBEDO_+1", "_COLOR_02", "_COLOR_4294967297"] {
+            let bytes = glb(
+                |attributes| {
+                    attributes["_COLOR_1"] = serde_json::json!(3);
+                    attributes[name] = serde_json::json!(3);
+                },
+                |_| {},
+            );
+            let names = |outcome: &crate::AnimatedGlbImportOutcome| {
+                outcome
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.message.contains(name))
+                    .count()
+            };
+            let refused = import(&bytes);
+            assert!(refused.assets.is_none(), "{name}");
+            assert_eq!(names(&refused), 1, "{name}: {:?}", refused.diagnostics);
+            let trusted = import_trusted(&bytes);
+            assert_eq!(names(&trusted), 1, "{name}: {:?}", trusted.diagnostics);
+            let assets = trusted.assets.unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(assets.animated_mesh.splat_color_sets, 1, "{name}");
         }
     }
 
