@@ -179,7 +179,7 @@ fn measure_splats(
                 atlas = atlas.or(pair);
             } else {
                 kinds.0 = true;
-                check_splat_primitive(&primitive, &path, checks)?;
+                check_splat_primitive(document, mesh.index(), &primitive, &path, data, checks)?;
             }
             if kinds.0 && kinds.1 {
                 // The renderer draws each primitive's splats as their own set.
@@ -537,9 +537,12 @@ fn check_card_primitive(
 
 /// A trusted import warns of what it perceives: the renderer refuses a
 /// splat primitive whose attributes it cannot read or whose counts differ.
-fn check_splat_primitive(
-    primitive: &gltf::Primitive<'_>,
+fn check_splat_primitive<'a, 's>(
+    document: &gltf::Document,
+    mesh: usize,
+    primitive: &'a gltf::Primitive<'a>,
     path: &str,
+    data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
     checks: &mut ImportMode<ImportDiagnostic>,
 ) -> Result<(), ImportDiagnostic> {
     let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
@@ -584,7 +587,7 @@ fn check_splat_primitive(
             ))?;
         }
     }
-    check_color_sets(primitive, path, checks)?;
+    check_color_sets(document, mesh, primitive, path, data, checks)?;
     check_groups(primitive, path, checks)
 }
 
@@ -597,17 +600,58 @@ fn color_set_number(name: &str) -> Option<u32> {
         .ok()
 }
 
-/// Whether a colour set's stream is encoded as the renderer reads one
-/// (`render-wgpu` `glb.rs` `is_color_stream`, which draws the base colours
-/// for a set with another).
-fn is_color_stream(accessor: &gltf::Accessor<'_>) -> bool {
-    use gltf::accessor::{DataType, Dimensions};
-    accessor.dimensions() == Dimensions::Vec4
-        && match accessor.data_type() {
-            DataType::F32 => true,
-            DataType::U8 | DataType::U16 => accessor.normalized(),
-            _ => false,
+/// What a colour set's stream holds, read as the renderer reads one
+/// (`render-wgpu` `glb.rs` `decode_splats`, which draws the base colours for
+/// a set it cannot read).
+enum ColorStream {
+    /// This many values.
+    Values(usize),
+    /// Not a VEC4 of floats or normalized unsigned bytes or shorts.
+    NotColors,
+    /// The document or its BIN chunk does not hold what it declares.
+    Unreadable,
+}
+
+fn color_stream<'a, 's>(
+    primitive: &'a gltf::Primitive<'a>,
+    semantic: &gltf::Semantic,
+    data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+) -> ColorStream {
+    use gltf::accessor::{DataType, Dimensions, Iter};
+    let read = || {
+        let accessor = primitive.get(semantic)?;
+        if accessor.dimensions() != Dimensions::Vec4 {
+            return Some(ColorStream::NotColors);
         }
+        let values = match (accessor.data_type(), accessor.normalized()) {
+            (DataType::F32, _) => Iter::<[f32; 4]>::new(accessor, data)?.count(),
+            (DataType::U8, true) => Iter::<[u8; 4]>::new(accessor, data)?.count(),
+            (DataType::U16, true) => Iter::<[u16; 4]>::new(accessor, data)?.count(),
+            _ => return Some(ColorStream::NotColors),
+        };
+        Some(ColorStream::Values(values))
+    };
+    // A trusted document is not validated, and the gltf crate panics on an
+    // index or a type that does not exist.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
+        .ok()
+        .flatten()
+        .unwrap_or(ColorStream::Unreadable)
+}
+
+/// A primitive's attribute names, without the accessors they name.
+fn attribute_names(
+    document: &gltf::Document,
+    mesh: usize,
+    primitive: usize,
+) -> impl Iterator<Item = &gltf::Semantic> {
+    document.as_json().meshes[mesh].primitives[primitive]
+        .attributes
+        .keys()
+        .filter_map(|name| match name {
+            gltf::json::validation::Checked::Valid(name) => Some(name),
+            gltf::json::validation::Checked::Invalid => None,
+        })
 }
 
 /// How many colour sets a GLB's Gaussians carry past their base colours:
@@ -615,19 +659,21 @@ fn is_color_stream(accessor: &gltf::Accessor<'_>) -> bool {
 pub(crate) fn color_sets(document: &gltf::Document) -> u32 {
     document
         .meshes()
-        .flat_map(|mesh| mesh.primitives().collect::<Vec<_>>())
-        .filter(|primitive| is_splat_primitive(primitive) && !is_card_primitive(primitive))
-        .map(|primitive| primitive_color_sets(&primitive))
+        .flat_map(|mesh| {
+            mesh.primitives()
+                .filter(|primitive| is_splat_primitive(primitive) && !is_card_primitive(primitive))
+                .map(|primitive| primitive_color_sets(document, mesh.index(), primitive.index()))
+                .collect::<Vec<_>>()
+        })
         .max()
         .unwrap_or(0)
 }
 
-fn primitive_color_sets(primitive: &gltf::Primitive<'_>) -> u32 {
+fn primitive_color_sets(document: &gltf::Document, mesh: usize, primitive: usize) -> u32 {
     (1u32..)
         .take_while(|set| {
-            primitive
-                .get(&gltf::Semantic::Extras(format!("COLOR_{set}")))
-                .is_some()
+            let name = gltf::Semantic::Extras(format!("COLOR_{set}"));
+            attribute_names(document, mesh, primitive).any(|semantic| *semantic == name)
         })
         .count() as u32
 }
@@ -636,17 +682,20 @@ fn primitive_color_sets(primitive: &gltf::Primitive<'_>) -> u32 {
 /// and, if it has one, an `_ALBEDO_n`, one value per Gaussian encoded as the
 /// base's. The renderer leaves out a set it cannot read and every set past a
 /// gap: their instances draw the base colours.
-fn check_color_sets(
-    primitive: &gltf::Primitive<'_>,
+fn check_color_sets<'a, 's>(
+    document: &gltf::Document,
+    mesh: usize,
+    primitive: &'a gltf::Primitive<'a>,
     path: &str,
+    data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
     checks: &mut ImportMode<ImportDiagnostic>,
 ) -> Result<(), ImportDiagnostic> {
-    let sets = primitive_color_sets(primitive);
+    let sets = primitive_color_sets(document, mesh, primitive.index());
     let gaussians = primitive
         .get(&gltf::Semantic::Positions)
         .map_or(0, |positions| positions.count());
-    for (semantic, accessor) in primitive.attributes() {
-        let gltf::Semantic::Extras(name) = &semantic else {
+    for semantic in attribute_names(document, mesh, primitive.index()) {
+        let gltf::Semantic::Extras(name) = semantic else {
             continue;
         };
         let Some(set) = color_set_number(name) else {
@@ -662,24 +711,25 @@ fn check_color_sets(
             ))?;
             continue;
         }
-        if accessor.count() != gaussians {
-            checks.perceived(ImportDiagnostic::error(
+        let (code, message, remedy) = match color_stream(primitive, semantic, data.clone()) {
+            ColorStream::Values(values) if values == gaussians => continue,
+            ColorStream::Values(values) => (
                 ImportCode::AttributeLengthMismatch,
-                locus,
-                format!(
-                    "_{name} has {} values for {gaussians} Gaussians",
-                    accessor.count()
-                ),
+                format!("_{name} has {values} values for {gaussians} Gaussians"),
                 "write one value of each attribute per Gaussian",
-            ))?;
-        } else if !is_color_stream(&accessor) {
-            checks.perceived(ImportDiagnostic::error(
+            ),
+            ColorStream::NotColors => (
                 ImportCode::MalformedSource,
-                locus,
                 format!("_{name} is a VEC4 of floats or normalized unsigned bytes or shorts per Gaussian"),
                 "write each colour set's streams encoded as _COLOR and _ALBEDO",
-            ))?;
-        }
+            ),
+            ColorStream::Unreadable => (
+                ImportCode::MalformedSource,
+                format!("_{name} cannot be read: its accessor and buffer view do not hold its values"),
+                "write a value for every Gaussian in the BIN chunk",
+            ),
+        };
+        checks.perceived(ImportDiagnostic::error(code, locus, message, remedy))?;
     }
     Ok(())
 }
@@ -1120,6 +1170,49 @@ mod tests {
                 "{named}: {:?}",
                 refused.diagnostics
             );
+        }
+    }
+
+    /// A set whose stream cannot be read is refused by a tool and warned of
+    /// by a running product, which keeps the figure and its other sets.
+    #[test]
+    fn an_unreadable_colour_set_is_refused_or_warned_of() {
+        let source = |accessor: serde_json::Value, set: u32| {
+            glb(
+                |attributes| {
+                    attributes["_COLOR_1"] = serde_json::json!(set);
+                    attributes["_COLOR_2"] = serde_json::json!(3);
+                },
+                |document| {
+                    let views = document["bufferViews"].as_array_mut().unwrap();
+                    let mut short = views[3].clone();
+                    short["byteLength"] = serde_json::json!(4);
+                    views.push(short);
+                    document["accessors"].as_array_mut().unwrap().push(accessor);
+                },
+            )
+        };
+        let short = serde_json::json!({"bufferView": 4, "componentType": 5121,
+            "normalized": true, "count": 2, "type": "VEC4"});
+        let shapeless = serde_json::json!({"bufferView": 3, "componentType": 5121,
+            "normalized": true, "count": 2, "type": "VEC5"});
+        for (name, bytes) in [
+            ("short view", source(short.clone(), 4)),
+            ("no such type", source(shapeless, 4)),
+            ("no such accessor", source(short, 99)),
+        ] {
+            assert!(import(&bytes).assets.is_none(), "{name}");
+            let trusted = import_trusted(&bytes);
+            let named = |outcome: &crate::AnimatedGlbImportOutcome| {
+                outcome
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.message.contains("_COLOR_1"))
+                    .count()
+            };
+            assert_eq!(named(&trusted), 1, "{name}: {:?}", trusted.diagnostics);
+            let assets = trusted.assets.unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(assets.animated_mesh.splat_color_sets, 2, "{name}");
         }
     }
 

@@ -436,8 +436,9 @@ engine.Animation.SetSplatColorSet(new(rival, 2));
   no sets: their colour is their atlas.
 - **Refused** by the import tools, and warned of by a running product's
   admission, which draws the base colours for that set: a stream of another
-  length or type, a gap in the numbers, an `_ALBEDO_n` without its
-  `_COLOR_n`.
+  length or type, one its accessor or buffer view does not hold, a gap in
+  the numbers, an `_ALBEDO_n` without its `_COLOR_n`. The sets beside it
+  draw.
 - **Past the device's room.** A primitive's sets share one storage binding
   with 16 bytes a Gaussian of its other streams. Sets that would exceed
   what the device binds are left out: they draw the base colours, and the

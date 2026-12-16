@@ -691,6 +691,52 @@ fn a_colour_set_of_another_type_draws_the_base() {
     }
 }
 
+/// A set the renderer cannot read at all (a buffer view too short for it, a
+/// type or an accessor that does not exist) leaves the figure and the sets
+/// beside it as they are.
+#[test]
+fn an_unreadable_colour_set_leaves_the_figure_and_its_other_sets() {
+    for broken in ["view", "type", "accessor"] {
+        let mut harness = Harness::new(RendererOptions::default());
+        let asset = admit(&mut harness, "painted", painted());
+        let (mut document, bin) = parts(&painted());
+        let set = &mut document["meshes"][0]["primitives"][0]["attributes"]["_COLOR_1"];
+        let accessor = set.as_u64().unwrap() as usize;
+        if broken == "accessor" {
+            *set = serde_json::json!(999);
+        }
+        if broken == "type" {
+            document["accessors"][accessor]["type"] = serde_json::json!("VEC5");
+        }
+        if broken == "view" {
+            let view = document["accessors"][accessor]["bufferView"]
+                .as_u64()
+                .unwrap() as usize;
+            document["bufferViews"][view]["byteLength"] = serde_json::json!(4);
+        }
+        let hash = asset.identity.clone().expect("identity");
+        harness.resources.insert(
+            &format!(
+                "animated-mesh-resource/{}",
+                hash.trim_start_matches("sha256:")
+            ),
+            glb(&document, &bin),
+        );
+        harness.apply(vec![
+            RenderDiff::DefineAnimatedMesh {
+                asset: asset.clone(),
+            },
+            splat_instance(1, &asset, [0.0, 0.0, -3.0]),
+        ]);
+        let (_, base) = harness.render(&front());
+        assert_near(at(&base, ahead(-0.4, 0.0, -3.0)), [200, 40, 40], 3);
+        harness.apply(vec![color_set(1, 1)]);
+        assert!(harness.render(&front()).1 == base, "{broken}");
+        harness.apply(vec![color_set(1, 2)]);
+        assert!(harness.render(&front()).1 != base, "{broken}: set 2 draws");
+    }
+}
+
 /// Figures on a pixel grid that share a page each draw their own set, as
 /// each does alone.
 #[test]
@@ -1205,6 +1251,84 @@ fn a_lit_splat_receives_a_cascaded_shadow() {
     );
     let tenth = |byte: u8| encode(decode(byte) * 0.1);
     assert_near(shadowed, [tenth(200), tenth(100), tenth(50)], 3);
+}
+
+/// A still figure's cached Gaussian shadow follows its colour set's
+/// opacities: gone with a clear set, and back with the base.
+#[test]
+fn a_still_figures_shadow_follows_its_colour_set() {
+    let sheet: Vec<Gaussian> = (-10..=10)
+        .flat_map(|i| (-10..=10).map(move |j| (i, j)))
+        .map(|(i, j)| Gaussian {
+            scale: [0.06, 0.01, 0.06],
+            ..Gaussian::round(
+                [i as f32 * 0.05, 0.0, j as f32 * 0.05],
+                0.06,
+                [200, 200, 200, 255],
+            )
+        })
+        .collect();
+    let clear = ColorSet {
+        colors: vec![[200, 200, 200, 0]; sheet.len()],
+        albedos: None,
+    };
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        shadows: true,
+        ..RendererOptions::default()
+    });
+    let bytes = with_color_sets(&splat_glb(&sheet, [0.0; 3]), &[clear]);
+    let asset = admit(&mut harness, "sheet", bytes);
+    harness.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        },
+        splat_instance(1, &asset, [0.0, 1.0, 0.0]),
+        RenderDiff::SetSplatAppearance {
+            handle: RenderHandle::new(1),
+            appearance: SplatAppearance {
+                shadow_caster: SplatShadowCaster::Splats,
+                ..SplatAppearance::default()
+            },
+        },
+        RenderDiff::CreateLight {
+            handle: RenderHandle::new(20),
+            parent: None,
+            light: LightDescriptor::Directional {
+                color: [1.0; 3],
+                intensity: 3.0,
+                enabled: true,
+                direction: [1.0, -1.0, 0.05],
+                range: None,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: Default::default(),
+            },
+        },
+        RenderDiff::DefineMaterial {
+            material: material("material/floor", [0.6, 0.6, 0.6, 1.0], None),
+        },
+        static_mesh(
+            "mesh/floor",
+            box_mesh([-5.0, -0.1, -5.0], [5.0, 0.0, 5.0], |_| 0),
+            "material/floor",
+        ),
+        instance(30, None, "mesh/floor", transform([0.0; 3], 0.0, [1.0; 3])),
+    ]);
+    let view = camera([1.0, 4.0, 0.0], 0.0, -89.9);
+    let software = harness.gpu.is_software();
+    let mut floor = |set| {
+        harness.apply(vec![color_set(1, set)]);
+        harness.render(&view);
+        luminance(at(&harness.render(&view).1, CENTRE))
+    };
+    let (shadowed, open, again) = (floor(0), floor(1), floor(0));
+    if software {
+        // A software adapter casts ellipsoids, whatever the colours.
+        assert_eq!((shadowed, again), (open, open));
+        return;
+    }
+    assert!(open > shadowed + 100, "open {open}, shadowed {shadowed}");
+    assert_eq!(again, shadowed, "the base's shadow is back");
 }
 
 /// A splat instance casts into the sun's cascades as its Gaussians or as

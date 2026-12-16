@@ -216,6 +216,12 @@ impl SplatSet {
         })
     }
 
+    /// Where the colours an instance drawing colour set `set` draws start in
+    /// the streams, 0 for the base: what tells two choices apart.
+    pub fn color_set_start(&self, set: u32) -> u32 {
+        self.color_set(set).first
+    }
+
     /// What an instance drawing colour set `set` reads: the base colours
     /// (`first` 0) for set 0 and for a set it does not have.
     fn color_set(&self, set: u32) -> ColorSet {

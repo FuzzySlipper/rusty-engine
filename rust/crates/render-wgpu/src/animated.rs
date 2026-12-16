@@ -2020,7 +2020,8 @@ impl Renderer {
     /// List what each world shadow layer's splat instances cast this frame
     /// (`SplatAppearance::shadow_caster`, while the instance casts): within
     /// the layer's view and its light's reach. A layer whose splat casters
-    /// moved, posed or changed is stale. A software adapter casts
+    /// moved, posed or changed (the colours its Gaussians draw among what
+    /// changes) is stale. A software adapter casts
     /// ellipsoids for Gaussians.
     pub(crate) fn prepare_splat_casters(&mut self) {
         if !self.splats.draws() {
@@ -2102,6 +2103,14 @@ impl Renderer {
                     }
                     for value in draw.palette.iter().flatten() {
                         value.to_bits().hash(&mut hasher);
+                    }
+                    // Gaussians cast by the opacities they draw; an
+                    // ellipsoid has no colours.
+                    if gaussians && instance.caster == Some(render_model::SplatShadowCaster::Splats)
+                    {
+                        splat_set(&self.tables, draw.set)
+                            .map(|set| set.color_set_start(draw.color_set))
+                            .hash(&mut hasher);
                     }
                 }
                 // Its skinned base meshes and core pose with its sets'

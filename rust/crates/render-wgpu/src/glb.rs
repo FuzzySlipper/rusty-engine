@@ -338,7 +338,8 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         let mut mesh_splats = Vec::new();
         for primitive in mesh.primitives() {
             if is_splat_primitive(&primitive) {
-                mesh_splats.push(decode_splats(&primitive, data)?);
+                let color_sets = color_set_count(document, mesh.index(), primitive.index());
+                mesh_splats.push(decode_splats(&primitive, color_sets, data)?);
                 continue;
             }
             if primitive.mode() != gltf::mesh::Mode::Triangles {
@@ -666,8 +667,22 @@ pub(crate) fn is_splat_primitive(primitive: &gltf::Primitive<'_>) -> bool {
             .is_some()
 }
 
+/// How many colour sets a splat primitive names past its base colours:
+/// `_COLOR_1` and on, while there is a next. Read from the names alone, so
+/// a set that cannot be read keeps its number.
+fn color_set_count(document: &gltf::Document, mesh: usize, primitive: usize) -> u32 {
+    let attributes = &document.as_json().meshes[mesh].primitives[primitive].attributes;
+    (1u32..)
+        .take_while(|set| {
+            let name = gltf::Semantic::Extras(format!("COLOR_{set}"));
+            attributes.contains_key(&gltf::json::validation::Checked::Valid(name))
+        })
+        .count() as u32
+}
+
 fn decode_splats<'a, 's>(
     primitive: &'a gltf::Primitive<'a>,
+    color_sets: u32,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 ) -> Result<GlbSplats, String> {
     let attribute = |name: &str| {
@@ -730,29 +745,30 @@ fn decode_splats<'a, 's>(
     let color_sets = if cards.is_some() {
         Vec::new()
     } else {
-        (1u32..)
-            .map_while(|set| {
-                attribute(&format!("COLOR_{set}"))
-                    .ok()
-                    .map(|color| (set, color))
+        let read = |set: u32| {
+            let stream = |accessor: gltf::Accessor<'a>| {
+                if !is_color_stream(&accessor) {
+                    return None;
+                }
+                let values = floats::<4>(accessor, data.clone()).ok()?;
+                let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+                (values.len() == centres.len())
+                    .then(|| values.into_iter().map(|value| value.map(byte)).collect())
+            };
+            Some(GlbColorSet {
+                colors: stream(attribute(&format!("COLOR_{set}")).ok()?)?,
+                albedos: match attribute(&format!("ALBEDO_{set}")) {
+                    Ok(albedo) => Some(stream(albedo)?),
+                    Err(_) => None,
+                },
             })
-            .map(|(set, color)| {
-                let stream = |accessor: gltf::Accessor<'a>| {
-                    if !is_color_stream(&accessor) {
-                        return None;
-                    }
-                    let values = floats::<4>(accessor, data.clone()).ok()?;
-                    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    (values.len() == centres.len())
-                        .then(|| values.into_iter().map(|value| value.map(byte)).collect())
-                };
-                Some(GlbColorSet {
-                    colors: stream(color)?,
-                    albedos: match attribute(&format!("ALBEDO_{set}")) {
-                        Ok(albedo) => Some(stream(albedo)?),
-                        Err(_) => None,
-                    },
-                })
+        };
+        // A set the gltf crate cannot walk is one that cannot be read, as
+        // import warned; the figure and its other sets draw.
+        (1..=color_sets)
+            .map(|set| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(set)))
+                    .unwrap_or_default()
             })
             .collect()
     };
