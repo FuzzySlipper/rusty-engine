@@ -4012,6 +4012,11 @@ pub(super) mod tests {
         assert_eq!(look(&mut bridge, 0.0), Some(Vec::new()), "ahead: no turn");
         let refused = bridge.set_character_gaze(&gaze(f32::NAN, 0.0)).unwrap_err();
         assert_eq!(refused.code(), "CSHARP_CHARACTERS_GAZE");
+
+        // Released while its object shows it, the body keeps its gaze.
+        assert!(look(&mut bridge, 20.0).is_some());
+        bridge.destroy_appearance(shown).unwrap();
+        assert_eq!(sent_overrides(&bridge.take_staged_call()), None);
     }
 
     #[test]

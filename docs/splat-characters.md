@@ -419,8 +419,10 @@ engine.Animation.SetSplatColorSet(new(rival, 2));
   asset's, whichever set is drawn.
 - **Per instance.** Set 0, the default, is `_COLOR` and `_ALBEDO`. The choice
   holds until changed, and is sent to the renderer only when it changes. It
-  is for the instance's own appearance: its object draws no set while it
-  shows another, and the chosen one again when the appearance returns.
+  is for the instance's own appearance, as
+  [all an instance holds](csharp-lifecycle.md) is: its object draws no set
+  while it shows another, and the chosen one again when the appearance
+  returns.
 - **Lit**, a set draws its `_ALBEDO_n`, and the material in its alpha byte.
   A set without one is lit from its `_COLOR_n`, with the base `_ALBEDO`'s
   material. That colour already holds its baked shading, so the figure is

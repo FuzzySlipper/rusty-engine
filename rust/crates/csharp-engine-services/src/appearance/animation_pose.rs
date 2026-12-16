@@ -570,10 +570,8 @@ impl RuntimeAppearanceBridge {
                 "animation instance is not live",
             )
         })?;
-        Ok(
-            instance_target(&state.projector, &state.appearances, instance)
-                .and_then(|target| state.poses.joints(target)),
-        )
+        Ok(instance_target(&state.projector, instance)
+            .and_then(|target| state.poses.joints(target)))
     }
 
     /// The decoded pose model of an animated mesh resource, kept with the
@@ -628,7 +626,6 @@ impl RuntimeAppearanceBridge {
             let state = &staged.state;
             let target = instance_target(
                 &state.projector,
-                &state.appearances,
                 &state.animation_instances[&request.instance.value],
             )
             .ok_or_else(|| {
@@ -740,7 +737,9 @@ impl RuntimeAppearanceBridge {
             state
                 .animation_instances
                 .get(&instance)
-                .and_then(|instance| instance_rig(state, instance))
+                .and_then(|instance| state.render_resources.get(instance.resource))
+                .and_then(CsharpRenderResource::animated_mesh)
+                .and_then(|mesh| mesh.rig.as_ref())
                 .map_or(0, |rig| rig.joints.len())
         };
         let reading = self.joint_reading(instance)?.ok_or_else(|| {
@@ -824,121 +823,108 @@ impl RuntimeAppearanceBridge {
     }
 }
 
-/// Send each instance's pose, its splat group tints and colour set and its
-/// product shader value to its current target when one changed. Runs as the
-/// call settles, after every other write of the call. Portraits play on by the call's host seconds, so they
-/// keep moving while gameplay time is held.
+/// The pose an instance holds for its node: the product's controls and clip
+/// layers, then its ragdoll's layer, its severed parts' cuts, and its
+/// portrait and gaze.
+fn instance_pose(
+    instance: &AnimationInstance,
+    bodies: &BTreeMap<u64, characters::CharacterBodyState>,
+) -> AnimatedMeshPose {
+    let mut pose = instance.pose.clone();
+    pose.clip_layers.clone_from(&instance.clip_layers);
+    pose.layers.extend(instance.ragdoll.iter().cloned());
+    pose.cuts.extend(instance.cuts.values().cloned());
+    pose.morph_weights.clone_from(&instance.morph_weights);
+    let mut look = instance.gaze;
+    if let Some(portrait) = &instance.portrait {
+        portrait.weigh(&mut pose.morph_weights);
+        look.yaw_deg += portrait.look().yaw_deg;
+        look.pitch_deg += portrait.look().pitch_deg;
+    }
+    if look.yaw_deg != 0.0 || look.pitch_deg != 0.0 {
+        let eyes = bodies
+            .get(&instance.resource)
+            .and_then(|kept| kept.eyes.as_ref());
+        if let Some(eyes) = eyes {
+            pose.overrides.extend(eyes.overrides(look));
+        }
+    }
+    pose
+}
+
+/// Tell each instance's node what the instance holds for it and it does not
+/// have yet: its playback, pose, splat group tints and colour set, and its
+/// product shader value. They are for the instance's own appearance, so a
+/// node that shows another is told to go without, and has them again when the
+/// appearance returns. Runs as the call settles, after every other write of
+/// the call. Portraits play on by the call's host seconds, so they keep
+/// moving while gameplay time is held.
 pub(super) fn settle_poses(
     staged: &mut RuntimeAppearanceCall,
 ) -> Result<(), CsharpEngineServicesError> {
     let mut ops = Vec::new();
     let host_seconds = staged.host_seconds;
-    let state = &mut *staged.state;
-    for instance in state.animation_instances.values_mut() {
+    let RuntimeAppearanceData {
+        animation_instances,
+        projector,
+        character_bodies,
+        ..
+    } = &mut *staged.state;
+    for instance in animation_instances.values_mut() {
         if let Some(portrait) = &mut instance.portrait {
             portrait.play(host_seconds);
         }
-    }
-    let handles: Vec<u64> = state.animation_instances.keys().copied().collect();
-    for handle in handles {
-        let instance = &state.animation_instances[&handle];
-        let Some(target) = state.projector.object_handle(instance.object_id) else {
+        let Some(target) = projector.object_handle(instance.object_id) else {
             continue;
         };
-        let tints_changed = match &instance.splat_groups_sent {
-            Some((sent, tints)) if *sent == target => *tints != instance.splat_groups,
-            _ => !instance.splat_groups.is_empty(),
-        };
-        if tints_changed {
-            let tints = instance.splat_groups.clone();
+        let own = instance_target(projector, instance).is_some();
+        // A playback command goes out as it is given; this is for a node
+        // the appearance left or came back to.
+        let plays = instance.last_playback_target == Some(target);
+        if own && !plays {
+            if let Some(playback) = instance.direct_playback.clone() {
+                ops.push(RenderDiff::SetAnimatedMeshPlayback {
+                    handle: target,
+                    playback,
+                });
+                instance.pending_playback = false;
+                instance.last_playback_target = Some(target);
+            }
+        } else if plays && !own {
+            ops.push(RenderDiff::SetAnimatedMeshPlayback {
+                handle: target,
+                playback: AnimatedMeshPlaybackCommand::Stop { fade_seconds: None },
+            });
+            instance.last_playback_target = None;
+        }
+        let tints = own.then_some(Cow::Borrowed(&instance.splat_groups));
+        if let Some(tints) = instance.splat_groups_sent.change(target, tints) {
             ops.push(RenderDiff::SetSplatGroupTints {
                 handle: target,
-                tints: tints.clone(),
+                tints,
             });
-            state
-                .animation_instances
-                .get_mut(&handle)
-                .expect("listed above")
-                .splat_groups_sent = Some((target, tints));
         }
-        // The set numbers the instance's own appearance's colours: a node
-        // that shows another appearance draws its base.
-        let instance = &state.animation_instances[&handle];
-        let set = match instance_target(&state.projector, &state.appearances, instance) {
-            Some(_) => instance.splat_color_set,
-            None => 0,
-        };
-        let set_changed = match instance.splat_color_set_sent {
-            Some((sent, value)) if sent == target => value != set,
-            _ => set != 0,
-        };
-        if set_changed {
+        let set = own.then_some(Cow::Borrowed(&instance.splat_color_set));
+        if let Some(set) = instance.splat_color_set_sent.change(target, set) {
             ops.push(RenderDiff::SetSplatColorSet {
                 handle: target,
                 set,
             });
-            state
-                .animation_instances
-                .get_mut(&handle)
-                .expect("listed above")
-                .splat_color_set_sent = Some((target, set));
         }
-        let instance = &state.animation_instances[&handle];
-        let parameter = instance.instance_parameter;
-        let parameter_changed = match instance.instance_parameter_sent {
-            Some((sent, value)) if sent == target => value != parameter,
-            _ => parameter != [0.0; 4],
-        };
-        if parameter_changed {
+        let parameter = own.then_some(Cow::Borrowed(&instance.instance_parameter));
+        if let Some(parameter) = instance.instance_parameter_sent.change(target, parameter) {
             ops.push(RenderDiff::SetAnimatedMeshInstanceParameter {
                 handle: target,
                 parameter,
             });
-            state
-                .animation_instances
-                .get_mut(&handle)
-                .expect("listed above")
-                .instance_parameter_sent = Some((target, parameter));
         }
-        let instance = &state.animation_instances[&handle];
-        let mut pose = instance.pose.clone();
-        pose.clip_layers.clone_from(&instance.clip_layers);
-        pose.layers.extend(instance.ragdoll.iter().cloned());
-        pose.cuts.extend(instance.cuts.values().cloned());
-        pose.morph_weights.clone_from(&instance.morph_weights);
-        let mut look = instance.gaze;
-        if let Some(portrait) = &instance.portrait {
-            portrait.weigh(&mut pose.morph_weights);
-            look.yaw_deg += portrait.look().yaw_deg;
-            look.pitch_deg += portrait.look().pitch_deg;
+        let pose = own.then(|| Cow::Owned(instance_pose(instance, character_bodies)));
+        if let Some(pose) = instance.pose_sent.change(target, pose) {
+            ops.push(RenderDiff::SetAnimatedMeshPose {
+                handle: target,
+                pose,
+            });
         }
-        if look.yaw_deg != 0.0 || look.pitch_deg != 0.0 {
-            let eyes = state
-                .animated_appearances
-                .get(&instance.appearance)
-                .and_then(|resource| state.character_bodies.get(resource))
-                .and_then(|kept| kept.eyes);
-            if let Some(eyes) = eyes {
-                pose.overrides.extend(eyes.overrides(look));
-            }
-        }
-        let changed = match &instance.pose_sent {
-            Some((sent, sent_pose)) if *sent == target => *sent_pose != pose,
-            // A new target starts without controls.
-            _ => pose != AnimatedMeshPose::default(),
-        };
-        if !changed {
-            continue;
-        }
-        ops.push(RenderDiff::SetAnimatedMeshPose {
-            handle: target,
-            pose: pose.clone(),
-        });
-        state
-            .animation_instances
-            .get_mut(&handle)
-            .expect("listed above")
-            .pose_sent = Some((target, pose));
     }
     if ops.is_empty() {
         return Ok(());
@@ -2360,72 +2346,279 @@ mod tests {
         settle_call_posed(&mut bridge, call, &mut world, 0.0);
     }
 
-    /// The colour set is the instance's appearance's: it does not follow the
-    /// object onto a cube, leaves a node another appearance of the same mesh
-    /// keeps, and is sent again when the instance's appearance returns.
-    #[test]
-    fn a_splat_color_set_leaves_an_object_that_shows_another_appearance() {
-        let mut content_resources = BTreeMap::new();
-        content_resources.insert(
-            "body.glb".to_owned(),
-            crate::ContentBytes::from(CHARACTER_GLB),
-        );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
-        let mut world = render_presentation::PresentationWorld::default();
-        bridge.begin_call();
-        let (instance, _) = character_for_test(&mut bridge);
-        bridge
-            .set_splat_color_set(&NativeSplatColorSetRequest { instance, set: 1 })
-            .unwrap();
-        let state = &*bridge.staged_ref().unwrap().state;
-        let own = NativeAppearanceHandle {
-            value: state.animation_instances[&instance.value].appearance,
-        };
-        let resource = NativeRenderResourceHandle {
-            value: state.animated_appearances[&own.value],
-        };
-        let cube = bridge
-            .create_primitive(super::super::tests::primitive_request())
-            .unwrap();
-        let other = bridge
-            .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest { resource })
-            .unwrap();
-        let mut settle = |bridge: &mut RuntimeAppearanceBridge, sends: &[u32]| {
-            let call = bridge.take_staged_call();
-            let sent: Vec<u32> = call
+    type SetValue = fn(&mut RuntimeAppearanceBridge, NativeAnimationInstanceHandle);
+
+    fn held(
+        bridge: &mut RuntimeAppearanceBridge,
+        instance: NativeAnimationInstanceHandle,
+    ) -> &mut AnimationInstance {
+        let state = &mut *bridge.staged_mut().unwrap().state;
+        state.animation_instances.get_mut(&instance.value).unwrap()
+    }
+
+    /// An instance on object 7 that holds one value for its node.
+    struct HeldValue {
+        bridge: RuntimeAppearanceBridge,
+        world: render_presentation::PresentationWorld,
+        instance: NativeAnimationInstanceHandle,
+        own: NativeAppearanceHandle,
+        kind: std::mem::Discriminant<RenderDiff>,
+        /// What its node is told when it takes the value.
+        value: RenderDiff,
+    }
+
+    impl HeldValue {
+        fn new(set: SetValue, cleared: &RenderDiff) -> Self {
+            let content = BTreeMap::from([(
+                "body.glb".to_owned(),
+                crate::ContentBytes::from(CHARACTER_GLB),
+            )]);
+            let mut bridge =
+                RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+            bridge.begin_call();
+            let (instance, _) = character_for_test(&mut bridge);
+            set(&mut bridge, instance);
+            let own = NativeAppearanceHandle {
+                value: held(&mut bridge, instance).appearance,
+            };
+            let mut this = Self {
+                bridge,
+                world: Default::default(),
+                instance,
+                own,
+                kind: std::mem::discriminant(cleared),
+                value: cleared.clone(),
+            };
+            let sent = this.settle();
+            assert_eq!(sent.len(), 1);
+            this.value = sent.into_iter().next().unwrap();
+            assert_ne!(this.value, *cleared);
+            this
+        }
+
+        /// Ends the call in the world, which refuses an operation its node
+        /// cannot take; returns what was sent of the value, on no node.
+        fn settle(&mut self) -> Vec<RenderDiff> {
+            let call = self.bridge.take_staged_call();
+            let sent = call
                 .render_ops()
                 .into_iter()
-                .filter_map(|op| match op {
-                    RenderDiff::SetSplatColorSet { set, .. } => Some(set),
-                    _ => None,
+                .filter(|op| std::mem::discriminant(op) == self.kind)
+                .map(|mut op| {
+                    match &mut op {
+                        RenderDiff::SetSplatGroupTints { handle, .. }
+                        | RenderDiff::SetSplatColorSet { handle, .. }
+                        | RenderDiff::SetAnimatedMeshInstanceParameter { handle, .. }
+                        | RenderDiff::SetAnimatedMeshPose { handle, .. }
+                        | RenderDiff::SetAnimatedMeshPlayback { handle, .. } => {
+                            *handle = RenderHandle::new(0);
+                        }
+                        _ => unreachable!("not an instance's value"),
+                    }
+                    op
                 })
                 .collect();
-            assert_eq!(sent, sends);
-            settle_call_posed(bridge, call, &mut world, 0.0);
-        };
-        settle(&mut bridge, &[1]);
-        for (shown, sends) in [
-            (cube, &[][..]),
-            (own, &[1]),
-            (other, &[0]),
-            (other, &[]),
-            (own, &[1]),
-        ] {
-            bridge.begin_call();
-            let fact = super::super::tests::appearance_fact(shown);
-            unsafe { bridge.stage_snapshot(&fact, 1) }.expect("snapshot");
-            settle(&mut bridge, sends);
+            settle_call_posed(&mut self.bridge, call, &mut self.world, 0.1);
+            sent
         }
-        // Destroyed while its object shows another appearance, it has
-        // nothing left to clear.
-        bridge.begin_call();
-        let fact = super::super::tests::appearance_fact(cube);
-        unsafe { bridge.stage_snapshot(&fact, 1) }.expect("snapshot");
-        settle(&mut bridge, &[]);
-        bridge.begin_call();
-        bridge.destroy_animation_instance(instance).unwrap();
-        settle(&mut bridge, &[]);
+
+        fn show(&mut self, appearance: NativeAppearanceHandle) {
+            let fact = super::super::tests::appearance_fact(appearance);
+            unsafe { self.bridge.stage_snapshot(&fact, 1) }.expect("snapshot");
+        }
+
+        fn cube(&mut self) -> NativeAppearanceHandle {
+            self.bridge
+                .create_primitive(super::super::tests::primitive_request())
+                .unwrap()
+        }
+
+        /// Another appearance of the instance's mesh, whose node is kept.
+        fn other(&mut self) -> NativeAppearanceHandle {
+            let resource = NativeRenderResourceHandle {
+                value: self.bridge.staged_ref().unwrap().state.animated_appearances
+                    [&self.own.value],
+            };
+            self.bridge
+                .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest { resource })
+                .unwrap()
+        }
+    }
+
+    /// What an instance holds for its node is its appearance's: it does not
+    /// follow the object onto a cube, leaves a node another appearance of the
+    /// same mesh keeps, and is sent again when the appearance returns.
+    fn leaves_with_its_appearance(set: SetValue, cleared: RenderDiff) {
+        let mut held = HeldValue::new(set, &cleared);
+        held.bridge.begin_call();
+        let (cube, other, own) = (held.cube(), held.other(), held.own);
+        assert_eq!(held.settle(), [], "unchanged");
+        let value = [held.value.clone()];
+        let clears = [cleared.clone()];
+        for (step, shown, sends) in [
+            ("a cube", cube, &[][..]),
+            ("its own after a cube", own, &value),
+            ("another of its mesh", other, &clears),
+            ("the other again", other, &[]),
+            ("its own after the other", own, &value),
+            ("its own again", own, &[]),
+        ] {
+            held.bridge.begin_call();
+            held.show(shown);
+            assert_eq!(held.settle(), sends, "{step}");
+        }
+        // Destroyed after its object left it, it has nothing to clear.
+        held.bridge.begin_call();
+        held.show(other);
+        held.settle();
+        held.bridge.begin_call();
+        held.bridge
+            .destroy_animation_instance(held.instance)
+            .unwrap();
+        assert_eq!(held.settle(), [], "destroyed afterwards");
+
+        // Destroyed in the call its object leaves it, it clears the node
+        // another appearance keeps.
+        for (cubed, sends) in [(true, &[][..]), (false, &clears)] {
+            let mut held = HeldValue::new(set, &cleared);
+            held.bridge.begin_call();
+            let shown = if cubed { held.cube() } else { held.other() };
+            held.show(shown);
+            held.bridge
+                .destroy_animation_instance(held.instance)
+                .unwrap();
+            assert_eq!(held.settle(), sends, "destroyed in the call, cube {cubed}");
+        }
+    }
+
+    /// An object keeps exactly what it showed of an appearance released while
+    /// it shows it, what its instance holds included.
+    fn stays_on_a_released_appearance(set: SetValue, cleared: RenderDiff) {
+        let mut held = HeldValue::new(set, &cleared);
+        held.bridge.begin_call();
+        let (other, own) = (held.other(), held.own);
+        held.bridge.destroy_appearance(own).unwrap();
+        assert_eq!(held.settle(), [], "released");
+        held.bridge.begin_call();
+        held.show(own);
+        assert_eq!(held.settle(), [], "published still");
+        held.bridge.begin_call();
+        let joints = held.bridge.joint_reading(held.instance.value).unwrap();
+        assert!(joints.is_some(), "a driven ragdoll still reads its pose");
+        held.show(other);
+        assert_eq!(held.settle(), [cleared], "replaced");
+    }
+
+    /// Both rules for each value an instance holds for its node, given as how
+    /// it is set and what a node left without it is told.
+    macro_rules! instance_value_tests {
+        ($($name:ident: $set:expr, $cleared:expr;)*) => {
+            mod instance_values {
+                use super::*;
+                $(mod $name {
+                    use super::*;
+
+                    #[test]
+                    fn leaves_with_its_appearance() {
+                        super::super::leaves_with_its_appearance($set, $cleared);
+                    }
+
+                    #[test]
+                    fn stays_on_a_released_appearance() {
+                        super::super::stays_on_a_released_appearance($set, $cleared);
+                    }
+                })*
+            }
+        };
+    }
+
+    fn at_rest() -> RenderDiff {
+        RenderDiff::SetAnimatedMeshPose {
+            handle: RenderHandle::new(0),
+            pose: AnimatedMeshPose::default(),
+        }
+    }
+
+    instance_value_tests! {
+        group_tint: |bridge, instance| {
+            held(bridge, instance).splat_groups = vec![render_model::SplatGroupTint {
+                group: 1,
+                target: [1.0, 0.0, 0.0],
+                weight: 0.5,
+            }];
+        }, RenderDiff::SetSplatGroupTints { handle: RenderHandle::new(0), tints: Vec::new() };
+        color_set: |bridge, instance| {
+            held(bridge, instance).splat_color_set = 1;
+        }, RenderDiff::SetSplatColorSet { handle: RenderHandle::new(0), set: 0 };
+        instance_parameter: |bridge, instance| {
+            held(bridge, instance).instance_parameter = [1.0, 2.0, 3.0, 4.0];
+        }, RenderDiff::SetAnimatedMeshInstanceParameter {
+            handle: RenderHandle::new(0),
+            parameter: [0.0; 4],
+        };
+        pose_controls: |bridge, instance| {
+            held(bridge, instance).pose.overrides = vec![JointOverride {
+                joint: 1,
+                space: PoseSpace::Local,
+                additive: true,
+                rotation: Some([0.0, 0.6, 0.0, 0.8]),
+                translation: None,
+                scale: None,
+                weight: 1.0,
+            }];
+        }, at_rest();
+        clip_layers: |bridge, instance| {
+            held(bridge, instance).clip_layers = vec![ClipLayer {
+                clip: "idle".to_owned(),
+                time: 0.0,
+                normalized: true,
+                weight: 0.5,
+                blend: Default::default(),
+                reference_time: 0.0,
+                joint_weights: Vec::new(),
+            }];
+        }, at_rest();
+        ragdoll: |bridge, instance| {
+            let layer = PlacedPoseLayer {
+                weight: 1.0,
+                joints: vec![render_model::PlacedJoint {
+                    joint: 1,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    translation: [0.0, 1.0, 0.0],
+                }],
+            };
+            bridge.set_ragdoll_layer(instance.value, Some(layer)).unwrap();
+        }, at_rest();
+        severed_part: |bridge, instance| {
+            let cut = JointCut {
+                joint: 2,
+                pose: vec![Transform::default(); 64],
+                placement: Transform::default(),
+            };
+            bridge.set_joint_cut(instance.value, 1, Some(cut)).unwrap();
+        }, at_rest();
+        morph_weights: |bridge, instance| {
+            held(bridge, instance).morph_weights = vec![0.5];
+        }, at_rest();
+        playback: |bridge, instance| {
+            bridge
+                .set_animation_playback(&NativeAnimationPlaybackRequest {
+                    instance,
+                    kind: NativeAnimationPlaybackKind::Play,
+                    clip: utf8("idle"),
+                    loop_mode: NativeAnimationLoopMode::Repeat,
+                    speed: 1.0,
+                    weight: 1.0,
+                    restart: true,
+                    fade_seconds: 0.0,
+                    has_fade: false,
+                    normalized_time: 0.0,
+                })
+                .unwrap();
+        }, RenderDiff::SetAnimatedMeshPlayback {
+            handle: RenderHandle::new(0),
+            playback: AnimatedMeshPlaybackCommand::Stop { fade_seconds: None },
+        };
     }
 
     /// An instance's product shader value is held on it, sent as the call

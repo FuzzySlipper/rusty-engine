@@ -481,6 +481,14 @@ remain:
   it, the instance ends with its object, as for any object that leaves the
   scene.
 
+What an animation instance holds is for the appearance it was made on: its
+playback, pose controls, clip layers, ragdoll, severed parts, morph weights,
+gaze and portrait, group tints, colour set and shader value. An object given
+another appearance, another of the same mesh included, draws without them.
+They apply again when the instance's appearance returns, and its last playback
+command then starts anew. To carry them onto another appearance, make an
+instance on that one (`ReplaceInstance`) and set them there.
+
 A fact naming a released appearance is not refused. A new object is left
 out, with the objects and lights it parents in that change, a retained one
 keeps what it showed, and one `CSHARP_APPEARANCE_MISSING_REFERENCE` warning

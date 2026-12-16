@@ -54,6 +54,7 @@ use render_projection::{
 };
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::c_void,
     sync::Arc,
@@ -1813,9 +1814,49 @@ struct StoredPresentationDiagnostic {
     receipt: NativePresentationDiagnostic,
 }
 
+/// A value an animation instance holds for its object's node, as last sent
+/// to the renderer. A new node has the default.
+#[derive(Clone)]
+struct SentValue<T>(Option<(RenderHandle, T)>);
+
+impl<T> Default for SentValue<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Clone + Default + PartialEq> SentValue<T> {
+    /// What node `shown` has to be told so that it has `value`, or the
+    /// default while the node is not the instance's (`None`): nothing when
+    /// it has it already.
+    fn change(&mut self, shown: RenderHandle, value: Option<Cow<'_, T>>) -> Option<T> {
+        let rest = T::default();
+        let has = match &self.0 {
+            Some((node, sent)) if *node == shown => sent,
+            _ => &rest,
+        };
+        if *has == *value.as_deref().unwrap_or(&rest) {
+            return None;
+        }
+        let value = value.map_or(rest, Cow::into_owned);
+        self.0 = Some((shown, value.clone()));
+        Some(value)
+    }
+
+    /// Whether node `shown` has a value of the instance's to lose.
+    fn is_on(&self, shown: RenderHandle) -> bool {
+        matches!(&self.0, Some((node, sent)) if *node == shown && *sent != T::default())
+    }
+}
+
 #[derive(Clone)]
 struct AnimationInstance {
     appearance: u64,
+    /// The projector's name for the appearance, which an object still shows
+    /// after the appearance is released.
+    appearance_name: String,
+    /// The mesh the appearance draws.
+    resource: u64,
     object_id: u64,
     asset: String,
     identity: String,
@@ -1831,22 +1872,18 @@ struct AnimationInstance {
     ragdoll: Option<PlacedPoseLayer>,
     /// The joints Dynamics severed parts cut off, by part handle.
     cuts: BTreeMap<u64, JointCut>,
-    /// The target and pose (the product's controls, then the ragdoll's layer)
-    /// last sent to the renderer.
-    pose_sent: Option<(RenderHandle, AnimatedMeshPose)>,
+    /// The product's controls, then the ragdoll's layer.
+    pose_sent: SentValue<AnimatedMeshPose>,
     /// Its splats' Gaussian group tints (`SetSplatGroupTint`), each a
     /// different group, in the order first set.
     splat_groups: Vec<render_model::SplatGroupTint>,
-    /// The target and tints last sent to the renderer.
-    splat_groups_sent: Option<(RenderHandle, Vec<render_model::SplatGroupTint>)>,
+    splat_groups_sent: SentValue<Vec<render_model::SplatGroupTint>>,
     /// The colour set its splats draw (`SetSplatColorSet`).
     splat_color_set: u32,
-    /// The target and set last sent to the renderer.
-    splat_color_set_sent: Option<(RenderHandle, u32)>,
+    splat_color_set_sent: SentValue<u32>,
     /// Its product shader value (`SetInstanceParameter`).
     instance_parameter: [f32; 4],
-    /// The target and value last sent to the renderer.
-    instance_parameter_sent: Option<(RenderHandle, [f32; 4])>,
+    instance_parameter_sent: SentValue<[f32; 4]>,
     /// Its morph target weights (`SetMorphWeights`), each from 0 to 1.
     morph_weights: Vec<f32>,
     /// The portrait the Engine plays on it (`Characters.SetPortrait`).
@@ -7260,7 +7297,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeAnimationInstanceRequest,
     ) -> Result<NativeAnimationInstanceHandle, CsharpEngineServicesError> {
-        let (asset, identity) = self.animation_instance_mesh(request, None)?;
+        let (resource, asset, identity) = self.animation_instance_mesh(request, None)?;
         let state = &mut *self.staged_mut()?.state;
         let handle = state.next_animation_instance;
         state.next_animation_instance = handle + 1;
@@ -7274,6 +7311,8 @@ impl RuntimeAppearanceBridge {
             handle,
             AnimationInstance {
                 appearance: request.appearance.value,
+                appearance_name: appearance_identity(request.appearance.value),
+                resource,
                 object_id: request.object_id,
                 asset,
                 identity,
@@ -7285,13 +7324,13 @@ impl RuntimeAppearanceBridge {
                 clip_layers: Vec::new(),
                 ragdoll: None,
                 cuts: BTreeMap::new(),
-                pose_sent: None,
+                pose_sent: SentValue::default(),
                 splat_groups: Vec::new(),
-                splat_groups_sent: None,
+                splat_groups_sent: SentValue::default(),
                 splat_color_set: 0,
-                splat_color_set_sent: None,
+                splat_color_set_sent: SentValue::default(),
                 instance_parameter: [0.0; 4],
-                instance_parameter_sent: None,
+                instance_parameter_sent: SentValue::default(),
                 morph_weights: Vec::new(),
                 portrait: None,
                 gaze: Default::default(),
@@ -7306,7 +7345,7 @@ impl RuntimeAppearanceBridge {
         &self,
         request: NativeAnimationInstanceRequest,
         replacing: Option<u64>,
-    ) -> Result<(String, String), CsharpEngineServicesError> {
+    ) -> Result<(u64, String, String), CsharpEngineServicesError> {
         let state = &self.staged_ref()?.state;
         let resource = state
             .animated_appearances
@@ -7339,6 +7378,7 @@ impl RuntimeAppearanceBridge {
                 )
             })?;
         Ok((
+            resource,
             mesh.asset.clone(),
             mesh.identity.clone().unwrap_or_default(),
         ))
@@ -7378,74 +7418,43 @@ impl RuntimeAppearanceBridge {
                 "dispose the animation controller before disposing its instance",
             ));
         }
-        // Outputs retain call order. Stop a target that still belongs to this
-        // instance; if a prior snapshot already removed/replaced it, its
-        // renderer teardown has done that work. Editors can replace more than
-        // one selection in a single update without a callback-order gate.
-        if let Some(target) = instance.last_playback_target.filter(|target| {
-            staged.state.projector.object_handle(instance.object_id) == Some(*target)
-                && staged.state.projector.object_appearance(instance.object_id)
-                    == staged
-                        .state
-                        .appearances
-                        .get(&instance.appearance)
-                        .map(String::as_str)
-        }) {
-            let frame = render_model::RenderFrameDiff::from_ops(vec![
-                render_model::RenderDiff::SetAnimatedMeshPlayback {
+        // Leave a node that outlives the instance without what it held. A
+        // node a prior snapshot removed or replaced has lost it already.
+        if let Some(target) = staged.state.projector.object_handle(instance.object_id) {
+            let mut ops = Vec::new();
+            if instance.last_playback_target == Some(target) {
+                ops.push(render_model::RenderDiff::SetAnimatedMeshPlayback {
                     handle: target,
                     playback: AnimatedMeshPlaybackCommand::Stop { fade_seconds: None },
-                },
-            ]);
-            push_extra_frame(staged, frame);
-        }
-        // Leave a target that outlives the instance without its controls.
-        if let Some((target, _)) = instance.pose_sent.filter(|(target, pose)| {
-            *pose != AnimatedMeshPose::default()
-                && staged.state.projector.object_handle(instance.object_id) == Some(*target)
-        }) {
-            let frame = render_model::RenderFrameDiff::from_ops(vec![
-                render_model::RenderDiff::SetAnimatedMeshPose {
+                });
+            }
+            if instance.pose_sent.is_on(target) {
+                ops.push(render_model::RenderDiff::SetAnimatedMeshPose {
                     handle: target,
                     pose: AnimatedMeshPose::default(),
-                },
-            ]);
-            push_extra_frame(staged, frame);
-        }
-        if let Some((target, _)) = instance.instance_parameter_sent.filter(|(target, value)| {
-            *value != [0.0; 4]
-                && staged.state.projector.object_handle(instance.object_id) == Some(*target)
-        }) {
-            let frame = render_model::RenderFrameDiff::from_ops(vec![
-                render_model::RenderDiff::SetAnimatedMeshInstanceParameter {
+                });
+            }
+            if instance.instance_parameter_sent.is_on(target) {
+                ops.push(render_model::RenderDiff::SetAnimatedMeshInstanceParameter {
                     handle: target,
                     parameter: [0.0; 4],
-                },
-            ]);
-            push_extra_frame(staged, frame);
-        }
-        if let Some((target, _)) = instance.splat_groups_sent.filter(|(target, tints)| {
-            !tints.is_empty()
-                && staged.state.projector.object_handle(instance.object_id) == Some(*target)
-        }) {
-            let frame = render_model::RenderFrameDiff::from_ops(vec![
-                render_model::RenderDiff::SetSplatGroupTints {
+                });
+            }
+            if instance.splat_groups_sent.is_on(target) {
+                ops.push(render_model::RenderDiff::SetSplatGroupTints {
                     handle: target,
                     tints: Vec::new(),
-                },
-            ]);
-            push_extra_frame(staged, frame);
-        }
-        if let Some((target, _)) = instance.splat_color_set_sent.filter(|(target, set)| {
-            *set != 0 && staged.state.projector.object_handle(instance.object_id) == Some(*target)
-        }) {
-            let frame = render_model::RenderFrameDiff::from_ops(vec![
-                render_model::RenderDiff::SetSplatColorSet {
+                });
+            }
+            if instance.splat_color_set_sent.is_on(target) {
+                ops.push(render_model::RenderDiff::SetSplatColorSet {
                     handle: target,
                     set: 0,
-                },
-            ]);
-            push_extra_frame(staged, frame);
+                });
+            }
+            if !ops.is_empty() {
+                push_extra_frame(staged, render_model::RenderFrameDiff::from_ops(ops));
+            }
         }
         staged.state.animation_instances.remove(&handle.value);
         staged.state.animation_objects.remove(&instance.object_id);
@@ -8265,10 +8274,8 @@ impl RuntimeAppearanceBridge {
         let Some(playback) = instance.direct_playback.clone() else {
             return Ok(());
         };
-        let Some(handle) = staged.state.projector.object_handle(instance.object_id) else {
-            if let Some(instance) = staged.state.animation_instances.get_mut(&instance_handle) {
-                instance.last_playback_target = None;
-            }
+        // It waits for the object to show the instance's appearance.
+        let Some(handle) = instance_target(&staged.state.projector, instance) else {
             return Ok(());
         };
         if !instance.pending_playback && instance.last_playback_target == Some(handle) {
@@ -8313,7 +8320,7 @@ impl RuntimeAppearanceBridge {
                     "animation controller instance is not live",
                 )
             })?;
-        let Some(target) = instance_target(&data.projector, &data.appearances, instance) else {
+        let Some(target) = instance_target(&data.projector, instance) else {
             // A controller detaches when its target leaves, so this one is
             // not projected.
             return Ok(());
@@ -9146,7 +9153,7 @@ fn detach_retargeted_controllers(
         let Some(instance) = data.animation_instances.get(&controller.instance) else {
             continue;
         };
-        if instance_target(&data.projector, &data.appearances, instance) == controller.last_target {
+        if instance_target(&data.projector, instance) == controller.last_target {
             continue;
         }
         let (op, descriptor) = data
@@ -9171,14 +9178,12 @@ fn detach_retargeted_controllers(
 }
 
 /// The renderer node an animation instance animates: its object, while the
-/// object shows the instance's appearance.
+/// object shows the instance's appearance, released or not.
 fn instance_target(
     projector: &RuntimeAppearanceProjector,
-    appearances: &BTreeMap<u64, String>,
     instance: &AnimationInstance,
 ) -> Option<RenderHandle> {
-    let appearance = appearances.get(&instance.appearance)?;
-    (projector.object_appearance(instance.object_id) == Some(appearance.as_str()))
+    (projector.object_appearance(instance.object_id) == Some(instance.appearance_name.as_str()))
         .then(|| projector.object_handle(instance.object_id))
         .flatten()
 }
