@@ -11,6 +11,7 @@ import {
   type RustyApplicationUiMount,
   type RustyApplicationUiProjectionOptions,
   type RustyApplicationPresentationAspectBounds,
+  type RustyApplicationPresentationPost,
 } from '@rusty-engine/application-host';
 import type {
   ProductHostBrowserDiagnosticsReport,
@@ -164,6 +165,8 @@ export interface ProductBrowserHostOptions {
   readonly failureLabel?: string;
   /** Start the Rust runtime after the Engine host has mounted. Defaults true. */
   readonly autoStart?: boolean;
+  /** Where the presentation report goes; the local host's route when absent. */
+  readonly reportPresentation?: RustyApplicationPresentationPost;
 }
 
 export interface ProductBrowserUiProjectionOptions {
@@ -995,6 +998,9 @@ export async function mountProductBrowserHostWithApplication(
         : { gameplayCursorMode: options.gameplayCursorMode }),
       ...(options.loadingLabel === undefined ? {} : { loadingLabel: options.loadingLabel }),
       ...(options.failureLabel === undefined ? {} : { failureLabel: options.failureLabel }),
+      ...(options.reportPresentation === undefined
+        ? {}
+        : { reportPresentation: options.reportPresentation }),
       ...(runtimeInput === undefined ? {} : { runtimeInput }),
       ...(projection === undefined ? {} : { uiProjection: projection }),
     });

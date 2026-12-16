@@ -49,3 +49,27 @@ test('a report reads its empty response, so the request finishes rather than abo
     globalThis.fetch = original;
   }
 });
+
+test('a host that gives its own post receives the report, and a report it did not take is sent again', async () => {
+  const taken: unknown[] = [];
+  let take = false;
+  const document = Object.assign(new EventTarget(), { defaultView: new EventTarget(), visibilityState: 'visible' });
+  const surface = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 360 }),
+    ownerDocument: document,
+  } as unknown as HTMLElement;
+  const reporter = createRustyApplicationPresentationReporter(surface, () => 1.5, async (report) => {
+    taken.push(report);
+    return take;
+  });
+  reporter.tick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  take = true;
+  reporter.tick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  reporter.tick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(taken.length, 2, 'sent again until it is taken, then only on change');
+  assert.deepEqual(taken[1], { cssWidth: 640, cssHeight: 360, devicePixelRatio: 1, uiScale: 1.5, anchors: [] });
+  reporter.dispose();
+});

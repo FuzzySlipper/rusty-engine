@@ -8,7 +8,10 @@ import type {
   RuntimeInputWireIntentValue,
 } from './generated/contracts.js';
 import { createGameplayCursor, type CursorPoint } from './gameplay-cursor.js';
-import { createRustyApplicationPresentationReporter } from './presentation-report.js';
+import {
+  createRustyApplicationPresentationReporter,
+  type RustyApplicationPresentationPost,
+} from './presentation-report.js';
 import {
   resolvePresentationFrameGeometry,
   validatePresentationAspectBounds,
@@ -81,6 +84,8 @@ export interface RustyApplicationHostOptions {
   readonly uiProjection?: RustyApplicationUiProjectionOptions;
   /** The runtime host's pause and resume, passed to the mounted UI unchanged. */
   readonly lifecycle?: RustyApplicationUiLifecyclePort;
+  /** Where the presentation report goes; the local host's route when absent. */
+  readonly reportPresentation?: RustyApplicationPresentationPost;
 }
 
 export interface RustyApplicationHostReadout {
@@ -233,7 +238,11 @@ export async function mountRustyApplication(
     cursor.capture(origin);
   };
   let uiScale = 1;
-  const presentation = createRustyApplicationPresentationReporter(canvas, () => uiScale);
+  const presentation = createRustyApplicationPresentationReporter(
+    canvas,
+    () => uiScale,
+    options.reportPresentation,
+  );
   const setScale = (scale: number): void => {
     if (!Number.isFinite(scale) || scale < MIN_UI_SCALE || scale > MAX_UI_SCALE) {
       throw new RangeError(`UI scale must be finite, ${MIN_UI_SCALE} to ${MAX_UI_SCALE}`);

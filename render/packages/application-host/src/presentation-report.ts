@@ -29,6 +29,23 @@ export interface RustyApplicationPresentationReporter {
   readonly dispose: () => void;
 }
 
+/** Hands a report to the runtime; resolves to whether it was taken. */
+export type RustyApplicationPresentationPost = (report: ProductHostPresentationReport) => Promise<boolean>;
+
+/** Posts a report to the local host's presentation route. */
+const postToLocalHost: RustyApplicationPresentationPost = async (report) => {
+  const response = await fetch(PRESENTATION_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(report),
+    cache: 'no-store',
+  });
+  // Reading the empty body finishes the request; left unread, Chromium
+  // reports it as aborted.
+  await response.arrayBuffer();
+  return response.ok;
+};
+
 /** One element's rect within `surface`, normalized and bottom-left based. */
 export function anchorRect(
   surface: { left: number; top: number; width: number; height: number },
@@ -47,6 +64,7 @@ export function anchorRect(
 export function createRustyApplicationPresentationReporter(
   surface: HTMLElement,
   uiScale: () => number,
+  post: RustyApplicationPresentationPost = postToLocalHost,
 ): RustyApplicationPresentationReporter {
   const window = surface.ownerDocument.defaultView;
   const anchors = new Map<string, Element>();
@@ -83,17 +101,9 @@ export function createRustyApplicationPresentationReporter(
     const body = JSON.stringify(report);
     if (body === sent) return;
     sending = true;
-    void fetch(PRESENTATION_PATH, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-      cache: 'no-store',
-    }).then(async (response) => {
-      // Reading the empty body finishes the request; left unread, Chromium
-      // reports it as aborted.
-      await response.arrayBuffer();
+    void post(report).then((taken) => {
       // A refused report is sent again on the next change.
-      if (response.ok) sent = body;
+      if (taken) sent = body;
     }).catch(() => undefined).finally(() => {
       sending = false;
     });

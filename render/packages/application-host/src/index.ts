@@ -51,5 +51,6 @@ export type {
 export type {
   RustyApplicationPresentationAspectBounds,
 } from './presentation-frame.js';
+export type { RustyApplicationPresentationPost } from './presentation-report.js';
 // The wire shapes the runtime emits, generated from their Rust declarations.
 export * from './generated/contracts.js';
