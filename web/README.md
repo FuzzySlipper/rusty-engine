@@ -15,8 +15,9 @@ job needs a Wasm toolchain.
   what those calls publish. It decides nothing about when a product updates,
   settles, rebaselines or publishes. Its renderer output
   (`host/src/renderer.rs`) is the renderer module. [`host/driver.mjs`](host/driver.mjs)
-  is the same exports as a page's script calls them, with the page's frame
-  loop.
+  is the same exports as a worker's script calls them, with the frame loop,
+  and [`host/game.mjs`](host/game.mjs) is a product's game worker: both
+  modules, driven on the browser's clock for a page.
 - [`renderer`](renderer) (`rusty-web-renderer`) is
   [`render-wgpu`](../rust/crates/render-wgpu) on WebGPU, in a dedicated
   worker that owns an `OffscreenCanvas`. It draws a product's committed calls
@@ -25,14 +26,17 @@ job needs a Wasm toolchain.
 - [`wire`](wire) (`rusty-web-wire`) is what crosses between the two: a
   committed call's changes and state one way, the renderer's readouts the
   other.
+- [`page`](page) is a product's page with no server behind it: the Engine's
+  browser host mounts the product's own UI over the world's canvas, on a
+  transport to the game worker in place of the local host's HTTP routes.
 - [`fixture`](fixture) is the Gameplay Time fixture
   ([`fixtures/csharp-gameplay-time`](../fixtures/csharp-gameplay-time)) as a
   browser module, with a worker that drives it, a page that runs it on the
   browser's clock, and a check that runs both in headless Chromium.
 
-This is experimental: there is no product UI, sound, saves or packaging, so
-a product cannot ship on it yet. Chromium is the only browser it is checked
-in.
+This is experimental: there is no sound, no save that outlives the page and
+no packaging, so a product cannot ship on it yet. Chromium is the only
+browser it is checked in.
 
 ## What a page calls
 
@@ -49,7 +53,9 @@ which reads the manifest and creates nothing. The page's worker then calls:
 | `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
 | `rusty_web_observe(ms)` | One observation of the page's clock. Queued input is delivered and realtime advances. |
 | `rusty_web_lifecycle(op)` | Pause (0), resume (1), shut down (2). |
-| `rusty_web_take(&bytes, &len)` | What the calls answered since the last take, as JSON: `page` holds the outputs the desktop event stream carries (binding, baseline markers, UI projections); `receipts` holds each call's typed result in order with the range of `page` it published; `renderer` counts what left for the renderer module and what encoding it cost; `refused` and `error` report failures. |
+| `rusty_web_presentation(json, len)` | How the page presents the product: the report the desktop host's presentation route takes (size, pixel ratio, UI scale, anchored rects). The renderer follows the anchors at once; the product reads the rest (`CameraView.ReadSurface`). |
+| `rusty_web_take(&bytes, &len)` | What the calls answered since the last take, as JSON: `page` holds the outputs the desktop event stream carries, in its order (binding, baseline markers, UI projections, each input's result ahead of what its call published, a readout when it changes what a page shows); `receipts` holds each call's typed result in order with the range of `page` that is its; `renderer` counts what left for the renderer module and what encoding it cost; `refused` and `error` report failures. |
+| `rusty_web_ui_file(id, len, ...)` | An image or font the product granted its UI, by the ID its URL ends with: what it is served as, and its bytes. |
 | `rusty_web_stop()` | Destroys the product. |
 
 A receipt is the answer the desktop host gives a page's request. An input or
@@ -82,11 +88,64 @@ driver's session, so the renderer reads resources while no driver call runs.
 reports, observes the page's clock, takes what was published, hands the
 renderer its messages and draws. It submits no frame while the GPU has not
 finished the one before, which is where a first frame's pipelines compile;
-the product goes on being observed meanwhile.
+the product goes on being observed meanwhile, so a realtime game plays
+unseen for that wait. The loop learns that the GPU has finished from the
+device, which it finds by patching `GPUAdapter.prototype.requestDevice`
+(`watchDevice`): a stopgap until the renderer module reports it. A frame
+that throws, or a device that fails a frame, stops the loop with the reason
+on the console and, on a product's page, in place of the game.
 
 Not carried yet: landmarks, video playback facts, ghost plates, the
 renderer's statistics and presentation readouts, captures, debug commands
 and sound.
+
+## A product's page
+
+[`page`](page) shows a product's own UI over its world with no server: any
+static file host serves the folder. The page needs a secure context
+(`https`, or `localhost`), which WebGPU and service workers both require,
+and a host that serves `.mjs` as JavaScript and `.wasm` as
+`application/wasm`.
+
+| In the folder | From |
+| --- | --- |
+| `index.html`, `main.mjs`, `transport.mjs`, `files.sw.js` | [`page`](page) |
+| `game.mjs`, `driver.mjs` | [`host`](host) |
+| `renderer/` | `renderer/pkg` (the renderer module) |
+| `_framework/` | the product module's `dotnet publish` |
+| `engine/product-browser-host.js`, `engine/video-options/index.js` | `render/artifacts`, as in a runtime pack |
+| `product-bootstrap.json`, `product-ui/` | what the desktop host serves a page from the staged Product: its bootstrap, and its `ui` folder |
+
+`main.mjs` is the runtime pack's page shell with one difference: the
+browser host (`mountProductBrowserHost`) is given `transport.mjs`'s adapter
+instead of the local HTTP one. The product's UI module, the application
+host's input, focus, cursor and layout, and the UI projection are the same
+code as on a desktop page. The adapter carries and decides nothing:
+
+- **Start.** The game worker loads both modules while the page mounts the
+  UI. Connecting hands it the world's canvas (the one the application host
+  lays out, transferred); it starts the renderer, creates the product and
+  attaches the page, and the first outputs are the page's baseline.
+- **Outputs.** After each observation the worker posts what `page` holds.
+  An input's typed result and a changed readout arrive among them, as on the
+  desktop event stream, so a refused input reaches the browser host as one.
+- **Input.** A batch is queued for the worker's next observation and
+  answered as queued. The worker's frame loop is the only clock.
+- **Presentation.** The application host's report goes to the worker
+  (`reportPresentation`): the canvas follows the page's size in device
+  pixels and anchored views follow their elements, without a product call.
+  The page asks for no streamed frames or sound (`output: 'window'`: the
+  world is drawn under the UI, here on the page's own canvas).
+- **Images and fonts.** A product's UI names what the product granted it by
+  URL (`/__rusty/product/runtime/ui-images/<id>`, `ui-fonts/<id>`).
+  `files.sw.js`, the page's service worker, answers those from the game
+  worker, asked through the page. The page waits until it is controlled
+  before it mounts the UI.
+
+A browser with no WebGPU adapter shows the device's refusal in place of the
+game. The video options panel's route is not answered, so a UI that imports
+`@rusty-engine/video-options` reads it as unavailable; there is no live-debug
+panel.
 
 ## The renderer module
 
@@ -227,15 +286,17 @@ host are not in the browser build:
 - **Outputs.** Sound, the window, render-output and capture jobs, video
   options and the inspection views live in `csharp-product-runtime`. The
   browser's only output is the renderer module, and the driver exports no
-  debug command route.
+  debug command or video options route.
 - **The Product manifest reader.** `rusty-product-host` maps `product.json`
   to a runtime configuration in its binary. The driver reads the fields it
   needs itself (content root, fixed step, intents, cursor mode) and ignores
-  physical input mappings. The `renderer` block is the exception: both
-  hosts read it with `csharp_product_core::manifest`.
+  physical input mappings: a key or button a product maps to an intent
+  arrives as a fact and no intent, while a UI's direct commands work. The
+  `renderer` block is the exception: both hosts read it with
+  `csharp_product_core::manifest`.
 - **The host loop and its routes.** The HTTP host, its mailbox, event stream,
-  telemetry and live-debug routes are `product-host`'s desktop loop. A page
-  calls the driver's exports instead.
+  telemetry and live-debug routes are `product-host`'s desktop loop. A page's
+  worker calls the driver's exports instead.
 - **Loaders and process lifetime.** CoreCLR and NativeAOT loading and the
   supervisor are desktop only. In the browser the product is part of the
   module.

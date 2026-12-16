@@ -139,8 +139,15 @@ impl Scene {
             Message::Call(call) => self.driver.apply(committed_call(call)),
             Message::Rebaseline(call) => self.driver.rebaseline(committed_call(call)),
             Message::Simulation { held, step } => self.driver.set_simulation(held, step),
+            Message::ViewportAnchors(anchors) => self.driver.set_viewport_anchors(anchors),
         }
         Ok(())
+    }
+
+    /// Follows the page to a new size in device pixels: the surface gives
+    /// the canvas that size when it next configures.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.surface.resize(self.driver.gpu(), width, height);
     }
 
     /// What the renderer observed since the last report, for the product

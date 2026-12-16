@@ -1,0 +1,98 @@
+// A product's game worker: the product module and the renderer module in
+// one worker, driven on the browser's clock, for the page that shows the
+// product's UI (`../page`). The page's transport (`../page/transport.mjs`)
+// calls it by message; each call here is answered in order.
+import { dotnet } from './_framework/dotnet.js';
+import { driver, link, run, watchDevice } from './driver.mjs';
+
+const LIFECYCLE = { pause: 0, resume: 1, shutdown: 2 };
+// The desktop host's answer to input it queued for its loop
+// (`ProductHostInputResult::queued`): the update that takes it answers in
+// the page's outputs.
+const queued = (count) => ({ accepted: true, code: 'PRODUCT_HOST_INPUT_QUEUED', disposition: 'accepted', count, acceptedCount: count, droppedCount: 0 });
+
+const device = watchDevice();
+// Both modules load, and the product module names its product, while the
+// page mounts the product's UI.
+const loading = (async () => {
+    const runtime = await dotnet.create();
+    await runtime.runMain(runtime.getConfig().mainAssemblyName, []);
+    const module = await import('./renderer/rusty_web_renderer.js');
+    await module.default();
+    return { host: driver(runtime), module };
+})();
+let host;
+let scene;
+// The canvas's size in device pixels.
+let drawn = [0, 0];
+
+// What a take published, for the page: the desktop event stream's outputs
+// without the marker that ends a baseline there. A refusal or a failed call
+// is a diagnostic; the page reads its typed results among the outputs.
+function outputs(taken) {
+    for (const refused of taken.refused) console.warn(refused);
+    if (taken.error) console.warn(taken.error);
+    return taken.page.filter((output) => output.kind !== 'complete-baseline');
+}
+
+function publish(taken) {
+    const page = outputs(taken);
+    if (page.length) postMessage({ outputs: page, baseline: false });
+}
+
+// Starts the renderer on the page's canvas, then creates the product and
+// attaches the page: its first outputs are the page's baseline.
+async function connect(canvas) {
+    const loaded = await loading;
+    host = loaded.host;
+    drawn = [canvas.width, canvas.height];
+    scene = await loaded.module.Scene.start(canvas, host.rendererOptions());
+    const renderer = link(host, scene);
+    renderer.report();
+    const started = host.start();
+    const attached = host.take();
+    if (!started) throw new Error(attached.error ?? 'the product did not start');
+    postMessage({ outputs: outputs(attached), baseline: true });
+    // A frame loop that stops leaves no game to show: the page says why.
+    run(host, scene, renderer, device(), publish, (failure) => postMessage({ failure }));
+    return attached.receipts.find((receipt) => receipt.kind === 'operation').result;
+}
+
+// Why a driver call answered 0, after what it published all the same.
+function refusal() {
+    const taken = host.take();
+    publish(taken);
+    return new Error(taken.error ?? 'the driver refused the call');
+}
+
+function call(data) {
+    if (data.connect) return connect(data.connect);
+    if (data.input) {
+        if (!host.input(data.input)) throw refusal();
+        return queued(data.input.length);
+    }
+    if (data.lifecycle) {
+        if (!(data.lifecycle in LIFECYCLE)) throw new Error(`the game worker has no lifecycle operation ${data.lifecycle}`);
+        if (!host.lifecycle(LIFECYCLE[data.lifecycle])) throw refusal();
+        const taken = host.take();
+        publish(taken);
+        return taken.receipts.findLast((receipt) => receipt.kind === 'operation').result;
+    }
+    if (data.presentation) {
+        const report = data.presentation;
+        const size = [report.cssWidth, report.cssHeight].map((css) => Math.max(1, Math.round(css * report.devicePixelRatio)));
+        if (size[0] !== drawn[0] || size[1] !== drawn[1]) scene.resize(...(drawn = size));
+        // A report the runtime does not take is sent again when it changes.
+        return host.presentation(report) === 1;
+    }
+    if (data.uiFile) return host?.uiFile(data.uiFile);
+    throw new Error(`no call ${Object.keys(data)}`);
+}
+
+let calls = Promise.resolve();
+self.onmessage = ({ data }) => {
+    calls = calls.then(() => call(data)).then(
+        (result) => postMessage({ answer: data.call, result }, result?.bytes ? [result.bytes.buffer] : []),
+        (error) => postMessage({ answer: data.call, error: String(error?.message ?? error) }),
+    );
+};

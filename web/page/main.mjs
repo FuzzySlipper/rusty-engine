@@ -1,0 +1,68 @@
+// A product's page with no server behind it: the Engine's browser host
+// mounts the product's UI as on a desktop, on a transport to the page's
+// game worker (`transport.mjs`) in place of the local host's HTTP routes.
+import { mountProductBrowserHost } from './engine/product-browser-host.js';
+import { gameWorker } from './transport.mjs';
+
+async function start(root) {
+    // The runtime loads while the page reads its product and mounts the UI.
+    const worker = new Worker(new URL('./game.mjs', import.meta.url), { type: 'module' });
+    const game = gameWorker(worker, () => root.querySelector('canvas[data-rusty-application-renderer]'));
+    game.adapter.subscribeTerminalFailures(({ diagnostic }) => failed(diagnostic));
+    const bootstrap = await (await fetch(new URL('product-bootstrap.json', document.baseURI))).json();
+    document.title = bootstrap.product.title;
+    await serveUiFiles(game);
+    const { mountProductUi } = await import(new URL(bootstrap.ui.entry, document.baseURI).href);
+    if (typeof mountProductUi !== 'function') throw new Error('Product UI entry must export mountProductUi(root, context)');
+    await mountProductBrowserHost({
+        root,
+        transport: game.adapter,
+        reportPresentation: game.reportPresentation,
+        realtimeAdvanceOwner: 'rust-host',
+        initialInteractionMode: 'gameplay',
+        gameplayCursorMode: bootstrap.input.cursorMode,
+        runtimeInput: { maximumWheelDelta: 64, selectedController: { index: 0 } },
+        // The world is not streamed to this page: the game worker draws it
+        // on the canvas the browser host lays out, as a desktop window
+        // draws it under the page.
+        output: 'window',
+        ...(bootstrap.uiProjection === undefined ? {} : { uiProjection: bootstrap.uiProjection }),
+        ...(bootstrap.renderer.presentationAspect === undefined ? {} : { presentationAspectBounds: bootstrap.renderer.presentationAspect }),
+        mountUi: (uiRoot, context) => mountProductUi(uiRoot, context),
+    });
+}
+
+// Registers the service worker that answers the UI's image and font URLs
+// (`files.sw.js`) and waits until it controls this page.
+async function serveUiFiles(game) {
+    navigator.serviceWorker.addEventListener('message', ({ data, ports }) => {
+        if (data.rustyUiFile === undefined) return;
+        game.uiFile(data.rustyUiFile).then(
+            (file) => ports[0].postMessage(file, file ? [file.bytes.buffer] : []),
+            () => ports[0].postMessage(undefined),
+        );
+    });
+    navigator.serviceWorker.startMessages();
+    await navigator.serviceWorker.register(new URL('./files.sw.js', import.meta.url));
+    const controlled = new Promise((resolve) => {
+        navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+    });
+    const { active } = await navigator.serviceWorker.ready;
+    if (navigator.serviceWorker.controller) return;
+    // A first visit is claimed as the worker activates; a page reloaded
+    // past its cache asks.
+    active.postMessage('claim');
+    await controlled;
+}
+
+// Says in place of the game why there is none: a start that failed, or a
+// game that stopped. The first reason stands.
+function failed(reason) {
+    if (document.querySelector('#rusty-runtime-shell-failure')) return;
+    const detail = document.createElement('pre');
+    detail.id = 'rusty-runtime-shell-failure';
+    detail.textContent = reason instanceof Error ? reason.message : String(reason);
+    document.body.append(detail);
+}
+
+start(document.querySelector('#application')).catch(failed);

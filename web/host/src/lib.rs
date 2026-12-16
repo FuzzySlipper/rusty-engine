@@ -12,6 +12,7 @@
 //! publications leave here with the rest, as they were committed.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use csharp_product_core::manifest::{
     ManifestRenderer, ProductRendererSettings, PRODUCT_MANIFEST_NAME,
@@ -23,8 +24,9 @@ use csharp_product_core::{
 use product_host::{
     advance_realtime_with_input_and_publish, CanonicalU64, ProductHostInputBatch,
     ProductHostInputResult, ProductHostLifecycleOperation, ProductHostOperationOwner,
-    ProductHostOperationResult, ProductHostQueuedInput, ProductHostRuntimeError,
-    ProductHostRuntimeReceipt, RuntimePublication,
+    ProductHostOperationResult, ProductHostPresentation, ProductHostPresentationReport,
+    ProductHostQueuedInput, ProductHostRuntimeError, ProductHostRuntimeReceipt, ProductHostUiFiles,
+    RuntimePublication,
 };
 use runtime_input::{DirectInputIntentDescriptor, IntentValueKind};
 use runtime_lifecycle::{RuntimeInstanceId, RuntimeLifecycleConfig};
@@ -72,6 +74,10 @@ impl Receipt {
 /// its calls have answered since the page last took it.
 pub struct WebHost {
     owner: ProductHostOperationOwner<CsharpProductRuntime<WebOutputs>>,
+    /// Where the page reports how it presents the product.
+    presentation: Arc<ProductHostPresentation>,
+    /// The images and fonts the product granted its UI.
+    ui_files: ProductHostUiFiles,
     mailbox: Vec<ProductHostQueuedInput>,
     receipts: Vec<Receipt>,
     /// Input the runtime refused, which the scheduled step went on past.
@@ -209,8 +215,13 @@ impl WebHost {
             .map_err(|error| error.to_string())?;
         let runtime = CsharpProductRuntime::load_admitted_with(content, config, bind)
             .map_err(|error| error.to_string())?;
+        let presentation = runtime.presentation();
+        presentation.set_anchor_listener(renderer::follow_anchors);
+        let ui_files = runtime.ui_files();
         Ok(Self {
             owner: ProductHostOperationOwner::new(runtime),
+            presentation,
+            ui_files,
             mailbox: Vec::new(),
             receipts: Vec::new(),
             refused: Vec::new(),
@@ -255,6 +266,19 @@ impl WebHost {
         self.receipts
             .push(Receipt::operation(self.owner.lifecycle(operation)?));
         Ok(())
+    }
+
+    /// Takes the page's report of how it presents the product: its size,
+    /// scale and anchored rects. The renderer follows the anchors at once
+    /// and the product reads the rest (`CameraView.ReadSurface`).
+    pub fn present(&self, report: ProductHostPresentationReport) -> Result<(), String> {
+        self.presentation.accept(report).map_err(str::to_owned)
+    }
+
+    /// An image or font the product granted its UI, by the ID its URL ends
+    /// with: what it is served as, and its bytes.
+    pub fn ui_file(&self, id: u64) -> Option<(&'static str, Arc<[u8]>)> {
+        (self.ui_files)(id)
     }
 
     /// What the runtime's calls answered since the last take, in order.

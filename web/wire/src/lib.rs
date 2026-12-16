@@ -6,7 +6,7 @@
 //! the changes are made of are the render crates' own. Resource bytes do not
 //! travel here: the renderer reads each by identity when it applies a call.
 
-use render_host_contracts::{PresentationLead, RendererViewComposition};
+use render_host_contracts::{PresentationLead, RendererViewComposition, RendererViewportAnchors};
 use render_model::{RenderFrameDiff, RendererSettingsDescriptor};
 use render_presentation::PresentationFrameDiff;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -29,6 +29,9 @@ pub enum Message {
     Rebaseline(Call),
     /// A lifecycle or time change that no product call published.
     Simulation { held: bool, step: u64 },
+    /// Where the product UI's anchored views draw, as the page last
+    /// reported its layout.
+    ViewportAnchors(RendererViewportAnchors),
 }
 
 /// A committed call as the renderer takes it (`render_wgpu::CommittedCall`),

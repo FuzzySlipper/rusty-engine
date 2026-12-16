@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Rusty Product</title>
+    <style>
+      html, body { margin: 0; min-height: 100%; background: #11151d; color: #e6edf3; font: 16px system-ui, sans-serif; }
+      #application { min-height: 100vh; }
+      #rusty-runtime-shell-failure { position: fixed; inset: 0; z-index: 2147483647; margin: 0; padding: 2rem; overflow: auto; background: #11151d; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <div id="application"></div>
+    <!-- The video options panel a product's UI may import by this name, as
+         from a desktop page. -->
+    <script type="importmap">
+      { "imports": { "@rusty-engine/video-options": "./engine/video-options/index.js" } }
+    </script>
+    <script type="module" src="./main.mjs"></script>
+  </body>
+</html>

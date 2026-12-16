@@ -2,15 +2,15 @@
 //! C exports. Each returns 1, or 0 with the reason in `rusty_web_take`'s
 //! `error`.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use csharp_product_core::NativeProductBindV1;
 use product_host::{
     ProductHostInputBatch, ProductHostLifecycleOperation, ProductHostRuntimeOutput,
-    RuntimePublication,
+    ProductHostRuntimeReadout, RuntimePublication,
 };
 
-use crate::{StagedProduct, WebHost};
+use crate::{Outcome, StagedProduct, WebHost};
 
 struct Session {
     /// The product the module named, until it is started.
@@ -19,6 +19,10 @@ struct Session {
     error: Option<String>,
     /// The latest `rusty_web_take` answer, borrowed by the page until the next.
     taken: Vec<u8>,
+    /// The runtime readout the page was last sent.
+    readout: Option<ProductHostRuntimeReadout>,
+    /// The latest `rusty_web_ui_file` answer, borrowed until the next.
+    ui_file: Option<Arc<[u8]>>,
 }
 
 static SESSION: Mutex<Session> = Mutex::new(Session {
@@ -26,6 +30,8 @@ static SESSION: Mutex<Session> = Mutex::new(Session {
     host: None,
     error: None,
     taken: Vec::new(),
+    readout: None,
+    ui_file: None,
 });
 
 fn with_host(call: impl FnOnce(&mut WebHost) -> Result<(), String>) -> i32 {
@@ -157,6 +163,17 @@ pub extern "C" fn rusty_web_observe(host_ms: f64) -> i32 {
     })
 }
 
+/// How the page presents the product: the JSON body the desktop host's
+/// presentation route takes (`ProductHostPresentationReport`).
+///
+/// # Safety
+/// `json` is `json_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_presentation(json: *const u8, json_len: usize) -> i32 {
+    let json = unsafe { std::slice::from_raw_parts(json, json_len) };
+    with_host(|host| host.present(serde_json::from_slice(json).map_err(|error| error.to_string())?))
+}
+
 /// Pauses (0), resumes (1) or shuts down (2) the product.
 #[no_mangle]
 pub extern "C" fn rusty_web_lifecycle(operation: i32) -> i32 {
@@ -174,9 +191,12 @@ pub extern "C" fn rusty_web_lifecycle(operation: i32) -> i32 {
 
 /// What the page reads of the runtime's calls since the last take, as JSON:
 ///
-/// - `page`: the outputs the desktop host's event stream carries, in order;
+/// - `page`: the outputs the desktop host's event stream carries, in order.
+///   As there, an input's result leads what its call published
+///   (`runtime-input-result`), and a readout that changes what a page shows
+///   follows its operation's (`runtime-readout`);
 /// - `receipts`: each call's typed result in order (`kind` `input` or
-///   `operation`), with the range of `page` it published. An input or an
+///   `operation`), with the range of `page` that is its. An input or an
 ///   operation the runtime did not take is a result with `accepted` false;
 /// - `renderer`: how many renderer changes left for the renderer module, or
 ///   stayed in `page`'s calls when no renderer is attached, and the messages
@@ -196,9 +216,15 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
     let (mut page, mut renderer) = (Vec::new(), crate::renderer::take_sent());
     let mut receipts = Vec::new();
     let mut refused = Vec::new();
+    let session = &mut *session;
     if let Some(host) = &mut session.host {
         for receipt in host.take_receipts() {
             let first = page.len();
+            if let Outcome::Input(result) = &receipt.outcome {
+                page.push(ProductHostRuntimeOutput::runtime_input_result(
+                    result.clone(),
+                ));
+            }
             for publication in receipt.published {
                 match &publication {
                     RuntimePublication::Frame(_) => renderer.frames += 1,
@@ -207,6 +233,18 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
                     _ => {}
                 }
                 page.extend(ProductHostRuntimeOutput::from_publication(publication));
+            }
+            if let Outcome::Operation(result) = &receipt.outcome {
+                let changed = result.readout().filter(|readout| {
+                    session
+                        .readout
+                        .as_ref()
+                        .is_none_or(|sent| readout.changes_browser_view(sent))
+                });
+                if let Some(readout) = changed {
+                    session.readout = Some(readout.clone());
+                    page.push(ProductHostRuntimeOutput::runtime_readout(readout.clone()));
+                }
             }
             let mut entry = serde_json::to_value(&receipt.outcome).unwrap_or_default();
             entry["page"] = serde_json::json!([first, page.len()]);
@@ -230,6 +268,44 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
         *bytes = session.taken.as_ptr();
         *len = session.taken.len();
     }
+    1
+}
+
+/// An image or font the product granted its UI: `id` is the decimal ID its
+/// URL ends with (`/__rusty/product/runtime/ui-images/<id>`, or
+/// `ui-fonts`). Answers what it is served as and its bytes, readable until
+/// the next call here; 0 when the product granted nothing under that ID.
+///
+/// # Safety
+/// `id` is `id_len` readable bytes, and the four answers are writable.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_ui_file(
+    id: *const u8,
+    id_len: usize,
+    content_type: *mut *const u8,
+    content_type_len: *mut usize,
+    bytes: *mut *const u8,
+    len: *mut usize,
+) -> i32 {
+    let id = unsafe { std::slice::from_raw_parts(id, id_len) };
+    let mut session = SESSION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file = std::str::from_utf8(id)
+        .ok()
+        .and_then(|id| id.parse().ok())
+        .zip(session.host.as_ref())
+        .and_then(|(id, host)| host.ui_file(id));
+    let Some((served_as, file)) = file else {
+        return 0;
+    };
+    unsafe {
+        *content_type = served_as.as_ptr();
+        *content_type_len = served_as.len();
+        *bytes = file.as_ptr();
+        *len = file.len();
+    }
+    session.ui_file = Some(file);
     1
 }
 

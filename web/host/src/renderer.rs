@@ -102,6 +102,14 @@ fn send(message: &Message) {
     link.queue.push_back(bytes);
 }
 
+/// Hands the renderer the anchors of a presentation report that changed
+/// them: it follows at once, without a product call.
+pub(crate) fn follow_anchors(anchors: &render_host_contracts::RendererViewportAnchors) {
+    if link().attached {
+        send(&Message::ViewportAnchors(anchors.clone()));
+    }
+}
+
 /// A product's renderer output in a browser: the renderer module beside
 /// this one, when the page has attached it.
 #[derive(Default)]

@@ -9,7 +9,7 @@ export function driver(runtime) {
     const heap = () => runtime.localHeapViewU8();
     const text = new TextDecoder();
     const encoder = new TextEncoder();
-    const out = module._malloc(8);
+    const out = module._malloc(16);
     const answer = () => {
         const view = new DataView(heap().buffer);
         return [view.getUint32(out, true), view.getUint32(out + 4, true)];
@@ -34,12 +34,23 @@ export function driver(runtime) {
         },
         observe: (ms) => module._rusty_web_observe(ms),
         lifecycle: (operation) => module._rusty_web_lifecycle(operation),
+        /// How the page presents the product (`ProductHostPresentationReport`).
+        presentation: (report) => passing(encoder.encode(JSON.stringify(report)), (at, length) => module._rusty_web_presentation(at, length)),
         input: (events) => passing(encoder.encode(JSON.stringify(events)), (at, length) => module._rusty_web_input(at, length)),
         take() {
             module._rusty_web_take(out, out + 4);
             const [at, length] = answer();
             // Copied before decoding: the module's memory may be shared.
             return JSON.parse(text.decode(heap().slice(at, at + length)));
+        },
+        /// An image or font the product granted its UI, by the ID its URL
+        /// ends with: what it is served as, and a copy of its bytes.
+        uiFile(id) {
+            const found = passing(encoder.encode(id), (at, length) => module._rusty_web_ui_file(at, length, out, out + 4, out + 8, out + 12));
+            if (!found) return undefined;
+            const view = new DataView(heap().buffer);
+            const [type, typeLength, at, length] = [0, 4, 8, 12].map((offset) => view.getUint32(out + offset, true));
+            return { type: text.decode(heap().slice(type, type + typeLength)), bytes: heap().slice(at, at + length) };
         },
         stop: () => module._rusty_web_stop(),
         /// The next message for the renderer as a view of the module's
@@ -113,22 +124,35 @@ export function watchDevice() {
 /// `taken` receives what each observation published. No frame is submitted
 /// while the GPU has not finished the one before, which is where the first
 /// frame's pipelines compile; the product goes on being observed meanwhile.
+/// A frame that throws, or a GPU that fails the frame it was given (a lost
+/// device), ends the loop: the reason goes to the console and to `failed`.
 /// Returns what stops the loop.
-export function run(host, scene, renderer, device, taken) {
+export function run(host, scene, renderer, device, taken, failed) {
     let [first, drawing, stopped] = [undefined, false, false];
+    const fail = (error) => {
+        if (stopped) return;
+        stopped = true;
+        const diagnostic = `the frame loop stopped: ${error?.message ?? error}`;
+        console.error(diagnostic);
+        failed?.(diagnostic);
+    };
     const frame = (now) => {
         if (stopped) return;
-        first ??= now;
-        renderer.report();
-        host.observe(now - first);
-        taken(host.take());
-        renderer.deliver();
-        if (!drawing) {
-            drawing = true;
-            scene.draw();
-            device.queue.onSubmittedWorkDone().then(() => {
-                drawing = false;
-            });
+        try {
+            first ??= now;
+            renderer.report();
+            host.observe(now - first);
+            taken(host.take());
+            renderer.deliver();
+            if (!drawing) {
+                drawing = true;
+                scene.draw();
+                device.queue.onSubmittedWorkDone().then(() => {
+                    drawing = false;
+                }, fail);
+            }
+        } catch (error) {
+            return fail(error);
         }
         requestAnimationFrame(frame);
     };
