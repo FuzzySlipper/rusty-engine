@@ -1,0 +1,4 @@
+# The .NET browser module has no support for Rust unwinding, so the driver
+# linked into it aborts on a panic.
+[target.wasm32-unknown-emscripten]
+rustflags = ["-C", "panic=abort"]

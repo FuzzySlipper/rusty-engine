@@ -57,7 +57,8 @@ pub unsafe extern "C" fn rusty_web_start(
     let path = unsafe { std::slice::from_raw_parts(product, product_len) };
     let started = std::str::from_utf8(path)
         .map_err(|error| error.to_string())
-        .and_then(|path| WebHost::start(path.as_ref(), bind))
+        // SAFETY: the caller's contract for `bind`.
+        .and_then(|path| unsafe { WebHost::start(path.as_ref(), bind) })
         .and_then(|mut host| {
             host.connect()
                 .map_err(|error| format!("{}: {}", error.code(), error.diagnostic()))?;

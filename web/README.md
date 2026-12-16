@@ -106,12 +106,15 @@ cd web
 cargo build --release --target wasm32-unknown-emscripten -p rusty-web-host
 ```
 
-Rust is built with `-C panic=abort`
-(`CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS`): the .NET module has no
-support for Rust unwinding. The fixture also needs the worktree's
-`Rusty.Engine.dll` and product generator (`dotnet build -c Release` in
-`csharp/Rusty.Engine`, after `scripts/generate-csharp-native-bindings.sh`);
-the desktop-generated bindings serve the browser unchanged.
+The driver is built with `-C panic=abort` (`web/.cargo/config.toml`, so run
+Cargo from `web/`): the .NET module has no support for Rust unwinding. The
+fixture links `web/target/wasm32-unknown-emscripten/release/librusty_web_host.a`,
+where that command puts it; `-p:RustyWebHostLibrary=<path>` names another.
+The fixture also needs the worktree's `Rusty.Engine.dll` and product
+generator: `dotnet build -c Release` in `csharp/Rusty.Engine` and in
+`csharp/Rusty.Engine.ProductGenerator`, after
+`scripts/generate-csharp-native-bindings.sh`. The desktop-generated bindings
+serve the browser unchanged.
 
 ```sh
 cd web/fixture
@@ -119,8 +122,10 @@ dotnet publish -c Release -p:EmscriptenSdkToolsPath=<tools>/
 node run.mjs --chromium <chromium executable>
 ```
 
-`run.mjs` prints the worker's report and `PASS` when the world moved only
-while W was held, as it does under the desktop host.
+`run.mjs` prints the worker's report and `PASS` when each of its eight
+observations published the step and hold the desktop host publishes (the
+world moves only while W is held), nothing was refused or failed, and pause,
+resume and shutdown were accepted. Otherwise it lists what differed.
 
 The renderer needs none of the .NET toolchain:
 

@@ -80,14 +80,24 @@ struct ManifestIntent {
 impl WebHost {
     /// Creates the product staged at `product` (the directory `product.json`
     /// is in) from its generated bind export.
-    pub fn start(product: &Path, bind: NativeProductBindV1) -> Result<Self, String> {
+    ///
+    /// # Safety
+    ///
+    /// `bind` is the generated V1 bind export of a product linked into this
+    /// module.
+    pub unsafe fn start(product: &Path, bind: NativeProductBindV1) -> Result<Self, String> {
         Self::start_with(product, || {
-            // Nothing keeps a product linked into this module callable; it
-            // is part of the module.
-            LoadedProductApi::from_bound_product(
-                product_from_bind(bind)?,
-                LoadedProductHost::Released(Box::new(())),
-            )
+            // SAFETY: the caller's contract; the export answers with the
+            // product's own table.
+            let product = unsafe { product_from_bind(bind) }?;
+            // SAFETY: nothing keeps a product linked into this module
+            // callable; it is part of the module, which has one thread.
+            unsafe {
+                LoadedProductApi::from_bound_product(
+                    product,
+                    LoadedProductHost::Released(Box::new(())),
+                )
+            }
         })
     }
 

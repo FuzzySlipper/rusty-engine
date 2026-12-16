@@ -228,10 +228,14 @@ fn load_nativeaot(path: &Path) -> Result<LoadedProductApi, CsharpProductRuntimeE
     // NativeAOT initializes process-wide managed runtime support. It does not
     // provide a safe shared-library unload contract, so a successfully created
     // product keeps its library mapped until process exit after destroy.
-    LoadedProductApi::from_bound_product(
-        product_from_bind(bind)?,
-        LoadedProductHost::Kept(Box::new(library)),
-    )
+    // SAFETY: `bind` is the library's generated V1 bind export, and the
+    // table it returns is the library's own static.
+    let product = unsafe { product_from_bind(bind) }?;
+    // SAFETY: the table's functions are that library's exports, callable from
+    // any thread, and the library is the `Kept` owner.
+    unsafe {
+        LoadedProductApi::from_bound_product(product, LoadedProductHost::Kept(Box::new(library)))
+    }
 }
 
 fn load_coreclr_api(
@@ -316,12 +320,18 @@ fn load_coreclr_api(
             )
         })?;
     // SAFETY: `bind` is the hostfxr-resolved generated V1 entry point. No
-    // product API storage is passed to the product; it returns an owned
-    // immutable table pointer.
-    let product = product_from_bind_with(|host, product| unsafe { bind(host, product) })?;
-    // The hostfxr context owns the initialized CoreCLR lifetime. Its managed
-    // function pointers remain callable until the product has been destroyed.
-    LoadedProductApi::from_bound_product(product, LoadedProductHost::Released(Box::new(context)))
+    // product API storage is passed to the product; it returns a pointer to
+    // its own table, which the managed side keeps allocated.
+    let product = unsafe { product_from_bind_with(|host, product| bind(host, product)) }?;
+    // SAFETY: the hostfxr context owns the initialized CoreCLR lifetime, so
+    // the table's managed function pointers stay callable, from any thread,
+    // until the runtime has destroyed the product and releases the context.
+    unsafe {
+        LoadedProductApi::from_bound_product(
+            product,
+            LoadedProductHost::Released(Box::new(context)),
+        )
+    }
 }
 
 /// The .NET runtime a release carries in `dotnet/` beside the host's `bin/`
@@ -973,7 +983,8 @@ mod tests {
             |persistence_root, presentation| {
                 NativeOutputs::start(OutputConfig::default(), persistence_root, presentation)
             },
-            || {
+            // SAFETY: the table is this test's own functions.
+            || unsafe {
                 LoadedProductApi::from_bound_product(
                     NativeProductApi {
                         create: Some(create),

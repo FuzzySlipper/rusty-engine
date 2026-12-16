@@ -17,7 +17,7 @@
     <EmccExtraLDFlags>-mnontrapping-fptoint</EmccExtraLDFlags>
     <RustyEngineProductEntryType>CsharpGameplayTime.Product</RustyEngineProductEntryType>
     <RustyEngineRoot>$(MSBuildProjectDirectory)/../..</RustyEngineRoot>
-    <RustyWebHostLibrary Condition="'$(RustyWebHostLibrary)' == ''">$(RustyEngineRoot)/target/web/wasm32-unknown-emscripten/release/librusty_web_host.a</RustyWebHostLibrary>
+    <RustyWebHostLibrary Condition="'$(RustyWebHostLibrary)' == ''">$(RustyEngineRoot)/web/target/wasm32-unknown-emscripten/release/librusty_web_host.a</RustyWebHostLibrary>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(RustyEngineRoot)/fixtures/csharp-gameplay-time/Product.cs" Link="Product.cs" />

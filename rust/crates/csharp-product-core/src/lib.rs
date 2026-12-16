@@ -308,15 +308,16 @@ impl From<CsharpProductRuntimeError> for ProductHostRuntimeError {
     }
 }
 
-/// What keeps a bound product's function pointers callable.
+/// What keeps a bound product's function pointers callable. It goes where
+/// the runtime goes and is dropped where the runtime is, so it is `Send`.
 pub enum LoadedProductHost {
     /// Released with the runtime, after the product is destroyed: a hostfxr
     /// context, or nothing for a product linked into the host.
-    Released(Box<dyn std::any::Any>),
+    Released(Box<dyn std::any::Any + Send>),
     /// Kept for the life of the process once the product was created. A
     /// NativeAOT library initializes process-wide managed runtime support and
     /// has no safe unload, so it stays mapped after destroy.
-    Kept(Box<dyn std::any::Any>),
+    Kept(Box<dyn std::any::Any + Send>),
 }
 /// A bound product's function table, with what keeps it callable.
 pub struct LoadedProductApi {
@@ -340,7 +341,18 @@ pub struct LoadedProductApi {
 }
 
 impl LoadedProductApi {
-    pub fn from_bound_product(
+    /// A product's table with what keeps it callable. The runtime calls
+    /// through the table without asking again.
+    ///
+    /// # Safety
+    ///
+    /// Every function in `product` is the generated product export its field
+    /// names, with the V1 ABI. Each stays callable while `host` is held: a
+    /// `Released` owner until the runtime has destroyed the product and
+    /// drops the owner, a `Kept` owner for the rest of the process. The
+    /// functions may be called from any thread, one call at a time: the
+    /// runtime is `Send`, and whoever holds it makes the calls.
+    pub unsafe fn from_bound_product(
         product: NativeProductApi,
         host: LoadedProductHost,
     ) -> Result<Self, CsharpProductRuntimeError> {
@@ -373,24 +385,39 @@ impl LoadedProductApi {
 }
 
 /// The product's table from its generated V1 bind export.
-pub fn product_from_bind(
+///
+/// # Safety
+///
+/// `bind` is a product's generated V1 bind export and is callable on this
+/// thread now. See [`product_from_bind_with`] for what its answer must be.
+pub unsafe fn product_from_bind(
     bind: NativeProductBindV1,
 ) -> Result<NativeProductApi, CsharpProductRuntimeError> {
-    // SAFETY: descriptor storage has exact C layout. The product receives no
-    // host-owned API table to write and returns only its immutable table pointer.
-    product_from_bind_with(|host, product| unsafe { bind(host, product) })
+    // SAFETY: the caller's contract. The descriptor storage has exact C
+    // layout; the product receives no host-owned table to write.
+    unsafe { product_from_bind_with(|host, product| bind(host, product)) }
 }
 
 /// The product's table from a call of its generated V1 bind export, however
 /// the host reached that export.
-pub fn product_from_bind_with(
+///
+/// # Safety
+///
+/// `bind` passes its two pointers to a product's generated V1 bind export
+/// and returns that export's status. The handshake's version, sizes and
+/// fingerprint say which layout the product was built for, not whether its
+/// pointer is good: when the export answers with a matching handshake, its
+/// table pointer is null or points at a `NativeProductApi` readable until
+/// this returns.
+pub unsafe fn product_from_bind_with(
     bind: impl FnOnce(*const NativeProductAbiHandshakeV1, *mut NativeProductAbiHandshakeV1) -> i32,
 ) -> Result<NativeProductApi, CsharpProductRuntimeError> {
     let host = host_abi_handshake();
     let mut product = NativeProductAbiHandshakeV1::default();
     let status = bind(&host, &mut product);
     checked_status(status, "bind")?;
-    product_from_handshake(&host, product)
+    // SAFETY: the caller's contract for the product's answer.
+    unsafe { product_from_handshake(&host, product) }
 }
 
 fn host_abi_handshake() -> NativeProductAbiHandshakeV1 {
@@ -407,7 +434,11 @@ fn host_abi_handshake() -> NativeProductAbiHandshakeV1 {
     }
 }
 
-fn product_from_handshake(
+/// # Safety
+///
+/// `product.product_api` is null or points at a readable `NativeProductApi`
+/// when the rest of `product` matches `host`.
+unsafe fn product_from_handshake(
     host: &NativeProductAbiHandshakeV1,
     product: NativeProductAbiHandshakeV1,
 ) -> Result<NativeProductApi, CsharpProductRuntimeError> {
@@ -427,9 +458,9 @@ fn product_from_handshake(
             "V1 ABI handshake matched but the product returned a null immutable product table pointer",
         ));
     }
-    // SAFETY: exact V1 protocol/table-size/fingerprint equality was checked
-    // before copying the product-owned immutable table. A non-null pointer is
-    // the remaining fixed ABI pointer/length coherence requirement.
+    // SAFETY: the pointer is not null, so by this function's contract it
+    // points at the product's table, and the equal sizes and fingerprint
+    // above say that table has this build's layout.
     Ok(unsafe { *product.product_api })
 }
 
@@ -598,8 +629,9 @@ struct InputClaim {
 // The product host serializes every call with one mutex. The native handle
 // has no ambient access from Rust and is destroyed before the retained product
 // host is released (or the NativeAOT mapping is retained for process exit).
-// That argues for the product's handle and tables only: a host's outputs are
-// `Send` on their own account (`RuntimeOutputs`).
+// That argues for the product's handle and tables only: a host's outputs
+// (`RuntimeOutputs`) and what keeps the product callable
+// (`LoadedProductHost`) are `Send` on their own account.
 unsafe impl<O: RuntimeOutputs> Send for CsharpProductRuntime<O> {}
 
 /// Callback state remains Engine-owned for the complete loaded-product lifetime.
@@ -7423,8 +7455,9 @@ mod tests {
     }
 
     fn assert_handshake_rejection(bind: NativeProductBindV1) {
-        let error =
-            product_from_bind(bind).expect_err("mismatched ABI must reject before table copy");
+        // SAFETY: the fixture binds answer with a table of this build's.
+        let error = unsafe { product_from_bind(bind) }
+            .expect_err("mismatched ABI must reject before table copy");
         assert_eq!(error.code(), "CSHARP_PRODUCT_ABI_MISMATCH");
         assert!(error.detail().contains("expected protocol="));
         assert!(error.detail().contains("observed protocol="));
@@ -7435,8 +7468,10 @@ mod tests {
 
     #[test]
     fn v1_handshake_accepts_matching_nativeaot_and_coreclr_binds() {
-        product_from_bind(matching_native_bind).expect("matching NativeAOT V1 bind");
-        product_from_bind_with(|host, product| unsafe { matching_coreclr_bind(host, product) })
+        // SAFETY: the fixture binds answer with a table of this build's.
+        unsafe { product_from_bind(matching_native_bind) }.expect("matching NativeAOT V1 bind");
+        // SAFETY: as above.
+        unsafe { product_from_bind_with(|host, product| matching_coreclr_bind(host, product)) }
             .expect("matching CoreCLR V1 bind");
     }
 

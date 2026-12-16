@@ -1,7 +1,8 @@
 // Serves the published fixture and runs its worker in headless Chromium:
 //   node run.mjs [--chromium <executable>] [--root <publish wwwroot>]
-// Prints the worker's report and exits 1 unless the world moved only while W
-// was held.
+// Prints the worker's report and exits 1 unless every observation published
+// what the desktop host does, nothing was refused and the lifecycle
+// operations were accepted.
 import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -50,13 +51,37 @@ try {
     await browser.close();
     server.close();
 }
-// An observation that changes nothing publishes no HUD: the step stands.
-const steps = [];
-for (const observation of report.observations ?? []) steps.push(observation.hud?.step ?? steps.at(-1));
-const moved = steps.map((step, index) => index > 0 && step !== steps[index - 1]);
-const expected = [false, false, true, true, true, true, false, false];
-const passed = report.started === 0 && report.attached?.kinds.includes('complete-baseline')
-    && moved.every((value, index) => value === expected[index])
-    && report.lifecycle?.every((accepted) => accepted === 1);
-console.log(passed ? 'PASS' : `FAIL steps=${JSON.stringify(steps)}`);
-process.exit(passed ? 0 : 1);
+// What the desktop host publishes for the same eight observations: the
+// world is held until W goes down, steps once an observation while it is
+// held, and is held again at the release. An observation that changes
+// nothing publishes no HUD.
+const expected = [
+    { step: 0, held: true },
+    { step: 0, held: false },
+    { step: 1, held: false },
+    { step: 2, held: false },
+    { step: 3, held: false },
+    { step: 4, held: true },
+    null,
+    null,
+];
+const observations = report.observations ?? [];
+const problems = [];
+if (report.failed) problems.push(report.failed);
+if (report.started !== 0) problems.push(`started=${report.started}`);
+if (!report.attached?.kinds.includes('complete-baseline')) problems.push('no complete baseline at attach');
+if (report.attached?.error) problems.push(`attach error: ${JSON.stringify(report.attached.error)}`);
+if (observations.length !== expected.length) problems.push(`${observations.length} observations`);
+observations.forEach((observation, index) => {
+    const hud = observation.hud && { step: observation.hud.step, held: observation.hud.held };
+    if (JSON.stringify(hud) !== JSON.stringify(expected[index])) {
+        problems.push(`observation ${index}: ${JSON.stringify(hud)}, expected ${JSON.stringify(expected[index])}`);
+    }
+    if (observation.accepted !== 1) problems.push(`observation ${index}: accepted=${observation.accepted}`);
+    if (observation.refused?.length) problems.push(`observation ${index}: refused ${JSON.stringify(observation.refused)}`);
+    if (observation.error) problems.push(`observation ${index}: ${JSON.stringify(observation.error)}`);
+});
+if (JSON.stringify(report.lifecycle) !== '[1,1,1]') problems.push(`lifecycle=${JSON.stringify(report.lifecycle)}`);
+if (report.afterLifecycle) problems.push(`after lifecycle: ${JSON.stringify(report.afterLifecycle)}`);
+console.log(problems.length === 0 ? 'PASS' : `FAIL\n${problems.join('\n')}`);
+process.exit(problems.length === 0 ? 0 : 1);
