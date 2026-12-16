@@ -22,8 +22,10 @@ is a `POINTS` primitive (`mode` 0) with one value per Gaussian in each of:
 | `_COLOR` | float or normalized unsigned VEC4 | **sRGB-encoded** display colour in rgb; **linear** opacity in a. |
 | `JOINTS_0`, `WEIGHTS_0` | as glTF | The skin, on a skinned node: at most 256 joints a primitive indexes. |
 | `_NORMAL` (optional) | float or normalized signed VEC3 | The surface normal at the Gaussian, unit, pointing out of the figure, for [lighting](#lighting). |
-| `_ALBEDO` (optional) | float or normalized unsigned VEC4 | The colour without its baked shading, **sRGB-encoded** as `_COLOR` (alpha unread), which a lit figure draws. |
+| `_ALBEDO` (optional) | float or normalized unsigned VEC4 | The colour without its baked shading, **sRGB-encoded** as `_COLOR`, which a lit figure draws. Alpha holds its [material](#lighting), where one is baked. |
 | `_GROUP` (optional) | unsigned byte SCALAR | The Gaussian's group, which a product may [tint](#group-tints): 0 for none, 1 to 255 a group. Without it no Gaussian is in a group. |
+| `_COLOR_1`, `_COLOR_2` ... (optional) | as `_COLOR` | The Gaussian's colour and opacity in [colour set](#colour-sets) 1, 2 and on. |
+| `_ALBEDO_1`, `_ALBEDO_2` ... (optional) | as `_ALBEDO` | Its albedo in that set. |
 
 `_COLOR` is not `COLOR_0`. glTF defines `COLOR_0` as linear, and these
 colours are display-referred: they are the values the splats were trained
@@ -398,6 +400,61 @@ engine.Animation.SetSplatGroupTint(new(townsman, 1, skin, blink));
   every frame), take 2.33 ms a frame against 2.32 ms untinted on an
   RTX 3080 at 1920 × 1080, and 2.93 ms against 2.93 at 2560 × 1440.
 
+## Colour sets
+
+One asset may carry more than one painting of its Gaussians, and each
+instance draws one: a guard's tabard in each of twenty liveries, over one
+set of Gaussians, one skin, one base mesh and one texture.
+
+```csharp
+// Two knights of one resource, in two liveries.
+engine.Animation.SetSplatColorSet(new(knight, 1));
+engine.Animation.SetSplatColorSet(new(rival, 2));
+```
+
+- **In the asset.** Set n is `_COLOR_n` and, if it has one, `_ALBEDO_n`,
+  numbered from 1 without a gap, with one value for every Gaussian. A set
+  holds the colours and opacities of the whole figure, those it does not
+  change included. Centres, shapes, skin, normals and `_GROUP` are the
+  asset's, whichever set is drawn.
+- **Per instance.** Set 0, the default, is `_COLOR` and `_ALBEDO`. The choice
+  holds until changed, and is sent to the renderer only when it changes.
+- **Lit**, a set draws its `_ALBEDO_n`, and the material in its alpha byte.
+  A set without one is lit from its `_COLOR_n`, with the base `_ALBEDO`'s
+  material. That colour already holds its baked shading, so the figure is
+  shaded twice and comes out darker in its folds than the base does: bake an
+  `_ALBEDO_n` for each set of a figure that is lit.
+- **Composes.** A [group tint](#group-tints) lerps from the set's colour. The
+  multiplier, pixel grid, lighting, shadows and transparency apply as they
+  do to the base colours. Every figure is projected from its own colours
+  every frame, gridded figures that share a layer included, so a set holds
+  at any distance its splats are drawn.
+- **A set the asset does not have** draws the base colours, with one
+  `CSHARP_SPLAT_COLOR_SET` warning for that resource and set. Cards have
+  no sets: their colour is their atlas.
+- **Refused** by the import tools, and warned of by a running product's
+  admission, which draws the base colours for that set: a stream of another
+  length or type, a gap in the numbers, an `_ALBEDO_n` without its
+  `_COLOR_n`.
+- **Cost.** 8 bytes a Gaussian for each set, on the GPU while the asset is:
+  255 KB for a 31,928-Gaussian figure. An instance adds nothing. Sets no
+  instance draws take no frame time. 32 unlit figures of 48,000 Gaussians
+  each take 2.49 ms a frame on sets 0 to 2 in turn against 2.48 all on the
+  base, on an RTX 3080 at 1920 × 1080; lit, 10.1 ms either way.
+
+A set changes the splats and nothing else of the figure, so three things
+need care:
+
+- **`FadeFar` on a hybrid.** Past it only the base mesh draws, and the mesh
+  and its texture are the same for every set: the figures look alike there.
+  Leave it 0, or past where the difference can be seen.
+- **The [core](#the-core)** is one mesh in its own colours, behind every
+  set. Where the splats are thin it shows through, so give it a colour that
+  suits them all.
+- **A pixel grid's `Palette`.** Blocks take its nearest colour, whichever set
+  they came from. A palette without a set's colours draws that set in the
+  wrong ones, so it needs the colours of every set its instances draw.
+
 ## Pixel finish
 
 `SetSplatAppearance` also draws a figure as pixel art, as a parts rig's
@@ -643,8 +700,8 @@ engine.Animation.SetSplatAppearance(look with { Transparency = 0.5f });
   - the rotation;
   - the standard deviations as halves.
 
-  Beside them, 8 more: its normal, its albedo and its group (and,
-  skinned, 8 of skin).
+  Beside them, 16 more: its normal, its albedo and its group, and 8 of
+  skin. Each [colour set](#colour-sets) adds 8.
 - **Skinning.** A skinned set's Gaussians are skinned on the GPU each frame
   as they are projected, from a palette of its joints:
   - each joint's matrix in the instance's space with its scale removed (a
