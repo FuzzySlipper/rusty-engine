@@ -415,9 +415,9 @@ engine.Animation.SetSplatColorSet(new(rival, 2));
 ```
 
 - **In the asset.** Set n is `_COLOR_n` and, if it has one, `_ALBEDO_n`,
-  numbered from 1 without a gap, with one value for every Gaussian. A set
-  holds the colours and opacities of the whole figure, those it does not
-  change included. Centres, shapes, skin, normals and `_GROUP` are the
+  numbered from 1 without a gap, with one value for every Gaussian, encoded
+  as `_COLOR` and `_ALBEDO` are. A set holds the colours and opacities of the
+  whole figure, those it does not change included. Centres, shapes, skin, normals and `_GROUP` are the
   asset's, whichever set is drawn.
 - **Per instance.** Set 0, the default, is `_COLOR` and `_ALBEDO`. The choice
   holds until changed, and is sent to the renderer only when it changes. It
@@ -442,8 +442,10 @@ engine.Animation.SetSplatColorSet(new(rival, 2));
   admission, which draws the base colours for that set: a stream of another
   length or type, one its accessor or buffer view does not hold, a gap in
   the numbers, an `_ALBEDO_n` without its `_COLOR_n`. The sets beside it
-  draw. The tools also refuse a non-finite float; a running product does not
-  look for one, and draws it as 0 or, for +infinity, 1.
+  draw. A stream encoded unlike its base stream (bytes beside floats, say) is
+  refused and warned of too, but a running product draws that set. The tools
+  also refuse a non-finite float; a running product does not look for one, and
+  draws it as 0 or, for +infinity, 1.
 - **Past the device's room.** A primitive's sets share one storage binding
   with 16 bytes a Gaussian of its other streams. Sets that would exceed
   what the device binds are left out: they draw the base colours, and the

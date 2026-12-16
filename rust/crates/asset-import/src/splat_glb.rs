@@ -611,8 +611,8 @@ fn color_set_number(name: &str) -> Option<u32> {
 /// (`render-wgpu` `glb.rs` `decode_splats`, which draws the base colours for
 /// a set it cannot read).
 enum ColorStream {
-    /// This many values.
-    Values(usize),
+    /// This many values, and whether they are encoded as the base's are.
+    Values { count: usize, as_base: bool },
     /// Not a VEC4 of floats or normalized unsigned bytes or shorts.
     NotColors,
     /// Floats that are not all finite.
@@ -621,10 +621,12 @@ enum ColorStream {
     Unreadable,
 }
 
+/// `base` is the base's stream it stands for, which the base may not have;
 /// `finite` reads each float for being finite, a tool's check.
 fn color_stream<'a, 's>(
     primitive: &'a gltf::Primitive<'a>,
     semantic: &gltf::Semantic,
+    base: &gltf::Semantic,
     finite: bool,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 ) -> ColorStream {
@@ -634,7 +636,8 @@ fn color_stream<'a, 's>(
         if accessor.dimensions() != Dimensions::Vec4 {
             return Some(ColorStream::NotColors);
         }
-        let values = match (accessor.data_type(), accessor.normalized()) {
+        let encoding = accessor.data_type();
+        let count = match (encoding, accessor.normalized()) {
             (DataType::F32, _) => {
                 let values = Iter::<[f32; 4]>::new(accessor, data)?;
                 if finite && !values.clone().flatten().all(f32::is_finite) {
@@ -646,7 +649,10 @@ fn color_stream<'a, 's>(
             (DataType::U16, true) => Iter::<[u16; 4]>::new(accessor, data)?.count(),
             _ => return Some(ColorStream::NotColors),
         };
-        Some(ColorStream::Values(values))
+        let as_base = primitive
+            .get(base)
+            .is_none_or(|base| base.data_type() == encoding);
+        Some(ColorStream::Values { count, as_base })
     };
     // A trusted document is not validated, and the gltf crate panics on an
     // index or a type that does not exist.
@@ -728,17 +734,28 @@ fn check_color_sets<'a, 's>(
             ))?;
             continue;
         }
+        let base = if name.starts_with("COLOR_") {
+            "COLOR"
+        } else {
+            "ALBEDO"
+        };
+        let base_semantic = gltf::Semantic::Extras(base.to_owned());
         let finite = checks.checks_each_value();
-        let (code, message, remedy) = match color_stream(primitive, semantic, finite, data.clone()) {
-            ColorStream::Values(values) if values == gaussians => continue,
-            ColorStream::Values(values) => (
+        let (code, message, remedy) = match color_stream(primitive, semantic, &base_semantic, finite, data.clone()) {
+            ColorStream::Values { count, .. } if count != gaussians => (
                 ImportCode::AttributeLengthMismatch,
-                format!("_{name} has {values} values for {gaussians} Gaussians"),
+                format!("_{name} has {count} values for {gaussians} Gaussians"),
                 "write one value of each attribute per Gaussian",
             ),
             ColorStream::NotColors => (
                 ImportCode::MalformedSource,
                 format!("_{name} is a VEC4 of floats or normalized unsigned bytes or shorts per Gaussian"),
+                "write each colour set's streams encoded as _COLOR and _ALBEDO",
+            ),
+            ColorStream::Values { as_base: true, .. } => continue,
+            ColorStream::Values { as_base: false, .. } => (
+                ImportCode::MalformedSource,
+                format!("_{name} is not encoded as the base's _{base}"),
                 "write each colour set's streams encoded as _COLOR and _ALBEDO",
             ),
             ColorStream::NotFinite => (
@@ -1268,6 +1285,60 @@ mod tests {
         }
     }
 
+    /// A set's streams are encoded as the base's they stand for, where it
+    /// has one. A tool refuses another encoding; a running product warns of
+    /// it and has the set, which the renderer reads either way.
+    #[test]
+    fn a_colour_set_encoded_unlike_its_base_is_refused_or_warned_of() {
+        // Accessor 1 is floats and 3 unsigned bytes.
+        for (base, set, named) in [
+            (
+                &[("_COLOR", 3)][..],
+                &[("_COLOR_1", 1)][..],
+                Some("_COLOR_1"),
+            ),
+            (&[("_COLOR", 1)], &[("_COLOR_1", 3)], Some("_COLOR_1")),
+            (
+                &[("_COLOR", 3), ("_ALBEDO", 3)],
+                &[("_COLOR_1", 3), ("_ALBEDO_1", 1)],
+                Some("_ALBEDO_1"),
+            ),
+            (
+                &[("_COLOR", 3), ("_ALBEDO", 1)],
+                &[("_COLOR_1", 3), ("_ALBEDO_1", 1)],
+                None,
+            ),
+            // The base has no albedo to differ from.
+            (&[("_COLOR", 3)], &[("_COLOR_1", 3), ("_ALBEDO_1", 1)], None),
+        ] {
+            let bytes = glb(
+                |attributes| {
+                    for (name, accessor) in base.iter().chain(set) {
+                        attributes[*name] = serde_json::json!(accessor);
+                    }
+                },
+                |_| {},
+            );
+            let case = format!("{base:?} {set:?}");
+            let refused = import(&bytes);
+            assert_eq!(refused.assets.is_none(), named.is_some(), "{case}");
+            let trusted = import_trusted(&bytes);
+            for outcome in [&refused, &trusted] {
+                let faults: Vec<_> = outcome
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.message.contains("encoded"))
+                    .collect();
+                assert_eq!(faults.len(), usize::from(named.is_some()), "{case}");
+                if let Some(named) = named {
+                    assert!(faults[0].message.contains(named), "{case}: {faults:?}");
+                }
+            }
+            let assets = trusted.assets.expect("admitted");
+            assert_eq!(assets.animated_mesh.splat_color_sets, 1, "{case}");
+        }
+    }
+
     /// A tool reads a float set's values and refuses one that is not finite,
     /// which would draw as 0. A running product reads none of them.
     #[test]
@@ -1275,9 +1346,11 @@ mod tests {
         for name in ["_COLOR_1", "_ALBEDO_1"] {
             let mut bytes = glb(
                 |attributes| {
-                    attributes["_COLOR_1"] = serde_json::json!(3);
+                    // Floats, as the base is: the rotations read as colours.
+                    for stream in ["_COLOR", "_ALBEDO", "_COLOR_1", "_COLOR_2"] {
+                        attributes[stream] = serde_json::json!(1);
+                    }
                     attributes[name] = serde_json::json!(4);
-                    attributes["_COLOR_2"] = serde_json::json!(3);
                 },
                 |document| {
                     // The core's colours, two float VEC4 read as a set's.
