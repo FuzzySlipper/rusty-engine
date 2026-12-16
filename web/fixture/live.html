@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- The Gameplay Time fixture as a page: its world drawn by the renderer
      module from the product's own publications, on the browser's clock.
-     Hold W to run the world. -->
+     Hold W to run the world. `?busy=120` makes the GPU slow. -->
 <link rel="icon" href="data:,">
 <style>
     body { margin: 0; background: #10161d; color: #d7dde4; font: 14px monospace; }
@@ -15,20 +15,25 @@
     const canvas = document.querySelector('canvas').transferControlToOffscreen();
     const hud = document.querySelector('#hud');
     // What the worker last said, for a check to read.
-    // `huds` counts the HUDs shown; `ahead` keeps any that named a step its
-    // frame had not drawn.
-    window.fixture = { hud: null, huds: 0, ahead: [], refusals: [], failed: null };
+    // `frames` counts the frames drawn and `late` those that brought more
+    // than one step's HUD (the GPU was busy); `apart` keeps each frame whose
+    // step is not the one the HUD then shown names.
+    window.fixture = { hud: null, frames: 0, late: 0, apart: [], refusals: [], failed: null };
     worker.onmessage = ({ data }) => {
-        if (data.hud) {
-            window.fixture.hud = data.hud;
-            window.fixture.huds += 1;
-            if (data.hud.step > data.world.step) window.fixture.ahead.push([data.hud.step, data.world.step]);
-            hud.textContent = `step ${data.hud.step}  ${data.hud.held ? 'held' : 'running'}  (hold W)`;
+        if (data.frame) {
+            // The HUD shown is the newest the frame brought, or else stays.
+            window.fixture.hud = data.huds.at(-1) ?? window.fixture.hud;
+            window.fixture.frames += 1;
+            if (data.huds.length > 1) window.fixture.late += 1;
+            const shown = window.fixture.hud;
+            if (shown?.step !== data.frame.step) window.fixture.apart.push([shown?.step, data.frame.step]);
+            if (data.huds.length) hud.textContent = `step ${shown.step}  ${shown.held ? 'held' : 'running'}  (hold W)`;
         }
         if (data.refusals || data.refused || data.error) window.fixture.refusals.push(data);
         if (data.failed) hud.textContent = window.fixture.failed = `${data.failed}\n${data.stack ?? ''}`;
     };
-    worker.postMessage({ canvas, live: true }, [canvas]);
+    // `?busy=N` asks for a GPU that takes N ms longer over each frame.
+    worker.postMessage({ canvas, live: true, busy: Number(new URLSearchParams(location.search).get('busy')) }, [canvas]);
     const key = (edge) => (event) => {
         if (event.code === 'KeyW' && !event.repeat) worker.postMessage({ key: edge });
     };

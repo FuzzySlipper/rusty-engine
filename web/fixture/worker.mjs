@@ -42,7 +42,7 @@ self.onmessage = async ({ data }) => {
         // the product is created, as on a desktop.
         renderer?.report();
         const started = host.start();
-        if (data.live) return live(host, scene, renderer);
+        if (data.live) return live(host, scene, renderer, data.busy);
         if (data.late) return await late(host, scene, renderer, data.canvas);
         const report = { named, started, loadMs: performance.now() - loadStarted, observations: [], pictures: [] };
         // Draws what the driver's calls committed, and keeps the picture.
@@ -108,23 +108,33 @@ self.onmessage = async ({ data }) => {
     }
 };
 
-// The page's frame loop on the browser's clock: the page is told the HUD of
-// each step, with the step of the frame it is shown with, and every input
-// the runtime did not take.
-function live(host, scene, renderer) {
+// The page's frame loop on the browser's clock: with each frame drawn the
+// page is told the frame's step and the HUDs published since the frame
+// before, and every input the runtime did not take.
+function live(host, scene, renderer, busy) {
+    if (busy) {
+        // A GPU that takes `busy` ms longer over each frame.
+        const queue = device().queue;
+        const done = queue.onSubmittedWorkDone.bind(queue);
+        queue.onSubmittedWorkDone = () => done().then(() => new Promise((resolve) => setTimeout(resolve, busy)));
+    }
     let binding;
     let sequence = 0;
     press = (edge) => binding && host.input([key(binding, sequence++, edge)]);
-    const shown = (outputs, frame) => {
-        for (const output of outputs.page) {
-            // A new binding restarts the input sequence.
-            if (output.kind === 'binding') [binding, sequence] = [output, Number(output.nextInputSequence)];
-            if (output.kind === 'ui-projection') postMessage({ hud: output.envelope.value, world: { step: frame.step, held: frame.held } });
+    const shown = (taken, frame) => {
+        const huds = [];
+        for (const outputs of taken) {
+            for (const output of outputs.page) {
+                // A new binding restarts the input sequence.
+                if (output.kind === 'binding') [binding, sequence] = [output, Number(output.nextInputSequence)];
+                if (output.kind === 'ui-projection') huds.push(output.envelope.value);
+            }
+            const refusals = outputs.receipts.filter((receipt) => !receipt.result.accepted).map((receipt) => receipt.result);
+            if (refusals.length || outputs.refused.length || outputs.error) postMessage({ refusals, refused: outputs.refused, error: outputs.error });
         }
-        const refusals = outputs.receipts.filter((receipt) => !receipt.result.accepted).map((receipt) => receipt.result);
-        if (refusals.length || outputs.refused.length || outputs.error) postMessage({ refusals, refused: outputs.refused, error: outputs.error });
+        postMessage({ frame: { step: frame.step, held: frame.held }, huds });
     };
-    // What attaching published is shown with the first frame.
+    // What attaching published goes with the first frame.
     run(host, scene, renderer, device(), shown).take();
 }
 

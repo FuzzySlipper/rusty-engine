@@ -122,19 +122,24 @@ export function watchDevice() {
 /// The page's frame loop: each animation frame observes the page's clock,
 /// hands the renderer what the product's calls committed, and draws.
 ///
-/// `shown` receives what each observation published, and the frame it is
-/// shown with (`Scene.draw`'s answer), once the GPU has finished that
-/// frame: the page never shows a step's outputs ahead of its world. No
-/// frame is submitted while the GPU has not finished the one before, which
-/// is where the first frame's pipelines compile, and a draw may be skipped
-/// (a surface that has to be reconfigured). The product goes on being
-/// observed meanwhile, and what it publishes waits, in order, for the next
-/// frame that is drawn.
+/// `shown` is called once for each frame drawn, in the task that drew it,
+/// with everything taken since the frame before, oldest first, and the
+/// frame (`Scene.draw`'s answer). The browser takes the canvas when that
+/// task ends, so what a page shows of the product is handed to it with the
+/// frame of the same step: never a step's outputs without its world, and no
+/// new world over the outputs of an older step.
+///
+/// No frame is submitted while the GPU has not finished the one before,
+/// which is where the first frame's pipelines compile, and a draw may be
+/// skipped (a surface that has to be reconfigured). The product goes on
+/// being observed meanwhile; the page keeps the frame and the outputs it
+/// has, and the next frame drawn brings every step since at once.
 ///
 /// A frame that throws, or a GPU that fails the frame it was given (a lost
 /// device), ends the loop: the reason goes to the console and to `failed`.
 /// Returns `stop`, and `take`: the driver's take for a caller outside the
-/// loop (a lifecycle call), whose outputs wait their turn like the loop's.
+/// loop (a lifecycle call), whose outputs go with the next frame like the
+/// loop's.
 export function run(host, scene, renderer, device, shown, failed) {
     let [first, drawing, stopped] = [undefined, false, false];
     // What was taken since the last frame drawn, oldest first.
@@ -163,12 +168,10 @@ export function run(host, scene, renderer, device, shown, failed) {
                 const drawn = JSON.parse(scene.draw());
                 if (drawn.skipped === undefined) {
                     drawing = true;
-                    // This frame shows every call taken so far.
-                    const showing = waiting.splice(0);
+                    shown(waiting.splice(0), drawn);
                     device.queue.onSubmittedWorkDone().then(() => {
                         drawing = false;
-                        if (!stopped) for (const taken of showing) shown(taken, drawn);
-                    }).catch(fail);
+                    }, fail);
                 }
             }
         } catch (error) {

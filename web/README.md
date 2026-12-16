@@ -93,13 +93,18 @@ driver call runs.
 reports, observes the page's clock, takes what was published, hands the
 renderer its messages and draws. Two rules keep a page honest:
 
-- **A page is shown a step's outputs with its world, never before.** What an
-  observation published is handed on when the GPU has finished the frame
-  that drew it. No frame is submitted while the GPU has not finished the
-  one before, which is where a first frame's pipelines compile, and a draw
-  can be skipped (a surface being reconfigured). The product goes on being
-  observed meanwhile, so a realtime game plays unseen for that wait, and
-  what it publishes waits in order for the next frame drawn.
+- **A page is handed a step's outputs with the frame that drew the step.**
+  In the task that draws a frame, the loop hands over everything taken
+  since the frame before, oldest first; the browser takes the canvas when
+  that task ends. So a page never has a step's outputs without its world,
+  nor a new world over an older step's outputs. No frame is submitted while
+  the GPU has not finished the one before, which is where a first frame's
+  pipelines compile, and a draw can be skipped (a surface being
+  reconfigured). The product goes on being observed meanwhile, so a
+  realtime game plays unseen for that wait; the page keeps the frame and
+  outputs it has, and the next frame drawn brings every step since at once.
+  The loop cannot see when a frame reaches the screen: a frame the GPU is
+  slow over shows that much after its outputs reach the page.
 - **A loop that stops says why.** A frame that throws, or a device that
   fails a frame, stops the loop with the reason on the console and, on a
   product's page, in place of the game.
@@ -139,12 +144,12 @@ code as on a desktop page. The adapter carries and decides nothing:
 - **Start.** The game worker loads both modules while the page mounts the
   UI. Connecting hands it the world's canvas (the one the application host
   lays out, transferred); it starts the renderer, creates the product and
-  attaches the page. The page's baseline arrives with the first finished
-  frame, so the UI appears over a world that is drawn.
-- **Outputs.** The worker posts what `page` holds for an observation when
-  the frame that shows it is finished (`run`, above). An input's typed
-  result and a changed readout arrive among them, as on the desktop event
-  stream, so a refused input reaches the browser host as one.
+  attaches the page. The page's baseline goes out with the first frame
+  drawn.
+- **Outputs.** With each frame drawn the worker posts, as one batch, what
+  `page` held for every observation since the frame before (`run`, above).
+  An input's typed result and a changed readout arrive among them, as on the
+  desktop event stream, so a refused input reaches the browser host as one.
 - **Input.** A batch is queued for the worker's next observation and
   answered as queued. The worker's frame loop is the only clock.
 - **Presentation.** The application host's report goes to the worker
@@ -272,8 +277,8 @@ that the picture changed exactly when the step did, that a renderer handed
 its calls only after the product was shut down and destroyed draws the
 attached world the same, and that on the page's own frame loop
 ([`fixture/live.html`](fixture/live.html)) the step stands, runs while W is
-down and stands again, with no HUD naming a step its frame had not drawn.
-`--serve` serves that page for a browser with WebGPU
+down and stands again, and with every frame drawn the HUD shown names the
+step that frame drew, on a GPU slowed by 120 ms a frame too. `--serve` serves that page for a browser with WebGPU
 instead of checking anything.
 
 A snapshot draws without a product:

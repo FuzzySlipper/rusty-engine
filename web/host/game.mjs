@@ -37,18 +37,21 @@ function outputs(taken) {
     return taken.page.filter((output) => output.kind !== 'complete-baseline');
 }
 
-// The frame loop hands over a take when the frame that shows its calls is
-// finished, so the page's UI never runs ahead of its world. The first one
-// is the page's baseline: the product as attaching found it.
+// The frame loop hands over everything taken since the frame before in the
+// task that draws a frame, and the page is posted it there, as one batch: the
+// UI moves on with its world, to the step the frame drew. The first take
+// of all is the page's baseline, the product as attaching found it, and
+// goes ahead of the rest as its own batch.
 let baseline = true;
 function publish(taken) {
-    const page = outputs(taken);
-    if (baseline || page.length) postMessage({ outputs: page, baseline });
+    if (baseline) postMessage({ outputs: outputs(taken.shift()), baseline: true });
     baseline = false;
+    const page = taken.flatMap(outputs);
+    if (page.length) postMessage({ outputs: page, baseline: false });
 }
 
 // Starts the renderer on the page's canvas, then creates the product and
-// attaches the page. The page's baseline arrives with the first frame.
+// attaches the page. The page's baseline goes out with the first frame.
 async function connect(canvas) {
     const loaded = await loading;
     host = loaded.host;
@@ -63,7 +66,7 @@ async function connect(canvas) {
 }
 
 // Why a driver call answered 0. What it published all the same reaches the
-// page in its turn.
+// page with the next frame.
 function refusal() {
     return new Error(loop.take().error ?? 'the driver refused the call');
 }
