@@ -171,7 +171,8 @@ for the canvas and builds a `SceneDriver` for a product's calls;
 observed. `Scene.open(canvas, snapshot, choices)` instead rebaselines the
 driver from a snapshot, as `rusty-scene-render` does on desktop; `choices` is
 a JSON object of player settings by id. Either way `draw()` draws a frame to
-the canvas and `readout()` returns the adapter, the settings the device
+the canvas, answering what applying the waiting calls took (`applyMs`) apart
+from drawing the frame (`renderMs`), and `readout()` returns the adapter, the settings the device
 refused, the timed passes and the ops the renderer skipped.
 
 The renderer is the desktop's, built with `render-wgpu`'s `webgpu` feature.

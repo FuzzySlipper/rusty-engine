@@ -353,8 +353,10 @@ impl Scene {
         self.opened.to_string()
     }
 
-    /// Draws one frame to the canvas. Returns what it drew, as JSON; the
-    /// browser shows the canvas when the worker's task ends.
+    /// Draws one frame to the canvas. Returns what it drew, as JSON, with
+    /// what applying the waiting calls took (`applyMs`) apart from drawing
+    /// the frame (`renderMs`); the browser shows the canvas when the
+    /// worker's task ends.
     pub fn draw(&mut self) -> String {
         let began = web_time::Instant::now();
         let frame = match self.surface.acquire(self.driver.gpu()) {
@@ -363,9 +365,13 @@ impl Scene {
         };
         let acquired = web_time::Instant::now();
         let surface = &mut self.surface;
-        let (stats, shown) = self
-            .driver
-            .draw(|renderer, now| renderer.render_view_composition_to_frame(surface, &frame, now));
+        // The driver applies the calls that wait before it hands over the
+        // renderer for the frame.
+        let mut applied = acquired;
+        let (stats, shown) = self.driver.draw(|renderer, now| {
+            applied = web_time::Instant::now();
+            renderer.render_view_composition_to_frame(surface, &frame, now)
+        });
         let rendered = web_time::Instant::now();
         self.surface.present(self.driver.gpu(), frame);
         let milliseconds = |from: web_time::Instant, to: web_time::Instant| {
@@ -373,7 +379,8 @@ impl Scene {
         };
         json!({
             "acquireMs": milliseconds(began, acquired),
-            "renderMs": milliseconds(acquired, rendered),
+            "applyMs": milliseconds(acquired, applied),
+            "renderMs": milliseconds(applied, rendered),
             "presentMs": milliseconds(rendered, web_time::Instant::now()),
             "step": shown.step,
             "held": shown.held,
