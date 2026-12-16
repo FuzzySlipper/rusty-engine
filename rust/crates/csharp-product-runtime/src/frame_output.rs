@@ -6,7 +6,7 @@
 //! and the host serves the frames it draws at
 //! `/__rusty/product/runtime/frames`. With `window`, the renderer is built on
 //! the desktop shell's device
-//! ([`crate::CsharpProductRuntimeConfig::with_window_gpu`]) and the shell
+//! ([`crate::OutputConfig::with_window_gpu`]) and the shell
 //! draws it to its window. Either way each committed call's renderer
 //! publications are applied as they are committed. The browser shell never
 //! receives them: it shows the frames, or lets the window show through, under
@@ -974,12 +974,7 @@ pub(crate) fn scene_state(services: &EngineServiceSet, simulation: Simulation) -
             .map_or(0, |(_, revision)| *revision),
         step: simulation.step,
         held: simulation.held,
-        lead: simulation.lead.map(|lead| render_wgpu::PresentationLead {
-            owed_seconds: lead.owed_seconds,
-            rate: lead.rate,
-            step_seconds: lead.step_seconds,
-            observed_ns: lead.observed_ns,
-        }),
+        lead: simulation.lead,
         preparation_batch: services.preparation_batch(),
     }
 }

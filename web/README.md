@@ -17,7 +17,8 @@ desktop build, test or CI job needs a Wasm toolchain.
   browser module, with a worker that drives it and a check that runs the
   worker in headless Chromium.
 
-Chromium is the supported browser.
+This is experimental: there is no renderer, sound, saves or packaging, so a
+product cannot ship on it yet. Chromium is the only browser it is checked in.
 
 ## What a page calls
 

@@ -11,6 +11,8 @@ use product_host::{
     ProductHostRuntimeReceipt, RuntimePublication,
 };
 
+pub use render_host_contracts::PresentationLead;
+
 use crate::{CsharpProductRuntime, CsharpProductRuntimeError};
 
 /// The simulation step a frame shows, whether time is held, and how
@@ -20,23 +22,6 @@ pub struct Simulation {
     pub held: bool,
     pub step: u64,
     pub lead: Option<PresentationLead>,
-}
-
-/// How a running world's presentation time moves between committed calls:
-/// frames draw at the committed time plus what host time has owed the world
-/// since, never a step or more past it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PresentationLead {
-    /// World seconds realtime admission already owed when the call observed
-    /// host time: below one step.
-    pub owed_seconds: f64,
-    /// World seconds per host second (the gameplay rate).
-    pub rate: f64,
-    /// One fixed step, in seconds.
-    pub step_seconds: f64,
-    /// The host observation `owed_seconds` was measured at (host monotonic
-    /// nanoseconds).
-    pub observed_ns: u64,
 }
 
 /// What played audio follows of the runtime's time.
@@ -52,8 +37,9 @@ pub struct WorldTime {
 }
 
 /// A host's renderer and audio outputs, as the runtime uses them. Every
-/// method defaults to an output that is not there.
-pub trait RuntimeOutputs: Sized + 'static {
+/// method defaults to an output that is not there. They move between threads
+/// with the runtime that owns them.
+pub trait RuntimeOutputs: Sized + Send + 'static {
     /// Once, when the Engine services exist and before `Create` runs.
     fn attach(&mut self, _services: &mut EngineServiceSet) {}
 

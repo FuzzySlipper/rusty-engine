@@ -598,6 +598,8 @@ struct InputClaim {
 // The product host serializes every call with one mutex. The native handle
 // has no ambient access from Rust and is destroyed before the retained product
 // host is released (or the NativeAOT mapping is retained for process exit).
+// That argues for the product's handle and tables only: a host's outputs are
+// `Send` on their own account (`RuntimeOutputs`).
 unsafe impl<O: RuntimeOutputs> Send for CsharpProductRuntime<O> {}
 
 /// Callback state remains Engine-owned for the complete loaded-product lifetime.

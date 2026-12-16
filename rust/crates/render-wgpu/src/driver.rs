@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+pub use render_host_contracts::PresentationLead;
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewportAnchors};
 use render_model::RenderFrameDiff;
 use render_presentation::PresentationFrameDiff;
@@ -81,27 +82,6 @@ pub struct SceneState {
     /// The batch the call's deferred textures and meshes belong to
     /// ([`Renderer::set_preparation_batch`]).
     pub preparation_batch: u64,
-}
-
-/// How a running world's presentation time moves between committed calls:
-/// frames draw at the committed time plus what host time has owed the world
-/// since, never a step or more past it, so what moves with presentation time
-/// (clouds, wind sway, product shaders' `frame.time`) moves every frame
-/// rather than once per step.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PresentationLead {
-    /// World seconds realtime admission already owed when the call observed
-    /// host time: below one step.
-    pub owed_seconds: f64,
-    /// World seconds per host second (the gameplay rate).
-    pub rate: f64,
-    /// One fixed step, in seconds.
-    pub step_seconds: f64,
-    /// The host observation `owed_seconds` was measured at (host monotonic
-    /// nanoseconds). A later call that brings the same one, such as a debug
-    /// command between observations, leaves the frames' clock running from
-    /// where that observation's call anchored it.
-    pub observed_ns: u64,
 }
 
 /// What one drawn frame showed.
