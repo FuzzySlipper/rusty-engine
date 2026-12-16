@@ -486,9 +486,10 @@ playback, pose controls, clip layers, ragdoll, severed parts, morph weights,
 gaze and portrait, group tints, colour set and shader value. An object given
 another appearance, another of the same mesh included, draws without them.
 They apply again when the instance's appearance returns. A paused clip is then
-held where it was paused, and a playing one starts again from where its last
-`Play` or `Resume` started it. To carry them onto another appearance, make an
-instance on that one (`ReplaceInstance`) and set them there.
+held where it was paused, and a playing one starts again: at its last `Play`'s
+start point or, resumed since, where it was resumed. To carry them onto
+another appearance, make an instance on that one (`ReplaceInstance`) and set
+them there.
 
 A fact naming a released appearance is not refused. A new object is left
 out, with the objects and lights it parents in that change, a retained one

@@ -70,13 +70,9 @@ fn instance_rig<'a>(
     state: &'a RuntimeAppearanceData,
     instance: &AnimationInstance,
 ) -> Option<&'a AnimationRigSignature> {
-    instance_mesh(
-        &state.animated_appearances,
-        &state.render_resources,
-        instance.appearance,
-    )?
-    .rig
-    .as_ref()
+    instance_mesh(&state.render_resources, instance)?
+        .rig
+        .as_ref()
 }
 
 /// Each rig joint's parent index.
@@ -335,12 +331,8 @@ impl RuntimeAppearanceBridge {
                     "animation instance is not live",
                 )
             })?;
-        let mesh = instance_mesh(
-            &state.animated_appearances,
-            &state.render_resources,
-            instance.appearance,
-        )
-        .ok_or_else(|| pose_error("clip layers need an animated mesh"))?;
+        let mesh = instance_mesh(&state.render_resources, instance)
+            .ok_or_else(|| pose_error("clip layers need an animated mesh"))?;
         let clips: Vec<&str> = mesh_clips(mesh).map(|(_, clip)| clip.id.as_str()).collect();
         let joints = mesh.rig.as_ref().map_or(0, |rig| rig.joints.len());
         let mut warning = None;
@@ -610,10 +602,7 @@ impl RuntimeAppearanceBridge {
                     "animation instance is not live",
                 )
             })?;
-        let resource = *state
-            .animated_appearances
-            .get(&instance.appearance)
-            .ok_or_else(|| pose_error("the instance's appearance is not animated"))?;
+        let resource = instance.resource;
         let mut controls = AnimatedMeshPose::default();
         if request.apply_pose_controls {
             controls = instance.pose.clone();
@@ -737,9 +726,7 @@ impl RuntimeAppearanceBridge {
             state
                 .animation_instances
                 .get(&instance)
-                .and_then(|instance| state.render_resources.get(instance.resource))
-                .and_then(CsharpRenderResource::animated_mesh)
-                .and_then(|mesh| mesh.rig.as_ref())
+                .and_then(|instance| instance_rig(state, instance))
                 .map_or(0, |rig| rig.joints.len())
         };
         let reading = self.joint_reading(instance)?.ok_or_else(|| {
@@ -880,9 +867,9 @@ pub(super) fn settle_poses(
         };
         let own = instance_target(projector, instance).is_some();
         // A playback command goes out as it is given; this is for a node
-        // the appearance left or came back to, and a command given between.
+        // the appearance left or came back to.
         let plays = instance.last_playback_target == Some(target);
-        if own && (!plays || instance.pending_playback) {
+        if own && !plays {
             if let Some(playback) = instance.begin_playback(now) {
                 ops.push(RenderDiff::SetAnimatedMeshPlayback {
                     handle: target,
@@ -1130,6 +1117,19 @@ pub(crate) fn settle_call_posed(
         .apply(settled.poses)
         .expect("the world retains the poses");
     bridge.commit(call);
+}
+
+/// Releases the appearance an instance was made on.
+#[cfg(test)]
+pub(crate) fn release_appearance_for_test(
+    bridge: &mut RuntimeAppearanceBridge,
+    instance: NativeAnimationInstanceHandle,
+) {
+    let state = &bridge.staged_ref().unwrap().state;
+    let value = state.animation_instances[&instance.value].appearance;
+    bridge
+        .destroy_appearance(NativeAppearanceHandle { value })
+        .unwrap();
 }
 
 /// Publishes the joint attachment fixture's character (object 7) at
@@ -2461,6 +2461,14 @@ mod tests {
             sent
         }
 
+        /// Its joints as the last call drew them, read in a call of its own.
+        fn joints(&mut self) -> Vec<PosedJoint> {
+            self.begin();
+            let reading = self.bridge.joint_reading(self.instance.value).unwrap();
+            self.settle();
+            reading.expect("posed").latest.joints
+        }
+
         fn show(&mut self, appearance: NativeAppearanceHandle) {
             let fact = super::super::tests::appearance_fact(appearance);
             unsafe { self.bridge.stage_snapshot(&fact, 1) }.expect("snapshot");
@@ -2627,12 +2635,6 @@ mod tests {
             }] if clip == "idle" => (start_offset_seconds.unwrap_or(0.0), *start_paused),
             _ => panic!("not one play of the clip: {sent:?}"),
         };
-        let joints = |held: &mut HeldValue| {
-            held.begin();
-            let reading = held.bridge.joint_reading(held.instance.value).unwrap();
-            held.settle();
-            reading.expect("posed").latest.joints
-        };
         for cubed in [true, false] {
             for (after, away, offset, paused) in [
                 (&[Pause][..], &[][..], 0.3, true),
@@ -2658,7 +2660,7 @@ mod tests {
                     play_idle(&mut held.bridge, held.instance, *kind);
                     held.settle();
                 }
-                let before = joints(&mut held);
+                let before = held.joints();
                 held.begin();
                 let shown = if cubed { held.cube() } else { held.other() };
                 held.show(shown);
@@ -2675,8 +2677,8 @@ mod tests {
                     (sent_offset - offset).abs() < 1e-9 && sent_paused == paused,
                     "{case}: {sent_offset} {sent_paused}"
                 );
-                let first = joints(&mut held);
-                let second = joints(&mut held);
+                let first = held.joints();
+                let second = held.joints();
                 assert_eq!(first == second, paused, "{case}: held still");
                 if after == [Pause] && away.is_empty() {
                     assert!(first == before, "{case}: the held pose");
@@ -2704,31 +2706,96 @@ mod tests {
         }
     }
 
-    /// A command given while the object shows another appearance reaches the
-    /// node when its own returns in the same call.
+    /// A node that showed another appearance for part of a call, and its own
+    /// again at its end, does as every command of the call said, in order.
     #[test]
-    fn a_command_given_between_two_snapshots_of_a_call_is_sent() {
-        use NativeAnimationPlaybackKind::{Play, Sample};
+    fn commands_given_around_a_return_within_a_call_all_reach_the_node() {
+        use NativeAnimationPlaybackKind::{Pause, Play, Resume, Sample, Stop};
+        for (away, back, moves) in [
+            (&[Sample][..], &[][..], false),
+            (&[Stop], &[], false),
+            (&[Stop], &[Resume], false),
+            (&[Pause], &[], false),
+            (&[Pause], &[Resume], true),
+            (&[Stop], &[Play], true),
+            (&[Stop, Play], &[Pause], false),
+        ] {
+            let case = format!("away {away:?}, back {back:?}");
+            let play: SetValue = |bridge, instance| play_idle(bridge, instance, Play);
+            let mut held = HeldValue::new(rigged, play, &stopped());
+            held.begin();
+            let other = held.other();
+            held.show(other);
+            for kind in away {
+                play_idle(&mut held.bridge, held.instance, *kind);
+            }
+            held.show(held.own);
+            for kind in back {
+                play_idle(&mut held.bridge, held.instance, *kind);
+            }
+            held.settle();
+            held.begin();
+            assert_eq!(held.settle(), [], "{case}: sent once");
+            let first = held.joints();
+            assert_eq!(held.joints() != first, moves, "{case}");
+        }
+    }
+
+    /// An appearance released while its object shows it leaves its instance
+    /// the mesh: every call that consults it answers as before.
+    #[test]
+    fn an_instance_consults_its_mesh_after_its_appearance_is_released() {
+        use NativeAnimationPlaybackKind::Play;
         let play: SetValue = |bridge, instance| play_idle(bridge, instance, Play);
         let mut held = HeldValue::new(rigged, play, &stopped());
         held.begin();
-        let other = held.other();
-        held.show(other);
-        play_idle(&mut held.bridge, held.instance, Sample);
-        held.show(held.own);
-        let sent = held.settle();
-        assert!(
-            matches!(
-                &sent[..],
-                [RenderDiff::SetAnimatedMeshPlayback {
-                    playback: AnimatedMeshPlaybackCommand::Sample { .. },
-                    ..
-                }]
-            ),
-            "{sent:?}"
-        );
+        held.bridge.destroy_appearance(held.own).unwrap();
+        held.settle();
         held.begin();
-        assert_eq!(held.settle(), [], "sent once");
+        play_idle(&mut held.bridge, held.instance, Play);
+        assert_eq!(held.settle().len(), 1, "a clip plays");
+        held.begin();
+        let current = NativeAnimationPoseSampleRequest {
+            instance: held.instance,
+            clip: utf8(""),
+            time: 0.0,
+            blend_clip: utf8(""),
+            blend_time: 0.0,
+            blend_weight: 0.0,
+            normalized: false,
+            placement: placed_at(0.0),
+            apply_pose_controls: false,
+            use_current_playback: true,
+        };
+        sampled(&mut held.bridge, &current).expect("a pose is sampled");
+        let state = &held.bridge.staged_ref().unwrap().state;
+        let instance = &state.animation_instances[&held.instance.value];
+        assert!(instance_rig(state, instance).is_some(), "its rig");
+        held.settle();
+
+        let gaze: SetValue = |bridge, instance| {
+            bridge
+                .set_character_gaze(&NativeCharacterGazeRequest {
+                    instance,
+                    yaw_degrees: 10.0,
+                    pitch_degrees: 0.0,
+                })
+                .unwrap();
+        };
+        let mut held = HeldValue::new(character, gaze, &at_rest());
+        held.begin();
+        held.bridge.destroy_appearance(held.own).unwrap();
+        gaze(&mut held.bridge, held.instance);
+        held.bridge
+            .set_character_portrait(&NativeCharacterPortraitRequest {
+                instance: held.instance,
+                mood: NativeCharacterMood::Happy,
+                expression: NativeCharacterExpression::default(),
+                speech_level: 0.0,
+                auto_blink: false,
+            })
+            .expect("a portrait starts");
+        assert_eq!(held.settle().len(), 1, "its pose");
     }
 
     instance_value_tests! {

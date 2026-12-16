@@ -15,7 +15,7 @@ pub(crate) use animation_pose::RagdollSource;
 #[cfg(test)]
 pub(crate) use animation_pose::{
     character_for_test, cuts_for_test, end_call_posed, place_character_for_test,
-    ragdoll_layer_for_test,
+    ragdoll_layer_for_test, release_appearance_for_test,
 };
 #[cfg(test)]
 pub(crate) use characters::tests::{characters_content_for_test, portrait_for_test};
@@ -8267,12 +8267,8 @@ impl RuntimeAppearanceBridge {
             ));
         }
         let clip_missing = command_clip(&command).is_some_and(|clip| {
-            !instance_mesh(
-                &state.animated_appearances,
-                &state.render_resources,
-                instance.appearance,
-            )
-            .is_some_and(|mesh| mesh_clip_ids(mesh).any(|candidate| candidate == clip))
+            !instance_mesh(&state.render_resources, instance)
+                .is_some_and(|mesh| mesh_clip_ids(mesh).any(|candidate| candidate == clip))
         });
         if clip_missing {
             return Err(CsharpEngineServicesError::new(
@@ -8280,8 +8276,8 @@ impl RuntimeAppearanceBridge {
                 "playback references a clip absent from the admitted animated GLB",
             ));
         }
-        let target = instance_target(&state.projector, instance);
-        let plays = target.is_some() && instance.last_playback_target == target;
+        let node = state.projector.object_handle(instance.object_id);
+        let plays = node.is_some() && instance.last_playback_target == node;
         instance.command_playback(&command, now, plays);
         instance.pending_playback = true;
         self.flush_direct_playback(request.instance.value, Some(command))?;
@@ -8294,8 +8290,10 @@ impl RuntimeAppearanceBridge {
     }
 
     /// Tells an instance's node what it plays: `command` itself when the
-    /// node plays the instance's playback already, or else all of it. It
-    /// waits for the object to show the instance's appearance.
+    /// node plays the instance's playback already, or else all of it, which
+    /// waits for the object to show the instance's appearance. A node that
+    /// has shown another since the last call settled plays it still, and is
+    /// stopped as this one settles if it shows the other then.
     fn flush_direct_playback(
         &mut self,
         instance_handle: u64,
@@ -8313,13 +8311,15 @@ impl RuntimeAppearanceBridge {
                     "animation instance is not live",
                 )
             })?;
-        let Some(handle) = instance_target(&state.projector, instance) else {
+        let Some(handle) = state.projector.object_handle(instance.object_id) else {
             return Ok(());
         };
         let playback = if instance.last_playback_target == Some(handle) {
             command
-        } else {
+        } else if instance_target(&state.projector, instance).is_some() {
             instance.begin_playback(now)
+        } else {
+            None
         };
         let Some(playback) = playback else {
             return Ok(());
@@ -8512,11 +8512,7 @@ impl RuntimeAppearanceBridge {
             .map_err(|error| {
                 CsharpEngineServicesError::new("CSHARP_ANIMATION_CONTROLLER", error.to_string())
             })?;
-        let mesh = instance_mesh(
-            &staged.state.animated_appearances,
-            &staged.state.render_resources,
-            instance.appearance,
-        );
+        let mesh = instance_mesh(&staged.state.render_resources, instance);
         let index = |values: &[String], value: &str| {
             values
                 .iter()
@@ -9009,15 +9005,13 @@ fn animated_mesh_asset(
     })
 }
 
-/// The animated mesh an instance plays, through the appearance that holds it.
+/// The animated mesh an instance plays. Its appearance holds it, released
+/// or not, for as long as an object shows it.
 fn instance_mesh<'a>(
-    animated_appearances: &BTreeMap<u64, u64>,
     resources: &'a RenderResourceRegistry,
-    appearance: u64,
+    instance: &AnimationInstance,
 ) -> Option<&'a AnimatedMeshAsset> {
-    resources
-        .get(*animated_appearances.get(&appearance)?)?
-        .animated_mesh()
+    resources.get(instance.resource)?.animated_mesh()
 }
 
 /// Every clip an animated mesh plays: its own, then its clip packs'.

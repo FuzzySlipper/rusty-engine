@@ -289,6 +289,7 @@ mod tests {
     use super::*;
     use crate::appearance::{
         character_for_test, cuts_for_test, end_call_posed, place_character_for_test,
+        release_appearance_for_test,
     };
 
     const BODY_GLB: &[u8] =
@@ -451,7 +452,17 @@ mod tests {
         assert_eq!(cuts_for_test(&appearance, instance).unwrap().len(), 1);
         assert!(dynamics.read_severed_part(arm).is_err());
 
-        // Destroying the instance releases the other part's body.
+        // Its appearance released while its object shows it, the instance
+        // has its rig still: a joint under a cut one is cut off with it.
+        dynamics.create_severed_part(request("LeftArm")).unwrap();
+        release_appearance_for_test(&mut appearance, instance);
+        let under = dynamics
+            .create_severed_part(request("LeftForeArm"))
+            .unwrap_err();
+        assert_eq!(under.code(), "CSHARP_SEVERED_PART");
+        assert_eq!(bodies(&dynamics), 2);
+
+        // Destroying the instance releases its parts' bodies.
         let mut receipt = crate::operation_diagnostics::empty_receipt();
         let status = unsafe {
             crate::appearance::destroy_animation_instance(

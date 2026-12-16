@@ -2075,11 +2075,7 @@ impl RuntimeAppearanceBridge {
         let fresh = match &instance.portrait {
             Some(_) => None,
             None => {
-                let resource = state
-                    .animated_appearances
-                    .get(&instance.appearance)
-                    .copied()
-                    .unwrap_or_default();
+                let resource = instance.resource;
                 let model = self.pose_model(resource)?;
                 let targets = model.morph_targets();
                 let places =
@@ -2185,9 +2181,8 @@ impl RuntimeAppearanceBridge {
                 )
             })?;
         let has_eyes = state
-            .animated_appearances
-            .get(&instance.appearance)
-            .and_then(|resource| state.character_bodies.get(resource))
+            .character_bodies
+            .get(&instance.resource)
             .is_some_and(|kept| kept.eyes.is_some());
         if !has_eyes {
             return Err(character_error(
