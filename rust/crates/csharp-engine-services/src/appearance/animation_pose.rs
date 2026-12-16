@@ -2639,6 +2639,10 @@ mod tests {
             for (after, away, offset, paused) in [
                 (&[Pause][..], &[][..], 0.3, true),
                 (&[Pause, Resume], &[], 0.3, false),
+                // A resume of a running clip, or a pause of a held one,
+                // changes nothing.
+                (&[Resume], &[], 0.0, false),
+                (&[Pause, Pause], &[], 0.3, true),
                 // Nothing runs while the object shows something else.
                 (&[], &[Pause], 0.0, true),
                 (&[], &[Play, Pause], 0.0, true),
@@ -2739,6 +2743,25 @@ mod tests {
             let first = held.joints();
             assert_eq!(held.joints() != first, moves, "{case}");
         }
+    }
+
+    /// A resume given in the call the object leaves a running clip's
+    /// appearance does not change where the clip starts when it returns.
+    #[test]
+    fn a_resume_of_a_running_clip_keeps_its_start() {
+        use NativeAnimationPlaybackKind::{Play, Resume};
+        let play: SetValue = |bridge, instance| play_idle(bridge, instance, Play);
+        let mut held = HeldValue::new(rigged, play, &stopped());
+        held.begin();
+        held.settle();
+        held.begin();
+        let other = held.other();
+        held.show(other);
+        play_idle(&mut held.bridge, held.instance, Resume);
+        held.settle();
+        held.begin();
+        held.show(held.own);
+        assert_eq!(held.settle(), [held.value.clone()]);
     }
 
     /// An appearance released while its object shows it leaves its instance

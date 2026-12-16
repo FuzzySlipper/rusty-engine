@@ -1900,20 +1900,26 @@ impl AnimationInstance {
     /// Takes a playback command given at `now`. A pause or resume says
     /// nothing to a node that plays nothing, so what it leaves playing is
     /// held instead: the clip, how far in it is, and whether it is paused.
-    /// While its node does not play it (`plays`), it has not begun.
+    /// One that changes nothing, as a resume of a running clip, leaves what
+    /// was held. While its node does not play it (`plays`), it has not begun.
     fn command_playback(&mut self, command: &AnimatedMeshPlaybackCommand, now: f64, plays: bool) {
         if !plays {
             self.begin_playback(now);
         }
+        let before = self.playback_timeline.clone();
         // Refused only for a time that is not finite, which the Engine's is.
         let _ = self.playback_timeline.apply_command(command, now);
-        let left = match command {
+        let holds = match command {
             AnimatedMeshPlaybackCommand::Pause | AnimatedMeshPlaybackCommand::Resume => {
-                self.playback_timeline.snapshot_command(now).ok().flatten()
+                if self.playback_timeline == before {
+                    self.direct_playback.take()
+                } else {
+                    self.playback_timeline.snapshot_command(now).ok().flatten()
+                }
             }
             _ => None,
         };
-        self.direct_playback = Some(left.unwrap_or_else(|| command.clone()));
+        self.direct_playback = Some(holds.unwrap_or_else(|| command.clone()));
     }
 
     /// Starts what it plays at `now`, on a node that plays nothing yet, and
