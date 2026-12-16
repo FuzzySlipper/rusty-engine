@@ -213,7 +213,11 @@ fn measure_splats(
             .filter(|primitive| !is_core_primitive(primitive))
         {
             if is_base_mesh_primitive(&primitive) {
-                let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
+                // The renderer leaves out one without vertices.
+                let Some(positions) = primitive
+                    .get(&gltf::Semantic::Positions)
+                    .filter(|positions| positions.count() > 0)
+                else {
                     continue;
                 };
                 let Some(positions) = floats::<3>(positions, data, checks)? else {
@@ -348,8 +352,9 @@ fn check_finite<'a, 's>(
     Ok(())
 }
 
-/// Whether an accessor's floats are all finite; one of integers, or of a
-/// shape the renderer reads no floats of, has none that are not.
+/// Whether an accessor's floats are all finite; one of integers, of a shape
+/// the renderer reads no floats of, or that [`opens`] refuses has none that
+/// are not.
 fn is_finite<'a, 's>(
     accessor: gltf::Accessor<'a>,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
@@ -361,7 +366,7 @@ fn is_finite<'a, 's>(
     {
         values.is_none_or(|values| values.flatten().all(f32::is_finite))
     }
-    if accessor.data_type() != DataType::F32 {
+    if accessor.data_type() != DataType::F32 || !opens(&accessor) {
         return true;
     }
     match accessor.dimensions() {
@@ -372,6 +377,25 @@ fn is_finite<'a, 's>(
             .is_none_or(|matrices| matrices.flatten().flatten().all(f32::is_finite)),
         _ => true,
     }
+}
+
+/// Whether the gltf crate reads an accessor without a panic: it does not
+/// take one of no values, a sparse one that replaces none, or a view whose
+/// stride is shorter than its element.
+fn opens(accessor: &gltf::Accessor<'_>) -> bool {
+    let strides = |view: gltf::buffer::View<'_>, element: usize| {
+        view.stride().is_none_or(|stride| stride >= element)
+    };
+    accessor.count() > 0
+        && accessor
+            .view()
+            .is_none_or(|view| strides(view, accessor.size()))
+        && accessor.sparse().is_none_or(|sparse| {
+            let indices = sparse.indices();
+            sparse.count() > 0
+                && strides(indices.view(), indices.index_type().size())
+                && strides(sparse.values().view(), accessor.size())
+        })
 }
 
 /// Check a triangle primitive the renderer keeps and reads by vertex: a
@@ -1506,6 +1530,89 @@ mod tests {
             "count": count, "type": kind, "min": vec![0.5; width], "max": vec![0.5; width]}),
         );
         accessors.len() - 1
+    }
+
+    /// A stream the gltf crate cannot read is not looked at for its values,
+    /// so it stops neither a tool nor a running product here: one of no
+    /// values, a sparse one that replaces none and a stride shorter than its
+    /// element.
+    #[test]
+    fn a_stream_without_values_to_read_is_not_looked_at_for_finite_ones() {
+        let add = |document: &mut serde_json::Value, extras: serde_json::Value| {
+            let none = spare_stream(document, 0, "VEC3");
+            let primitives = document["meshes"][0]["primitives"].as_array_mut().unwrap();
+            primitives.push(serde_json::json!(
+                {"mode": 4, "attributes": {"POSITION": none}, "extras": extras}
+            ));
+        };
+        // The Gaussians' normals over the spare bytes, and their view.
+        let normals = |document: &mut serde_json::Value| {
+            let stream = spare_stream(document, 2, "VEC3");
+            document["meshes"][0]["primitives"][0]["attributes"]["_NORMAL"] =
+                serde_json::json!(stream);
+            let view = document["accessors"][stream]["bufferView"].as_u64();
+            (stream, view.unwrap() as usize)
+        };
+        let sparse = |document: &mut serde_json::Value, count: usize| {
+            let (stream, view) = normals(document);
+            document["accessors"][stream]["sparse"] = serde_json::json!({
+                "count": count,
+                "indices": {"bufferView": view, "componentType": 5121},
+                "values": {"bufferView": view},
+            });
+            view
+        };
+        let cases = [
+            (
+                "an empty core",
+                glb(|_| {}, |d| add(d, serde_json::json!({"splatCore": true}))),
+            ),
+            (
+                "an empty base mesh",
+                glb(
+                    |_| {},
+                    |d| add(d, serde_json::json!({"splatBaseMesh": true})),
+                ),
+            ),
+            (
+                "a sparse stream that replaces none",
+                glb(
+                    |_| {},
+                    |d| {
+                        sparse(d, 0);
+                    },
+                ),
+            ),
+            (
+                "a short stride",
+                glb(
+                    |_| {},
+                    |d| {
+                        let (_, view) = normals(d);
+                        d["bufferViews"][view]["byteStride"] = serde_json::json!(4);
+                    },
+                ),
+            ),
+            (
+                "a short stride in a sparse stream",
+                glb(
+                    |_| {},
+                    |d| {
+                        let view = sparse(d, 1);
+                        d["bufferViews"][view]["byteStride"] = serde_json::json!(4);
+                    },
+                ),
+            ),
+        ];
+        for (case, bytes) in cases {
+            for outcome in [import(&bytes), import_trusted(&bytes)] {
+                assert!(
+                    outcome.assets.is_some(),
+                    "{case}: {:?}",
+                    outcome.diagnostics
+                );
+            }
+        }
     }
 
     /// A tool reads every float stream the renderer reads of a splat GLB,
