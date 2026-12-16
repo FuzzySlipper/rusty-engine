@@ -825,8 +825,8 @@ impl RuntimeAppearanceBridge {
 }
 
 /// Send each instance's pose, its splat group tints and colour set and its
-/// product shader value to its current target when one changed. Runs as the call settles, after every other
-/// write of the call. Portraits play on by the call's host seconds, so they
+/// product shader value to its current target when one changed. Runs as the
+/// call settles, after every other write of the call. Portraits play on by the call's host seconds, so they
 /// keep moving while gameplay time is held.
 pub(super) fn settle_poses(
     staged: &mut RuntimeAppearanceCall,
@@ -861,8 +861,13 @@ pub(super) fn settle_poses(
                 .expect("listed above")
                 .splat_groups_sent = Some((target, tints));
         }
+        // The set numbers the instance's own appearance's colours: a node
+        // that shows another appearance draws its base.
         let instance = &state.animation_instances[&handle];
-        let set = instance.splat_color_set;
+        let set = match instance_target(&state.projector, &state.appearances, instance) {
+            Some(_) => instance.splat_color_set,
+            None => 0,
+        };
         let set_changed = match instance.splat_color_set_sent {
             Some((sent, value)) if sent == target => value != set,
             _ => set != 0,
@@ -2353,6 +2358,74 @@ mod tests {
         let call = bridge.take_staged_call();
         assert_eq!(sent(&call), [0]);
         settle_call_posed(&mut bridge, call, &mut world, 0.0);
+    }
+
+    /// The colour set is the instance's appearance's: it does not follow the
+    /// object onto a cube, leaves a node another appearance of the same mesh
+    /// keeps, and is sent again when the instance's appearance returns.
+    #[test]
+    fn a_splat_color_set_leaves_an_object_that_shows_another_appearance() {
+        let mut content_resources = BTreeMap::new();
+        content_resources.insert(
+            "body.glb".to_owned(),
+            crate::ContentBytes::from(CHARACTER_GLB),
+        );
+        let mut bridge =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut world = render_presentation::PresentationWorld::default();
+        bridge.begin_call();
+        let (instance, _) = character_for_test(&mut bridge);
+        bridge
+            .set_splat_color_set(&NativeSplatColorSetRequest { instance, set: 1 })
+            .unwrap();
+        let state = &*bridge.staged_ref().unwrap().state;
+        let own = NativeAppearanceHandle {
+            value: state.animation_instances[&instance.value].appearance,
+        };
+        let resource = NativeRenderResourceHandle {
+            value: state.animated_appearances[&own.value],
+        };
+        let cube = bridge
+            .create_primitive(super::super::tests::primitive_request())
+            .unwrap();
+        let other = bridge
+            .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest { resource })
+            .unwrap();
+        let mut settle = |bridge: &mut RuntimeAppearanceBridge, sends: &[u32]| {
+            let call = bridge.take_staged_call();
+            let sent: Vec<u32> = call
+                .render_ops()
+                .into_iter()
+                .filter_map(|op| match op {
+                    RenderDiff::SetSplatColorSet { set, .. } => Some(set),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent, sends);
+            settle_call_posed(bridge, call, &mut world, 0.0);
+        };
+        settle(&mut bridge, &[1]);
+        for (shown, sends) in [
+            (cube, &[][..]),
+            (own, &[1]),
+            (other, &[0]),
+            (other, &[]),
+            (own, &[1]),
+        ] {
+            bridge.begin_call();
+            let fact = super::super::tests::appearance_fact(shown);
+            unsafe { bridge.stage_snapshot(&fact, 1) }.expect("snapshot");
+            settle(&mut bridge, sends);
+        }
+        // Destroyed while its object shows another appearance, it has
+        // nothing left to clear.
+        bridge.begin_call();
+        let fact = super::super::tests::appearance_fact(cube);
+        unsafe { bridge.stage_snapshot(&fact, 1) }.expect("snapshot");
+        settle(&mut bridge, &[]);
+        bridge.begin_call();
+        bridge.destroy_animation_instance(instance).unwrap();
+        settle(&mut bridge, &[]);
     }
 
     /// An instance's product shader value is held on it, sent as the call

@@ -710,6 +710,9 @@ impl Renderer {
                 ) else {
                     continue;
                 };
+                repairs.extend(set.color_set_refusal().map(|refusal| {
+                    format!("{label} splats {mesh_index}/{primitive_index}: {refusal}")
+                }));
                 uploaded_splats
                     .entry(mesh_index)
                     .or_insert_with(Vec::new)

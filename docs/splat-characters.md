@@ -418,7 +418,9 @@ engine.Animation.SetSplatColorSet(new(rival, 2));
   change included. Centres, shapes, skin, normals and `_GROUP` are the
   asset's, whichever set is drawn.
 - **Per instance.** Set 0, the default, is `_COLOR` and `_ALBEDO`. The choice
-  holds until changed, and is sent to the renderer only when it changes.
+  holds until changed, and is sent to the renderer only when it changes. It
+  is for the instance's own appearance: its object draws no set while it
+  shows another, and the chosen one again when the appearance returns.
 - **Lit**, a set draws its `_ALBEDO_n`, and the material in its alpha byte.
   A set without one is lit from its `_COLOR_n`, with the base `_ALBEDO`'s
   material. That colour already holds its baked shading, so the figure is
@@ -436,6 +438,11 @@ engine.Animation.SetSplatColorSet(new(rival, 2));
   admission, which draws the base colours for that set: a stream of another
   length or type, a gap in the numbers, an `_ALBEDO_n` without its
   `_COLOR_n`.
+- **Past the device's room.** A primitive's sets share one storage binding
+  with 16 bytes a Gaussian of its other streams. Sets that would exceed
+  what the device binds are left out: they draw the base colours, and the
+  renderer reports how many as the asset is defined. At 128 MiB, WebGPU's
+  default limit, a 48,000-Gaussian figure has room for 347.
 - **Cost.** 8 bytes a Gaussian for each set, on the GPU while the asset is:
   255 KB for a 31,928-Gaussian figure. An instance adds nothing. Sets no
   instance draws take no frame time. 32 unlit figures of 48,000 Gaussians

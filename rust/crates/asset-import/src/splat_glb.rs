@@ -597,6 +597,19 @@ fn color_set_number(name: &str) -> Option<u32> {
         .ok()
 }
 
+/// Whether a colour set's stream is encoded as the renderer reads one
+/// (`render-wgpu` `glb.rs` `is_color_stream`, which draws the base colours
+/// for a set with another).
+fn is_color_stream(accessor: &gltf::Accessor<'_>) -> bool {
+    use gltf::accessor::{DataType, Dimensions};
+    accessor.dimensions() == Dimensions::Vec4
+        && match accessor.data_type() {
+            DataType::F32 => true,
+            DataType::U8 | DataType::U16 => accessor.normalized(),
+            _ => false,
+        }
+}
+
 /// How many colour sets a GLB's Gaussians carry past their base colours:
 /// `_COLOR_1` and on, while there is a next, the most any primitive has.
 pub(crate) fn color_sets(document: &gltf::Document) -> u32 {
@@ -659,13 +672,11 @@ fn check_color_sets(
                 ),
                 "write one value of each attribute per Gaussian",
             ))?;
-        } else if accessor.dimensions() != gltf::accessor::Dimensions::Vec4
-            || !(accessor.data_type() == gltf::accessor::DataType::F32 || accessor.normalized())
-        {
+        } else if !is_color_stream(&accessor) {
             checks.perceived(ImportDiagnostic::error(
                 ImportCode::MalformedSource,
                 locus,
-                format!("_{name} is four floats or normalized integers per Gaussian"),
+                format!("_{name} is a VEC4 of floats or normalized unsigned bytes or shorts per Gaussian"),
                 "write each colour set's streams encoded as _COLOR and _ALBEDO",
             ))?;
         }
@@ -1038,6 +1049,17 @@ mod tests {
                         "normalized": true, "count": 1, "type": "VEC4"}));
                     accessors.push(serde_json::json!({"bufferView": 2, "componentType": 5126,
                         "count": 2, "type": "VEC3"}));
+                    // Four values a Gaussian that are not a colour's: a
+                    // matrix, and types the renderer does not read.
+                    for (component, normalized, shape) in [
+                        (5126, false, "MAT2"),
+                        (5125, true, "VEC4"),
+                        (5120, true, "VEC4"),
+                    ] {
+                        accessors.push(serde_json::json!({"bufferView": 1,
+                            "componentType": component, "normalized": normalized,
+                            "count": 2, "type": shape}));
+                    }
                 },
             )
         };
@@ -1070,6 +1092,21 @@ mod tests {
             (
                 [("_COLOR_1", 3), ("_ALBEDO_1", 5)],
                 "_ALBEDO_1",
+                ImportCode::MalformedSource,
+            ),
+            (
+                [("_COLOR_1", 6), ("_COLOR_2", 3)],
+                "_COLOR_1",
+                ImportCode::MalformedSource,
+            ),
+            (
+                [("_COLOR_1", 7), ("_COLOR_2", 3)],
+                "_COLOR_1",
+                ImportCode::MalformedSource,
+            ),
+            (
+                [("_COLOR_1", 8), ("_COLOR_2", 3)],
+                "_COLOR_1",
                 ImportCode::MalformedSource,
             ),
         ] {

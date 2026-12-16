@@ -177,6 +177,8 @@ pub(crate) struct SplatSet {
     /// Its colour sets past the base, from set 1: where each starts in its
     /// streams, or `None` for one it draws its base colours for.
     color_sets: Vec<Option<ColorSet>>,
+    /// How many of those this device's storage bindings had no room for.
+    unfit_color_sets: u32,
     /// Cards rather than Gaussians: the atlas their run draws with.
     pub cards: Option<CardAtlas>,
     group: wgpu::BindGroup,
@@ -202,6 +204,18 @@ pub(crate) struct CardAtlas {
 }
 
 impl SplatSet {
+    /// The colour sets this device has no room for, which draw the base
+    /// colours, as the asset's definition reports them.
+    pub fn color_set_refusal(&self) -> Option<String> {
+        (self.unfit_color_sets > 0).then(|| {
+            format!(
+                "{} of {} colour sets exceed the device's storage binding and draw the base colours",
+                self.unfit_color_sets,
+                self.color_sets.len()
+            )
+        })
+    }
+
     /// What an instance drawing colour set `set` reads: the base colours
     /// (`first` 0) for set 0 and for a set it does not have.
     fn color_set(&self, set: u32) -> ColorSet {
@@ -1173,7 +1187,8 @@ impl Splats {
             skin.as_ref().map(|(words, _)| words.as_slice()),
             &surface_words(splats),
         );
-        let color_sets = push_color_sets(&mut stream, splats);
+        let (color_sets, unfit_color_sets) =
+            push_color_sets(&mut stream, splats, gpu.storage_binding_bytes());
         let streams = storage(&stream, STREAM_BYTES as usize);
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
@@ -1202,6 +1217,7 @@ impl Splats {
             // A card set's albedo is its atlas's.
             albedo: splats.albedos.is_some() || cards.as_ref().is_some_and(|atlas| atlas.albedo),
             color_sets,
+            unfit_color_sets,
             cards,
             group,
         })
@@ -3984,14 +4000,26 @@ fn stream_words(skin: Option<&[u32]>, surface: &[u32]) -> Vec<u32> {
 /// words a Gaussian (`splat_common.wgsl` `color_set`): its colour and
 /// opacity, then its albedo, the material its alpha byte holds in the top
 /// byte. Where only the base has an albedo, the set's colour is lit in its
-/// place, with the base's material.
-fn push_color_sets(stream: &mut Vec<u32>, splats: &GlbSplats) -> Vec<Option<ColorSet>> {
+/// place, with the base's material. A set that would take the streams past
+/// `limit` bytes, all one binding holds, is left out; returns the sets and
+/// how many were.
+fn push_color_sets(
+    stream: &mut Vec<u32>,
+    splats: &GlbSplats,
+    limit: u64,
+) -> (Vec<Option<ColorSet>>, u32) {
+    let mut unfit = 0;
     let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     let sets = splats
         .color_sets
         .iter()
         .map(|set| {
             let set = set.as_ref()?;
+            let words = (stream.len() + 2 * set.colors.len()).next_multiple_of(4);
+            if words as u64 * 4 > limit {
+                unfit += 1;
+                return None;
+            }
             let first = (stream.len() / 2) as u32;
             for (index, color) in set.colors.iter().enumerate() {
                 let albedo = match (&set.albedos, &splats.albedos) {
@@ -4009,7 +4037,7 @@ fn push_color_sets(stream: &mut Vec<u32>, splats: &GlbSplats) -> Vec<Option<Colo
         .collect();
     // The streams are rows of four words.
     stream.resize(stream.len().next_multiple_of(4), 0);
-    sets
+    (sets, unfit)
 }
 
 /// Each Gaussian's surface words (`splat_common.wgsl` `surface_of`): its
@@ -4427,7 +4455,8 @@ mod tests {
         };
         splats.color_sets = vec![set(1), None, set(3)];
         let mut words = base.clone();
-        let sets = push_color_sets(&mut words, &splats);
+        let (sets, unfit) = push_color_sets(&mut words, &splats, u64::MAX);
+        assert_eq!(unfit, 0);
         assert_eq!(words[..base.len()], base);
         assert_eq!((words.len() - base.len()) * 4, 2 * 8 * 1001);
         assert_eq!(
@@ -4441,7 +4470,8 @@ mod tests {
         // base's material.
         splats.albedos = Some(vec![[1.0, 0.0, 0.0, 0.2]; 1001]);
         let mut words = base.clone();
-        let sets = push_color_sets(&mut words, &splats);
+        let (sets, unfit) = push_color_sets(&mut words, &splats, u64::MAX);
+        assert_eq!(unfit, 0);
         assert!(sets[2].is_some_and(|set| set.albedo));
         assert_eq!(words[3003 * 2 + 1], 0x3303_0303);
     }

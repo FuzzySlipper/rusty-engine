@@ -145,11 +145,7 @@ pub struct ColorSet {
 /// `source`, a GLB written here, with `sets` as colour sets 1 and on of its
 /// first mesh's first primitive.
 pub fn with_color_sets(source: &[u8], sets: &[ColorSet]) -> Vec<u8> {
-    let length = |at: usize| u32::from_le_bytes(source[at..at + 4].try_into().unwrap()) as usize;
-    let json_end = 20 + length(12);
-    let mut document: serde_json::Value =
-        serde_json::from_slice(&source[20..json_end]).expect("the document parses");
-    let mut bin = source[json_end + 8..].to_vec();
+    let (mut document, mut bin) = parts(source);
     for (index, set) in sets.iter().enumerate() {
         let streams = [
             ("_COLOR", Some(&set.colors)),
@@ -172,6 +168,13 @@ pub fn with_color_sets(source: &[u8], sets: &[ColorSet]) -> Vec<u8> {
     }
     document["buffers"][0]["byteLength"] = json!(bin.len());
     glb(&document, &bin)
+}
+
+/// The document and BIN chunk of a GLB written here.
+pub fn parts(source: &[u8]) -> (serde_json::Value, Vec<u8>) {
+    let length = u32::from_le_bytes(source[12..16].try_into().unwrap()) as usize;
+    let document = serde_json::from_slice(&source[20..20 + length]).expect("the document parses");
+    (document, source[28 + length..].to_vec())
 }
 
 /// A binary glTF of `document` and its BIN chunk.

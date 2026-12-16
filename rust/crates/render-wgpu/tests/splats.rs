@@ -10,8 +10,8 @@ use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::splat_glb::{
-    cards_glb, splat_glb, splat_glb_with_base, splat_glb_with_core, splat_glb_with_unlit_base,
-    with_color_sets, Card, ColorSet, Core, Gaussian,
+    cards_glb, glb, parts, splat_glb, splat_glb_with_base, splat_glb_with_core,
+    splat_glb_with_unlit_base, with_color_sets, Card, ColorSet, Core, Gaussian,
 };
 use support::*;
 
@@ -647,6 +647,48 @@ fn instances_of_one_figure_each_draw_their_own_colour_set() {
     ]);
     let (_, rgba) = harness.render(&front());
     assert!(rgba == base, "an absent set draws the base");
+}
+
+/// A set whose stream is four values but not a colour's (a matrix, signed or
+/// 32-bit integers), which a running product is warned of as it opens it,
+/// draws the base colours; the sets beside it draw.
+#[test]
+fn a_colour_set_of_another_type_draws_the_base() {
+    for (component, normalized, shape) in [
+        (5126, false, "MAT2"),
+        (5125, true, "VEC4"),
+        (5120, true, "VEC4"),
+    ] {
+        let mut harness = Harness::new(RendererOptions::default());
+        let asset = admit(&mut harness, "painted", painted());
+        let (mut document, bin) = parts(&painted());
+        let attributes = &document["meshes"][0]["primitives"][0]["attributes"];
+        let rotations = attributes["_ROTATION"].as_u64().unwrap() as usize;
+        let set = attributes["_COLOR_1"].as_u64().unwrap() as usize;
+        let view = document["accessors"][rotations]["bufferView"].clone();
+        document["accessors"][set] = serde_json::json!({"bufferView": view, "count": 2,
+            "componentType": component, "normalized": normalized, "type": shape});
+        let hash = asset.identity.clone().expect("identity");
+        harness.resources.insert(
+            &format!(
+                "animated-mesh-resource/{}",
+                hash.trim_start_matches("sha256:")
+            ),
+            glb(&document, &bin),
+        );
+        harness.apply(vec![
+            RenderDiff::DefineAnimatedMesh {
+                asset: asset.clone(),
+            },
+            splat_instance(1, &asset, [0.0, 0.0, -3.0]),
+        ]);
+        let (_, base) = harness.render(&front());
+        assert_near(at(&base, ahead(-0.4, 0.0, -3.0)), [200, 40, 40], 3);
+        harness.apply(vec![color_set(1, 1)]);
+        assert!(harness.render(&front()).1 == base, "{component} {shape}");
+        harness.apply(vec![color_set(1, 2)]);
+        assert!(harness.render(&front()).1 != base, "set 2 draws");
+    }
 }
 
 /// Figures on a pixel grid that share a page each draw their own set, as

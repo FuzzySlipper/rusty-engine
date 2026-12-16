@@ -737,7 +737,10 @@ fn decode_splats<'a, 's>(
                     .map(|color| (set, color))
             })
             .map(|(set, color)| {
-                let stream = |accessor| {
+                let stream = |accessor: gltf::Accessor<'a>| {
+                    if !is_color_stream(&accessor) {
+                        return None;
+                    }
                     let values = floats::<4>(accessor, data.clone()).ok()?;
                     let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
                     (values.len() == centres.len())
@@ -884,6 +887,19 @@ fn card_extras(primitive: &gltf::Primitive<'_>) -> Option<(u32, usize, Option<us
             .get("albedoTexture")
             .and_then(|albedo| usize::try_from(albedo.as_u64()?).ok()),
     ))
+}
+
+/// Whether a colour set's stream is encoded as one: a VEC4 of floats or
+/// normalized unsigned bytes or shorts. Import reports a set with another
+/// (`asset-import` `splat_glb.rs` `is_color_stream`).
+fn is_color_stream(accessor: &gltf::Accessor<'_>) -> bool {
+    use gltf::accessor::{DataType, Dimensions};
+    accessor.dimensions() == Dimensions::Vec4
+        && match accessor.data_type() {
+            DataType::F32 => true,
+            DataType::U8 | DataType::U16 => accessor.normalized(),
+            _ => false,
+        }
 }
 
 /// An accessor of `N` components as floats: f32 as it is, normalized
