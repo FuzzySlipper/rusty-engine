@@ -448,6 +448,7 @@ impl CsharpRenderResource {
             material_slots: Vec::new(),
             bounds,
             deferred: false,
+            splat_color_sets: 0,
         };
         Self {
             kind: CsharpRenderResourceKind::AnimatedMesh,

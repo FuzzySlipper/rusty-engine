@@ -1376,6 +1376,10 @@ pub struct AnimatedMeshAsset {
     /// draw once it is ready (`render_wgpu`'s deferred preparation).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
+    /// The colour sets its Gaussians carry beside their base colours
+    /// (`_COLOR_1` up to this number).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub splat_color_sets: u32,
 }
 
 impl AnimatedMeshAsset {
@@ -1523,6 +1527,11 @@ pub struct AnimatedMeshInstanceDescriptor {
     /// `SPLAT_GROUP_TINTS_MAX`, each a different group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub splat_groups: Vec<SplatGroupTint>,
+    /// The colour set its Gaussians draw: 0 their own `_COLOR` and
+    /// `_ALBEDO`, n the asset's `_COLOR_n` and `_ALBEDO_n`, and the base set
+    /// where the asset has none of that number.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub splat_color_set: u32,
     /// A product shader's value for this instance alone
     /// (`Surface.instance_parameter`), zero until set.
     #[serde(default, skip_serializing_if = "is_zero_vec4")]

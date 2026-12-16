@@ -107,6 +107,10 @@ pub struct GlbSplats {
     pub albedos: Option<Vec<[f32; 4]>>,
     /// `_GROUP`, when the asset has one: each Gaussian's group, 0 for none.
     pub groups: Option<Vec<u8>>,
+    /// `_COLOR_1`/`_ALBEDO_1` and on, while there is a next: the colours an
+    /// instance may draw instead of `colors` and `albedos`. `None` for a set
+    /// that cannot be read, which draws the base colours.
+    pub color_sets: Vec<Option<GlbColorSet>>,
     pub joints: Option<Vec<[u16; 4]>>,
     /// Normalized to sum 1 (a zero sum becomes `(1, 0, 0, 0)`).
     pub weights: Option<Vec<[f32; 4]>>,
@@ -114,6 +118,15 @@ pub struct GlbSplats {
     /// A card's `_SCALE` is its half-extents in x and y (z 0), and it has
     /// no `_COLOR` (`colors` is empty).
     pub cards: Option<GlbCards>,
+}
+
+/// One more colour set of a splat primitive, as the bytes the renderer
+/// keeps, one value per Gaussian in each stream.
+pub struct GlbColorSet {
+    /// `_COLOR_n`, encoded as `_COLOR`.
+    pub colors: Vec<[u8; 4]>,
+    /// `_ALBEDO_n`, encoded as `_ALBEDO`, when the set has one.
+    pub albedos: Option<Vec<[u8; 4]>>,
 }
 
 /// A card primitive's tiles: each card's `_TILE_ORIGIN`, in tiles from
@@ -714,6 +727,32 @@ fn decode_splats<'a, 's>(
                 .ok_or_else(|| format!("glb: accessor {index} has no data"))
         })
         .transpose()?;
+    let color_sets = if cards.is_some() {
+        Vec::new()
+    } else {
+        (1u32..)
+            .map_while(|set| {
+                attribute(&format!("COLOR_{set}"))
+                    .ok()
+                    .map(|color| (set, color))
+            })
+            .map(|(set, color)| {
+                let stream = |accessor| {
+                    let values = floats::<4>(accessor, data.clone()).ok()?;
+                    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    (values.len() == centres.len())
+                        .then(|| values.into_iter().map(|value| value.map(byte)).collect())
+                };
+                Some(GlbColorSet {
+                    colors: stream(color)?,
+                    albedos: match attribute(&format!("ALBEDO_{set}")) {
+                        Ok(albedo) => Some(stream(albedo)?),
+                        Err(_) => None,
+                    },
+                })
+            })
+            .collect()
+    };
     let reader = primitive.reader(data);
     let joints: Option<Vec<[u16; 4]>> = reader
         .read_joints(0)
@@ -755,6 +794,7 @@ fn decode_splats<'a, 's>(
         normals,
         albedos,
         groups,
+        color_sets,
         joints,
         weights,
         cards,

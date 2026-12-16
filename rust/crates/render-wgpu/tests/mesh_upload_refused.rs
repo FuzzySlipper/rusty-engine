@@ -202,6 +202,7 @@ fn animated(harness: &mut Harness, name: &str, body: Vec<u8>) -> RenderDiff {
                 max: [1.0; 3],
             },
             deferred: false,
+            splat_color_sets: 0,
         },
     }
 }

@@ -161,6 +161,7 @@ fn harness(cpu_skinning: bool) -> Harness {
             instance: AnimatedMeshInstanceDescriptor {
                 splat: Default::default(),
                 splat_groups: Vec::new(),
+                splat_color_set: 0,
                 instance_parameter: [0.0; 4],
                 playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),

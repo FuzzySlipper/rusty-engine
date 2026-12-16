@@ -28,7 +28,7 @@
 // reactive mask.
 
 #import rusty::splat_layer::{layer, surface_layer, grid, srgb_to_linear, linear_to_srgb, block_sums, snapped, layer_opacity}
-#import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, moved, cull, octahedral, group_tint, keep, hidden}
+#import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, moved, cull, octahedral, group_tint, color_set, keep, hidden}
 
 // One Gaussian of a splat resource, two words of four:
 // [0] centre xyz (f32 bits), colour (r, g, b, opacity as unorm8, r lowest);
@@ -142,7 +142,16 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let gaussian = gaussians[index];
     var centre = bitcast<vec3<f32>>(gaussian.centre_color.xyz);
-    var color = unpack4x8unorm(gaussian.centre_color.w);
+    // Its display colour and opacity, then its albedo and material: its own,
+    // or those of the colour set the instance draws.
+    var paint = vec2<u32>(gaussian.centre_color.w, 0u);
+    if project.color_set.x != 0u {
+        paint = color_set(index);
+    } else if project.range.w >= 1u {
+        let surface = surface_of(index);
+        paint.y = (surface.y & 0xffffffu) | (surface.x & 0xff000000u);
+    }
+    var color = unpack4x8unorm(paint.x);
     // Distance fade over a synchronized base mesh: linear alpha scaling with
     // smoothstep fade keeps the transition perceptually smooth all the way to
     // fade_far (no step right before CPU skip), shrinks `alpha_reach` quads
@@ -187,12 +196,12 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
     // opacity.
     var material = pack4x8unorm(vec4<f32>(1.0, 1.0, 0.0, 0.0));
     if project.range.w >= 1u {
-        color = vec4<f32>(unpack4x8unorm(surface_of(index).y).rgb, color.a);
+        color = vec4<f32>(unpack4x8unorm(paint.y).rgb, color.a);
     }
     if project.range.w == 2u {
-        // The albedo's alpha byte (the normal word's top byte): occlusion in the high nibble, roughness
+        // The albedo's alpha byte: occlusion in the high nibble, roughness
         // in bits 3..1 (0.15 .. 1), metal in bit 0.
-        let byte = surface_of(index).x >> 24u;
+        let byte = paint.y >> 24u;
         material = pack4x8unorm(vec4<f32>(
             f32(byte >> 4u) / 15.0,
             0.15 + 0.85 * f32((byte >> 1u) & 7u) / 7.0,

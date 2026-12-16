@@ -11,7 +11,7 @@
 //!     [--clip-pack PATH --clip ID [--fit JOINT:K,A] [--at SECONDS] [--track SECONDS]]
 //!     [--arms ABDUCT,FOREARM] [--multiplier R,G,B] [--fog DENSITY]
 //!     [--pixel N [--palette PATH]] [--lit FLOOR] [--floor] [--caster splats|ellipsoids]
-//!     [--tint GROUP:RRGGBB:WEIGHT ...]
+//!     [--tint GROUP:RRGGBB:WEIGHT ...] [--color-set N]
 //! ```
 //!
 //! - `--occluded`: a box between the camera and the figure's legs, a wall
@@ -50,6 +50,7 @@
 //!   `GROUP` (its `_GROUP`) toward the sRGB colour `RRGGBB` at `WEIGHT`;
 //!   repeat for more groups. A figure's eyes as a group, tinted toward its
 //!   skin at 0, 0.5 and 1, are a blink.
+//! - `--color-set N`: the figure draws its colour set N (`_COLOR_N`).
 //! - `--pose-out`: write `pose.json`, every rig joint's world transform at
 //!   the capture time, for a CPU check of the skinning.
 //!
@@ -97,6 +98,7 @@ struct Arguments {
     web_views: Option<f64>,
     times: Vec<f64>,
     tints: Vec<SplatGroupTint>,
+    color_set: u32,
 }
 
 fn numbers<const N: usize>(text: &str, flag: &str) -> Result<[f32; N], String> {
@@ -215,6 +217,9 @@ fn arguments() -> Result<Arguments, String> {
                     return Err(format!("--tint {text}: {refusal}"));
                 }
                 arguments.tints.push(tint);
+            }
+            "--color-set" => {
+                arguments.color_set = value()?.parse().map_err(|_| "--color-set")?;
             }
             "--pose-out" => arguments.pose_out = true,
             "--track-joints" => {
@@ -384,6 +389,7 @@ fn main() {
                     ..SplatAppearance::default()
                 },
                 splat_groups: arguments.tints.clone(),
+                splat_color_set: arguments.color_set,
                 instance_parameter: [0.0; 4],
                 asset: asset.asset.clone(),
                 transform: Transform::IDENTITY,

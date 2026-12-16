@@ -58,6 +58,7 @@ fn animated(
         instance: AnimatedMeshInstanceDescriptor {
             splat: Default::default(),
             splat_groups: Vec::new(),
+            splat_color_set: 0,
             instance_parameter: [0.0; 4],
             playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
@@ -2038,6 +2039,7 @@ fn a_deferred_animated_mesh_draws_once_its_decode_is_taken_in() {
         RenderDiff::DefineAnimatedMesh {
             asset: AnimatedMeshAsset {
                 deferred: true,
+                splat_color_sets: 0,
                 ..body.clone()
             },
         },

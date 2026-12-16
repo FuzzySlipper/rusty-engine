@@ -584,7 +584,93 @@ fn check_splat_primitive(
             ))?;
         }
     }
+    check_color_sets(primitive, path, checks)?;
     check_groups(primitive, path, checks)
+}
+
+/// The number `n` of a `_COLOR_n` or `_ALBEDO_n` attribute, whose name is
+/// without the underscore (`COLOR_n`).
+fn color_set_number(name: &str) -> Option<u32> {
+    name.strip_prefix("COLOR_")
+        .or_else(|| name.strip_prefix("ALBEDO_"))?
+        .parse()
+        .ok()
+}
+
+/// How many colour sets a GLB's Gaussians carry past their base colours:
+/// `_COLOR_1` and on, while there is a next, the most any primitive has.
+pub(crate) fn color_sets(document: &gltf::Document) -> u32 {
+    document
+        .meshes()
+        .flat_map(|mesh| mesh.primitives().collect::<Vec<_>>())
+        .filter(|primitive| is_splat_primitive(primitive) && !is_card_primitive(primitive))
+        .map(|primitive| primitive_color_sets(&primitive))
+        .max()
+        .unwrap_or(0)
+}
+
+fn primitive_color_sets(primitive: &gltf::Primitive<'_>) -> u32 {
+    (1u32..)
+        .take_while(|set| {
+            primitive
+                .get(&gltf::Semantic::Extras(format!("COLOR_{set}")))
+                .is_some()
+        })
+        .count() as u32
+}
+
+/// Colour sets are numbered from 1 without a gap, each with a `_COLOR_n`
+/// and, if it has one, an `_ALBEDO_n`, one value per Gaussian encoded as the
+/// base's. The renderer leaves out a set it cannot read and every set past a
+/// gap: their instances draw the base colours.
+fn check_color_sets(
+    primitive: &gltf::Primitive<'_>,
+    path: &str,
+    checks: &mut ImportMode<ImportDiagnostic>,
+) -> Result<(), ImportDiagnostic> {
+    let sets = primitive_color_sets(primitive);
+    let gaussians = primitive
+        .get(&gltf::Semantic::Positions)
+        .map_or(0, |positions| positions.count());
+    for (semantic, accessor) in primitive.attributes() {
+        let gltf::Semantic::Extras(name) = &semantic else {
+            continue;
+        };
+        let Some(set) = color_set_number(name) else {
+            continue;
+        };
+        let locus = format!("{path}.attributes._{name}");
+        if set == 0 || set > sets {
+            checks.perceived(ImportDiagnostic::error(
+                ImportCode::MalformedSource,
+                locus,
+                format!("_{name} is in no colour set: sets are _COLOR_1, _COLOR_2 and on without a gap, each with its _COLOR_n"),
+                "number the colour sets from 1 without a gap and write _COLOR_n for each",
+            ))?;
+            continue;
+        }
+        if accessor.count() != gaussians {
+            checks.perceived(ImportDiagnostic::error(
+                ImportCode::AttributeLengthMismatch,
+                locus,
+                format!(
+                    "_{name} has {} values for {gaussians} Gaussians",
+                    accessor.count()
+                ),
+                "write one value of each attribute per Gaussian",
+            ))?;
+        } else if accessor.dimensions() != gltf::accessor::Dimensions::Vec4
+            || !(accessor.data_type() == gltf::accessor::DataType::F32 || accessor.normalized())
+        {
+            checks.perceived(ImportDiagnostic::error(
+                ImportCode::MalformedSource,
+                locus,
+                format!("_{name} is four floats or normalized integers per Gaussian"),
+                "write each colour set's streams encoded as _COLOR and _ALBEDO",
+            ))?;
+        }
+    }
+    Ok(())
 }
 
 /// A group is a byte the renderer reads as it is.
@@ -929,6 +1015,72 @@ mod tests {
                     .iter()
                     .any(|d| d.code == code && d.message.contains("_GROUP")),
                 "{accessor}: {:?}",
+                refused.diagnostics
+            );
+        }
+    }
+
+    /// Colour sets are counted, and a tool refuses one past a gap, without
+    /// its colour, short, or of another type; a trusted import admits it and
+    /// counts up to the gap.
+    #[test]
+    fn splat_colour_sets_are_counted_and_malformed_ones_refused() {
+        let source = |names: &[(&str, u32)]| {
+            glb(
+                |attributes| {
+                    for (name, accessor) in names {
+                        attributes[*name] = serde_json::json!(accessor);
+                    }
+                },
+                |document| {
+                    let accessors = document["accessors"].as_array_mut().unwrap();
+                    accessors.push(serde_json::json!({"bufferView": 3, "componentType": 5121,
+                        "normalized": true, "count": 1, "type": "VEC4"}));
+                    accessors.push(serde_json::json!({"bufferView": 2, "componentType": 5126,
+                        "count": 2, "type": "VEC3"}));
+                },
+            )
+        };
+        let sets = |outcome: crate::AnimatedGlbImportOutcome| {
+            let assets = outcome.assets;
+            assets
+                .unwrap_or_else(|| panic!("{:?}", outcome.diagnostics))
+                .animated_mesh
+                .splat_color_sets
+        };
+        assert_eq!(sets(import(&source(&[]))), 0);
+        let whole = [("_COLOR_1", 3), ("_ALBEDO_1", 3), ("_COLOR_2", 3)];
+        assert_eq!(sets(import(&source(&whole))), 2);
+        for (names, named, code) in [
+            (
+                [("_COLOR_1", 3), ("_COLOR_3", 3)],
+                "_COLOR_3",
+                ImportCode::MalformedSource,
+            ),
+            (
+                [("_COLOR_1", 3), ("_ALBEDO_2", 3)],
+                "_ALBEDO_2",
+                ImportCode::MalformedSource,
+            ),
+            (
+                [("_COLOR_1", 3), ("_COLOR_2", 4)],
+                "_COLOR_2",
+                ImportCode::AttributeLengthMismatch,
+            ),
+            (
+                [("_COLOR_1", 3), ("_ALBEDO_1", 5)],
+                "_ALBEDO_1",
+                ImportCode::MalformedSource,
+            ),
+        ] {
+            let refused = import(&source(&names));
+            assert!(refused.assets.is_none(), "{named}");
+            assert!(
+                refused
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == code && d.message.contains(named)),
+                "{named}: {:?}",
                 refused.diagnostics
             );
         }

@@ -160,6 +160,7 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
             max: [0.5, 2.0, 0.5],
         },
         deferred: false,
+        splat_color_sets: 0,
     };
     let playback = AnimatedMeshPlaybackCommand::Sample {
         clip: "idle".to_string(),
@@ -292,6 +293,7 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
             instance: AnimatedMeshInstanceDescriptor {
                 splat: Default::default(),
                 splat_groups: Vec::new(),
+                splat_color_set: 0,
                 instance_parameter: [0.0; 4],
                 playback_fade: None,
                 inspection: Default::default(),

@@ -45,6 +45,9 @@ struct Project {
     // tested against it, 0 when not; y its levels; zw the target pixel its
     // level 0 starts at.
     occlusion: vec4<f32>,
+    // x: where the colour set the instance draws starts in `streams`, in
+    // halves of a row (`color_set`); 0 for the set's base colours.
+    color_set: vec4<u32>,
 };
 
 // The indirect draw of a run's layer: 4 vertices per visible splat, the
@@ -70,7 +73,8 @@ const ALPHA_MIN: f32 = 1.0 / 255.0;
 @group(0) @binding(5) var<storage, read> palettes: array<vec4<f32>>;
 // Each splat's streams, in one binding so the projection keeps within a
 // stage's eight storage buffers: xy its skin, zw its surface (`skin_of`,
-// `surface_of`).
+// `surface_of`). Past every splat's row stand the asset's other colour
+// sets, two splats a row (`color_set`).
 @group(1) @binding(1) var<storage, read> streams: array<vec4<u32>>;
 // The view's depth after its opaque pass, reduced to a farthest-depth
 // pyramid (render-wgpu `occlusion.rs` `DepthPyramid`).
@@ -89,6 +93,16 @@ fn skin_of(index: u32) -> vec2<u32> {
 // its group.
 fn surface_of(index: u32) -> vec2<u32> {
     return streams[index].zw;
+}
+
+// Gaussian `index` in the colour set the instance draws, when it draws one
+// past the base (`project.color_set.x`): x its display colour and opacity,
+// as the resident record packs them; y its albedo, sRGB unorm8 rgb, and in
+// the top byte its material.
+fn color_set(index: u32) -> vec2<u32> {
+    let at = project.color_set.x + index;
+    let row = streams[at >> 1u];
+    return select(row.xy, row.zw, (at & 1u) == 1u);
 }
 
 fn rotation_matrix(q: vec4<f32>) -> mat3x3<f32> {

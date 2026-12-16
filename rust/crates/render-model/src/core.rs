@@ -2069,6 +2069,12 @@ pub enum RenderDiff {
         handle: RenderHandle,
         tints: Vec<crate::SplatGroupTint>,
     },
+    /// Chooses the colour set the instance's Gaussians draw; 0 is their
+    /// base colours.
+    SetSplatColorSet {
+        handle: RenderHandle,
+        set: u32,
+    },
     SetAnimatedMeshPlayback {
         handle: RenderHandle,
         playback: AnimatedMeshPlaybackCommand,
@@ -2222,6 +2228,7 @@ impl RenderFrameDiff {
                 | RenderDiff::SetAnimatedMeshInspection { .. }
                 | RenderDiff::SetSplatAppearance { .. }
                 | RenderDiff::SetSplatGroupTints { .. }
+                | RenderDiff::SetSplatColorSet { .. }
                 | RenderDiff::SetAnimatedMeshInstanceParameter { .. }
                 | RenderDiff::SetAnimatedMeshPlayback { .. }
                 | RenderDiff::SetAnimatedMeshPose { .. }

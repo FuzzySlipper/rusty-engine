@@ -590,6 +590,7 @@ fn import_glb(
         material_slots: Vec::new(),
         bounds,
         deferred: false,
+        splat_color_sets: crate::splat_glb::color_sets(&parsed.document),
     };
     // A trusted GLB's descriptor is not checked.
     let checked = if trusted {

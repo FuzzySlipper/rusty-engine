@@ -803,6 +803,7 @@ pub(crate) fn create_node(
             instance: AnimatedMeshInstanceDescriptor {
                 splat: splat.clone(),
                 splat_groups: Vec::new(),
+                splat_color_set: 0,
                 instance_parameter: [0.0; 4],
                 playback_fade: None,
                 inspection: inspection.clone(),

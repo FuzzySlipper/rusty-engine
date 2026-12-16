@@ -16,7 +16,7 @@
 //!     [--occlusion] [--wall] [--cpu-skinning] [--samples N]
 //!     [--pixel N] [--coverage C] [--bias METRES] [--material] [--wrap W]
 //!     [--close NEAR,FAR] [--close-bias METRES] [--spacing METRES]
-//!     [--transparency T] [--morph]
+//!     [--transparency T] [--morph] [--color-sets N]
 //! ```
 //!
 //! - `--fit JOINT:K,A`: the clip's translation of `JOINT` becomes
@@ -60,6 +60,8 @@
 //! - `--morph`: every figure's morph target weights set anew every frame,
 //!   each target's weight a sine of its own phase, for timing morph
 //!   targets in the skinning pass (`docs/skeleton-poses.md#morph-targets`).
+//! - `--color-sets N`: the figures draw the asset's colour sets 0 to N in
+//!   turn (the base set alone by default).
 //!
 //! Writes `crowd.json`: per count, each timed pass's median GPU time (over
 //! the last 120 frames; `world` spans the splats' passes, which run inside
@@ -124,6 +126,7 @@ struct Arguments {
     spacing: f64,
     transparency: f32,
     morph: bool,
+    color_sets: u32,
 }
 
 fn arguments() -> Result<Arguments, String> {
@@ -138,6 +141,7 @@ fn arguments() -> Result<Arguments, String> {
     let (mut material, mut wrap, mut close, mut close_bias) = (false, 0.0, [0.0; 2], 0.0);
     let mut spacing = SPACING;
     let mut transparency = 0.0;
+    let mut color_sets = 0;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} takes a value"));
@@ -217,6 +221,9 @@ fn arguments() -> Result<Arguments, String> {
             "--transparency" => {
                 transparency = value()?.parse().map_err(|_| "--transparency")?;
             }
+            "--color-sets" => {
+                color_sets = value()?.parse().map_err(|_| "--color-sets")?;
+            }
             "--close" => {
                 let text = value()?;
                 let (near, far) = text.split_once(',').ok_or("--close is NEAR,FAR")?;
@@ -260,6 +267,7 @@ fn arguments() -> Result<Arguments, String> {
         spacing,
         transparency,
         morph,
+        color_sets,
     })
 }
 
@@ -474,6 +482,7 @@ fn main() {
                         ..SplatAppearance::default()
                     },
                     splat_groups: Vec::new(),
+                    splat_color_set: index as u32 % (arguments.color_sets + 1),
                     instance_parameter: [0.0; 4],
                     asset: asset.asset.clone(),
                     transform: Transform {

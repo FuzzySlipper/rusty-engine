@@ -1823,6 +1823,7 @@ impl Renderer {
                 0.0,
                 false,
                 crate::splats::GroupTints::default(),
+                0,
             );
             bounds = bounds.union(&posed_splat_bounds(&asset.splat_sets[set], &draw));
         }
@@ -1874,6 +1875,10 @@ impl Renderer {
                 }
                 _ => crate::splats::GroupTints::default(),
             };
+            let color_set = match &node.kind {
+                NodeKind::AnimatedMesh(descriptor) => descriptor.splat_color_set,
+                _ => 0,
+            };
             let mut bounds = Aabb::EMPTY;
             let mut sets = Vec::with_capacity(asset.splat_nodes.len());
             for &(glb_node, set) in &asset.splat_nodes {
@@ -1889,6 +1894,7 @@ impl Renderer {
                     surface_bias,
                     material,
                     groups,
+                    color_set,
                 );
                 bounds = bounds.union(&posed_splat_bounds(splat_set, &draw));
                 sets.push(draw);
@@ -3142,6 +3148,7 @@ fn splat_draw(
     surface_bias: f32,
     material: bool,
     groups: crate::splats::GroupTints,
+    color_set: u32,
 ) -> crate::splats::SplatDraw {
     let splat_set = &asset.splat_sets[set];
     let skin = asset.model.nodes[glb_node]
@@ -3184,6 +3191,7 @@ fn splat_draw(
         surface_bias,
         material,
         groups,
+        color_set,
     }
 }
 

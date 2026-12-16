@@ -783,6 +783,11 @@ impl Renderer {
                     descriptor.splat_groups.clone_from(tints);
                 }
             }
+            RenderDiff::SetSplatColorSet { handle, set } => {
+                if let NodeKind::AnimatedMesh(descriptor) = &mut self.node_mut(*handle)?.kind {
+                    descriptor.splat_color_set = *set;
+                }
+            }
             // Written into the instance's part rows in place: no part is
             // made again and nothing regroups.
             RenderDiff::SetAnimatedMeshInstanceParameter { handle, parameter } => {
@@ -3593,6 +3598,7 @@ fn op_name(op: &RenderDiff) -> &'static str {
         RenderDiff::SetAnimatedMeshInspection { .. } => "setAnimatedMeshInspection",
         RenderDiff::SetSplatAppearance { .. } => "setSplatAppearance",
         RenderDiff::SetSplatGroupTints { .. } => "setSplatGroupTints",
+        RenderDiff::SetSplatColorSet { .. } => "setSplatColorSet",
         RenderDiff::SetAnimatedMeshInstanceParameter { .. } => "setAnimatedMeshInstanceParameter",
         RenderDiff::SetAnimatedMeshPlayback { .. } => "setAnimatedMeshPlayback",
         RenderDiff::SetAnimatedMeshPose { .. } => "setAnimatedMeshPose",

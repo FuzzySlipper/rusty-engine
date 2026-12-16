@@ -448,6 +448,7 @@ fn main() {
                     ..SplatAppearance::default()
                 },
                 splat_groups: Vec::new(),
+                splat_color_set: 0,
                 instance_parameter: [0.0; 4],
                 asset: asset.asset.clone(),
                 transform: Transform::IDENTITY,

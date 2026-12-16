@@ -751,6 +751,7 @@ mod tests {
                 max: [1.0; 3],
             },
             deferred: false,
+            splat_color_sets: 0,
         }
     }
 

@@ -1630,6 +1630,12 @@ impl PresentationWorld {
                     _ => return Err(PresentationWorldError::WrongNodeKind(*handle)),
                 }
             }
+            RenderDiff::SetSplatColorSet { handle, set } => {
+                match &mut self.node_mut(*handle)?.kind {
+                    NodeKind::AnimatedMesh(value) => value.splat_color_set = *set,
+                    _ => return Err(PresentationWorldError::WrongNodeKind(*handle)),
+                }
+            }
             RenderDiff::SetAnimatedMeshInstanceParameter { handle, parameter } => {
                 match &mut self.node_mut(*handle)?.kind {
                     NodeKind::AnimatedMesh(value) => value.instance_parameter = *parameter,
@@ -3188,6 +3194,7 @@ mod joint_attachment_tests {
                 authored_pose_translation_joint_ids: vec![],
             }),
             deferred: false,
+            splat_color_sets: 0,
         };
         let mut world = PresentationWorld::default();
         let initial = RenderFrameDiff::from_ops(vec![
@@ -3200,6 +3207,7 @@ mod joint_attachment_tests {
                 instance: AnimatedMeshInstanceDescriptor {
                     splat: Default::default(),
                     splat_groups: Vec::new(),
+                    splat_color_set: 0,
                     instance_parameter: [0.0; 4],
                     playback_fade: None,
                     asset: asset.asset.clone(),

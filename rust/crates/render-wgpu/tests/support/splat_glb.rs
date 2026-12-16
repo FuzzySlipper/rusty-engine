@@ -135,6 +135,45 @@ pub fn splat_glb(gaussians: &[Gaussian], translation: [f32; 3]) -> Vec<u8> {
     glb(&document, &bin)
 }
 
+/// A colour set past a figure's base colours, one value a Gaussian:
+/// `_COLOR_n` and, when it has one, `_ALBEDO_n`.
+pub struct ColorSet {
+    pub colors: Vec<[u8; 4]>,
+    pub albedos: Option<Vec<[u8; 4]>>,
+}
+
+/// `source`, a GLB written here, with `sets` as colour sets 1 and on of its
+/// first mesh's first primitive.
+pub fn with_color_sets(source: &[u8], sets: &[ColorSet]) -> Vec<u8> {
+    let length = |at: usize| u32::from_le_bytes(source[at..at + 4].try_into().unwrap()) as usize;
+    let json_end = 20 + length(12);
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&source[20..json_end]).expect("the document parses");
+    let mut bin = source[json_end + 8..].to_vec();
+    for (index, set) in sets.iter().enumerate() {
+        let streams = [
+            ("_COLOR", Some(&set.colors)),
+            ("_ALBEDO", set.albedos.as_ref()),
+        ];
+        for (name, values) in streams {
+            let Some(values) = values else { continue };
+            let (offset, length) = (bin.len(), values.len() * 4);
+            bin.extend(values.iter().flatten());
+            let views = document["bufferViews"].as_array_mut().expect("views");
+            let view = views.len();
+            views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": length}));
+            let accessors = document["accessors"].as_array_mut().expect("accessors");
+            let accessor = accessors.len();
+            accessors.push(json!({"bufferView": view, "componentType": 5121,
+                "normalized": true, "count": values.len(), "type": "VEC4"}));
+            document["meshes"][0]["primitives"][0]["attributes"][format!("{name}_{}", index + 1)] =
+                json!(accessor);
+        }
+    }
+    document["buffers"][0]["byteLength"] = json!(bin.len());
+    glb(&document, &bin)
+}
+
 /// A binary glTF of `document` and its BIN chunk.
 pub fn glb(document: &serde_json::Value, bin: &[u8]) -> Vec<u8> {
     let mut json = serde_json::to_vec(document).expect("the document serializes");

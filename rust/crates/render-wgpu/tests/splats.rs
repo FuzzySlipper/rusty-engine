@@ -11,7 +11,7 @@ use render_model::*;
 use render_wgpu::RendererOptions;
 use support::splat_glb::{
     cards_glb, splat_glb, splat_glb_with_base, splat_glb_with_core, splat_glb_with_unlit_base,
-    Card, Core, Gaussian,
+    with_color_sets, Card, ColorSet, Core, Gaussian,
 };
 use support::*;
 
@@ -43,6 +43,7 @@ fn splat_instance(handle: u64, asset: &AnimatedMeshAsset, translation: [f32; 3])
         instance: AnimatedMeshInstanceDescriptor {
             splat: Default::default(),
             splat_groups: Vec::new(),
+            splat_color_set: 0,
             instance_parameter: [0.0; 4],
             playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
@@ -560,6 +561,123 @@ fn a_tinted_group_draws_its_target_and_the_rest_draw_as_baked() {
     assert_near(at(&rgba, (left, upper)), [200, 40, 40], 3);
 }
 
+/// A figure of two Gaussians, red in group 3 on the left and green on the
+/// right, and its colour sets: set 1 the left one blue, set 2 the left one
+/// white and half as opaque.
+fn painted() -> Vec<u8> {
+    let figure = [
+        Gaussian {
+            group: 3,
+            ..Gaussian::round([-0.4, 0.0, 0.0], 0.1, [200, 40, 40, 255])
+        },
+        Gaussian::round([0.4, 0.0, 0.0], 0.1, [40, 200, 40, 255]),
+    ];
+    let set = |left| ColorSet {
+        colors: vec![left, figure[1].color],
+        albedos: None,
+    };
+    with_color_sets(
+        &splat_glb(&figure, [0.0; 3]),
+        &[set([40, 40, 200, 255]), set([250, 250, 250, 128])],
+    )
+}
+
+fn color_set(handle: u64, set: u32) -> RenderDiff {
+    RenderDiff::SetSplatColorSet {
+        handle: RenderHandle::new(handle),
+        set,
+    }
+}
+
+/// Instances of one resource draw a colour set each: they differ only where
+/// the set recolours a Gaussian, a group's tint starts from the set's colour,
+/// and a set the asset does not have draws the base colours.
+#[test]
+fn instances_of_one_figure_each_draw_their_own_colour_set() {
+    let mut harness = Harness::new(RendererOptions::default());
+    let asset = admit(&mut harness, "painted", painted());
+    assert_eq!(asset.splat_color_sets, 2);
+    harness.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        },
+        splat_instance(1, &asset, [0.0, 0.4, -3.0]),
+        splat_instance(2, &asset, [0.0, -0.4, -3.0]),
+    ]);
+    let (left, right) = (ahead(-0.4, 0.4, -3.0).0, ahead(0.4, 0.4, -3.0).0);
+    let (upper, lower) = (ahead(0.0, 0.4, -3.0).1, ahead(0.0, -0.4, -3.0).1);
+    let (_, base) = harness.render(&front());
+    harness.apply(vec![color_set(1, 1)]);
+    let (_, rgba) = harness.render(&front());
+    assert_near(at(&rgba, (left, upper)), [40, 40, 200], 3);
+    assert_near(at(&rgba, (left, lower)), [200, 40, 40], 3);
+    // Only the recoloured Gaussian's pixels changed.
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            if x >= WIDTH / 2 || y >= HEIGHT / 2 {
+                assert_eq!(at(&rgba, (x, y)), at(&base, (x, y)), "{x}, {y}");
+            }
+        }
+    }
+    // Its set's opacity is its own.
+    harness.apply(vec![color_set(2, 2)]);
+    let (_, rgba) = harness.render(&front());
+    let faint = at(&rgba, (left, lower));
+    assert!(faint[0] < 240 && faint[1] > 80, "{faint:?}");
+    assert_near(at(&rgba, (right, lower)), [40, 200, 40], 3);
+    // A group's tint lerps from the set's colour.
+    harness.apply(vec![RenderDiff::SetSplatGroupTints {
+        handle: RenderHandle::new(1),
+        tints: vec![SplatGroupTint {
+            group: 3,
+            target: [200.0 / 255.0, 200.0 / 255.0, 40.0 / 255.0],
+            weight: 0.5,
+        }],
+    }]);
+    let (_, rgba) = harness.render(&front());
+    assert_near(at(&rgba, (left, upper)), [120, 120, 120], 3);
+    // A set the asset does not have draws the base colours.
+    harness.apply(vec![
+        RenderDiff::SetSplatGroupTints {
+            handle: RenderHandle::new(1),
+            tints: Vec::new(),
+        },
+        color_set(1, 3),
+        color_set(2, 0),
+    ]);
+    let (_, rgba) = harness.render(&front());
+    assert!(rgba == base, "an absent set draws the base");
+}
+
+/// Figures on a pixel grid that share a page each draw their own set, as
+/// each does alone.
+#[test]
+fn gridded_figures_on_one_page_keep_their_colour_sets() {
+    let mut harness = Harness::new(RendererOptions::default());
+    let asset = admit(&mut harness, "painted", painted());
+    harness.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        },
+        splat_instance(1, &asset, [0.0, 0.5, -4.0]),
+        splat_instance(2, &asset, [0.0, -0.5, -4.0]),
+    ]);
+    for handle in [1, 2] {
+        harness.apply(vec![RenderDiff::SetSplatAppearance {
+            handle: RenderHandle::new(handle),
+            appearance: SplatAppearance {
+                pixel_grid: 2,
+                ..SplatAppearance::default()
+            },
+        }]);
+    }
+    harness.apply(vec![color_set(1, 1)]);
+    let (_, rgba) = harness.render(&front());
+    assert_near(at(&rgba, ahead(-0.4, 0.5, -4.0)), [40, 40, 200], 6);
+    assert_near(at(&rgba, ahead(-0.4, -0.5, -4.0)), [200, 40, 40], 6);
+    assert_near(at(&rgba, ahead(0.4, 0.5, -4.0)), [40, 200, 40], 6);
+}
+
 /// On a pixel grid a figure draws in whole blocks anchored at its origin's
 /// projection, each block one palette colour, and what stands in front of
 /// it still hides it pixel by pixel.
@@ -953,6 +1071,71 @@ fn a_lit_splat_draws_its_albedo_and_an_unlit_one_its_colour() {
     assert!(
         lit[2] > lit[1] && lit[1] > lit[0],
         "lit {lit:?} draws the albedo's blue"
+    );
+}
+
+/// Lit, a colour set draws its `_ALBEDO_n`; one without draws the base
+/// `_ALBEDO`, or its own colour where the base has none.
+#[test]
+fn a_lit_colour_set_draws_its_albedo_or_the_bases() {
+    let options = RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    };
+    let render = |base_albedo: Option<[u8; 4]>, albedo: Option<[u8; 4]>| {
+        let mut harness = Harness::new(options);
+        let figure = [Gaussian {
+            scale: [0.3, 0.3, 0.02],
+            albedo: base_albedo,
+            ..Gaussian::round([0.0; 3], 0.3, [200, 40, 40, 255])
+        }];
+        let set = ColorSet {
+            colors: vec![[200, 200, 40, 255]],
+            albedos: albedo.map(|albedo| vec![albedo]),
+        };
+        let asset = admit(
+            &mut harness,
+            "lit",
+            with_color_sets(&splat_glb(&figure, [0.0; 3]), &[set]),
+        );
+        harness.apply(vec![
+            RenderDiff::DefineAnimatedMesh {
+                asset: asset.clone(),
+            },
+            splat_instance(1, &asset, [0.0, 0.0, -3.0]),
+            color_set(1, 1),
+            RenderDiff::CreateLight {
+                handle: RenderHandle::new(20),
+                parent: None,
+                light: LightDescriptor::Directional {
+                    color: [1.0; 3],
+                    intensity: 2.0,
+                    enabled: true,
+                    direction: [0.0, 0.0, -1.0],
+                    range: None,
+                    shadow_intent: LightShadowIntent::Disabled,
+                    shadow: Default::default(),
+                },
+            },
+            RenderDiff::SetSplatAppearance {
+                handle: RenderHandle::new(1),
+                appearance: SplatAppearance {
+                    lighting: SplatLighting::Lit,
+                    ..SplatAppearance::default()
+                },
+            },
+        ]);
+        at(&harness.render(&front()).1, CENTRE)
+    };
+    let (green, blue) = ([40, 200, 40, 255], [40, 40, 200, 255]);
+    let [r, g, b] = render(Some(green), Some(blue));
+    assert!(b > r + 60 && b > g + 60, "its own: {r}, {g}, {b}");
+    let [r, g, b] = render(Some(green), None);
+    assert!(g > r + 60 && g > b + 60, "the base's: {r}, {g}, {b}");
+    let [r, g, b] = render(None, None);
+    assert!(
+        r > b + 60 && (r - g).abs() < 10,
+        "its colour: {r}, {g}, {b}"
     );
 }
 

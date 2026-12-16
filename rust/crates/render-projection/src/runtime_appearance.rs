@@ -1430,6 +1430,7 @@ mod tests {
                 max: [0.5, 2.0, 0.5],
             },
             deferred: false,
+            splat_color_sets: 0,
         }
     }
 

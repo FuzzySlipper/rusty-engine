@@ -174,9 +174,22 @@ pub(crate) struct SplatSet {
     pub ellipsoids: Vec<Ellipsoid>,
     /// It has an albedo stream (`_ALBEDO`), which a lit run draws.
     pub albedo: bool,
+    /// Its colour sets past the base, from set 1: where each starts in its
+    /// streams, or `None` for one it draws its base colours for.
+    color_sets: Vec<Option<ColorSet>>,
     /// Cards rather than Gaussians: the atlas their run draws with.
     pub cards: Option<CardAtlas>,
     group: wgpu::BindGroup,
+}
+
+/// A colour set resident in its splat set's streams (`splat_common.wgsl`
+/// `color_set`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ColorSet {
+    /// Its first Gaussian's place in the streams, in halves of a row.
+    first: u32,
+    /// It, or the base set it stands on, has an albedo.
+    albedo: bool,
 }
 
 /// A card asset's atlas, as its runs' draws bind it (`splat_cards.wgsl`
@@ -189,6 +202,18 @@ pub(crate) struct CardAtlas {
 }
 
 impl SplatSet {
+    /// What an instance drawing colour set `set` reads: the base colours
+    /// (`first` 0) for set 0 and for a set it does not have.
+    fn color_set(&self, set: u32) -> ColorSet {
+        (set as usize)
+            .checked_sub(1)
+            .and_then(|set| *self.color_sets.get(set)?)
+            .unwrap_or(ColorSet {
+                first: 0,
+                albedo: self.albedo,
+            })
+    }
+
     /// Bytes of one of its splats' projected records.
     fn projected_bytes(&self) -> u64 {
         if self.cards.is_some() {
@@ -245,6 +270,8 @@ pub(crate) struct SplatDraw {
     pub material: bool,
     /// Its instance's Gaussian group tints.
     pub groups: GroupTints,
+    /// The colour set its instance draws, 0 for the base.
+    pub color_set: u32,
 }
 
 /// An instance's Gaussian group tints as its sets' projection reads them
@@ -1142,13 +1169,12 @@ impl Splats {
             )
         };
         let gaussians = storage(&words, GAUSSIAN_BYTES as usize);
-        let streams = storage(
-            &stream_words(
-                skin.as_ref().map(|(words, _)| words.as_slice()),
-                &surface_words(splats),
-            ),
-            STREAM_BYTES as usize,
+        let mut stream = stream_words(
+            skin.as_ref().map(|(words, _)| words.as_slice()),
+            &surface_words(splats),
         );
+        let color_sets = push_color_sets(&mut stream, splats);
+        let streams = storage(&stream, STREAM_BYTES as usize);
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &pipelines.gaussian_layout,
@@ -1175,6 +1201,7 @@ impl Splats {
             ellipsoids: ellipsoids(splats),
             // A card set's albedo is its atlas's.
             albedo: splats.albedos.is_some() || cards.as_ref().is_some_and(|atlas| atlas.albedo),
+            color_sets,
             cards,
             group,
         })
@@ -1310,6 +1337,7 @@ impl Splats {
                         groups: GroupTints::default(),
                         surface_bias: 0.0,
                         occlusion: [0.0; 4],
+                        color_set: set.color_set(draw.color_set).first,
                     };
                     out.sets
                         .push((bytes.len() as u32, set.count, set.group.clone()));
@@ -2139,6 +2167,7 @@ impl Splats {
                     // joint; its Gaussians stand in bind space without one.
                     let skinned = set.joint_bounds.is_some() && !draw.palette.is_empty();
                     let [r, g, b] = draw.multiplier;
+                    let color_set = set.color_set(draw.color_set);
                     let slot = ProjectSlot {
                         model_view: view * model,
                         clip_from_model: view_proj * model,
@@ -2150,7 +2179,7 @@ impl Splats {
                             first,
                             set.count,
                             u32::from(first == 0),
-                            match (lit && set.albedo, draw.material) {
+                            match (lit && color_set.albedo, draw.material) {
                                 (false, _) => 0,
                                 (true, false) => 1,
                                 (true, true) => 2,
@@ -2175,6 +2204,7 @@ impl Splats {
                             ],
                             _ => [0.0; 4],
                         },
+                        color_set: color_set.first,
                     };
                     sets.push((run, index, bytes.len() as u32));
                     bytes.extend_from_slice(&slot.bytes());
@@ -3666,6 +3696,9 @@ struct ProjectSlot {
     /// Tested against the view's depth pyramid, its levels and the target
     /// pixel its level 0 starts at (`splat_common.wgsl` `occlusion`).
     occlusion: [f32; 4],
+    /// Where its colour set starts in its streams, 0 for the base
+    /// (`ColorSet::first`).
+    color_set: u32,
 }
 
 impl ProjectSlot {
@@ -3698,6 +3731,7 @@ impl ProjectSlot {
         for value in self.occlusion {
             slot.extend_from_slice(&value.to_le_bytes());
         }
+        slot.extend_from_slice(&self.color_set.to_le_bytes());
         slot.resize(PARAMS_SLOT as usize, 0);
         slot
     }
@@ -3944,6 +3978,37 @@ fn stream_words(skin: Option<&[u32]>, surface: &[u32]) -> Vec<u32> {
         words.extend_from_slice(&surface[2 * index..2 * index + 2]);
     }
     words
+}
+
+/// Appends a primitive's colour sets past the base to its streams, two
+/// words a Gaussian (`splat_common.wgsl` `color_set`): its colour and
+/// opacity, then its albedo (the base's for a set without one), the material
+/// its alpha byte holds in the top byte.
+fn push_color_sets(stream: &mut Vec<u32>, splats: &GlbSplats) -> Vec<Option<ColorSet>> {
+    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let sets = splats
+        .color_sets
+        .iter()
+        .map(|set| {
+            let set = set.as_ref()?;
+            let first = (stream.len() / 2) as u32;
+            for (index, color) in set.colors.iter().enumerate() {
+                let albedo = match (&set.albedos, &splats.albedos) {
+                    (Some(own), _) => own[index],
+                    (None, Some(base)) => base[index].map(byte),
+                    (None, None) => [0; 4],
+                };
+                stream.extend([u32::from_le_bytes(*color), u32::from_le_bytes(albedo)]);
+            }
+            Some(ColorSet {
+                first,
+                albedo: set.albedos.is_some() || splats.albedos.is_some(),
+            })
+        })
+        .collect();
+    // The streams are rows of four words.
+    stream.resize(stream.len().next_multiple_of(4), 0);
+    sets
 }
 
 /// Each Gaussian's surface words (`splat_common.wgsl` `surface_of`): its
@@ -4195,6 +4260,7 @@ mod tests {
             colors: Vec::new(),
             normals: None,
             albedos: None,
+            color_sets: Vec::new(),
             groups: None,
             joints: None,
             weights: None,
@@ -4327,6 +4393,7 @@ mod tests {
             colors: vec![[1.0; 4]; 2],
             normals: None,
             albedos: None,
+            color_sets: Vec::new(),
             groups: None,
             joints: Some(vec![[3, 0, 0, 0]; 2]),
             weights: Some(vec![[1.0, 0.0, 0.0, 0.0]; 2]),
@@ -4343,6 +4410,32 @@ mod tests {
         let words = normal_words(&given);
         assert!(from_octahedral(words[0]).dot(Vec3::Y) > 0.999);
         assert!(from_octahedral(words[1]).dot(-Vec3::Z) > 0.999);
+    }
+
+    /// A colour set adds eight bytes a Gaussian to its figure's streams,
+    /// and a set that could not be read adds none.
+    #[test]
+    fn a_colour_set_takes_eight_bytes_a_gaussian() {
+        let mut splats = scattered(1001, 7);
+        let base = stream_words(None, &surface_words(&splats));
+        let set = |byte: u8| {
+            Some(crate::glb::GlbColorSet {
+                colors: vec![[byte; 4]; 1001],
+                albedos: None,
+            })
+        };
+        splats.color_sets = vec![set(1), None, set(3)];
+        let mut words = base.clone();
+        let sets = push_color_sets(&mut words, &splats);
+        assert_eq!(words[..base.len()], base);
+        assert_eq!((words.len() - base.len()) * 4, 2 * 8 * 1001);
+        assert_eq!(
+            sets.iter()
+                .map(|set| set.map(|set| set.first))
+                .collect::<Vec<_>>(),
+            [Some(2002), None, Some(3003)]
+        );
+        assert_eq!(words[3003 * 2], 0x0303_0303);
     }
 
     /// The GPU's radix sort orders a run of two sets' visible Gaussians as
@@ -4431,6 +4524,7 @@ mod tests {
             surface_bias: 0.0,
             material: false,
             groups: GroupTints::default(),
+            color_set: 0,
         };
         let draws = [draw(Mat4::IDENTITY), draw(shift)];
         let run = vec![
