@@ -97,8 +97,8 @@ fn surface_of(index: u32) -> vec2<u32> {
 
 // Gaussian `index` in the colour set the instance draws, when it draws one
 // past the base (`project.color_set.x`): x its display colour and opacity,
-// as the resident record packs them; y its albedo, sRGB unorm8 rgb, and in
-// the top byte its material.
+// as the resident record packs them; y what a lit run draws, its albedo as
+// sRGB unorm8 rgb and in the top byte its material.
 fn color_set(index: u32) -> vec2<u32> {
     let at = project.color_set.x + index;
     let row = streams[at >> 1u];

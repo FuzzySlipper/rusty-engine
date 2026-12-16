@@ -824,8 +824,8 @@ impl RuntimeAppearanceBridge {
     }
 }
 
-/// Send each instance's pose, its splat group tints and its product shader
-/// value to its current target when one changed. Runs as the call settles, after every other
+/// Send each instance's pose, its splat group tints and colour set and its
+/// product shader value to its current target when one changed. Runs as the call settles, after every other
 /// write of the call. Portraits play on by the call's host seconds, so they
 /// keep moving while gameplay time is held.
 pub(super) fn settle_poses(
@@ -860,6 +860,23 @@ pub(super) fn settle_poses(
                 .get_mut(&handle)
                 .expect("listed above")
                 .splat_groups_sent = Some((target, tints));
+        }
+        let instance = &state.animation_instances[&handle];
+        let set = instance.splat_color_set;
+        let set_changed = match instance.splat_color_set_sent {
+            Some((sent, value)) if sent == target => value != set,
+            _ => set != 0,
+        };
+        if set_changed {
+            ops.push(RenderDiff::SetSplatColorSet {
+                handle: target,
+                set,
+            });
+            state
+                .animation_instances
+                .get_mut(&handle)
+                .expect("listed above")
+                .splat_color_set_sent = Some((target, set));
         }
         let instance = &state.animation_instances[&handle];
         let parameter = instance.instance_parameter;
@@ -2258,6 +2275,83 @@ mod tests {
         bridge.destroy_animation_instance(instance).unwrap();
         let call = bridge.take_staged_call();
         assert_eq!(sent(&call), [Vec::new()]);
+        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+    }
+
+    /// An instance's splat colour set is held on it, sent as the call
+    /// settles only when it changed, and put back to the base on a target
+    /// the instance leaves. One the asset does not have is sent, which the
+    /// renderer draws as the base, with one warning a set.
+    #[test]
+    fn a_splat_color_set_is_sent_when_it_changes_and_a_missing_one_warns_once() {
+        let mut content_resources = BTreeMap::new();
+        content_resources.insert(
+            "body.glb".to_owned(),
+            crate::ContentBytes::from(CHARACTER_GLB),
+        );
+        let mut bridge =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
+        bridge.bind_diagnostics_sink(sink.clone());
+        let mut world = render_presentation::PresentationWorld::default();
+        bridge.begin_call();
+        let (instance, _) = character_for_test(&mut bridge);
+        let state = &mut *bridge.staged_mut().unwrap().state;
+        let resource = *state.animated_appearances.values().next().unwrap();
+        state
+            .render_resources
+            .animated_mesh_mut(resource)
+            .unwrap()
+            .splat_color_sets = 2;
+        let choose = |bridge: &mut RuntimeAppearanceBridge, set: u32| {
+            bridge
+                .set_splat_color_set(&NativeSplatColorSetRequest { instance, set })
+                .unwrap();
+        };
+        let sent = |call: &RuntimeAppearanceCall| -> Vec<u32> {
+            call.render_ops()
+                .into_iter()
+                .filter_map(|op| match op {
+                    RenderDiff::SetSplatColorSet { set, .. } => Some(set),
+                    _ => None,
+                })
+                .collect()
+        };
+        let warnings = || {
+            sink.snapshot()
+                .events
+                .iter()
+                .filter(|event| event.code() == "CSHARP_SPLAT_COLOR_SET")
+                .count()
+        };
+        // The base until chosen: a new instance sends nothing.
+        let call = bridge.take_staged_call();
+        assert!(sent(&call).is_empty());
+        settle_call_posed(&mut bridge, call, &mut world, 0.0);
+
+        for (set, sends, warned) in [(2, true, 0), (2, false, 0), (3, true, 1), (4, true, 2)] {
+            bridge.begin_call();
+            choose(&mut bridge, set);
+            choose(&mut bridge, set);
+            let call = bridge.take_staged_call();
+            assert_eq!(sent(&call), if sends { vec![set] } else { Vec::new() });
+            assert_eq!(warnings(), warned, "set {set}");
+            settle_call_posed(&mut bridge, call, &mut world, 0.0);
+        }
+
+        bridge.begin_call();
+        choose(&mut bridge, 3);
+        assert_eq!(warnings(), 2, "set 3 has been warned of");
+        let missing = bridge
+            .set_splat_color_set(&NativeSplatColorSetRequest {
+                instance: NativeAnimationInstanceHandle { value: 999 },
+                set: 1,
+            })
+            .unwrap_err();
+        assert_eq!(missing.code(), "CSHARP_ANIMATION_INSTANCE");
+        bridge.destroy_animation_instance(instance).unwrap();
+        let call = bridge.take_staged_call();
+        assert_eq!(sent(&call), [0]);
         settle_call_posed(&mut bridge, call, &mut world, 0.0);
     }
 

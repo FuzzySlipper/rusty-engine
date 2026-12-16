@@ -294,6 +294,19 @@ pub struct NativeSplatGroupTintRequest {
     pub weight: f32,
 }
 
+/// Chooses the colour set an animation instance's Gaussian splats draw
+/// (`docs/splat-characters.md`): 0, the default, their `_COLOR` and
+/// `_ALBEDO`; n the asset's `_COLOR_n` and `_ALBEDO_n`. Every instance of a
+/// resource chooses its own, and shares everything else. A set the asset
+/// does not have draws the base colours, with a warning. The choice holds
+/// until changed.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeSplatColorSetRequest {
+    pub instance: NativeAnimationInstanceHandle,
+    pub set: u32,
+}
+
 /// Sets an animation instance's own value for a product shader: its
 /// animated mesh's parts read it as `Surface.instance_parameter`, whatever
 /// material each slot draws with, while other instances of the appearance

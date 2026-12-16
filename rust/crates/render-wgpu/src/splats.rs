@@ -3982,8 +3982,9 @@ fn stream_words(skin: Option<&[u32]>, surface: &[u32]) -> Vec<u32> {
 
 /// Appends a primitive's colour sets past the base to its streams, two
 /// words a Gaussian (`splat_common.wgsl` `color_set`): its colour and
-/// opacity, then its albedo (the base's for a set without one), the material
-/// its alpha byte holds in the top byte.
+/// opacity, then its albedo, the material its alpha byte holds in the top
+/// byte. Where only the base has an albedo, the set's colour is lit in its
+/// place, with the base's material.
 fn push_color_sets(stream: &mut Vec<u32>, splats: &GlbSplats) -> Vec<Option<ColorSet>> {
     let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     let sets = splats
@@ -3995,7 +3996,7 @@ fn push_color_sets(stream: &mut Vec<u32>, splats: &GlbSplats) -> Vec<Option<Colo
             for (index, color) in set.colors.iter().enumerate() {
                 let albedo = match (&set.albedos, &splats.albedos) {
                     (Some(own), _) => own[index],
-                    (None, Some(base)) => base[index].map(byte),
+                    (None, Some(base)) => [color[0], color[1], color[2], byte(base[index][3])],
                     (None, None) => [0; 4],
                 };
                 stream.extend([u32::from_le_bytes(*color), u32::from_le_bytes(albedo)]);
@@ -4436,6 +4437,13 @@ mod tests {
             [Some(2002), None, Some(3003)]
         );
         assert_eq!(words[3003 * 2], 0x0303_0303);
+        // Where only the base has an albedo, the set's colour is lit with the
+        // base's material.
+        splats.albedos = Some(vec![[1.0, 0.0, 0.0, 0.2]; 1001]);
+        let mut words = base.clone();
+        let sets = push_color_sets(&mut words, &splats);
+        assert!(sets[2].is_some_and(|set| set.albedo));
+        assert_eq!(words[3003 * 2 + 1], 0x3303_0303);
     }
 
     /// The GPU's radix sort orders a run of two sets' visible Gaussians as

@@ -1184,6 +1184,11 @@ pub type NativeSetSplatGroupTint = unsafe extern "C" fn(
     *const NativeSplatGroupTintRequest,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeSetSplatColorSet = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeSplatColorSetRequest,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeSetInstanceParameter = unsafe extern "C" fn(
     *mut c_void,
     *const NativeInstanceParameterRequest,
@@ -2064,6 +2069,7 @@ pub struct NativeAnimationApi {
     pub set_mesh_inspection: NativeSetAnimatedMeshInspection,
     pub set_splat_appearance: NativeSetSplatAppearance,
     pub set_splat_group_tint: NativeSetSplatGroupTint,
+    pub set_splat_color_set: NativeSetSplatColorSet,
     pub set_instance_parameter: NativeSetInstanceParameter,
     pub update_animated_mesh_materials: NativeUpdateAnimatedMeshMaterials,
     pub update_animated_mesh_material_factors: NativeUpdateAnimatedMeshMaterialFactors,

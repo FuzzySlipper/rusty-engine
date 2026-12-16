@@ -1839,6 +1839,10 @@ struct AnimationInstance {
     splat_groups: Vec<render_model::SplatGroupTint>,
     /// The target and tints last sent to the renderer.
     splat_groups_sent: Option<(RenderHandle, Vec<render_model::SplatGroupTint>)>,
+    /// The colour set its splats draw (`SetSplatColorSet`).
+    splat_color_set: u32,
+    /// The target and set last sent to the renderer.
+    splat_color_set_sent: Option<(RenderHandle, u32)>,
     /// Its product shader value (`SetInstanceParameter`).
     instance_parameter: [f32; 4],
     /// The target and value last sent to the renderer.
@@ -7122,6 +7126,48 @@ impl RuntimeAppearanceBridge {
         Ok(())
     }
 
+    fn set_splat_color_set(
+        &mut self,
+        request: &NativeSplatColorSetRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let state = &mut *self.staged_mut()?.state;
+        let instance = state
+            .animation_instances
+            .get_mut(&request.instance.value)
+            .ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_ANIMATION_INSTANCE",
+                    "animation instance is not live",
+                )
+            })?;
+        instance.splat_color_set = request.set;
+        if request.set == 0 {
+            return Ok(());
+        }
+        let Some(&resource) = state.animated_appearances.get(&instance.appearance) else {
+            return Ok(());
+        };
+        let body = state.render_resources.get(resource);
+        let sets = body
+            .and_then(|body| body.animated_mesh())
+            .map_or(0, |mesh| mesh.splat_color_sets);
+        if request.set > sets {
+            let path = body.map_or_else(String::new, |body| body.path().to_owned());
+            self.request_warnings.warn_for_part(
+                "CSHARP_SPLAT_COLOR_SET",
+                resource,
+                request.set,
+                || {
+                    format!(
+                        "`{path}` has {sets} splat colour sets past its base and no set {}: its instances asking for it draw the base colours",
+                        request.set
+                    )
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn set_instance_parameter(
         &mut self,
         request: &NativeInstanceParameterRequest,
@@ -7242,6 +7288,8 @@ impl RuntimeAppearanceBridge {
                 pose_sent: None,
                 splat_groups: Vec::new(),
                 splat_groups_sent: None,
+                splat_color_set: 0,
+                splat_color_set_sent: None,
                 instance_parameter: [0.0; 4],
                 instance_parameter_sent: None,
                 morph_weights: Vec::new(),
@@ -7384,6 +7432,17 @@ impl RuntimeAppearanceBridge {
                 render_model::RenderDiff::SetSplatGroupTints {
                     handle: target,
                     tints: Vec::new(),
+                },
+            ]);
+            push_extra_frame(staged, frame);
+        }
+        if let Some((target, _)) = instance.splat_color_set_sent.filter(|(target, set)| {
+            *set != 0 && staged.state.projector.object_handle(instance.object_id) == Some(*target)
+        }) {
+            let frame = render_model::RenderFrameDiff::from_ops(vec![
+                render_model::RenderDiff::SetSplatColorSet {
+                    handle: target,
+                    set: 0,
                 },
             ]);
             push_extra_frame(staged, frame);
@@ -10381,6 +10440,20 @@ pub(crate) unsafe extern "C" fn set_splat_group_tint(
         })
     })
 }
+pub(crate) unsafe extern "C" fn set_splat_color_set(
+    context: *mut c_void,
+    request: *const NativeSplatColorSetRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    appearance_operation(context, operation_error, || {
+        if context.is_null() || request.is_null() {
+            return 0;
+        }
+        animation_void(context, |bridge| {
+            bridge.set_splat_color_set(unsafe { &*request })
+        })
+    })
+}
 pub(crate) unsafe extern "C" fn set_instance_parameter(
     context: *mut c_void,
     request: *const NativeInstanceParameterRequest,
@@ -10788,6 +10861,7 @@ pub(crate) fn animation_api(bridge: &mut RuntimeAppearanceBridge) -> NativeAnima
         set_mesh_inspection,
         set_splat_appearance,
         set_splat_group_tint,
+        set_splat_color_set,
         set_instance_parameter,
         update_animated_mesh_materials,
         update_animated_mesh_material_factors,

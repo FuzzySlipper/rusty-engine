@@ -1074,10 +1074,10 @@ fn a_lit_splat_draws_its_albedo_and_an_unlit_one_its_colour() {
     );
 }
 
-/// Lit, a colour set draws its `_ALBEDO_n`; one without draws the base
-/// `_ALBEDO`, or its own colour where the base has none.
+/// Lit, a colour set draws its `_ALBEDO_n`; one without draws its own
+/// colour, whether or not the base has an `_ALBEDO`.
 #[test]
-fn a_lit_colour_set_draws_its_albedo_or_the_bases() {
+fn a_lit_colour_set_draws_its_albedo_or_its_colour() {
     let options = RendererOptions {
         default_world_lights: false,
         ..RendererOptions::default()
@@ -1130,13 +1130,13 @@ fn a_lit_colour_set_draws_its_albedo_or_the_bases() {
     let (green, blue) = ([40, 200, 40, 255], [40, 40, 200, 255]);
     let [r, g, b] = render(Some(green), Some(blue));
     assert!(b > r + 60 && b > g + 60, "its own: {r}, {g}, {b}");
-    let [r, g, b] = render(Some(green), None);
-    assert!(g > r + 60 && g > b + 60, "the base's: {r}, {g}, {b}");
-    let [r, g, b] = render(None, None);
-    assert!(
-        r > b + 60 && (r - g).abs() < 10,
-        "its colour: {r}, {g}, {b}"
-    );
+    for base in [Some(green), None] {
+        let [r, g, b] = render(base, None);
+        assert!(
+            r > b + 60 && (r - g).abs() < 10,
+            "its colour: {r}, {g}, {b}"
+        );
+    }
 }
 
 /// A lit figure receives the sun's cascaded shadow: a box between the sun
