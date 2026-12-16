@@ -162,6 +162,16 @@ impl Scene {
         ]
         .into_iter()
         .filter_map(|(name, refusal)| Some((name.to_owned(), json!(format!("{:?}", refusal?)))))
+        .chain(
+            [
+                ("skyIrradianceReadback", settings.irradiance_readback),
+                ("fogFieldReadback", settings.fog_field_readback),
+            ]
+            .into_iter()
+            .filter_map(|(name, refusal)| {
+                Some((name.to_owned(), json!(format!("{:?}", refusal?))))
+            }),
+        )
         .collect();
         json!({
             "adapter": {

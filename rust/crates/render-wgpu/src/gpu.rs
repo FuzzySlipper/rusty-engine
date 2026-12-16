@@ -409,13 +409,26 @@ impl Gpu {
         })
     }
 
+    /// Whether the device is a browser's WebGPU.
+    pub(crate) fn is_browser(&self) -> bool {
+        self.adapter.get_info().backend == wgpu::Backend::BrowserWebGpu
+    }
+
+    /// Why a readback that needs its bytes at once has none on this device,
+    /// when it has none: the renderer's settings readout reports it, and
+    /// such a readback asks before it copies or maps anything.
+    pub(crate) fn readback_refusal(&self) -> Option<crate::ReadbackRefusal> {
+        self.is_browser()
+            .then_some(crate::ReadbackRefusal::NoBlockingWait)
+    }
+
     /// Waits until the GPU has finished the work submitted so far and its
     /// callbacks have run (a mapped buffer's among them), and says whether
     /// it did. A browser cannot wait: its callbacks run only after the
     /// caller has returned to the page, so a readback that needs its bytes
     /// now has none there.
     pub(crate) fn wait(&self) -> bool {
-        if self.adapter.get_info().backend == wgpu::Backend::BrowserWebGpu {
+        if self.is_browser() {
             return false;
         }
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());

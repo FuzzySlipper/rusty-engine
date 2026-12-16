@@ -553,6 +553,15 @@ pub enum SettingRefusal {
     NeedsDlss,
 }
 
+/// Why the renderer cannot read its own GPU state back when asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadbackRefusal {
+    /// The device hands bytes back only after the caller has returned to
+    /// its event loop (a browser's WebGPU), and the readback needs them at
+    /// once.
+    NoBlockingWait,
+}
+
 /// The settings in effect and what the device refused: what a product
 /// reads back through `RendererSettings`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -582,6 +591,14 @@ pub struct RendererSettingsReadout {
     /// setting asks for: a software adapter samples them trilinear
     /// (`SoftwareAdapter`).
     pub anisotropic_filtering: Option<SettingRefusal>,
+    /// The sky light's irradiance read back for the indirect light volume's
+    /// bake, which no setting asks for: refused, a bake's missed rays see
+    /// no sky light.
+    pub irradiance_readback: Option<ReadbackRefusal>,
+    /// The fog regions' cells read back (`Renderer::read_fog_field`), which
+    /// no setting asks for: refused, a renderer rebuilt for a rebaseline
+    /// and a snapshot start their regions at rest.
+    pub fog_field_readback: Option<ReadbackRefusal>,
     /// The ray-traced settings' `NoRayQueries` is only this device's: the
     /// GPU traces rays on Vulkan, and the device was made before a
     /// ray-traced setting was selected. They draw after a restart.
@@ -1411,6 +1428,8 @@ impl Renderer {
                 .gpu
                 .is_software()
                 .then_some(SettingRefusal::SoftwareAdapter),
+            irradiance_readback: self.gpu.readback_refusal(),
+            fog_field_readback: self.gpu.readback_refusal(),
             ray_queries_after_restart: ray_scene::after_restart(&self.gpu),
         }
     }
@@ -1591,7 +1610,8 @@ impl Renderer {
     /// the GPU: what a renderer built afresh from the same scene (a
     /// rebaseline, a snapshot drawn offline) is seeded with
     /// ([`Self::seed_fog_field`]) so it shows the same wakes. Empty
-    /// without regions laid out.
+    /// without regions laid out, and on a device that refuses the readback
+    /// (`RendererSettingsReadout::fog_field_readback`).
     pub fn read_fog_field(&self) -> FogField {
         self.volumetric_fog.read_field(&self.gpu)
     }

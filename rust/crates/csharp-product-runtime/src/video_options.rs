@@ -393,6 +393,8 @@ mod tests {
             ray_traced_shadows: None,
             global_illumination: None,
             anisotropic_filtering: None,
+            irradiance_readback: None,
+            fog_field_readback: None,
             ray_queries_after_restart: false,
         };
         let catalogue = options.catalogue(&readout);
@@ -448,6 +450,8 @@ mod tests {
             ray_traced_shadows: Some(SettingRefusal::NoRayQueries),
             global_illumination: Some(SettingRefusal::NoRayQueries),
             anisotropic_filtering: None,
+            irradiance_readback: None,
+            fog_field_readback: None,
             ray_queries_after_restart: after_restart,
         };
         let entry = |catalogue: &Value, id: &str| {

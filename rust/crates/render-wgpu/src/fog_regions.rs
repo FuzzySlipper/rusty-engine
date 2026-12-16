@@ -375,11 +375,15 @@ impl FogRegions {
 
     /// The laid-out regions' cells in `rows` as the GPU holds them now,
     /// waiting for them; or, before they are laid out, the seed still
-    /// waiting to be.
+    /// waiting to be. A device that refuses the readback
+    /// (`RendererSettingsReadout::fog_field_readback`) answers no cells.
     pub fn read(&self, gpu: &Gpu, rows: &wgpu::Buffer) -> FogField {
         let cells: u32 = self.placed.iter().map(Placed::count).sum();
         if cells == 0 {
             return self.seed.clone();
+        }
+        if gpu.readback_refusal().is_some() {
+            return FogField::default();
         }
         let bytes = u64::from(cells) * CELL_BYTES;
         let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {

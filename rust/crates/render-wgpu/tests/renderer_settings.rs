@@ -77,6 +77,9 @@ fn settings_change_the_options_the_renderer_draws_with() {
             .is_software()
             .then_some(SettingRefusal::SoftwareAdapter)
     );
+    // A desktop device waits for a readback's bytes.
+    assert_eq!(readout.irradiance_readback, None);
+    assert_eq!(readout.fog_field_readback, None);
 }
 
 #[test]

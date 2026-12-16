@@ -70,6 +70,12 @@ What a browser changes is in a few places of that crate:
   does not bake: the console says so once, and the scene is lit without it.
 - **Ray tracing is refused** (`NoRayQueries`): the ray scene builds through
   wgpu-hal on Vulkan.
+- **Two readbacks are refused** (`NoBlockingWait`, in the readout as
+  `skyIrradianceReadback` and `fogFieldReadback`): a browser hands a mapped
+  buffer's bytes back only after the caller has returned to the page. The
+  sky light's irradiance is not read for an indirect light bake, and the
+  fog regions' cells are not read, so a renderer rebuilt for a rebaseline
+  starts its fog regions at rest.
 - **Multisampling is 1 or 4**: WebGPU has no other count, so `2x` is
   refused as `UnsupportedSampleCount`.
 - **Shaders reach the browser as WGSL** with derivative uniformity

@@ -398,10 +398,12 @@ impl SkyLight {
     }
 
     /// The shader's copy's nine irradiance coefficients, read back now (144
-    /// bytes, a short wait on the device); `None` before a build. The probe
-    /// bake takes them as the sky a missed ray sees.
+    /// bytes, a short wait on the device); `None` before a build, and on a
+    /// device that refuses the readback
+    /// (`RendererSettingsReadout::irradiance_readback`). The probe bake
+    /// takes them as the sky a missed ray sees.
     pub fn read_irradiance(&self, gpu: &Gpu) -> Option<[[f32; 4]; 9]> {
-        if !self.built() {
+        if !self.built() || gpu.readback_refusal().is_some() {
             return None;
         }
         let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
