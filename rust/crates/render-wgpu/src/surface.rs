@@ -9,6 +9,8 @@ use crate::{target, Gpu, GpuError};
 pub struct WindowSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// The format the scene is drawn through ([`scene_format`]).
+    scene_format: wgpu::TextureFormat,
     /// The window is a primary destination: the world draws with this
     /// depth's samples and finishes into the swapchain image.
     depth_view: wgpu::TextureView,
@@ -42,6 +44,28 @@ pub enum PresentSkip {
     Reconfigured,
     /// The swapchain timed out or the window is occluded.
     Unavailable,
+}
+
+/// The format the scene is drawn into a surface of `format` through. A
+/// window's is the surface's own. A browser's canvas has no sRGB format, so
+/// there the scene goes through an sRGB view of the format the canvas has,
+/// and the shading output is encoded as it is offscreen.
+fn scene_format(format: wgpu::TextureFormat, canvas: bool) -> wgpu::TextureFormat {
+    if canvas {
+        format.add_srgb_suffix()
+    } else {
+        format
+    }
+}
+
+/// The view formats a surface of `format` is configured with: the scene's
+/// when it is not the surface's own, and the non-sRGB one overlays blend in
+/// gamma space through, as a browser composites its page.
+fn view_formats(format: wgpu::TextureFormat, canvas: bool) -> Vec<wgpu::TextureFormat> {
+    [scene_format(format, canvas), format.remove_srgb_suffix()]
+        .into_iter()
+        .filter(|view| *view != format)
+        .collect()
 }
 
 impl WindowSurface {
@@ -90,21 +114,14 @@ impl WindowSurface {
                 .first()
                 .copied()
                 .unwrap_or(wgpu::CompositeAlphaMode::Auto),
-            // Overlays blend in gamma space through the non-sRGB view, as a
-            // browser composites its page. A surface with no sRGB format (a
-            // browser's canvas) takes the scene through an sRGB view of the
-            // format it has.
-            view_formats: if format.is_srgb() {
-                vec![format.remove_srgb_suffix()]
-            } else {
-                vec![format.add_srgb_suffix()]
-            },
+            view_formats: view_formats(format, gpu.is_browser()),
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         let samples = target::PRIMARY_SAMPLES;
         Ok(Self {
             depth_view: target::multisampled_depth(gpu, config.width, config.height, samples),
             surface,
+            scene_format: scene_format(format, gpu.is_browser()),
             config,
             samples,
             wanted: None,
@@ -201,7 +218,7 @@ impl WindowSurface {
             _ => return Err(PresentSkip::Unavailable),
         };
         let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.config.format.add_srgb_suffix()),
+            format: Some(self.scene_format),
             ..Default::default()
         });
         let gamma_view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
@@ -231,7 +248,7 @@ impl WindowSurface {
             target::TargetView {
                 color: &frame.view,
                 depth: &self.depth_view,
-                format: self.config.format.add_srgb_suffix(),
+                format: self.scene_format,
                 samples: self.samples,
                 width: self.config.width,
                 height: self.config.height,
@@ -263,8 +280,25 @@ impl WindowSurface {
 
 #[cfg(test)]
 mod tests {
-    use super::WindowSurface;
-    use wgpu::PresentMode;
+    use super::{scene_format, view_formats, WindowSurface};
+    use wgpu::{PresentMode, TextureFormat};
+
+    #[test]
+    fn a_window_draws_the_scene_in_its_own_format_and_a_canvas_through_an_srgb_view() {
+        // A window's sRGB surface: the scene in it, overlays through the
+        // non-sRGB view.
+        let srgb = TextureFormat::Bgra8UnormSrgb;
+        assert_eq!(scene_format(srgb, false), srgb);
+        assert_eq!(view_formats(srgb, false), [TextureFormat::Bgra8Unorm]);
+        // A window whose surface offers no sRGB format draws the scene into
+        // the format it has, through no other view.
+        let plain = TextureFormat::Bgra8Unorm;
+        assert_eq!(scene_format(plain, false), plain);
+        assert_eq!(view_formats(plain, false), []);
+        // A canvas of the same format takes the scene through an sRGB view.
+        assert_eq!(scene_format(plain, true), srgb);
+        assert_eq!(view_formats(plain, true), [srgb]);
+    }
 
     #[test]
     fn a_surface_with_only_fifo_modes_cannot_turn_vsync_off() {
