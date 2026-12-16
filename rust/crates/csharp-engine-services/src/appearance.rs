@@ -1860,7 +1860,10 @@ struct AnimationInstance {
     object_id: u64,
     asset: String,
     identity: String,
+    /// What it plays, as a node that plays nothing yet is told it.
     direct_playback: Option<AnimatedMeshPlaybackCommand>,
+    /// Where `direct_playback` is on the node that plays it.
+    playback_timeline: AnimatedMeshPlaybackTimeline,
     pending_playback: bool,
     last_playback_target: Option<RenderHandle>,
     controller: Option<u64>,
@@ -1891,6 +1894,36 @@ struct AnimationInstance {
     /// Where a character body's eyes look, relative to its head, before a
     /// portrait's eye dart (`Characters.SetGaze`).
     gaze: parahuman_core::EyeLookState,
+}
+
+impl AnimationInstance {
+    /// Takes a playback command given at `now`. A pause or resume says
+    /// nothing to a node that plays nothing, so what it leaves playing is
+    /// held instead: the clip, how far in it is, and whether it is paused.
+    /// While its node does not play it (`plays`), it has not begun.
+    fn command_playback(&mut self, command: &AnimatedMeshPlaybackCommand, now: f64, plays: bool) {
+        if !plays {
+            self.begin_playback(now);
+        }
+        // Refused only for a time that is not finite, which the Engine's is.
+        let _ = self.playback_timeline.apply_command(command, now);
+        let left = match command {
+            AnimatedMeshPlaybackCommand::Pause | AnimatedMeshPlaybackCommand::Resume => {
+                self.playback_timeline.snapshot_command(now).ok().flatten()
+            }
+            _ => None,
+        };
+        self.direct_playback = Some(left.unwrap_or_else(|| command.clone()));
+    }
+
+    /// Starts what it plays at `now`, on a node that plays nothing yet, and
+    /// returns what that node is told.
+    fn begin_playback(&mut self, now: f64) -> Option<AnimatedMeshPlaybackCommand> {
+        self.playback_timeline = AnimatedMeshPlaybackTimeline::default();
+        let playback = self.direct_playback.clone()?;
+        let _ = self.playback_timeline.apply_command(&playback, now);
+        Some(playback)
+    }
 }
 
 #[derive(Clone)]
@@ -7317,6 +7350,7 @@ impl RuntimeAppearanceBridge {
                 asset,
                 identity,
                 direct_playback: None,
+                playback_timeline: AnimatedMeshPlaybackTimeline::default(),
                 pending_playback: false,
                 last_playback_target: None,
                 controller: None,
@@ -8215,6 +8249,7 @@ impl RuntimeAppearanceBridge {
             )
         })?;
         let staged = self.staged_mut()?;
+        let now = staged.clock.0;
         let state = &mut *staged.state;
         let instance = state
             .animation_instances
@@ -8245,9 +8280,11 @@ impl RuntimeAppearanceBridge {
                 "playback references a clip absent from the admitted animated GLB",
             ));
         }
-        instance.direct_playback = Some(command);
+        let target = instance_target(&state.projector, instance);
+        let plays = target.is_some() && instance.last_playback_target == target;
+        instance.command_playback(&command, now, plays);
         instance.pending_playback = true;
-        self.flush_direct_playback(request.instance.value)?;
+        self.flush_direct_playback(request.instance.value, Some(command))?;
         if let Some(perceived) = perceived {
             self.request_warnings.warn("CSHARP_ANIMATION_PLAYBACK", || {
                 format!("the playback command plays as given: {perceived:?}")
@@ -8256,42 +8293,43 @@ impl RuntimeAppearanceBridge {
         Ok(())
     }
 
+    /// Tells an instance's node what it plays: `command` itself when the
+    /// node plays the instance's playback already, or else all of it. It
+    /// waits for the object to show the instance's appearance.
     fn flush_direct_playback(
         &mut self,
         instance_handle: u64,
+        command: Option<AnimatedMeshPlaybackCommand>,
     ) -> Result<(), CsharpEngineServicesError> {
         let staged = self.staged_mut()?;
-        let instance = staged
-            .state
+        let now = staged.clock.0;
+        let state = &mut *staged.state;
+        let instance = state
             .animation_instances
-            .get(&instance_handle)
+            .get_mut(&instance_handle)
             .ok_or_else(|| {
                 CsharpEngineServicesError::new(
                     "CSHARP_ANIMATION_INSTANCE",
                     "animation instance is not live",
                 )
             })?;
-        let Some(playback) = instance.direct_playback.clone() else {
+        let Some(handle) = instance_target(&state.projector, instance) else {
             return Ok(());
         };
-        // It waits for the object to show the instance's appearance.
-        let Some(handle) = instance_target(&staged.state.projector, instance) else {
+        let playback = if instance.last_playback_target == Some(handle) {
+            command
+        } else {
+            instance.begin_playback(now)
+        };
+        let Some(playback) = playback else {
             return Ok(());
         };
-        if !instance.pending_playback && instance.last_playback_target == Some(handle) {
-            return Ok(());
-        }
+        instance.pending_playback = false;
+        instance.last_playback_target = Some(handle);
         let frame = render_model::RenderFrameDiff::from_ops(vec![
             render_model::RenderDiff::SetAnimatedMeshPlayback { handle, playback },
         ]);
         push_extra_frame(staged, frame);
-        let instance = staged
-            .state
-            .animation_instances
-            .get_mut(&instance_handle)
-            .expect("instance remains live while staged");
-        instance.pending_playback = false;
-        instance.last_playback_target = Some(handle);
         Ok(())
     }
 
@@ -8420,7 +8458,7 @@ impl RuntimeAppearanceBridge {
             )
         };
         for instance in direct {
-            self.flush_direct_playback(instance)?;
+            self.flush_direct_playback(instance, None)?;
         }
         for controller in controllers {
             self.flush_animation_controller(controller)?;

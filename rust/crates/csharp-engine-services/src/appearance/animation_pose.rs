@@ -864,6 +864,7 @@ pub(super) fn settle_poses(
 ) -> Result<(), CsharpEngineServicesError> {
     let mut ops = Vec::new();
     let host_seconds = staged.host_seconds;
+    let now = staged.clock.0;
     let RuntimeAppearanceData {
         animation_instances,
         projector,
@@ -879,10 +880,10 @@ pub(super) fn settle_poses(
         };
         let own = instance_target(projector, instance).is_some();
         // A playback command goes out as it is given; this is for a node
-        // the appearance left or came back to.
+        // the appearance left or came back to, and a command given between.
         let plays = instance.last_playback_target == Some(target);
-        if own && !plays {
-            if let Some(playback) = instance.direct_playback.clone() {
+        if own && (!plays || instance.pending_playback) {
+            if let Some(playback) = instance.begin_playback(now) {
                 ops.push(RenderDiff::SetAnimatedMeshPlayback {
                     handle: target,
                     playback,
@@ -2347,6 +2348,28 @@ mod tests {
     }
 
     type SetValue = fn(&mut RuntimeAppearanceBridge, NativeAnimationInstanceHandle);
+    /// An open call that published an animated mesh on object 7.
+    type Figure = fn() -> (RuntimeAppearanceBridge, NativeAnimationInstanceHandle);
+
+    fn rigged() -> (RuntimeAppearanceBridge, NativeAnimationInstanceHandle) {
+        let content = BTreeMap::from([(
+            "body.glb".to_owned(),
+            crate::ContentBytes::from(CHARACTER_GLB),
+        )]);
+        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        bridge.begin_call();
+        let (instance, _) = character_for_test(&mut bridge);
+        (bridge, instance)
+    }
+
+    /// A character body, whose eyes turn and whose face has expressions.
+    fn character() -> (RuntimeAppearanceBridge, NativeAnimationInstanceHandle) {
+        let content = characters::tests::characters_content_for_test();
+        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        bridge.begin_call();
+        let instance = characters::tests::body_for_test(&mut bridge);
+        (bridge, instance)
+    }
 
     fn held(
         bridge: &mut RuntimeAppearanceBridge,
@@ -2368,15 +2391,8 @@ mod tests {
     }
 
     impl HeldValue {
-        fn new(set: SetValue, cleared: &RenderDiff) -> Self {
-            let content = BTreeMap::from([(
-                "body.glb".to_owned(),
-                crate::ContentBytes::from(CHARACTER_GLB),
-            )]);
-            let mut bridge =
-                RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
-            bridge.begin_call();
-            let (instance, _) = character_for_test(&mut bridge);
+        fn new(figure: Figure, set: SetValue, cleared: &RenderDiff) -> Self {
+            let (mut bridge, instance) = figure();
             set(&mut bridge, instance);
             let own = NativeAppearanceHandle {
                 value: held(&mut bridge, instance).appearance,
@@ -2394,6 +2410,12 @@ mod tests {
             this.value = sent.into_iter().next().unwrap();
             assert_ne!(this.value, *cleared);
             this
+        }
+
+        fn begin(&mut self) {
+            let now = self.world.elapsed_seconds();
+            self.bridge.set_presentation_clock(now, 0.1);
+            self.bridge.begin_call();
         }
 
         /// Ends the call in the world, which refuses an operation its node
@@ -2448,9 +2470,9 @@ mod tests {
     /// What an instance holds for its node is its appearance's: it does not
     /// follow the object onto a cube, leaves a node another appearance of the
     /// same mesh keeps, and is sent again when the appearance returns.
-    fn leaves_with_its_appearance(set: SetValue, cleared: RenderDiff) {
-        let mut held = HeldValue::new(set, &cleared);
-        held.bridge.begin_call();
+    fn leaves_with_its_appearance(figure: Figure, set: SetValue, cleared: RenderDiff) {
+        let mut held = HeldValue::new(figure, set, &cleared);
+        held.begin();
         let (cube, other, own) = (held.cube(), held.other(), held.own);
         assert_eq!(held.settle(), [], "unchanged");
         let value = [held.value.clone()];
@@ -2463,15 +2485,15 @@ mod tests {
             ("its own after the other", own, &value),
             ("its own again", own, &[]),
         ] {
-            held.bridge.begin_call();
+            held.begin();
             held.show(shown);
             assert_eq!(held.settle(), sends, "{step}");
         }
         // Destroyed after its object left it, it has nothing to clear.
-        held.bridge.begin_call();
+        held.begin();
         held.show(other);
         held.settle();
-        held.bridge.begin_call();
+        held.begin();
         held.bridge
             .destroy_animation_instance(held.instance)
             .unwrap();
@@ -2480,8 +2502,8 @@ mod tests {
         // Destroyed in the call its object leaves it, it clears the node
         // another appearance keeps.
         for (cubed, sends) in [(true, &[][..]), (false, &clears)] {
-            let mut held = HeldValue::new(set, &cleared);
-            held.bridge.begin_call();
+            let mut held = HeldValue::new(figure, set, &cleared);
+            held.begin();
             let shown = if cubed { held.cube() } else { held.other() };
             held.show(shown);
             held.bridge
@@ -2493,26 +2515,26 @@ mod tests {
 
     /// An object keeps exactly what it showed of an appearance released while
     /// it shows it, what its instance holds included.
-    fn stays_on_a_released_appearance(set: SetValue, cleared: RenderDiff) {
-        let mut held = HeldValue::new(set, &cleared);
-        held.bridge.begin_call();
+    fn stays_on_a_released_appearance(figure: Figure, set: SetValue, cleared: RenderDiff) {
+        let mut held = HeldValue::new(figure, set, &cleared);
+        held.begin();
         let (other, own) = (held.other(), held.own);
         held.bridge.destroy_appearance(own).unwrap();
         assert_eq!(held.settle(), [], "released");
-        held.bridge.begin_call();
+        held.begin();
         held.show(own);
         assert_eq!(held.settle(), [], "published still");
-        held.bridge.begin_call();
+        held.begin();
         let joints = held.bridge.joint_reading(held.instance.value).unwrap();
         assert!(joints.is_some(), "a driven ragdoll still reads its pose");
         held.show(other);
         assert_eq!(held.settle(), [cleared], "replaced");
     }
 
-    /// Both rules for each value an instance holds for its node, given as how
-    /// it is set and what a node left without it is told.
+    /// Both rules for each value an instance holds for its node, given as the
+    /// figure it is on, how it is set and what a node left without it is told.
     macro_rules! instance_value_tests {
-        ($($name:ident: $set:expr, $cleared:expr;)*) => {
+        ($($name:ident on $figure:ident: $set:expr, $cleared:expr;)*) => {
             mod instance_values {
                 use super::*;
                 $(mod $name {
@@ -2520,12 +2542,12 @@ mod tests {
 
                     #[test]
                     fn leaves_with_its_appearance() {
-                        super::super::leaves_with_its_appearance($set, $cleared);
+                        super::super::leaves_with_its_appearance($figure, $set, $cleared);
                     }
 
                     #[test]
                     fn stays_on_a_released_appearance() {
-                        super::super::stays_on_a_released_appearance($set, $cleared);
+                        super::super::stays_on_a_released_appearance($figure, $set, $cleared);
                     }
                 })*
             }
@@ -2539,24 +2561,177 @@ mod tests {
         }
     }
 
+    fn stopped() -> RenderDiff {
+        RenderDiff::SetAnimatedMeshPlayback {
+            handle: RenderHandle::new(0),
+            playback: AnimatedMeshPlaybackCommand::Stop { fade_seconds: None },
+        }
+    }
+
+    /// Plays `idle`, or holds or continues it.
+    fn play_idle(
+        bridge: &mut RuntimeAppearanceBridge,
+        instance: NativeAnimationInstanceHandle,
+        kind: NativeAnimationPlaybackKind,
+    ) {
+        bridge
+            .set_animation_playback(&NativeAnimationPlaybackRequest {
+                instance,
+                kind,
+                clip: utf8("idle"),
+                loop_mode: NativeAnimationLoopMode::Repeat,
+                speed: 1.0,
+                weight: 1.0,
+                restart: true,
+                fade_seconds: 0.0,
+                has_fade: false,
+                normalized_time: 0.0,
+            })
+            .unwrap();
+    }
+
+    /// A node its instance's appearance returns to plays the clip again: held
+    /// where a pause held it, or on from where it was resumed. Commands given
+    /// while the object shows something else are kept the same way.
+    #[test]
+    fn a_paused_or_resumed_clip_returns_with_its_appearance() {
+        use NativeAnimationPlaybackKind::{Pause, Play, Resume};
+        // What the node is told to play: how far in, and whether it is held.
+        let returned = |sent: &[RenderDiff]| match sent {
+            [RenderDiff::SetAnimatedMeshPlayback {
+                playback:
+                    AnimatedMeshPlaybackCommand::Play {
+                        clip,
+                        start_offset_seconds,
+                        start_paused,
+                        ..
+                    },
+                ..
+            }] if clip == "idle" => (start_offset_seconds.unwrap_or(0.0), *start_paused),
+            _ => panic!("not one play of the clip: {sent:?}"),
+        };
+        let joints = |held: &mut HeldValue| {
+            held.begin();
+            let reading = held.bridge.joint_reading(held.instance.value).unwrap();
+            held.settle();
+            reading.expect("posed").latest.joints
+        };
+        for cubed in [true, false] {
+            for (after, away, offset, paused) in [
+                (&[Pause][..], &[][..], 0.3, true),
+                (&[Pause, Resume], &[], 0.3, false),
+                // Nothing runs while the object shows something else.
+                (&[], &[Pause], 0.0, true),
+                (&[], &[Play, Pause], 0.0, true),
+                (&[Pause], &[Resume], 0.3, false),
+            ] {
+                let case = format!("cube {cubed}, {after:?}, away {away:?}");
+                let mut held = HeldValue::new(
+                    rigged,
+                    |bridge, instance| play_idle(bridge, instance, Play),
+                    &stopped(),
+                );
+                // It has played 0.1 s, and 0.3 s once these are over.
+                for _ in 0..2 {
+                    held.begin();
+                    held.settle();
+                }
+                for kind in after {
+                    held.begin();
+                    play_idle(&mut held.bridge, held.instance, *kind);
+                    held.settle();
+                }
+                let before = joints(&mut held);
+                held.begin();
+                let shown = if cubed { held.cube() } else { held.other() };
+                held.show(shown);
+                held.settle();
+                for kind in away {
+                    held.begin();
+                    play_idle(&mut held.bridge, held.instance, *kind);
+                    assert_eq!(held.settle(), [], "{case}: told another node");
+                }
+                held.begin();
+                held.show(held.own);
+                let (sent_offset, sent_paused) = returned(&held.settle());
+                assert!(
+                    (sent_offset - offset).abs() < 1e-9 && sent_paused == paused,
+                    "{case}: {sent_offset} {sent_paused}"
+                );
+                let first = joints(&mut held);
+                let second = joints(&mut held);
+                assert_eq!(first == second, paused, "{case}: held still");
+                if after == [Pause] && away.is_empty() {
+                    assert!(first == before, "{case}: the held pose");
+                }
+                // Its next command goes on from there.
+                held.begin();
+                play_idle(
+                    &mut held.bridge,
+                    held.instance,
+                    if paused { Resume } else { Pause },
+                );
+                let sent = held.settle();
+                assert!(
+                    matches!(
+                        &sent[..],
+                        [RenderDiff::SetAnimatedMeshPlayback {
+                            playback: AnimatedMeshPlaybackCommand::Pause
+                                | AnimatedMeshPlaybackCommand::Resume,
+                            ..
+                        }]
+                    ),
+                    "{case}: {sent:?}"
+                );
+            }
+        }
+    }
+
+    /// A command given while the object shows another appearance reaches the
+    /// node when its own returns in the same call.
+    #[test]
+    fn a_command_given_between_two_snapshots_of_a_call_is_sent() {
+        use NativeAnimationPlaybackKind::{Play, Sample};
+        let play: SetValue = |bridge, instance| play_idle(bridge, instance, Play);
+        let mut held = HeldValue::new(rigged, play, &stopped());
+        held.begin();
+        let other = held.other();
+        held.show(other);
+        play_idle(&mut held.bridge, held.instance, Sample);
+        held.show(held.own);
+        let sent = held.settle();
+        assert!(
+            matches!(
+                &sent[..],
+                [RenderDiff::SetAnimatedMeshPlayback {
+                    playback: AnimatedMeshPlaybackCommand::Sample { .. },
+                    ..
+                }]
+            ),
+            "{sent:?}"
+        );
+        held.begin();
+        assert_eq!(held.settle(), [], "sent once");
+    }
+
     instance_value_tests! {
-        group_tint: |bridge, instance| {
+        group_tint on rigged: |bridge, instance| {
             held(bridge, instance).splat_groups = vec![render_model::SplatGroupTint {
                 group: 1,
                 target: [1.0, 0.0, 0.0],
                 weight: 0.5,
             }];
         }, RenderDiff::SetSplatGroupTints { handle: RenderHandle::new(0), tints: Vec::new() };
-        color_set: |bridge, instance| {
+        color_set on rigged: |bridge, instance| {
             held(bridge, instance).splat_color_set = 1;
         }, RenderDiff::SetSplatColorSet { handle: RenderHandle::new(0), set: 0 };
-        instance_parameter: |bridge, instance| {
+        instance_parameter on rigged: |bridge, instance| {
             held(bridge, instance).instance_parameter = [1.0, 2.0, 3.0, 4.0];
         }, RenderDiff::SetAnimatedMeshInstanceParameter {
             handle: RenderHandle::new(0),
             parameter: [0.0; 4],
         };
-        pose_controls: |bridge, instance| {
+        pose_controls on rigged: |bridge, instance| {
             held(bridge, instance).pose.overrides = vec![JointOverride {
                 joint: 1,
                 space: PoseSpace::Local,
@@ -2567,7 +2742,7 @@ mod tests {
                 weight: 1.0,
             }];
         }, at_rest();
-        clip_layers: |bridge, instance| {
+        clip_layers on rigged: |bridge, instance| {
             held(bridge, instance).clip_layers = vec![ClipLayer {
                 clip: "idle".to_owned(),
                 time: 0.0,
@@ -2578,7 +2753,7 @@ mod tests {
                 joint_weights: Vec::new(),
             }];
         }, at_rest();
-        ragdoll: |bridge, instance| {
+        ragdoll on rigged: |bridge, instance| {
             let layer = PlacedPoseLayer {
                 weight: 1.0,
                 joints: vec![render_model::PlacedJoint {
@@ -2589,7 +2764,7 @@ mod tests {
             };
             bridge.set_ragdoll_layer(instance.value, Some(layer)).unwrap();
         }, at_rest();
-        severed_part: |bridge, instance| {
+        severed_part on rigged: |bridge, instance| {
             let cut = JointCut {
                 joint: 2,
                 pose: vec![Transform::default(); 64],
@@ -2597,28 +2772,32 @@ mod tests {
             };
             bridge.set_joint_cut(instance.value, 1, Some(cut)).unwrap();
         }, at_rest();
-        morph_weights: |bridge, instance| {
+        morph_weights on rigged: |bridge, instance| {
             held(bridge, instance).morph_weights = vec![0.5];
         }, at_rest();
-        playback: |bridge, instance| {
+        gaze on character: |bridge, instance| {
             bridge
-                .set_animation_playback(&NativeAnimationPlaybackRequest {
+                .set_character_gaze(&NativeCharacterGazeRequest {
                     instance,
-                    kind: NativeAnimationPlaybackKind::Play,
-                    clip: utf8("idle"),
-                    loop_mode: NativeAnimationLoopMode::Repeat,
-                    speed: 1.0,
-                    weight: 1.0,
-                    restart: true,
-                    fade_seconds: 0.0,
-                    has_fade: false,
-                    normalized_time: 0.0,
+                    yaw_degrees: 10.0,
+                    pitch_degrees: 0.0,
                 })
                 .unwrap();
-        }, RenderDiff::SetAnimatedMeshPlayback {
-            handle: RenderHandle::new(0),
-            playback: AnimatedMeshPlaybackCommand::Stop { fade_seconds: None },
-        };
+        }, at_rest();
+        portrait on character: |bridge, instance| {
+            bridge
+                .set_character_portrait(&NativeCharacterPortraitRequest {
+                    instance,
+                    mood: NativeCharacterMood::Happy,
+                    expression: NativeCharacterExpression::default(),
+                    speech_level: 0.0,
+                    auto_blink: false,
+                })
+                .unwrap();
+        }, at_rest();
+        playback on rigged: |bridge, instance| {
+            play_idle(bridge, instance, NativeAnimationPlaybackKind::Play);
+        }, stopped();
     }
 
     /// An instance's product shader value is held on it, sent as the call

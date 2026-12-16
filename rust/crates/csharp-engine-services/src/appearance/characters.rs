@@ -2060,7 +2060,7 @@ impl Portrait {
 }
 
 impl RuntimeAppearanceBridge {
-    fn set_character_portrait(
+    pub(super) fn set_character_portrait(
         &mut self,
         request: &NativeCharacterPortraitRequest,
     ) -> Result<(), CsharpEngineServicesError> {
@@ -2162,7 +2162,7 @@ impl RuntimeAppearanceBridge {
 
 impl RuntimeAppearanceBridge {
     /// Where an instance's eyes look, relative to its head.
-    fn set_character_gaze(
+    pub(super) fn set_character_gaze(
         &mut self,
         request: &NativeCharacterGazeRequest,
     ) -> Result<(), CsharpEngineServicesError> {
@@ -2413,10 +2413,8 @@ pub(super) mod tests {
         content("")
     }
 
-    /// A `Medium` synthetic body as object 7, published in the open call,
-    /// with a talking, blinking `Happy` portrait; its morph weights are in
-    /// `EXPRESSION_NAMES` order.
-    pub(crate) fn portrait_for_test(
+    /// A `Medium` synthetic body as object 7, published in the open call.
+    pub(crate) fn body_for_test(
         bridge: &mut RuntimeAppearanceBridge,
     ) -> NativeAnimationInstanceHandle {
         let bundle = open(bridge);
@@ -2434,6 +2432,15 @@ pub(super) mod tests {
             .unwrap();
         let fact = super::super::tests::appearance_fact(shown);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
+        instance
+    }
+
+    /// [`body_for_test`] with a talking, blinking `Happy` portrait; its morph
+    /// weights are in `EXPRESSION_NAMES` order.
+    pub(crate) fn portrait_for_test(
+        bridge: &mut RuntimeAppearanceBridge,
+    ) -> NativeAnimationInstanceHandle {
+        let instance = body_for_test(bridge);
         bridge
             .set_character_portrait(&NativeCharacterPortraitRequest {
                 instance,
