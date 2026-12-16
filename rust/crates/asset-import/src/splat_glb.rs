@@ -192,6 +192,7 @@ fn measure_splats(
             }
         }
     }
+    check_finite(document, data, checks)?;
     let parents = parents(document);
     let mut min = [f64::MAX; 3];
     let mut max = [f64::MIN; 3];
@@ -282,14 +283,104 @@ fn measure_splats(
     Ok(MeshSourceBounds { min, max })
 }
 
+/// A tool refuses a value that is not finite in any float stream the
+/// renderer reads: a primitive's attributes and morph targets, and a skin's
+/// inverse bind matrices. A running product reads none of them for it.
+fn check_finite<'a, 's>(
+    document: &'a gltf::Document,
+    data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+    checks: &ImportMode<ImportDiagnostic>,
+) -> Result<(), ImportDiagnostic> {
+    if !checks.checks_each_value() {
+        return Ok(());
+    }
+    let mut streams = Vec::new();
+    for mesh in document.meshes() {
+        for primitive in mesh.primitives() {
+            let path = format!(
+                "source.meshes[{}].primitives[{}]",
+                mesh.index(),
+                primitive.index()
+            );
+            for (semantic, accessor) in primitive.attributes() {
+                let read = match &semantic {
+                    gltf::Semantic::Extras(name) => {
+                        SPLAT_ATTRIBUTES.contains(&name.as_str())
+                            || OPTIONAL_SPLAT_ATTRIBUTES.contains(&name.as_str())
+                            || color_set_number(name).is_some()
+                    }
+                    _ => true,
+                };
+                if read {
+                    streams.push((format!("{path}.attributes"), semantic.to_string(), accessor));
+                }
+            }
+            for (index, target) in primitive.morph_targets().enumerate() {
+                for (name, accessor) in [
+                    ("POSITION", target.positions()),
+                    ("NORMAL", target.normals()),
+                    ("TANGENT", target.tangents()),
+                ] {
+                    if let Some(accessor) = accessor {
+                        let name = format!("targets[{index}].{name}");
+                        streams.push((path.clone(), name, accessor));
+                    }
+                }
+            }
+        }
+    }
+    for skin in document.skins() {
+        if let Some(accessor) = skin.inverse_bind_matrices() {
+            let path = format!("source.skins[{}]", skin.index());
+            streams.push((path, "inverseBindMatrices".to_owned(), accessor));
+        }
+    }
+    for (path, name, accessor) in streams {
+        if !is_finite(accessor, data.clone()) {
+            return Err(ImportDiagnostic::error(
+                ImportCode::NonFiniteValue,
+                format!("{path}.{name}"),
+                format!("{name} holds a non-finite value"),
+                "write finite values",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether an accessor's floats are all finite; one of integers, or of a
+/// shape the renderer reads no floats of, has none that are not.
+fn is_finite<'a, 's>(
+    accessor: gltf::Accessor<'a>,
+    data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+) -> bool {
+    use gltf::accessor::{DataType, Dimensions, Iter};
+    fn all<const N: usize>(values: Option<Iter<'_, [f32; N]>>) -> bool
+    where
+        [f32; N]: gltf::accessor::Item,
+    {
+        values.is_none_or(|values| values.flatten().all(f32::is_finite))
+    }
+    if accessor.data_type() != DataType::F32 {
+        return true;
+    }
+    match accessor.dimensions() {
+        Dimensions::Vec2 => all(Iter::<[f32; 2]>::new(accessor, data)),
+        Dimensions::Vec3 => all(Iter::<[f32; 3]>::new(accessor, data)),
+        Dimensions::Vec4 => all(Iter::<[f32; 4]>::new(accessor, data)),
+        Dimensions::Mat4 => Iter::<[[f32; 4]; 4]>::new(accessor, data)
+            .is_none_or(|matrices| matrices.flatten().flatten().all(f32::is_finite)),
+        _ => true,
+    }
+}
+
 /// Check a triangle primitive the renderer keeps and reads by vertex: a
 /// splat core (`core`), a splat base mesh, or an ordinary triangle primitive
 /// beside the splats. A splat GLB never passes the mesh import, so what would
 /// read out of range is refused here on every path: an attribute whose count
 /// differs from POSITION's, a joint past the skin of a node drawing its mesh,
 /// an index past its vertices. A core's own needs (POSITION, NORMAL, COLOR_0)
-/// are perceived faults, and only a tool checks that its positions and
-/// normals are finite.
+/// are perceived faults.
 fn check_drawn_primitive<'a, 's>(
     document: &gltf::Document,
     mesh: &gltf::Mesh<'_>,
@@ -359,23 +450,6 @@ fn check_drawn_primitive<'a, 's>(
         }
     }
     let reader = primitive.reader(data.clone());
-    let finite = |values: &mut dyn Iterator<Item = [f32; 3]>| values.flatten().all(f32::is_finite);
-    if core
-        && checks.checks_each_value()
-        && (!reader
-            .read_positions()
-            .is_some_and(|mut positions| finite(&mut positions))
-            || !reader
-                .read_normals()
-                .is_some_and(|mut normals| finite(&mut normals)))
-    {
-        return Err(ImportDiagnostic::error(
-            ImportCode::NonFiniteValue,
-            path.to_owned(),
-            "a splat core's positions and normals are finite",
-            "write finite core positions and normals",
-        ));
-    }
     if let Some(joints) = reader.read_joints(0) {
         let highest = joints.into_u16().flatten().max().unwrap_or(0);
         let skins = document
@@ -615,19 +689,15 @@ enum ColorStream {
     Values { count: usize, as_base: bool },
     /// Not a VEC4 of floats or normalized unsigned bytes or shorts.
     NotColors,
-    /// Floats that are not all finite.
-    NotFinite,
     /// The document or its BIN chunk does not hold what it declares.
     Unreadable,
 }
 
-/// `base` is the base's stream it stands for, which the base may not have;
-/// `finite` reads each float for being finite, a tool's check.
+/// `base` is the base's stream it stands for, which the base may not have.
 fn color_stream<'a, 's>(
     primitive: &'a gltf::Primitive<'a>,
     semantic: &gltf::Semantic,
     base: &gltf::Semantic,
-    finite: bool,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 ) -> ColorStream {
     use gltf::accessor::{DataType, Dimensions, Iter};
@@ -638,13 +708,7 @@ fn color_stream<'a, 's>(
         }
         let encoding = accessor.data_type();
         let count = match (encoding, accessor.normalized()) {
-            (DataType::F32, _) => {
-                let values = Iter::<[f32; 4]>::new(accessor, data)?;
-                if finite && !values.clone().flatten().all(f32::is_finite) {
-                    return Some(ColorStream::NotFinite);
-                }
-                values.count()
-            }
+            (DataType::F32, _) => Iter::<[f32; 4]>::new(accessor, data)?.count(),
             (DataType::U8, true) => Iter::<[u8; 4]>::new(accessor, data)?.count(),
             (DataType::U16, true) => Iter::<[u16; 4]>::new(accessor, data)?.count(),
             _ => return Some(ColorStream::NotColors),
@@ -740,8 +804,7 @@ fn check_color_sets<'a, 's>(
             "ALBEDO"
         };
         let base_semantic = gltf::Semantic::Extras(base.to_owned());
-        let finite = checks.checks_each_value();
-        let (code, message, remedy) = match color_stream(primitive, semantic, &base_semantic, finite, data.clone()) {
+        let (code, message, remedy) = match color_stream(primitive, semantic, &base_semantic, data.clone()) {
             ColorStream::Values { count, .. } if count != gaussians => (
                 ImportCode::AttributeLengthMismatch,
                 format!("_{name} has {count} values for {gaussians} Gaussians"),
@@ -757,11 +820,6 @@ fn check_color_sets<'a, 's>(
                 ImportCode::MalformedSource,
                 format!("_{name} is not encoded as the base's _{base}"),
                 "write each colour set's streams encoded as _COLOR and _ALBEDO",
-            ),
-            ColorStream::NotFinite => (
-                ImportCode::NonFiniteValue,
-                format!("_{name} holds a non-finite value"),
-                "write finite colours",
             ),
             ColorStream::Unreadable => (
                 ImportCode::MalformedSource,
@@ -875,8 +933,7 @@ fn max_axis_scale(matrix: &[f64; 16]) -> f64 {
 
 /// An accessor of `N` components as `f64`: floats as they are, normalized
 /// integers mapped to [0, 1] or [−1, 1]. A trusted import warns of an
-/// accessor it cannot read so (`None`, not measured) and does not read each
-/// value for being finite.
+/// accessor it cannot read so (`None`, not measured).
 fn floats<'a, 's, const N: usize>(
     accessor: gltf::Accessor<'a>,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
@@ -936,22 +993,13 @@ where
             }
         })
     };
-    let values = match values() {
-        Ok(values) => values,
+    match values() {
+        Ok(values) => Ok(Some(values)),
         Err(diagnostic) => {
             checks.perceived(diagnostic)?;
-            return Ok(None);
+            Ok(None)
         }
-    };
-    if checks.checks_each_value() && values.iter().flatten().any(|value| !value.is_finite()) {
-        return Err(ImportDiagnostic::error(
-            ImportCode::NonFiniteValue,
-            path,
-            format!("accessor {index} holds a non-finite value"),
-            "write finite splat attributes",
-        ));
     }
-    Ok(Some(values))
 }
 
 #[cfg(test)]
@@ -1416,7 +1464,8 @@ mod tests {
 
     /// A core's bytes, appended to a test GLB's BIN chunk: three vertices'
     /// positions, normals and linear colours (floats), joints and weights
-    /// (bytes, joint 0 whole) and three u32 indices.
+    /// (bytes, joint 0 whole) and three u32 indices; then [`SPARE`] bytes of
+    /// floats no stream reads.
     fn core_bytes() -> Vec<u8> {
         let floats = |values: &[f32]| {
             values
@@ -1430,7 +1479,155 @@ mod tests {
         bytes.extend([0u8; 12]);
         bytes.extend([255u8, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0]);
         bytes.extend([0u32, 1, 2].iter().flat_map(|v| v.to_le_bytes()));
+        bytes.extend(floats(&[0.5; SPARE / 4]));
         bytes
+    }
+
+    /// The bytes a test GLB's BIN chunk ends with for [`spare_stream`], a
+    /// matrix's.
+    const SPARE: usize = 64;
+
+    /// An accessor of `count` floats-by-`kind` over the spare bytes.
+    fn spare_stream(document: &mut serde_json::Value, count: usize, kind: &str) -> usize {
+        let end = document["buffers"][0]["byteLength"].as_u64().unwrap() as usize;
+        let views = document["bufferViews"].as_array_mut().unwrap();
+        views.push(serde_json::json!(
+            {"buffer": 0, "byteOffset": end - SPARE, "byteLength": SPARE}
+        ));
+        let view = views.len() - 1;
+        let width = if kind == "MAT4" {
+            16
+        } else {
+            kind[3..].parse().unwrap()
+        };
+        let accessors = document["accessors"].as_array_mut().unwrap();
+        accessors.push(
+            serde_json::json!({"bufferView": view, "componentType": 5126,
+            "count": count, "type": kind, "min": vec![0.5; width], "max": vec![0.5; width]}),
+        );
+        accessors.len() - 1
+    }
+
+    /// A tool reads every float stream the renderer reads of a splat GLB,
+    /// and refuses one that holds a value that is not finite, by name. A
+    /// running product reads none of them.
+    #[test]
+    fn a_non_finite_value_in_a_float_stream_is_refused_by_a_tool() {
+        // Primitive 0 is the splats; 1, beside them, a core or a base mesh.
+        let base_mesh = |document: &mut serde_json::Value| {
+            document["meshes"][0]["primitives"][1]["extras"] =
+                serde_json::json!({"splatBaseMesh": true});
+        };
+        let mut wrong = Vec::new();
+        for (figure, primitive, streams) in [
+            (
+                "splats",
+                0,
+                &[
+                    ("POSITION", "VEC3"),
+                    ("_ROTATION", "VEC4"),
+                    ("_SCALE", "VEC3"),
+                    ("_COLOR", "VEC4"),
+                    ("_ALBEDO", "VEC4"),
+                    ("_NORMAL", "VEC3"),
+                    ("WEIGHTS_0", "VEC4"),
+                ][..],
+            ),
+            (
+                "cards",
+                0,
+                &[
+                    ("POSITION", "VEC3"),
+                    ("_ROTATION", "VEC4"),
+                    ("_SCALE", "VEC2"),
+                    ("_NORMAL", "VEC3"),
+                    ("WEIGHTS_0", "VEC4"),
+                    ("inverseBindMatrices", "MAT4"),
+                ],
+            ),
+            (
+                "core",
+                1,
+                &[
+                    ("POSITION", "VEC3"),
+                    ("NORMAL", "VEC3"),
+                    ("COLOR_0", "VEC4"),
+                    ("_ALBEDO", "VEC4"),
+                    ("WEIGHTS_0", "VEC4"),
+                ],
+            ),
+            (
+                "base mesh",
+                1,
+                &[
+                    ("POSITION", "VEC3"),
+                    ("NORMAL", "VEC3"),
+                    ("TANGENT", "VEC4"),
+                    ("TEXCOORD_0", "VEC2"),
+                    ("TEXCOORD_1", "VEC2"),
+                    ("COLOR_0", "VEC4"),
+                    ("WEIGHTS_0", "VEC4"),
+                    ("targets", "VEC3"),
+                ],
+            ),
+        ] {
+            for (name, kind) in streams {
+                let extra = |document: &mut serde_json::Value| {
+                    if primitive == 1 {
+                        add_core(document, 160, true, |_| {});
+                    }
+                    if figure == "base mesh" {
+                        base_mesh(document);
+                    }
+                    let count = if *name == "inverseBindMatrices" {
+                        1
+                    } else {
+                        2 + primitive
+                    };
+                    let stream = serde_json::json!(spare_stream(document, count, kind));
+                    let drawn = &mut document["meshes"][0]["primitives"][primitive];
+                    match *name {
+                        "inverseBindMatrices" => document["skins"][0][*name] = stream,
+                        "targets" => drawn[*name] = serde_json::json!([{"POSITION": stream}]),
+                        _ => drawn["attributes"][*name] = stream,
+                    }
+                };
+                let mut bytes = if figure == "splats" {
+                    glb(|_| {}, extra)
+                } else {
+                    cards_glb(true, |_| {}, extra)
+                };
+                let case = format!("{figure} {name}");
+                let finite = import(&bytes);
+                assert!(finite.assets.is_some(), "{case}: {:?}", finite.diagnostics);
+                let first = bytes.len() - SPARE;
+                for value in [f32::NAN, f32::NEG_INFINITY] {
+                    bytes[first..first + 4].copy_from_slice(&value.to_le_bytes());
+                    // An infinite centre has no bounds to draw within.
+                    if value.is_nan() {
+                        let trusted = import_trusted(&bytes);
+                        assert!(
+                            trusted.assets.is_some(),
+                            "{case}: {:?}",
+                            trusted.diagnostics
+                        );
+                    }
+                    let refused = import(&bytes);
+                    let named = refused
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.code == ImportCode::NonFiniteValue && d.message.contains(name));
+                    if refused.assets.is_some() || !named {
+                        let admitted = refused.assets.is_some();
+                        wrong.push(format!(
+                            "{case} {value}: admitted {admitted}, {:?}",
+                            refused.diagnostics
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Add a core to a test GLB's mesh 0, from [`core_bytes`] at `offset`

@@ -35,10 +35,11 @@ The figure stands on y = 0, +Y up, in metres.
 
 A GLB with splat primitives has only splat primitives, and carries no clips
 of its own. The import tools refuse a missing attribute, attributes of
-different lengths, non-finite centres and scales and a `_GROUP` that is not
-one unsigned byte per Gaussian; a running product's admission warns of
-these, except that it does not look for non-finite values, and measures the
-splats it can read. A triangle primitive beside the
+different lengths, a `_GROUP` that is not one unsigned byte per Gaussian and
+a value that is not finite in any float stream the renderer reads: an
+attribute, a morph target or a skin's inverse bind matrices. A running
+product's admission warns of these, except that it does not look for
+non-finite values, and measures the splats it can read. A triangle primitive beside the
 splats is warned of and drawn as any primitive is. Its bounds are the Gaussians' centres to
 three standard deviations, each node's at rest (a skinned node's in bind
 space). A skinned one names its rig: its skin's named joints, held in
@@ -121,7 +122,7 @@ which a lit figure draws.
   admission: a missing attribute, attributes of different lengths, a
   `_TILE_ORIGIN` that is not two unsigned shorts, no `tilePx`, an
   `atlasTexture` that names no texture. The tools also refuse non-finite
-  centres and half-extents. A GLB is Gaussians or
+  values, as for Gaussians. A GLB is Gaussians or
   cards, not both, and its card primitives share one atlas and one albedo
   atlas (or none).
 - **Bounds.** Each card's centre to its half-diagonal.
@@ -272,7 +273,7 @@ Indices as glTF. A splat mesh has at most one core. Admission refuses
 attributes of different lengths, a joint outside the skin and an index
 past the vertices, which the renderer reads by, on the core and on any
 other triangle primitive in the GLB. The import tools also refuse a core
-without `NORMAL` or `COLOR_0` and non-finite positions or normals; a
+without `NORMAL` or `COLOR_0` and non-finite values; a
 running product's admission warns of a missing attribute, and a core
 without `NORMAL` draws with +Y normals. The
 core stands inside the splats: it does not widen
