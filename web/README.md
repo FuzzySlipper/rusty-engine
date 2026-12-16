@@ -1,9 +1,10 @@
 # Browser host
 
-`web/` builds a C# product for a browser: the product's assemblies, the .NET
-browser runtime (Mono) and the Engine's product-call library linked into one
-Emscripten module. It is its own Cargo workspace, outside the root one, so no
-desktop build, test or CI job needs a Wasm toolchain.
+`web/` builds the Engine for a browser as two modules that are not yet
+joined: a C# product (its assemblies, the .NET browser runtime (Mono) and the
+Engine's product-call library linked into one Emscripten module), and the
+renderer on the browser's WebGPU. It is its own Cargo workspace, outside the
+root one, so no desktop build, test or CI job needs a Wasm toolchain.
 
 - [`host`](host) (`rusty-web-host`) is the browser driver. It supplies what a
   page has (the product's bound table, a clock, input) to
@@ -16,9 +17,15 @@ desktop build, test or CI job needs a Wasm toolchain.
   ([`fixtures/csharp-gameplay-time`](../fixtures/csharp-gameplay-time)) as a
   browser module, with a worker that drives it and a check that runs the
   worker in headless Chromium.
+- [`renderer`](renderer) (`rusty-web-renderer`) is
+  [`render-wgpu`](../rust/crates/render-wgpu) on WebGPU, in a dedicated
+  worker that owns an `OffscreenCanvas`. It draws a scene snapshot
+  (`engine.renderer.snapshot`) and reports what the renderer says about the
+  device and the frames.
 
-This is experimental: there is no renderer, sound, saves or packaging, so a
-product cannot ship on it yet. Chromium is the only browser it is checked in.
+This is experimental: nothing carries a product's publications to the
+renderer, and there is no sound, saves or packaging, so a product cannot ship
+on it yet. Chromium is the only browser it is checked in.
 
 ## What a page calls
 
@@ -35,8 +42,45 @@ page's worker then calls:
 | `rusty_web_take(&bytes, &len)` | What was published since the last take, as JSON: `page` holds the outputs the desktop event stream carries (binding, baseline markers, UI projections), `renderer` counts the frame, presentation and view publications, `refused` and `error` report failures. |
 | `rusty_web_stop()` | Destroys the product. |
 
-Renderer publications are only counted: there is no browser renderer, so
-nothing reads them yet.
+Renderer publications are only counted: nothing hands them to the renderer
+module yet.
+
+## The renderer module
+
+`Scene.open(canvas, snapshot, choices)` (`renderer/src/worker.rs`) makes the
+device for the canvas, builds a `SceneDriver` and rebaselines it from the
+snapshot, as `rusty-scene-render` does on desktop; `draw()` draws a frame to
+the canvas and `readout()` returns the adapter, the settings the device
+refused, the timed passes and the ops the renderer skipped. `choices` is a
+JSON object of player settings by id.
+
+The renderer is the desktop's, built with `render-wgpu`'s `webgpu` feature.
+What a browser changes is in a few places of that crate:
+
+- **The device is made asynchronously** (`Gpu::for_canvas`), and nothing
+  waits on it: a browser resolves a buffer map or an error scope only once
+  the worker returns to its event loop. The readbacks that block
+  (`Gpu::wait`) return nothing there: a capture is black, and a rebaseline
+  or a snapshot there loses the fog field the renderer had evolved. A
+  content-sized allocation the device cannot make is not refused as on
+  desktop: the console names it, the renderer goes on, and what would have
+  drawn with it draws nothing.
+- **No thread starts**, so deferred textures and meshes are prepared on the
+  drawing thread, and the indirect light volume, which bakes on a thread,
+  does not bake: the console says so once, and the scene is lit without it.
+- **Ray tracing is refused** (`NoRayQueries`): the ray scene builds through
+  wgpu-hal on Vulkan.
+- **Multisampling is 1 or 4**: WebGPU has no other count, so `2x` is
+  refused as `UnsupportedSampleCount`.
+- **Shaders reach the browser as WGSL** with derivative uniformity
+  diagnostics off (`shaders.rs`): the browser's compiler refuses a
+  derivative under non-uniform control flow, which the desktop's does not
+  check.
+- **The canvas is drawn through an sRGB view**: a browser's canvas formats
+  are not sRGB.
+
+The device asks for wgpu's default limits as on desktop, which are WebGPU's:
+eight storage buffers a shader stage.
 
 ## Toolchain
 
@@ -45,7 +89,8 @@ nothing reads them yet.
 | Rust | stable, with `rustup target add wasm32-unknown-emscripten` |
 | .NET SDK | 10.0, with `dotnet workload install wasm-tools` (Emscripten 3.1.56) |
 | Binaryen | 132 or newer, for a Release link |
-| Chromium and Node | for `fixture/run.mjs`; Playwright comes from `render/` |
+| Chromium and Node | for `fixture/run.mjs` and `renderer/run.mjs`; Playwright comes from `render/` |
+| wasm-bindgen | the CLI at the version `web/Cargo.lock` names (0.2.129), for the renderer; with `rustup target add wasm32-unknown-unknown` |
 
 The workload's own Binaryen (117) does not know the Wasm features stable Rust
 declares, so a Release link's `wasm-opt` step fails with it. Give the build a
@@ -77,6 +122,30 @@ node run.mjs --chromium <chromium executable>
 `run.mjs` prints the worker's report and `PASS` when the world moved only
 while W was held, as it does under the desktop host.
 
+The renderer needs none of the .NET toolchain:
+
+```sh
+cd web
+cargo build --release --target wasm32-unknown-unknown -p rusty-web-renderer
+wasm-bindgen --target web --out-dir renderer/pkg \
+    target/wasm32-unknown-unknown/release/rusty_web_renderer.wasm
+cd renderer
+node run.mjs <snapshot.rscene> --out web.png
+```
+
+`renderer/run.mjs` serves the page and the worker to headless Chromium
+(WebGPU on Linux needs `--enable-unsafe-webgpu` and Vulkan, which it passes),
+draws the snapshot for `--frames` frames at 1920×1080 and prints the first
+frame's cost, the later frames' times and the renderer's readout. It exits 1
+if nothing drew or the console took an error (the renderer reports a
+device's errors there). `--choose id=value` sets a player setting as
+`rusty-scene-render --choose` does, `--profile <dir>` keeps the browser's
+shader caches between runs, and `--trace <json>` writes a Chromium trace with
+the worker's CPU profile. The same snapshot through
+`rusty-scene-render <snapshot> first.png --frames N --last-frame desktop.png`
+is the picture to compare with: the first frames of a scene differ from its
+later ones on either host.
+
 ## What the browser does not have
 
 The driver reuses the product-call library whole. These pieces of the desktop
@@ -85,7 +154,7 @@ host are not in the browser build:
 - **Outputs.** The renderer, sound, window, render-output and capture jobs,
   video options and the inspection views live in `csharp-product-runtime`.
   The browser runs the core on `()` outputs, and the driver exports no debug
-  command route.
+  command route. The renderer module draws snapshots only.
 - **The Product manifest reader.** `rusty-product-host` maps `product.json`
   to a runtime configuration in its binary. The driver reads the fields it
   needs itself (content root, fixed step, intents, cursor mode) and ignores

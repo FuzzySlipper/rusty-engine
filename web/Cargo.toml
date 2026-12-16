@@ -1,9 +1,9 @@
-# The browser build's Rust. It is built for wasm32-unknown-emscripten and is
-# not a member of the root workspace, so no desktop build needs that toolchain
-# (web/README.md).
+# The browser build's Rust: `host` for wasm32-unknown-emscripten, `renderer`
+# for wasm32-unknown-unknown. Neither is a member of the root workspace, so
+# no desktop build needs those toolchains (web/README.md).
 [workspace]
 resolver = "2"
-members = ["host"]
+members = ["host", "renderer"]
 
 [profile.release]
 opt-level = 3
