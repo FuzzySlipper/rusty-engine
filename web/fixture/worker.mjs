@@ -1,37 +1,14 @@
 // The page's worker: it starts the product module, then drives the browser
 // driver's exports as a page does (a clock, input, taking what was
-// published) through the Gameplay Time check below.
+// published) through the Gameplay Time check below. Given a canvas, it
+// starts the renderer module beside it and draws each observation from the
+// product's own publications. Asked to run `live`, it runs the page's frame
+// loop on the browser's own clock instead, with the W key the page sends.
 import { dotnet } from './_framework/dotnet.js';
+import { driver, link, run, watchDevice } from './driver.mjs';
 
 // A 60 Hz clock whose every observation covers a whole fixed step.
 const STEP_MS = 16.666667;
-
-function driver(runtime) {
-    const module = runtime.Module;
-    const heap = () => runtime.localHeapViewU8();
-    const text = new TextDecoder();
-    const out = module._malloc(8);
-    return {
-        observe: (ms) => module._rusty_web_observe(ms),
-        lifecycle: (operation) => module._rusty_web_lifecycle(operation),
-        input(events) {
-            const bytes = new TextEncoder().encode(JSON.stringify(events));
-            const at = module._malloc(bytes.length);
-            heap().set(bytes, at);
-            const accepted = module._rusty_web_input(at, bytes.length);
-            module._free(at);
-            return accepted;
-        },
-        take() {
-            module._rusty_web_take(out, out + 4);
-            const view = new DataView(heap().buffer);
-            const [at, length] = [view.getUint32(out, true), view.getUint32(out + 4, true)];
-            // Copied before decoding: the module's memory may be shared.
-            return JSON.parse(text.decode(heap().slice(at, at + length)));
-        },
-        stop: () => module._rusty_web_stop(),
-    };
-}
 
 function key(binding, sequence, edge) {
     return {
@@ -42,40 +19,131 @@ function key(binding, sequence, edge) {
     };
 }
 
-try {
-    const loadStarted = performance.now();
-    const runtime = await dotnet.create();
-    const started = await runtime.runMain('GameplayTimeWeb.dll', []);
-    const host = driver(runtime);
-    const report = { started, loadMs: performance.now() - loadStarted, observations: [] };
-    const attached = host.take();
-    report.attached = {
-        kinds: attached.page.map((output) => output.kind),
-        renderer: attached.renderer,
-        error: attached.error,
-    };
-    const binding = attached.page.find((output) => output.kind === 'binding');
-    let sequence = Number(binding?.nextInputSequence ?? 0);
-    // W is held from the second observation to the sixth: the world, held
-    // while the player stands still, runs only for those.
-    for (let observation = 0; observation < 8; observation += 1) {
-        if (observation === 1) host.input([key(binding, sequence++, 'pressed')]);
-        if (observation === 5) host.input([key(binding, sequence++, 'released')]);
-        const accepted = host.observe(observation * STEP_MS);
-        const taken = host.take();
-        const hud = taken.page.filter((output) => output.kind === 'ui-projection').at(-1);
-        report.observations.push({
-            accepted,
-            hud: hud?.envelope?.value ?? null,
-            renderer: taken.renderer,
-            refused: taken.refused,
-            error: taken.error,
-        });
+const device = typeof GPUAdapter === 'undefined' ? () => undefined : watchDevice();
+// The live loop's input: what the page's keys become.
+let press = () => {};
+
+self.onmessage = async ({ data }) => {
+    if (data.key) return press(data.key);
+    try {
+        const loadStarted = performance.now();
+        const runtime = await dotnet.create();
+        const host = driver(runtime);
+        // The module names its product; nothing is created yet.
+        const named = await runtime.runMain('GameplayTimeWeb.dll', []);
+        let scene;
+        if (data.canvas) {
+            const module = await import('./renderer/rusty_web_renderer.js');
+            await module.default();
+            scene = await module.Scene.start(data.canvas, host.rendererOptions());
+        }
+        const renderer = scene && link(host, scene);
+        // The renderer's settings and preparation are the Engine's before
+        // the product is created, as on a desktop.
+        renderer?.report();
+        const started = host.start();
+        if (data.live) return live(host, scene, renderer);
+        if (data.late) return await late(host, scene, renderer, data.canvas);
+        const report = { named, started, loadMs: performance.now() - loadStarted, observations: [], pictures: [] };
+        // Draws what the driver's calls committed, and keeps the picture.
+        const draw = async () => {
+            if (!renderer) return undefined;
+            renderer.deliver();
+            const drawn = JSON.parse(scene.draw());
+            const picture = data.canvas.convertToBlob({ type: 'image/png' });
+            // No frame is submitted while an earlier one's pipelines compile.
+            await device().queue.onSubmittedWorkDone();
+            report.pictures.push(await (await picture).arrayBuffer());
+            return drawn;
+        };
+        const attached = host.take();
+        report.attached = {
+            kinds: attached.page.map((output) => output.kind),
+            receipts: attached.receipts,
+            renderer: attached.renderer,
+            error: attached.error,
+            drawn: await draw(),
+        };
+        const binding = attached.page.find((output) => output.kind === 'binding');
+        let sequence = Number(binding?.nextInputSequence ?? 0);
+        // W is held from the second observation to the sixth: the world, held
+        // while the player stands still, runs only for those.
+        for (let observation = 0; observation < 8; observation += 1) {
+            if (observation === 1) host.input([key(binding, sequence++, 'pressed')]);
+            if (observation === 5) host.input([key(binding, sequence++, 'released')]);
+            renderer?.report();
+            const accepted = host.observe(observation * STEP_MS);
+            const taken = host.take();
+            const hud = taken.page.filter((output) => output.kind === 'ui-projection').at(-1);
+            report.observations.push({
+                accepted,
+                hud: hud?.envelope?.value ?? null,
+                receipts: taken.receipts,
+                renderer: taken.renderer,
+                refused: taken.refused,
+                error: taken.error,
+                drawn: await draw(),
+            });
+        }
+        // A key from a binding the runtime no longer has: the page is told
+        // the input was not taken, and nothing is replayed.
+        host.input([key({ ...binding, runtime: { ...binding.runtime, generation: String(Number(binding.runtime.generation ?? 0) + 7) } }, sequence, 'pressed')]);
+        renderer?.report();
+        host.observe(8 * STEP_MS);
+        const stale = host.take();
+        report.staleInput = { receipts: stale.receipts, renderer: stale.renderer, refused: stale.refused, error: stale.error, drawn: await draw() };
+        report.lifecycle = [0, 1, 2].map((operation) => host.lifecycle(operation));
+        const ended = host.take();
+        report.afterLifecycle = ended.error;
+        report.lifecycleReceipts = ended.receipts;
+        if (renderer) {
+            renderer.deliver();
+            report.link = renderer.totals;
+            report.readout = JSON.parse(scene.readout());
+        }
+        host.stop();
+        postMessage(report, report.pictures);
+    } catch (error) {
+        postMessage({ failed: String(error), stack: error.stack });
     }
-    report.lifecycle = [0, 1, 2].map((operation) => host.lifecycle(operation));
-    report.afterLifecycle = host.take().error;
+};
+
+// The page's frame loop on the browser's clock: the page is told the HUD of
+// each step and every input the runtime did not take.
+function live(host, scene, renderer) {
+    let binding;
+    let sequence = 0;
+    press = (edge) => binding && host.input([key(binding, sequence++, edge)]);
+    const taken = (outputs) => {
+        for (const output of outputs.page) {
+            // A new binding restarts the input sequence.
+            if (output.kind === 'binding') [binding, sequence] = [output, Number(output.nextInputSequence)];
+            if (output.kind === 'ui-projection') postMessage({ hud: output.envelope.value });
+        }
+        const refusals = outputs.receipts.filter((receipt) => !receipt.result.accepted).map((receipt) => receipt.result);
+        if (refusals.length || outputs.refused.length || outputs.error) postMessage({ refusals, refused: outputs.refused, error: outputs.error });
+    };
+    taken(host.take());
+    run(host, scene, renderer, device(), taken);
+}
+
+// A renderer handed nothing until the product is gone: created, attached,
+// shut down and destroyed, its resources released. Each call still draws
+// from the resources it was committed with.
+async function late(host, scene, renderer, canvas) {
+    const attached = host.take().renderer.messages;
+    const lifecycle = host.lifecycle(2);
     host.stop();
-    postMessage(report);
-} catch (error) {
-    postMessage({ failed: String(error), stack: error.stack });
+    // The attached world first, as the scripted check draws it.
+    for (let index = 0; index < attached; index += 1) scene.message(host.nextRendererMessage());
+    const drawn = JSON.parse(scene.draw());
+    const picture = canvas.convertToBlob({ type: 'image/png' });
+    await device().queue.onSubmittedWorkDone();
+    const pictures = [await (await picture).arrayBuffer()];
+    const pulled = { ...renderer.totals };
+    // Then what shutting down committed.
+    renderer.deliver();
+    const after = JSON.parse(scene.draw());
+    await device().queue.onSubmittedWorkDone();
+    postMessage({ late: { lifecycle, attached, drawn, pulled, after, readout: JSON.parse(scene.readout()) }, pictures }, pictures);
 }

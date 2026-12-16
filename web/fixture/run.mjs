@@ -1,10 +1,18 @@
 // Serves the published fixture and runs its worker in headless Chromium:
 //   node run.mjs [--chromium <executable>] [--root <publish wwwroot>]
+//                [--renderer] [--out <directory>] [--serve]
+// With --renderer the worker also starts the renderer module
+// (`../renderer/pkg`) and draws each observation from the product's own
+// publications; --out keeps those pictures. The check then also asks that
+// the picture changed exactly when the step did, and that the page's own
+// frame loop (`live.html`) runs the world only while W is held.
+// With --serve nothing is checked: the page is served for a browser with
+// WebGPU until this is stopped.
 // Prints the worker's report and exits 1 unless every observation published
 // what the desktop host does, nothing was refused and the lifecycle
 // operations were accepted.
 import { createServer } from 'node:http';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,17 +23,23 @@ const option = (name) => {
     return at < 0 ? undefined : process.argv[at + 1];
 };
 const root = option('--root') ?? join(here, 'bin/Release/net10.0/publish/wwwroot');
+const renderer = process.argv.includes('--renderer');
+const [width, height] = [1920, 1080];
 // Playwright is the render workspace's.
 const { chromium } = createRequire(join(here, '../../render/package.json'))('@playwright/test');
 
-const types = { '.js': 'application/javascript', '.mjs': 'application/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
+const types = { '.html': 'text/html', '.js': 'application/javascript', '.mjs': 'application/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
 let [files, bytes] = [0, 0];
 const server = createServer((request, response) => {
     const path = request.url.split('?')[0];
     if (path === '/') {
-        return response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><link rel="icon" href="data:,">');
+        return response.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><link rel="icon" href="data:,"><canvas width="${width}" height="${height}"></canvas>`);
     }
-    const file = path === '/worker.mjs' ? join(here, 'worker.mjs') : join(root, path);
+    const file = path === '/worker.mjs' ? join(here, 'worker.mjs')
+        : path === '/live.html' ? join(here, 'live.html')
+        : path === '/driver.mjs' ? join(here, '../host/driver.mjs')
+        : path.startsWith('/renderer/') ? join(here, '../renderer/pkg', path.slice('/renderer/'.length))
+        : join(root, path);
     if (!existsSync(file)) return response.writeHead(404).end();
     const data = readFileSync(file);
     files += 1;
@@ -33,19 +47,74 @@ const server = createServer((request, response) => {
     response.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream' }).end(data);
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const browser = await chromium.launch({ headless: true, executablePath: option('--chromium') });
+if (process.argv.includes('--serve')) {
+    console.log(`http://127.0.0.1:${server.address().port}/live.html`);
+    await new Promise(() => {});
+}
+// WebGPU on Linux Chromium is behind these switches, and needs the full
+// browser's new headless mode: the headless shell has no GPU.
+const browser = await chromium.launch(renderer
+    ? { headless: true, channel: 'chromium', executablePath: option('--chromium'), args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--ignore-gpu-blocklist'] }
+    : { headless: true, executablePath: option('--chromium') });
+// What the page wrote to the console as errors: the renderer reports a
+// device's validation errors there and goes on.
+const errors = [];
 let report;
 try {
     const page = await browser.newPage();
-    page.on('console', (message) => console.log(message.text().slice(0, 2000)));
+    page.on('console', (message) => {
+        if (message.type() === 'error') errors.push(message.text().slice(0, 2000));
+        console.log(message.text().slice(0, 2000));
+    });
     page.on('pageerror', (error) => console.error(error.message));
-    await page.goto(`http://127.0.0.1:${server.address().port}`);
-    report = await page.evaluate(() => new Promise((resolve) => {
-        const worker = new Worker('./worker.mjs', { type: 'module' });
-        worker.onmessage = (event) => resolve(event.data);
-        worker.onerror = (event) => resolve({ failed: `worker error: ${event.message}` });
-        setTimeout(() => resolve({ failed: 'timeout' }), 120000);
-    }));
+    // One worker's run on a fresh page.
+    const run = async (renderer, late) => {
+        await page.goto(`http://127.0.0.1:${server.address().port}`);
+        return page.evaluate(([renderer, late]) => new Promise((resolve) => {
+            const worker = new Worker('./worker.mjs', { type: 'module' });
+            // Pictures cross to Node as base64 text.
+            const text = (picture) => btoa(Array.from(new Uint8Array(picture), (byte) => String.fromCharCode(byte)).join(''));
+            worker.onmessage = (event) => resolve({ ...event.data, pictures: (event.data.pictures ?? []).map(text) });
+            worker.onerror = (event) => resolve({ failed: `worker error: ${event.message}` });
+            const canvas = renderer ? document.querySelector('canvas').transferControlToOffscreen() : undefined;
+            worker.postMessage({ canvas, late }, canvas ? [canvas] : []);
+            setTimeout(() => resolve({ failed: 'timeout' }), 120000);
+        }), [renderer, late]);
+    };
+    report = await run(renderer, false);
+    const pictures = (report.pictures ?? []).map((picture) => Buffer.from(picture, 'base64'));
+    delete report.pictures;
+    report.pictures = pictures.map((picture) => picture.length);
+    if (option('--out')) {
+        mkdirSync(option('--out'), { recursive: true });
+        // The first picture is the attached world; the rest follow the observations.
+        pictures.forEach((picture, index) => writeFileSync(join(option('--out'), index === 0 ? 'attached.png' : `observation-${index - 1}.png`), picture));
+    }
+    report.same = pictures.slice(1).map((picture, index) => picture.equals(pictures[index]));
+    if (renderer) {
+        // A renderer handed nothing until the product is destroyed draws
+        // the attached world as the run above drew it.
+        const late = await run(true, true);
+        report.late = late.failed ? late : { ...late.late, same: Buffer.from(late.pictures[0], 'base64').equals(pictures[0]) };
+        // The page's own loop: the step stands, runs while W is down, and
+        // stands again.
+        await page.goto(`http://127.0.0.1:${server.address().port}/live.html`);
+        await page.waitForFunction(() => window.fixture.hud || window.fixture.failed, undefined, { timeout: 60000 });
+        const step = () => page.evaluate(() => window.fixture.hud?.step);
+        const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const steps = [await step()];
+        await pause(500);
+        steps.push(await step());
+        await page.keyboard.down('KeyW');
+        await pause(1000);
+        await page.keyboard.up('KeyW');
+        await pause(200);
+        steps.push(await step());
+        await pause(500);
+        steps.push(await step());
+        report.live = { steps, ...(await page.evaluate(() => ({ refusals: window.fixture.refusals, failed: window.fixture.failed }))) };
+        if (option('--out')) await page.screenshot({ path: join(option('--out'), 'live.png') });
+    }
     console.log(JSON.stringify({ chromium: browser.version(), files, bytes, report }, null, 1));
 } finally {
     await browser.close();
@@ -68,7 +137,7 @@ const expected = [
 const observations = report.observations ?? [];
 const problems = [];
 if (report.failed) problems.push(report.failed);
-if (report.started !== 0) problems.push(`started=${report.started}`);
+if (report.named !== 0 || report.started !== 1) problems.push(`named=${report.named} started=${report.started}`);
 if (!report.attached?.kinds.includes('complete-baseline')) problems.push('no complete baseline at attach');
 if (report.attached?.error) problems.push(`attach error: ${JSON.stringify(report.attached.error)}`);
 if (observations.length !== expected.length) problems.push(`${observations.length} observations`);
@@ -82,6 +151,30 @@ observations.forEach((observation, index) => {
     if (observation.error) problems.push(`observation ${index}: ${JSON.stringify(observation.error)}`);
 });
 if (JSON.stringify(report.lifecycle) !== '[1,1,1]') problems.push(`lifecycle=${JSON.stringify(report.lifecycle)}`);
+// A key from a binding the runtime does not have is answered as not taken.
+const stale = report.staleInput?.receipts?.find((receipt) => receipt.kind === 'input');
+if (!stale || stale.result.accepted !== false) problems.push(`stale input: ${JSON.stringify(report.staleInput)}`);
+errors.forEach((error) => problems.push(`console: ${error.slice(0, 300)}`));
+if (renderer) {
+    if (!observations.every((observation) => observation.drawn?.draws > 0)) problems.push('an observation drew nothing');
+    // Attaching hands the renderer the committed world complete, and a
+    // resynchronized binding leaves the picture as it was.
+    if (report.attached?.renderer?.rebaselines !== 1) problems.push(`attach: ${JSON.stringify(report.attached?.renderer)}`);
+    if (!report.same?.[expected.length]) problems.push('the picture changed after a stale input');
+    const late = report.late ?? {};
+    if (!late.same || late.pulled?.resources !== report.link?.resources || Object.keys(late.readout?.skippedOps ?? { none: 1 }).length) {
+        problems.push(`a renderer handed its calls after the product was destroyed: ${JSON.stringify(late).slice(0, 600)}`);
+    }
+    const [before, stood, ran, after] = report.live?.steps ?? [];
+    if (report.live?.failed || report.live?.refusals.length) problems.push(`live: ${JSON.stringify(report.live)}`);
+    if (!(before === stood && ran > stood + 20 && after === ran)) problems.push(`live steps ${JSON.stringify(report.live?.steps)}: the world runs only while W is held`);
+    // The picture after each observation against the one before it: the
+    // same while the step stood, another when it moved.
+    expected.forEach((sample, index) => {
+        const moved = index > 0 && (sample?.step ?? 4) !== (expected[index - 1]?.step ?? 4);
+        if (report.same?.[index] === moved) problems.push(`observation ${index}: the picture ${moved ? 'did not change' : 'changed'}`);
+    });
+}
 if (report.afterLifecycle) problems.push(`after lifecycle: ${JSON.stringify(report.afterLifecycle)}`);
 console.log(problems.length === 0 ? 'PASS' : `FAIL\n${problems.join('\n')}`);
 process.exit(problems.length === 0 ? 0 : 1);

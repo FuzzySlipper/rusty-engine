@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- The Gameplay Time fixture as a page: its world drawn by the renderer
+     module from the product's own publications, on the browser's clock.
+     Hold W to run the world. -->
+<link rel="icon" href="data:,">
+<style>
+    body { margin: 0; background: #10161d; color: #d7dde4; font: 14px monospace; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    pre { position: fixed; left: 12px; top: 4px; }
+</style>
+<canvas width="1920" height="1080"></canvas>
+<pre id="hud">starting</pre>
+<script type="module">
+    const worker = new Worker('./worker.mjs', { type: 'module' });
+    const canvas = document.querySelector('canvas').transferControlToOffscreen();
+    const hud = document.querySelector('#hud');
+    // What the worker last said, for a check to read.
+    window.fixture = { hud: null, refusals: [], failed: null };
+    worker.onmessage = ({ data }) => {
+        if (data.hud) {
+            window.fixture.hud = data.hud;
+            hud.textContent = `step ${data.hud.step}  ${data.hud.held ? 'held' : 'running'}  (hold W)`;
+        }
+        if (data.refusals || data.refused || data.error) window.fixture.refusals.push(data);
+        if (data.failed) hud.textContent = window.fixture.failed = `${data.failed}\n${data.stack ?? ''}`;
+    };
+    worker.postMessage({ canvas, live: true }, [canvas]);
+    const key = (edge) => (event) => {
+        if (event.code === 'KeyW' && !event.repeat) worker.postMessage({ key: edge });
+    };
+    addEventListener('keydown', key('pressed'));
+    addEventListener('keyup', key('released'));
+</script>

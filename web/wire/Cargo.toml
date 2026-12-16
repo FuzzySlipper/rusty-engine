@@ -1,0 +1,11 @@
+[package]
+name = "rusty-web-wire"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+render-model = { path = "../../rust/crates/render-model" }
+render-presentation = { path = "../../rust/crates/render-presentation" }
+render-host-contracts = { path = "../../rust/crates/render-host-contracts" }
+serde = { version = "1", features = ["derive"] }
+ciborium = "0.2"

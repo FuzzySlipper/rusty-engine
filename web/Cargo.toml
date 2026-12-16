@@ -3,7 +3,7 @@
 # no desktop build needs those toolchains (web/README.md).
 [workspace]
 resolver = "2"
-members = ["host", "renderer"]
+members = ["host", "renderer", "wire"]
 
 [profile.release]
 opt-level = 3

@@ -1,29 +1,203 @@
-//! What the worker's script calls: open a snapshot on its canvas, draw a
-//! frame, read the renderer's readouts.
+//! What the worker's script calls: start a renderer on its canvas for a
+//! product's calls or open a snapshot there, draw a frame, read the
+//! renderer's readouts.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use render_presentation::PresentationWorld;
-use render_wgpu::{CommittedCall, Gpu, RendererOptions, SceneDriver, WindowSurface};
+use render_wgpu::{
+    AnimationFact, CommittedCall, Gpu, RendererOptions, ResourceSource, SceneChange, SceneDriver,
+    SceneState, SettingRefusal, WindowSurface,
+};
+use rusty_web_wire::{self as wire, Message};
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
 use crate::snapshot::{Resources, SceneSnapshotChange, Snapshot};
 
+#[wasm_bindgen]
+extern "C" {
+    /// A resource's bytes by identity from the product module, as the call
+    /// whose resources are held under `held` left them.
+    #[wasm_bindgen(js_namespace = rustyHost, js_name = resource)]
+    fn host_resource(held: u32, identity: &str) -> Option<Vec<u8>>;
+
+    /// The call whose resources are held under `held` has been applied.
+    #[wasm_bindgen(js_namespace = rustyHost, js_name = release)]
+    fn host_release(held: u32);
+}
+
+/// A call's resources in the product module, read when the scene applies
+/// the call and released when it has.
+struct Held(u32);
+
+impl ResourceSource for Held {
+    fn bytes(&self, identity: &str) -> Option<Cow<'_, [u8]>> {
+        host_resource(self.0, identity).map(Cow::Owned)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        host_release(self.0);
+    }
+}
+
+fn committed_call(call: wire::Call) -> CommittedCall {
+    CommittedCall {
+        changes: call
+            .changes
+            .into_iter()
+            .map(|change| match change {
+                wire::Change::Frame(frame) => SceneChange::Frame(frame),
+                wire::Change::Presentation(frame) => SceneChange::Presentation(frame),
+                wire::Change::ViewComposition(composition) => {
+                    SceneChange::ViewComposition(composition)
+                }
+            })
+            .collect(),
+        resources: Box::new(Held(call.resources)),
+        entities: call.entities.into_iter().collect(),
+        state: SceneState {
+            elapsed_seconds: call.state.elapsed_seconds,
+            world_revision: call.state.world_revision,
+            step: call.state.step,
+            held: call.state.held,
+            lead: call.state.lead.map(Into::into),
+            preparation_batch: call.state.preparation_batch,
+        },
+    }
+}
+
+fn refusal(refusal: Option<SettingRefusal>) -> Option<wire::Refusal> {
+    Some(match refusal? {
+        SettingRefusal::NoComputeShaders => wire::Refusal::NoComputeShaders,
+        SettingRefusal::NoIndirectDraws => wire::Refusal::NoIndirectDraws,
+        SettingRefusal::UnsupportedSampleCount => wire::Refusal::UnsupportedSampleCount,
+        SettingRefusal::VsyncOnly => wire::Refusal::VsyncOnly,
+        SettingRefusal::SoftwareAdapter => wire::Refusal::SoftwareAdapter,
+        SettingRefusal::TooFewTextureBindings => wire::Refusal::TooFewTextureBindings,
+        SettingRefusal::NotBuilt => wire::Refusal::NotBuilt,
+        SettingRefusal::UnsupportedAdapter => wire::Refusal::UnsupportedAdapter,
+        SettingRefusal::InitializationFailed => wire::Refusal::InitializationFailed,
+        SettingRefusal::NoRayQueries => wire::Refusal::NoRayQueries,
+        SettingRefusal::NeedsDlss => wire::Refusal::NeedsDlss,
+    })
+}
+
 fn now_ms() -> f64 {
     js_sys::Date::now()
 }
 
-/// A snapshot's scene on a canvas.
+/// A scene on a canvas: a product's, or a snapshot's.
 #[wasm_bindgen]
 pub struct Scene {
     driver: Arc<SceneDriver>,
     surface: WindowSurface,
     opened: Value,
+    /// The settings and preparation the product module was last told.
+    reported: (Option<wire::Settings>, Option<wire::Preparation>),
 }
 
 #[wasm_bindgen]
 impl Scene {
+    /// Starts a renderer on `canvas`, at the canvas's size, for the calls a
+    /// product module commits, from the product manifest's renderer
+    /// settings (`rusty_web_wire::Options`).
+    pub async fn start(canvas: web_sys::OffscreenCanvas, options: &[u8]) -> Result<Scene, JsError> {
+        console_error_panic_hook::set_once();
+        let options: wire::Options = wire::decode(options).map_err(|error| JsError::new(&error))?;
+        let mut renderer = RendererOptions::default().with_settings(&options.settings);
+        renderer.default_world_lights = options.default_world_lights;
+        renderer.default_viewmodel_lights = options.default_viewmodel_lights;
+        let (width, height) = (canvas.width(), canvas.height());
+        let started = now_ms();
+        let (gpu, surface) = Gpu::for_canvas(canvas, width, height)
+            .await
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        let device = now_ms();
+        let driver = SceneDriver::new(gpu, renderer);
+        Ok(Scene {
+            driver,
+            surface,
+            opened: json!({
+                "width": width,
+                "height": height,
+                "deviceMs": device - started,
+                "rendererMs": now_ms() - device,
+            }),
+            reported: (None, None),
+        })
+    }
+
+    /// Takes one message from the product module (`rusty_web_wire`): a
+    /// committed call, a baseline, or a change of simulation. The scene
+    /// applies it at its next frame, as on a desktop.
+    pub fn message(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        match wire::decode(bytes).map_err(|error| JsError::new(&error))? {
+            Message::Call(call) => self.driver.apply(committed_call(call)),
+            Message::Rebaseline(call) => self.driver.rebaseline(committed_call(call)),
+            Message::Simulation { held, step } => self.driver.set_simulation(held, step),
+        }
+        Ok(())
+    }
+
+    /// What the renderer observed since the last report, for the product
+    /// module (`rusty_web_wire::Report`); empty when nothing changed.
+    pub fn report(&mut self) -> Vec<u8> {
+        let readout = self.driver.settings_readout();
+        let settings = wire::Settings {
+            requested: readout.requested,
+            effective: readout.effective,
+            ambient_occlusion: refusal(readout.ambient_occlusion),
+            antialiasing: refusal(readout.antialiasing),
+            vsync: refusal(readout.vsync),
+            clustered_lighting: refusal(readout.clustered_lighting),
+            gpu_culling: refusal(readout.gpu_culling),
+            occlusion_culling: refusal(readout.occlusion_culling),
+            volumetric_fog: refusal(readout.volumetric_fog),
+            volumetric_clouds: refusal(readout.volumetric_clouds),
+            screen_reflections: refusal(readout.screen_reflections),
+            ray_traced_shadows: refusal(readout.ray_traced_shadows),
+            global_illumination: refusal(readout.global_illumination),
+        };
+        let readout = self.driver.preparation_readout();
+        let preparation = wire::Preparation {
+            completed_batch: readout.completed_batch,
+            pending: readout.pending,
+            failed: readout.failed,
+        };
+        let report = wire::Report {
+            settings: (self.reported.0 != Some(settings)).then_some(settings),
+            preparation: (self.reported.1 != Some(preparation)).then_some(preparation),
+            mesh_inspections: self
+                .driver
+                .take_animation_facts()
+                .into_iter()
+                .map(|fact| match fact {
+                    AnimationFact::MeshInspection {
+                        object_id,
+                        generation,
+                        request,
+                        bounds,
+                    } => wire::MeshInspection {
+                        object_id,
+                        generation,
+                        request,
+                        bounds,
+                    },
+                })
+                .collect(),
+        };
+        self.reported = (Some(settings), Some(preparation));
+        if report.is_empty() {
+            Vec::new()
+        } else {
+            wire::encode(&report)
+        }
+    }
+
     /// Opens `snapshot` (a `.rscene` file's bytes) on `canvas`, at the
     /// canvas's size. `choices` is a JSON object of renderer setting
     /// choices over the snapshot's own, as `rusty-scene-render --set` takes
@@ -91,6 +265,7 @@ impl Scene {
                 "rendererMs": made - device,
                 "applyMs": applied - made,
             }),
+            reported: (None, None),
         })
     }
 

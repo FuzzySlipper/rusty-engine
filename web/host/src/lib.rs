@@ -7,31 +7,73 @@
 //! gives back what those calls publish. It decides nothing about when a
 //! product updates, settles, rebaselines or publishes.
 //!
-//! The product runs on outputs that are not there (`()`): its renderer
-//! publications leave here as they were committed, for the page's renderer.
+//! The product's renderer output is the renderer module beside this one
+//! (`renderer`), when the page has attached it; without one its renderer
+//! publications leave here with the rest, as they were committed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use csharp_product_core::manifest::{
+    ManifestRenderer, ProductRendererSettings, PRODUCT_MANIFEST_NAME,
+};
 use csharp_product_core::{
     product_from_bind, CsharpProductContent, CsharpProductRuntime, CsharpProductRuntimeConfig,
     LoadedProductApi, LoadedProductHost, NativeInputCursorMode, NativeProductBindV1,
 };
 use product_host::{
     advance_realtime_with_input_and_publish, CanonicalU64, ProductHostInputBatch,
-    ProductHostLifecycleOperation, ProductHostOperationOwner, ProductHostQueuedInput,
-    ProductHostRuntimeError, RuntimePublication,
+    ProductHostInputResult, ProductHostLifecycleOperation, ProductHostOperationOwner,
+    ProductHostOperationResult, ProductHostQueuedInput, ProductHostRuntimeError,
+    ProductHostRuntimeReceipt, RuntimePublication,
 };
 use runtime_input::{DirectInputIntentDescriptor, IntentValueKind};
 use runtime_lifecycle::{RuntimeInstanceId, RuntimeLifecycleConfig};
 
 mod exports;
+mod renderer;
+
+pub use renderer::WebOutputs;
+
+/// What one runtime call answered and published: the receipt the desktop
+/// host answers a page's request with.
+pub struct Receipt {
+    pub outcome: Outcome,
+    pub published: Vec<RuntimePublication>,
+}
+
+/// A receipt's typed result. An input or an operation the runtime did not
+/// take is an outcome with `accepted` false, not an error.
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", content = "result", rename_all = "camelCase")]
+pub enum Outcome {
+    Input(ProductHostInputResult),
+    Operation(ProductHostOperationResult),
+}
+
+impl Receipt {
+    fn input(receipt: ProductHostRuntimeReceipt<ProductHostInputResult>) -> Self {
+        let (result, published) = receipt.into_parts();
+        Self {
+            outcome: Outcome::Input(result),
+            published,
+        }
+    }
+
+    fn operation(receipt: ProductHostRuntimeReceipt<ProductHostOperationResult>) -> Self {
+        let (result, published) = receipt.into_parts();
+        Self {
+            outcome: Outcome::Operation(result),
+            published,
+        }
+    }
+}
 
 /// One product, bound and created, with the page's pending input and what
-/// its calls have published since the page last took it.
+/// its calls have answered since the page last took it.
 pub struct WebHost {
-    owner: ProductHostOperationOwner<CsharpProductRuntime>,
+    owner: ProductHostOperationOwner<CsharpProductRuntime<WebOutputs>>,
     mailbox: Vec<ProductHostQueuedInput>,
-    published: Vec<RuntimePublication>,
+    receipts: Vec<Receipt>,
     /// Input the runtime refused, which the scheduled step went on past.
     refused: Vec<ProductHostRuntimeError>,
 }
@@ -43,6 +85,8 @@ struct Manifest {
     lifecycle: ManifestLifecycle,
     #[serde(default)]
     input: ManifestInput,
+    #[serde(default)]
+    renderer: ManifestRenderer,
 }
 
 #[derive(serde::Deserialize)]
@@ -77,15 +121,52 @@ struct ManifestIntent {
     value: String,
 }
 
+/// A staged Product as its manifest describes it, before it is created.
+pub struct StagedProduct {
+    root: PathBuf,
+    manifest: Manifest,
+    renderer: ProductRendererSettings,
+}
+
+impl StagedProduct {
+    /// Reads the manifest of the product staged at `root` (the directory
+    /// `product.json` is in).
+    pub fn read(root: &Path) -> Result<Self, String> {
+        let manifest = std::fs::read(root.join(PRODUCT_MANIFEST_NAME))
+            .map_err(|error| format!("{}: {error}", root.join(PRODUCT_MANIFEST_NAME).display()))?;
+        let mut manifest: Manifest =
+            serde_json::from_slice(&manifest).map_err(|error| format!("product.json: {error}"))?;
+        let renderer =
+            ProductRendererSettings::from_manifest(std::mem::take(&mut manifest.renderer))?;
+        Ok(Self {
+            root: root.to_owned(),
+            manifest,
+            renderer,
+        })
+    }
+
+    /// What the product's renderer starts from, wherever it runs.
+    pub fn renderer_options(&self) -> rusty_web_wire::Options {
+        let (default_world_lights, default_viewmodel_lights) = self.renderer.enabled();
+        rusty_web_wire::Options {
+            settings: self.renderer.settings,
+            default_world_lights,
+            default_viewmodel_lights,
+        }
+    }
+}
+
 impl WebHost {
-    /// Creates the product staged at `product` (the directory `product.json`
-    /// is in) from its generated bind export.
+    /// Creates a staged product from its generated bind export.
     ///
     /// # Safety
     ///
     /// `bind` is the generated V1 bind export of a product linked into this
     /// module.
-    pub unsafe fn start(product: &Path, bind: NativeProductBindV1) -> Result<Self, String> {
+    pub unsafe fn start(
+        product: &StagedProduct,
+        bind: NativeProductBindV1,
+    ) -> Result<Self, String> {
         Self::start_with(product, || {
             // SAFETY: the caller's contract; the export answers with the
             // product's own table.
@@ -101,15 +182,12 @@ impl WebHost {
         })
     }
 
-    /// Creates the product staged at `product` from a table bound by `bind`.
+    /// Creates a staged product from a table bound by `bind`.
     pub fn start_with(
-        product: &Path,
+        product: &StagedProduct,
         bind: impl FnOnce() -> Result<LoadedProductApi, csharp_product_core::CsharpProductRuntimeError>,
     ) -> Result<Self, String> {
-        let manifest = std::fs::read(product.join("product.json"))
-            .map_err(|error| format!("{}: {error}", product.join("product.json").display()))?;
-        let manifest: Manifest =
-            serde_json::from_slice(&manifest).map_err(|error| format!("product.json: {error}"))?;
+        let StagedProduct { root, manifest, .. } = product;
         let lifecycle = RuntimeLifecycleConfig::new(
             manifest.lifecycle.fixed_step.hz,
             manifest.lifecycle.fixed_step.max_catch_up_steps,
@@ -127,14 +205,14 @@ impl WebHost {
         };
         let config = CsharpProductRuntimeConfig::new(RuntimeInstanceId::new(1), lifecycle, intents)
             .with_input_cursor_mode(cursor_mode);
-        let content = CsharpProductContent::admit(product.join(&manifest.content.root))
+        let content = CsharpProductContent::admit(root.join(&manifest.content.root))
             .map_err(|error| error.to_string())?;
         let runtime = CsharpProductRuntime::load_admitted_with(content, config, bind)
             .map_err(|error| error.to_string())?;
         Ok(Self {
             owner: ProductHostOperationOwner::new(runtime),
             mailbox: Vec::new(),
-            published: Vec::new(),
+            receipts: Vec::new(),
             refused: Vec::new(),
         })
     }
@@ -142,8 +220,8 @@ impl WebHost {
     /// Attaches the page: the product starts, and its binding and committed
     /// world are published.
     pub fn connect(&mut self) -> Result<(), ProductHostRuntimeError> {
-        let (_, outputs) = self.owner.connect()?.into_parts();
-        self.published.extend(outputs);
+        self.receipts
+            .push(Receipt::operation(self.owner.connect()?));
         Ok(())
     }
 
@@ -156,13 +234,13 @@ impl WebHost {
     /// realtime advances to `host_ns`, as the desktop host's loop does it.
     pub fn observe(&mut self, host_ns: u64) -> Result<(), ProductHostRuntimeError> {
         let mailbox = std::mem::take(&mut self.mailbox);
-        let published = std::cell::RefCell::new(&mut self.published);
+        let receipts = std::cell::RefCell::new(&mut self.receipts);
         let (refused, _attribution) = advance_realtime_with_input_and_publish(
             &self.owner,
             || (mailbox, false),
             CanonicalU64::new(host_ns),
-            |receipt| published.borrow_mut().extend(receipt.into_parts().1),
-            |receipt| published.borrow_mut().extend(receipt.into_parts().1),
+            |receipt| receipts.borrow_mut().push(Receipt::input(receipt)),
+            |receipt| receipts.borrow_mut().push(Receipt::operation(receipt)),
             || {},
             || {},
         )?;
@@ -174,14 +252,14 @@ impl WebHost {
         &mut self,
         operation: ProductHostLifecycleOperation,
     ) -> Result<(), ProductHostRuntimeError> {
-        let (_, outputs) = self.owner.lifecycle(operation)?.into_parts();
-        self.published.extend(outputs);
+        self.receipts
+            .push(Receipt::operation(self.owner.lifecycle(operation)?));
         Ok(())
     }
 
-    /// What the product's calls published since the last take, in order.
-    pub fn take_published(&mut self) -> Vec<RuntimePublication> {
-        std::mem::take(&mut self.published)
+    /// What the runtime's calls answered since the last take, in order.
+    pub fn take_receipts(&mut self) -> Vec<Receipt> {
+        std::mem::take(&mut self.receipts)
     }
 
     /// Input the runtime refused since the last take.

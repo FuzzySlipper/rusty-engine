@@ -10,9 +10,11 @@ use product_host::{
     RuntimePublication,
 };
 
-use crate::WebHost;
+use crate::{StagedProduct, WebHost};
 
 struct Session {
+    /// The product the module named, until it is started.
+    staged: Option<(StagedProduct, NativeProductBindV1)>,
     host: Option<WebHost>,
     error: Option<String>,
     /// The latest `rusty_web_take` answer, borrowed by the page until the next.
@@ -20,6 +22,7 @@ struct Session {
 }
 
 static SESSION: Mutex<Session> = Mutex::new(Session {
+    staged: None,
     host: None,
     error: None,
     taken: Vec::new(),
@@ -42,23 +45,74 @@ fn with_host(call: impl FnOnce(&mut WebHost) -> Result<(), String>) -> i32 {
     }
 }
 
-/// Starts the product staged at the UTF-8 path `product`, from its generated
-/// bind export.
+/// Names the product this module carries: the one staged at the UTF-8 path
+/// `product`, with its generated bind export. Its manifest is read; the
+/// product is not created until `rusty_web_start`, so that a renderer can
+/// be started from the manifest first.
 ///
 /// # Safety
 /// `product` is `product_len` readable bytes and `bind` is the product's
-/// `ProductExports.BindV1`.
+/// `ProductExports.BindV1`, callable for as long as the module runs.
 #[no_mangle]
-pub unsafe extern "C" fn rusty_web_start(
+pub unsafe extern "C" fn rusty_web_product(
     bind: NativeProductBindV1,
     product: *const u8,
     product_len: usize,
 ) -> i32 {
     let path = unsafe { std::slice::from_raw_parts(product, product_len) };
-    let started = std::str::from_utf8(path)
+    let staged = std::str::from_utf8(path)
         .map_err(|error| error.to_string())
-        // SAFETY: the caller's contract for `bind`.
-        .and_then(|path| unsafe { WebHost::start(path.as_ref(), bind) })
+        .and_then(|path| StagedProduct::read(path.as_ref()));
+    let mut session = SESSION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match staged {
+        Ok(staged) => {
+            session.staged = Some((staged, bind));
+            1
+        }
+        Err(error) => {
+            session.error = Some(error);
+            0
+        }
+    }
+}
+
+/// What the named product's renderer starts from
+/// (`rusty_web_wire::Options`), readable until the next take.
+///
+/// # Safety
+/// `bytes` and `len` are writable.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_renderer_options(bytes: *mut *const u8, len: *mut usize) -> i32 {
+    let mut session = SESSION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some((staged, _)) = &session.staged else {
+        session.error = Some("no product is named".to_owned());
+        return 0;
+    };
+    session.taken = rusty_web_wire::encode(&staged.renderer_options());
+    unsafe {
+        *bytes = session.taken.as_ptr();
+        *len = session.taken.len();
+    }
+    1
+}
+
+/// Creates the named product and attaches the page.
+#[no_mangle]
+pub extern "C" fn rusty_web_start() -> i32 {
+    let staged = SESSION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .staged
+        .take();
+    // The product's Create runs outside the session, which it does not use.
+    let started = staged
+        .ok_or_else(|| "no product is named".to_owned())
+        // SAFETY: `rusty_web_product`'s contract for `bind`.
+        .and_then(|(staged, bind)| unsafe { WebHost::start(&staged, bind) })
         .and_then(|mut host| {
             host.connect()
                 .map_err(|error| format!("{}: {}", error.code(), error.diagnostic()))?;
@@ -118,11 +172,19 @@ pub extern "C" fn rusty_web_lifecycle(operation: i32) -> i32 {
     })
 }
 
-/// What the page reads of the publications since the last take, as JSON: the
-/// outputs the desktop host's event stream carries (`page`), how many
-/// renderer publications left for the renderer, the input the runtime
-/// refused, and the latest failure of a call here. The bytes stay readable
-/// until the next take.
+/// What the page reads of the runtime's calls since the last take, as JSON:
+///
+/// - `page`: the outputs the desktop host's event stream carries, in order;
+/// - `receipts`: each call's typed result in order (`kind` `input` or
+///   `operation`), with the range of `page` it published. An input or an
+///   operation the runtime did not take is a result with `accepted` false;
+/// - `renderer`: how many renderer changes left for the renderer module, or
+///   stayed in `page`'s calls when no renderer is attached, and the messages
+///   that carried them: how many, their bytes and what encoding them took;
+/// - `refused`: input the runtime refused before any call;
+/// - `error`: the latest failure of a call here.
+///
+/// The bytes stay readable until the next take.
 ///
 /// # Safety
 /// `bytes` and `len` are writable.
@@ -131,17 +193,24 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
     let mut session = SESSION
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (mut page, mut renderer) = (Vec::new(), [0_usize; 3]);
+    let (mut page, mut renderer) = (Vec::new(), crate::renderer::take_sent());
+    let mut receipts = Vec::new();
     let mut refused = Vec::new();
     if let Some(host) = &mut session.host {
-        for publication in host.take_published() {
-            match &publication {
-                RuntimePublication::Frame(_) => renderer[0] += 1,
-                RuntimePublication::Presentation(_) => renderer[1] += 1,
-                RuntimePublication::ViewComposition(_) => renderer[2] += 1,
-                _ => {}
+        for receipt in host.take_receipts() {
+            let first = page.len();
+            for publication in receipt.published {
+                match &publication {
+                    RuntimePublication::Frame(_) => renderer.frames += 1,
+                    RuntimePublication::Presentation(_) => renderer.presentations += 1,
+                    RuntimePublication::ViewComposition(_) => renderer.view_compositions += 1,
+                    _ => {}
+                }
+                page.extend(ProductHostRuntimeOutput::from_publication(publication));
             }
-            page.extend(ProductHostRuntimeOutput::from_publication(publication));
+            let mut entry = serde_json::to_value(&receipt.outcome).unwrap_or_default();
+            entry["page"] = serde_json::json!([first, page.len()]);
+            receipts.push(entry);
         }
         refused = host
             .take_refused()
@@ -151,11 +220,8 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
     }
     let answer = serde_json::json!({
         "page": page,
-        "renderer": {
-            "frames": renderer[0],
-            "presentations": renderer[1],
-            "viewCompositions": renderer[2],
-        },
+        "receipts": receipts,
+        "renderer": renderer,
         "refused": refused,
         "error": session.error.take(),
     });

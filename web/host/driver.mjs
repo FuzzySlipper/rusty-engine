@@ -1,0 +1,139 @@
+// The browser driver as a page's worker calls it: the product module's
+// exports (`src/exports.rs`, `src/renderer.rs`) over the module's memory,
+// and the link that carries its renderer messages to the renderer module.
+// Both modules run in the one worker, so every call here is synchronous.
+
+/// The driver of a started .NET runtime (`dotnet.create()`).
+export function driver(runtime) {
+    const module = runtime.Module;
+    const heap = () => runtime.localHeapViewU8();
+    const text = new TextDecoder();
+    const encoder = new TextEncoder();
+    const out = module._malloc(8);
+    const answer = () => {
+        const view = new DataView(heap().buffer);
+        return [view.getUint32(out, true), view.getUint32(out + 4, true)];
+    };
+    const passing = (bytes, call) => {
+        const at = module._malloc(bytes.length);
+        heap().set(bytes, at);
+        try {
+            return call(at, bytes.length);
+        } finally {
+            module._free(at);
+        }
+    };
+    return {
+        /// Creates the product the module named, and attaches the page.
+        start: () => module._rusty_web_start(),
+        /// What the product's renderer starts from (`Scene.start`).
+        rendererOptions() {
+            if (!module._rusty_web_renderer_options(out, out + 4)) return undefined;
+            const [at, length] = answer();
+            return heap().slice(at, at + length);
+        },
+        observe: (ms) => module._rusty_web_observe(ms),
+        lifecycle: (operation) => module._rusty_web_lifecycle(operation),
+        input: (events) => passing(encoder.encode(JSON.stringify(events)), (at, length) => module._rusty_web_input(at, length)),
+        take() {
+            module._rusty_web_take(out, out + 4);
+            const [at, length] = answer();
+            // Copied before decoding: the module's memory may be shared.
+            return JSON.parse(text.decode(heap().slice(at, at + length)));
+        },
+        stop: () => module._rusty_web_stop(),
+        /// The next message for the renderer as a view of the module's
+        /// memory, good until the next call; undefined when there is none.
+        nextRendererMessage() {
+            if (!module._rusty_web_renderer_take(out, out + 4)) return undefined;
+            const [at, length] = answer();
+            return heap().subarray(at, at + length);
+        },
+        /// A held resource's bytes as a view of the module's memory.
+        resource(held, identity) {
+            const found = passing(encoder.encode(identity), (at, length) => module._rusty_web_renderer_resource(held, at, length, out, out + 4));
+            if (!found) return undefined;
+            const [at, length] = answer();
+            return heap().subarray(at, at + length);
+        },
+        release: (held) => module._rusty_web_renderer_release(held),
+        rendererReport: (bytes) => (bytes.length === 0 ? module._rusty_web_renderer_report(0, 0) : passing(bytes, (at, length) => module._rusty_web_renderer_report(at, length))),
+    };
+}
+
+/// Joins a driver to a renderer module's `Scene`. Call `report` before
+/// `start` and before each driver call, and `deliver` after each.
+export function link(host, scene) {
+    const totals = { messages: 0, bytes: 0, deliverMs: 0, resources: 0, resourceBytes: 0 };
+    // The renderer module reads a call's resources through these when its
+    // scene applies the call, and says when it has.
+    globalThis.rustyHost = {
+        resource(held, identity) {
+            const bytes = host.resource(held, identity);
+            if (bytes) {
+                totals.resources += 1;
+                totals.resourceBytes += bytes.length;
+            }
+            return bytes;
+        },
+        release: host.release,
+    };
+    return {
+        totals,
+        /// Tells the product module what the renderer observed.
+        report: () => host.rendererReport(scene.report()),
+        /// Hands the renderer every message the driver's calls queued.
+        deliver() {
+            const began = performance.now();
+            for (let message = host.nextRendererMessage(); message; message = host.nextRendererMessage()) {
+                totals.messages += 1;
+                totals.bytes += message.length;
+                scene.message(message);
+            }
+            totals.deliverMs += performance.now() - began;
+        },
+    };
+}
+
+/// Watches for the GPU device the renderer module requests, which is a
+/// page's only handle on when the GPU has finished a frame. Call it before
+/// `Scene.start`; the answer returns the device once there is one.
+export function watchDevice() {
+    let device;
+    const requestDevice = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function request(...descriptor) {
+        device = await requestDevice.apply(this, descriptor);
+        return device;
+    };
+    return () => device;
+}
+
+/// The page's frame loop: each animation frame observes the page's clock,
+/// hands the renderer what the product's calls committed, and draws.
+/// `taken` receives what each observation published. No frame is submitted
+/// while the GPU has not finished the one before, which is where the first
+/// frame's pipelines compile; the product goes on being observed meanwhile.
+/// Returns what stops the loop.
+export function run(host, scene, renderer, device, taken) {
+    let [first, drawing, stopped] = [undefined, false, false];
+    const frame = (now) => {
+        if (stopped) return;
+        first ??= now;
+        renderer.report();
+        host.observe(now - first);
+        taken(host.take());
+        renderer.deliver();
+        if (!drawing) {
+            drawing = true;
+            scene.draw();
+            device.queue.onSubmittedWorkDone().then(() => {
+                drawing = false;
+            });
+        }
+        requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    return () => {
+        stopped = true;
+    };
+}
