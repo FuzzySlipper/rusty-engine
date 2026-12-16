@@ -615,13 +615,17 @@ enum ColorStream {
     Values(usize),
     /// Not a VEC4 of floats or normalized unsigned bytes or shorts.
     NotColors,
+    /// Floats that are not all finite.
+    NotFinite,
     /// The document or its BIN chunk does not hold what it declares.
     Unreadable,
 }
 
+/// `finite` reads each float for being finite, a tool's check.
 fn color_stream<'a, 's>(
     primitive: &'a gltf::Primitive<'a>,
     semantic: &gltf::Semantic,
+    finite: bool,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 ) -> ColorStream {
     use gltf::accessor::{DataType, Dimensions, Iter};
@@ -631,7 +635,13 @@ fn color_stream<'a, 's>(
             return Some(ColorStream::NotColors);
         }
         let values = match (accessor.data_type(), accessor.normalized()) {
-            (DataType::F32, _) => Iter::<[f32; 4]>::new(accessor, data)?.count(),
+            (DataType::F32, _) => {
+                let values = Iter::<[f32; 4]>::new(accessor, data)?;
+                if finite && !values.clone().flatten().all(f32::is_finite) {
+                    return Some(ColorStream::NotFinite);
+                }
+                values.count()
+            }
             (DataType::U8, true) => Iter::<[u8; 4]>::new(accessor, data)?.count(),
             (DataType::U16, true) => Iter::<[u16; 4]>::new(accessor, data)?.count(),
             _ => return Some(ColorStream::NotColors),
@@ -718,7 +728,8 @@ fn check_color_sets<'a, 's>(
             ))?;
             continue;
         }
-        let (code, message, remedy) = match color_stream(primitive, semantic, data.clone()) {
+        let finite = checks.checks_each_value();
+        let (code, message, remedy) = match color_stream(primitive, semantic, finite, data.clone()) {
             ColorStream::Values(values) if values == gaussians => continue,
             ColorStream::Values(values) => (
                 ImportCode::AttributeLengthMismatch,
@@ -729,6 +740,11 @@ fn check_color_sets<'a, 's>(
                 ImportCode::MalformedSource,
                 format!("_{name} is a VEC4 of floats or normalized unsigned bytes or shorts per Gaussian"),
                 "write each colour set's streams encoded as _COLOR and _ALBEDO",
+            ),
+            ColorStream::NotFinite => (
+                ImportCode::NonFiniteValue,
+                format!("_{name} holds a non-finite value"),
+                "write finite colours",
             ),
             ColorStream::Unreadable => (
                 ImportCode::MalformedSource,
@@ -1249,6 +1265,53 @@ mod tests {
             assert_eq!(named(&trusted), 1, "{name}: {:?}", trusted.diagnostics);
             let assets = trusted.assets.unwrap_or_else(|| panic!("{name}"));
             assert_eq!(assets.animated_mesh.splat_color_sets, 2, "{name}");
+        }
+    }
+
+    /// A tool reads a float set's values and refuses one that is not finite,
+    /// which would draw as 0. A running product reads none of them.
+    #[test]
+    fn a_colour_set_with_a_non_finite_value_is_refused_by_a_tool() {
+        for name in ["_COLOR_1", "_ALBEDO_1"] {
+            let mut bytes = glb(
+                |attributes| {
+                    attributes["_COLOR_1"] = serde_json::json!(3);
+                    attributes[name] = serde_json::json!(4);
+                    attributes["_COLOR_2"] = serde_json::json!(3);
+                },
+                |document| {
+                    // The core's colours, two float VEC4 read as a set's.
+                    document["bufferViews"].as_array_mut().unwrap().push(
+                        serde_json::json!({"buffer": 0, "byteOffset": 160, "byteLength": 32}),
+                    );
+                    document["accessors"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(serde_json::json!({"bufferView": 4, "componentType": 5126,
+                            "count": 2, "type": "VEC4"}));
+                },
+            );
+            let finite = import(&bytes);
+            assert!(finite.assets.is_some(), "{name}: {:?}", finite.diagnostics);
+            // The first one's alpha.
+            let alpha = bytes.len() - core_bytes().len() + 72 + 12;
+            assert_eq!(bytes[alpha..alpha + 4], 0.5f32.to_le_bytes());
+            for value in [f32::NAN, f32::INFINITY] {
+                bytes[alpha..alpha + 4].copy_from_slice(&value.to_le_bytes());
+                let refused = import(&bytes);
+                assert!(refused.assets.is_none(), "{name} {value}");
+                assert!(
+                    refused
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.code == ImportCode::NonFiniteValue && d.message.contains(name)),
+                    "{name} {value}: {:?}",
+                    refused.diagnostics
+                );
+                let trusted = import_trusted(&bytes);
+                let assets = trusted.assets.expect("admitted");
+                assert_eq!(assets.animated_mesh.splat_color_sets, 2, "{name} {value}");
+            }
         }
     }
 

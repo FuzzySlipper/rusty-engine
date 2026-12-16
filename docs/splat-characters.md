@@ -35,9 +35,10 @@ The figure stands on y = 0, +Y up, in metres.
 
 A GLB with splat primitives has only splat primitives, and carries no clips
 of its own. The import tools refuse a missing attribute, attributes of
-different lengths, non-finite values and a `_GROUP` that is not one
-unsigned byte per Gaussian; a running product's admission warns of these
-and measures the splats it can read. A triangle primitive beside the
+different lengths, non-finite centres and scales and a `_GROUP` that is not
+one unsigned byte per Gaussian; a running product's admission warns of
+these, except that it does not look for non-finite values, and measures the
+splats it can read. A triangle primitive beside the
 splats is warned of and drawn as any primitive is. Its bounds are the Gaussians' centres to
 three standard deviations, each node's at rest (a skinned node's in bind
 space). A skinned one names its rig: its skin's named joints, held in
@@ -117,9 +118,10 @@ which a lit figure draws.
 - **Skinned**, the blend of a card's joints moves its centre and carries
   its half-axes, as it carries the figure around it.
 - **Refused** by the import tools, and warned of by a running product's
-  admission: a missing attribute, attributes of different lengths,
-  non-finite values, a `_TILE_ORIGIN` that is not two unsigned shorts, no
-  `tilePx`, an `atlasTexture` that names no texture. A GLB is Gaussians or
+  admission: a missing attribute, attributes of different lengths, a
+  `_TILE_ORIGIN` that is not two unsigned shorts, no `tilePx`, an
+  `atlasTexture` that names no texture. The tools also refuse non-finite
+  centres and half-extents. A GLB is Gaussians or
   cards, not both, and its card primitives share one atlas and one albedo
   atlas (or none).
 - **Bounds.** Each card's centre to its half-diagonal.
@@ -440,7 +442,8 @@ engine.Animation.SetSplatColorSet(new(rival, 2));
   admission, which draws the base colours for that set: a stream of another
   length or type, one its accessor or buffer view does not hold, a gap in
   the numbers, an `_ALBEDO_n` without its `_COLOR_n`. The sets beside it
-  draw.
+  draw. The tools also refuse a non-finite float; a running product does not
+  look for one, and draws it as 0 or, for +infinity, 1.
 - **Past the device's room.** A primitive's sets share one storage binding
   with 16 bytes a Gaussian of its other streams. Sets that would exceed
   what the device binds are left out: they draw the base colours, and the
