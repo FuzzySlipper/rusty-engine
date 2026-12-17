@@ -9,7 +9,8 @@
 //!
 //! The product's renderer output is the renderer module beside this one
 //! (`renderer`), when the page has attached it; without one its renderer
-//! publications leave here with the rest, as they were committed.
+//! publications leave here with the rest, as they were committed. Its sound
+//! is played the same way (`sound`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use runtime_lifecycle::RuntimeInstanceId;
 
 mod exports;
 mod renderer;
+mod sound;
 mod video_options;
 
 pub use renderer::WebOutputs;

@@ -6,6 +6,10 @@
 //! the changes are made of are the render crates' own. Resource bytes do not
 //! travel here: the renderer reads each by identity when it applies a call.
 
+mod sound;
+
+pub use sound::{Played, Sound};
+
 use render_host_contracts::{PresentationLead, RendererViewComposition, RendererViewportAnchors};
 use render_model::{
     RenderFrameDiff, RendererSettingsDescriptor, RendererSettingsOverrides, RendererSettingsReadout,

@@ -26,6 +26,7 @@
     <EmccExportedFunction Include="_rusty_web_persistence;_rusty_web_video_options;_rusty_web_video_options_change;_rusty_web_start;_rusty_web_input;_rusty_web_observe;_rusty_web_lifecycle;_rusty_web_take;_rusty_web_stop;_rusty_web_presentation;_rusty_web_ui_file" />
     <!-- The worker carries the renderer link itself too. -->
     <EmccExportedFunction Include="_rusty_web_renderer_options;_rusty_web_renderer_take;_rusty_web_renderer_resource;_rusty_web_renderer_release;_rusty_web_renderer_report" />
+    <EmccExportedFunction Include="_rusty_web_sound_take;_rusty_web_sound_report" />
     <WasmOptConfigurationFlags Include="--enable-nontrapping-float-to-int" />
     <!-- The generated bind marshals through IL stubs. -->
     <_MonoComponent Include="marshal-ilgen" />

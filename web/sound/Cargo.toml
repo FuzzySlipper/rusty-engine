@@ -1,0 +1,19 @@
+[package]
+name = "rusty-web-sound"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+# A Wasm module of its own, loaded in the page's sound worker.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+render-audio = { path = "../../rust/crates/render-audio", default-features = false }
+rusty-web-wire = { path = "../wire" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+console_error_panic_hook = "0.1"
+
+[dev-dependencies]
+render-presentation = { path = "../../rust/crates/render-presentation" }

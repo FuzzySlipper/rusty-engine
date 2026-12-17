@@ -3,7 +3,7 @@
 // product's UI (`../page`). The page's transport (`../page/transport.mjs`)
 // calls it by message; each call here is answered in order.
 import { dotnet } from './_framework/dotnet.js';
-import { driver, link, run } from './driver.mjs';
+import { driver, link, linkSound, run } from './driver.mjs';
 import { mountSaves, openSaves } from './saves.mjs';
 
 const LIFECYCLE = { pause: 0, resume: 1, shutdown: 2 };
@@ -28,6 +28,8 @@ const loading = (async () => {
 let saves;
 let host;
 let scene;
+// The page's sound worker, when the page has one (`../page/speaker.mjs`).
+let sound;
 // The renderer starting on the page's canvas, from when the page hands it
 // over, and then the link that carries the product's calls to it.
 let starting;
@@ -83,7 +85,8 @@ async function startRenderer(canvas) {
     }
     drawn = [canvas.width, canvas.height];
     scene = await loaded.module.Scene.start(canvas, host.rendererOptions());
-    const renderer = link(host, scene);
+    let renderer = link(host, scene);
+    if (sound) renderer = linkSound(host, sound, renderer);
     renderer.report();
     return renderer;
 }
@@ -124,6 +127,7 @@ function refusal() {
 }
 
 function call(data) {
+    if (data.sound) return void (sound = data.sound);
     if (data.canvas) starting = startRenderer(data.canvas);
     if (data.connect) return connect(data.connect);
     if (data.videoOptions) return videoOptions(data.videoOptions.change);

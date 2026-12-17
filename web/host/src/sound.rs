@@ -1,0 +1,438 @@
+//! The product module's side of the sound link.
+//!
+//! What is played is the shared core's (`csharp_product_core::audio`); here
+//! its player is another Wasm module, in the page's sound worker, so each
+//! call the core makes of it waits in a list that the page's script carries
+//! across after a driver call, as it does the renderer's messages. What was
+//! played comes back the same way.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, MutexGuard};
+
+use render_presentation::{
+    AudioClipSource, AudioEmitter, AudioEntityPositions, AudioHandle, AudioPlayer,
+    AudioProjectionOp, AudioSignalHandle, PresentationOp, RealizedAudioFact,
+};
+use rusty_web_wire::{self as wire, Sound};
+
+struct Link {
+    /// Whether a sound worker listens: without one, calls keep their audio.
+    attached: bool,
+    waiting: Vec<Sound>,
+    /// The list the page is reading, until it takes the next.
+    taken: Vec<u8>,
+    played: Vec<RealizedAudioFact>,
+    /// Lists the page has taken.
+    told: u32,
+    /// The list that last stopped everything, and the one that stopped each
+    /// sound the product ended: what the worker played before it read that
+    /// list is no longer the product's to hear of.
+    reset: u32,
+    ended: BTreeMap<Sounding, u32>,
+}
+
+/// A sound the product can end.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Sounding {
+    Voice(AudioHandle),
+    OneShot(AudioSignalHandle),
+}
+
+impl Link {
+    /// The list that what is told now travels in.
+    fn next(&self) -> u32 {
+        self.told + 1
+    }
+
+    /// Takes in what the worker played, without what the product had ended
+    /// by then: in one process a sound that was stopped reports nothing.
+    fn take_played(&mut self, played: wire::Played) {
+        let at = played.told;
+        if at < self.reset {
+            return;
+        }
+        self.ended.retain(|_, list| at < *list);
+        self.played.extend(played.facts.into_iter().filter(|fact| {
+            let sounding = match fact {
+                RealizedAudioFact::VoiceCompleted { handle, .. } => Sounding::Voice(*handle),
+                RealizedAudioFact::OneShotCompleted { signal_handle, .. } => {
+                    Sounding::OneShot(*signal_handle)
+                }
+                RealizedAudioFact::Diagnostic { .. } => return true,
+            };
+            !self.ended.contains_key(&sounding)
+        }));
+    }
+}
+
+static LINK: Mutex<Link> = Mutex::new(Link {
+    attached: false,
+    waiting: Vec::new(),
+    taken: Vec::new(),
+    played: Vec::new(),
+    told: 0,
+    reset: 0,
+    ended: BTreeMap::new(),
+});
+
+fn link() -> MutexGuard<'static, Link> {
+    LINK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn attached() -> bool {
+    link().attached
+}
+
+fn end(sounding: Sounding) {
+    let mut link = link();
+    let list = link.next();
+    link.ended.insert(sounding, list);
+}
+
+fn send(sound: Sound) {
+    link().waiting.push(sound);
+}
+
+/// The sound module as the runtime's audio player. It remembers what the
+/// module was told, so that a clip's bytes cross once and an entity's
+/// position only when a sound attached to it moves.
+#[derive(Default)]
+pub struct SoundModule {
+    clips: BTreeSet<String>,
+    /// The entity each attached voice follows.
+    attached: BTreeMap<AudioHandle, u64>,
+    entities: BTreeMap<u64, [f32; 3]>,
+}
+
+impl SoundModule {
+    /// Tells the module where `followed` entities are, if they moved.
+    fn place(
+        &mut self,
+        followed: impl IntoIterator<Item = u64>,
+        entities: &impl AudioEntityPositions,
+    ) {
+        let moved: Vec<_> = followed
+            .into_iter()
+            .filter_map(|entity| Some((entity, entities.entity_position(entity)?)))
+            .filter(|(entity, position)| {
+                self.entities.insert(*entity, *position) != Some(*position)
+            })
+            .collect();
+        if !moved.is_empty() {
+            send(Sound::Entities(moved));
+        }
+    }
+}
+
+/// The entity an emitter is attached to.
+fn attached_to(emitter: &AudioEmitter) -> Option<u64> {
+    match emitter {
+        AudioEmitter::EntityAttached { entity, .. } => Some(*entity),
+        _ => None,
+    }
+}
+
+impl AudioPlayer for SoundModule {
+    fn apply(
+        &mut self,
+        ops: &[PresentationOp],
+        clips: &impl AudioClipSource,
+        entities: &impl AudioEntityPositions,
+    ) {
+        let mut followed = BTreeSet::new();
+        for op in ops {
+            let PresentationOp::Audio { op, .. } = op else {
+                continue;
+            };
+            let (voice, source) = match op {
+                AudioProjectionOp::Emit { descriptor, .. } => (None, descriptor),
+                AudioProjectionOp::Create { handle, descriptor }
+                | AudioProjectionOp::Restore {
+                    handle, descriptor, ..
+                } => (Some(*handle), descriptor),
+                AudioProjectionOp::Update { handle, patch } => {
+                    if let Some(emitter) = &patch.emitter {
+                        self.attached.remove(handle);
+                        if let Some(entity) = attached_to(emitter) {
+                            self.attached.insert(*handle, entity);
+                            followed.insert(entity);
+                        }
+                    }
+                    continue;
+                }
+                AudioProjectionOp::Destroy { handle } => {
+                    self.attached.remove(handle);
+                    end(Sounding::Voice(*handle));
+                    continue;
+                }
+                AudioProjectionOp::Retire { signal_handle } => {
+                    end(Sounding::OneShot(*signal_handle));
+                    continue;
+                }
+                _ => continue,
+            };
+            let identity = &source.clip.identity;
+            if !self.clips.contains(identity) {
+                // A clip with no bytes fails in the module, as it would here.
+                if let Some(bytes) = clips.clip_bytes(identity) {
+                    self.clips.insert(identity.clone());
+                    send(Sound::Clip {
+                        identity: identity.clone(),
+                        bytes: bytes.to_vec(),
+                    });
+                }
+            }
+            if let Some(entity) = attached_to(&source.emitter) {
+                followed.insert(entity);
+                if let Some(voice) = voice {
+                    self.attached.insert(voice, entity);
+                }
+            }
+        }
+        self.place(followed, entities);
+        send(Sound::Apply(ops.to_vec()));
+    }
+
+    fn refresh(&mut self, entities: &impl AudioEntityPositions) {
+        let followed: BTreeSet<u64> = self.attached.values().copied().collect();
+        self.entities.retain(|entity, _| followed.contains(entity));
+        self.place(followed, entities);
+    }
+
+    fn reset(&mut self) {
+        self.attached.clear();
+        // What the replaced sounds did is not the next owner's.
+        {
+            let mut link = link();
+            link.played.clear();
+            link.ended.clear();
+            link.reset = link.next();
+        }
+        send(Sound::Reset);
+    }
+
+    fn stop_all(&mut self) {
+        self.attached.clear();
+        send(Sound::StopAll);
+    }
+
+    /// A video clip's own sound is not played in a browser yet.
+    fn play_soundtrack(&mut self, _clip: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn stop_soundtrack(&mut self) {}
+
+    fn set_listener_pose(&mut self, position: [f32; 3], forward: [f32; 3], up: [f32; 3]) {
+        send(Sound::Listener {
+            position,
+            forward,
+            up,
+        });
+    }
+
+    fn set_suspended(
+        &mut self,
+        suspended: bool,
+        _clips: &impl AudioClipSource,
+        _entities: &impl AudioEntityPositions,
+    ) {
+        send(Sound::Suspended(suspended));
+    }
+
+    fn set_world_held(
+        &mut self,
+        held: bool,
+        _clips: &impl AudioClipSource,
+        _entities: &impl AudioEntityPositions,
+    ) {
+        send(Sound::WorldHeld(held));
+    }
+
+    fn set_world_rate(&mut self, rate: f64) {
+        send(Sound::WorldRate(rate));
+    }
+
+    fn advance_held(&mut self, world_seconds: f64) {
+        send(Sound::AdvanceHeld(world_seconds));
+    }
+
+    fn take_facts(&mut self) -> Vec<RealizedAudioFact> {
+        std::mem::take(&mut link().played)
+    }
+
+    fn retain_clips(&mut self, admitted: impl Fn(&str) -> bool) {
+        self.clips.retain(|identity| {
+            let kept = admitted(identity);
+            if !kept {
+                send(Sound::Forget(identity.clone()));
+            }
+            kept
+        });
+    }
+}
+
+/// What the player was told since the last take (a list of
+/// `rusty_web_wire::Sound`), readable until the next; 0 when there is
+/// nothing.
+///
+/// # Safety
+/// `bytes` and `len` are writable.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_sound_take(bytes: *mut *const u8, len: *mut usize) -> i32 {
+    let mut link = link();
+    if link.waiting.is_empty() {
+        return 0;
+    }
+    link.taken = wire::encode(&std::mem::take(&mut link.waiting));
+    link.told += 1;
+    unsafe {
+        *bytes = link.taken.as_ptr();
+        *len = link.taken.len();
+    }
+    1
+}
+
+/// What the sound module played (`rusty_web_wire::Played`); none when `len`
+/// is 0. The first call attaches it, and belongs before the product starts.
+///
+/// # Safety
+/// `bytes` is `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_sound_report(bytes: *const u8, len: usize) -> i32 {
+    let mut link = link();
+    link.attached = true;
+    if len == 0 {
+        return 1;
+    }
+    match wire::decode::<wire::Played>(unsafe { std::slice::from_raw_parts(bytes, len) }) {
+        Ok(played) => {
+            link.take_played(played);
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use render_presentation::{
+        AudioAcoustics, AudioBus, AudioClipRef, AudioRolloff, AudioSourceDescriptor,
+        NoEntityPositions, PresentationOpMeta,
+    };
+
+    /// The link is the process's: one test at a time.
+    static ALONE: Mutex<()> = Mutex::new(());
+
+    const CLIP: &str = "sha256:step";
+
+    fn emit(signal: u64) -> PresentationOp {
+        PresentationOp::Audio {
+            meta: PresentationOpMeta::new(1),
+            op: AudioProjectionOp::Emit {
+                signal_id: "step".into(),
+                signal_handle: AudioSignalHandle::new(signal),
+                descriptor: AudioSourceDescriptor {
+                    clip: AudioClipRef {
+                        asset: CLIP.into(),
+                        identity: CLIP.into(),
+                        container: None,
+                        duration_seconds: None,
+                    },
+                    bus: AudioBus::Sfx,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    looping: false,
+                    spatial_blend: 0.0,
+                    max_distance: 10.0,
+                    rolloff: AudioRolloff::Linear,
+                    pan: 0.0,
+                    emitter: AudioEmitter::Global2d,
+                    acoustics: AudioAcoustics::Dry,
+                },
+            },
+        }
+    }
+
+    /// What the worker reports after `told` lists, as the product reads it.
+    fn heard(module: &mut SoundModule, told: u32, signal: u64, voice: u64) -> usize {
+        link().take_played(wire::Played {
+            told,
+            facts: vec![
+                RealizedAudioFact::OneShotCompleted {
+                    sequence: 1,
+                    signal_handle: AudioSignalHandle::new(signal),
+                },
+                RealizedAudioFact::VoiceCompleted {
+                    sequence: 1,
+                    handle: AudioHandle::new(voice),
+                },
+            ],
+        });
+        module.take_facts().len()
+    }
+
+    fn carry() {
+        let mut link = link();
+        link.waiting.clear();
+        link.told += 1;
+    }
+
+    #[test]
+    fn a_report_that_crossed_the_products_stop_is_dropped() {
+        let _alone = ALONE.lock();
+        let mut module = SoundModule::default();
+        let told = link().told;
+        assert_eq!(heard(&mut module, told, 1, 1), 2);
+        let op = |op| PresentationOp::Audio {
+            meta: PresentationOpMeta::new(1),
+            op,
+        };
+        module.apply(
+            &[
+                op(AudioProjectionOp::Retire {
+                    signal_handle: AudioSignalHandle::new(1),
+                }),
+                op(AudioProjectionOp::Destroy {
+                    handle: AudioHandle::new(1),
+                }),
+            ],
+            &|_: &str| None,
+            &NoEntityPositions,
+        );
+        assert_eq!(heard(&mut module, told, 1, 1), 0, "sent before the stop");
+        assert_eq!(heard(&mut module, told, 2, 2), 2, "other sounds ended");
+        carry();
+        assert_eq!(heard(&mut module, told, 1, 1), 0, "the stop on its way");
+
+        // A baseline restores the voice under its own handle.
+        module.reset();
+        assert_eq!(heard(&mut module, told + 1, 2, 2), 0);
+        carry();
+        assert_eq!(heard(&mut module, told + 1, 2, 2), 0);
+        assert_eq!(heard(&mut module, told + 2, 2, 2), 2, "the restored one");
+    }
+
+    #[test]
+    fn a_clips_bytes_cross_once_until_the_engine_lets_it_go() {
+        let _alone = ALONE.lock();
+        let mut module = SoundModule::default();
+        let bytes = |_: &str| Some(std::sync::Arc::from(&[1_u8, 2][..]));
+        let mut told = |emits: &[PresentationOp], owned: bool| {
+            module.apply(emits, &bytes, &NoEntityPositions);
+            module.retain_clips(|_| owned);
+            std::mem::take(&mut link().waiting)
+                .iter()
+                .filter_map(|sound| match sound {
+                    Sound::Clip { .. } => Some("clip"),
+                    Sound::Forget(_) => Some("forget"),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(told(&[emit(1), emit(2)], true), ["clip"]);
+        assert_eq!(told(&[emit(3)], false), ["forget"]);
+        assert_eq!(told(&[emit(4)], true), ["clip"]);
+    }
+}

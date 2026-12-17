@@ -17,10 +17,16 @@ use std::time::Instant;
 use csharp_engine_services::{
     AnimationRealizationFact, EngineServiceSet, HeldRendererResources, RendererPreparation,
 };
-use csharp_product_core::{native_settings_readout, Display, RuntimeOutputs, Simulation};
+use csharp_product_core::audio::{take_audio_ops, AudioOutput};
+use csharp_product_core::{
+    native_settings_readout, CsharpProductRuntimeError, Display, RuntimeOutputs, Simulation,
+    WorldTime,
+};
 use product_host::RuntimePublication;
 use render_model::{RendererSettingsOverrides, RendererSettingsReadout};
 use rusty_web_wire::{self as wire, Change, Message};
+
+use crate::sound::{self, SoundModule};
 
 /// The Engine takes animation facts in reports of this many.
 const MAX_FACTS_PER_REPORT: usize = 128;
@@ -121,14 +127,72 @@ pub(crate) fn settings() -> Option<RendererSettingsReadout> {
     link().settings
 }
 
-/// A product's renderer output in a browser: the renderer module beside
-/// this one, when the page has attached it.
+/// A product's outputs in a browser: the renderer module beside this one and
+/// the sound module in the page's sound worker, when the page has attached
+/// them.
 #[derive(Default)]
-pub struct WebOutputs;
+pub struct WebOutputs {
+    audio: Option<AudioOutput<SoundModule>>,
+    acoustics_refused: bool,
+}
 
 impl RuntimeOutputs for WebOutputs {
     fn attach(&mut self, services: &mut EngineServiceSet) {
         report(services);
+        self.audio = sound::attached().then(|| AudioOutput::new(SoundModule::default()));
+    }
+
+    fn report_audio(
+        &mut self,
+        services: &mut EngineServiceSet,
+    ) -> Result<(), CsharpProductRuntimeError> {
+        match &mut self.audio {
+            Some(audio) => audio.report(services),
+            None => Ok(()),
+        }
+    }
+
+    fn take_played_audio(&self, outputs: &mut [RuntimePublication]) {
+        if self.audio.is_some() {
+            take_audio_ops(outputs);
+        }
+    }
+
+    fn realize_audio(
+        &mut self,
+        services: &EngineServiceSet,
+        outputs: &mut Vec<RuntimePublication>,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            audio.realize(services, outputs);
+            // The world's geometry is heard through ways a thread finds, and
+            // no thread starts here.
+            if services.audio_acoustic_space().is_some() && !self.acoustics_refused {
+                self.acoustics_refused = true;
+                eprintln!(
+                    "rusty: sound is not heard through the world's geometry here (no thread \
+                     can start to find its ways); it plays without occlusion or reverb"
+                );
+            }
+        }
+    }
+
+    fn rebaseline_audio(&mut self, services: &EngineServiceSet) {
+        if let Some(audio) = &mut self.audio {
+            audio.rebaseline(services);
+        }
+    }
+
+    fn follow_world_audio(&mut self, time: WorldTime, services: &EngineServiceSet) {
+        if let Some(audio) = &mut self.audio {
+            audio.follow_world(time, services);
+        }
+    }
+
+    fn silence_audio(&mut self) {
+        if let Some(audio) = &mut self.audio {
+            audio.silence();
+        }
     }
 
     fn report_frames(&mut self, services: &mut EngineServiceSet) {

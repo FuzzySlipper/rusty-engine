@@ -1,9 +1,10 @@
 # The browser build's Rust: `host` for wasm32-unknown-emscripten, `renderer`
-# for wasm32-unknown-unknown. Neither is a member of the root workspace, so
+# and `sound` for wasm32-unknown-unknown. None is a member of the root workspace, so
 # no desktop build needs those toolchains (web/README.md).
 [workspace]
 resolver = "2"
-members = ["host", "renderer", "wire"]
+members = ["host", "renderer", "sound", "wire"]
+exclude = ["vendor/kira"]
 
 [profile.release]
 opt-level = 3
@@ -11,3 +12,5 @@ opt-level = 3
 # The root workspace's vendored crate that this dependency tree reaches.
 [patch.crates-io]
 fidget-mesh = { path = "../rust/vendor/fidget-mesh" }
+# kira with streaming sounds in a Wasm build (vendor/kira/RUSTY_PATCH.md).
+kira = { path = "vendor/kira" }

@@ -1,9 +1,10 @@
 # Browser host
 
-`web/` builds the Engine for a browser as two modules in one worker: a C#
-product (its assemblies, the .NET browser runtime (Mono) and the Engine's
-product-call library linked into one Emscripten module), and the renderer on
-the browser's WebGPU, which draws what the product's calls commit. It is its
+`web/` builds the Engine for a browser as three modules. Two run in one
+worker: a C# product (its assemblies, the .NET browser runtime (Mono) and the
+Engine's product-call library linked into one Emscripten module), and the
+renderer on the browser's WebGPU, which draws what the product's calls
+commit. The third is the Engine's mixer, in a worker of its own. It is its
 own Cargo workspace, outside the root one, so no desktop build, test or CI
 job needs a Wasm toolchain.
 
@@ -24,20 +25,26 @@ job needs a Wasm toolchain.
   worker that owns an `OffscreenCanvas`. It draws a product's committed calls
   or a scene snapshot (`engine.renderer.snapshot`) and reports what the
   renderer says about the device and the frames.
-- [`wire`](wire) (`rusty-web-wire`) is what crosses between the two: a
-  committed call's changes and state one way, the renderer's readouts the
-  other.
+- [`sound`](sound) (`rusty-web-sound`) is
+  [`render-audio`](../rust/crates/render-audio), the desktop's mixer, without
+  an audio device. [`sound/sound.mjs`](sound/sound.mjs) is the worker it runs
+  in.
+- [`wire`](wire) (`rusty-web-wire`) is what crosses between the modules: a
+  committed call's changes and state one way and the renderer's readouts the
+  other, and what is to be played one way and what was played the other.
 - [`page`](page) is a product's page with no server behind it: the Engine's
   browser host mounts the product's own UI over the world's canvas, on a
-  transport to the game worker in place of the local host's HTTP routes.
+  transport to the game worker in place of the local host's HTTP routes, and
+  plays the mix.
+- [`vendor/kira`](vendor/kira/RUSTY_PATCH.md) is the mixer's library with
+  streamed music built for Wasm.
 - [`fixture`](fixture) is the Gameplay Time fixture
   ([`fixtures/csharp-gameplay-time`](../fixtures/csharp-gameplay-time)) as a
   browser module, with a worker that drives it, a page that runs it on the
   browser's clock, and a check that runs both in headless Chromium.
 
-This is experimental: there is no sound and no packaging, so a product
-cannot ship on it yet. Chromium is the only
-browser it is checked in.
+This is experimental: there is no packaging, so a product cannot ship on it
+yet. Chromium is the only browser it is checked in.
 
 ## What a page calls
 
@@ -138,8 +145,67 @@ renderer its messages and draws. Three rules keep a page honest:
 modules and the GPU.
 
 Not carried yet: landmarks, video playback facts, ghost plates, the
-renderer's statistics and presentation readouts, captures, debug commands
-and sound.
+renderer's statistics and presentation readouts, captures and debug
+commands.
+
+## From the product's calls to the speakers
+
+What a product hears is decided once, in
+[`csharp_product_core::audio`](../rust/crates/csharp-product-core/src/audio.rs):
+which sounds a call starts and ends, the buses and their clocks, the listener,
+and what the product is told was played. The desktop host gives that code a
+mixer in its own process; here its player is the sound module
+(`host/src/sound.rs`), and what it is told waits for the worker's script:
+
+| Export | Does |
+| --- | --- |
+| `rusty_web_sound_report(bytes, len)` | What the sound module played (`Mixer.played`): sounds that ended or could not be decoded, less those the product had stopped while the report was on its way. The first call attaches the module, and belongs before `rusty_web_start`. Without it the audio publications stay in `page`'s calls. |
+| `rusty_web_sound_take(&bytes, &len)` | What the module was told since the last take, for `Mixer.tell`. A clip's bytes cross once, before the first sound that plays it, and are let go when the product's last reference to the clip is. |
+
+`linkSound` in `host/driver.mjs` carries both with each frame, the sounds
+ahead of the renderer's messages, over a port to the **sound worker**
+(`sound/sound.mjs`). That worker does nothing but mix, 10 ms at a time, when
+the page's audio worklet (`page/speaker.worklet.mjs`) asks. The worklet keeps
+60 ms here or asked for, and nothing else buffers, so a sound is heard about
+that long after the step that started it, and the game worker can stall (a
+scene opening, shaders compiling) without a gap in what plays. The mix does
+not run in the game worker for that reason. Each gap makes it keep 10 ms
+more, up to 120 ms: a machine too busy to give the sound worker its turn
+stays so.
+
+- **Sound starts at the first gesture.** `page/speaker.mjs` makes the
+  `AudioContext` on the first pointer or key press, which is when a browser
+  allows it.
+- **While the page plays nothing, the mix runs unheard on the clock**: before
+  the first gesture, and while the browser has the page's audio suspended.
+  Music has got as far as it would have when it is heard again, nothing that
+  was missed is played late, and a product is told when a sound ended.
+- **A page behind another tab plays on.** The browser gives its game worker
+  ten to fifteen animation frames a second there, so the game goes on,
+  slower, and its sound with it. Sounds end on time and nothing piles up for
+  the return.
+- **A browser that refuses sound** leaves the game playing in silence, with
+  one warning on the console. Sounds still end on the clock. If it is the
+  sound worker that fails, no sound is reported as ended, as on a desktop with
+  no audio device.
+- **A gap is counted.** `rustySound` in the sound worker holds the count
+  (`gaps`, `gapFrames`) and the longest mix; the first one is a warning on
+  the console.
+
+What a browser changes:
+
+- **The world's geometry is not heard** (`SetAcousticSpace`): the ways a sound
+  takes round it are found on a thread. A product that names a space is told
+  once on the console, and its sounds play dry.
+- **A video clip's own sound** is not played.
+- **Sounds cross and decode where they are mixed**, where a desktop build
+  shares the bytes and has threads for the rest. The mix stands still while a
+  clip's bytes are taken in before it first plays, and while a WAV is then
+  decoded whole: nothing to hear for an effect or a few megabytes of music,
+  but from about ten megabytes (three minutes of stereo as FLAC or WAV) it
+  can be a gap in what already plays. MP3, Ogg Vorbis and FLAC are decoded
+  ahead between blocks and keep well ahead. Ogg Opus does not: its decoder
+  takes most of the time a sound plays for, so it plays with gaps.
 
 ## A product's page
 
@@ -151,8 +217,9 @@ and a host that serves `.mjs` as JavaScript and `.wasm` as
 
 | In the folder | From |
 | --- | --- |
-| `index.html`, `main.mjs`, `transport.mjs`, `files.sw.js` | [`page`](page) |
+| `index.html`, `main.mjs`, `transport.mjs`, `files.sw.js`, `speaker.mjs`, `speaker.worklet.mjs` | [`page`](page) |
 | `game.mjs`, `driver.mjs`, `saves.mjs` | [`host`](host) |
+| `sound.mjs`, `sound/` | [`sound`](sound), `sound/pkg` (the sound module) |
 | `renderer/` | `renderer/pkg` (the renderer module) |
 | `_framework/` | the product module's `dotnet publish` |
 | `engine/product-browser-host.js`, `engine/video-options/index.js` | `render/artifacts`, as in a runtime pack |
@@ -183,7 +250,8 @@ code as on a desktop page. The adapter carries and decides nothing:
   (`reportPresentation`): the canvas follows the page's size in device
   pixels and anchored views follow their elements, without a product call.
   The page asks for no streamed frames or sound (`output: 'window'`: the
-  world is drawn under the UI, here on the page's own canvas).
+  world is drawn under the UI, here on the page's own canvas, and the sound
+  is the page's own).
 - **Images and fonts.** A product's UI names what the product granted it by
   URL (`/__rusty/product/runtime/ui-images/<id>`, `ui-fonts/<id>`).
   `files.sw.js`, the page's service worker, answers those from the game
@@ -325,7 +393,7 @@ eight storage buffers a shader stage.
 | .NET SDK | 10.0, with `dotnet workload install wasm-tools` (Emscripten 3.1.56) |
 | Binaryen | 132 or newer, for a Release link |
 | Chromium and Node | for `fixture/run.mjs` and `renderer/run.mjs`; Playwright comes from `render/` |
-| wasm-bindgen | the CLI at the version `web/Cargo.lock` names (0.2.129), for the renderer; with `rustup target add wasm32-unknown-unknown` |
+| wasm-bindgen | the CLI at the version `web/Cargo.lock` names (0.2.129), for the renderer and the sound module; with `rustup target add wasm32-unknown-unknown` |
 
 The workload's own Binaryen (117) does not know the Wasm features stable Rust
 declares, so a Release link's `wasm-opt` step fails with it. Give the build a
@@ -384,6 +452,18 @@ down and stands again, and with every frame drawn the HUD shown names the
 step that frame drew, on a GPU slowed by 120 ms a frame too. `--serve` serves that page for a browser with WebGPU
 instead of checking anything.
 
+The sound module builds the same way, and a product's page needs it beside
+the renderer:
+
+```sh
+cd web
+cargo test -p rusty-web-sound
+cargo build --release --target wasm32-unknown-unknown -p rusty-web-sound
+wasm-bindgen --target web --out-dir sound/pkg \
+    target/wasm32-unknown-unknown/release/rusty_web_sound.wasm
+node --test page/speaker.test.mjs host/driver.test.mjs
+```
+
 A snapshot draws without a product:
 
 ```sh
@@ -411,10 +491,9 @@ later ones on either host.
 The driver reuses the product-call library whole. These pieces of the desktop
 host are not in the browser build:
 
-- **Outputs.** Sound, the window, render-output and capture jobs and the
-  inspection views live in `csharp-product-runtime`. The
-  browser's only output is the renderer module, and the driver exports no
-  debug command.
+- **Outputs.** The window, render-output and capture jobs and the inspection
+  views live in `csharp-product-runtime`. The browser's outputs are the
+  renderer and sound modules, and the driver exports no debug command.
 - **The host loop and its routes.** The HTTP host, its mailbox, event stream,
   telemetry and live-debug routes are `product-host`'s desktop loop. A page's
   worker calls the driver's exports instead.

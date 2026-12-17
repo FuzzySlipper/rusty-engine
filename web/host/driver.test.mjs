@@ -1,10 +1,10 @@
 // node --test web/host/driver.test.mjs: the frame loop's rules for when a
-// product is observed and what a page is shown, on stand-ins for the two
-// modules and the GPU.
+// product is observed and what a page is shown, and the order sound is
+// carried in, on stand-ins for the modules and the GPU.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { run } from './driver.mjs';
+import { linkSound, run } from './driver.mjs';
 
 // A loop on a clock the test steps by hand: each animation frame comes
 // 10 ms after the one before. Each observation is one step and a take
@@ -161,4 +161,20 @@ test('a frame the renderer fails stops the loop and says why', async (context) =
     assert.deepEqual(page.failures, ['the frame loop stopped: no answer']);
     page.frame();
     assert.deepEqual([page.shown.length, page.draws.length], [1, 0], 'no frame follows');
+});
+
+test('sounds leave ahead of the frame they belong to, and what was played is reported first', () => {
+    const order = [];
+    const port = { postMessage: (sounds) => order.push(['sounds', ...sounds]) };
+    const waiting = [Uint8Array.of(1), undefined];
+    const host = { sounds: () => waiting.shift(), soundReport: (bytes) => order.push(['played', ...bytes]) };
+    const renderer = { totals: {}, report: () => order.push(['report']), deliver: () => order.push(['deliver']) };
+    const linked = linkSound(host, port, renderer);
+    assert.deepEqual(order.splice(0), [['played']], 'attached before the product starts');
+    linked.deliver();
+    port.onmessage({ data: Uint8Array.of(7) });
+    linked.report();
+    linked.report();
+    linked.deliver();
+    assert.deepEqual(order, [['sounds', 1], ['deliver'], ['played', 7], ['report'], ['report'], ['deliver']]);
 });

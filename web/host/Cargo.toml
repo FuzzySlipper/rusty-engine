@@ -13,6 +13,7 @@ csharp-product-core = { path = "../../rust/crates/csharp-product-core" }
 product-host = { path = "../../rust/crates/product-host" }
 runtime-lifecycle = { path = "../../rust/crates/runtime-lifecycle" }
 render-model = { path = "../../rust/crates/render-model" }
+render-presentation = { path = "../../rust/crates/render-presentation" }
 render-host-contracts = { path = "../../rust/crates/render-host-contracts" }
 rusty-web-wire = { path = "../wire" }
 serde = { version = "1", features = ["derive"] }

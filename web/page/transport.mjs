@@ -80,6 +80,8 @@ export function gameWorker(worker, surface) {
             subscribeOutputBatches,
             dispose: () => worker.terminate(),
         },
+        /// Where the game's sound goes (`speaker.mjs`), before it connects.
+        playSound: (port) => call({ sound: port }, [port]),
         /// The page's presentation report, once there is a product to take it.
         reportPresentation: (report) => (connected ? call({ presentation: report }) : Promise.resolve(false)),
         /// Says the player sees the first frame: the worker's clock starts.

@@ -1,0 +1,42 @@
+//! What crosses between the product module and the sound module: the calls
+//! the runtime makes of its audio player
+//! (`render_presentation::AudioPlayer`) one way, what was played the other.
+
+use render_presentation::{PresentationOp, RealizedAudioFact};
+use serde::{Deserialize, Serialize};
+
+/// One thing the player is told. They travel as a list, in order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Sound {
+    /// A clip's encoded bytes, before the first op that plays it.
+    Clip {
+        identity: String,
+        #[serde(with = "serde_bytes")]
+        bytes: Vec<u8>,
+    },
+    /// The Engine no longer owns this clip.
+    Forget(String),
+    /// Where entities that sounds are attached to are now.
+    Entities(Vec<(u64, [f32; 3])>),
+    Apply(Vec<PresentationOp>),
+    Reset,
+    StopAll,
+    Listener {
+        position: [f32; 3],
+        forward: [f32; 3],
+        up: [f32; 3],
+    },
+    Suspended(bool),
+    WorldHeld(bool),
+    WorldRate(f64),
+    AdvanceHeld(f64),
+}
+
+/// What was played since the last report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Played {
+    /// How many lists the player had been told by then: a list on its way
+    /// may have stopped what this reports.
+    pub told: u32,
+    pub facts: Vec<RealizedAudioFact>,
+}

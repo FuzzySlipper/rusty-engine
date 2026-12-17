@@ -8,4 +8,5 @@ render-model = { path = "../../rust/crates/render-model" }
 render-presentation = { path = "../../rust/crates/render-presentation" }
 render-host-contracts = { path = "../../rust/crates/render-host-contracts" }
 serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
 ciborium = "0.2"

@@ -2,12 +2,14 @@
 // mounts the product's UI as on a desktop, on a transport to the page's
 // game worker (`transport.mjs`) in place of the local host's HTTP routes.
 import { mountProductBrowserHost } from './engine/product-browser-host.js';
+import { startSound } from './speaker.mjs';
 import { gameWorker } from './transport.mjs';
 
 async function start(root) {
     // The runtime loads while the page reads its product and mounts the UI.
     const worker = new Worker(new URL('./game.mjs', import.meta.url), { type: 'module' });
     const game = gameWorker(worker, () => root.querySelector('canvas[data-rusty-application-renderer]'));
+    game.playSound(startSound()).catch(failed);
     game.adapter.subscribeTerminalFailures(({ diagnostic }) => failed(diagnostic));
     const bootstrap = await (await fetch(new URL('product-bootstrap.json', document.baseURI))).json();
     document.title = bootstrap.product.title;

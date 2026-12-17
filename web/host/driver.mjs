@@ -82,6 +82,14 @@ export function driver(runtime) {
             return heap().subarray(at, at + length);
         },
         release: (held) => module._rusty_web_renderer_release(held),
+        /// What the product's calls told the sound module since the last
+        /// take, copied out; undefined when that is nothing.
+        sounds() {
+            if (!module._rusty_web_sound_take(out, out + 4)) return undefined;
+            const [at, length] = answer();
+            return heap().slice(at, at + length);
+        },
+        soundReport: (bytes) => (bytes.length === 0 ? module._rusty_web_sound_report(0, 0) : passing(bytes, (at, length) => module._rusty_web_sound_report(at, length))),
         rendererReport: (bytes) => (bytes.length === 0 ? module._rusty_web_renderer_report(0, 0) : passing(bytes, (at, length) => module._rusty_web_renderer_report(at, length))),
     };
 }
@@ -116,6 +124,28 @@ export function link(host, scene) {
                 scene.message(message);
             }
             totals.deliverMs += performance.now() - began;
+        },
+    };
+}
+
+/// Joins a driver to the page's sound worker too (`../sound/sound.mjs`),
+/// through `port`: the same link, carrying what is to be played ahead of
+/// what is to be drawn, which may take long to apply.
+export function linkSound(host, port, renderer) {
+    const played = [];
+    port.onmessage = ({ data }) => played.push(data);
+    // The first report attaches the sound module, as the renderer's does.
+    host.soundReport([]);
+    return {
+        ...renderer,
+        report() {
+            for (const bytes of played.splice(0)) host.soundReport(bytes);
+            renderer.report();
+        },
+        deliver() {
+            const sounds = host.sounds();
+            if (sounds) port.postMessage(sounds, [sounds.buffer]);
+            renderer.deliver();
         },
     };
 }
