@@ -210,10 +210,12 @@ pub(crate) struct Layouts {
 }
 
 /// The (features, pass) pairs parts draw with, noted as parts are derived,
-/// and the view layers their parts are on (`ViewLayer::bit`). A world
-/// pipeline set holds every known pair of the layers drawn into it, and
-/// the caster and pre-pass pipelines every known pair once they draw, so a
-/// frame never searches its lists for pipelines.
+/// the view layers their parts are on (`ViewLayer::bit`), and whether a
+/// part that may cast a shadow draws the pair (`Variants::CASTS`). A world
+/// pipeline set holds every known pair of the layers drawn into it, the
+/// casters every pair a part may cast with, and the pre-pass every known
+/// pair, once they draw, so a frame never searches its lists for
+/// pipelines.
 #[derive(Default)]
 pub(crate) struct Variants {
     pub(crate) known: BTreeMap<(Features, Pass), u8>,
@@ -224,6 +226,13 @@ pub(crate) struct Variants {
     /// Samples per pixel the views' occluder depth has drawn at
     /// (`Layouts::prepare_occluder`).
     pub occluder_samples: BTreeSet<u32>,
+}
+
+impl Variants {
+    /// Beside a pair's layer bits: a part that may cast a shadow draws it
+    /// (its node casts, its material does, and its layer has a shadow
+    /// pass), so the pair has a caster pipeline once casters draw.
+    pub(crate) const CASTS: u8 = 1 << 7;
 }
 
 /// One target format's pipelines: the sky, the sun and moon added over the
@@ -1091,10 +1100,11 @@ impl Layouts {
         true
     }
 
-    /// A part on `layer` draws `features` in `pass`: whatever the workers
-    /// have not made of its pipelines (`variants.rs`) is made here, on each
-    /// set the layer draws into, and its caster and pre-pass pipelines once
-    /// those draw. Returns how many were made.
+    /// A part on `layer` draws `features` in `pass`, and may cast a shadow
+    /// with it or not (`casts`): whatever the workers have not made of its
+    /// pipelines (`variants.rs`) is made here, on each set the layer draws
+    /// into, and its caster (a part that may cast) and pre-pass pipelines
+    /// once those draw. Returns how many were made.
     pub fn note_variant(
         &mut self,
         device: &wgpu::Device,
@@ -1102,17 +1112,23 @@ impl Layouts {
         features: Features,
         pass: Pass,
         layer: ViewLayer,
+        casts: bool,
     ) -> u32 {
-        let layers = self.variants.known.entry((features, pass)).or_default();
-        if *layers & layer.bit() != 0 {
+        let noting = layer.bit() | if casts { Variants::CASTS } else { 0 };
+        let noted = self.variants.known.entry((features, pass)).or_default();
+        let before = *noted;
+        if before & noting == noting {
             return 0;
         }
-        let new = std::mem::replace(layers, *layers | layer.bit()) == 0;
+        *noted |= noting;
+        let new = before == 0;
         let mut made = 0;
-        for set in sets.iter_mut().filter(|set| set.layers & layer.bit() != 0) {
-            made += u32::from(self.prepare(device, set, features, pass));
+        if before & layer.bit() == 0 {
+            for set in sets.iter_mut().filter(|set| set.layers & layer.bit() != 0) {
+                made += u32::from(self.prepare(device, set, features, pass));
+            }
         }
-        if new && self.variants.casters {
+        if casts && before & Variants::CASTS == 0 && self.variants.casters {
             made += u32::from(self.prepare_caster(device, features, pass));
         }
         if new && self.variants.prepass && pass < Pass::Lines {
@@ -1153,13 +1169,19 @@ impl Layouts {
             .sum()
     }
 
-    /// Shadow casters draw from now on: make every known variant's caster
-    /// pipeline. Returns how many were made.
+    /// Shadow casters draw from now on: make the caster pipeline of every
+    /// known variant a part may cast with. Returns how many were made.
     pub fn start_casters(&mut self, device: &wgpu::Device) -> u32 {
         if std::mem::replace(&mut self.variants.casters, true) {
             return 0;
         }
-        let known: Vec<(Features, Pass)> = self.variants.known.keys().copied().collect();
+        let known: Vec<(Features, Pass)> = self
+            .variants
+            .known
+            .iter()
+            .filter(|(_, noted)| **noted & Variants::CASTS != 0)
+            .map(|(variant, _)| *variant)
+            .collect();
         known
             .into_iter()
             .map(|(features, pass)| u32::from(self.prepare_caster(device, features, pass)))

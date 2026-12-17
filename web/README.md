@@ -134,9 +134,11 @@ renderer its messages and draws. Four rules keep a page honest:
   when a frame reaches the screen: a frame the GPU is slow over shows that
   much after its outputs reach the page. A level a product loads later is
   the product's to cover, with a loading screen that lifts on
-  `ReadResourcePreparation().CompletedBatch` as on a desktop: a batch is
-  taken in by the draw after the one that made its pipelines, and that draw
-  is not submitted until the GPU has compiled them.
+  `ReadResourcePreparation().CompletedBatch` as on a desktop. A browser
+  makes a batch's pipelines as its call is applied and compiles them after,
+  so the product is told of preparation as the newest frame the GPU has
+  finished left it: a batch is complete once its pipelines are compiled,
+  however many calls one draw applied.
 - **What an observation does is the runtime's to say.** The loop observes
   the page's clock every frame and decides nothing about it: the product
   module asks the runtime's schedule state, as the desktop host's loop

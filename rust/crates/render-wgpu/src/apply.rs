@@ -1330,26 +1330,31 @@ impl Renderer {
         // is being prepared, or its product shader's variant made
         // (`prepare.rs`): the material is defined again, or its users
         // rebuilt, when it is taken in, which rebuilds the node.
-        let preparation = &self.preparation;
+        // Each one it waits on is its batch's work from now on, whichever
+        // batch started it (`Preparation::join`).
+        let preparation = &mut self.preparation;
         let wanted = crate::variants::Wanted::Material;
-        let waits = !preparation.is_idle()
-            && parts.iter().any(|(part, _)| match part.material {
-                MaterialRef::Retained(id) => materials.get(id).is_some_and(|row| {
-                    row.descriptor
-                        .textures()
-                        .any(|texture| preparation.pending(texture))
-                        || (row.features.product() != 0
-                            && preparation.pending(&variant_id(
-                                row.features,
-                                material_passes(
-                                    blends(&row.descriptor),
-                                    row.descriptor.double_sided,
-                                ),
-                                wanted,
-                            )))
-                }),
-                _ => false,
-            });
+        let mut waits = false;
+        if !preparation.is_idle() {
+            for (part, _) in &parts {
+                let MaterialRef::Retained(id) = part.material else {
+                    continue;
+                };
+                let Some(row) = materials.get(id) else {
+                    continue;
+                };
+                for texture in row.descriptor.textures() {
+                    waits |= preparation.join(texture);
+                }
+                if row.features.product() != 0 {
+                    waits |= preparation.join(&variant_id(
+                        row.features,
+                        material_passes(blends(&row.descriptor), row.descriptor.double_sided),
+                        wanted,
+                    ));
+                }
+            }
+        }
         if waits {
             parts.clear();
             part_levels.clear();
@@ -1500,21 +1505,28 @@ impl Renderer {
                 ..class
             };
             let view_layer = ViewLayer::of(layer);
+            // Only a part that may cast has caster pipelines made for it
+            // (`batch::may_cast`); its selected copies cast in the world
+            // layer's selection alone (`batch::copies_may_cast`,
+            // `Renderer::encode_shadows`).
+            let may_cast = crate::batch::may_cast(class, casts, layer);
+            let selected_may_cast =
+                view_layer == ViewLayer::World && crate::batch::copies_may_cast(class, casts);
             let may_wait = !drew || class.features.product() != 0;
-            let ready = !may_wait || self.part_variant_ready(class, Some(view_layer));
+            let ready = !may_wait || self.part_variant_ready(class, Some(view_layer), may_cast);
             // Both asked for, so both are made at once.
             let selected_ready = !(selected && may_wait)
-                || self.part_variant_ready(selected_class, Some(view_layer));
+                || self.part_variant_ready(selected_class, Some(view_layer), selected_may_cast);
             if !(ready && selected_ready) {
                 waiting = true;
             }
             if waiting {
                 continue;
             }
-            self.prepare_part(class, view_layer);
+            self.prepare_part(class, view_layer, may_cast);
             if selected {
                 // Its selected copies draw with their own pipelines.
-                self.prepare_part(selected_class, view_layer);
+                self.prepare_part(selected_class, view_layer, selected_may_cast);
             }
             let id = self
                 .tables
@@ -2057,6 +2069,8 @@ impl Renderer {
             Features::SKINNED,
             Features::SKINNED | Features::VERTEX_TANGENTS,
         ] {
+            // Whatever layer and node the mesh turns out to be on: its
+            // casters too.
             self.part_variant_ready(
                 PartClass {
                     blend: blends(descriptor),
@@ -2066,14 +2080,15 @@ impl Renderer {
                     features: features | streams,
                 },
                 None,
+                true,
             );
         }
     }
 
     /// Note the variants a part of `class` on `layer` draws with, mirrored
-    /// or not (`Layouts::note_variant`); the workers made their pipelines
-    /// (`part_variant_ready`).
-    fn prepare_part(&mut self, class: PartClass, layer: ViewLayer) {
+    /// or not, and whether it may cast with them (`Layouts::note_variant`);
+    /// the workers made their pipelines (`part_variant_ready`).
+    fn prepare_part(&mut self, class: PartClass, layer: ViewLayer, casts: bool) {
         for mirrored in [false, true] {
             self.layouts.note_variant(
                 &self.gpu.device,
@@ -2081,6 +2096,7 @@ impl Renderer {
                 class.features,
                 Pass::of(class, mirrored),
                 layer,
+                casts,
             );
         }
     }
@@ -2092,21 +2108,24 @@ impl Renderer {
     pub(crate) fn prepare_material(&mut self, features: Features, blend: bool, double_sided: bool) {
         if features.product() != 0 {
             let passes = material_passes(blend, double_sided);
-            self.request_variant(features, passes, crate::variants::Wanted::Material);
+            // No part names it yet: its casters too, as a part that casts
+            // may draw it.
+            self.request_variant(features, passes, crate::variants::Wanted::Material, true);
         }
     }
 
     /// Ask the workers to make what drawing `features` in `passes` needs
-    /// and is not made yet (`variants.rs`). Whether everything is made, so
-    /// it draws.
+    /// and is not made yet (`variants.rs`), its casters only for what may
+    /// cast (`casts`). Whether everything is made, so it draws.
     fn request_variant(
         &mut self,
         features: Features,
         passes: &[Pass],
         wanted: crate::variants::Wanted,
+        casts: bool,
     ) -> bool {
         let id = variant_id(features, passes, wanted);
-        if self.preparation.pending(&id) {
+        if self.preparation.join(&id) {
             return false;
         }
         let Some(work) = self.layouts.variant_work(
@@ -2114,6 +2133,7 @@ impl Renderer {
             features,
             passes,
             wanted,
+            casts,
             self.options.shadows,
         ) else {
             return true;
@@ -2132,14 +2152,21 @@ impl Renderer {
     }
 
     /// Whether a part of `class` on `layer` draws now: the variant it draws
-    /// with is made, or is asked for and it waits.
-    fn part_variant_ready(&mut self, class: PartClass, layer: Option<ViewLayer>) -> bool {
+    /// with is made, its caster too if it may cast (`casts`), or is asked
+    /// for and it waits.
+    fn part_variant_ready(
+        &mut self,
+        class: PartClass,
+        layer: Option<ViewLayer>,
+        casts: bool,
+    ) -> bool {
         let mut passes = vec![Pass::of(class, false), Pass::of(class, true)];
         passes.dedup();
         self.request_variant(
             class.features,
             &passes,
             crate::variants::Wanted::Part(layer),
+            casts,
         )
     }
 

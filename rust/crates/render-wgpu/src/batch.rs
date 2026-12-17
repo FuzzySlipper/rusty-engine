@@ -287,11 +287,29 @@ pub(crate) fn casts(parts: &Parts, id: PartId, layer: RenderLayer) -> bool {
     let state = &parts.state[id as usize];
     parts.meta[id as usize].is_some()
         && state.shown
-        && state.casts_shadows
-        && state.class.shadow
         && state.layer == layer
-        && !state.class.lines
+        && may_cast(state.class, state.casts_shadows, state.layer)
         && parts.listed(id)
+}
+
+/// Whether the selected copies of a scatter part cast, as far as the part
+/// says (`scatter_select.rs`, whose runs each say whether they cast too):
+/// its node casts and its material does. Only such a part's selected
+/// variant has a caster pipeline.
+pub(crate) fn copies_may_cast(class: PartClass, node_casts: bool) -> bool {
+    node_casts && class.shadow
+}
+
+/// What `casts` asks of a part that holds for as long as the part does: its
+/// node casts (`node_casts`), its material does, it is drawn in triangles,
+/// and its layer has shadow maps (the scene's or the backdrop's; the
+/// viewmodel, debug and UI layers have none). Only such a part has a caster
+/// pipeline (`Layouts::note_variant`).
+pub(crate) fn may_cast(class: PartClass, node_casts: bool, layer: RenderLayer) -> bool {
+    node_casts
+        && class.shadow
+        && !class.lines
+        && matches!(layer, RenderLayer::Scene | RenderLayer::Backdrop)
 }
 
 /// The candidates whose bounds touch a sphere (centre, radius).

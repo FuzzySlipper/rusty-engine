@@ -24,8 +24,8 @@ use crate::pipelines::{compiled, Layouts, Pipelines, ShadowPipelines, VariantLay
 use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
 
-/// What a variant is wanted for. Either makes its casters when shadows
-/// may draw and its pre-pass pipelines once that draws.
+/// What a variant is wanted for. Either makes its casters when it may
+/// cast and shadows may draw, and its pre-pass pipelines once that draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wanted {
     /// A product shader's material defined with these features
@@ -101,20 +101,23 @@ pub(crate) struct MadeVariant {
 
 impl Layouts {
     /// What drawing `features` in `passes` for `wanted` needs that is not
-    /// made yet.
+    /// made yet; its casters only for what may cast a shadow (`casts`),
+    /// where shadows may draw (`shadows`, or they have).
     pub(crate) fn variant_work(
         &self,
         sets: &[Pipelines],
         features: Features,
         passes: &[Pass],
         wanted: Wanted,
+        casts: bool,
         shadows: bool,
     ) -> Option<VariantWork> {
         let mut needs = Vec::new();
         if wanted == Wanted::Material && !self.world_shaders.contains_key(&features) {
             needs.push(Need::Module(features));
         }
-        let (casters, prepass) = (shadows || self.variants.casters, self.variants.prepass);
+        let casters = casts && (shadows || self.variants.casters);
+        let prepass = self.variants.prepass;
         for &pass in passes {
             for (set, pipelines) in sets.iter().enumerate() {
                 if wanted.on(pipelines.layers) && !pipelines.world.contains_key(&(features, pass)) {
@@ -373,6 +376,65 @@ mod tests {
             .expect("the fixture is admitted")
     }
 
+    /// A card facing the camera; `occluded` bakes vertex occlusion into it,
+    /// which is a variant of its own, and a caster of its own.
+    fn card(occluded: bool) -> render_model::MeshPayloadDescriptor {
+        use render_model::{
+            MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
+            MeshBufferLayout, MeshGroupDescriptor, MeshIndexWidth, MeshPayloadDescriptor,
+            MeshPayloadSource, MeshProvenance,
+        };
+        let attribute = |name, components| MeshAttribute {
+            name,
+            components,
+            kind: MeshAttributeKind::F32,
+        };
+        MeshPayloadDescriptor {
+            texture_space: None,
+            distance_field: None,
+            layout: MeshBufferLayout {
+                vertex_count: 4,
+                index_count: 6,
+                index_width: MeshIndexWidth::U32,
+                attributes: [
+                    Some(attribute(MeshAttributeName::Position, 3)),
+                    Some(attribute(MeshAttributeName::Normal, 3)),
+                    occluded.then(|| attribute(MeshAttributeName::Color, 4)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            },
+            groups: vec![MeshGroupDescriptor {
+                material_slot: 0,
+                start: 0,
+                count: 6,
+            }],
+            bounds: MeshBoundsDescriptor {
+                min: [-1.0, -1.0, 0.0],
+                max: [1.0, 1.0, 0.0],
+            },
+            source: MeshPayloadSource::Inline {
+                positions: vec![
+                    -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,
+                ]
+                .into(),
+                normals: [0.0, 0.0, 1.0].repeat(4).into(),
+                uvs: None,
+                colors: occluded.then(|| [1.0, 1.0, 1.0, 0.5].repeat(4).into()),
+                indices: vec![0, 1, 2, 0, 2, 3].into(),
+            },
+            provenance: MeshProvenance::VoxelChunk,
+            layer_weights: None,
+            layer_palette: Vec::new(),
+            billboard: false,
+            vertex_occlusion: occluded,
+            morph: None,
+            product_data: None,
+            water_bed: None,
+        }
+    }
+
     /// A level applied to a renderer whose output's targets are named has
     /// its pipelines made by the workers, in its batch, and draws nothing
     /// until they are taken in; its first frame then makes none, with and
@@ -594,65 +656,9 @@ mod tests {
     /// not made yet as a new object does. A later mesh under it does not.
     #[test]
     fn a_nodes_first_mesh_waits_as_a_new_object_and_a_later_one_does_not() {
-        use render_model::{
-            MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
-            MeshBufferLayout, MeshGroupDescriptor, MeshIndexWidth, MeshPayloadDescriptor,
-            MeshPayloadSource, MeshProvenance,
-        };
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let mut renderer = Renderer::new(&gpu, RendererOptions::default());
         renderer.name_world_targets();
-        let attribute = |name, components| MeshAttribute {
-            name,
-            components,
-            kind: MeshAttributeKind::F32,
-        };
-        // A card facing the camera; `occluded` bakes vertex occlusion into
-        // it, which is a variant of its own.
-        let card = |occluded: bool| MeshPayloadDescriptor {
-            texture_space: None,
-            distance_field: None,
-            layout: MeshBufferLayout {
-                vertex_count: 4,
-                index_count: 6,
-                index_width: MeshIndexWidth::U32,
-                attributes: [
-                    Some(attribute(MeshAttributeName::Position, 3)),
-                    Some(attribute(MeshAttributeName::Normal, 3)),
-                    occluded.then(|| attribute(MeshAttributeName::Color, 4)),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
-            },
-            groups: vec![MeshGroupDescriptor {
-                material_slot: 0,
-                start: 0,
-                count: 6,
-            }],
-            bounds: MeshBoundsDescriptor {
-                min: [-1.0, -1.0, 0.0],
-                max: [1.0, 1.0, 0.0],
-            },
-            source: MeshPayloadSource::Inline {
-                positions: vec![
-                    -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,
-                ]
-                .into(),
-                normals: [0.0, 0.0, 1.0].repeat(4).into(),
-                uvs: None,
-                colors: occluded.then(|| [1.0, 1.0, 1.0, 0.5].repeat(4).into()),
-                indices: vec![0, 1, 2, 0, 2, 3].into(),
-            },
-            provenance: MeshProvenance::VoxelChunk,
-            layer_weights: None,
-            layer_palette: Vec::new(),
-            billboard: false,
-            vertex_occlusion: occluded,
-            morph: None,
-            product_data: None,
-            water_bed: None,
-        };
         let apply = |renderer: &mut Renderer, ops| {
             let frame = RenderFrameDiff {
                 publication: None,
@@ -694,6 +700,252 @@ mod tests {
         assert_eq!(renderer.preparation_readout().pending, 0);
         let again = renderer.render_offscreen(&camera(), &target);
         assert_eq!(again.instances, 2 * one);
+    }
+
+    /// Only a part that may cast has a caster pipeline made for it: one in
+    /// the viewmodel, or on a node that casts no shadow, gets the pipelines
+    /// it draws with and no caster, whether casters are made with the
+    /// level (shadows on), when they first draw, or after.
+    #[test]
+    fn a_part_that_cannot_cast_has_no_caster_pipeline_made() {
+        use crate::shaders::Features;
+        use render_model::ShadowCasting;
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        // The pipelines of the occluded card's variant: the colour ones on
+        // the picture's targets, and its casters.
+        let occluded = |renderer: &Renderer| {
+            let world: usize = renderer
+                .pipelines
+                .iter()
+                .map(|set| {
+                    set.world
+                        .keys()
+                        .filter(|(features, _)| features.contains(Features::VERTEX_OCCLUSION))
+                        .count()
+                })
+                .sum();
+            let casters = renderer
+                .layouts
+                .shadow
+                .pipelines
+                .keys()
+                .filter(|(features, _)| features.contains(Features::VERTEX_OCCLUSION))
+                .count();
+            (world > 0, casters > 0)
+        };
+        let cube = |handle| RenderDiff::Create {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            node: RenderNode::new(Geometry::Cube),
+        };
+        // A node with the occluded card as its mesh.
+        let carded = |handle, layer, shadow_casting| {
+            [
+                RenderDiff::Create {
+                    handle: RenderHandle::new(handle),
+                    parent: None,
+                    node: RenderNode {
+                        layer,
+                        shadow_casting,
+                        ..RenderNode::new(Geometry::Cube)
+                    },
+                },
+                RenderDiff::ReplaceMeshPayload {
+                    handle: RenderHandle::new(handle),
+                    payload: card(true),
+                },
+            ]
+        };
+        let apply = |renderer: &mut Renderer, ops: Vec<RenderDiff>| {
+            let frame = RenderFrameDiff {
+                publication: None,
+                ops,
+            };
+            assert!(renderer.apply(&frame, &NoResources).is_empty());
+            assert!(renderer.preparation_readout().pending > 0);
+            assert!(renderer.settle_prepared().is_empty());
+        };
+        let draws = |renderer: &mut Renderer| {
+            let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+            let drawn = renderer.render_offscreen(&camera(), &target);
+            assert_eq!(drawn.pipelines_created, 0);
+            drawn.instances
+        };
+        let cannot_cast = [
+            (RenderLayer::Viewmodel, ShadowCasting::Cast),
+            (RenderLayer::Scene, ShadowCasting::None),
+            (RenderLayer::Debug, ShadowCasting::Cast),
+        ];
+        for (layer, casting) in cannot_cast {
+            let case = format!("{layer:?}, {casting:?}");
+
+            // Shadows on: a level's casters are made with its pipelines.
+            let options = RendererOptions {
+                shadows: true,
+                ..RendererOptions::default()
+            };
+            let mut renderer = Renderer::new(&gpu, options);
+            renderer.name_world_targets();
+            let mut level = vec![cube(1)];
+            level.extend(carded(2, layer, casting));
+            apply(&mut renderer, level);
+            assert!(
+                !renderer.layouts.shadow.pipelines.is_empty(),
+                "{case}: the cube's caster is made"
+            );
+            assert_eq!(occluded(&renderer), (true, false), "{case}");
+            let both = draws(&mut renderer);
+            assert!(both > 0, "{case}");
+            // The same mesh on a node that casts brings the caster.
+            apply(
+                &mut renderer,
+                carded(3, RenderLayer::Scene, ShadowCasting::Cast).into(),
+            );
+            assert_eq!(occluded(&renderer), (true, true), "{case}");
+            assert!(draws(&mut renderer) > both, "{case}");
+
+            // Shadows that first draw later make the casters of what may
+            // cast, and a part that comes after them has none made either.
+            let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+            renderer.name_world_targets();
+            let mut level = vec![cube(1)];
+            level.extend(carded(2, layer, casting));
+            apply(&mut renderer, level);
+            assert!(renderer.layouts.shadow.pipelines.is_empty(), "{case}");
+            assert!(renderer.layouts.start_casters(&gpu.device) > 0, "{case}");
+            assert_eq!(occluded(&renderer), (true, false), "{case}");
+            apply(
+                &mut renderer,
+                carded(3, RenderLayer::Scene, ShadowCasting::Cast).into(),
+            );
+            assert_eq!(occluded(&renderer), (true, true), "{case}");
+            assert!(draws(&mut renderer) > 0, "{case}");
+
+            let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+            renderer.name_world_targets();
+            apply(&mut renderer, vec![cube(1)]);
+            assert!(renderer.layouts.start_casters(&gpu.device) > 0, "{case}");
+            apply(&mut renderer, carded(2, layer, casting).into());
+            assert_eq!(occluded(&renderer), (true, false), "{case}");
+            assert!(draws(&mut renderer) > 0, "{case}");
+        }
+    }
+
+    /// A deferred mesh taken in while a later batch's object is having the
+    /// same variant made: the mesh's node draws with that variant, so its
+    /// own batch is not complete until the node has its parts.
+    #[test]
+    fn a_batch_whose_mesh_arrives_stays_open_while_a_later_batch_makes_its_variant() {
+        use render_model::{
+            MaterialAlphaModeDescriptor, MaterialUvStrategy, MeshCollisionPolicy, MeshMaterialSlot,
+            RenderMaterialDescriptor, StaticMeshAsset, StaticMeshInstanceDescriptor, Transform,
+        };
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        renderer.name_world_targets();
+        let material = RenderMaterialDescriptor {
+            texture_transform: None,
+            stochastic_tiling: None,
+            terrain_layers: None,
+            shader: None,
+            id: "material".to_owned(),
+            color: [1.0; 4],
+            texture: None,
+            roughness: 0.5,
+            metalness: 0.0,
+            texture_tint: [1.0; 4],
+            emission_color: [0.0; 3],
+            emission_intensity: 0.0,
+            uv_strategy: MaterialUvStrategy::Flat,
+            alpha_mode: MaterialAlphaModeDescriptor::Opaque,
+            double_sided: false,
+            voxel_surface: None,
+            normal_map: None,
+            triplanar: None,
+            emission_map: Default::default(),
+            occlusion_map: Default::default(),
+            unlit: false,
+            flat_shading: false,
+            keep_dry: false,
+            sinks_under_snow: false,
+            billboard: Default::default(),
+            wind: None,
+            water: None,
+            translucent_shadow: false,
+            screen_reflection: 0.0,
+        };
+        let mesh = |asset: &str, deferred| RenderDiff::DefineStaticMesh {
+            asset: StaticMeshAsset {
+                asset: asset.to_owned(),
+                payload: card(false),
+                material_slots: vec![MeshMaterialSlot {
+                    slot: 0,
+                    material: "material".to_owned(),
+                }],
+                collision: MeshCollisionPolicy::VisualOnly,
+                deferred,
+            },
+        };
+        let instance = |handle, asset: &str| RenderDiff::CreateStaticMeshInstance {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            instance: StaticMeshInstanceDescriptor {
+                asset: asset.to_owned(),
+                transform: Transform::IDENTITY,
+                visible: true,
+                material_overrides: Vec::new(),
+                metadata: RenderMetadata::default(),
+                layer: RenderLayer::Scene,
+                shadow_casting: Default::default(),
+            },
+        };
+        let apply = |renderer: &mut Renderer, ops| {
+            let frame = RenderFrameDiff {
+                publication: None,
+                ops,
+            };
+            assert!(renderer.apply(&frame, &NoResources).is_empty());
+        };
+        let draws = |renderer: &Renderer, handle| {
+            !renderer.tables.nodes[&RenderHandle::new(handle)]
+                .parts
+                .is_empty()
+        };
+
+        renderer.set_preparation_batch(1);
+        apply(
+            &mut renderer,
+            vec![
+                RenderDiff::DefineMaterial { material },
+                mesh("deferred", true),
+                instance(1, "deferred"),
+            ],
+        );
+        assert_eq!(renderer.preparation_readout().pending, 1, "the mesh");
+        // The worker has the card ready long before a pipeline is made, so
+        // the first take below takes the mesh in with the variant still
+        // being made. Either order holds what is asserted.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        renderer.set_preparation_batch(2);
+        apply(
+            &mut renderer,
+            vec![mesh("resident", false), instance(2, "resident")],
+        );
+        assert_eq!(renderer.preparation_readout().pending, 2);
+        loop {
+            assert!(renderer.take_prepared().is_empty());
+            let readout = renderer.preparation_readout();
+            assert!(
+                readout.completed_batch == 0 || draws(&renderer, 1),
+                "batch 1 is complete while its node draws nothing: {readout:?}"
+            );
+            if readout.pending == 0 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(renderer.preparation_readout().completed_batch, 2);
+        assert!(draws(&renderer, 1) && draws(&renderer, 2));
     }
 
     /// A renderer replaced while it draws (`SceneDriver::rebaseline`) shows

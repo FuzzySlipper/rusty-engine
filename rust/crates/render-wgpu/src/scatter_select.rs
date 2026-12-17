@@ -500,7 +500,8 @@ impl ScatterSelect {
                 level_first[level] = level_parts.len() as u32;
                 for &id in ids.iter().filter(|id| live(**id) && **id < MAX_PART) {
                     let state = &parts.state[id as usize];
-                    let casts = run.casts && state.casts_shadows && state.class.shadow;
+                    let casts = run.casts
+                        && crate::batch::copies_may_cast(state.class, state.casts_shadows);
                     let draw = *shared
                         .entry((
                             state.class.features,

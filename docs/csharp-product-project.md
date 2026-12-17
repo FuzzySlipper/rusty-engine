@@ -889,7 +889,9 @@ pending. A game that creates something every update raises `LastBatch`
 every update, so a wait that reads it again each time never ends.
 
 The pipelines a batch holds are those of the targets the output's settings
-draw into. While a ray-traced setting draws (ray-traced shadows, ambient
+draw into, and with shadows on the shadow pipelines of the objects that can
+cast one: a first-person view's objects, and those of a node that casts no
+shadow, have none made. While a ray-traced setting draws (ray-traced shadows, ambient
 occlusion or indirect light), the targets follow from what each frame
 traces, so none is made ahead: the first frame that draws a location makes
 its pipelines, which can be a long one. So does the first frame after a

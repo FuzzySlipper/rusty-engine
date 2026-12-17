@@ -7,6 +7,7 @@
 //! a desktop. Both go through the `SceneDriver` calls the desktop host
 //! makes. Nothing here decides what is drawn or how.
 
+pub mod finished;
 pub mod snapshot;
 
 #[cfg(target_arch = "wasm32")]

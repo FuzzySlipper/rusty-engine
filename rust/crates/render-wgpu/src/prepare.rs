@@ -142,9 +142,20 @@ pub struct PreparationReadout {
 }
 
 impl Preparation {
-    /// Whether `id` (a texture id or mesh asset) is being prepared.
-    pub(crate) fn pending(&self, id: &str) -> bool {
-        self.pending.contains_key(id)
+    /// Whether `id` (a texture id, mesh asset or shader variant) is being
+    /// prepared, asked for something that waits on it: the work belongs to
+    /// the earliest batch that waits on it, so a batch whose resource is
+    /// taken in while a later batch's variant or texture is still being
+    /// prepared stays open until its own parts can draw.
+    pub(crate) fn join(&mut self, id: &str) -> bool {
+        let batch = self.taking_in.unwrap_or(self.batch);
+        match self.pending.get_mut(id) {
+            Some(pending) => {
+                pending.batch = pending.batch.min(batch);
+                true
+            }
+            None => false,
+        }
     }
 
     pub(crate) fn is_idle(&self) -> bool {
@@ -334,5 +345,37 @@ mod tests {
         preparation.start("the call's".to_owned(), variant(), made());
         assert_eq!(preparation.take_finished(true).len(), 2);
         assert_eq!(preparation.readout().completed_batch, 3);
+    }
+
+    /// A batch's mesh taken in while a later batch's variant is still being
+    /// made: the mesh's node draws with that variant, so its batch is not
+    /// drawn until the variant is in.
+    #[test]
+    fn work_an_earlier_batch_comes_to_wait_on_keeps_that_batch_open() {
+        let mut preparation = Preparation::default();
+        preparation.set_batch(1);
+        preparation.start("mesh".to_owned(), variant(), made());
+        preparation.set_batch(2);
+        let (release, held) = mpsc::channel::<()>();
+        preparation.start(
+            "its pipeline".to_owned(),
+            variant(),
+            Box::new(move || {
+                let _ = held.recv();
+                Ok(Prepared::Variant(Box::default()))
+            }),
+        );
+        // The mesh arrives; taking it in rebuilds its node, which asks for
+        // the pipeline the later batch is already making.
+        while preparation.take_finished(false).is_empty() {
+            std::thread::yield_now();
+        }
+        assert!(preparation.join("its pipeline"));
+        assert!(!preparation.join("another"));
+        preparation.taken_in();
+        assert_eq!(preparation.readout().completed_batch, 0);
+        release.send(()).expect("the worker waits");
+        assert_eq!(preparation.take_finished(true).len(), 1);
+        assert_eq!(preparation.readout().completed_batch, 2);
     }
 }

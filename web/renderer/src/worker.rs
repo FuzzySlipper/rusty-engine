@@ -16,6 +16,7 @@ use rusty_web_wire::{self as wire, Message};
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
+use crate::finished::Finished;
 use crate::snapshot::{Resources, SceneSnapshotChange, Snapshot};
 
 #[wasm_bindgen]
@@ -157,6 +158,8 @@ pub struct Scene {
     opened: Value,
     /// The settings and preparation the product module was last told.
     reported: (Option<RendererSettingsReadout>, Option<wire::Preparation>),
+    /// The preparation it is told: what the newest finished draw left.
+    finished: Finished,
 }
 
 #[wasm_bindgen]
@@ -192,6 +195,7 @@ impl Scene {
                 "rendererMs": now_ms() - device,
             }),
             reported: (None, None),
+            finished: Finished::default(),
         })
     }
 
@@ -218,17 +222,15 @@ impl Scene {
 
     /// What the renderer observed since the last report, for the product
     /// module (`rusty_web_wire::Report`); empty when nothing changed.
+    /// Deferred preparation is as the newest draw the GPU has finished left
+    /// it (`finished.rs`), so a batch is complete when its pipelines are
+    /// compiled, not when they were asked for.
     pub fn report(&mut self) -> Vec<u8> {
         let settings = self.driver.settings_readout();
-        let readout = self.driver.preparation_readout();
-        let preparation = wire::Preparation {
-            completed_batch: readout.completed_batch,
-            pending: readout.pending,
-            failed: readout.failed,
-        };
+        let preparation = self.finished.readout();
         let report = wire::Report {
             settings: (self.reported.0 != Some(settings)).then_some(settings),
-            preparation: (self.reported.1 != Some(preparation)).then_some(preparation),
+            preparation: preparation.filter(|told| self.reported.1 != Some(*told)),
             mesh_inspections: self
                 .driver
                 .take_animation_facts()
@@ -248,7 +250,7 @@ impl Scene {
                 })
                 .collect(),
         };
-        self.reported = (Some(settings), Some(preparation));
+        self.reported = (Some(settings), preparation.or(self.reported.1));
         if report.is_empty() {
             Vec::new()
         } else {
@@ -325,6 +327,7 @@ impl Scene {
                 "applyMs": applied - made,
             }),
             reported: (None, None),
+            finished: Finished::default(),
         })
     }
 
@@ -359,6 +362,10 @@ impl Scene {
         });
         let rendered = web_time::Instant::now();
         self.surface.present(self.driver.gpu(), frame);
+        // What the calls this draw applied left of deferred preparation is
+        // true of the GPU once it has finished this draw's work.
+        let told = self.finished.drawn_by(&self.driver);
+        self.driver.gpu().on_submitted_work_done(told);
         let milliseconds = |from: web_time::Instant, to: web_time::Instant| {
             to.duration_since(from).as_secs_f64() * 1_000.0
         };
