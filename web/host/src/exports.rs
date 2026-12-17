@@ -110,7 +110,7 @@ pub unsafe extern "C" fn rusty_web_renderer_options(bytes: *mut *const u8, len: 
         session.error = Some("no product is named".to_owned());
         return 0;
     };
-    let player = crate::video_options::open(staged.persistence_root());
+    let player = crate::video_options::open(staged.persistence_root(), staged.persistence_lasts());
     session.taken = rusty_web_wire::encode(&staged.renderer_options(player));
     unsafe {
         *bytes = session.taken.as_ptr();
@@ -121,19 +121,25 @@ pub unsafe extern "C" fn rusty_web_renderer_options(bytes: *mut *const u8, len: 
 
 /// Keeps the named product's saves under the UTF-8 path `root`, a directory
 /// of the module's file system (`saves.mjs` mounts one that outlives the
-/// page). Called before `rusty_web_renderer_options`.
+/// page). `lasts` is 0 when the browser keeps nothing written there this
+/// time, though what it kept before is read. Called before
+/// `rusty_web_renderer_options`.
 ///
 /// # Safety
 /// `root` is `root_len` readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn rusty_web_persistence(root: *const u8, root_len: usize) -> i32 {
+pub unsafe extern "C" fn rusty_web_persistence(
+    root: *const u8,
+    root_len: usize,
+    lasts: i32,
+) -> i32 {
     let root = unsafe { std::slice::from_raw_parts(root, root_len) };
     let mut session = SESSION
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let kept = match (std::str::from_utf8(root), &mut session.staged) {
         (Ok(root), Some((staged, _))) => {
-            staged.set_persistence_root(root.as_ref());
+            staged.set_persistence_root(root.as_ref(), lasts != 0);
             Ok(())
         }
         (Err(error), _) => Err(error.to_string()),

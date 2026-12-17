@@ -217,9 +217,11 @@ async function contents(file) {
 /// apart. One page at a time may write a product's: a second page starts
 /// from what is there, and each of its saves fails, so neither page's are
 /// lost unsaid. So does each save of a page whose browser gives it no
-/// storage, or cannot read what is there, which stays as it is.
+/// storage, or cannot read what is there, which stays as it is. `lasting`
+/// is whether this page's saves are kept at all.
 export async function openSaves(id) {
     let logs;
+    let lasting = true;
     try {
         const root = await navigator.storage.getDirectory();
         const saves = await root.getDirectoryHandle('rusty-saves', { create: true });
@@ -236,20 +238,21 @@ export async function openSaves(id) {
                 if (performance.now() > until) {
                     console.warn('another page of this product is open and holds its saves: nothing this page saves will be kept');
                     logs = [refusing(await contents(files[0]), error), refusing(await contents(files[1]), error)];
+                    lasting = false;
                 } else await new Promise((resolve) => setTimeout(resolve, 20));
             }
         }
-        return replayed(logs);
+        return replayed(logs, lasting);
     } catch (error) {
         console.warn(`the browser gives this page no storage, and nothing it saves will be kept: ${error}`);
         for (const log of logs ?? []) log.close?.();
-        return replayed([0, 1].map(() => refusing(new Uint8Array(0), error)));
+        return replayed([0, 1].map(() => refusing(new Uint8Array(0), error)), false);
     }
 }
 
-function replayed(logs) {
+function replayed(logs, lasting) {
     const log = new SaveLog(logs);
-    return { log, files: log.read() };
+    return { log, files: log.read(), lasting };
 }
 
 // Emscripten's error numbers (WASI's), which its C library puts in words.

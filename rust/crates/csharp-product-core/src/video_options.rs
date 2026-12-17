@@ -127,6 +127,12 @@ impl VideoOptions {
         }
     }
 
+    /// The choices as they were stored, where nothing more can be: a change
+    /// lasts for the session, and the catalogue says so.
+    pub fn for_session(self) -> Self {
+        Self { file: None, ..self }
+    }
+
     pub fn choices(&self) -> RendererSettingsOverrides {
         *self
             .choices
@@ -421,6 +427,23 @@ mod tests {
         assert!(VideoOptions::open(Some(&root), Display::Window)
             .choices()
             .is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_session_whose_choices_cannot_be_stored_starts_from_those_that_were() {
+        let root = temporary_root("session");
+        let stored = VideoOptions::open(Some(&root), Display::Page);
+        let off = json!({"choose": {"id": "antialiasing", "value": "off"}});
+        let kept = stored.change(&off).unwrap();
+        let options = VideoOptions::open(Some(&root), Display::Page).for_session();
+        assert_eq!(options.choices(), kept);
+        options.change(&json!({"forget": null})).unwrap();
+        assert!(options.choices().is_empty());
+        assert_eq!(
+            read_store(&root.join(VIDEO_OPTIONS_FILE)).unwrap(),
+            Some(kept)
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

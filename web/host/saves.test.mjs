@@ -185,8 +185,8 @@ test('storage that cannot be read starts the page without saves and is left as i
                 return read(into, at);
             };
             closed = 0;
-            const { log, files } = await openSaves('product');
-            assert.deepEqual(files, []);
+            const { log, files, lasting } = await openSaves('product');
+            assert.deepEqual([files, lasting], [[], false]);
             assert.equal(closed, 2);
             assert.throws(() => log.put('slot', body('lost'), true), failure);
         }

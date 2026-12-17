@@ -53,7 +53,7 @@ calls:
 
 | Export | Does |
 | --- | --- |
-| `rusty_web_persistence(root, len)` | Keeps the product's saves and the player's video options under this directory of the module's file system. Without it the product's `Persistence` refuses, as on a desktop host started without a root. |
+| `rusty_web_persistence(root, len, lasts)` | Keeps the product's saves and the player's video options under this directory of the module's file system. `lasts` is 0 when the browser keeps nothing written there this time: each save fails, and a video option lasts for the session. Without the call the product's `Persistence` refuses, as on a desktop host started without a root. |
 | `rusty_web_renderer_options(&bytes, &len)` | What the product's renderer starts from: the manifest's renderer settings and default light rigs, with the player's video options over them, for `Scene.start`. |
 | `rusty_web_start()` | Creates the product and attaches the page. |
 | `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
@@ -197,7 +197,9 @@ code as on a desktop page. The adapter carries and decides nothing:
   starts with on the next visit. The settings WebGPU cannot run read as
   refused with the renderer's reason ([below](#the-renderer-module)), and
   the window mode as a page has no window. A choice the browser has no room
-  to keep is not made, with the reason, as on a desktop.
+  to keep is not made, with the reason, as on a desktop. A page whose saves
+  the browser keeps none of (a second page, or no storage) starts with the
+  choices it can read, and a change lasts for the session, as the panel says.
 
 A browser with no WebGPU adapter shows the device's refusal in place of the
 game. There is no live-debug panel.

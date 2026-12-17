@@ -598,6 +598,12 @@ impl SceneDriver {
         scene.changed = true;
     }
 
+    /// Names the surface the frames will go to, so that what the settings
+    /// readout says of vsync holds before the first of them is drawn.
+    pub fn set_display(&self, surface: &crate::WindowSurface) {
+        self.scene().renderer.display_vsync_only = Some(surface.vsync_only());
+    }
+
     /// As the scene was last left, so reading it never waits on a frame.
     pub fn view_state(&self) -> SceneView {
         let beside = self.beside();

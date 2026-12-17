@@ -77,8 +77,9 @@ async function startRenderer(canvas) {
     const loaded = await loading;
     host = loaded.host;
     if (saves) {
-        mountSaves(loaded.files, SAVES, await saves);
-        if (!host.persistence(SAVES)) throw refusal();
+        const opened = await saves;
+        mountSaves(loaded.files, SAVES, opened);
+        if (!host.persistence(SAVES, opened.lasting)) throw refusal();
     }
     drawn = [canvas.width, canvas.height];
     scene = await loaded.module.Scene.start(canvas, host.rendererOptions());

@@ -32,9 +32,13 @@ fn panel() -> MutexGuard<'static, Panel> {
 }
 
 /// The choices kept under `persistence_root`, for the renderer to start
-/// with. Without a root they last as long as the page.
-pub(crate) fn open(persistence_root: Option<&Path>) -> RendererSettingsOverrides {
-    let options = VideoOptions::open(persistence_root, Display::Page);
+/// with. Without a root, or with one that is not `lasting`, a change lasts
+/// as long as the page.
+pub(crate) fn open(persistence_root: Option<&Path>, lasting: bool) -> RendererSettingsOverrides {
+    let mut options = VideoOptions::open(persistence_root, Display::Page);
+    if !lasting {
+        options = options.for_session();
+    }
     let choices = options.choices();
     panel().options = Some(options);
     choices

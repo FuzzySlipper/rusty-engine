@@ -177,6 +177,7 @@ impl Scene {
             .map_err(|error| JsError::new(&error.to_string()))?;
         let device = now_ms();
         let driver = SceneDriver::new(gpu, renderer);
+        driver.set_display(&surface);
         if !options.player.is_empty() {
             driver.set_player_settings(options.player);
         }

@@ -94,6 +94,8 @@ pub struct StagedProduct {
     renderer: ProductRendererSettings,
     /// Where the product's saves are kept, when the page gave them a place.
     persistence_root: Option<PathBuf>,
+    /// Whether what is written there outlives the page.
+    persistence_lasts: bool,
 }
 
 impl StagedProduct {
@@ -108,19 +110,27 @@ impl StagedProduct {
             runtime: ProductRuntimeSettings::from_manifest(&manifest.lifecycle, &manifest.input)?,
             renderer: ProductRendererSettings::from_manifest(manifest.renderer)?,
             persistence_root: None,
+            persistence_lasts: false,
         })
     }
 
     /// Keeps the product's saves under `root`, a directory of the module's
     /// file system. Without one the product's persistence refuses, as on a
-    /// desktop host started without a root.
-    pub fn set_persistence_root(&mut self, root: &Path) {
+    /// desktop host started without a root. Where what is written does not
+    /// last (`lasts`), the page's files are read and each write fails.
+    pub fn set_persistence_root(&mut self, root: &Path, lasts: bool) {
         self.persistence_root = Some(root.to_owned());
+        self.persistence_lasts = lasts;
     }
 
     /// Where the product's saves are kept, when the page gave them a place.
     pub fn persistence_root(&self) -> Option<&Path> {
         self.persistence_root.as_deref()
+    }
+
+    /// Whether what is written under the root outlives the page.
+    pub fn persistence_lasts(&self) -> bool {
+        self.persistence_lasts
     }
 
     /// What the product's renderer starts from, wherever it runs, with the
