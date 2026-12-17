@@ -1335,25 +1335,42 @@ impl Renderer {
         // A batch of some bricks lights them by the sky the others have.
         if (self.probes.volume.as_ref()).is_some_and(Volume::all_dirty) {
             let lit = self.tables.sky_light.filter(|light| light.intensity > 0.0);
-            self.probes.sky_light = match lit {
-                Some(light) => match self.sky_light.read_irradiance(&self.gpu) {
-                    Poll::Ready(read) => read.map(|coefficients| (light.intensity, coefficients)),
+            let read = match lit {
+                Some(_) => match self.sky_light.read_irradiance(&self.gpu) {
+                    Poll::Ready(read) => read,
                     Poll::Pending => return Poll::Pending,
                 },
                 None => None,
             };
-            self.probes.followed_sky = self.baked_sky();
+            // The light read may still be an earlier sky's: later ones are
+            // compared with that. A capture does not tell which it shows.
+            let wanted = self.baked_sky();
+            self.probes.followed_sky = read.as_ref().and_then(|(source, _)| match source {
+                SkySource::Captured { .. } => wanted.clone(),
+                source => self.baked_sky_of(source.clone()),
+            });
+            self.probes.sky_light = lit
+                .zip(read)
+                .map(|(light, (_, coefficients))| (light.intensity, coefficients));
+            // What drifted so far is in this batch, but for a sky not read yet.
+            let drifted = &mut self.probes.schedule.drifted;
+            *drifted =
+                (self.probes.followed_sky != wanted).then(|| drifted.unwrap_or_else(Instant::now));
         }
         Poll::Ready(self.probe_batch_under(self.probes.sky_light))
     }
 
     /// The sky the bake reads now, while its light is on.
     fn baked_sky(&self) -> Option<BakedSky> {
+        self.baked_sky_of(self.sky_source())
+    }
+
+    /// `source` as the bake reads it now, while the sky's light is on.
+    fn baked_sky_of(&self, source: SkySource) -> Option<BakedSky> {
         let light = self
             .tables
             .sky_light
             .filter(|light| light.intensity > 0.0)?;
-        let source = self.sky_source();
         let mean = |id| Some(self.tables.texture_thumbs.get(id)?.mean_all());
         let color = match &source {
             SkySource::Color(color) => Some(*color),
@@ -1397,9 +1414,18 @@ impl Renderer {
     /// What the sky and its lights drifted to is baked once they have kept
     /// still for `still`.
     pub(crate) fn settle_sky(&mut self, now: Instant, still: Duration) {
-        if self.probes.schedule.drift_over(now, still) {
+        if self.probes.schedule.drift_over(now, still) && self.sky_drifted() {
             self.follow_sky();
         }
+    }
+
+    /// Whether the sky or a light of it is not as the volume follows it: one
+    /// that drifted away and back is.
+    fn sky_drifted(&self) -> bool {
+        self.probes.followed_sky != self.baked_sky()
+            || self.probes.light_rows.iter().any(|(handle, baked)| {
+                !is_lamp(baked) && self.world_light_row(*handle).as_ref() != Some(baked)
+            })
     }
 
     /// The batch under a sky light of this intensity and these irradiance

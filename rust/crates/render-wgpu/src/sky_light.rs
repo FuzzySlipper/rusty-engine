@@ -268,13 +268,17 @@ pub(crate) struct SkyLight {
     read_behind: bool,
 }
 
-/// Staging memory being mapped, word of when it is, and the scene whose sky
-/// it shows.
+/// Staging memory being mapped, word of when it is, and the sky it shows with
+/// its scene.
 type Reading = (
     wgpu::Buffer,
     Receiver<Result<(), wgpu::BufferAsyncError>>,
+    Option<SkySource>,
     u64,
 );
+
+/// Nine irradiance coefficients, and the sky they were made from.
+type Irradiance = (SkySource, [[f32; 4]; 9]);
 
 impl SkyLight {
     pub fn new(gpu: &Gpu) -> Self {
@@ -421,16 +425,16 @@ impl SkyLight {
     }
 
     /// The shader's copy's nine irradiance coefficients, read back (144
-    /// bytes); `None` before a build. The probe bake takes them as the sky a
+    /// bytes), and the sky they are of; `None` before a build. The probe bake takes them as the sky a
     /// missed ray sees. The first call waits on the device for them, a short
     /// while. A browser cannot wait: there it is pending, and a later
     /// frame's call answers.
-    pub fn read_irradiance(&mut self, gpu: &Gpu) -> Poll<Option<[[f32; 4]; 9]>> {
+    pub fn read_irradiance(&mut self, gpu: &Gpu) -> Poll<Option<Irradiance>> {
         if !self.built() {
             self.read_behind = true;
             return Poll::Ready(None);
         }
-        let ((staging, mapped, scene), waited) = match self.reading.take() {
+        let ((staging, mapped, source, scene), waited) = match self.reading.take() {
             Some(reading) => (reading, false),
             None => (self.begin_reading(gpu), gpu.wait()),
         };
@@ -444,19 +448,20 @@ impl SkyLight {
         match read {
             Ok(Ok(())) => {}
             Err(TryRecvError::Empty) => {
-                self.reading = Some((staging, mapped, scene));
+                self.reading = Some((staging, mapped, source, scene));
                 return Poll::Pending;
             }
             // The device was lost.
             Ok(Err(_)) | Err(TryRecvError::Disconnected) => return Poll::Ready(None),
         }
         self.read_behind = scene < self.changed;
-        Poll::Ready(staging.slice(..).get_mapped_range().ok().map(|bytes| {
+        let bytes = staging.slice(..).get_mapped_range().ok();
+        Poll::Ready(source.zip(bytes).map(|(source, bytes)| {
             let mut coefficients = [[0.0; 4]; 9];
             coefficients
                 .as_flattened_mut()
                 .copy_from_slice(bytemuck::cast_slice(&bytes));
-            coefficients
+            (source, coefficients)
         }))
     }
 
@@ -480,7 +485,8 @@ impl SkyLight {
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = sender.send(result);
             });
-        (staging, mapped, self.copies[self.front].scene)
+        let shown = &self.copies[self.front];
+        (staging, mapped, shown.source.clone(), shown.scene)
     }
 
     /// No bake is due: a reading begun for one is of a sky that may have

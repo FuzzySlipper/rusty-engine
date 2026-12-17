@@ -369,6 +369,58 @@ fn a_sun_and_a_sky_that_stop_moving_leave_their_own_light() {
     assert!(followed(&mut moved) == followed(&mut fresh));
 }
 
+/// Draws until the volume has nothing left to bake.
+fn drawn_until_baked(harness: &mut Harness) {
+    let started = std::time::Instant::now();
+    loop {
+        harness.render(&at_the_divider());
+        if !harness.renderer.indirect_light_readout().pending {
+            return;
+        }
+        assert!(started.elapsed().as_secs() < 60, "the volume bakes");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A bake that starts while the sky's light is still an earlier one's leaves
+/// the volume with that light: the sky's next step adds to the one it missed.
+#[test]
+fn a_sky_that_drifts_as_a_bake_starts_counts_from_the_light_the_bake_read() {
+    let mut harness = sunlit_room(0.5, 0.0);
+    followed(&mut harness);
+    let turn = vec![RenderDiff::UpdateLight {
+        handle: RenderHandle::new(2),
+        light: sun_at(60.0, 1.0),
+    }];
+    assert!(rebakes_after(&mut harness, turn));
+    // The bake is due in the frame that first shows the next sky.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    harness.apply(lit_sky(0.524));
+    drawn_until_baked(&mut harness);
+    assert!(!rebakes_after(&mut harness, lit_sky(0.525)));
+    assert!(rebakes_after(&mut harness, lit_sky(0.548)));
+}
+
+/// What drifted before a bake of every brick is in that bake: nothing bakes
+/// again once it has kept still.
+#[test]
+fn a_sky_that_drifted_and_went_out_bakes_once() {
+    let mut harness = sunlit_room(0.5, 0.0);
+    followed(&mut harness);
+    assert!(!rebakes_after(&mut harness, lit_sky(0.49)));
+    let off = RenderDiff::SetSkyLight { sky_light: None };
+    assert!(rebakes_after(&mut harness, vec![off]));
+    drawn_until_baked(&mut harness);
+    let bakes = harness.renderer.indirect_light_readout().bakes;
+    // Longer than a drift has to keep still.
+    let started = std::time::Instant::now();
+    while started.elapsed().as_secs() < 11 {
+        assert!(!rebakes_after(&mut harness, Vec::new()));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(harness.renderer.indirect_light_readout().bakes, bakes);
+}
+
 /// A sky with its light off lights no probe, so it rebakes none.
 #[test]
 fn a_sky_whose_light_is_off_rebakes_nothing() {
