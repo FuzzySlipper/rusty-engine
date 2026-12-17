@@ -230,7 +230,8 @@ made.
 **When a save fails.** The browser's refusal is the file error of the save
 that met it (`PersistenceStorageException`, or the ticket's failure): no
 room left when the site's quota is used up, an I/O error when the browser
-gives the page no storage at all. What was saved before stands, and the game
+gives the page no storage at all or cannot read what is there, in which case
+the product starts with no saves. What was saved before stands, and the game
 goes on. The console names the browser's own reason.
 
 **Two pages of one product.** The first holds the saves. Another page opened

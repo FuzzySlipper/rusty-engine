@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { SaveLog } from './saves.mjs';
+import { SaveLog, openSaves } from './saves.mjs';
 
 // An access handle over bytes in memory. `flushed` is the file as the last
 // flush left it; `room` is how far the browser lets it grow.
@@ -104,4 +104,66 @@ test('a log of mostly dead records is rewritten, and a stop on the way loses not
     for (let save = 0; save < 100; save += 1) log.put('slot', body(`again ${save}`), true);
     console.warn = warn;
     assert.deepEqual(standing(logs), { still: 'here', slot: 'again 99' });
+});
+
+test('a rewrite whose last flush fails leaves the page and the next one on the same log', () => {
+    const logs = [handle(), handle()];
+    const log = open(logs, 100);
+    const { flush } = logs[1];
+    let flushes = 0;
+    logs[1].flush = () => {
+        flushes += 1;
+        if (flushes === 2) throw new Error('the disk failed');
+        flush();
+    };
+    const warn = console.warn;
+    console.warn = () => {};
+    while (flushes < 2) log.put('slot', body('x'.repeat(40)), true);
+    console.warn = warn;
+    assert.deepEqual(standing(logs), { slot: 'x'.repeat(40) });
+    log.put('slot', body('y'.repeat(200)), true);
+    log.flush();
+    assert.deepEqual(standing(logs), { slot: 'y'.repeat(200) });
+    // The machine stops with only what was flushed.
+    for (const each of logs) each.become(each.flushed);
+    assert.deepEqual(standing(logs), { slot: 'y'.repeat(200) });
+});
+
+test('storage that cannot be read starts the page without saves and is left as it is', async () => {
+    const logs = [handle(), handle()];
+    open(logs).put('slot', body('kept'), true);
+    const before = logs[0].flushed;
+    const { read } = logs[0];
+    const failure = new Error('the disk failed');
+    let closed = 0;
+    for (const log of logs) log.close = () => (closed += 1);
+    const directory = {
+        getDirectoryHandle: async () => directory,
+        getFileHandle: async (name) => ({ createSyncAccessHandle: async () => logs[Number(name)] }),
+    };
+    const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { value: { storage: { getDirectory: async () => directory } }, configurable: true });
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+        // The first read is the generation's, the second the records'.
+        for (const reads of [0, 1]) {
+            let left = reads;
+            logs[0].read = (into, at) => {
+                if (left-- === 0) throw failure;
+                return read(into, at);
+            };
+            closed = 0;
+            const { log, files } = await openSaves('product');
+            assert.deepEqual(files, []);
+            assert.equal(closed, 2);
+            assert.throws(() => log.put('slot', body('lost'), true), failure);
+        }
+    } finally {
+        console.warn = warn;
+        Object.defineProperty(globalThis, 'navigator', navigator);
+    }
+    logs[0].read = read;
+    assert.deepEqual(logs[0].flushed, before);
+    assert.deepEqual(standing(logs), { slot: 'kept' });
 });

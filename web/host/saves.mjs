@@ -128,9 +128,9 @@ export class SaveLog {
         if (this.#end - this.#standing <= Math.max(this.#standing, this.#deadBytes)) return;
         const from = this.#log;
         const to = this.#logs[1 - this.#current];
+        const records = new Map();
+        let at = START;
         try {
-            const records = new Map();
-            let at = START;
             to.truncate(0);
             for (const [path, { at: start, length, size }] of this.#records) {
                 const head = record(PUT, encoder.encode(path), length, true);
@@ -145,11 +145,20 @@ export class SaveLog {
             const generation = new Uint8Array(START);
             new DataView(generation.buffer).setFloat64(0, this.#generation + 1, true);
             write(to, generation, 0);
-            to.flush();
-            [this.#current, this.#generation, this.#end, this.#records] = [1 - this.#current, this.#generation + 1, at, records];
-            from.truncate(0);
         } catch (error) {
             console.warn(`the saves' log was not rewritten: ${error}`);
+        }
+        // The next page reads the log with the greater generation, so that
+        // is the one to go on with, whatever failed.
+        const generation = generationOf(to);
+        if (generation <= this.#generation) return;
+        [this.#current, this.#generation, this.#end, this.#records] = [1 - this.#current, generation, at, records];
+        try {
+            // Until the generation is in storage the old log may be needed.
+            to.flush();
+            from.truncate(0);
+        } catch (error) {
+            console.warn(`the saves' old log was not cleared: ${error}`);
         }
     }
 }
@@ -194,7 +203,7 @@ async function contents(file) {
 /// apart. One page at a time may write a product's: a second page starts
 /// from what is there, and each of its saves fails, so neither page's are
 /// lost unsaid. So does each save of a page whose browser gives it no
-/// storage.
+/// storage, or cannot read what is there, which stays as it is.
 export async function openSaves(id) {
     let logs;
     try {
@@ -216,10 +225,15 @@ export async function openSaves(id) {
                 } else await new Promise((resolve) => setTimeout(resolve, 20));
             }
         }
+        return replayed(logs);
     } catch (error) {
         console.warn(`the browser gives this page no storage, and nothing it saves will be kept: ${error}`);
-        logs = [0, 1].map(() => refusing(new Uint8Array(0), error));
+        for (const log of logs ?? []) log.close?.();
+        return replayed([0, 1].map(() => refusing(new Uint8Array(0), error)));
     }
+}
+
+function replayed(logs) {
     const log = new SaveLog(logs);
     return { log, files: log.read() };
 }
@@ -266,8 +280,12 @@ export function mountSaves(FS, root, { log, files }) {
     const directoryStream = { llseek: MEMFS.stream_ops.llseek, fsync: () => lasting(() => log.flush()) };
     const fileStream = { ...MEMFS.stream_ops, fsync: ({ node }) => (synced.add(node), 0) };
     function own(node) {
-        if (FS.isDir(node.mode)) [node.node_ops, node.stream_ops] = [directoryNode, directoryStream];
-        else node.stream_ops = fileStream;
+        if (FS.isDir(node.mode)) {
+            [node.node_ops, node.stream_ops] = [directoryNode, directoryStream];
+            // Emscripten's table of entries is a plain object, where a file
+            // named `constructor` seems to be there already.
+            node.contents = Object.create(null);
+        } else node.stream_ops = fileStream;
         return node;
     }
     FS.mkdirTree(root);
