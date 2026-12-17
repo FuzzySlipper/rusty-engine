@@ -7,9 +7,10 @@
 //! floor). Probes sit on a world lattice `spacing` apart over the box, so a
 //! volume that moves keeps the probes it still covers. Each probe gathers
 //! the radiance arriving from a Fibonacci sphere of rays, baked on worker
-//! threads, never the render thread: a ray that leaves the scene sees the
-//! sky (the ambient and hemisphere rows and, when the sky's light is on, its
-//! irradiance harmonics); a ray that hits a surface sees its emission, its
+//! threads, or in a worker of the host's where none starts (`away.rs`), never
+//! the render thread: a ray that leaves the scene sees the sky (the ambient
+//! and hemisphere rows and, when the sky's light is on, its irradiance
+//! harmonics); a ray that hits a surface sees its emission, its
 //! albedo times the direct light rows reaching it through shadow rays, and
 //! from the second pass its albedo times the probe irradiance there (one more
 //! bounce per pass). Each probe keeps its irradiance as L1 spherical
@@ -30,6 +31,7 @@
 //! surface offset along its normal, fading over one cell past the box. A change starts a bake once the scene has been still for
 //! `DEBOUNCE` (or every `MAX_WAIT` while something inside keeps moving).
 
+mod away;
 mod bake;
 pub(crate) mod thumb;
 mod trace;
@@ -46,6 +48,8 @@ use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle, Rende
 
 use crate::tables::{Aabb, CpuGeometry, MaterialRef, PartId, Topology};
 use crate::{Gpu, Renderer};
+use away::Away;
+pub use away::{bake_indirect_light_in, BakeWorker, Baker};
 use bake::{bake_brick, cells_in, dilate_region, ms, pack_region, parallel, BrickBaked, Field};
 pub(crate) use thumb::{material_mean, Thumb};
 use trace::{Bvh, Scene, Sky, Triangle};
@@ -327,6 +331,8 @@ struct BrickState {
     /// not built yet.
     blas: Option<Arc<Bvh>>,
     blas_dirty: bool,
+    /// Its BVH is being rebuilt.
+    rebuilding: bool,
     probes_dirty: bool,
     /// Baked at least once since the volume was made or scrolled over it.
     baked: bool,
@@ -433,9 +439,11 @@ impl Volume {
             let state = &mut next.states[index];
             if let Some(old) = by_cell.get(&next.bricks.cell(index)) {
                 state.blas = old.blas.clone();
-                state.blas_dirty = old.blas_dirty || (old.blas.is_none() && !old.baked);
+                // What the batch that stops here had not finished is still
+                // to do.
+                state.blas_dirty = old.blas_dirty || old.rebuilding;
                 state.baked = old.baked && all_carried;
-                state.probes_dirty = !state.baked || old.probes_dirty;
+                state.probes_dirty = !state.baked || old.probes_dirty || old.in_flight;
             }
         }
         next.outside = self.outside.clone();
@@ -510,6 +518,7 @@ impl Volume {
         };
         for (index, state) in self.states.iter_mut().enumerate() {
             if std::mem::take(&mut state.blas_dirty) {
+                state.rebuilding = true;
                 work.rebuild.push(index);
             }
             if std::mem::take(&mut state.probes_dirty) {
@@ -547,6 +556,7 @@ impl Schedule {
 /// A part's triangles as a batch reads them: its mesh, where it is, and
 /// its surface. The worker places them, so the render thread only names
 /// the parts.
+#[derive(Clone)]
 pub(crate) struct Source {
     cpu: Arc<CpuGeometry>,
     first: usize,
@@ -647,6 +657,8 @@ enum BrickResult {
     },
     Done {
         ms: f64,
+        /// Triangles in the batch's BVHs.
+        triangles: u32,
     },
 }
 
@@ -713,9 +725,18 @@ fn run_batch(batch: Batch, emit: &mut dyn FnMut(BrickResult) -> bool) {
             return;
         }
     }
+    let blas = scene.blas.iter().chain([&scene.outside]).flatten();
     emit(BrickResult::Done {
         ms: batch.collect_ms + ms(started),
+        triangles: blas.map(|blas| blas.len()).sum::<usize>() as u32,
     });
+}
+
+/// Where a batch is being baked; dropping it stops the batch.
+enum Job {
+    Thread(Receiver<BrickResult>),
+    /// In the host's worker ([`ProbeVolume::away`]).
+    Away,
 }
 
 /// The volume on the GPU, and the bakes that keep it current.
@@ -731,8 +752,10 @@ pub(crate) struct ProbeVolume {
     schedule: Schedule,
     /// The scene generation the last batch started from.
     baked_generation: u64,
-    /// A batch running on its worker thread; dropping it stops the batch.
-    job: Option<Receiver<BrickResult>>,
+    /// The batch being baked.
+    job: Option<Job>,
+    /// The host's worker that bakes, from the first bake in it on.
+    away: Option<Away>,
     /// Bricks the running batch has baked so far.
     batch_bricks: u32,
     /// Each retained world light's row as the last marking or batch read
@@ -771,6 +794,7 @@ impl ProbeVolume {
             schedule: Schedule::default(),
             baked_generation: 0,
             job: None,
+            away: None,
             batch_bricks: 0,
             light_rows: HashMap::new(),
             rig_rows: Vec::new(),
@@ -943,16 +967,21 @@ impl ProbeVolume {
         self.schedule.dirty = None;
         self.baked_generation = batch.generation;
         self.batch_bricks = 0;
+        self.away = self.away.take().or_else(Away::new);
+        if let Some(away) = &mut self.away {
+            away.start(batch);
+            self.job = Some(Job::Away);
+            return;
+        }
         let (sender, receiver) = mpsc::channel();
-        self.job = Some(receiver);
+        self.job = Some(Job::Thread(receiver));
         let spawned = std::thread::Builder::new()
             .name("rusty-probe-bake".to_owned())
             .spawn(move || {
                 run_batch(batch, &mut |result| sender.send(result).is_ok());
             });
         if spawned.is_err() {
-            // The batch is dropped: the volume stays as it was (unbaked,
-            // in a browser module, where no thread starts).
+            // The batch is dropped: the volume stays as it was.
             self.job = None;
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
@@ -971,14 +1000,19 @@ impl ProbeVolume {
     /// Take the finished bricks of the running batch and upload them.
     pub fn poll(&mut self, gpu: &Gpu) {
         loop {
-            let result = match self.job.as_ref().map(Receiver::try_recv) {
-                Some(Ok(result)) => result,
-                Some(Err(mpsc::TryRecvError::Disconnected)) => {
-                    self.job = None;
-                    return;
-                }
-                _ => return,
+            let result = match &self.job {
+                Some(Job::Thread(results)) => match results.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.job = None;
+                        None
+                    }
+                    Err(mpsc::TryRecvError::Empty) => None,
+                },
+                Some(Job::Away) => self.away.as_mut().and_then(Away::take),
+                None => None,
             };
+            let Some(result) = result else { return };
             self.absorb(gpu, result);
         }
     }
@@ -1005,7 +1039,11 @@ impl ProbeVolume {
             return;
         };
         match result {
-            BrickResult::Blas { brick, blas } => volume.states[brick].blas = blas,
+            BrickResult::Blas { brick, blas } => {
+                let state = &mut volume.states[brick];
+                state.blas = blas;
+                state.rebuilding = false;
+            }
             BrickResult::Outside { blas } => volume.outside = blas,
             BrickResult::Baked { brick, baked } => {
                 let range = volume.bricks.ranges[brick];
@@ -1031,7 +1069,7 @@ impl ProbeVolume {
                 self.batch_bricks += 1;
                 self.upload_region(gpu, lo, hi);
             }
-            BrickResult::Done { ms } => {
+            BrickResult::Done { ms, triangles } => {
                 self.job = None;
                 let volume = self.volume.as_mut().expect("checked above");
                 volume.complete = volume.states.iter().all(|state| state.baked);
@@ -1044,13 +1082,7 @@ impl ProbeVolume {
                     .iter()
                     .filter(|valid| !**valid)
                     .count() as u32;
-                self.readout.triangles = volume
-                    .states
-                    .iter()
-                    .filter_map(|state| state.blas.as_ref())
-                    .map(|blas| blas.len())
-                    .sum::<usize>() as u32
-                    + volume.outside.as_ref().map_or(0, |blas| blas.len() as u32);
+                self.readout.triangles = triangles;
             }
         }
     }
@@ -1099,6 +1131,7 @@ impl ProbeVolume {
     pub fn clear(&mut self, gpu: &Gpu) -> bool {
         self.schedule.dirty = None;
         self.job = None;
+        self.away = None;
         let had = self.volume.take().is_some();
         let rebind = self.ensure_texture(gpu, [1, 1, 1]);
         self.light_rows.clear();
@@ -1438,6 +1471,8 @@ mod tests {
         }
         for state in &mut volume.states {
             state.baked = true;
+            state.in_flight = false;
+            state.rebuilding = false;
             state.blas = Some(Arc::new(Bvh::build(Vec::new())));
         }
         volume.complete = true;
@@ -1473,6 +1508,19 @@ mod tests {
         assert_eq!(work.bake.len(), 2 * (2 * 4));
         assert_eq!(work.rebuild.len(), 2 * 4);
         assert!(work.outside);
+        // The move stopped a batch that was rebuilding a kept cell and
+        // baking it: both are still to do.
+        let kept = volume
+            .bricks
+            .touching(Vec3::new(1.0, 1.0, 1.0), Vec3::new(2.0, 2.0, 2.0))[0];
+        volume.states[kept].rebuilding = true;
+        volume.states[kept].in_flight = true;
+        let work = volume
+            .scrolled(descriptor([16.0, 2.0, 0.0], [24.0, 4.0, 24.0], 2.0))
+            .take_work()
+            .expect("new bricks and the kept one");
+        assert_eq!(work.bake.len(), 2 * (2 * 4) + 1);
+        assert_eq!(work.rebuild.len(), 2 * 4 + 1);
     }
 
     #[test]

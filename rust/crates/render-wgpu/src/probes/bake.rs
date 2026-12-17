@@ -509,16 +509,22 @@ pub(super) fn parallel<T: Send>(items: &mut [T], work: impl Fn(&mut T) + Sync) {
         .max(1)
         .min(items.len().div_ceil(BATCH).max(1));
     let batches = std::sync::Mutex::new(items.chunks_mut(BATCH).collect::<Vec<_>>());
+    let take = || loop {
+        let Some(batch) = batches.lock().expect("batches").pop() else {
+            break;
+        };
+        for item in batch {
+            work(item);
+        }
+    };
+    if threads == 1 {
+        // This thread can do it, and may be the only one there is.
+        take();
+        return;
+    }
     std::thread::scope(|scope| {
         for _ in 0..threads {
-            scope.spawn(|| loop {
-                let Some(batch) = batches.lock().expect("batches").pop() else {
-                    break;
-                };
-                for item in batch {
-                    work(item);
-                }
-            });
+            scope.spawn(take);
         }
     });
 }

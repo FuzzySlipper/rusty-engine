@@ -167,7 +167,7 @@ pub use overlays::{
     OverlaySetReadout, OverlayShown, PLAYER_VIEW,
 };
 pub use particles::EntityPositions;
-pub use probes::IndirectLightReadout;
+pub use probes::{bake_indirect_light_in, BakeWorker, Baker, IndirectLightReadout};
 pub use render_model::{ReadbackRefusal, RendererSettingsReadout, SettingRefusal};
 pub use resources::{decode_png_rgba, encode_png, NoResources, ResourceSource, SharedBytes};
 pub use surface::{PresentSkip, SurfaceFrame, WindowSurface};

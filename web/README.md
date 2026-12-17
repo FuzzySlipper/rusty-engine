@@ -220,7 +220,7 @@ and a host that serves `.mjs` as JavaScript and `.wasm` as
 | `index.html`, `main.mjs`, `transport.mjs`, `files.sw.js`, `speaker.mjs`, `speaker.worklet.mjs` | [`page`](page) |
 | `game.mjs`, `driver.mjs`, `saves.mjs` | [`host`](host) |
 | `sound.mjs`, `sound/` | [`sound`](sound), `sound/pkg` (the sound module) |
-| `renderer/` | `renderer/pkg` (the renderer module) |
+| `renderer/` | all of `renderer/pkg`: the renderer module and its `snippets/` folder, which holds the script of the indirect light's worker |
 | `_framework/` | the product module's `dotnet publish` |
 | `engine/product-browser-host.js`, `engine/video-options/index.js` | `render/artifacts`, as in a runtime pack |
 | `product-bootstrap.json`, `product-ui/` | what the desktop host serves a page from the staged Product: its bootstrap, and its `ui` folder |
@@ -335,8 +335,8 @@ the canvas, answering what applying the waiting calls took (`applyMs`) apart
 from drawing the frame (`renderMs`); `finished()` is a promise that the GPU
 has done the frames drawn so far, which is when a frame whose pipelines the
 browser had to compile is shown; and `readout()` returns the adapter, the
-settings the device refused, the timed passes and the ops the renderer
-skipped.
+settings the device refused, the timed passes, the indirect light volume
+and the ops the renderer skipped.
 
 The renderer is the desktop's, built with `render-wgpu`'s `webgpu` feature.
 What a browser changes is in a few places of that crate:
@@ -363,8 +363,18 @@ What a browser changes is in a few places of that crate:
   (out of memory) is known too late to refuse: the console names it, the
   renderer goes on, and what draws with it draws nothing.
 - **No thread starts**, so deferred textures and meshes are prepared on the
-  drawing thread, and the indirect light volume, which bakes on a thread,
-  does not bake: the console says so once, and the scene is lit without it.
+  drawing thread.
+- **The indirect light volume bakes in a worker of its own**
+  (`renderer/src/bake.js`), which the renderer starts with a volume's first
+  bake. It runs a second instance of the renderer module, without a device.
+  The renderer hands it the triangles of the bricks that changed, the lights
+  and the probes, 2 ms or a little more of a frame at a time; the worker
+  bakes as the desktop's threads do, on one core, and sends each brick back.
+  The volume comes out as on desktop, but for the sky's light (below). Until
+  the first bake ends the scene is lit without it: on a 12700K, 0.5 s for a
+  tavern of 10,206 probes and 10 lights, 2 s for a dungeon of 6,912 probes
+  and 97 lights, and 14 s for one of 118,976 probes over 2.3 million
+  triangles. A smaller volume or a wider spacing bakes sooner.
 - **Ray tracing is refused** (`NoRayQueries`): the ray scene builds through
   wgpu-hal on Vulkan.
 - **Two readbacks are refused** (`NoBlockingWait`, in the readout as

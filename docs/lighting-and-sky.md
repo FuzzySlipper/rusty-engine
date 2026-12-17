@@ -203,7 +203,9 @@ draws exactly as before.
   triangles in its cell. The bake runs on a worker thread, never the render
   thread, which only names the parts a batch reads: the worker places their
   triangles and builds the trees, then bakes one brick after another, and
-  each brick uploads alone while the old probes keep drawing. A retained
+  each brick uploads alone while the old probes keep drawing. In a browser
+  that worker is [a module of its own](../web/README.md#the-renderer-module),
+  on one core. A retained
   change rebakes only what it reaches: a part's move, mesh, visibility or
   material rebuilds its cells' trees and rebakes those cells and the ones
   around them, and so does a material or texture definition for the parts

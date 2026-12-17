@@ -166,6 +166,7 @@ impl Scene {
     /// settings and the player's choices (`rusty_web_wire::Options`).
     pub async fn start(canvas: web_sys::OffscreenCanvas, options: &[u8]) -> Result<Scene, JsError> {
         console_error_panic_hook::set_once();
+        crate::bake::install();
         let options: wire::Options = wire::decode(options).map_err(|error| JsError::new(&error))?;
         let mut renderer = RendererOptions::default().with_settings(&options.settings);
         renderer.default_world_lights = options.default_world_lights;
@@ -265,6 +266,7 @@ impl Scene {
         choices: String,
     ) -> Result<Scene, JsError> {
         console_error_panic_hook::set_once();
+        crate::bake::install();
         let (width, height) = (canvas.width(), canvas.height());
         let started = now_ms();
         let snapshot = Arc::new(Snapshot::open(snapshot).map_err(|error| JsError::new(&error))?);
@@ -465,6 +467,7 @@ impl Scene {
             "occlusion": format!("{:?}", readout.occlusion),
             "gpuCulling": format!("{:?}", readout.gpu_culling),
             "lightClusters": format!("{:?}", readout.light_clusters),
+            "indirectLight": format!("{:?}", readout.indirect_light),
             "ambientOcclusionReadout": format!("{:?}", readout.ambient_occlusion),
             "deviceLost": readout.device_lost,
             "preparation": {

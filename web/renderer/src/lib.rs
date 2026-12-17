@@ -10,4 +10,6 @@
 pub mod snapshot;
 
 #[cfg(target_arch = "wasm32")]
+mod bake;
+#[cfg(target_arch = "wasm32")]
 mod worker;
