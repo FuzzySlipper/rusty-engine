@@ -4,7 +4,10 @@
 //                [--trace <json>] [--profile <dir>] [--chromium <executable>]
 // Prints the worker's report with frame statistics (from the worker's start
 // to the first frame shown, and the longest draw call after it), and writes
-// the canvas as the page shows it after the last frame; --trace writes a Chromium trace
+// the canvas as the page shows it after the last frame. `doneMs` is how long
+// after its draw call the GPU finished a frame: the runner does not wait for
+// one frame before drawing the next, so on a scene the GPU cannot draw in a
+// frame it measures the runner's queue, never input delay. --trace writes a Chromium trace
 // with the worker's CPU profile. Exits 1 if nothing drew or the console
 // took an error.
 import { createServer } from 'node:http';

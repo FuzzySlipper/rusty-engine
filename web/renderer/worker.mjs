@@ -25,6 +25,13 @@ self.onmessage = async ({ data }) => {
             report.frames.push(frame);
             // When the GPU process has finished the frame's commands: a
             // draw call returns before the browser compiles its pipelines.
+            // This runner draws on every animation frame without waiting
+            // for that, so where a scene costs the GPU more than a frame
+            // the frames queue and `doneMs` grows to the browser's own
+            // limit (1.35 s for the forest in Edge on an RTX 3080). That is
+            // this runner's queue, not delay a player has: a product
+            // page's loop draws only when the last frame has finished
+            // (`host/driver.mjs`).
             done = scene.finished().then(() => { frame.doneMs = performance.now() - before; });
             // A page shows its first frame when that work is done, as the
             // product page's loop waits for it (`host/driver.mjs`); the
