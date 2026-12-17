@@ -541,12 +541,15 @@ host are not in the browser build:
   `svc-implicit` evaluates with fidget's VM there.
 - **Threads.** The module is single-threaded: starting a thread answers with
   an error, and the machine answers as having one core, so work the Engine
-  splits across cores runs on the calling thread. Content is read there too,
-  and a deferred save is written by the call that makes it. A service that
-  needs a worker of its own refuses with that error where its product reads
-  a refusal (deferred navigation, static collision and mesh partitions,
-  water fields), or goes without (acoustic routes, the air graph). Those
-  paths are read from the source; none of them has been run here.
+  splits across cores runs on the calling thread. Heightfield tiles and
+  implicit surfaces are meshed there too, never handed to a pool, so a call
+  that meshes many tiles takes as long as all of them. Content is read
+  there too, and a deferred save is written by the call that makes it. A
+  service that needs a worker of its own refuses with that error where its
+  product reads a refusal (deferred navigation, static collision and mesh
+  partitions, water fields), or goes without (acoustic routes, the air
+  graph). Of those paths only the heightfield's has been run here; the rest
+  are read from the source.
 
 Mono's interpreter calls a native function pointer through a thunk its build
 makes per signature, and it finds signatures only in P/Invoke declarations.

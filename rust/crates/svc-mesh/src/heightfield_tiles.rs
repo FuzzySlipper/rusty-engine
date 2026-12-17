@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::heightfield::{
     mesh_tile, HeightfieldLayout, TileHit, TileKey, TileMesh, TileRect, TileSamples, TileSurface,
@@ -605,13 +605,15 @@ fn ray_box(origin: [f64; 3], direction: [f64; 3], min: [f64; 3], max: [f64; 3]) 
 /// milliseconds whatever the work (4-6 ms per call on den-agents, #10700),
 /// while most calls mesh or place a few cheap items well under that, so they
 /// stay on the calling thread.
-const HELP_AFTER: Duration = Duration::from_millis(2);
+#[cfg(not(target_family = "wasm"))]
+const HELP_AFTER: std::time::Duration = std::time::Duration::from_millis(2);
 
 /// `work` over `items`, in order: on the calling thread until it has worked
 /// [`HELP_AFTER`], then the rest on the shared worker pool, a few items each.
 /// The pool's threads outlive the call: starting a thread costs milliseconds
 /// on Windows, where a call that started its own spent most of its time doing
 /// that (#10701).
+#[cfg(not(target_family = "wasm"))]
 pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     use rayon::prelude::*;
     const PER_THREAD: usize = 2;
@@ -631,6 +633,13 @@ pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync)
         }
     }
     results
+}
+
+/// `work` over `items`, in order, on the calling thread: a browser module has
+/// one thread and no pool to hand the rest to.
+#[cfg(target_family = "wasm")]
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    items.iter().map(work).collect()
 }
 
 #[cfg(test)]

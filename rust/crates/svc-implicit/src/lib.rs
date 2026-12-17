@@ -387,6 +387,10 @@ impl Field {
         let settings = Settings {
             depth: depth as u8,
             world_to_model: matrix,
+            // A browser module has one thread and cannot start fidget's
+            // pool: the octree is built on the calling thread.
+            #[cfg(target_family = "wasm")]
+            threads: None,
             ..Settings::default()
         };
         let octree = Octree::build(&bound, &settings)
