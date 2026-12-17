@@ -11,6 +11,11 @@ async function start(root) {
     game.adapter.subscribeTerminalFailures(({ diagnostic }) => failed(diagnostic));
     const bootstrap = await (await fetch(new URL('product-bootstrap.json', document.baseURI))).json();
     document.title = bootstrap.product.title;
+    // Chromium grants this without asking the player, by its own measure of
+    // how the site is used, so each visit asks again. Until it is granted
+    // the browser may clear the saves when the disk runs low.
+    navigator.storage?.persist().catch(() => {});
+    await game.openSaves(bootstrap.product.id);
     await serveUiFiles(game);
     const { mountProductUi } = await import(new URL(bootstrap.ui.entry, document.baseURI).href);
     if (typeof mountProductUi !== 'function') throw new Error('Product UI entry must export mountProductUi(root, context)');

@@ -70,6 +70,8 @@ export function gameWorker(worker, surface) {
         },
         /// The page's presentation report, once there is a product to take it.
         reportPresentation: (report) => (connected ? call({ presentation: report }) : Promise.resolve(false)),
+        /// Opens the saves of the product with this ID; before the page connects.
+        openSaves: (product) => call({ saves: product }),
         /// An image or font the product granted its UI (`files.sw.js`).
         uiFile: (id) => call({ uiFile: id }),
     };

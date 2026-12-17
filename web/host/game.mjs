@@ -4,12 +4,16 @@
 // calls it by message; each call here is answered in order.
 import { dotnet } from './_framework/dotnet.js';
 import { driver, link, run } from './driver.mjs';
+import { mountSaves, openSaves } from './saves.mjs';
 
 const LIFECYCLE = { pause: 0, resume: 1, shutdown: 2 };
 // The desktop host's answer to input it queued for its loop
 // (`ProductHostInputResult::queued`): the update that takes it answers in
 // the page's outputs.
 const queued = (count) => ({ accepted: true, code: 'PRODUCT_HOST_INPUT_QUEUED', disposition: 'accepted', count, acceptedCount: count, droppedCount: 0 });
+
+// Where the module's file system has the product's saves.
+const SAVES = '/saves';
 
 // Both modules load, and the product module names its product, while the
 // page mounts the product's UI.
@@ -18,8 +22,10 @@ const loading = (async () => {
     await runtime.runMain(runtime.getConfig().mainAssemblyName, []);
     const module = await import('./renderer/rusty_web_renderer.js');
     await module.default();
-    return { host: driver(runtime), module };
+    return { host: driver(runtime), module, files: runtime.Module.FS };
 })();
+// The product's saves, opening from when the page names the product.
+let saves;
 let host;
 let scene;
 // The frame loop, once there is a product to run.
@@ -55,9 +61,10 @@ function publish(taken) {
     if (page.length) postMessage({ outputs: page, baseline: false });
 }
 
-// Starts the renderer on the page's canvas, then creates the product and
-// attaches the page. The page's baseline goes out when the first frame is
-// shown, and its connect is answered then: until then the page is loading.
+// Starts the renderer on the page's canvas and puts the product's saves in
+// place, then creates the product and attaches the page. The page's
+// baseline goes out when the first frame is shown, and its connect is
+// answered then: until then the page is loading.
 async function connect(canvas) {
     const loaded = await loading;
     host = loaded.host;
@@ -65,6 +72,10 @@ async function connect(canvas) {
     scene = await loaded.module.Scene.start(canvas, host.rendererOptions());
     const renderer = link(host, scene);
     renderer.report();
+    if (saves) {
+        mountSaves(loaded.files, SAVES, await saves);
+        if (!host.persistence(SAVES)) throw new Error(host.take().error);
+    }
     if (!host.start()) throw new Error(host.take().error ?? 'the product did not start');
     // A frame loop that stops leaves no game to show: the page says why.
     loop = run(host, scene, renderer, publish, (failure) => postMessage({ failure }));
@@ -79,6 +90,10 @@ function refusal() {
 
 function call(data) {
     if (data.connect) return connect(data.connect);
+    if (data.saves) {
+        saves = openSaves(data.saves);
+        return undefined;
+    }
     if (data.input) {
         if (!host.input(data.input)) throw refusal();
         return queued(data.input.length);

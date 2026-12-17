@@ -13,6 +13,8 @@
 //! write finishes its newest payload is held here, so `Load` and later
 //! guards see it, and each key's last known revision is kept so a save of
 //! it reads no file. Dropping the bridge writes every queued save first.
+//! Where no thread can start (a browser's module), the call that queues a
+//! save writes it, and its ticket is finished when the call returns.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -50,11 +52,23 @@ struct DurableStore {
     cache: bool,
 }
 
-/// The worker thread and its two channels.
+type FinishedSave = (SaveJob, std::io::Result<()>);
+
+/// The queue of saves: its two channels and what writes it.
 struct SaveWorker {
     jobs: Sender<SaveJob>,
-    finished: Receiver<(SaveJob, std::io::Result<()>)>,
-    thread: JoinHandle<()>,
+    finished: Receiver<FinishedSave>,
+    writer: SaveWriter,
+}
+
+enum SaveWriter {
+    /// The `rusty-persistence` thread.
+    Thread(JoinHandle<()>),
+    /// The call that queued the save, with the queue's far ends.
+    Caller {
+        queued: Receiver<SaveJob>,
+        written: Sender<FinishedSave>,
+    },
 }
 
 struct PendingKey {
@@ -81,6 +95,12 @@ struct SaveJob {
     cache: bool,
 }
 
+impl SaveJob {
+    fn write(&self) -> std::io::Result<()> {
+        write_atomically(&self.path, self.revision, &self.payload, self.cache)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PersistenceBlob {
     present: bool,
@@ -99,6 +119,8 @@ pub(crate) struct RuntimePersistenceBridge {
     diagnostics: OperationDiagnostics,
     /// Started by the first `open_store`.
     worker: Option<SaveWorker>,
+    /// Whether this host can start the worker's thread.
+    threads: bool,
     issued: u64,
     finished: u64,
     /// The newest queued payload of each key whose writes are not finished.
@@ -119,10 +141,12 @@ pub(crate) struct RuntimePersistenceBridge {
 impl Drop for RuntimePersistenceBridge {
     /// Writes every queued save, then stops the worker.
     fn drop(&mut self) {
-        if let Some(SaveWorker { jobs, thread, .. }) = self.worker.take() {
-            // The worker writes what is queued, then sees the channel close.
+        if let Some(SaveWorker { jobs, writer, .. }) = self.worker.take() {
+            // The thread writes what is queued, then sees the channel close.
             drop(jobs);
-            let _ = thread.join();
+            if let SaveWriter::Thread(thread) = writer {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -137,6 +161,7 @@ impl RuntimePersistenceBridge {
             next_blob: 1,
             diagnostics: OperationDiagnostics::default(),
             worker: None,
+            threads: cfg!(not(target_os = "emscripten")),
             issued: 0,
             finished: 0,
             pending: HashMap::new(),
@@ -189,32 +214,36 @@ impl RuntimePersistenceBridge {
         if self.worker.is_none() {
             let (jobs, queued) = mpsc::channel();
             let (written, finished) = mpsc::channel();
-            #[cfg(test)]
-            let gate = self.gate.clone();
-            let thread = std::thread::Builder::new()
-                .name("rusty-persistence".to_owned())
-                .spawn(move || {
-                    for job in queued {
-                        let job: SaveJob = job;
-                        #[cfg(test)]
-                        let held = gate.lock();
-                        let result =
-                            write_atomically(&job.path, job.revision, &job.payload, job.cache);
-                        #[cfg(test)]
-                        drop(held);
-                        // The job goes back to be freed by the caller's thread.
-                        if written.send((job, result)).is_err() {
-                            return;
+            let writer = if self.threads {
+                #[cfg(test)]
+                let gate = self.gate.clone();
+                let thread = std::thread::Builder::new()
+                    .name("rusty-persistence".to_owned())
+                    .spawn(move || {
+                        for job in queued {
+                            let job: SaveJob = job;
+                            #[cfg(test)]
+                            let held = gate.lock();
+                            let result = job.write();
+                            #[cfg(test)]
+                            drop(held);
+                            // The job goes back to be freed by the caller's thread.
+                            if written.send((job, result)).is_err() {
+                                return;
+                            }
                         }
-                    }
-                })
-                .map_err(|error| {
-                    io_error(format!("the persistence worker did not start: {error}"))
-                })?;
+                    })
+                    .map_err(|error| {
+                        io_error(format!("the persistence worker did not start: {error}"))
+                    })?;
+                SaveWriter::Thread(thread)
+            } else {
+                SaveWriter::Caller { queued, written }
+            };
             self.worker = Some(SaveWorker {
                 jobs,
                 finished,
-                thread,
+                writer,
             });
         }
         Ok(())
@@ -409,6 +438,13 @@ impl RuntimePersistenceBridge {
                 cache,
             })
             .map_err(|_| io_error("the persistence worker stopped".to_owned()))?;
+        if let SaveWriter::Caller { queued, written } = &worker.writer {
+            for job in queued.try_iter() {
+                let result = job.write();
+                // The far end is `worker.finished`, which outlives this call.
+                let _ = written.send((job, result));
+            }
+        }
         self.issued = sequence;
         self.saves
             .entry(request.store.value)
@@ -1756,6 +1792,42 @@ mod tests {
                 0
             );
             assert_eq!(receipt_codes(&refusal), ["CSHARP_PERSISTENCE_STORE"]);
+        }
+
+        /// Where no thread can start, a queued save is written before its
+        /// call returns, and is reported as the worker reports it.
+        #[test]
+        fn a_host_without_threads_writes_a_queued_save_in_its_call() {
+            let root = tempfile::tempdir().unwrap();
+            let mut bridge = RuntimePersistenceBridge::new(Some(root.path().to_path_buf()));
+            bridge.threads = false;
+            let store = open(&mut bridge, "caves", false);
+            // Loaded, so its save reads no file. A directory where the key's
+            // file belongs then refuses the write.
+            load_key(&mut bridge, store, "blocked").unwrap();
+            fs::create_dir_all(root.path().join("caves/blocked")).unwrap();
+            assert_eq!(
+                save_key(&mut bridge, store, "blocked", ANY, b"lost", true).outcome,
+                NativePersistenceSaveOutcome::Queued
+            );
+            let receipt = save_key(&mut bridge, store, "cave", ANY, b"kept", true);
+            assert_eq!(
+                (receipt.outcome, receipt.revision, receipt.ticket),
+                (NativePersistenceSaveOutcome::Queued, 1, 2)
+            );
+            let stored = read_blob(&root.path().join("caves/cave"), "cave", false)
+                .unwrap()
+                .unwrap();
+            assert_eq!((stored.revision, stored.payload), (1, b"kept".to_vec()));
+            let done = readout(&mut bridge, store);
+            assert_eq!(
+                (done.queued, done.finished, done.failed, done.last_failed),
+                (2, 2, 1, 1)
+            );
+            assert_eq!(
+                load_key(&mut bridge, store, "cave").unwrap(),
+                (1, b"kept".to_vec())
+            );
         }
 
         #[test]

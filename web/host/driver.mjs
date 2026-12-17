@@ -32,6 +32,9 @@ export function driver(runtime) {
             const [at, length] = answer();
             return heap().slice(at, at + length);
         },
+        /// Keeps the product's saves under a directory of the module's file
+        /// system (`mountSaves` in `saves.mjs`); before `start`.
+        persistence: (root) => passing(encoder.encode(root), (at, length) => module._rusty_web_persistence(at, length)),
         observe: (ms) => module._rusty_web_observe(ms),
         lifecycle: (operation) => module._rusty_web_lifecycle(operation),
         /// How the page presents the product (`ProductHostPresentationReport`).

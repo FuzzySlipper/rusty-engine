@@ -17,7 +17,8 @@ job needs a Wasm toolchain.
   (`host/src/renderer.rs`) is the renderer module. [`host/driver.mjs`](host/driver.mjs)
   is the same exports as a worker's script calls them, with the frame loop,
   and [`host/game.mjs`](host/game.mjs) is a product's game worker: both
-  modules, driven on the browser's clock for a page.
+  modules, driven on the browser's clock for a page. [`host/saves.mjs`](host/saves.mjs)
+  keeps the product's saves ([below](#saves)).
 - [`renderer`](renderer) (`rusty-web-renderer`) is
   [`render-wgpu`](../rust/crates/render-wgpu) on WebGPU, in a dedicated
   worker that owns an `OffscreenCanvas`. It draws a product's committed calls
@@ -34,8 +35,8 @@ job needs a Wasm toolchain.
   browser module, with a worker that drives it, a page that runs it on the
   browser's clock, and a check that runs both in headless Chromium.
 
-This is experimental: there is no sound, no save that outlives the page and
-no packaging, so a product cannot ship on it yet. Chromium is the only
+This is experimental: there is no sound and no packaging, so a product
+cannot ship on it yet. Chromium is the only
 browser it is checked in.
 
 ## What a page calls
@@ -53,6 +54,7 @@ calls:
 | Export | Does |
 | --- | --- |
 | `rusty_web_renderer_options(&bytes, &len)` | What the product's renderer starts from: the manifest's renderer settings and default light rigs, for `Scene.start`. |
+| `rusty_web_persistence(root, len)` | Keeps the product's saves under this directory of the module's file system. Without it the product's `Persistence` refuses, as on a desktop host started without a root. |
 | `rusty_web_start()` | Creates the product and attaches the page. |
 | `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
 | `rusty_web_observe(ms)` | One observation of the page's clock. Queued input is delivered and realtime advances. |
@@ -146,7 +148,7 @@ and a host that serves `.mjs` as JavaScript and `.wasm` as
 | In the folder | From |
 | --- | --- |
 | `index.html`, `main.mjs`, `transport.mjs`, `files.sw.js` | [`page`](page) |
-| `game.mjs`, `driver.mjs` | [`host`](host) |
+| `game.mjs`, `driver.mjs`, `saves.mjs` | [`host`](host) |
 | `renderer/` | `renderer/pkg` (the renderer module) |
 | `_framework/` | the product module's `dotnet publish` |
 | `engine/product-browser-host.js`, `engine/video-options/index.js` | `render/artifacts`, as in a runtime pack |
@@ -160,9 +162,10 @@ code as on a desktop page. The adapter carries and decides nothing:
 
 - **Start.** The game worker loads both modules while the page mounts the
   UI. Connecting hands it the world's canvas (the one the application host
-  lays out, transferred); it starts the renderer, creates the product and
-  attaches the page. The page's baseline goes out when the first frame is
-  shown; the page says "Loading" until then.
+  lays out, transferred); it starts the renderer, puts the product's saves
+  in place, creates the product and attaches the page. The page's baseline
+  goes out when the first frame is shown; the page says "Loading" until
+  then.
 - **Outputs.** With each frame drawn the worker posts, as one batch, what
   `page` held for every observation since the frame before (`run`, above).
   An input's typed result and a changed readout arrive among them, as on the
@@ -184,6 +187,56 @@ A browser with no WebGPU adapter shows the device's refusal in place of the
 game. The video options panel's route is not answered, so a UI that imports
 `@rusty-engine/video-options` reads it as unavailable; there is no live-debug
 panel.
+
+## Saves
+
+A product's `Persistence` works on its page as on a desktop: the same
+service
+([`persistence.rs`](../rust/crates/csharp-engine-services/src/persistence.rs))
+decides keys, revisions, guards, tickets and failures, and writes the same
+files. `saves.mjs` gives it a directory whose files outlive the page.
+
+**Where.** In the origin private file system (OPFS) of the site the page is
+served from, under `rusty-saves/<product id>/`, so two products of one site
+keep theirs apart, and a product served from two sites has two sets. The
+module's file system stays in memory; the game worker mounts one directory
+of it whose contents were read from OPFS before the product is created, and
+the Engine's write to a file there goes to OPFS within the call. OPFS opens
+files only asynchronously, so `saves.mjs` keeps them all in one log, open
+from the start, with a second file for rewriting it when most of it is dead.
+
+**When a save is kept.** When `Save` returns, or a `Deferred` save's ticket
+is finished, its bytes are flushed to the disk, as on a desktop: the log
+follows the syncs the service asks for, and a cache store, which asks for
+none, skips them. No thread can start here, so a deferred save is written by
+the call that makes it, which then takes as long as one that is not deferred
+(about 5 ms for 8 KB on an SSD). Closing the tab loses no save whose call
+ran. The game runs once per animation frame, so a click on Save in the last
+frame before the tab closes may never reach it, and a page that closes does
+not shut the product down: a save a product makes only in `Shutdown` is not
+made.
+
+**When a save fails.** The browser's refusal is the file error of the save
+that met it (`PersistenceStorageException`, or the ticket's failure): no
+room left when the site's quota is used up, an I/O error when the browser
+gives the page no storage at all. What was saved before stands, and the game
+goes on. The console names the browser's own reason.
+
+**Two pages of one product.** The first holds the saves. Another page opened
+meanwhile starts from what is there, plays, and each of its saves fails
+(`Resource busy`); the console says so at its start. It stays so until it is
+reloaded after the first has closed, so neither page overwrites the other's
+progress.
+
+**What can remove them.** The player clearing the site's data; a private
+window being closed; and the browser itself, when the disk runs low and the
+site's storage is not persistent. The page asks for persistent storage
+(`navigator.storage.persist()`) on every visit: Chromium asks the player
+nothing and grants it by how the site is used (a bookmark, an installed app,
+visits), so a first visit is usually refused.
+
+`node --test host/saves.test.mjs` checks the log on stand-ins for the
+browser's files.
 
 ## The renderer module
 
@@ -342,11 +395,14 @@ host are not in the browser build:
   every call to either refuses there (`csharp-engine-services/src/no_network.rs`).
 - **The implicit-surface JIT.** Emscripten cannot run generated machine code;
   `svc-implicit` evaluates with fidget's VM there.
-- **Threads.** The module is single-threaded: no thread can start. Content
-  is read on the calling thread. A service that works on its own thread
-  (deferred saves and resources, acoustics, water fields, navigation search)
-  has not been run here.
-- **Saves.** The module's file system is in memory.
+- **Threads.** The module is single-threaded: starting a thread answers with
+  an error, and the machine answers as having one core, so work the Engine
+  splits across cores runs on the calling thread. Content is read there too,
+  and a deferred save is written by the call that makes it. A service that needs a worker of its
+  own refuses with that error where its product reads a refusal (deferred
+  navigation, static collision and mesh partitions, water fields), or goes
+  without (acoustic routes, the air graph). Those paths are read from the
+  source; none of them has been run here.
 
 Mono's interpreter calls a native function pointer through a thunk its build
 makes per signature, and it finds signatures only in P/Invoke declarations.
@@ -354,3 +410,6 @@ The Engine table has a call shape no .NET runtime P/Invoke shares; the
 fixture's `Program.cs` declares it (`rusty_web_signature`). A product that
 reaches another uncovered shape aborts at that call until it is declared the
 same way.
+A product call that throws reaches the page as the runtime's fault in an AOT
+build, and in an interpreted one stops the module with a memory fault
+instead.

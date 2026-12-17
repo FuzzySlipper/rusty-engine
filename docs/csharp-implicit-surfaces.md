@@ -502,7 +502,8 @@ decides the guard and the revision, copies the payload and queues the write;
 the receipt says `Queued` with the revision the blob will have and the
 store's `Ticket` for it. A guard that does not match returns
 `RevisionConflict` at once and queues nothing. One Engine thread writes every
-store's queued saves, in the order they were made.
+store's queued saves, in the order they were made. In a browser, where no
+thread can start, the call writes it ([browser saves](../web/README.md#saves)).
 
 Until a key's queued writes finish, the Engine holds its newest payload:
 `Load` returns it, and later guards are decided against it, so a product

@@ -106,6 +106,35 @@ pub unsafe extern "C" fn rusty_web_renderer_options(bytes: *mut *const u8, len: 
     1
 }
 
+/// Keeps the named product's saves under the UTF-8 path `root`, a directory
+/// of the module's file system (`saves.mjs` mounts one that outlives the
+/// page). Called before `rusty_web_start`.
+///
+/// # Safety
+/// `root` is `root_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_persistence(root: *const u8, root_len: usize) -> i32 {
+    let root = unsafe { std::slice::from_raw_parts(root, root_len) };
+    let mut session = SESSION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let kept = match (std::str::from_utf8(root), &mut session.staged) {
+        (Ok(root), Some((staged, _))) => {
+            staged.set_persistence_root(root.as_ref());
+            Ok(())
+        }
+        (Err(error), _) => Err(error.to_string()),
+        (_, None) => Err("no product is named".to_owned()),
+    };
+    match kept {
+        Ok(()) => 1,
+        Err(error) => {
+            session.error = Some(error);
+            0
+        }
+    }
+}
+
 /// Creates the named product and attaches the page.
 #[no_mangle]
 pub extern "C" fn rusty_web_start() -> i32 {

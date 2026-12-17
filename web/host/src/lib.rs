@@ -90,6 +90,8 @@ pub struct StagedProduct {
     content: PathBuf,
     runtime: ProductRuntimeSettings,
     renderer: ProductRendererSettings,
+    /// Where the product's saves are kept, when the page gave them a place.
+    persistence_root: Option<PathBuf>,
 }
 
 impl StagedProduct {
@@ -103,7 +105,15 @@ impl StagedProduct {
             content: root.join(&manifest.content.root),
             runtime: ProductRuntimeSettings::from_manifest(&manifest.lifecycle, &manifest.input)?,
             renderer: ProductRendererSettings::from_manifest(manifest.renderer)?,
+            persistence_root: None,
         })
+    }
+
+    /// Keeps the product's saves under `root`, a directory of the module's
+    /// file system. Without one the product's persistence refuses, as on a
+    /// desktop host started without a root.
+    pub fn set_persistence_root(&mut self, root: &Path) {
+        self.persistence_root = Some(root.to_owned());
     }
 
     /// What the product's renderer starts from, wherever it runs.
@@ -148,7 +158,10 @@ impl WebHost {
         product: &StagedProduct,
         bind: impl FnOnce() -> Result<LoadedProductApi, csharp_product_core::CsharpProductRuntimeError>,
     ) -> Result<Self, String> {
-        let config = product.runtime.config(RuntimeInstanceId::new(1));
+        let mut config = product.runtime.config(RuntimeInstanceId::new(1));
+        if let Some(root) = &product.persistence_root {
+            config = config.with_persistence_root(root);
+        }
         let content =
             CsharpProductContent::admit(&product.content).map_err(|error| error.to_string())?;
         let runtime = CsharpProductRuntime::load_admitted_with(content, config, bind)
