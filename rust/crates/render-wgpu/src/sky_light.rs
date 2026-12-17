@@ -178,6 +178,8 @@ struct Copy {
     levels: Vec<wgpu::TextureView>,
     irradiance: wgpu::Buffer,
     source: Option<SkySource>,
+    /// The scene (the renderer's `scene_generation`) whose sky it shows.
+    scene: u64,
 }
 
 impl Copy {
@@ -223,6 +225,7 @@ impl Copy {
             levels,
             irradiance,
             source: None,
+            scene: 0,
         }
     }
 }
@@ -248,8 +251,9 @@ pub(crate) struct SkyLight {
     copies: [Copy; 2],
     /// The copy the shader samples.
     front: usize,
-    /// The source the back copy is being built from, and its next level.
-    building: Option<(SkySource, u32)>,
+    /// The source the back copy is being built from, the scene it shows,
+    /// and its next level.
+    building: Option<(SkySource, u64, u32)>,
     pub sampler: wgpu::Sampler,
     timer: Option<PassTimer>,
     /// Made when first wanted, kept after.
@@ -258,10 +262,19 @@ pub(crate) struct SkyLight {
     capturing: bool,
     /// The irradiance being read back (`read_irradiance`).
     reading: Option<Reading>,
+    /// The scene of the sky's last change.
+    changed: u64,
+    /// The last irradiance read was of a sky before that change.
+    read_behind: bool,
 }
 
-/// Staging memory being mapped, and word of when it is.
-type Reading = (wgpu::Buffer, Receiver<Result<(), wgpu::BufferAsyncError>>);
+/// Staging memory being mapped, word of when it is, and the scene whose sky
+/// it shows.
+type Reading = (
+    wgpu::Buffer,
+    Receiver<Result<(), wgpu::BufferAsyncError>>,
+    u64,
+);
 
 impl SkyLight {
     pub fn new(gpu: &Gpu) -> Self {
@@ -282,6 +295,8 @@ impl SkyLight {
             capture: None,
             capturing: false,
             reading: None,
+            changed: 0,
+            read_behind: false,
         }
     }
 
@@ -412,9 +427,10 @@ impl SkyLight {
     /// frame's call answers.
     pub fn read_irradiance(&mut self, gpu: &Gpu) -> Poll<Option<[[f32; 4]; 9]>> {
         if !self.built() {
+            self.read_behind = true;
             return Poll::Ready(None);
         }
-        let (staging, mapped) = match self.reading.take() {
+        let (staging, mapped, scene) = match self.reading.take() {
             Some(reading) => reading,
             None => {
                 let reading = self.begin_reading(gpu);
@@ -425,12 +441,13 @@ impl SkyLight {
         match mapped.try_recv() {
             Ok(Ok(())) => {}
             Err(TryRecvError::Empty) => {
-                self.reading = Some((staging, mapped));
+                self.reading = Some((staging, mapped, scene));
                 return Poll::Pending;
             }
             // The device was lost.
             Ok(Err(_)) | Err(TryRecvError::Disconnected) => return Poll::Ready(None),
         }
+        self.read_behind = scene < self.changed;
         Poll::Ready(staging.slice(..).get_mapped_range().ok().map(|bytes| {
             let mut coefficients = [[0.0; 4]; 9];
             coefficients
@@ -460,7 +477,7 @@ impl SkyLight {
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = sender.send(result);
             });
-        (staging, mapped)
+        (staging, mapped, self.copies[self.front].scene)
     }
 
     /// No bake is due: a reading begun for one is of a sky that may have
@@ -469,13 +486,27 @@ impl SkyLight {
         self.reading = None;
     }
 
+    /// The sky changed in `scene`.
+    pub fn change(&mut self, scene: u64) {
+        self.changed = scene;
+    }
+
+    /// Whether the light now shows the sky's last change, when the last
+    /// irradiance read did not; once.
+    pub fn caught_up(&mut self) -> bool {
+        let caught_up = self.read_behind && self.copies[self.front].scene >= self.changed;
+        self.read_behind &= !caught_up;
+        caught_up
+    }
+
     pub fn timing(&self) -> GpuPassTiming {
         self.timer
             .as_ref()
             .map_or_else(|| untimed(PASS), PassTimer::readout)
     }
 
-    /// Move toward the light of `wanted` (none while the sky light is off):
+    /// Move toward the light of `wanted`, the sky of `scene` unless it is a
+    /// capture, which knows its own (none while the sky light is off):
     /// start a build when it differs from the shader's copy, and encode the
     /// levels this frame takes, finding panoramas by id with `panorama`.
     /// Returns whether the shader's copy changed (the frame bind group must
@@ -485,6 +516,7 @@ impl SkyLight {
         gpu: &Gpu,
         shaders: &mut Shaders,
         wanted: Option<SkySource>,
+        scene: u64,
         panorama: impl Fn(&str) -> Option<&'a wgpu::TextureView>,
     ) -> bool {
         if let Some(timer) = &mut self.timer {
@@ -494,10 +526,21 @@ impl SkyLight {
             self.building = None;
             return false;
         };
-        if self.building.is_none() && self.copies[self.front].source.as_ref() != Some(&wanted) {
-            self.building = Some((wanted, 0));
+        // A capture shows the scene it began in; another may be under way.
+        let captured = self
+            .capture
+            .as_ref()
+            .filter(|_| matches!(wanted, SkySource::Captured { .. }))
+            .and_then(|capture| capture.began)
+            .map(|began| began.scene);
+        if self.copies[self.front].source.as_ref() == Some(&wanted) {
+            if captured.is_none() {
+                self.copies[self.front].scene = scene;
+            }
+        } else if self.building.is_none() {
+            self.building = Some((wanted, captured.unwrap_or(scene), 0));
         }
-        let Some((source, next)) = self.building.clone() else {
+        let Some((source, scene, next)) = self.building.clone() else {
             return false;
         };
         let textures = match &source {
@@ -582,11 +625,12 @@ impl SkyLight {
         }
         if finishing {
             self.copies[back].source = Some(source);
+            self.copies[back].scene = scene;
             self.front = back;
             self.building = None;
             true
         } else {
-            self.building = Some((source, end));
+            self.building = Some((source, scene, end));
             false
         }
     }

@@ -189,6 +189,42 @@ fn the_skys_light_comes_through_an_open_roof_before_the_first_frame_and_after() 
     assert_eq!(first, beside);
 }
 
+/// The sky changes as a bake that other changes kept waiting starts. The
+/// bake still sees the last sky, whose light the new one's replaces over the
+/// next frames, and the volume follows once it has.
+#[test]
+fn a_sky_that_changes_as_a_bake_starts_lights_the_volume() {
+    let sky = |level: f32| RenderDiff::SetBackgroundColor {
+        color: [level, level, level, 1.0],
+    };
+    let settled = |changes: &[f32]| {
+        let mut harness = own_lights();
+        room(&mut harness, false);
+        harness.apply(vec![
+            sky(changes[0]),
+            RenderDiff::SetSkyLight {
+                sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+            },
+            volume(IndirectAmbient::Sky, 1),
+        ]);
+        bake(&mut harness);
+        harness.render(&at_the_divider());
+        if let [_, next, last] = *changes {
+            harness.apply(vec![sky(next)]);
+            // As long as a scene that keeps changing holds a bake off.
+            std::thread::sleep(std::time::Duration::from_millis(2100));
+            harness.apply(vec![sky(last)]);
+            let started = std::time::Instant::now();
+            while started.elapsed().as_secs() < 2 {
+                harness.render(&at_the_divider());
+            }
+        }
+        pixel(&harness.render(&at_the_divider()).1, DIVIDER)
+    };
+    let (changed, fresh) = (settled(&[0.1, 0.2, 0.5]), settled(&[0.5]));
+    assert_eq!(changed, fresh);
+}
+
 /// A closed hall 80 m wide and deep around a volume of two 16 m bricks, one
 /// on the other. Its roof crosses the upper brick and goes on far beyond it,
 /// and a ray from the lower one reaches it out there.

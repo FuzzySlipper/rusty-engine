@@ -239,7 +239,8 @@ draws exactly as before.
   first bake of a whole volume costs its bricks together plus their trees.
   Starting a bake while the sky's light is on reads its
   irradiance back from the device (144 bytes, a short wait on the render
-  thread).
+  thread). When the sky changes just as a bake starts, that bake still sees
+  the last sky, and the volume bakes again once the new one's light is built.
 - Walls thinner than the spacing keep the light beyond them out. Each
   probe's bake also casts a ray along each axis to see whether a wall lies
   within the next spacing, and the shader moves its trilinear sample to its

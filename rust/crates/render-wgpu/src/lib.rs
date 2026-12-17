@@ -1548,12 +1548,19 @@ impl Renderer {
         }
     }
 
-    /// A retained change every brick of the indirect light volume should
-    /// follow: a material, a texture or the sky.
+    /// The sky, or the light built from it, changed: every brick of the
+    /// indirect light volume should follow.
     pub(crate) fn touch_indirect_light(&mut self) {
         if self.probes.mark_all() {
             self.probes.touch(Instant::now());
         }
+    }
+
+    /// The sky changed: its light follows over the next frames, and every
+    /// brick of the indirect light volume should follow that.
+    pub(crate) fn touch_sky(&mut self) {
+        self.sky_light.change(self.scene_generation);
+        self.touch_indirect_light();
     }
 
     /// Bake the volume's dirty bricks now, on this thread's workers, and

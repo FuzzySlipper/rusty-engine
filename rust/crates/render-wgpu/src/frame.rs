@@ -589,13 +589,18 @@ impl Renderer {
                     .unwrap_or_else(|| self.sky_source())
             });
         let textures = &self.tables.textures;
-        if self
-            .sky_light
-            .progress(&self.gpu, &mut self.layouts.shaders, wanted, |id| {
-                textures.get(id).map(|texture| &texture.view)
-            })
-        {
+        if self.sky_light.progress(
+            &self.gpu,
+            &mut self.layouts.shaders,
+            wanted,
+            self.scene_generation,
+            |id| textures.get(id).map(|texture| &texture.view),
+        ) {
             self.rebind_frame();
+        }
+        // A bake took the sky's last change with the light from before it.
+        if self.sky_light.caught_up() {
+            self.touch_indirect_light();
         }
     }
 

@@ -169,7 +169,7 @@ impl Renderer {
             RenderDiff::SetBackgroundColor { color } => {
                 self.tables.environment = Environment::Color(*color);
                 self.tables.environment_dirty = true;
-                self.touch_indirect_light();
+                self.touch_sky();
             }
             RenderDiff::SetFog { fog } => self.tables.fog = *fog,
             RenderDiff::SetBloom { bloom } => self.tables.bloom = *bloom,
@@ -308,7 +308,7 @@ impl Renderer {
             }
             RenderDiff::SetSkyLight { sky_light } => {
                 self.tables.sky_light = *sky_light;
-                self.touch_indirect_light();
+                self.touch_sky();
             }
             RenderDiff::SetRendererSettings { settings } => self.set_settings(settings),
             RenderDiff::SetOverlaySet { name, set } => self.overlays.set(name, set),
@@ -321,7 +321,7 @@ impl Renderer {
                     None => Environment::Default,
                 };
                 self.tables.environment_dirty = true;
-                self.touch_indirect_light();
+                self.touch_sky();
             }
             RenderDiff::Create {
                 handle,
@@ -1703,7 +1703,7 @@ impl Renderer {
                 .chain(sky.blend.as_ref().map(|blend| &blend.texture))
                 .any(|shown| *shown == texture.id);
             if shown {
-                self.touch_indirect_light();
+                self.touch_sky();
             }
         }
         if let Some(id) = self.tables.names.get(&texture.id) {
