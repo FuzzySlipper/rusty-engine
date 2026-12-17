@@ -110,6 +110,10 @@ struct Capture {
     generation: u64,
     /// The scene when the capture under way, or the last, began.
     began: Option<CaptureState>,
+    /// The background when the one under way began.
+    background: Option<SkySource>,
+    /// The background and the scene the last finished one began with.
+    finished: Option<(SkySource, u64)>,
 }
 
 impl Capture {
@@ -167,6 +171,8 @@ impl Capture {
             next: 0,
             generation: 0,
             began: None,
+            background: None,
+            finished: None,
         }
     }
 }
@@ -178,6 +184,8 @@ struct Copy {
     levels: Vec<wgpu::TextureView>,
     irradiance: wgpu::Buffer,
     source: Option<SkySource>,
+    /// The background in it: `source`, or the one a capture began with.
+    background: Option<SkySource>,
     /// The scene (the renderer's `scene_generation`) whose sky it shows.
     scene: u64,
 }
@@ -225,6 +233,7 @@ impl Copy {
             levels,
             irradiance,
             source: None,
+            background: None,
             scene: 0,
         }
     }
@@ -251,9 +260,9 @@ pub(crate) struct SkyLight {
     copies: [Copy; 2],
     /// The copy the shader samples.
     front: usize,
-    /// The source the back copy is being built from, the scene it shows,
-    /// and its next level.
-    building: Option<(SkySource, u64, u32)>,
+    /// The source the back copy is being built from, the background in it,
+    /// the scene it shows, and its next level.
+    building: Option<(SkySource, SkySource, u64, u32)>,
     pub sampler: wgpu::Sampler,
     timer: Option<PassTimer>,
     /// Made when first wanted, kept after.
@@ -268,8 +277,8 @@ pub(crate) struct SkyLight {
     read_behind: bool,
 }
 
-/// Staging memory being mapped, word of when it is, and the sky it shows with
-/// its scene.
+/// Staging memory being mapped, word of when it is, and the background it
+/// shows with its scene.
 type Reading = (
     wgpu::Buffer,
     Receiver<Result<(), wgpu::BufferAsyncError>>,
@@ -277,7 +286,7 @@ type Reading = (
     u64,
 );
 
-/// Nine irradiance coefficients, and the sky they were made from.
+/// Nine irradiance coefficients, and the background they were made from.
 type Irradiance = (SkySource, [[f32; 4]; 9]);
 
 impl SkyLight {
@@ -315,10 +324,16 @@ impl SkyLight {
     /// The faces to capture this frame while the scene wants a capture
     /// (`wanted`; none otherwise, and the light goes back to the
     /// background): all six for the first, then two a frame of one begun
-    /// when `state` differs from the last one's, never while a build is
-    /// under way. Each renders into `capture_target`; `captured_faces`
+    /// when `state` differs from the last one's, of `background`, never while
+    /// a build is under way. Each renders into `capture_target`; `captured_faces`
     /// follows.
-    pub fn capture_faces(&mut self, gpu: &Gpu, wanted: bool, state: CaptureState) -> Range<u32> {
+    pub fn capture_faces(
+        &mut self,
+        gpu: &Gpu,
+        wanted: bool,
+        state: CaptureState,
+        background: SkySource,
+    ) -> Range<u32> {
         self.capturing = wanted;
         if !wanted || self.building.is_some() {
             return 0..0;
@@ -329,6 +344,7 @@ impl SkyLight {
                 return 0..0;
             }
             capture.began = Some(state);
+            capture.background = Some(background);
         }
         let count = if capture.generation == 0 {
             CAPTURE_FACES.len() as u32
@@ -394,6 +410,8 @@ impl SkyLight {
             }
             capture.next = 0;
             capture.generation += 1;
+            let scene = capture.began.map(|began| began.scene);
+            capture.finished = capture.background.take().zip(scene);
         } else {
             capture.next = end;
         }
@@ -425,16 +443,16 @@ impl SkyLight {
     }
 
     /// The shader's copy's nine irradiance coefficients, read back (144
-    /// bytes), and the sky they are of; `None` before a build. The probe bake
-    /// takes them as the sky a missed ray sees. The first call waits on the
-    /// device for them, a short while. A browser cannot wait: there it is
-    /// pending, and a later frame's call answers.
+    /// bytes), and the background they are of; `None` before a build. The
+    /// probe bake takes them as the sky a missed ray sees. The first call
+    /// waits on the device for them, a short while. A browser cannot wait:
+    /// there it is pending, and a later frame's call answers.
     pub fn read_irradiance(&mut self, gpu: &Gpu) -> Poll<Option<Irradiance>> {
         if !self.built() {
             self.read_behind = true;
             return Poll::Ready(None);
         }
-        let ((staging, mapped, source, scene), waited) = match self.reading.take() {
+        let ((staging, mapped, background, scene), waited) = match self.reading.take() {
             Some(reading) => (reading, false),
             None => (self.begin_reading(gpu), gpu.wait()),
         };
@@ -448,7 +466,7 @@ impl SkyLight {
         match read {
             Ok(Ok(())) => {}
             Err(TryRecvError::Empty) => {
-                self.reading = Some((staging, mapped, source, scene));
+                self.reading = Some((staging, mapped, background, scene));
                 return Poll::Pending;
             }
             // The device was lost.
@@ -456,12 +474,12 @@ impl SkyLight {
         }
         self.read_behind = scene < self.changed;
         let bytes = staging.slice(..).get_mapped_range().ok();
-        Poll::Ready(source.zip(bytes).map(|(source, bytes)| {
+        Poll::Ready(background.zip(bytes).map(|(background, bytes)| {
             let mut coefficients = [[0.0; 4]; 9];
             coefficients
                 .as_flattened_mut()
                 .copy_from_slice(bytemuck::cast_slice(&bytes));
-            (source, coefficients)
+            (background, coefficients)
         }))
     }
 
@@ -486,7 +504,7 @@ impl SkyLight {
                 let _ = sender.send(result);
             });
         let shown = &self.copies[self.front];
-        (staging, mapped, shown.source.clone(), shown.scene)
+        (staging, mapped, shown.background.clone(), shown.scene)
     }
 
     /// No bake is due: a reading begun for one is of a sky that may have
@@ -540,16 +558,16 @@ impl SkyLight {
             .capture
             .as_ref()
             .filter(|_| matches!(wanted, SkySource::Captured { .. }))
-            .and_then(|capture| capture.began)
-            .map(|began| began.scene);
+            .and_then(|capture| capture.finished.clone());
         if self.copies[self.front].source.as_ref() == Some(&wanted) {
             if captured.is_none() {
                 self.copies[self.front].scene = scene;
             }
         } else if self.building.is_none() {
-            self.building = Some((wanted, captured.unwrap_or(scene), 0));
+            let (background, scene) = captured.unwrap_or_else(|| (wanted.clone(), scene));
+            self.building = Some((wanted, background, scene, 0));
         }
-        let Some((source, scene, next)) = self.building.clone() else {
+        let Some((source, background, scene, next)) = self.building.clone() else {
             return false;
         };
         let textures = match &source {
@@ -634,12 +652,13 @@ impl SkyLight {
         }
         if finishing {
             self.copies[back].source = Some(source);
+            self.copies[back].background = Some(background);
             self.copies[back].scene = scene;
             self.front = back;
             self.building = None;
             true
         } else {
-            self.building = Some((source, scene, end));
+            self.building = Some((source, background, scene, end));
             false
         }
     }

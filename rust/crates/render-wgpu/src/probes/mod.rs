@@ -1293,12 +1293,10 @@ impl Renderer {
                 None => None,
             };
             // The light read may still be an earlier sky's: later ones are
-            // compared with that. A capture does not tell which it shows.
+            // compared with that.
             let wanted = self.baked_sky();
-            self.probes.followed_sky = read.as_ref().and_then(|(source, _)| match source {
-                SkySource::Captured { .. } => wanted.clone(),
-                source => self.baked_sky_of(source.clone()),
-            });
+            self.probes.followed_sky =
+                (read.as_ref()).and_then(|(background, _)| self.baked_sky_of(background.clone()));
             self.probes.sky_light = lit
                 .zip(read)
                 .map(|(light, (_, coefficients))| (light.intensity, coefficients));

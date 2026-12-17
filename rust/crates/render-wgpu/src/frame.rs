@@ -3163,7 +3163,9 @@ impl Renderer {
             scene: self.scene_generation,
             time: moving.then_some(self.presentation_time),
         };
-        let faces = self.sky_light.capture_faces(&self.gpu, wanted, state);
+        let faces = self
+            .sky_light
+            .capture_faces(&self.gpu, wanted, state, self.sky_source());
         if faces.is_empty() {
             return;
         }

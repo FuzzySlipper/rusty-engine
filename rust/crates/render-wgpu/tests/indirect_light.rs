@@ -386,19 +386,63 @@ fn drawn_until_baked(harness: &mut Harness) {
 /// the volume with that light: the sky's next step adds to the one it missed.
 #[test]
 fn a_sky_that_drifts_as_a_bake_starts_counts_from_the_light_the_bake_read() {
+    drifts_as_a_bake_starts(Vec::new());
+}
+
+/// The same where the sky's light is taken from a capture of the sky with its
+/// clouds, which comes some frames after the sky.
+#[test]
+fn a_clouded_sky_that_drifts_as_a_bake_starts_counts_from_the_light_the_bake_read() {
+    drifts_as_a_bake_starts(vec![RenderDiff::SetClouds {
+        clouds: Some(CloudsDescriptor {
+            coverage: 0.5,
+            drift: [0.0, 0.0],
+            altitude: 1500.0,
+            scale: 600.0,
+            color: [1.0; 3],
+            thickness: 0.0,
+            kind: CloudKind::Stratus,
+            twilight_degrees: 0.0,
+            pixel_metres: 0.0,
+            shade_steps: 0,
+            edge_sharpness: 0.0,
+            detail_erosion: 0.0,
+        }),
+    }]);
+}
+
+fn drifts_as_a_bake_starts(over_the_sky: Vec<RenderDiff>) {
     let mut harness = sunlit_room(0.5, 0.0);
+    harness.apply(over_the_sky);
     followed(&mut harness);
-    let turn = vec![RenderDiff::UpdateLight {
-        handle: RenderHandle::new(2),
-        light: sun_at(60.0, 1.0),
-    }];
-    assert!(rebakes_after(&mut harness, turn));
+    let turn = |degrees| {
+        vec![RenderDiff::UpdateLight {
+            handle: RenderHandle::new(2),
+            light: sun_at(degrees, 1.0),
+        }]
+    };
+    assert!(rebakes_after(&mut harness, turn(60.0)));
     // The bake is due in the frame that first shows the next sky.
     std::thread::sleep(std::time::Duration::from_millis(400));
     harness.apply(lit_sky(0.524));
     drawn_until_baked(&mut harness);
     assert!(!rebakes_after(&mut harness, lit_sky(0.525)));
     assert!(rebakes_after(&mut harness, lit_sky(0.548)));
+    // Once more, and the sky stays there: it is still to be baked.
+    followed(&mut harness);
+    assert!(rebakes_after(&mut harness, turn(0.0)));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    harness.apply(lit_sky(0.53));
+    drawn_until_baked(&mut harness);
+    let bakes = |harness: &mut Harness| {
+        for _ in 0..10 {
+            harness.render(&at_the_divider());
+        }
+        bake(harness).bakes
+    };
+    let before = harness.renderer.indirect_light_readout().bakes;
+    assert_eq!(bakes(&mut harness), before + 1);
+    assert_eq!(bakes(&mut harness), before + 1);
 }
 
 /// What drifted before a bake of every brick is in that bake: nothing bakes
