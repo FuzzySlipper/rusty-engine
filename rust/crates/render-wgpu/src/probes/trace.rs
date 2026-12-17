@@ -1,340 +1,511 @@
-//! Ray tracing for the probe bake: triangles with their albedo and
-//! emission, a BVH for each brick's triangles and one for the world beyond
-//! the bricks, walked through the brick grid; the sky a missed ray sees; and
-//! the direct light a hit receives through shadow rays.
+//! Ray tracing for the probe bake: a tree over each mesh's triangles in the
+//! mesh's own space, kept while a part draws the mesh, and a tree over the
+//! parts of a batch; the sky a missed ray sees; and the direct light a hit
+//! receives through shadow rays.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::ops::Range;
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Mat3, Mat4, Vec3};
 
-use super::{Bricks, BRICK, LEAF, LIGHT_ROW, SURFACE_OFFSET};
+use super::bake::parallel;
+use super::{LEAF, LIGHT_ROW, SURFACE_OFFSET};
 
 #[derive(Clone, Copy)]
-pub(super) struct Triangle {
-    pub v0: Vec3,
-    pub e1: Vec3,
-    pub e2: Vec3,
-    /// Unit geometric normal on the front face.
+struct Node {
+    min: Vec3,
+    max: Vec3,
+    /// A leaf's first item, or an interior node's left child (the right
+    /// follows it).
+    start: u32,
+    /// Items in a leaf; 0 for an interior node.
+    count: u32,
+}
+
+/// Places a split may fall at, along an axis.
+const BINS: usize = 12;
+/// A node this deep splits its items in halves, so that no tree is deeper
+/// than the walk's stack.
+const DEEP: u32 = 32;
+const STACK: usize = 64;
+
+/// The bounds of some boxes.
+#[derive(Clone, Copy)]
+struct Extent {
+    min: Vec3,
+    max: Vec3,
+}
+
+impl Extent {
+    const EMPTY: Self = Self {
+        min: Vec3::splat(f32::MAX),
+        max: Vec3::splat(f32::MIN),
+    };
+
+    fn include(&mut self, min: Vec3, max: Vec3) {
+        self.min = self.min.min(min);
+        self.max = self.max.max(max);
+    }
+
+    fn half_area(&self) -> f32 {
+        let size = (self.max - self.min).max(Vec3::ZERO);
+        size.x * size.y + size.y * size.z + size.z * size.x
+    }
+}
+
+/// The nodes over `boxes`, the root first (none over none), and the boxes in the order the
+/// leaves name them. A node splits where the two halves' areas, by the items
+/// in each, promise a ray the least to visit.
+fn tree_over(boxes: &[(Vec3, Vec3)], leaf: usize) -> (Vec<Node>, Vec<u32>) {
+    let centre = |item: &u32| {
+        let (min, max) = boxes[*item as usize];
+        min + max
+    };
+    if boxes.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut order: Vec<u32> = (0..boxes.len() as u32).collect();
+    let mut nodes = vec![Node {
+        min: Vec3::ZERO,
+        max: Vec3::ZERO,
+        start: 0,
+        count: 0,
+    }];
+    let mut pending = vec![(0_usize, 0..boxes.len(), 0_u32)];
+    while let Some((node, range, depth)) = pending.pop() {
+        let items = &mut order[range.clone()];
+        let (mut bounds, mut centres) = (Extent::EMPTY, Extent::EMPTY);
+        for item in items.iter() {
+            let (min, max) = boxes[*item as usize];
+            bounds.include(min, max);
+            centres.include(min + max, min + max);
+        }
+        nodes[node].min = bounds.min;
+        nodes[node].max = bounds.max;
+        let size = centres.max - centres.min;
+        if items.len() <= leaf || size.max_element() <= 0.0 {
+            nodes[node].start = range.start as u32;
+            nodes[node].count = items.len() as u32;
+            continue;
+        }
+        let split = (depth < DEEP)
+            .then(|| cheapest_split(items, boxes, &centres))
+            .flatten();
+        let left_items = match split {
+            Some((axis, at)) => {
+                let bin = bin_along(axis, &centres);
+                let mut left = 0;
+                for index in 0..items.len() {
+                    if bin(centre(&items[index])) < at {
+                        items.swap(left, index);
+                        left += 1;
+                    }
+                }
+                left
+            }
+            None => {
+                let axis = size.max_position();
+                let half = items.len() / 2;
+                items.select_nth_unstable_by(half, |a, b| {
+                    centre(a)[axis].total_cmp(&centre(b)[axis])
+                });
+                half
+            }
+        };
+        let middle = range.start + left_items;
+        let left = nodes.len();
+        nodes.extend([nodes[node]; 2]);
+        nodes[node].start = left as u32;
+        nodes[node].count = 0;
+        pending.push((left, range.start..middle, depth + 1));
+        pending.push((left + 1, middle..range.end, depth + 1));
+    }
+    (nodes, order)
+}
+
+/// Which of the `BINS` along `axis` a centre falls in.
+fn bin_along(axis: usize, centres: &Extent) -> impl Fn(Vec3) -> usize {
+    let first = centres.min[axis];
+    let scale = BINS as f32 / (centres.max[axis] - first);
+    move |centre| (((centre[axis] - first) * scale) as usize).min(BINS - 1)
+}
+
+/// The axis and bin to split at; `None` when every split leaves a side empty.
+fn cheapest_split(
+    items: &[u32],
+    boxes: &[(Vec3, Vec3)],
+    centres: &Extent,
+) -> Option<(usize, usize)> {
+    let mut best: Option<(f32, usize, usize)> = None;
+    for axis in 0..3 {
+        if centres.max[axis] <= centres.min[axis] {
+            continue;
+        }
+        let bin = bin_along(axis, centres);
+        let mut bins = [(Extent::EMPTY, 0_u32); BINS];
+        for item in items {
+            let (min, max) = boxes[*item as usize];
+            let (extent, count) = &mut bins[bin(min + max)];
+            extent.include(min, max);
+            *count += 1;
+        }
+        // Each side's area by its items, from the far end and then the near.
+        let mut beyond = [0.0_f32; BINS];
+        let (mut extent, mut count) = (Extent::EMPTY, 0);
+        for at in (1..BINS).rev() {
+            extent.include(bins[at].0.min, bins[at].0.max);
+            count += bins[at].1;
+            beyond[at] = if count == 0 {
+                f32::INFINITY
+            } else {
+                extent.half_area() * count as f32
+            };
+        }
+        (extent, count) = (Extent::EMPTY, 0);
+        for at in 1..BINS {
+            extent.include(bins[at - 1].0.min, bins[at - 1].0.max);
+            count += bins[at - 1].1;
+            let cost = extent.half_area() * count as f32 + beyond[at];
+            if count > 0 && cost.is_finite() && best.is_none_or(|(least, ..)| cost < least) {
+                best = Some((cost, axis, at));
+            }
+        }
+    }
+    best.map(|(_, axis, at)| (axis, at))
+}
+
+/// Visit the leaves the ray enters before `nearest`, the nearer first.
+/// `visit` shortens `nearest` to what it hits and answers whether the ray is
+/// done.
+fn walk(
+    nodes: &[Node],
+    origin: Vec3,
+    direction: Vec3,
+    nearest: &mut f32,
+    mut visit: impl FnMut(Range<usize>, &mut f32) -> bool,
+) {
+    // Along an axis the ray does not move on, a box's faces are far away on
+    // either side of it, or it runs in one.
+    let inverse = (direction.abs().max(Vec3::splat(1e-20)))
+        .copysign(direction)
+        .recip();
+    let enter = |node: u32, nearest: f32| {
+        let node = &nodes[node as usize];
+        let a = (node.min - origin) * inverse;
+        let b = (node.max - origin) * inverse;
+        let near = a.min(b).max_element().max(0.0);
+        let far = a.max(b).min_element().min(nearest);
+        (near <= far).then_some(near)
+    };
+    let mut stack = [(0_u32, 0.0_f32); STACK];
+    let mut depth = usize::from(!nodes.is_empty() && enter(0, *nearest).is_some());
+    while depth > 0 {
+        depth -= 1;
+        let (node, entered) = stack[depth];
+        if entered > *nearest {
+            continue;
+        }
+        let Node { start, count, .. } = nodes[node as usize];
+        if count > 0 {
+            if visit(start as usize..(start + count) as usize, nearest) {
+                return;
+            }
+            continue;
+        }
+        let mut children = [start, start + 1].map(|node| (node, enter(node, *nearest)));
+        // The nearer child comes off the stack first.
+        if matches!((children[0].1, children[1].1), (Some(a), Some(b)) if a <= b) {
+            children.swap(0, 1);
+        }
+        for (node, entered) in children {
+            if let Some(entered) = entered {
+                stack[depth] = (node, entered);
+                depth += 1;
+            }
+        }
+    }
+}
+
+/// A triangle: a corner and the two edges from it.
+pub(super) type Corners = [Vec3; 3];
+
+/// The tree over a mesh's triangles, in the mesh's own space.
+pub(super) struct MeshTree {
+    nodes: Vec<Node>,
+    triangles: Vec<Corners>,
+}
+
+impl MeshTree {
+    /// `None` without a triangle that has an area.
+    pub fn over(triangles: impl Iterator<Item = [Vec3; 3]>) -> Option<Self> {
+        let triangles: Vec<Corners> = triangles
+            .map(|[a, b, c]| [a, b - a, c - a])
+            .filter(|[_, e1, e2]| e1.cross(*e2).length_squared() > 0.0)
+            .collect();
+        if triangles.is_empty() {
+            return None;
+        }
+        let boxes: Vec<_> = triangles
+            .iter()
+            .map(|[a, e1, e2]| {
+                let (b, c) = (*a + *e1, *a + *e2);
+                (a.min(b).min(c), a.max(b).max(c))
+            })
+            .collect();
+        let (nodes, order) = tree_over(&boxes, LEAF);
+        let triangles = order.iter().map(|item| triangles[*item as usize]).collect();
+        Some(Self { nodes, triangles })
+    }
+
+    /// The same triangles moved by `model`.
+    fn moved(&self, model: &Mat4) -> Option<Self> {
+        Self::over(self.triangles.iter().map(|[a, e1, e2]| {
+            [*a, *a + *e1, *a + *e2].map(|corner| model.transform_point3(corner))
+        }))
+    }
+}
+
+/// Möller–Trumbore, both faces. An edge-on triangle divides by zero, and
+/// what comes of that is within no bounds.
+fn intersect([a, e1, e2]: &Corners, origin: Vec3, direction: Vec3) -> Option<f32> {
+    let p = direction.cross(*e2);
+    let inverse = 1.0 / e1.dot(p);
+    let s = origin - *a;
+    let u = s.dot(p) * inverse;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(*e1);
+    let v = direction.dot(q) * inverse;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let distance = e2.dot(q) * inverse;
+    (distance > 1e-4).then_some(distance)
+}
+
+/// The trees of the meshes the last batch read, by what names a mesh's range
+/// of triangles. One no part draws any more goes with the next batch.
+pub(super) struct MeshTrees<K>(HashMap<K, Option<Arc<MeshTree>>>);
+
+impl<K> Default for MeshTrees<K> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<K: Clone + Eq + Hash + Send> MeshTrees<K> {
+    /// Keep the trees `parts` draw and forget the others. Returns the first
+    /// part of each mesh that has none yet.
+    pub fn keep<'a, P>(
+        &mut self,
+        parts: impl Iterator<Item = &'a P>,
+        key: impl Fn(&P) -> K,
+    ) -> Vec<(K, &'a P)> {
+        let mut had = std::mem::take(&mut self.0);
+        let mut missing = HashMap::new();
+        for part in parts {
+            let key = key(part);
+            if let Some(tree) = had.remove(&key) {
+                self.0.insert(key, tree);
+            } else if !self.0.contains_key(&key) {
+                missing.entry(key).or_insert(part);
+            }
+        }
+        missing.into_iter().collect()
+    }
+
+    /// Forget the trees `gone` names.
+    pub fn forget(&mut self, gone: impl Fn(&K) -> bool) {
+        self.0.retain(|key, _| !gone(key));
+    }
+
+    pub fn insert(&mut self, key: K, tree: Option<MeshTree>) {
+        self.0.insert(key, tree.map(Arc::new));
+    }
+
+    /// Build what is `missing` on the bake's threads.
+    pub fn build<P: Sync>(
+        &mut self,
+        missing: Vec<(K, &P)>,
+        tree: impl Fn(&P) -> Option<MeshTree> + Sync,
+    ) {
+        let mut built: Vec<_> = missing
+            .into_iter()
+            .map(|(key, part)| (key, part, None))
+            .collect();
+        parallel(&mut built, |(_, part, built)| *built = tree(part));
+        for (key, _, tree) in built {
+            self.insert(key, tree);
+        }
+    }
+
+    pub fn get(&self, key: &K) -> Option<Arc<MeshTree>> {
+        self.0.get(key)?.clone()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// Where a part is and what its surface does to light.
+#[derive(Clone, Copy)]
+pub(super) struct Placed {
+    pub model: Mat4,
+    pub albedo: Vec3,
+    pub emission: Vec3,
+    pub two_sided: bool,
+}
+
+struct Part {
+    tree: Arc<MeshTree>,
+    placed: Placed,
+    /// From the world into the mesh's space.
+    inverse: Mat4,
+    mirrored: bool,
+}
+
+impl Part {
+    /// `None` where nothing of it has an area.
+    fn new(tree: Arc<MeshTree>, mut placed: Placed) -> Option<Self> {
+        let inverse = placed.model.inverse();
+        if inverse.is_finite() {
+            let mirrored = placed.model.determinant() < 0.0;
+            return Some(Self {
+                tree,
+                placed,
+                inverse,
+                mirrored,
+            });
+        }
+        // A part scaled flat has no way back into its mesh's space: its
+        // triangles are placed instead.
+        let tree = Arc::new(tree.moved(&placed.model)?);
+        placed.model = Mat4::IDENTITY;
+        Some(Self {
+            tree,
+            placed,
+            inverse: Mat4::IDENTITY,
+            mirrored: false,
+        })
+    }
+
+    /// Its world box.
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let root = &self.tree.nodes[0];
+        let centre = (self.placed.model).transform_point3((root.min + root.max) * 0.5);
+        let half = (root.max - root.min) * 0.5;
+        let axes = Mat3::from_mat4(self.placed.model);
+        let half =
+            axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
+        // What rounding may have taken.
+        let half = half + (centre.abs() + half) * 1e-6;
+        (centre - half, centre + half)
+    }
+}
+
+/// What a ray met.
+pub(super) struct Hit {
+    pub distance: f32,
+    /// Unit normal of the side the triangle faces.
     pub normal: Vec3,
     pub albedo: Vec3,
     pub emission: Vec3,
     pub two_sided: bool,
 }
 
-impl Triangle {
-    pub fn bounds(&self) -> (Vec3, Vec3) {
-        let (b, c) = (self.v0 + self.e1, self.v0 + self.e2);
-        (self.v0.min(b).min(c), self.v0.max(b).max(c))
-    }
-
-    /// Whether the triangle's box overlaps `min..=max`.
-    pub fn touches(&self, min: Vec3, max: Vec3) -> bool {
-        let (lo, hi) = self.bounds();
-        lo.cmple(max).all() && hi.cmpge(min).all()
-    }
-
-    /// Whether the whole triangle lies within `min..=max`.
-    pub fn within(&self, min: Vec3, max: Vec3) -> bool {
-        let (lo, hi) = self.bounds();
-        lo.cmpge(min).all() && hi.cmple(max).all()
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Node {
-    min: Vec3,
-    max: Vec3,
-    /// A leaf's first triangle, or an interior node's left child (the right
-    /// follows it).
-    start: u32,
-    /// Triangles in a leaf; 0 for an interior node.
-    count: u32,
-}
-
-/// A bounding volume hierarchy over triangles: a brick's, or the world
-/// beyond the bricks.
-pub(super) struct Bvh {
-    nodes: Vec<Node>,
-    triangles: Vec<Triangle>,
-}
-
-impl Bvh {
-    pub fn build(mut triangles: Vec<Triangle>) -> Self {
-        let centroid = |t: &Triangle| t.v0 + (t.e1 + t.e2) / 3.0;
-        let mut nodes = vec![Node {
-            min: Vec3::ZERO,
-            max: Vec3::ZERO,
-            start: 0,
-            count: 0,
-        }];
-        let mut pending = vec![(0_usize, 0_usize, triangles.len())];
-        while let Some((node, start, end)) = pending.pop() {
-            let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-            let (mut cmin, mut cmax) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-            for t in &triangles[start..end] {
-                let (lo, hi) = t.bounds();
-                min = min.min(lo);
-                max = max.max(hi);
-                let c = centroid(t);
-                cmin = cmin.min(c);
-                cmax = cmax.max(c);
-            }
-            if start == end {
-                (min, max) = (Vec3::ZERO, Vec3::ZERO);
-            }
-            nodes[node].min = min;
-            nodes[node].max = max;
-            let extent = cmax - cmin;
-            if end - start <= LEAF || extent.max_element() <= 0.0 {
-                nodes[node].start = start as u32;
-                nodes[node].count = (end - start) as u32;
-                continue;
-            }
-            let axis = if extent.x >= extent.y && extent.x >= extent.z {
-                0
-            } else if extent.y >= extent.z {
-                1
-            } else {
-                2
-            };
-            let middle = (start + end) / 2;
-            triangles[start..end].select_nth_unstable_by(middle - start, |a, b| {
-                centroid(a)[axis].total_cmp(&centroid(b)[axis])
-            });
-            let left = nodes.len();
-            nodes.push(nodes[node]);
-            nodes.push(nodes[node]);
-            nodes[node].start = left as u32;
-            nodes[node].count = 0;
-            pending.push((left, start, middle));
-            pending.push((left + 1, middle, end));
-        }
-        Self { nodes, triangles }
-    }
-
-    pub fn len(&self) -> usize {
-        self.triangles.len()
-    }
-
-    pub fn bounds(&self) -> (Vec3, Vec3) {
-        (self.nodes[0].min, self.nodes[0].max)
-    }
-
-    /// The nearest hit along the ray before `limit`, or with `any` the first
-    /// found: (distance, triangle).
-    pub fn trace(
-        &self,
-        origin: Vec3,
-        direction: Vec3,
-        limit: f32,
-        any: bool,
-    ) -> Option<(f32, &Triangle)> {
-        if self.triangles.is_empty() {
-            return None;
-        }
-        let inverse = direction.recip();
-        let mut best: Option<(f32, u32)> = None;
-        let mut nearest = limit;
-        let mut stack = [0_u32; 64];
-        let mut depth = 1;
-        while depth > 0 {
-            depth -= 1;
-            let node = &self.nodes[stack[depth] as usize];
-            if slab(node, origin, inverse, nearest).is_none() {
-                continue;
-            }
-            if node.count > 0 {
-                for index in node.start..node.start + node.count {
-                    let t = &self.triangles[index as usize];
-                    if let Some(distance) = intersect(t, origin, direction) {
-                        if distance < nearest {
-                            nearest = distance;
-                            best = Some((distance, index));
-                            if any {
-                                return Some((distance, t));
-                            }
-                        }
-                    }
-                }
-                continue;
-            }
-            let (left, right) = (node.start, node.start + 1);
-            let near_left = slab(&self.nodes[left as usize], origin, inverse, nearest);
-            let near_right = slab(&self.nodes[right as usize], origin, inverse, nearest);
-            // Visit the nearer child first: push it last.
-            match (near_left, near_right) {
-                (Some(a), Some(b)) => {
-                    let (first, second) = if a <= b { (left, right) } else { (right, left) };
-                    stack[depth] = second;
-                    stack[depth + 1] = first;
-                    depth += 2;
-                }
-                (Some(_), None) => {
-                    stack[depth] = left;
-                    depth += 1;
-                }
-                (None, Some(_)) => {
-                    stack[depth] = right;
-                    depth += 1;
-                }
-                (None, None) => {}
-            }
-        }
-        best.map(|(distance, index)| (distance, &self.triangles[index as usize]))
-    }
-}
-
-fn slab(node: &Node, origin: Vec3, inverse: Vec3, limit: f32) -> Option<f32> {
-    let a = (node.min - origin) * inverse;
-    let b = (node.max - origin) * inverse;
-    let near = a.min(b).max_element().max(0.0);
-    let far = a.max(b).min_element().min(limit);
-    (near <= far).then_some(near)
-}
-
-/// Möller–Trumbore, both faces.
-fn intersect(t: &Triangle, origin: Vec3, direction: Vec3) -> Option<f32> {
-    let p = direction.cross(t.e2);
-    let determinant = t.e1.dot(p);
-    if determinant.abs() < 1e-12 {
-        return None;
-    }
-    let inverse = 1.0 / determinant;
-    let s = origin - t.v0;
-    let u = s.dot(p) * inverse;
-    if !(0.0..=1.0).contains(&u) {
-        return None;
-    }
-    let q = s.cross(t.e1);
-    let v = direction.dot(q) * inverse;
-    if v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let distance = t.e2.dot(q) * inverse;
-    (distance > 1e-4).then_some(distance)
-}
-
-/// What a batch traces: each brick's BVH, found by walking the ray through
-/// the brick grid, and the world beyond the bricks.
+/// What a batch traces: the parts, and the tree over their boxes.
 pub(super) struct Scene {
-    pub bricks: Bricks,
-    /// Each brick's BVH; `None` for a brick without triangles.
-    pub blas: Vec<Option<Arc<Bvh>>>,
-    pub outside: Option<Arc<Bvh>>,
+    nodes: Vec<Node>,
+    parts: Vec<Part>,
 }
 
 impl Scene {
+    pub fn new(parts: impl Iterator<Item = (Arc<MeshTree>, Placed)>) -> Self {
+        let parts: Vec<Part> = parts
+            .filter_map(|(tree, placed)| Part::new(tree, placed))
+            .collect();
+        let boxes: Vec<_> = parts.iter().map(Part::bounds).collect();
+        let (nodes, order) = tree_over(&boxes, 1);
+        let mut parts: Vec<_> = parts.into_iter().map(Some).collect();
+        let parts = (order.iter())
+            .filter_map(|item| parts[*item as usize].take())
+            .collect();
+        Self { nodes, parts }
+    }
+
+    /// The triangles of every part.
+    pub fn triangles(&self) -> usize {
+        (self.parts.iter())
+            .map(|part| part.tree.triangles.len())
+            .sum()
+    }
+
     /// A ray can leave everything behind within this distance.
     pub fn horizon(&self) -> f32 {
-        let (mut min, mut max) = self.bricks.world_bounds();
-        if let Some((lo, hi)) = self.outside.as_ref().map(|b| b.bounds()) {
-            min = min.min(lo);
-            max = max.max(hi);
-        }
-        (max - min).length() * 2.0 + 1.0
+        (self.nodes.first()).map_or(0.0, |root| (root.max - root.min).length() * 2.0) + 1.0
     }
 
     /// The nearest hit along the ray before `limit`, or with `any` one hit.
-    pub fn trace(
-        &self,
-        origin: Vec3,
-        direction: Vec3,
-        limit: f32,
-        any: bool,
-    ) -> Option<(f32, &Triangle)> {
+    pub fn trace(&self, origin: Vec3, direction: Vec3, limit: f32, any: bool) -> Option<Hit> {
         let mut nearest = limit;
-        let mut best: Option<&Triangle> = None;
-        // Walk the brick grid cell by cell along the ray (Amanatides–Woo);
-        // a triangle in a cell's BVH may lie beyond that cell, so stop only
-        // once the next cell is entered after the nearest hit so far.
-        let bricks = &self.bricks;
-        let grid_min = Vec3::new(
-            bricks.b0[0] as f32,
-            bricks.b0[1] as f32,
-            bricks.b0[2] as f32,
-        ) * BRICK;
-        let grid_max = grid_min
-            + Vec3::new(
-                bricks.nb[0] as f32,
-                bricks.nb[1] as f32,
-                bricks.nb[2] as f32,
-            ) * BRICK;
-        let inverse = direction.recip();
-        let a = (grid_min - origin) * inverse;
-        let b = (grid_max - origin) * inverse;
-        let enter = a.min(b).max_element().max(0.0);
-        let exit = a.max(b).min_element();
-        if enter <= exit && enter < nearest {
-            let start = origin + direction * enter;
-            let mut cell = ((start - grid_min) / BRICK).floor().as_ivec3();
-            let last = glam::IVec3::new(
-                bricks.nb[0] as i32 - 1,
-                bricks.nb[1] as i32 - 1,
-                bricks.nb[2] as i32 - 1,
-            );
-            cell = cell.clamp(glam::IVec3::ZERO, last);
-            let step = glam::IVec3::new(
-                if direction.x >= 0.0 { 1 } else { -1 },
-                if direction.y >= 0.0 { 1 } else { -1 },
-                if direction.z >= 0.0 { 1 } else { -1 },
-            );
-            let next_boundary = |cell: glam::IVec3| {
-                let corner = cell
-                    + glam::IVec3::new(
-                        (step.x > 0) as i32,
-                        (step.y > 0) as i32,
-                        (step.z > 0) as i32,
-                    );
-                grid_min + corner.as_vec3() * BRICK
-            };
-            let mut t_max = (next_boundary(cell) - origin) * inverse;
-            let t_delta = (Vec3::splat(BRICK) * inverse).abs();
-            loop {
-                if let Some(blas) = &self.blas[bricks.index_of(cell)] {
-                    let hit = blas.trace(origin, direction, nearest, any);
-                    nearer(&mut best, &mut nearest, hit);
+        let mut best: Option<(&Part, &Corners)> = None;
+        walk(
+            &self.nodes,
+            origin,
+            direction,
+            &mut nearest,
+            |parts, nearest| {
+                for part in &self.parts[parts] {
+                    // Not made a unit vector again, so a distance in the mesh's
+                    // space is one in the world.
+                    let origin = part.inverse.transform_point3(origin);
+                    let direction = part.inverse.transform_vector3(direction);
+                    let tree = &part.tree;
+                    walk(&tree.nodes, origin, direction, nearest, |leaf, nearest| {
+                        for triangle in &tree.triangles[leaf] {
+                            if let Some(distance) = intersect(triangle, origin, direction) {
+                                if distance < *nearest {
+                                    *nearest = distance;
+                                    best = Some((part, triangle));
+                                    if any {
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                        false
+                    });
                     if any && best.is_some() {
-                        return best.map(|t| (nearest, t));
+                        return true;
                     }
                 }
-                let next = t_max.min_element();
-                if next >= nearest {
-                    break;
-                }
-                if t_max.x <= t_max.y && t_max.x <= t_max.z {
-                    cell.x += step.x;
-                    t_max.x += t_delta.x;
-                } else if t_max.y <= t_max.z {
-                    cell.y += step.y;
-                    t_max.y += t_delta.y;
-                } else {
-                    cell.z += step.z;
-                    t_max.z += t_delta.z;
-                }
-                if cell.cmplt(glam::IVec3::ZERO).any() || cell.cmpgt(last).any() {
-                    break;
-                }
+                false
+            },
+        );
+        best.map(|(part, [_, e1, e2])| {
+            let Placed {
+                model,
+                albedo,
+                emission,
+                two_sided,
+            } = part.placed;
+            let normal = (model.transform_vector3(*e1))
+                .cross(model.transform_vector3(*e2))
+                .normalize_or_zero();
+            Hit {
+                distance: nearest,
+                // A mirrored part winds the other way.
+                normal: if part.mirrored { -normal } else { normal },
+                albedo,
+                emission,
+                two_sided,
             }
-        }
-        if let Some(outside) = &self.outside {
-            let hit = outside.trace(origin, direction, nearest, any);
-            nearer(&mut best, &mut nearest, hit);
-        }
-        best.map(|t| (nearest, t))
-    }
-}
-
-/// Keep `hit` when it is nearer than the nearest so far.
-fn nearer<'a>(
-    best: &mut Option<&'a Triangle>,
-    nearest: &mut f32,
-    hit: Option<(f32, &'a Triangle)>,
-) {
-    if let Some((distance, t)) = hit {
-        if distance < *nearest {
-            *nearest = distance;
-            *best = Some(t);
-        }
+        })
     }
 }
 
@@ -451,4 +622,166 @@ pub(super) fn fibonacci(count: u32) -> Vec<Vec3> {
             Vec3::new(phi.cos() * r, y, phi.sin() * r)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::{EulerRot, Quat};
+
+    use super::*;
+
+    /// A lopsided shape, so that a side taken for another shows.
+    fn shape() -> Vec<[Vec3; 3]> {
+        let corners = [
+            Vec3::new(-1.0, -0.5, -1.0),
+            Vec3::new(1.5, -0.5, -0.5),
+            Vec3::new(0.0, -0.5, 2.0),
+            Vec3::new(0.25, 1.5, 0.0),
+        ];
+        // Each side wound to face outwards.
+        [[0, 1, 2], [0, 3, 1], [1, 3, 2], [2, 3, 0]]
+            .map(|side| side.map(|corner| corners[corner]))
+            .to_vec()
+    }
+
+    fn scene(triangles: Vec<[Vec3; 3]>, model: Mat4) -> Scene {
+        let tree = MeshTree::over(triangles.into_iter()).map(Arc::new);
+        let placed = Placed {
+            model,
+            albedo: Vec3::ONE,
+            emission: Vec3::ZERO,
+            two_sided: false,
+        };
+        Scene::new(tree.into_iter().map(|tree| (tree, placed)))
+    }
+
+    /// Where rays towards the shape from all around it hit, and what they hit
+    /// faces, the part placed by its model and its triangles placed instead.
+    fn assert_hits_as_placed(model: Mat4) -> usize {
+        let mirrored = model.determinant() < 0.0;
+        let placed = (shape().into_iter())
+            .map(|side| side.map(|corner| model.transform_point3(corner)))
+            .map(|[a, b, c]| if mirrored { [a, c, b] } else { [a, b, c] })
+            .collect();
+        let placed = scene(placed, Mat4::IDENTITY);
+        let part = scene(shape(), model);
+        let centre = model.transform_point3(Vec3::ZERO);
+        let mut hits = 0;
+        for from in fibonacci(200) {
+            for aside in [Vec3::ZERO, Vec3::X * 0.3, Vec3::new(-0.2, 0.4, 0.1)] {
+                let origin = centre + from * 20.0 + aside;
+                let direction = -from;
+                let (a, b) = (
+                    part.trace(origin, direction, 100.0, false),
+                    placed.trace(origin, direction, 100.0, false),
+                );
+                assert_eq!(a.is_some(), b.is_some(), "{model} from {from}");
+                let any = part.trace(origin, direction, 100.0, true);
+                assert_eq!(any.is_some(), a.is_some());
+                if let (Some(a), Some(b)) = (a, b) {
+                    assert!((a.distance - b.distance).abs() < 1e-3, "{model} {from}");
+                    assert!(a.normal.dot(b.normal) > 0.999, "{model} {from}");
+                    // A closed shape shows its outside, however it is placed.
+                    assert!(a.normal.dot(direction) <= 0.0, "{model} {from}");
+                    let before = part.trace(origin, direction, a.distance - 0.01, true);
+                    assert!(before.is_none(), "{model} {from}");
+                    hits += 1;
+                }
+            }
+        }
+        hits
+    }
+
+    #[test]
+    fn a_part_is_hit_where_its_triangles_are_however_it_is_scaled_turned_or_mirrored() {
+        let turn = Quat::from_euler(EulerRot::YXZ, 0.7, -0.4, 1.1);
+        let at = Vec3::new(30.0, -4.0, 12.0);
+        for scale in [
+            Vec3::ONE,
+            Vec3::splat(0.01),
+            Vec3::new(4.0, 0.3, 1.5),
+            Vec3::new(-1.0, 1.0, 1.0),
+            Vec3::new(-2.0, 0.5, -1.0),
+            Vec3::new(-0.4, -3.0, -1.0),
+        ] {
+            let model = Mat4::from_scale_rotation_translation(scale, turn, at);
+            let hits = assert_hits_as_placed(model);
+            assert!(hits > 60 || scale.x == 0.01, "{scale}: {hits}");
+            // Stretched by its parent after it was turned, so sheared.
+            let sheared = Mat4::from_scale(Vec3::new(1.0, 2.5, 0.6)) * model;
+            assert_hits_as_placed(sheared);
+        }
+    }
+
+    #[test]
+    fn a_part_scaled_flat_is_hit_where_it_still_has_an_area() {
+        let floor = || {
+            vec![
+                [Vec3::ZERO, Vec3::Z, Vec3::X],
+                [Vec3::X, Vec3::Z, Vec3::X + Vec3::Z],
+            ]
+        };
+        let flat = |scale: Vec3| {
+            let at = Vec3::new(0.0, 2.0, 0.0);
+            scene(
+                floor(),
+                Mat4::from_translation(at) * Mat4::from_scale(scale),
+            )
+        };
+        let down = |scene: &Scene| {
+            (scene.trace(Vec3::new(0.4, 5.0, 0.3), Vec3::NEG_Y, 100.0, false))
+                .map(|hit| (hit.distance, hit.normal))
+        };
+        assert_eq!(down(&flat(Vec3::new(1.0, 0.0, 1.0))), Some((3.0, Vec3::Y)));
+        let edge_on = flat(Vec3::new(0.0, 1.0, 1.0));
+        assert_eq!(down(&edge_on), None);
+        assert_eq!((edge_on.triangles(), edge_on.horizon()), (0, 1.0));
+    }
+
+    #[test]
+    fn the_nearest_of_many_parts_is_hit_and_a_tree_keeps_no_mesh_undrawn() {
+        let tree = MeshTree::over(shape().into_iter()).map(Arc::new);
+        let tree = tree.expect("a shape");
+        let parts = (0..500).map(|at| {
+            let at = Vec3::new((at % 10) as f32, (at / 100) as f32, (at / 10 % 10) as f32);
+            let placed = Placed {
+                model: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.6),
+                    Quat::from_rotation_y(at.x + at.z),
+                    at * 2.0,
+                ),
+                albedo: at,
+                emission: Vec3::ZERO,
+                two_sided: false,
+            };
+            (tree.clone(), placed)
+        });
+        let alone: Vec<Scene> = (parts.clone())
+            .map(|part| Scene::new(std::iter::once(part)))
+            .collect();
+        let all = Scene::new(parts);
+        assert_eq!(all.triangles(), 500 * 4);
+        for direction in fibonacci(200) {
+            let origin = Vec3::new(9.1, 5.2, 8.9);
+            let nearest = (alone.iter())
+                .filter_map(|part| part.trace(origin, direction, 50.0, false))
+                .min_by(|a, b| a.distance.total_cmp(&b.distance))
+                .map(|hit| (hit.distance, hit.albedo));
+            let hit = all.trace(origin, direction, 50.0, false);
+            assert_eq!(hit.map(|hit| (hit.distance, hit.albedo)), nearest);
+        }
+
+        let mut trees = MeshTrees::default();
+        let build = |parts: &[u32], trees: &mut MeshTrees<u32>| {
+            let missing = trees.keep(parts.iter(), |mesh| *mesh);
+            let built = missing.len();
+            trees.build(missing, |_| MeshTree::over(shape().into_iter()));
+            (built, trees.len())
+        };
+        assert_eq!(build(&[1, 2, 2, 1], &mut trees), (2, 2));
+        let first = trees.get(&2).expect("built");
+        assert_eq!(build(&[2, 3], &mut trees), (1, 2));
+        assert!(Arc::ptr_eq(&first, &trees.get(&2).expect("kept")));
+        assert!(trees.get(&1).is_none());
+    }
 }

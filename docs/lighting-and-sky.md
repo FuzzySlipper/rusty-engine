@@ -199,21 +199,24 @@ add the hemisphere, bounce and emission over it, for a product whose ambient
 is a deliberate fill. An extent of zero turns the volume off; the next frame
 draws exactly as before.
 
-- The volume is kept in 16 m bricks, each with its own tree over the
-  triangles in its cell. The bake runs on a worker thread, never the render
-  thread, which only names the parts a batch reads: the worker places their
-  triangles and builds the trees, then bakes one brick after another, and
-  each brick uploads alone while the old probes keep drawing. In a browser
-  that worker is [a module of its own](../web/README.md#the-renderer-module),
-  on one core. A retained
-  change rebakes only what it reaches: a part's move, mesh, visibility or
-  material rebuilds its cells' trees and rebakes those cells and the ones
-  around them, and so does a material or texture definition for the parts
-  drawing it (one nothing draws yet, such as a streamed chunk's new terrain
-  palette variant, rebakes nothing); a point or spot light the cells within
-  its range plus one; the sun, the sky, an ambient or hemisphere light, or a
-  texture the sky shows every brick, from the trees there are. A sky whose
-  light is off rebakes nothing.
+- The volume is kept in 16 m bricks. The bake runs on a worker thread, never
+  the render thread, which only names the parts there are, those that changed
+  since the last bake anew: the worker poses the skinned meshes, builds a tree
+  over the triangles of each mesh it has none of yet and a small one over the
+  parts, then bakes a few bricks at a time, and each brick uploads alone while
+  the old probes keep drawing. A mesh's tree stays as long as a part draws the
+  mesh, so what moves, or a volume that does, costs its bricks and no tree but
+  a pose's. In a browser the skinned meshes are posed on the thread that draws
+  and that worker is [a module of its own](../web/README.md#the-renderer-module),
+  on one core. A retained change rebakes only what it reaches: a part's move,
+  mesh, visibility or material rebakes its cells and the ones around them, and
+  so does a material or texture definition for the parts drawing it (one
+  nothing draws yet, such as a streamed chunk's new terrain palette variant,
+  rebakes nothing); a point or spot light the cells within its range plus one;
+  the sun, the sky, an ambient or hemisphere light, or a texture the sky shows
+  every brick. A sky whose light is off rebakes nothing, and neither does what
+  changes more than a brick beyond the volume: the next bake sees it as it is
+  by then.
 - A flicker rebakes nothing. A point or spot light that only
   changes colour or brightness rebakes once a channel is more than 25 % of
   the brighter level from the one its bricks were baked at, so a flame
@@ -233,23 +236,23 @@ draws exactly as before.
   stands ten seconds later. Until then the bounced light stays as baked while
   the direct light follows.
 - Bakes start once the scene has been still for a quarter second, so a world
-  built over many frames bakes once; while something inside keeps moving
-  every frame they start every two seconds instead. Moving the request's
-  centre scrolls the volume: probes still covered keep their values, only
-  the newly covered bricks (and a brick the old box only partly covered)
-  bake, and until they do they draw the nearest old probe's value.
-  `engine.renderer` reports `gpu.indirectLight`: probes, probes filled from
-  neighbours, triangles in the trees, bricks and bricks pending, the last
-  brick's and the slowest brick's milliseconds, the last batch's
-  milliseconds and brick count, the bakes so far, the last frame's upload
-  bytes, and the volume's GPU bytes. A brick's bake grows with its probes
-  (halving the spacing gives a brick eight times the probes), its rays'
-  bounces and the triangles in its cell, and bricks bake in parallel. The
-  first bake of a whole volume costs its bricks together plus their trees.
-  Starting a bake while the sky's light is on reads its
-  irradiance back from the device (144 bytes, a short wait on the render
-  thread). When the sky changes just as a bake starts, that bake still sees
-  the last sky, and the volume bakes again once the new one's light is built.
+  built over many frames bakes once; while something inside keeps moving every
+  frame they start every two seconds instead. Moving the request's centre
+  scrolls the volume: probes still covered keep their values, only the newly
+  covered bricks (and a brick the old box only partly covered) bake, and until
+  they do they draw the nearest old probe's value. `engine.renderer` reports
+  `gpu.indirectLight`: probes, probes filled from neighbours, triangles of the
+  parts it traced, bricks and bricks pending, the last brick's and the slowest
+  brick's milliseconds, the last batch's milliseconds and brick count, the
+  bakes so far, the last frame's upload bytes, and the volume's GPU bytes. A
+  brick's bake grows with its probes (halving the spacing gives a brick eight
+  times the probes), its rays' bounces and, more slowly, what its rays pass,
+  and a brick's probes bake in parallel. The first bake of a whole volume
+  costs its bricks together plus the trees of the world's meshes. Starting a
+  bake while the sky's light is on reads its irradiance back from the device
+  (144 bytes, a short wait on the render thread). When the sky changes just as
+  a bake starts, that bake still sees the last sky, and the volume bakes again
+  once the new one's light is built.
 - Walls thinner than the spacing keep the light beyond them out. Each
   probe's bake also casts a ray along each axis to see whether a wall lies
   within the next spacing, and the shader moves its trilinear sample to its

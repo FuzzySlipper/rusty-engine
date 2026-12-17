@@ -355,6 +355,60 @@ fn the_motion_of_a_character_skinned_on_the_gpu_is_the_cpus() {
 }
 
 #[test]
+fn the_light_around_a_character_is_baked_in_the_pose_it_is_drawn_in() {
+    let (_turn, gpu) = device();
+    let mut harnesses = pair(
+        &gpu,
+        RendererOptions {
+            default_world_lights: false,
+            ..RendererOptions::default()
+        },
+    );
+    // Only the sky lights the scene, through the volume.
+    for harness in &mut harnesses {
+        harness.apply(vec![
+            RenderDiff::Destroy {
+                handle: RenderHandle::new(21),
+            },
+            RenderDiff::SetIndirectLight {
+                indirect_light: Some(IndirectLightDescriptor {
+                    center: [0.0, 1.0, 0.0],
+                    extent: [2.0, 1.0, 2.0],
+                    spacing: 0.25,
+                    bounces: 1,
+                    ambient: IndirectAmbient::Sky,
+                }),
+            },
+        ]);
+    }
+    let view = &views()[1];
+    let baked = |harnesses: &mut [Harness; 2], bake: bool| {
+        let [gpu, cpu] = harnesses.each_mut().map(|harness| {
+            if bake {
+                harness
+                    .renderer
+                    .bake_indirect_light_now()
+                    .expect("a volume");
+            }
+            harness.render(view).1
+        });
+        (gpu, cpu)
+    };
+    baked(&mut harnesses, true);
+    for (step, normalized_time) in [0.0, 0.3, 0.75].into_iter().enumerate() {
+        pose(&mut harnesses, normalized_time);
+        let (before, _) = baked(&mut harnesses, false);
+        let (gpu, cpu) = baked(&mut harnesses, true);
+        let followed = before
+            .iter()
+            .zip(&gpu)
+            .filter(|(a, b)| a.abs_diff(**b) > 2 * TOLERANCE);
+        assert!(followed.count() > 100, "the bake follows pose {step}");
+        same(&format!("light in pose {step}"), &gpu, &cpu);
+    }
+}
+
+#[test]
 fn an_output_capture_of_a_character_skinned_on_the_gpu_is_the_cpus() {
     use render_host_contracts::{RenderOutputJob, RenderOutputOperation};
     let (_turn, gpu) = device();

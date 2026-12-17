@@ -621,7 +621,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         invalid: number;
         /**
-         * Triangles in the bricks' and the outside's BVHs.
+         * Triangles of the parts the last batch traced.
          */
         triangles: number;
         /**

@@ -56,7 +56,7 @@ pub enum AnimationFact {
 
 /// One admitted animated-mesh asset.
 pub(crate) struct AnimatedAssetRow {
-    model: GlbModel,
+    model: std::sync::Arc<GlbModel>,
     /// Each node at rest, in the instance's space: what an instance without
     /// a fitting evaluated pose draws.
     rest: Vec<Mat4>,
@@ -774,7 +774,7 @@ impl Renderer {
         self.tables.animated_assets.insert(
             slot,
             AnimatedAssetRow {
-                model,
+                model: std::sync::Arc::new(model),
                 rest,
                 rigid,
                 skin_sources,
@@ -997,7 +997,7 @@ impl Renderer {
         if cuts != joints(instance.pose.as_ref()) {
             instance.owners = match self.tables.animated_assets.get(instance.slot) {
                 Some(asset) if !cuts.is_empty() => {
-                    animation_pose::node_cuts(&asset.model, &asset.rig, &cuts)
+                    animation_pose::node_cuts(&*asset.model, &asset.rig, &cuts)
                 }
                 _ => Vec::new(),
             };
@@ -2640,51 +2640,43 @@ impl Renderer {
         mesh_ref: &crate::tables::MeshRef,
     ) -> Option<std::sync::Arc<crate::tables::CpuGeometry>> {
         let mesh = self.mesh(mesh_ref)?;
-        let crate::tables::MeshRef::AnimatedSkinned(handle, node, primitive) = mesh_ref else {
+        let Some(pose) = self.skinned_pose(mesh_ref) else {
             return Some(mesh.cpu.clone());
+        };
+        Some(std::sync::Arc::new(crate::tables::CpuGeometry {
+            positions: pose.positions(),
+            indices: mesh.cpu.indices.clone(),
+        }))
+    }
+
+    /// The pose a mesh skinned on the GPU is drawn in, for whoever wants its
+    /// positions, on whatever thread; `None` for any other mesh.
+    pub(crate) fn skinned_pose(&self, mesh_ref: &crate::tables::MeshRef) -> Option<SkinnedPose> {
+        let crate::tables::MeshRef::AnimatedSkinned(handle, node, primitive) = mesh_ref else {
+            return None;
         };
         let instance = self.tables.animated.get(handle)?;
         if !instance.gpu_skins.contains_key(&(*node, *primitive)) {
-            return Some(mesh.cpu.clone());
+            return None;
         }
         let asset = self.tables.animated_assets.get(instance.slot)?;
         let glb_node = asset.model.nodes.get(*node as usize)?;
         let skin = asset.model.skins.get(glb_node.skin?)?;
-        let glb_primitive = asset
-            .model
-            .meshes
-            .get(glb_node.mesh?)?
-            .get(*primitive as usize)?;
-        let (joints, weights) = (
-            glb_primitive.joints.as_ref()?,
-            glb_primitive.weights.as_ref()?,
-        );
+        let glb_primitive = (asset.model.meshes.get(glb_node.mesh?)?).get(*primitive as usize)?;
+        (glb_primitive.joints.as_ref()).zip(glb_primitive.weights.as_ref())?;
         let (palette, pieces) = skin_palettes(instance, asset, skin);
-        let copies = instance
-            .split
-            .as_ref()
-            .and_then(|split| split.primitives.get(&(*node, *primitive)))
-            .map_or(&[][..], |split| split.copies.as_slice());
-        let own = glb_primitive.positions.len();
-        let morph_weights = instance
-            .pose
-            .as_ref()
-            .map_or(&[][..], |pose| &pose.morph_weights[..]);
-        let positions = (0..own + copies.len())
-            .map(|output| {
-                let (vertex, palette) = match output.checked_sub(own) {
-                    None => (output, palette.as_slice()),
-                    Some(copy) => (copies[copy].0 as usize, pieces[copies[copy].1].as_slice()),
-                };
-                blended(palette, &joints[vertex], &weights[vertex]).transform_point3(
-                    crate::convert::vec3(morphed(glb_primitive, vertex, morph_weights)),
-                )
-            })
-            .collect();
-        Some(std::sync::Arc::new(crate::tables::CpuGeometry {
-            positions,
-            indices: mesh.cpu.indices.clone(),
-        }))
+        let split = instance.split.as_ref();
+        Some(SkinnedPose {
+            model: asset.model.clone(),
+            primitive: (glb_node.mesh?, *primitive as usize),
+            palette,
+            pieces,
+            copies: split
+                .and_then(|split| split.primitives.get(&(*node, *primitive)))
+                .map_or_else(Vec::new, |split| split.copies.clone()),
+            morph_weights: (instance.pose.as_ref())
+                .map_or_else(Vec::new, |pose| pose.morph_weights.to_vec()),
+        })
     }
 
     /// The GPU mesh an animated part draws.
@@ -2738,6 +2730,38 @@ fn node_matrix(instance: &AnimatedInstance, asset: &AnimatedAssetRow, node: usiz
     {
         Some(pose) => Mat4::from_cols_array(&pose.nodes[node]),
         None => asset.rest[node],
+    }
+}
+
+/// A skinned primitive's pose: what its drawn positions come from.
+pub(crate) struct SkinnedPose {
+    model: std::sync::Arc<GlbModel>,
+    /// The primitive, by its mesh and its place there.
+    primitive: (usize, usize),
+    palette: Vec<Mat4>,
+    pieces: Vec<Vec<Mat4>>,
+    /// `SplitPrimitive::copies`.
+    copies: Vec<(u32, usize)>,
+    morph_weights: Vec<f32>,
+}
+
+impl SkinnedPose {
+    /// The primitive's own vertices, then the copies.
+    pub fn positions(&self) -> Vec<Vec3> {
+        let primitive = &self.model.meshes[self.primitive.0][self.primitive.1];
+        let (Some(joints), Some(weights)) = (&primitive.joints, &primitive.weights) else {
+            return Vec::new();
+        };
+        let own = (0..primitive.positions.len()).map(|vertex| (vertex, &self.palette));
+        let copies =
+            (self.copies.iter()).map(|(vertex, piece)| (*vertex as usize, &self.pieces[*piece]));
+        own.chain(copies)
+            .map(|(vertex, palette)| {
+                blended(palette, &joints[vertex], &weights[vertex]).transform_point3(
+                    crate::convert::vec3(morphed(primitive, vertex, &self.morph_weights)),
+                )
+            })
+            .collect()
     }
 }
 

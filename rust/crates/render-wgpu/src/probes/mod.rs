@@ -18,10 +18,11 @@
 //! rays mostly hit back faces sits inside geometry and is filled from its
 //! neighbours, so the shader's trilinear sample never reads a dark hole.
 //!
-//! The volume is kept in 16 m bricks (`bricks.rs` layout in `Bricks`): each
-//! brick's triangles have their own BVH under the brick grid a ray walks, so
-//! a change rebuilds one brick's BVH and re-traces the probes of the bricks
-//! it can reach (its own and one around, or a light's range), each relaxing
+//! Rays walk a tree over each mesh's triangles, kept as long as a part draws
+//! the mesh, under a tree over the parts that each batch makes (`trace.rs`):
+//! a part that moves and a volume that does rebuild no mesh's tree. The
+//! volume is kept in 16 m bricks: a change re-traces the probes of those it
+//! can reach (its own and one around, or a light's range), each relaxing
 //! against its neighbours' current probes and uploading alone while the old
 //! probes keep drawing. The volume is one RGBA16F 3D texture, the three
 //! colour channels stacked along its depth (on a software adapter one
@@ -36,25 +37,28 @@ mod bake;
 pub(crate) mod thumb;
 mod trace;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
 use crate::Instant;
 
-use glam::{IVec3, Mat4, Vec3};
+use glam::{IVec3, Vec3};
 use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle};
 
+use crate::animated::SkinnedPose;
 use crate::sky_light::SkySource;
-use crate::tables::{Aabb, CpuGeometry, PartId, Reading};
+use crate::tables::{CpuGeometry, PartId, Reading};
 use crate::{Gpu, Renderer};
 use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
-use bake::{bake_brick, cells_in, dilate_region, ms, pack_region, parallel, BrickBaked, Field};
+use bake::{bake_bricks, cells_in, dilate_region, ms, pack_region, BrickBaked, Field};
 pub(crate) use thumb::{material_mean, Thumb};
-use trace::{Bvh, Scene, Sky, Triangle};
+use trace::{MeshTree, MeshTrees, Placed, Scene, Sky};
 
 /// Rays per probe: L1 is low-frequency, so few are enough.
 const RAYS: u32 = 64;
@@ -85,10 +89,13 @@ const NORMAL_OFFSET: f32 = 0.3;
 /// A probe whose open rays' mean direction is at least this long (a
 /// hemisphere's is 0.5) is open to one side; its fill comes from there.
 const OPEN_SIDE: f32 = 0.25;
-/// Triangles per BVH leaf.
+/// Triangles in a leaf of a mesh's tree.
 const LEAF: usize = 4;
 /// Light rows are 16 floats (`frame.rs`).
 const LIGHT_ROW: usize = 16;
+/// Bricks a batch bakes at a time: enough that its threads seldom wait for
+/// each other, few enough that the first light comes soon.
+const TOGETHER: usize = 8;
 /// A brick's side in metres: the unit of rebake.
 pub(crate) const BRICK: f32 = 16.0;
 
@@ -102,7 +109,7 @@ pub struct IndirectLightReadout {
     pub probes: u32,
     /// Probes inside geometry, filled from their neighbours.
     pub invalid: u32,
-    /// Triangles in the bricks' and the outside's BVHs.
+    /// Triangles of the parts the last batch traced.
     pub triangles: u32,
     /// The last batch's wall time, collection included.
     pub bake_ms: f64,
@@ -298,21 +305,6 @@ impl Bricks {
         [0, 1, 2].map(|axis| self.b0[axis] + i64::from(c[axis]))
     }
 
-    pub fn cell_box(&self, index: usize) -> (Vec3, Vec3) {
-        let cell = self.cell(index);
-        let min = Vec3::new(cell[0] as f32, cell[1] as f32, cell[2] as f32) * BRICK;
-        (min, min + Vec3::splat(BRICK))
-    }
-
-    /// The box every brick together covers.
-    pub fn world_bounds(&self) -> (Vec3, Vec3) {
-        let min = Vec3::new(self.b0[0] as f32, self.b0[1] as f32, self.b0[2] as f32) * BRICK;
-        (
-            min,
-            min + Vec3::new(self.nb[0] as f32, self.nb[1] as f32, self.nb[2] as f32) * BRICK,
-        )
-    }
-
     /// The bricks whose cells overlap `min..=max`.
     pub fn touching(&self, min: Vec3, max: Vec3) -> Vec<usize> {
         let mut lo = [0; 3];
@@ -342,12 +334,6 @@ impl Bricks {
 /// One brick's bake state.
 #[derive(Clone, Default)]
 struct BrickState {
-    /// The BVH over the triangles in the brick's cell; `None` when empty or
-    /// not built yet.
-    blas: Option<Arc<Bvh>>,
-    blas_dirty: bool,
-    /// Its BVH is being rebuilt.
-    rebuilding: bool,
     probes_dirty: bool,
     /// Baked at least once since the volume was made or scrolled over it.
     baked: bool,
@@ -363,11 +349,9 @@ pub(crate) struct Volume {
     grid: Grid,
     bricks: Bricks,
     states: Vec<BrickState>,
-    field: Field,
-    /// The BVH over triangles that reach beyond the bricks, also those that
-    /// cross their edge: a ray that has left the bricks meets them there.
-    outside: Option<Arc<Bvh>>,
-    outside_dirty: bool,
+    /// A batch holds it too until it has copied what it reads, so that no
+    /// brick it sends finds it shared.
+    field: Arc<Field>,
     /// Every brick has been baked at least once: the shader may read the
     /// volume. A scroll keeps it, drawing the new bricks' placeholders.
     complete: bool,
@@ -444,20 +428,12 @@ impl BakedSky {
     }
 }
 
-/// What a batch has to do, taken from the dirty flags.
-pub(crate) struct Work {
-    rebuild: Vec<usize>,
-    bake: Vec<usize>,
-    outside: bool,
-}
-
 impl Volume {
     fn new(request: IndirectLightDescriptor) -> Self {
         let grid = Grid::of(&request);
         let bricks = Bricks::of(&grid);
         let states = vec![
             BrickState {
-                blas_dirty: true,
                 probes_dirty: true,
                 ..BrickState::default()
             };
@@ -468,9 +444,7 @@ impl Volume {
             grid,
             bricks,
             states,
-            field: Field::new(grid),
-            outside: None,
-            outside_dirty: true,
+            field: Arc::new(Field::new(grid)),
             complete: false,
         }
     }
@@ -484,8 +458,8 @@ impl Volume {
     }
 
     /// The volume moved to `request`: probes keep their world positions and
-    /// values, bricks their BVHs, and a probe new to the volume takes the
-    /// nearest old probe's value until its brick bakes.
+    /// values, and a probe new to the volume takes the nearest old probe's
+    /// value until its brick bakes.
     fn scrolled(&self, request: IndirectLightDescriptor) -> Self {
         let mut next = Self::new(request);
         let old = &self.grid;
@@ -493,6 +467,7 @@ impl Volume {
         let (old_k, new_k) = (old.lattice(), new.lattice());
         let delta = [0, 1, 2].map(|axis| new_k[axis] - old_k[axis]);
         let mut carried = vec![false; new.probes()];
+        let mut field = Field::new(*new);
         for (index, carried) in carried.iter_mut().enumerate() {
             let coords = new.coords(index);
             let mut old_coords = [0; 3];
@@ -503,18 +478,19 @@ impl Volume {
                 old_coords[axis] = k.clamp(0, i64::from(old.dims[axis]) - 1) as u32;
             }
             let from = old.index(old_coords);
-            next.field.sh[index] = self.field.sh[from];
+            field.sh[index] = self.field.sh[from];
             if inside {
-                next.field.raw_valid[index] = self.field.raw_valid[from];
-                next.field.filled[index] = self.field.filled[from];
-                next.field.opens[index] = self.field.opens[from];
-                next.field.exits[index] = self.field.exits[from];
-                next.field.reach[index] = self.field.reach[from];
+                field.raw_valid[index] = self.field.raw_valid[from];
+                field.filled[index] = self.field.filled[from];
+                field.opens[index] = self.field.opens[from];
+                field.exits[index] = self.field.exits[from];
+                field.reach[index] = self.field.reach[from];
                 *carried = true;
             } else {
-                next.field.filled[index] = self.field.filled[from];
+                field.filled[index] = self.field.filled[from];
             }
         }
+        next.field = Arc::new(field);
         let by_cell: HashMap<[i64; 3], &BrickState> = (0..self.bricks.len())
             .map(|index| (self.bricks.cell(index), &self.states[index]))
             .collect();
@@ -525,42 +501,25 @@ impl Volume {
                 .all(|cell| carried[new.index(cell)]);
             let state = &mut next.states[index];
             if let Some(old) = by_cell.get(&next.bricks.cell(index)) {
-                state.blas = old.blas.clone();
+                state.baked = old.baked && all_carried;
                 // What the batch that stops here had not finished is still
                 // to do.
-                state.blas_dirty = old.blas_dirty || old.rebuilding;
-                state.baked = old.baked && all_carried;
                 state.probes_dirty = !state.baked || old.probes_dirty || old.in_flight;
             }
         }
-        next.outside = self.outside.clone();
-        next.outside_dirty = true;
         next.complete = self.complete;
         next
     }
 
-    /// A change within `min..=max`: the bricks it touches rebuild their
-    /// BVHs, those plus one around rebake, and the outside rebuilds when
-    /// the box reaches past the bricks.
+    /// A change within `min..=max`: the bricks it touches and those one
+    /// around rebake. Returns whether there are any.
     fn mark_bounds(&mut self, min: Vec3, max: Vec3) -> bool {
-        let mut marked = false;
-        for brick in self.bricks.touching(min, max) {
-            self.states[brick].blas_dirty = true;
-            marked = true;
+        let around = Vec3::splat(BRICK);
+        let bricks = self.bricks.touching(min - around, max + around);
+        for brick in &bricks {
+            self.states[*brick].probes_dirty = true;
         }
-        for brick in self
-            .bricks
-            .touching(min - Vec3::splat(BRICK), max + Vec3::splat(BRICK))
-        {
-            self.states[brick].probes_dirty = true;
-            marked = true;
-        }
-        let (lo, hi) = self.bricks.world_bounds();
-        if min.cmplt(lo).any() || max.cmpgt(hi).any() {
-            self.outside_dirty = true;
-            marked = true;
-        }
-        marked
+        !bricks.is_empty()
     }
 
     /// The bricks a light row reaches: those within its range and one
@@ -583,7 +542,7 @@ impl Volume {
         }
     }
 
-    /// Every brick rebakes, from the trees there are.
+    /// Every brick rebakes.
     fn mark_probes(&mut self) {
         for state in &mut self.states {
             state.probes_dirty = true;
@@ -602,24 +561,16 @@ impl Volume {
             .count() as u32
     }
 
-    /// Take what is dirty, clearing the flags; `None` when nothing is.
-    fn take_work(&mut self) -> Option<Work> {
-        let mut work = Work {
-            rebuild: Vec::new(),
-            bake: Vec::new(),
-            outside: std::mem::take(&mut self.outside_dirty),
-        };
+    /// Take the bricks to bake, clearing their flags; `None` without any.
+    fn take_work(&mut self) -> Option<Vec<usize>> {
+        let mut bake = Vec::new();
         for (index, state) in self.states.iter_mut().enumerate() {
-            if std::mem::take(&mut state.blas_dirty) {
-                state.rebuilding = true;
-                work.rebuild.push(index);
-            }
             if std::mem::take(&mut state.probes_dirty) {
                 state.in_flight = true;
-                work.bake.push(index);
+                bake.push(index);
             }
         }
-        (!work.rebuild.is_empty() || !work.bake.is_empty() || work.outside).then_some(work)
+        (!bake.is_empty()).then_some(bake)
     }
 }
 
@@ -659,184 +610,167 @@ impl Schedule {
     }
 }
 
-/// A part's triangles as a batch reads them: its mesh, where it is, and
-/// its surface. The worker places them, so the render thread only names
-/// the parts.
+/// A mesh's range of triangles, by the geometry itself: a mesh defined again
+/// is another, and a geometry's place in memory is not taken while this
+/// names it.
+#[derive(Clone)]
+struct MeshRange {
+    geometry: Weak<CpuGeometry>,
+    /// The pose it is drawn in, as a mesh of its own.
+    pose: Option<Weak<SkinnedPose>>,
+    first: u32,
+    end: u32,
+}
+
+impl MeshRange {
+    fn id(&self) -> (*const CpuGeometry, Option<*const SkinnedPose>, u32, u32) {
+        let pose = self.pose.as_ref().map(Weak::as_ptr);
+        (self.geometry.as_ptr(), pose, self.first, self.end)
+    }
+}
+
+impl PartialEq for MeshRange {
+    fn eq(&self, other: &Self) -> bool {
+        self.id() == other.id()
+    }
+}
+
+impl Eq for MeshRange {}
+
+impl Hash for MeshRange {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id().hash(state);
+    }
+}
+
+/// Every part as the last batch read it; `None` where none counts. The render
+/// thread brings the parts written since up to date, and copies the list
+/// only if a batch still reads it.
+type Sources = Arc<Vec<Option<Source>>>;
+
+/// A part as a batch reads it: its mesh, where it is, and its surface.
 #[derive(Clone)]
 pub(crate) struct Source {
     cpu: Arc<CpuGeometry>,
-    first: usize,
-    end: usize,
-    model: Mat4,
-    mirrored: bool,
-    albedo: Vec3,
-    emission: Vec3,
-    two_sided: bool,
-    /// Its world bounds; empty when not known, which no box leaves out.
-    bounds: Aabb,
+    /// What a skinned mesh's positions come from in place of its own.
+    pose: Option<Arc<SkinnedPose>>,
+    first: u32,
+    end: u32,
+    placed: Placed,
 }
 
 impl Source {
-    /// Whether any of its triangles may overlap `min..=max`.
-    fn touches(&self, min: Vec3, max: Vec3) -> bool {
-        self.bounds.is_empty()
-            || (self.bounds.min.cmple(max).all() && self.bounds.max.cmpge(min).all())
-    }
-
-    /// Whether every triangle lies within `min..=max`.
-    fn within(&self, min: Vec3, max: Vec3) -> bool {
-        !self.bounds.is_empty()
-            && self.bounds.min.cmpge(min).all()
-            && self.bounds.max.cmple(max).all()
-    }
-
-    /// Its triangles in world space that `keep` admits.
-    fn triangles(&self, keep: impl Fn(&Triangle) -> bool, out: &mut Vec<Triangle>) {
-        for corner in self.cpu.indices[self.first..self.end].as_chunks::<3>().0 {
-            let [a, b, c] = [0, 1, 2].map(|k| {
-                self.model
-                    .transform_point3(self.cpu.positions[corner[k] as usize])
-            });
-            // Mirrored parts wind the other way.
-            let (b, c) = if self.mirrored { (c, b) } else { (b, c) };
-            let e1 = b - a;
-            let e2 = c - a;
-            let normal = e1.cross(e2);
-            if normal.length_squared() <= 0.0 {
-                continue;
-            }
-            let triangle = Triangle {
-                v0: a,
-                e1,
-                e2,
-                normal: normal.normalize(),
-                albedo: self.albedo,
-                emission: self.emission,
-                two_sided: self.two_sided,
-            };
-            if keep(&triangle) {
-                out.push(triangle);
-            }
+    fn range(&self) -> MeshRange {
+        MeshRange {
+            geometry: Arc::downgrade(&self.cpu),
+            pose: self.pose.as_ref().map(Arc::downgrade),
+            first: self.first,
+            end: self.end,
         }
+    }
+
+    /// Its triangles' corners, in its mesh's space.
+    fn corners(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
+        let positions = match &self.pose {
+            Some(pose) => Cow::Owned(pose.positions()),
+            None => Cow::Borrowed(&self.cpu.positions[..]),
+        };
+        let indices = &self.cpu.indices[self.first as usize..self.end as usize];
+        (indices.as_chunks::<3>().0.iter())
+            .map(move |corners| corners.map(|index| positions[index as usize]))
     }
 }
 
 /// Everything a batch of bricks needs, collected on the render thread.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Batch {
     /// The renderer's scene generation the batch reads.
     generation: u64,
     grid: Grid,
     bricks: Bricks,
     bounces: u32,
-    /// Bricks whose BVH to rebuild from their cells' triangles.
-    rebuild: Vec<usize>,
-    /// Every brick's current BVH.
-    blas: Vec<Option<Arc<Bvh>>>,
-    outside: Option<Arc<Bvh>>,
-    /// The outside rebuilds from the triangles that reach beyond the bricks.
-    outside_rebuild: bool,
-    /// The parts whose triangles the rebuilds may take.
-    sources: Vec<Source>,
+    /// The parts there are, inside the volume and beyond it, by their ids.
+    sources: Sources,
     /// Bricks to bake.
     bake: Vec<usize>,
     /// The world's light rows (`frame.rs` `light_row`).
     rows: Vec<f32>,
     sky: Sky,
     /// The volume's probes as the batch starts: what bounces read beyond
-    /// the brick being baked.
+    /// the brick being baked. The baking thread makes itself a copy before it
+    /// sends a brick.
     snapshot: Arc<Field>,
     collect_ms: f64,
 }
 
+impl Batch {
+    fn bake_bricks(&self, scene: &Scene, bricks: &[usize]) -> Vec<BrickBaked> {
+        bake_bricks(
+            scene,
+            &self.grid,
+            bricks.iter().map(|brick| self.bricks.ranges[*brick]),
+            self.bounces,
+            &self.rows,
+            &self.sky,
+            &self.snapshot,
+        )
+    }
+}
+
 /// What a batch sends back, brick by brick.
 enum BrickResult {
-    Blas {
-        brick: usize,
-        blas: Option<Arc<Bvh>>,
-    },
-    Outside {
-        blas: Option<Arc<Bvh>>,
-    },
     Baked {
         brick: usize,
         baked: BrickBaked,
     },
     Done {
         ms: f64,
-        /// Triangles in the batch's BVHs.
+        /// Triangles of the parts the batch traced.
         triangles: u32,
     },
 }
 
-/// Run a batch: rebuild the BVHs, then bake its bricks one after another.
-/// `emit` answers whether the batch is still wanted; once it is not, the
-/// batch stops at the next brick.
-fn run_batch(batch: Batch, emit: &mut dyn FnMut(BrickResult) -> bool) {
+/// Run a batch: build the trees of the meshes `trees` does not have, then
+/// bake its bricks a few at a time. `emit` answers whether the batch is
+/// still wanted; once it is not, the batch stops after the bricks it is at.
+fn run_batch(mut batch: Batch, trees: &Trees, emit: &mut dyn FnMut(BrickResult) -> bool) {
     let started = Instant::now();
-    let mut blas = batch.blas;
-    let mut rebuilt: Vec<(usize, Option<Arc<Bvh>>)> =
-        batch.rebuild.iter().map(|brick| (*brick, None)).collect();
-    parallel(&mut rebuilt, |(brick, built)| {
-        let (min, max) = batch.bricks.cell_box(*brick);
-        let mut triangles = Vec::new();
-        for source in batch
-            .sources
-            .iter()
-            .filter(|source| source.touches(min, max))
-        {
-            source.triangles(|t| t.touches(min, max), &mut triangles);
-        }
-        *built = (!triangles.is_empty()).then(|| Arc::new(Bvh::build(triangles)));
-    });
-    for (brick, built) in rebuilt {
-        blas[brick] = built.clone();
-        if !emit(BrickResult::Blas { brick, blas: built }) {
-            return;
-        }
-    }
-    let mut outside = batch.outside;
-    if batch.outside_rebuild {
-        let (min, max) = batch.bricks.world_bounds();
-        let mut triangles = Vec::new();
-        for source in batch
-            .sources
-            .iter()
-            .filter(|source| !source.within(min, max))
-        {
-            source.triangles(|t| !t.within(min, max), &mut triangles);
-        }
-        outside = (!triangles.is_empty()).then(|| Arc::new(Bvh::build(triangles)));
-        if !emit(BrickResult::Outside {
-            blas: outside.clone(),
-        }) {
-            return;
-        }
-    }
-    let scene = Scene {
-        bricks: batch.bricks,
-        blas,
-        outside,
+    batch.snapshot = if batch.bounces > 1 {
+        Arc::new(Field::clone(&batch.snapshot))
+    } else {
+        Arc::new(Field::new(batch.grid))
     };
-    for brick in batch.bake {
-        let baked = bake_brick(
-            &scene,
-            &batch.grid,
-            scene.bricks.ranges[brick],
-            batch.bounces,
-            &batch.rows,
-            &batch.sky,
-            &batch.snapshot,
-        );
-        if !emit(BrickResult::Baked { brick, baked }) {
-            return;
+    let scene = {
+        let mut trees = trees.lock().unwrap_or_else(PoisonError::into_inner);
+        let missing = trees.keep(batch.sources.iter().flatten(), Source::range);
+        trees.build(missing, |source| MeshTree::over(source.corners()));
+        let scene = Scene::new((batch.sources.iter().flatten()).filter_map(|source| {
+            let tree = trees.get(&source.range())?;
+            Some((tree, source.placed))
+        }));
+        // The next batch finds another pose.
+        trees.forget(|range| range.pose.is_some());
+        scene
+    };
+    for bricks in batch.bake.chunks(TOGETHER) {
+        for (brick, baked) in bricks.iter().zip(batch.bake_bricks(&scene, bricks)) {
+            if !emit(BrickResult::Baked {
+                brick: *brick,
+                baked,
+            }) {
+                return;
+            }
         }
     }
-    let blas = scene.blas.iter().chain([&scene.outside]).flatten();
-    emit(BrickResult::Done {
-        ms: batch.collect_ms + ms(started),
-        triangles: blas.map(|blas| blas.len()).sum::<usize>() as u32,
-    });
+    let ms = batch.collect_ms + ms(started);
+    let triangles = scene.triangles() as u32;
+    // The parts are the render thread's alone again when it hears of it.
+    drop(batch);
+    emit(BrickResult::Done { ms, triangles });
 }
+
+/// The meshes' trees, which the batches' threads keep from one to the next.
+type Trees = Mutex<MeshTrees<MeshRange>>;
 
 /// Where a batch is being baked; dropping it stops the batch.
 enum Job {
@@ -860,6 +794,8 @@ pub(crate) struct ProbeVolume {
     baked_generation: u64,
     /// The batch being baked.
     job: Option<Job>,
+    trees: Arc<Trees>,
+    sources: Sources,
     /// The host's worker that bakes, from the first bake in it on.
     away: Option<Away>,
     /// Bricks the running batch has baked so far.
@@ -901,6 +837,8 @@ impl ProbeVolume {
             schedule: Schedule::default(),
             baked_generation: 0,
             job: None,
+            trees: Arc::default(),
+            sources: Arc::default(),
             away: None,
             batch_bricks: 0,
             light_rows: HashMap::new(),
@@ -1119,11 +1057,12 @@ impl ProbeVolume {
             return;
         }
         let (sender, receiver) = mpsc::channel();
+        let trees = self.trees.clone();
         self.job = Some(Job::Thread(receiver));
         let spawned = std::thread::Builder::new()
             .name("rusty-probe-bake".to_owned())
             .spawn(move || {
-                run_batch(batch, &mut |result| sender.send(result).is_ok());
+                run_batch(batch, &trees, &mut |result| sender.send(result).is_ok());
             });
         if spawned.is_err() {
             // The batch is dropped: the volume stays as it was.
@@ -1170,7 +1109,7 @@ impl ProbeVolume {
         self.job = None;
         self.batch_bricks = 0;
         let mut results = Vec::new();
-        run_batch(batch, &mut |result| {
+        run_batch(batch, &self.trees, &mut |result| {
             results.push(result);
             true
         });
@@ -1184,27 +1123,22 @@ impl ProbeVolume {
             return;
         };
         match result {
-            BrickResult::Blas { brick, blas } => {
-                let state = &mut volume.states[brick];
-                state.blas = blas;
-                state.rebuilding = false;
-            }
-            BrickResult::Outside { blas } => volume.outside = blas,
             BrickResult::Baked { brick, baked } => {
+                let field = Arc::make_mut(&mut volume.field);
                 let range = volume.bricks.ranges[brick];
                 for (local, cell) in cells_in(range).into_iter().enumerate() {
                     let index = volume.grid.index(cell);
-                    volume.field.sh[index] = baked.sh[local];
-                    volume.field.raw_valid[index] = baked.raw_valid[local];
-                    volume.field.filled[index] = baked.raw_valid[local];
-                    volume.field.opens[index] = baked.opens[local];
-                    volume.field.exits[index] = baked.exits[local];
-                    volume.field.reach[index] = baked.reach[local];
+                    field.sh[index] = baked.sh[local];
+                    field.raw_valid[index] = baked.raw_valid[local];
+                    field.filled[index] = baked.raw_valid[local];
+                    field.opens[index] = baked.opens[local];
+                    field.exits[index] = baked.exits[local];
+                    field.reach[index] = baked.reach[local];
                 }
                 let dims = volume.grid.dims;
                 let lo = [0, 1, 2].map(|axis| range[axis][0].saturating_sub(1));
                 let hi = [0, 1, 2].map(|axis| (range[axis][1] + 1).min(dims[axis] - 1));
-                dilate_region(&mut volume.field, lo, hi);
+                dilate_region(field, lo, hi);
                 let state = &mut volume.states[brick];
                 state.baked = true;
                 state.in_flight = false;
@@ -1277,6 +1211,8 @@ impl ProbeVolume {
         self.schedule.dirty = None;
         self.job = None;
         self.away = None;
+        self.trees = Arc::default();
+        self.sources = Arc::default();
         let had = self.volume.take().is_some();
         let rebind = self.ensure_texture(gpu, [1, 1, 1]);
         self.light_rows.clear();
@@ -1433,19 +1369,8 @@ impl Renderer {
     fn probe_batch_under(&mut self, sky_light: Option<(f32, [[f32; 4]; 9])>) -> Option<Batch> {
         let descriptor = self.tables.indirect_light?;
         let started = Instant::now();
-        let work = self.probes.volume.as_mut()?.take_work()?;
-        let volume = self.probes.volume.as_ref()?;
-        let (grid, bricks) = (volume.grid, volume.bricks.clone());
-        let boxes: Vec<_> = work
-            .rebuild
-            .iter()
-            .map(|brick| bricks.cell_box(*brick))
-            .collect();
-        let (lo, hi) = bricks.world_bounds();
-        let sources = self.probe_sources(|source| {
-            boxes.iter().any(|(min, max)| source.touches(*min, *max))
-                || (work.outside && !source.within(lo, hi))
-        });
+        let bake = self.probes.volume.as_mut()?.take_work()?;
+        let sources = self.probe_sources();
         let mut lights: Vec<_> = self
             .tables
             .lights
@@ -1454,7 +1379,7 @@ impl Renderer {
             .collect();
         lights.sort_by_key(|(handle, _)| *handle);
         // What this batch reads is not a change for the next frame.
-        let lights = self.probes.bakes_from(lights, &work.bake);
+        let lights = self.probes.bakes_from(lights, &bake);
         let mut rows = self.world_rig_rows();
         self.probes.rig_rows = rows.clone();
         rows.extend(lights.iter().flat_map(|(_, row)| row));
@@ -1499,56 +1424,49 @@ impl Renderer {
         let volume = self.probes.volume.as_ref()?;
         Some(Batch {
             generation: self.scene_generation,
-            grid,
-            bricks,
+            grid: volume.grid,
+            bricks: volume.bricks.clone(),
             bounces: descriptor.bounces.max(1),
-            rebuild: work.rebuild,
-            blas: volume
-                .states
-                .iter()
-                .map(|state| state.blas.clone())
-                .collect(),
-            outside: volume.outside.clone(),
-            outside_rebuild: work.outside,
             sources,
-            bake: work.bake,
+            bake,
             rows,
             sky,
-            snapshot: Arc::new(volume.field.clone()),
+            snapshot: volume.field.clone(),
             collect_ms: ms(started),
         })
     }
 
-    /// What the bake reads of every part `keep` admits.
-    fn probe_sources(&self, keep: impl Fn(&Source) -> bool) -> Vec<Source> {
-        let parts = &self.tables.parts;
-        let mut sources = Vec::new();
-        for id in 0..parts.meta.len() {
-            let Some(read) = parts.reading(id as PartId) else {
-                continue;
-            };
-            let first = read.first as usize;
-            let source = Source {
-                first,
-                end: (first + read.count as usize).min(read.geometry.indices.len()),
-                cpu: read.geometry,
+    /// What the bake reads of every part: of those written since the last
+    /// batch, anew.
+    fn probe_sources(&mut self) -> Sources {
+        let written = std::mem::take(&mut self.tables.parts.written);
+        let mut sources = std::mem::take(&mut self.probes.sources);
+        let list = Arc::make_mut(&mut sources);
+        list.resize(self.tables.parts.meta.len(), None);
+        for id in written {
+            list[id as usize] = self.probe_source(id);
+        }
+        self.probes.sources = sources.clone();
+        sources
+    }
+
+    fn probe_source(&self, id: PartId) -> Option<Source> {
+        let read = self.tables.parts.reading(id)?;
+        let part = self.tables.parts.meta[id as usize].as_ref()?;
+        // A mesh skinned on the CPU has new geometry in every pose.
+        let cpu = (self.mesh(&part.mesh)).map_or(read.geometry, |mesh| mesh.cpu.clone());
+        Some(Source {
+            first: read.first,
+            end: (read.first + read.count).min(cpu.indices.len() as u32),
+            cpu,
+            pose: self.skinned_pose(&part.mesh).map(Arc::new),
+            placed: Placed {
                 model: read.model,
-                mirrored: read.mirrored,
                 albedo: read.albedo,
                 emission: read.emission,
                 two_sided: read.two_sided,
-                bounds: read.bounds,
-            };
-            if keep(&source) {
-                // A skinned mesh is posed on the CPU here.
-                let cpu = parts.meta[id]
-                    .as_ref()
-                    .and_then(|part| self.posed_geometry(&part.mesh))
-                    .unwrap_or(source.cpu.clone());
-                sources.push(Source { cpu, ..source });
-            }
-        }
-        sources
+            },
+        })
     }
 
     /// Mark the bricks of every part that changed, since the last frame, in
@@ -1626,7 +1544,8 @@ mod tests {
         let mut seen = vec![0; grid.probes()];
         for brick in 0..bricks.len() {
             for cell in cells_in(bricks.ranges[brick]) {
-                let (min, max) = bricks.cell_box(brick);
+                let min = bricks.cell(brick).map(|cell| cell as f32 * BRICK);
+                let (min, max) = (Vec3::from(min), Vec3::from(min) + BRICK);
                 let p = grid.position(cell);
                 assert!(
                     p.cmpge(min).all() && p.cmplt(max).all(),
@@ -1654,13 +1573,13 @@ mod tests {
         assert!(volume.take_work().is_some());
         assert!(volume.take_work().is_none());
         assert!(volume.mark_bounds(Vec3::new(19.0, 1.0, 19.0), Vec3::new(21.0, 3.0, 21.0)));
-        let work = volume.take_work().expect("marked");
-        assert_eq!(work.rebuild.len(), 1);
-        assert_eq!(work.bake.len(), 8);
-        assert!(!work.outside);
-        // A box reaching past the bricks rebuilds the outside too.
-        assert!(volume.mark_bounds(Vec3::new(30.0, 0.0, 0.0), Vec3::new(40.0, 1.0, 1.0)));
-        assert!(volume.take_work().expect("marked").outside);
+        assert_eq!(volume.take_work().expect("marked").len(), 8);
+        // One beyond the bricks marks those within a brick of it, and one
+        // further out none.
+        assert!(volume.mark_bounds(Vec3::new(40.0, 0.0, 1.0), Vec3::new(41.0, 1.0, 2.0)));
+        assert_eq!(volume.take_work().expect("marked").len(), 2 * 3);
+        assert!(!volume.mark_bounds(Vec3::new(49.0, 0.0, 1.0), Vec3::new(50.0, 1.0, 2.0)));
+        assert!(volume.take_work().is_none());
         // A ranged point light marks the bricks within its range plus one.
         let mut row = [0.0_f32; LIGHT_ROW];
         row[3] = 3.0;
@@ -1669,31 +1588,29 @@ mod tests {
         row[6] = -20.0;
         row[7] = 6.0;
         volume.mark_light(&row);
-        let work = volume.take_work().expect("marked");
-        assert_eq!(work.bake.len(), 3 * 2 * 3);
+        assert_eq!(volume.take_work().expect("marked").len(), 3 * 2 * 3);
         // An ambient row marks every brick.
         volume.mark_light(&[0.0; LIGHT_ROW]);
-        assert_eq!(volume.take_work().expect("marked").bake.len(), 32);
+        assert_eq!(volume.take_work().expect("marked").len(), 32);
     }
 
     #[test]
     fn a_moved_volume_keeps_its_probes_and_bakes_only_the_new_bricks() {
         let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [24.0, 4.0, 24.0], 2.0));
         volume.take_work();
-        for (index, sh) in volume.field.sh.iter_mut().enumerate() {
+        let field = Arc::make_mut(&mut volume.field);
+        for (index, sh) in field.sh.iter_mut().enumerate() {
             *sh = [Vec3::splat(index as f32); 4];
         }
-        volume.field.raw_valid.fill(true);
-        volume.field.filled.fill(true);
+        field.raw_valid.fill(true);
+        field.filled.fill(true);
         // Walls the bake found within a spacing of each probe.
-        for (index, reach) in volume.field.reach.iter_mut().enumerate() {
+        for (index, reach) in field.reach.iter_mut().enumerate() {
             *reach = [0.25, 0.5, 0.75].map(|fraction| fraction + (index % 3) as f32 * 0.05);
         }
         for state in &mut volume.states {
             state.baked = true;
             state.in_flight = false;
-            state.rebuilding = false;
-            state.blas = Some(Arc::new(Bvh::build(Vec::new())));
         }
         volume.complete = true;
         let moved = volume.scrolled(descriptor([16.0, 2.0, 0.0], [24.0, 4.0, 24.0], 2.0));
@@ -1721,38 +1638,33 @@ mod tests {
             volume.field.sh[volume.grid.index([23, 1, 5])]
         );
         assert!(moved.field.filled[new] && !moved.field.raw_valid[new]);
-        // The new column of cells bakes and builds its BVHs; the column the
-        // old volume only partly covered bakes again (its new probes hold
-        // placeholders) with the BVHs it kept.
-        let work = moved.clone_for_test().take_work().expect("new bricks");
-        assert_eq!(work.bake.len(), 2 * (2 * 4));
-        assert_eq!(work.rebuild.len(), 2 * 4);
-        assert!(work.outside);
-        // The move stopped a batch that was rebuilding a kept cell and
-        // baking it: both are still to do.
+        // The new column of cells bakes, and the column the old volume only
+        // partly covered bakes again (its new probes hold placeholders).
+        let mut moved = moved;
+        let bake = moved.take_work().expect("new bricks");
+        assert_eq!(bake.len(), 2 * (2 * 4));
+        // The move stopped a batch that was baking a kept cell, which is
+        // still to do.
         let kept = volume
             .bricks
             .touching(Vec3::new(1.0, 1.0, 1.0), Vec3::new(2.0, 2.0, 2.0))[0];
-        volume.states[kept].rebuilding = true;
         volume.states[kept].in_flight = true;
-        let work = volume
+        let bake = volume
             .scrolled(descriptor([16.0, 2.0, 0.0], [24.0, 4.0, 24.0], 2.0))
             .take_work()
             .expect("new bricks and the kept one");
-        assert_eq!(work.bake.len(), 2 * (2 * 4) + 1);
-        assert_eq!(work.rebuild.len(), 2 * 4 + 1);
+        assert_eq!(bake.len(), 2 * (2 * 4) + 1);
     }
 
     #[test]
-    fn the_light_of_the_sky_rebakes_every_brick_and_no_tree() {
+    fn the_light_of_the_sky_rebakes_every_brick() {
         let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [24.0, 4.0, 24.0], 2.0));
         while volume.take_work().is_some() {}
         assert!(!volume.all_dirty());
         volume.mark_probes();
         assert!(volume.all_dirty());
-        let work = volume.take_work().expect("the bricks bake");
-        assert!(work.rebuild.is_empty() && !work.outside);
-        assert_eq!(work.bake.len(), volume.bricks.len());
+        let bake = volume.take_work().expect("the bricks bake");
+        assert_eq!(bake.len(), volume.bricks.len());
     }
 
     #[test]
@@ -1784,20 +1696,5 @@ mod tests {
             assert!(!schedule.due(now), "{:?}", now - start);
         }
         assert!(schedule.due(start + MAX_WAIT));
-    }
-
-    impl Volume {
-        fn clone_for_test(&self) -> Self {
-            Self {
-                request: self.request,
-                grid: self.grid,
-                bricks: self.bricks.clone(),
-                states: self.states.clone(),
-                field: self.field.clone(),
-                outside: self.outside.clone(),
-                outside_dirty: self.outside_dirty,
-                complete: self.complete,
-            }
-        }
     }
 }

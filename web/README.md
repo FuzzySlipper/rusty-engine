@@ -388,9 +388,10 @@ What a browser changes is in a few places of that crate:
 - **The indirect light volume bakes in a worker of its own**
   (`renderer/src/bake.js`), which the renderer starts with a volume's first
   bake. It runs a second instance of the renderer module, without a device.
-  The renderer hands it the triangles of the bricks that changed, the lights
-  and the probes, 2 ms or a little more of a frame at a time; the worker
-  bakes as the desktop's threads do, on one core, and sends each brick back.
+  The renderer hands it each mesh once, and with each batch where the parts
+  are, the lights and the probes, 2 ms or a little more of a frame at a time;
+  the worker bakes as the desktop's threads do, on one core, and sends each
+  brick back. It keeps a tree of each mesh that the last batch had parts of.
   The volume comes out as on desktop. Under a sky light its first bake, and
   every later one, starts a few frames after it is due: the sky's 144 bytes
   of irradiance are read back first, without waiting on them. Until

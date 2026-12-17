@@ -158,7 +158,8 @@ pub(super) struct BrickBaked {
     pub opens: Vec<Vec3>,
     pub exits: Vec<Vec3>,
     pub reach: Vec<[f32; 3]>,
-    /// Wall milliseconds of this brick's bake.
+    /// Wall milliseconds: its share, by its probes, of the bricks baked
+    /// together with it.
     pub ms: f64,
 }
 
@@ -182,23 +183,31 @@ fn local_index(range: [[u32; 2]; 3], [x, y, z]: [u32; 3]) -> Option<usize> {
     })
 }
 
-/// Bake one brick: trace every probe in `range`, relax the bounces against
-/// the brick's own first pass and the rest of the volume's current probes.
-pub(super) fn bake_brick(
+/// A brick being baked: its probes, and the rays each has traced.
+struct Baking {
+    range: [[u32; 2]; 3],
+    cells: Vec<[u32; 3]>,
+    records: Vec<RayRecord>,
+    baked: BrickBaked,
+}
+
+/// Bake the bricks of these `ranges`: trace every probe in them, relax the
+/// bounces of each against its own first pass and the rest of the volume's
+/// current probes. Several at once share the threads, which start once for
+/// each pass.
+pub(super) fn bake_bricks(
     scene: &Scene,
     grid: &Grid,
-    range: [[u32; 2]; 3],
+    ranges: impl Iterator<Item = [[u32; 2]; 3]>,
     bounces: u32,
     rows: &[f32],
     sky: &Sky,
     snapshot: &Field,
-) -> BrickBaked {
+) -> Vec<BrickBaked> {
     let started = Instant::now();
     let horizon = scene.horizon();
     let directions = fibonacci(RAYS);
     let pi = std::f32::consts::PI;
-    let cells = cells_in(range);
-    let probes = cells.len();
     let miss = RayRecord {
         fixed: Vec3::ZERO,
         position: Vec3::ZERO,
@@ -206,39 +215,62 @@ pub(super) fn bake_brick(
         reflectance: Vec3::ZERO,
         kind: RayKind::Miss,
     };
-    let mut records = vec![miss; probes * RAYS as usize];
-    let mut sh = vec![[Vec3::ZERO; 4]; probes];
-    let mut raw_valid = vec![true; probes];
-    let mut opens = vec![Vec3::ZERO; probes];
-    let mut exits = vec![Vec3::ZERO; probes];
-    let mut reach = vec![[1.0_f32; 3]; probes];
-    for pass in 0..bounces.max(1) {
-        let (previous_sh, previous_valid) = (sh.clone(), raw_valid.clone());
-        let lookup = |index: usize| -> Option<Sh> {
-            match local_index(range, grid.coords(index)) {
-                Some(local) => previous_valid[local].then(|| previous_sh[local]),
-                None => snapshot.filled[index].then(|| snapshot.sh[index]),
+    let mut bricks: Vec<Baking> = ranges
+        .map(|range| {
+            let cells = cells_in(range);
+            let probes = cells.len();
+            Baking {
+                range,
+                cells,
+                records: vec![miss; probes * RAYS as usize],
+                baked: BrickBaked {
+                    sh: vec![[Vec3::ZERO; 4]; probes],
+                    raw_valid: vec![true; probes],
+                    opens: vec![Vec3::ZERO; probes],
+                    exits: vec![Vec3::ZERO; probes],
+                    reach: vec![[1.0; 3]; probes],
+                    ms: 0.0,
+                },
             }
-        };
-        let mut items: Vec<_> = records
-            .chunks_mut(RAYS as usize)
-            .zip(&mut sh)
-            .zip(&mut raw_valid)
-            .zip(&mut opens)
-            .zip(&mut exits)
-            .zip(&mut reach)
-            .zip(&cells)
+        })
+        .collect();
+    for pass in 0..bounces.max(1) {
+        let previous: Vec<_> = (bricks.iter())
+            .map(|brick| {
+                let baked = &brick.baked;
+                (brick.range, baked.sh.clone(), baked.raw_valid.clone())
+            })
+            .collect();
+        let mut items: Vec<_> = (bricks.iter_mut().zip(&previous))
+            .flat_map(|(brick, previous)| {
+                let baked = &mut brick.baked;
+                (brick.records.chunks_mut(RAYS as usize))
+                    .zip(&mut baked.sh)
+                    .zip(&mut baked.raw_valid)
+                    .zip(&mut baked.opens)
+                    .zip(&mut baked.exits)
+                    .zip(&mut baked.reach)
+                    .zip(&brick.cells)
+                    .map(move |probe| (probe, previous))
+            })
             .collect();
         parallel(
             &mut items,
-            |((((((records, sh), valid), open), exit), reach), cell)| {
+            |(((((((records, sh), valid), open), exit), reach), cell), previous)| {
+                let (range, previous_sh, previous_valid) = previous;
+                let lookup = |index: usize| -> Option<Sh> {
+                    match local_index(*range, grid.coords(index)) {
+                        Some(local) => previous_valid[local].then(|| previous_sh[local]),
+                        None => snapshot.filled[index].then(|| snapshot.sh[index]),
+                    }
+                };
                 let origin = grid.position(**cell);
                 if pass == 0 {
                     // Walls within a spacing along each axis, either face.
                     for (axis, direction) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
                         reach[axis] = scene
                             .trace(origin, direction, grid.spacing, false)
-                            .map_or(1.0, |(distance, _)| distance / grid.spacing);
+                            .map_or(1.0, |hit| hit.distance / grid.spacing);
                     }
                     let mut backs = 0;
                     let mut open_sum = Vec3::ZERO;
@@ -252,7 +284,8 @@ pub(super) fn bake_brick(
                                     ..miss
                                 }
                             }
-                            Some((distance, t)) => {
+                            Some(t) => {
+                                let distance = t.distance;
                                 let facing = direction.dot(t.normal) < 0.0;
                                 if !facing && !t.two_sided {
                                     backs += 1;
@@ -305,14 +338,14 @@ pub(super) fn bake_brick(
             },
         );
     }
-    BrickBaked {
-        sh,
-        raw_valid,
-        opens,
-        exits,
-        reach,
-        ms: ms(started),
-    }
+    let probes: usize = bricks.iter().map(|brick| brick.cells.len()).sum();
+    let each = ms(started) / probes.max(1) as f64;
+    (bricks.into_iter())
+        .map(|brick| BrickBaked {
+            ms: each * brick.cells.len() as f64,
+            ..brick.baked
+        })
+        .collect()
 }
 
 /// Fill the probes of `lo..=hi` that sit inside geometry from their
@@ -498,30 +531,27 @@ fn luminance_of(colour: Vec3) -> f32 {
     colour.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
-/// Run `work` over every item on the worker threads, a few at a time.
+/// Run `work` over every item on the worker threads. Each takes the next
+/// item as it ends one, so that none waits long for the last: a probe is
+/// about 0.1 ms of work, and the bricks of a volume are hundreds of ends.
 pub(super) fn parallel<T: Send>(items: &mut [T], work: impl Fn(&mut T) + Sync) {
-    const BATCH: usize = 8;
     let available = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
     // Leave cores to the product and the render thread.
-    let threads = (available / 2)
-        .max(1)
-        .min(items.len().div_ceil(BATCH).max(1));
-    let batches = std::sync::Mutex::new(items.chunks_mut(BATCH).collect::<Vec<_>>());
-    let take = || loop {
-        let Some(batch) = batches.lock().expect("batches").pop() else {
-            break;
-        };
-        for item in batch {
-            work(item);
-        }
-    };
-    if threads == 1 {
+    let threads = (available / 2).max(1).min(items.len());
+    if threads <= 1 {
         // This thread can do it, and may be the only one there is.
-        take();
+        items.iter_mut().for_each(work);
         return;
     }
+    let items = std::sync::Mutex::new(items.iter_mut());
+    let take = || loop {
+        let Some(item) = items.lock().expect("items").next() else {
+            break;
+        };
+        work(item);
+    };
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(take);

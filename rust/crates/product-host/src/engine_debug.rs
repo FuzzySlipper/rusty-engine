@@ -284,7 +284,7 @@ pub struct ProductHostIndirectLightStatistics {
     pub probes: u32,
     /// Probes inside geometry, filled from their neighbours.
     pub invalid: u32,
-    /// Triangles in the bricks' and the outside's BVHs.
+    /// Triangles of the parts the last batch traced.
     pub triangles: u32,
     /// The last batch's wall time in milliseconds, collection included.
     pub bake_ms: f64,

@@ -217,7 +217,7 @@ dims: [number, number, number], probes: number,
  */
 invalid: number, 
 /**
- * Triangles in the bricks' and the outside's BVHs.
+ * Triangles of the parts the last batch traced.
  */
 triangles: number, 
 /**

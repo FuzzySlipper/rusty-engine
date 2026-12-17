@@ -702,13 +702,12 @@ pub(crate) struct Reading {
     pub first: u32,
     pub count: u32,
     pub model: Mat4,
-    pub mirrored: bool,
     pub albedo: Vec3,
     pub emission: Vec3,
     pub two_sided: bool,
     pub bounds: Aabb,
     /// Everywhere it has been since its bricks were last marked for it: a
-    /// brick that rebuilt for something else may hold it as it was there.
+    /// brick that rebaked for something else may hold it as it was there.
     pub reach: Aabb,
 }
 
@@ -904,7 +903,7 @@ pub(crate) struct Parts {
     pub moved: HashSet<PartId>,
     /// What the indirect light's bake reads of each part besides its row.
     surfaces: Vec<Option<Surface>>,
-    /// There is an indirect light volume: the four below are kept for its
+    /// There is an indirect light volume: the six below are kept for its
     /// dirty bricks (`probes`).
     pub lighting: bool,
     /// What each part's bricks were last marked for: compared with this, not
@@ -917,6 +916,8 @@ pub(crate) struct Parts {
     /// reading does not show it.
     pub relit: HashSet<PartId>,
     pub posed: HashSet<PartId>,
+    /// Parts written since the last batch read them.
+    pub written: HashSet<PartId>,
     /// Parts made since the last frame, whose previous model is their first
     /// (`motion.rs`).
     pub created: Vec<PartId>,
@@ -977,12 +978,18 @@ impl Parts {
         self.dirty.insert(id);
         self.created.push(id);
         self.regrouped = true;
+        if self.lighting {
+            self.written.insert(id);
+        }
         id
     }
 
     pub fn remove(&mut self, id: PartId) {
         self.former.extend(self.marked[id as usize].take());
         self.surfaces[id as usize] = None;
+        if self.lighting {
+            self.written.insert(id);
+        }
         if let Some(part) = self.meta[id as usize].take() {
             self.release_key(part);
         }
@@ -1005,6 +1012,10 @@ impl Parts {
             self.marked[id] = lighting.then(|| self.reading(id as PartId)).flatten();
         }
         self.read_by_bake();
+        self.written.clear();
+        if lighting {
+            self.written.extend(0..self.meta.len() as PartId);
+        }
     }
 
     /// A batch reads every part as it is now.
@@ -1017,6 +1028,9 @@ impl Parts {
     /// What a part is made of, for the indirect light's bake.
     pub fn set_surface(&mut self, id: PartId, surface: Surface) {
         self.surfaces[id as usize] = Some(surface);
+        if self.lighting {
+            self.written.insert(id);
+        }
     }
 
     /// What the indirect light's bake reads of a part as last written:
@@ -1048,7 +1062,6 @@ impl Parts {
             first: part.first_index,
             count: part.index_count,
             model: Mat4::from_cols_slice(&row[..16]),
-            mirrored: state.mirrored,
             albedo: albedo.min(Vec3::ONE),
             emission,
             two_sided: state.class.double_sided,
@@ -1129,6 +1142,7 @@ impl Parts {
         self.dirty.insert(id);
         self.moved.insert(id);
         if self.lighting {
+            self.written.insert(id);
             let now = self.reading(id);
             let marked = &mut self.marked[id as usize];
             match (&mut *marked, &now) {
