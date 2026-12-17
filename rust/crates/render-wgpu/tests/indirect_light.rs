@@ -1149,34 +1149,49 @@ fn panel(x: f32, thick: f32) -> Vec<RenderDiff> {
     ]
 }
 
+/// The frame from `view` of the ground and `parts` under an ambient light of
+/// this level, once the volume has come to rest from `scrolled` metres away:
+/// its last brick toward +x is another one then.
+fn after_a_scroll(
+    parts: Vec<RenderDiff>,
+    scrolled: f32,
+    level: f32,
+    view: &render_host_contracts::RendererCompositionCamera,
+) -> Vec<u8> {
+    let mut harness = own_lights();
+    let descriptor = ground_with_bricks(&mut harness);
+    let at = |x: f32| RenderDiff::SetIndirectLight {
+        indirect_light: Some(IndirectLightDescriptor {
+            center: [x, 2.0, 0.0],
+            ..descriptor
+        }),
+    };
+    harness.apply(vec![at(-scrolled)]);
+    harness.apply(parts);
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    // Another light of the sky rebakes every brick of the moved volume.
+    let RenderDiff::CreateLight { handle, light, .. } = ambient(level) else {
+        unreachable!()
+    };
+    harness.apply(vec![at(0.0), RenderDiff::UpdateLight { handle, light }]);
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    harness.render(view).1
+}
+
 /// A glowing box whose side lies on the volume's own upper face, where no
 /// brick lies beyond it, lights the ground as one that stands a little inside.
 #[test]
 fn a_part_on_the_volumes_own_upper_face_lights_it() {
     let ground = |x: Option<f32>, scrolled: f32| {
-        let mut harness = own_lights();
-        let descriptor = ground_with_bricks(&mut harness);
-        // The volume's last brick there is another once it has scrolled.
-        let at = |x: f32| RenderDiff::SetIndirectLight {
-            indirect_light: Some(IndirectLightDescriptor {
-                center: [x, 2.0, 0.0],
-                ..descriptor
-            }),
-        };
-        harness.apply(vec![at(-scrolled)]);
-        if let Some(x) = x {
-            harness.apply(panel(x, 1.0));
-        }
-        harness.render(&over_the_ground());
-        bake(&mut harness);
-        // Another light of the sky rebakes every brick of the moved volume.
-        let RenderDiff::CreateLight { handle, light, .. } = ambient(0.3) else {
-            unreachable!()
-        };
-        harness.apply(vec![at(0.0), RenderDiff::UpdateLight { handle, light }]);
-        harness.render(&over_the_ground());
-        bake(&mut harness);
-        harness.render(&camera([29.0, 2.0, 6.0], -90.0, -35.0)).1
+        let parts = x.map_or_else(Vec::new, |x| panel(x, 1.0));
+        after_a_scroll(
+            parts,
+            scrolled,
+            0.3,
+            &camera([29.0, 2.0, 6.0], -90.0, -35.0),
+        )
     };
     let most = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
     let inside = ground(Some(31.99), 0.0);
@@ -1186,6 +1201,52 @@ fn a_part_on_the_volumes_own_upper_face_lights_it() {
         let on = ground(Some(32.0), scrolled);
         let off = most(&on, &inside);
         assert!(off < Some(8), "scrolled {scrolled}: {off:?}");
+    }
+}
+
+/// A box that does not glow, its side on that face, keeps the light of a lamp
+/// behind it from the ground. What is looked at is a wall's side that faces
+/// away from the lamp, which only the light off the ground reaches.
+#[test]
+fn a_part_on_the_volumes_own_upper_face_blocks_a_lamp_behind_it() {
+    let block = |handle: u64, asset: &str, min: [f32; 3], max: [f32; 3]| {
+        vec![
+            static_mesh(asset, box_mesh(min, max, |_| 0), "material/ground"),
+            instance(handle, None, asset, transform([0.0; 3], 0.0, [1.0; 3])),
+        ]
+    };
+    let wall_side = |blocker: Option<f32>, scrolled: f32| {
+        let mut parts = block(33, "mesh/wall", [19.0, 0.0, 4.2], [21.0, 3.0, 5.0]);
+        parts.push(RenderDiff::CreateLight {
+            handle: RenderHandle::new(3),
+            parent: None,
+            light: LightDescriptor::Point {
+                color: [1.0; 3],
+                intensity: 4000.0,
+                enabled: true,
+                position: [36.0, 4.0, 4.0],
+                range: Some(60.0),
+                decay: 2.0,
+                shadow_intent: LightShadowIntent::Disabled,
+                shadow: Default::default(),
+            },
+        });
+        if let Some(x) = blocker {
+            let (min, max) = ([x, 0.0, -6.0], [x + 1.0, 6.0, 14.0]);
+            parts.extend(block(32, "mesh/blocker", min, max));
+        }
+        let view = camera([20.0, 1.5, 8.0], 0.0, 0.0);
+        let frame = after_a_scroll(parts, scrolled, 0.0, &view);
+        pixel(&frame, (WIDTH / 2, HEIGHT / 2))
+    };
+    let open = wall_side(None, 0.0);
+    assert!(open.iter().all(|c| *c > 40), "{open:?}");
+    for scrolled in [0.0, 16.0, -16.0] {
+        let blocked = wall_side(Some(32.0), scrolled);
+        assert!(
+            blocked.iter().zip(&open).all(|(b, o)| b * 4 < *o),
+            "scrolled {scrolled}: {blocked:?} of {open:?}"
+        );
     }
 }
 
