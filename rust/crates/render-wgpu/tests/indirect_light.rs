@@ -157,6 +157,38 @@ fn a_closed_room_loses_the_ambient_sky_to_the_volume_a_floor_keeps_it_and_off_re
     assert!(!harness.renderer.indirect_light_readout().enabled);
 }
 
+/// The sky's light reaches the probes whether the volume bakes before the
+/// first frame, as a tool asks, or beside the frames, as a game's does.
+#[test]
+fn the_skys_light_comes_through_an_open_roof_before_the_first_frame_and_after() {
+    let floor = |bake_first: bool| {
+        let mut harness = own_lights();
+        room(&mut harness, false);
+        harness.apply(vec![
+            RenderDiff::SetBackgroundColor {
+                color: [0.5, 0.5, 0.5, 1.0],
+            },
+            RenderDiff::SetSkyLight {
+                sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+            },
+            volume(IndirectAmbient::Sky, 1),
+        ]);
+        if bake_first {
+            bake(&mut harness);
+        } else {
+            let started = std::time::Instant::now();
+            while harness.renderer.indirect_light_readout().bakes == 0 {
+                assert!(started.elapsed().as_secs() < 60, "the volume bakes");
+                harness.render(&at_the_divider());
+            }
+        }
+        pixel(&harness.render(&at_the_divider()).1, DIVIDER)
+    };
+    let (first, beside) = (floor(true), floor(false));
+    assert!(first[0] > 60, "the sky lights the room: {first:?}");
+    assert_eq!(first, beside);
+}
+
 #[test]
 fn a_wall_thinner_than_the_spacing_keeps_the_sky_beyond_it_out_of_a_closed_room() {
     // 1 m walls under probes 2 m apart that reach past them: the probes

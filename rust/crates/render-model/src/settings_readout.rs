@@ -76,10 +76,6 @@ pub struct RendererSettingsReadout {
     /// setting asks for: a software adapter samples them trilinear
     /// (`SoftwareAdapter`).
     pub anisotropic_filtering: Option<SettingRefusal>,
-    /// The sky light's irradiance read back for the indirect light volume's
-    /// bake, which no setting asks for: refused, a bake's missed rays see
-    /// no sky light.
-    pub irradiance_readback: Option<ReadbackRefusal>,
     /// The fog regions' cells read back (`render_wgpu`'s `Renderer::read_fog_field`), which
     /// no setting asks for: refused, a renderer rebuilt for a rebaseline
     /// and a snapshot start their regions at rest.

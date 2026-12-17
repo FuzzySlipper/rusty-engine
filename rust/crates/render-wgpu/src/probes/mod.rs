@@ -39,6 +39,7 @@ mod trace;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use crate::Instant;
@@ -1232,8 +1233,23 @@ impl Renderer {
     /// The next batch of probe work from the retained scene as it stands:
     /// the parts the bricks whose BVHs rebuild take their triangles from,
     /// the light rows, the sky, and the probes as they are; `None` when
-    /// nothing is dirty.
-    pub(crate) fn probe_batch(&mut self) -> Option<Batch> {
+    /// nothing is dirty. Pending while the sky's light is read back, with
+    /// nothing taken yet.
+    pub(crate) fn probe_batch(&mut self) -> Poll<Option<Batch>> {
+        let lit = self.tables.sky_light.filter(|light| light.intensity > 0.0);
+        let sky_light = match lit {
+            Some(light) => match self.sky_light.read_irradiance(&self.gpu) {
+                Poll::Ready(read) => read.map(|coefficients| (light.intensity, coefficients)),
+                Poll::Pending => return Poll::Pending,
+            },
+            None => None,
+        };
+        Poll::Ready(self.probe_batch_under(sky_light))
+    }
+
+    /// The batch under a sky light of this intensity and these irradiance
+    /// coefficients, if one is lit.
+    fn probe_batch_under(&mut self, sky_light: Option<(f32, [[f32; 4]; 9])>) -> Option<Batch> {
         let descriptor = self.tables.indirect_light?;
         let started = Instant::now();
         let work = self.probes.volume.as_mut()?.take_work()?;
@@ -1279,28 +1295,25 @@ impl Renderer {
                 _ => {}
             }
         }
-        if let Some(sky_light) = self.tables.sky_light.filter(|light| light.intensity > 0.0) {
-            if let Some(coefficients) = self.sky_light.read_irradiance(&self.gpu) {
-                // Irradiance coefficients become radiance through the band
-                // factors (π, 2π/3, π/4), scaled by the light's intensity.
-                let bands = [
-                    pi,
-                    2.0 * pi / 3.0,
-                    2.0 * pi / 3.0,
-                    2.0 * pi / 3.0,
-                    pi / 4.0,
-                    pi / 4.0,
-                    pi / 4.0,
-                    pi / 4.0,
-                    pi / 4.0,
-                ];
-                let mut harmonics = [Vec3::ZERO; 9];
-                for (index, c) in coefficients.iter().enumerate() {
-                    harmonics[index] =
-                        Vec3::new(c[0], c[1], c[2]) * (sky_light.intensity / bands[index]);
-                }
-                sky.harmonics = Some(harmonics);
+        if let Some((intensity, coefficients)) = sky_light {
+            // Irradiance coefficients become radiance through the band
+            // factors (π, 2π/3, π/4), scaled by the light's intensity.
+            let bands = [
+                pi,
+                2.0 * pi / 3.0,
+                2.0 * pi / 3.0,
+                2.0 * pi / 3.0,
+                pi / 4.0,
+                pi / 4.0,
+                pi / 4.0,
+                pi / 4.0,
+                pi / 4.0,
+            ];
+            let mut harmonics = [Vec3::ZERO; 9];
+            for (index, c) in coefficients.iter().enumerate() {
+                harmonics[index] = Vec3::new(c[0], c[1], c[2]) * (intensity / bands[index]);
             }
+            sky.harmonics = Some(harmonics);
         }
         let volume = self.probes.volume.as_ref()?;
         Some(Batch {

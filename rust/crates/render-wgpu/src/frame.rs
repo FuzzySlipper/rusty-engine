@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::ops::{Add, AddAssign};
+use std::task::Poll;
 
 use glam::camera::rh::{proj::directx, view::look_to_mat4};
 use glam::{DMat4, Mat4, Vec3};
@@ -575,6 +576,29 @@ impl Renderer {
         self.gpu.queue.submit(std::iter::empty());
     }
 
+    /// The sky's light follows the background while it is on, or its capture
+    /// while the clouds or a backdrop draw (`capture_sky`).
+    pub(crate) fn progress_sky_light(&mut self) {
+        let wanted = self
+            .tables
+            .sky_light
+            .filter(|sky_light| sky_light.intensity > 0.0)
+            .map(|_| {
+                self.sky_light
+                    .captured()
+                    .unwrap_or_else(|| self.sky_source())
+            });
+        let textures = &self.tables.textures;
+        if self
+            .sky_light
+            .progress(&self.gpu, &mut self.layouts.shaders, wanted, |id| {
+                textures.get(id).map(|texture| &texture.view)
+            })
+        {
+            self.rebind_frame();
+        }
+    }
+
     /// Bring GPU rows up to date with the tables. Returns rows uploaded.
     pub(crate) fn prepare(&mut self) -> u32 {
         self.gpu.begin_frame();
@@ -615,26 +639,7 @@ impl Renderer {
             self.rebuild_moons();
             self.tables.environment_dirty = false;
         }
-        // The sky's light follows the background while it is on, or its
-        // capture while the clouds or a backdrop draw (`capture_sky`).
-        let wanted = self
-            .tables
-            .sky_light
-            .filter(|sky_light| sky_light.intensity > 0.0)
-            .map(|_| {
-                self.sky_light
-                    .captured()
-                    .unwrap_or_else(|| self.sky_source())
-            });
-        let textures = &self.tables.textures;
-        if self
-            .sky_light
-            .progress(&self.gpu, &mut self.layouts.shaders, wanted, |id| {
-                textures.get(id).map(|texture| &texture.view)
-            })
-        {
-            self.rebind_frame();
-        }
+        self.progress_sky_light();
         self.probes.begin_frame();
         self.probes.poll(&self.gpu);
         let uploaded = self.upload_parts();
@@ -693,9 +698,12 @@ impl Renderer {
             }
             if self.probes.due(now) {
                 match self.probe_batch() {
-                    Some(batch) => self.probes.start(batch),
-                    None => self.probes.settle(),
+                    Poll::Ready(Some(batch)) => self.probes.start(batch),
+                    Poll::Ready(None) => self.probes.settle(),
+                    Poll::Pending => {}
                 }
+            } else {
+                self.sky_light.forget_reading();
             }
         }
         // A hidden part is in no list, and showing or hiding one regroups,

@@ -91,6 +91,7 @@ mod water;
 pub mod web;
 
 use std::collections::HashMap;
+use std::task::Poll;
 
 /// The clock the renderer times its own work with. A browser module has no
 /// `std::time::Instant`; there it is the page's `performance.now()`.
@@ -1345,7 +1346,6 @@ impl Renderer {
                 .gpu
                 .is_software()
                 .then_some(SettingRefusal::SoftwareAdapter),
-            irradiance_readback: self.gpu.readback_refusal(),
             fog_field_readback: self.gpu.readback_refusal(),
             ray_queries_after_restart: ray_scene::after_restart(&self.gpu),
         }
@@ -1561,13 +1561,14 @@ impl Renderer {
     /// next frame. `None` without a request.
     pub fn bake_indirect_light_now(&mut self) -> Option<IndirectLightReadout> {
         self.tables.indirect_light?;
-        // The batch reads the nodes' world state, which a frame would have
-        // settled first.
+        // The batch reads the nodes' world state and the sky's light, which a
+        // frame would have settled first.
         self.propagate_transforms();
-        if let Some(batch) = self.probe_batch() {
-            self.probes.bake_now(&self.gpu, batch);
-        } else {
-            self.probes.settle();
+        self.progress_sky_light();
+        match self.probe_batch() {
+            Poll::Ready(Some(batch)) => self.probes.bake_now(&self.gpu, batch),
+            Poll::Ready(None) => self.probes.settle(),
+            Poll::Pending => {}
         }
         Some(self.probes.readout())
     }

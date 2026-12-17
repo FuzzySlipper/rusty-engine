@@ -370,19 +370,19 @@ What a browser changes is in a few places of that crate:
   The renderer hands it the triangles of the bricks that changed, the lights
   and the probes, 2 ms or a little more of a frame at a time; the worker
   bakes as the desktop's threads do, on one core, and sends each brick back.
-  The volume comes out as on desktop, but for the sky's light (below). Until
+  The volume comes out as on desktop. Under a sky light its first bake, and
+  every later one, starts a few frames after it is due: the sky's 144 bytes
+  of irradiance are read back first, without waiting on them. Until
   the first bake ends the scene is lit without it: on a 12700K, 0.5 s for a
   tavern of 10,206 probes and 10 lights, 2 s for a dungeon of 6,912 probes
   and 97 lights, and 14 s for one of 118,976 probes over 2.3 million
   triangles. A smaller volume or a wider spacing bakes sooner.
 - **Ray tracing is refused** (`NoRayQueries`): the ray scene builds through
   wgpu-hal on Vulkan.
-- **Two readbacks are refused** (`NoBlockingWait`, in the readout as
-  `skyIrradianceReadback` and `fogFieldReadback`): a browser hands a mapped
-  buffer's bytes back only after the caller has returned to the page. The
-  sky light's irradiance is not read for an indirect light bake, and the
-  fog regions' cells are not read, so a renderer rebuilt for a rebaseline
-  starts its fog regions at rest.
+- **The fog regions' readback is refused** (`NoBlockingWait`, in the readout
+  as `fogFieldReadback`): a browser hands a mapped buffer's bytes back only
+  after the caller has returned to the page. The cells are not read, so a
+  renderer rebuilt for a rebaseline starts its fog regions at rest.
 - **Multisampling is 1 or 4**: WebGPU has no other count, so `2x` is
   refused as `UnsupportedSampleCount`.
 - **Shaders reach the browser as WGSL** with derivative uniformity

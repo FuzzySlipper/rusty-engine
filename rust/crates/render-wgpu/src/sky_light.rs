@@ -18,6 +18,8 @@
 //! the scene or (for drifting clouds and backdrop particles) the time moved.
 
 use std::ops::Range;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::task::Poll;
 
 use glam::Vec3;
 
@@ -254,7 +256,12 @@ pub(crate) struct SkyLight {
     capture: Option<Capture>,
     /// The scene wanted a capture when last asked (`capture_faces`).
     capturing: bool,
+    /// The irradiance being read back (`read_irradiance`).
+    reading: Option<Reading>,
 }
+
+/// Staging memory being mapped, and word of when it is.
+type Reading = (wgpu::Buffer, Receiver<Result<(), wgpu::BufferAsyncError>>);
 
 impl SkyLight {
     pub fn new(gpu: &Gpu) -> Self {
@@ -274,6 +281,7 @@ impl SkyLight {
             timer: PassTimer::new(gpu, PASS),
             capture: None,
             capturing: false,
+            reading: None,
         }
     }
 
@@ -397,15 +405,42 @@ impl SkyLight {
         self.copies[self.front].source.is_some()
     }
 
-    /// The shader's copy's nine irradiance coefficients, read back now (144
-    /// bytes, a short wait on the device); `None` before a build, and on a
-    /// device that refuses the readback
-    /// (`RendererSettingsReadout::irradiance_readback`). The probe bake
-    /// takes them as the sky a missed ray sees.
-    pub fn read_irradiance(&self, gpu: &Gpu) -> Option<[[f32; 4]; 9]> {
-        if !self.built() || gpu.readback_refusal().is_some() {
-            return None;
+    /// The shader's copy's nine irradiance coefficients, read back (144
+    /// bytes); `None` before a build. The probe bake takes them as the sky a
+    /// missed ray sees. The first call waits on the device for them, a short
+    /// while. A browser cannot wait: there it is pending, and a later
+    /// frame's call answers.
+    pub fn read_irradiance(&mut self, gpu: &Gpu) -> Poll<Option<[[f32; 4]; 9]>> {
+        if !self.built() {
+            return Poll::Ready(None);
         }
+        let (staging, mapped) = match self.reading.take() {
+            Some(reading) => reading,
+            None => {
+                let reading = self.begin_reading(gpu);
+                gpu.wait();
+                reading
+            }
+        };
+        match mapped.try_recv() {
+            Ok(Ok(())) => {}
+            Err(TryRecvError::Empty) => {
+                self.reading = Some((staging, mapped));
+                return Poll::Pending;
+            }
+            // The device was lost.
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => return Poll::Ready(None),
+        }
+        Poll::Ready(staging.slice(..).get_mapped_range().ok().map(|bytes| {
+            let mut coefficients = [[0.0; 4]; 9];
+            coefficients
+                .as_flattened_mut()
+                .copy_from_slice(bytemuck::cast_slice(&bytes));
+            coefficients
+        }))
+    }
+
+    fn begin_reading(&self, gpu: &Gpu) -> Reading {
         let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-wgpu sky irradiance readback"),
             size: 9 * 16,
@@ -419,20 +454,19 @@ impl SkyLight {
             });
         encoder.copy_buffer_to_buffer(self.irradiance(), 0, &staging, 0, 9 * 16);
         gpu.queue.submit([encoder.finish()]);
-        let slice = staging.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        if !gpu.wait() {
-            return None;
-        }
-        let mapped = slice.get_mapped_range().ok()?;
-        let floats: &[f32] = bytemuck::cast_slice(&mapped);
-        let mut coefficients = [[0.0; 4]; 9];
-        for (row, values) in coefficients.iter_mut().zip(floats.as_chunks::<4>().0) {
-            *row = *values;
-        }
-        drop(mapped);
-        staging.unmap();
-        Some(coefficients)
+        let (sender, mapped) = std::sync::mpsc::channel();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        (staging, mapped)
+    }
+
+    /// No bake is due: a reading begun for one is of a sky that may have
+    /// changed before the next.
+    pub fn forget_reading(&mut self) {
+        self.reading = None;
     }
 
     pub fn timing(&self) -> GpuPassTiming {
