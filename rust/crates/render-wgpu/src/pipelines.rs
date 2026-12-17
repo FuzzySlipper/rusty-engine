@@ -213,9 +213,9 @@ pub(crate) struct Layouts {
 /// the view layers their parts are on (`ViewLayer::bit`), and whether a
 /// part that may cast a shadow draws the pair (`Variants::CASTS`). A world
 /// pipeline set holds every known pair of the layers drawn into it, the
-/// casters every pair a part may cast with, and the pre-pass every known
-/// pair, once they draw, so a frame never searches its lists for
-/// pipelines.
+/// casters every pair a part may cast with, and the pre-pass every pair a
+/// part of the world draws, once they draw, so a frame never searches its
+/// lists for pipelines.
 #[derive(Default)]
 pub(crate) struct Variants {
     pub(crate) known: BTreeMap<(Features, Pass), u8>,
@@ -1103,8 +1103,9 @@ impl Layouts {
     /// A part on `layer` draws `features` in `pass`, and may cast a shadow
     /// with it or not (`casts`): whatever the workers have not made of its
     /// pipelines (`variants.rs`) is made here, on each set the layer draws
-    /// into, and its caster (a part that may cast) and pre-pass pipelines
-    /// once those draw. Returns how many were made.
+    /// into, and its caster (a part that may cast) and pre-pass (a part of
+    /// the world, the one layer with a depth pre-pass) pipelines once those
+    /// draw. Returns how many were made.
     pub fn note_variant(
         &mut self,
         device: &wgpu::Device,
@@ -1121,7 +1122,6 @@ impl Layouts {
             return 0;
         }
         *noted |= noting;
-        let new = before == 0;
         let mut made = 0;
         if before & layer.bit() == 0 {
             for set in sets.iter_mut().filter(|set| set.layers & layer.bit() != 0) {
@@ -1131,7 +1131,8 @@ impl Layouts {
         if casts && before & Variants::CASTS == 0 && self.variants.casters {
             made += u32::from(self.prepare_caster(device, features, pass));
         }
-        if new && self.variants.prepass && pass < Pass::Lines {
+        let world = ViewLayer::World.bit();
+        if noting & !before & world != 0 && self.variants.prepass && pass < Pass::Lines {
             made += u32::from(self.prepare_prepass(device, features, pass));
         }
         made
@@ -1188,16 +1189,24 @@ impl Layouts {
             .sum()
     }
 
-    /// The occlusion pre-pass draws from now on: make every known opaque
-    /// variant's pre-pass pipeline. Returns how many were made.
+    /// The occlusion pre-pass draws from now on: make the pre-pass pipeline
+    /// of every known opaque variant a part of the world draws, the layer
+    /// the pre-pass draws. Returns how many were made.
     pub fn start_prepass(&mut self, device: &wgpu::Device) -> u32 {
         if std::mem::replace(&mut self.variants.prepass, true) {
             return 0;
         }
-        let known: Vec<(Features, Pass)> = self.variants.known.keys().copied().collect();
+        let known: Vec<(Features, Pass)> = self
+            .variants
+            .known
+            .iter()
+            .filter(|((_, pass), noted)| {
+                *pass < Pass::Lines && **noted & ViewLayer::World.bit() != 0
+            })
+            .map(|(variant, _)| *variant)
+            .collect();
         known
             .into_iter()
-            .filter(|(_, pass)| *pass < Pass::Lines)
             .map(|(features, pass)| u32::from(self.prepare_prepass(device, features, pass)))
             .sum()
     }

@@ -25,7 +25,8 @@ use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
 
 /// What a variant is wanted for. Either makes its casters when it may
-/// cast and shadows may draw, and its pre-pass pipelines once that draws.
+/// cast and shadows may draw, and its pre-pass pipelines once that draws
+/// and it may draw in the world, the one layer with a depth pre-pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wanted {
     /// A product shader's material defined with these features
@@ -50,6 +51,16 @@ impl Wanted {
             // part drawing it elsewhere asks for that layer's.
             Self::Material => layers & ViewLayer::World.bit() != 0,
             Self::Part(None) => layers != 0,
+        }
+    }
+
+    /// Whether the variant may draw in a world view, whose depth pre-pass
+    /// is the only one (`Renderer::encode_view`): a part of the viewmodel
+    /// or the backdrop draws its colour alone.
+    fn in_world(self) -> bool {
+        match self {
+            Self::Part(Some(layer)) => layer == ViewLayer::World,
+            Self::Material | Self::Part(None) => true,
         }
     }
 }
@@ -102,7 +113,8 @@ pub(crate) struct MadeVariant {
 impl Layouts {
     /// What drawing `features` in `passes` for `wanted` needs that is not
     /// made yet; its casters only for what may cast a shadow (`casts`),
-    /// where shadows may draw (`shadows`, or they have).
+    /// where shadows may draw (`shadows`, or they have), and its pre-pass
+    /// pipelines only for what may draw in the world.
     pub(crate) fn variant_work(
         &self,
         sets: &[Pipelines],
@@ -117,7 +129,7 @@ impl Layouts {
             needs.push(Need::Module(features));
         }
         let casters = casts && (shadows || self.variants.casters);
-        let prepass = self.variants.prepass;
+        let prepass = self.variants.prepass && wanted.in_world();
         for &pass in passes {
             for (set, pipelines) in sets.iter().enumerate() {
                 if wanted.on(pipelines.layers) && !pipelines.world.contains_key(&(features, pass)) {
@@ -829,6 +841,123 @@ mod tests {
             assert_eq!(occluded(&renderer), (true, false), "{case}");
             assert!(draws(&mut renderer) > 0, "{case}");
         }
+    }
+
+    /// Only a world view draws a depth pre-pass, so nothing makes a
+    /// depth-only pipeline for a part that draws elsewhere: a mesh on the
+    /// viewmodel or the backdrop gets its colour pipelines alone, whether
+    /// the pre-pass drew before the part came (the workers make its
+    /// pipelines), starts after it, or the part's variant is noted with no
+    /// worker. The same mesh in the world then brings the depth pipeline.
+    #[test]
+    fn a_part_outside_the_world_has_no_depth_only_pipeline_made() {
+        use crate::shaders::Features;
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        // The pipelines of the occluded card's variant: the colour ones on
+        // the picture's targets, and its depth-only ones.
+        let occluded = |renderer: &Renderer| {
+            let world: usize = renderer
+                .pipelines
+                .iter()
+                .map(|set| {
+                    set.world
+                        .keys()
+                        .filter(|(features, _)| features.contains(Features::VERTEX_OCCLUSION))
+                        .count()
+                })
+                .sum();
+            let depth = renderer
+                .layouts
+                .prepass
+                .pipelines
+                .keys()
+                .filter(|(features, _, _)| features.contains(Features::VERTEX_OCCLUSION))
+                .count();
+            (world > 0, depth > 0)
+        };
+        let cube = |handle| RenderDiff::Create {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            node: RenderNode::new(Geometry::Cube),
+        };
+        // A node with the occluded card as its mesh.
+        let carded = |handle, layer| {
+            [
+                RenderDiff::Create {
+                    handle: RenderHandle::new(handle),
+                    parent: None,
+                    node: RenderNode {
+                        layer,
+                        ..RenderNode::new(Geometry::Cube)
+                    },
+                },
+                RenderDiff::ReplaceMeshPayload {
+                    handle: RenderHandle::new(handle),
+                    payload: card(true),
+                },
+            ]
+        };
+        let apply = |renderer: &mut Renderer, ops: Vec<RenderDiff>| {
+            let frame = RenderFrameDiff {
+                publication: None,
+                ops,
+            };
+            assert!(renderer.apply(&frame, &NoResources).is_empty());
+            assert!(renderer.preparation_readout().pending > 0);
+            assert!(renderer.settle_prepared().is_empty());
+        };
+        for layer in [RenderLayer::Viewmodel, RenderLayer::Backdrop] {
+            let case = format!("{layer:?}");
+
+            // The pre-pass draws already: the workers make the part's
+            // pipelines, and no depth-only one among them.
+            let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+            renderer.name_world_targets();
+            apply(&mut renderer, vec![cube(1)]);
+            assert!(renderer.layouts.start_prepass(&gpu.device) > 0, "{case}");
+            apply(&mut renderer, carded(2, layer).into());
+            assert_eq!(occluded(&renderer), (true, false), "{case}");
+            // The same mesh in the world brings the depth pipeline.
+            apply(&mut renderer, carded(3, RenderLayer::Scene).into());
+            assert_eq!(occluded(&renderer), (true, true), "{case}");
+
+            // The pre-pass first draws later: it makes the depth pipelines
+            // of what the world draws, and the world part that comes after
+            // has its own made.
+            let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+            renderer.name_world_targets();
+            let mut level = vec![cube(1)];
+            level.extend(carded(2, layer));
+            apply(&mut renderer, level);
+            assert!(renderer.layouts.prepass.pipelines.is_empty(), "{case}");
+            assert!(renderer.layouts.start_prepass(&gpu.device) > 0, "{case}");
+            assert_eq!(occluded(&renderer), (true, false), "{case}");
+            apply(&mut renderer, carded(3, RenderLayer::Scene).into());
+            assert_eq!(occluded(&renderer), (true, true), "{case}");
+        }
+
+        // A variant noted with no worker having made it (`note_variant`),
+        // outside the world and then in it.
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        renderer.name_world_targets();
+        renderer.layouts.start_prepass(&gpu.device);
+        let features = Features::VERTEX_OCCLUSION;
+        let depth = |renderer: &Renderer| renderer.layouts.prepass.pipelines.len();
+        let before = depth(&renderer);
+        let note = |renderer: &mut Renderer, layer| {
+            renderer.layouts.note_variant(
+                &gpu.device,
+                &mut renderer.pipelines,
+                features,
+                crate::batch::Pass::Opaque,
+                layer,
+                false,
+            )
+        };
+        assert!(note(&mut renderer, ViewLayer::Viewmodel) > 0);
+        assert_eq!(depth(&renderer), before);
+        assert!(note(&mut renderer, ViewLayer::World) > 0);
+        assert_eq!(depth(&renderer), before + 1);
     }
 
     /// A deferred mesh taken in while a later batch's object is having the
