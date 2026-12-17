@@ -26,20 +26,30 @@ export function driver(runtime) {
     return {
         /// Creates the product the module named, and attaches the page.
         start: () => module._rusty_web_start(),
-        /// What the product's renderer starts from (`Scene.start`).
+        /// What the product's renderer starts from (`Scene.start`); after
+        /// `persistence`.
         rendererOptions() {
             if (!module._rusty_web_renderer_options(out, out + 4)) return undefined;
             const [at, length] = answer();
             return heap().slice(at, at + length);
         },
         /// Keeps the product's saves under a directory of the module's file
-        /// system (`mountSaves` in `saves.mjs`); before `start`.
+        /// system (`mountSaves` in `saves.mjs`); before `rendererOptions`.
         persistence: (root) => passing(encoder.encode(root), (at, length) => module._rusty_web_persistence(at, length)),
         observe: (ms) => module._rusty_web_observe(ms),
         lifecycle: (operation) => module._rusty_web_lifecycle(operation),
         /// How the page presents the product (`ProductHostPresentationReport`).
         presentation: (report) => passing(encoder.encode(JSON.stringify(report)), (at, length) => module._rusty_web_presentation(at, length)),
         input: (events) => passing(encoder.encode(JSON.stringify(events)), (at, length) => module._rusty_web_input(at, length)),
+        /// The player's change of a video option, as the panel's request
+        /// body. The renderer has it once the next `deliver` hands it over.
+        changeVideoOptions: (change) => passing(encoder.encode(change), (at, length) => module._rusty_web_video_options_change(at, length)),
+        /// The video options catalogue as JSON, as of the last report.
+        videoOptions() {
+            if (!module._rusty_web_video_options(out, out + 4)) return undefined;
+            const [at, length] = answer();
+            return text.decode(heap().slice(at, at + length));
+        },
         take() {
             module._rusty_web_take(out, out + 4);
             const [at, length] = answer();

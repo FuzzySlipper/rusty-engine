@@ -30,12 +30,11 @@ use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use csharp_engine_abi::{
-    NativeGhostPlateLimitationMask, NativeRendererSettingRefusal, NativeRendererSettingsReadout,
-    NativeVideoFailureCode,
+    NativeGhostPlateLimitationMask, NativeRendererSettingsReadout, NativeVideoFailureCode,
 };
 use csharp_engine_services::{
-    renderer_settings_request, AnimationRealizationFact, EngineServiceSet,
-    GhostPlateRealizationFact, HeldRendererResources, VideoRealizationFact,
+    AnimationRealizationFact, EngineServiceSet, GhostPlateRealizationFact, HeldRendererResources,
+    VideoRealizationFact,
 };
 use product_host::RuntimePublication;
 use product_host::{
@@ -62,7 +61,9 @@ use render_wgpu::{
 };
 use serde_json::{json, Value};
 
-use crate::{CsharpProductRuntimeError, RenderOutput, Simulation};
+use crate::{
+    native_settings_readout, CsharpProductRuntimeError, Display, RenderOutput, Simulation,
+};
 
 /// The Engine's realization feedback admits this many facts per report.
 const MAX_FACTS_PER_REPORT: usize = 128;
@@ -352,11 +353,6 @@ impl FrameOutput {
     /// The renderer the desktop shell draws.
     pub(crate) fn driver(&self) -> Arc<SceneDriver> {
         Arc::clone(&self.driver)
-    }
-
-    /// Whether the world streams to a browser page rather than a window.
-    pub(crate) fn streams(&self) -> bool {
-        self.stream.is_some()
     }
 
     pub(crate) fn frames(&self) -> Option<Arc<ProductHostFrameStream>> {
@@ -766,63 +762,19 @@ impl FrameOutput {
         })
     }
 
-    /// The renderer's settings in effect and what the device refused, as
-    /// `RendererSettings.Read` returns them. Streamed output has no display
-    /// to synchronise with and no window to show, so its vsync and window
-    /// mode are refused.
-    pub(crate) fn settings_readout(&self) -> NativeRendererSettingsReadout {
-        let readout = self.driver.settings_readout();
-        let refusal = |refusal: Option<SettingRefusal>| match refusal {
-            None => NativeRendererSettingRefusal::None,
-            Some(SettingRefusal::NoComputeShaders) => {
-                NativeRendererSettingRefusal::NoComputeShaders
-            }
-            Some(SettingRefusal::NoIndirectDraws) => NativeRendererSettingRefusal::NoIndirectDraws,
-            Some(SettingRefusal::UnsupportedSampleCount) => {
-                NativeRendererSettingRefusal::UnsupportedSampleCount
-            }
-            Some(SettingRefusal::VsyncOnly) => NativeRendererSettingRefusal::VsyncOnly,
-            Some(SettingRefusal::SoftwareAdapter) => NativeRendererSettingRefusal::SoftwareAdapter,
-            Some(SettingRefusal::TooFewTextureBindings) => {
-                NativeRendererSettingRefusal::TooFewTextureBindings
-            }
-            Some(SettingRefusal::NotBuilt) => NativeRendererSettingRefusal::NotBuilt,
-            Some(SettingRefusal::UnsupportedAdapter) => {
-                NativeRendererSettingRefusal::UnsupportedAdapter
-            }
-            Some(SettingRefusal::InitializationFailed) => {
-                NativeRendererSettingRefusal::InitializationFailed
-            }
-            Some(SettingRefusal::NoRayQueries) => NativeRendererSettingRefusal::NoRayQueries,
-            Some(SettingRefusal::NeedsDlss) => NativeRendererSettingRefusal::NeedsDlss,
-        };
-        let mut effective = readout.effective;
-        let vsync_refusal = if self.stream.is_some() && readout.requested.vsync {
-            effective.vsync = false;
-            NativeRendererSettingRefusal::NoDisplay
+    /// Where the frames are shown.
+    pub(crate) fn display(&self) -> Display {
+        if self.stream.is_some() {
+            Display::Stream
         } else {
-            refusal(readout.vsync)
-        };
-        NativeRendererSettingsReadout {
-            requested: renderer_settings_request(&readout.requested),
-            effective: renderer_settings_request(&effective),
-            ambient_occlusion_refusal: refusal(readout.ambient_occlusion),
-            antialiasing_refusal: refusal(readout.antialiasing),
-            vsync_refusal,
-            window_mode_refusal: if self.stream.is_some() {
-                NativeRendererSettingRefusal::NoDisplay
-            } else {
-                NativeRendererSettingRefusal::None
-            },
-            clustered_lighting_refusal: refusal(readout.clustered_lighting),
-            gpu_culling_refusal: refusal(readout.gpu_culling),
-            occlusion_culling_refusal: refusal(readout.occlusion_culling),
-            volumetric_fog_refusal: refusal(readout.volumetric_fog),
-            volumetric_clouds_refusal: refusal(readout.volumetric_clouds),
-            screen_reflections_refusal: refusal(readout.screen_reflections),
-            ray_traced_shadows_refusal: refusal(readout.ray_traced_shadows),
-            global_illumination_refusal: refusal(readout.global_illumination),
+            Display::Window
         }
+    }
+
+    /// The renderer's settings in effect and what the device refused, as
+    /// `RendererSettings.Read` returns them.
+    pub(crate) fn settings_readout(&self) -> NativeRendererSettingsReadout {
+        native_settings_readout(&self.driver.settings_readout(), self.display())
     }
 
     /// The renderer's adapter and what its recent frames cost, for

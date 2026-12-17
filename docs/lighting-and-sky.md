@@ -683,15 +683,16 @@ note with the toggle still offered. The panel's route,
 `{"forget": id}`, `{"forget": null}` for every choice, or
 `{"preset": id}`. A scene snapshot records the player's choices, and
 `rusty-scene-render` applies them, with its own feature flags as choices
-over them.
+over them. A game in a browser has the same panel, choices and route
+([browser host](../web/README.md#a-products-page)).
 
 A new renderer setting joins the catalogue in the commit that adds it:
 its entry in `RENDERER_SETTING_OPTIONS`, its field and value mapping in
 `RendererSettingsOverrides` and `renderer_setting_value`
 (`render-model/src/settings_options.rs`), its `restart`, its measured
 `cost` and its `gallery` experiment there too, and its refusal, if it has
-one, in the runtime's video options. The panel and the feature gallery then
-offer it to every game on that pair.
+one, in `csharp-product-core/src/video_options.rs`. The panel and the
+feature gallery then offer it to every game on that pair.
 
 ## Contact darkening: ray-traced ambient occlusion
 

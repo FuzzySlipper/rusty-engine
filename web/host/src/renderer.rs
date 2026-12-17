@@ -15,13 +15,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use csharp_engine_services::{
-    renderer_settings_request, AnimationRealizationFact, EngineServiceSet, HeldRendererResources,
-    RendererPreparation,
+    AnimationRealizationFact, EngineServiceSet, HeldRendererResources, RendererPreparation,
 };
-use csharp_product_core::{
-    NativeRendererSettingRefusal, NativeRendererSettingsReadout, RuntimeOutputs, Simulation,
-};
+use csharp_product_core::{native_settings_readout, Display, RuntimeOutputs, Simulation};
 use product_host::RuntimePublication;
+use render_model::{RendererSettingsOverrides, RendererSettingsReadout};
 use rusty_web_wire::{self as wire, Change, Message};
 
 /// The Engine takes animation facts in reports of this many.
@@ -40,6 +38,8 @@ struct Link {
     next_held: u32,
     /// What the renderer reported since the Engine last took it in.
     reports: Vec<wire::Report>,
+    /// The renderer's settings as it last reported them.
+    settings: Option<RendererSettingsReadout>,
     /// Whether the simulation is held and the step the scene shows, as the
     /// renderer was last told: a renderer starts held at step 0.
     simulation: (bool, u64),
@@ -70,6 +70,7 @@ static LINK: Mutex<Link> = Mutex::new(Link {
     held: BTreeMap::new(),
     next_held: 0,
     reports: Vec::new(),
+    settings: None,
     simulation: (true, 0),
     sent: Sent {
         frames: 0,
@@ -108,6 +109,16 @@ pub(crate) fn follow_anchors(anchors: &render_host_contracts::RendererViewportAn
     if link().attached {
         send(&Message::ViewportAnchors(anchors.clone()));
     }
+}
+
+/// Gives the renderer the player's video options as a change left them.
+pub(crate) fn follow_player_settings(player: RendererSettingsOverrides) {
+    send(&Message::PlayerSettings(player));
+}
+
+/// The renderer's settings as it last reported them.
+pub(crate) fn settings() -> Option<RendererSettingsReadout> {
+    link().settings
 }
 
 /// A product's renderer output in a browser: the renderer module beside
@@ -238,7 +249,7 @@ fn report(services: &mut EngineServiceSet) {
     let reports = std::mem::take(&mut link().reports);
     for report in reports {
         if let Some(settings) = report.settings {
-            services.ingest_renderer_settings(settings_readout(&settings));
+            services.ingest_renderer_settings(native_settings_readout(&settings, Display::Page));
         }
         if let Some(preparation) = report.preparation {
             services.ingest_renderer_preparation(Some(RendererPreparation {
@@ -263,47 +274,6 @@ fn report(services: &mut EngineServiceSet) {
         for chunk in facts.chunks(MAX_FACTS_PER_REPORT) {
             services.ingest_animation_realization_feedback(false, 0, chunk.iter().cloned());
         }
-    }
-}
-
-/// The renderer's settings as `RendererSettings.Read` returns them. A page
-/// has no window mode to set.
-fn settings_readout(settings: &wire::Settings) -> NativeRendererSettingsReadout {
-    let refusal = |refusal: Option<wire::Refusal>| match refusal {
-        None => NativeRendererSettingRefusal::None,
-        Some(wire::Refusal::NoComputeShaders) => NativeRendererSettingRefusal::NoComputeShaders,
-        Some(wire::Refusal::NoIndirectDraws) => NativeRendererSettingRefusal::NoIndirectDraws,
-        Some(wire::Refusal::UnsupportedSampleCount) => {
-            NativeRendererSettingRefusal::UnsupportedSampleCount
-        }
-        Some(wire::Refusal::VsyncOnly) => NativeRendererSettingRefusal::VsyncOnly,
-        Some(wire::Refusal::SoftwareAdapter) => NativeRendererSettingRefusal::SoftwareAdapter,
-        Some(wire::Refusal::TooFewTextureBindings) => {
-            NativeRendererSettingRefusal::TooFewTextureBindings
-        }
-        Some(wire::Refusal::NotBuilt) => NativeRendererSettingRefusal::NotBuilt,
-        Some(wire::Refusal::UnsupportedAdapter) => NativeRendererSettingRefusal::UnsupportedAdapter,
-        Some(wire::Refusal::InitializationFailed) => {
-            NativeRendererSettingRefusal::InitializationFailed
-        }
-        Some(wire::Refusal::NoRayQueries) => NativeRendererSettingRefusal::NoRayQueries,
-        Some(wire::Refusal::NeedsDlss) => NativeRendererSettingRefusal::NeedsDlss,
-    };
-    NativeRendererSettingsReadout {
-        requested: renderer_settings_request(&settings.requested),
-        effective: renderer_settings_request(&settings.effective),
-        ambient_occlusion_refusal: refusal(settings.ambient_occlusion),
-        antialiasing_refusal: refusal(settings.antialiasing),
-        vsync_refusal: refusal(settings.vsync),
-        window_mode_refusal: NativeRendererSettingRefusal::NoDisplay,
-        clustered_lighting_refusal: refusal(settings.clustered_lighting),
-        gpu_culling_refusal: refusal(settings.gpu_culling),
-        occlusion_culling_refusal: refusal(settings.occlusion_culling),
-        volumetric_fog_refusal: refusal(settings.volumetric_fog),
-        volumetric_clouds_refusal: refusal(settings.volumetric_clouds),
-        screen_reflections_refusal: refusal(settings.screen_reflections),
-        ray_traced_shadows_refusal: refusal(settings.ray_traced_shadows),
-        global_illumination_refusal: refusal(settings.global_illumination),
     }
 }
 
@@ -378,8 +348,9 @@ pub unsafe extern "C" fn rusty_web_renderer_report(bytes: *const u8, len: usize)
     if len == 0 {
         return 1;
     }
-    match wire::decode(unsafe { std::slice::from_raw_parts(bytes, len) }) {
+    match wire::decode::<wire::Report>(unsafe { std::slice::from_raw_parts(bytes, len) }) {
         Ok(report) => {
+            link.settings = report.settings.or(link.settings);
             link.reports.push(report);
             1
         }

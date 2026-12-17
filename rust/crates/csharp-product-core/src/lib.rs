@@ -520,8 +520,10 @@ pub mod manifest;
 mod outputs;
 mod playtest;
 mod scene_debug;
+mod video_options;
 
 pub use outputs::{PresentationLead, RuntimeOutputs, Simulation, WorldTime};
+pub use video_options::{native_settings_readout, startup_settings, Display, VideoOptions};
 
 /// A finished product call: what it published, any input mapping it
 /// selected, and the product exception or Engine error that ended it.

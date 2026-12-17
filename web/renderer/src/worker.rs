@@ -9,8 +9,8 @@ use std::sync::{Arc, OnceLock};
 
 use render_presentation::PresentationWorld;
 use render_wgpu::{
-    AnimationFact, CommittedCall, Gpu, RendererOptions, ResourceSource, SceneChange, SceneDriver,
-    SceneState, SettingRefusal, WindowSurface,
+    AnimationFact, CommittedCall, Gpu, RendererOptions, RendererSettingsReadout, ResourceSource,
+    SceneChange, SceneDriver, SceneState, WindowSurface,
 };
 use rusty_web_wire::{self as wire, Message};
 use serde_json::{json, Value};
@@ -145,22 +145,6 @@ fn committed_call(call: wire::Call) -> CommittedCall {
     }
 }
 
-fn refusal(refusal: Option<SettingRefusal>) -> Option<wire::Refusal> {
-    Some(match refusal? {
-        SettingRefusal::NoComputeShaders => wire::Refusal::NoComputeShaders,
-        SettingRefusal::NoIndirectDraws => wire::Refusal::NoIndirectDraws,
-        SettingRefusal::UnsupportedSampleCount => wire::Refusal::UnsupportedSampleCount,
-        SettingRefusal::VsyncOnly => wire::Refusal::VsyncOnly,
-        SettingRefusal::SoftwareAdapter => wire::Refusal::SoftwareAdapter,
-        SettingRefusal::TooFewTextureBindings => wire::Refusal::TooFewTextureBindings,
-        SettingRefusal::NotBuilt => wire::Refusal::NotBuilt,
-        SettingRefusal::UnsupportedAdapter => wire::Refusal::UnsupportedAdapter,
-        SettingRefusal::InitializationFailed => wire::Refusal::InitializationFailed,
-        SettingRefusal::NoRayQueries => wire::Refusal::NoRayQueries,
-        SettingRefusal::NeedsDlss => wire::Refusal::NeedsDlss,
-    })
-}
-
 fn now_ms() -> f64 {
     js_sys::Date::now()
 }
@@ -172,14 +156,14 @@ pub struct Scene {
     surface: WindowSurface,
     opened: Value,
     /// The settings and preparation the product module was last told.
-    reported: (Option<wire::Settings>, Option<wire::Preparation>),
+    reported: (Option<RendererSettingsReadout>, Option<wire::Preparation>),
 }
 
 #[wasm_bindgen]
 impl Scene {
     /// Starts a renderer on `canvas`, at the canvas's size, for the calls a
     /// product module commits, from the product manifest's renderer
-    /// settings (`rusty_web_wire::Options`).
+    /// settings and the player's choices (`rusty_web_wire::Options`).
     pub async fn start(canvas: web_sys::OffscreenCanvas, options: &[u8]) -> Result<Scene, JsError> {
         console_error_panic_hook::set_once();
         let options: wire::Options = wire::decode(options).map_err(|error| JsError::new(&error))?;
@@ -193,6 +177,9 @@ impl Scene {
             .map_err(|error| JsError::new(&error.to_string()))?;
         let device = now_ms();
         let driver = SceneDriver::new(gpu, renderer);
+        if !options.player.is_empty() {
+            driver.set_player_settings(options.player);
+        }
         Ok(Scene {
             driver,
             surface,
@@ -207,14 +194,16 @@ impl Scene {
     }
 
     /// Takes one message from the product module (`rusty_web_wire`): a
-    /// committed call, a baseline, or a change of simulation. The scene
-    /// applies it at its next frame, as on a desktop.
+    /// committed call, a baseline, a change of simulation, the page's
+    /// anchors or the player's video options. The scene applies a call at
+    /// its next frame, as on a desktop.
     pub fn message(&mut self, bytes: &[u8]) -> Result<(), JsError> {
         match wire::decode(bytes).map_err(|error| JsError::new(&error))? {
             Message::Call(call) => self.driver.apply(committed_call(call)),
             Message::Rebaseline(call) => self.driver.rebaseline(committed_call(call)),
             Message::Simulation { held, step } => self.driver.set_simulation(held, step),
             Message::ViewportAnchors(anchors) => self.driver.set_viewport_anchors(anchors),
+            Message::PlayerSettings(player) => self.driver.set_player_settings(player),
         }
         Ok(())
     }
@@ -228,22 +217,7 @@ impl Scene {
     /// What the renderer observed since the last report, for the product
     /// module (`rusty_web_wire::Report`); empty when nothing changed.
     pub fn report(&mut self) -> Vec<u8> {
-        let readout = self.driver.settings_readout();
-        let settings = wire::Settings {
-            requested: readout.requested,
-            effective: readout.effective,
-            ambient_occlusion: refusal(readout.ambient_occlusion),
-            antialiasing: refusal(readout.antialiasing),
-            vsync: refusal(readout.vsync),
-            clustered_lighting: refusal(readout.clustered_lighting),
-            gpu_culling: refusal(readout.gpu_culling),
-            occlusion_culling: refusal(readout.occlusion_culling),
-            volumetric_fog: refusal(readout.volumetric_fog),
-            volumetric_clouds: refusal(readout.volumetric_clouds),
-            screen_reflections: refusal(readout.screen_reflections),
-            ray_traced_shadows: refusal(readout.ray_traced_shadows),
-            global_illumination: refusal(readout.global_illumination),
-        };
+        let settings = self.driver.settings_readout();
         let readout = self.driver.preparation_readout();
         let preparation = wire::Preparation {
             completed_batch: readout.completed_batch,

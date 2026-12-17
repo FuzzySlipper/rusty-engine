@@ -42,10 +42,20 @@ fn with_host(call: impl FnOnce(&mut WebHost) -> Result<(), String>) -> i32 {
         Some(host) => call(host),
         None => Err("no product is started".to_owned()),
     };
+    drop(session);
+    answer(result)
+}
+
+/// A call's answer to the page: 1, or 0 with the reason kept for the next
+/// take.
+pub(crate) fn answer(result: Result<(), String>) -> i32 {
     match result {
         Ok(()) => 1,
         Err(error) => {
-            session.error = Some(error);
+            SESSION
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .error = Some(error);
             0
         }
     }
@@ -85,7 +95,9 @@ pub unsafe extern "C" fn rusty_web_product(
 }
 
 /// What the named product's renderer starts from
-/// (`rusty_web_wire::Options`), readable until the next take.
+/// (`rusty_web_wire::Options`), readable until the next take: its manifest's
+/// settings and the video options kept beside its saves, so
+/// `rusty_web_persistence` comes before this.
 ///
 /// # Safety
 /// `bytes` and `len` are writable.
@@ -98,7 +110,8 @@ pub unsafe extern "C" fn rusty_web_renderer_options(bytes: *mut *const u8, len: 
         session.error = Some("no product is named".to_owned());
         return 0;
     };
-    session.taken = rusty_web_wire::encode(&staged.renderer_options());
+    let player = crate::video_options::open(staged.persistence_root());
+    session.taken = rusty_web_wire::encode(&staged.renderer_options(player));
     unsafe {
         *bytes = session.taken.as_ptr();
         *len = session.taken.len();
@@ -108,7 +121,7 @@ pub unsafe extern "C" fn rusty_web_renderer_options(bytes: *mut *const u8, len: 
 
 /// Keeps the named product's saves under the UTF-8 path `root`, a directory
 /// of the module's file system (`saves.mjs` mounts one that outlives the
-/// page). Called before `rusty_web_start`.
+/// page). Called before `rusty_web_renderer_options`.
 ///
 /// # Safety
 /// `root` is `root_len` readable bytes.

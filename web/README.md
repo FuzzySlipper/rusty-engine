@@ -53,8 +53,8 @@ calls:
 
 | Export | Does |
 | --- | --- |
-| `rusty_web_renderer_options(&bytes, &len)` | What the product's renderer starts from: the manifest's renderer settings and default light rigs, for `Scene.start`. |
-| `rusty_web_persistence(root, len)` | Keeps the product's saves under this directory of the module's file system. Without it the product's `Persistence` refuses, as on a desktop host started without a root. |
+| `rusty_web_persistence(root, len)` | Keeps the product's saves and the player's video options under this directory of the module's file system. Without it the product's `Persistence` refuses, as on a desktop host started without a root. |
+| `rusty_web_renderer_options(&bytes, &len)` | What the product's renderer starts from: the manifest's renderer settings and default light rigs, with the player's video options over them, for `Scene.start`. |
 | `rusty_web_start()` | Creates the product and attaches the page. |
 | `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
 | `rusty_web_observe(ms)` | One observation of the page's clock. Queued input is delivered and realtime advances. |
@@ -62,6 +62,8 @@ calls:
 | `rusty_web_presentation(json, len)` | How the page presents the product: the report the desktop host's presentation route takes (size, pixel ratio, UI scale, anchored rects). The renderer follows the anchors at once; the product reads the rest (`CameraView.ReadSurface`). |
 | `rusty_web_take(&bytes, &len)` | What the calls answered since the last take, as JSON: `page` holds the outputs the desktop event stream carries, in its order (binding, baseline markers, UI projections, each input's result ahead of what its call published, a readout when it changes what a page shows); `receipts` holds each call's typed result in order with the range of `page` that is its; `renderer` counts what left for the renderer module and what encoding it cost; `refused` and `error` report failures. |
 | `rusty_web_ui_file(id, len, ...)` | An image or font the product granted its UI, by the ID its URL ends with: what it is served as, and its bytes. |
+| `rusty_web_video_options(&bytes, &len)` | The video options catalogue the desktop host's route answers, with the values the renderer last reported. It needs the renderer, not the product. |
+| `rusty_web_video_options_change(json, len)` | Takes a change of them, the body that route takes: the choice is kept and queued for the renderer. |
 | `rusty_web_stop()` | Destroys the product. |
 
 A receipt is the answer the desktop host gives a page's request. An input or
@@ -79,7 +81,7 @@ as bytes and the worker's script carries it across (`link` in
 | Export | Does |
 | --- | --- |
 | `rusty_web_renderer_report(bytes, len)` | Tells the product module what the renderer observed (`Scene.report`): the settings readout, deferred preparation and mesh inspections, each only when it changed. The first call attaches the renderer, and belongs before `rusty_web_start` so that the product is created with the renderer's settings readable, as on desktop. Without it the renderer publications stay in `page`'s calls. |
-| `rusty_web_renderer_take(&bytes, &len)` | The next queued message for `Scene.message`: a committed call, a complete baseline for a renderer that starts over, or a change of the simulation's step or hold. |
+| `rusty_web_renderer_take(&bytes, &len)` | The next queued message for `Scene.message`: a committed call, a complete baseline for a renderer that starts over, a change of the simulation's step or hold, the page's anchors, or the player's video options. |
 | `rusty_web_renderer_resource(held, identity, len, &bytes, &len)` | A resource's bytes as the call numbered `held` left them. The renderer module calls it through `rustyHost.resource` when its scene applies that call, and `rustyHost.release` when it has. |
 | `rusty_web_renderer_release(held)` | Lets go of that call's resources. |
 
@@ -161,11 +163,13 @@ host's input, focus, cursor and layout, and the UI projection are the same
 code as on a desktop page. The adapter carries and decides nothing:
 
 - **Start.** The game worker loads both modules while the page mounts the
-  UI. Connecting hands it the world's canvas (the one the application host
-  lays out, transferred); it starts the renderer, puts the product's saves
-  in place, creates the product and attaches the page. The page's baseline
-  goes out when the first frame is shown; the page says "Loading" until
-  then.
+  UI. The first call that needs the renderer hands it the world's canvas
+  (the one the application host lays out, transferred): it puts the
+  product's saves in place and starts the renderer there. That is
+  connecting, or a video options panel the UI mounts before the page
+  connects. Connecting then creates the product and attaches the page. The
+  page's baseline goes out when the first frame is shown; the page says
+  "Loading" until then.
 - **Outputs.** With each frame drawn the worker posts, as one batch, what
   `page` held for every observation since the frame before (`run`, above).
   An input's typed result and a changed readout arrive among them, as on the
@@ -182,11 +186,18 @@ code as on a desktop page. The adapter carries and decides nothing:
   `files.sw.js`, the page's service worker, answers those from the game
   worker, asked through the page. The page waits until it is controlled
   before it mounts the UI.
+- **Video options.** The same service worker answers the route of the
+  Engine's panel (`@rusty-engine/video-options`), as the desktop host does:
+  its catalogue, its choices and their store are the desktop host's
+  (`csharp_product_core::VideoOptions`). A choice is drawn from the next
+  frame, outlives the page with the [saves](#saves), and is what the renderer
+  starts with on the next visit. The settings WebGPU cannot run read as
+  refused with the renderer's reason ([below](#the-renderer-module)), and
+  the window mode as a page has no window. A choice the browser has no room
+  to keep is not made, with the reason, as on a desktop.
 
 A browser with no WebGPU adapter shows the device's refusal in place of the
-game. The video options panel's route is not answered, so a UI that imports
-`@rusty-engine/video-options` reads it as unavailable; there is no live-debug
-panel.
+game. There is no live-debug panel.
 
 ## Saves
 
@@ -381,10 +392,10 @@ later ones on either host.
 The driver reuses the product-call library whole. These pieces of the desktop
 host are not in the browser build:
 
-- **Outputs.** Sound, the window, render-output and capture jobs, video
-  options and the inspection views live in `csharp-product-runtime`. The
+- **Outputs.** Sound, the window, render-output and capture jobs and the
+  inspection views live in `csharp-product-runtime`. The
   browser's only output is the renderer module, and the driver exports no
-  debug command or video options route.
+  debug command.
 - **The host loop and its routes.** The HTTP host, its mailbox, event stream,
   telemetry and live-debug routes are `product-host`'s desktop loop. A page's
   worker calls the driver's exports instead.
@@ -398,11 +409,11 @@ host are not in the browser build:
 - **Threads.** The module is single-threaded: starting a thread answers with
   an error, and the machine answers as having one core, so work the Engine
   splits across cores runs on the calling thread. Content is read there too,
-  and a deferred save is written by the call that makes it. A service that needs a worker of its
-  own refuses with that error where its product reads a refusal (deferred
-  navigation, static collision and mesh partitions, water fields), or goes
-  without (acoustic routes, the air graph). Those paths are read from the
-  source; none of them has been run here.
+  and a deferred save is written by the call that makes it. A service that
+  needs a worker of its own refuses with that error where its product reads
+  a refusal (deferred navigation, static collision and mesh partitions,
+  water fields), or goes without (acoustic routes, the air graph). Those
+  paths are read from the source; none of them has been run here.
 
 Mono's interpreter calls a native function pointer through a thunk its build
 makes per signature, and it finds signatures only in P/Invoke declarations.

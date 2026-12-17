@@ -16,7 +16,7 @@ async function start(root) {
     // the browser may clear the saves when the disk runs low.
     navigator.storage?.persist().catch(() => {});
     await game.openSaves(bootstrap.product.id);
-    await serveUiFiles(game);
+    await serveUiRequests(game);
     const { mountProductUi } = await import(new URL(bootstrap.ui.entry, document.baseURI).href);
     if (typeof mountProductUi !== 'function') throw new Error('Product UI entry must export mountProductUi(root, context)');
     await mountProductBrowserHost({
@@ -37,10 +37,16 @@ async function start(root) {
     });
 }
 
-// Registers the service worker that answers the UI's image and font URLs
-// (`files.sw.js`) and waits until it controls this page.
-async function serveUiFiles(game) {
+// Registers the service worker that answers the UI's requests to the
+// product host (`files.sw.js`) and waits until it controls this page.
+async function serveUiRequests(game) {
     navigator.serviceWorker.addEventListener('message', ({ data, ports }) => {
+        if (data.rustyVideoOptions) {
+            game.videoOptions(data.rustyVideoOptions.change).then(
+                (catalogue) => ports[0].postMessage({ catalogue }),
+                (error) => ports[0].postMessage({ diagnostic: error.message }),
+            );
+        }
         if (data.rustyUiFile === undefined) return;
         game.uiFile(data.rustyUiFile).then(
             (file) => ports[0].postMessage(file, file ? [file.bytes.buffer] : []),

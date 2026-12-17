@@ -7,15 +7,18 @@
 //! travel here: the renderer reads each by identity when it applies a call.
 
 use render_host_contracts::{PresentationLead, RendererViewComposition, RendererViewportAnchors};
-use render_model::{RenderFrameDiff, RendererSettingsDescriptor};
+use render_model::{
+    RenderFrameDiff, RendererSettingsDescriptor, RendererSettingsOverrides, RendererSettingsReadout,
+};
 use render_presentation::PresentationFrameDiff;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// What a renderer starts from: the product manifest's renderer settings
-/// and default light rigs.
+/// and default light rigs, and the video options the player chose over them.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Options {
     pub settings: RendererSettingsDescriptor,
+    pub player: RendererSettingsOverrides,
     pub default_world_lights: bool,
     pub default_viewmodel_lights: bool,
 }
@@ -32,6 +35,8 @@ pub enum Message {
     /// Where the product UI's anchored views draw, as the page last
     /// reported its layout.
     ViewportAnchors(RendererViewportAnchors),
+    /// Every video option the player has chosen, as a change left them.
+    PlayerSettings(RendererSettingsOverrides),
 }
 
 /// A committed call as the renderer takes it (`render_wgpu::CommittedCall`),
@@ -104,7 +109,7 @@ impl From<Lead> for PresentationLead {
 /// changed is absent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Report {
-    pub settings: Option<Settings>,
+    pub settings: Option<RendererSettingsReadout>,
     pub preparation: Option<Preparation>,
     pub mesh_inspections: Vec<MeshInspection>,
 }
@@ -113,40 +118,6 @@ impl Report {
     pub fn is_empty(&self) -> bool {
         self.settings.is_none() && self.preparation.is_none() && self.mesh_inspections.is_empty()
     }
-}
-
-/// `render_wgpu::RendererSettingsReadout`, as far as a product reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Settings {
-    pub requested: RendererSettingsDescriptor,
-    pub effective: RendererSettingsDescriptor,
-    pub ambient_occlusion: Option<Refusal>,
-    pub antialiasing: Option<Refusal>,
-    pub vsync: Option<Refusal>,
-    pub clustered_lighting: Option<Refusal>,
-    pub gpu_culling: Option<Refusal>,
-    pub occlusion_culling: Option<Refusal>,
-    pub volumetric_fog: Option<Refusal>,
-    pub volumetric_clouds: Option<Refusal>,
-    pub screen_reflections: Option<Refusal>,
-    pub ray_traced_shadows: Option<Refusal>,
-    pub global_illumination: Option<Refusal>,
-}
-
-/// `render_wgpu::SettingRefusal`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Refusal {
-    NoComputeShaders,
-    NoIndirectDraws,
-    UnsupportedSampleCount,
-    VsyncOnly,
-    SoftwareAdapter,
-    TooFewTextureBindings,
-    NotBuilt,
-    UnsupportedAdapter,
-    InitializationFailed,
-    NoRayQueries,
-    NeedsDlss,
 }
 
 /// `render_wgpu::PreparationReadout`, as far as the Engine reads it.

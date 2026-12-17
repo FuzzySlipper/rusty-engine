@@ -23,8 +23,6 @@ mod audio_output;
 mod frame_output;
 mod render_output;
 pub mod scene_snapshot;
-mod video_options;
-pub use video_options::startup_settings;
 
 pub use product_host::ProductHostRenderOutput as RenderOutput;
 
@@ -396,6 +394,27 @@ pub struct NativeOutputs {
     product: Option<scene_snapshot::SceneSnapshotProduct>,
 }
 
+/// Serves the video options panel from the renderer behind `frames`, with
+/// the player's choices stored under `persistence_root`, applying them now.
+fn serve_video_options(
+    host: &product_host::ProductHostVideoOptions,
+    frames: &frame_output::FrameOutput,
+    persistence_root: Option<&Path>,
+) {
+    let options = VideoOptions::open(persistence_root, frames.display());
+    let driver = frames.driver();
+    let choices = options.choices();
+    if !choices.is_empty() {
+        driver.set_player_settings(choices);
+    }
+    host.set_handler(move |request| {
+        if let product_host::ProductHostVideoOptionsRequest::Change(change) = request {
+            driver.set_player_settings(options.change(&change)?);
+        }
+        Ok(options.catalogue(&driver.settings_readout()))
+    });
+}
+
 impl NativeOutputs {
     fn start(
         config: OutputConfig,
@@ -405,8 +424,7 @@ impl NativeOutputs {
         // A stream's device asks for ray queries only when the settings it
         // starts with trace rays; the window's was made so (`main.rs`).
         let ray_queries =
-            video_options::startup_settings(&config.renderer_options.settings(), persistence_root)
-                .ray_traced();
+            startup_settings(&config.renderer_options.settings(), persistence_root).ray_traced();
         let frame_output = config
             .render_output
             .map(|output| {
@@ -426,12 +444,7 @@ impl NativeOutputs {
         }
         let video_options = product_host::ProductHostVideoOptions::new();
         if let Some(frames) = &frame_output {
-            video_options::install(
-                &video_options,
-                frames.driver(),
-                persistence_root,
-                frames.streams(),
-            );
+            serve_video_options(&video_options, frames, persistence_root);
         }
         // The process that draws the world plays its sound.
         let audio_output = match frame_output {

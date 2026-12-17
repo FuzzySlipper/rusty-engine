@@ -39,21 +39,33 @@ export function gameWorker(worker, surface) {
         if (data.error === undefined) answered?.resolve(data.result);
         else answered?.reject(new Error(data.error));
     };
+    // The world's canvas at its size in device pixels.
+    const laidOut = () => {
+        const canvas = surface();
+        const bounds = canvas.getBoundingClientRect();
+        return { canvas, size: [bounds.width, bounds.height].map((css) => Math.max(1, Math.round(css * devicePixelRatio))) };
+    };
+    // A call that needs the renderer. The first hands the worker the world's
+    // canvas, on which it starts one: connecting, or the product's UI
+    // reading the video options while it mounts, before the page connects.
+    let handed = false;
+    const rendererCall = async (message) => {
+        if (handed) return call(message);
+        const { canvas, size } = laidOut();
+        [canvas.width, canvas.height] = size;
+        handed = true;
+        const offscreen = canvas.transferControlToOffscreen();
+        return call({ canvas: offscreen, ...message }, [offscreen]);
+    };
     const subscribeOutputBatches = (listener) => {
         batches.add(listener);
         return () => batches.delete(listener);
     };
     return {
         adapter: {
-            /// Hands the worker the world's canvas at its size in device
-            /// pixels; the worker creates the product and attaches the page.
+            /// The worker creates the product and attaches the page.
             async connect() {
-                const canvas = surface();
-                const bounds = canvas.getBoundingClientRect();
-                canvas.width = Math.max(1, Math.round(bounds.width * devicePixelRatio));
-                canvas.height = Math.max(1, Math.round(bounds.height * devicePixelRatio));
-                const offscreen = canvas.transferControlToOffscreen();
-                const result = await call({ connect: offscreen }, [offscreen]);
+                const result = await rendererCall({ connect: laidOut().size });
                 connected = true;
                 return result;
             },
@@ -72,6 +84,9 @@ export function gameWorker(worker, surface) {
         reportPresentation: (report) => (connected ? call({ presentation: report }) : Promise.resolve(false)),
         /// Opens the saves of the product with this ID; before the page connects.
         openSaves: (product) => call({ saves: product }),
+        /// The video options catalogue, after `change` (a panel's request
+        /// body) when there is one (`files.sw.js`).
+        videoOptions: (change) => rendererCall({ videoOptions: { change } }),
         /// An image or font the product granted its UI (`files.sw.js`).
         uiFile: (id) => call({ uiFile: id }),
     };

@@ -28,10 +28,12 @@ use product_host::{
     ProductHostQueuedInput, ProductHostRuntimeError, ProductHostRuntimeReceipt, ProductHostUiFiles,
     RuntimePublication,
 };
+use render_model::RendererSettingsOverrides;
 use runtime_lifecycle::RuntimeInstanceId;
 
 mod exports;
 mod renderer;
+mod video_options;
 
 pub use renderer::WebOutputs;
 
@@ -116,11 +118,18 @@ impl StagedProduct {
         self.persistence_root = Some(root.to_owned());
     }
 
-    /// What the product's renderer starts from, wherever it runs.
-    pub fn renderer_options(&self) -> rusty_web_wire::Options {
+    /// Where the product's saves are kept, when the page gave them a place.
+    pub fn persistence_root(&self) -> Option<&Path> {
+        self.persistence_root.as_deref()
+    }
+
+    /// What the product's renderer starts from, wherever it runs, with the
+    /// `player`'s video options.
+    pub fn renderer_options(&self, player: RendererSettingsOverrides) -> rusty_web_wire::Options {
         let (default_world_lights, default_viewmodel_lights) = self.renderer.enabled();
         rusty_web_wire::Options {
             settings: self.renderer.settings,
+            player,
             default_world_lights,
             default_viewmodel_lights,
         }

@@ -1,45 +1,114 @@
 //! The player's video options (docs/lighting-and-sky.md, "Video options"):
-//! the renderer settings catalogue with the values in effect, served to the
-//! Engine's options panel, and the player's choices, applied to the renderer
-//! over every product request and stored for the install under the
-//! persistence root.
+//! the renderer settings catalogue with the values in effect, for the
+//! Engine's options panel, and the player's choices, stored for the install
+//! under the persistence root. The host carries both between the panel and
+//! its renderer, which applies the choices over every product request.
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 
-use product_host::ProductHostVideoOptionsRequest;
+use csharp_engine_abi::{NativeRendererSettingRefusal, NativeRendererSettingsReadout};
+use csharp_engine_services::renderer_settings_request;
 use render_model::{
     renderer_setting_value, RendererSettingsDescriptor, RendererSettingsOverrides,
-    RENDERER_SETTING_OPTIONS, RENDERER_SETTING_PRESETS,
+    RendererSettingsReadout, SettingRefusal, RENDERER_SETTING_OPTIONS, RENDERER_SETTING_PRESETS,
 };
-use render_wgpu::{RendererSettingsReadout, SceneDriver, SettingRefusal};
 use serde_json::{json, Value};
 
 /// The store's file under the persistence root.
-pub(crate) const VIDEO_OPTIONS_FILE: &str = "engine-video-options.json";
+const VIDEO_OPTIONS_FILE: &str = "engine-video-options.json";
 /// The store's format.
 const STORE_VERSION: u64 = 1;
 
+/// Where a host shows the world, for the settings that are the display's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Display {
+    /// The host's own window.
+    Window,
+    /// A browser page it streams frames to: there is no display whose
+    /// refresh vsync could wait for, and no window.
+    Stream,
+    /// The browser page the host itself runs in: the renderer presents to
+    /// the page's canvas, and there is no window.
+    Page,
+}
+
+/// The renderer's settings in effect and what the device refused, as
+/// `RendererSettings.Read` returns them. A stream has no display to
+/// synchronise with, and only a window has a window mode, so the others
+/// refuse those.
+pub fn native_settings_readout(
+    readout: &RendererSettingsReadout,
+    display: Display,
+) -> NativeRendererSettingsReadout {
+    let refusal = |refusal: Option<SettingRefusal>| match refusal {
+        None => NativeRendererSettingRefusal::None,
+        Some(SettingRefusal::NoComputeShaders) => NativeRendererSettingRefusal::NoComputeShaders,
+        Some(SettingRefusal::NoIndirectDraws) => NativeRendererSettingRefusal::NoIndirectDraws,
+        Some(SettingRefusal::UnsupportedSampleCount) => {
+            NativeRendererSettingRefusal::UnsupportedSampleCount
+        }
+        Some(SettingRefusal::VsyncOnly) => NativeRendererSettingRefusal::VsyncOnly,
+        Some(SettingRefusal::SoftwareAdapter) => NativeRendererSettingRefusal::SoftwareAdapter,
+        Some(SettingRefusal::TooFewTextureBindings) => {
+            NativeRendererSettingRefusal::TooFewTextureBindings
+        }
+        Some(SettingRefusal::NotBuilt) => NativeRendererSettingRefusal::NotBuilt,
+        Some(SettingRefusal::UnsupportedAdapter) => {
+            NativeRendererSettingRefusal::UnsupportedAdapter
+        }
+        Some(SettingRefusal::InitializationFailed) => {
+            NativeRendererSettingRefusal::InitializationFailed
+        }
+        Some(SettingRefusal::NoRayQueries) => NativeRendererSettingRefusal::NoRayQueries,
+        Some(SettingRefusal::NeedsDlss) => NativeRendererSettingRefusal::NeedsDlss,
+    };
+    let mut effective = readout.effective;
+    let vsync_refusal = if display == Display::Stream && readout.requested.vsync {
+        effective.vsync = false;
+        NativeRendererSettingRefusal::NoDisplay
+    } else {
+        refusal(readout.vsync)
+    };
+    NativeRendererSettingsReadout {
+        requested: renderer_settings_request(&readout.requested),
+        effective: renderer_settings_request(&effective),
+        ambient_occlusion_refusal: refusal(readout.ambient_occlusion),
+        antialiasing_refusal: refusal(readout.antialiasing),
+        vsync_refusal,
+        window_mode_refusal: match display {
+            Display::Window => NativeRendererSettingRefusal::None,
+            Display::Stream | Display::Page => NativeRendererSettingRefusal::NoDisplay,
+        },
+        clustered_lighting_refusal: refusal(readout.clustered_lighting),
+        gpu_culling_refusal: refusal(readout.gpu_culling),
+        occlusion_culling_refusal: refusal(readout.occlusion_culling),
+        volumetric_fog_refusal: refusal(readout.volumetric_fog),
+        volumetric_clouds_refusal: refusal(readout.volumetric_clouds),
+        screen_reflections_refusal: refusal(readout.screen_reflections),
+        ray_traced_shadows_refusal: refusal(readout.ray_traced_shadows),
+        global_illumination_refusal: refusal(readout.global_illumination),
+    }
+}
+
 /// The player's choices and where they are kept.
-pub(crate) struct VideoOptions {
+pub struct VideoOptions {
     file: Option<PathBuf>,
     choices: Mutex<RendererSettingsOverrides>,
-    /// The world streams to a browser page: there is no display whose
-    /// refresh vsync could wait for.
-    streamed: bool,
+    display: Display,
 }
 
 impl VideoOptions {
     /// The choices stored under `persistence_root`, or none; a store that
     /// cannot be read as choices is reported and ignored, so a damaged file
     /// never stops a game from starting. The renderer takes the choices as
-    /// they come from here and from `answer`, without checking them again:
+    /// they come from here and from `change`, without checking them again:
     /// the Engine wrote the store, and the renderer draws a render scale
     /// clamped to its range.
-    pub(crate) fn open(persistence_root: Option<&Path>, streamed: bool) -> Self {
+    pub fn open(persistence_root: Option<&Path>, display: Display) -> Self {
         let file = persistence_root.map(|root| root.join(VIDEO_OPTIONS_FILE));
         let choices = file
             .as_deref()
@@ -54,45 +123,37 @@ impl VideoOptions {
         Self {
             file,
             choices: Mutex::new(choices),
-            streamed,
+            display,
         }
     }
 
-    pub(crate) fn choices(&self) -> RendererSettingsOverrides {
+    pub fn choices(&self) -> RendererSettingsOverrides {
         *self
             .choices
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Answers the panel: the catalogue, or a change applied to `driver`,
-    /// stored, then the catalogue as it now is.
-    pub(crate) fn answer(
-        &self,
-        driver: &SceneDriver,
-        request: ProductHostVideoOptionsRequest,
-    ) -> Result<Value, String> {
-        if let ProductHostVideoOptionsRequest::Change(change) = request {
-            let mut choices = self
-                .choices
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut next = *choices;
-            apply_change(&mut next, &change)?;
-            if let Some(file) = &self.file {
-                write_store(file, &next)?;
-            }
-            *choices = next;
-            drop(choices);
-            driver.set_player_settings(next);
+    /// Takes the panel's change and stores it. The answer is every choice as
+    /// it now stands, for the host to give its renderer.
+    pub fn change(&self, change: &Value) -> Result<RendererSettingsOverrides, String> {
+        let mut choices = self
+            .choices
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut next = *choices;
+        apply_change(&mut next, change)?;
+        if let Some(file) = &self.file {
+            write_store(file, &next)?;
         }
-        Ok(self.catalogue(&driver.settings_readout()))
+        *choices = next;
+        Ok(next)
     }
 
     /// Every option with its value in effect, what was asked, the game's own
     /// value, whether the player chose it, what the device refused and what
     /// waits for a restart.
-    pub(crate) fn catalogue(&self, readout: &RendererSettingsReadout) -> Value {
+    pub fn catalogue(&self, readout: &RendererSettingsReadout) -> Value {
         let options: Vec<Value> = RENDERER_SETTING_OPTIONS
             .iter()
             .map(|option| {
@@ -116,7 +177,7 @@ impl VideoOptions {
                         "chosen".to_owned(),
                         Value::from(readout.player.chosen(option.id)),
                     );
-                    let (refused, pending) = refusal(readout, option.id, self.streamed);
+                    let (refused, pending) = refusal(readout, option.id, self.display);
                     object.insert(
                         "refused".to_owned(),
                         refused.map_or(Value::Null, Value::from),
@@ -144,19 +205,22 @@ impl VideoOptions {
 fn refusal(
     readout: &RendererSettingsReadout,
     id: &str,
-    streamed: bool,
+    display: Display,
 ) -> (Option<&'static str>, Option<&'static str>) {
-    if id == "vsync" && streamed {
-        return (
-            Some("The game is streamed to a browser page, which paces its own frames."),
-            None,
-        );
-    }
-    if id == "windowMode" && streamed {
-        return (
-            Some("The game is streamed to a browser page, which has no window of its own."),
-            None,
-        );
+    let no_display = match (id, display) {
+        ("vsync", Display::Stream) => {
+            Some("The game is streamed to a browser page, which paces its own frames.")
+        }
+        ("windowMode", Display::Stream) => {
+            Some("The game is streamed to a browser page, which has no window of its own.")
+        }
+        ("windowMode", Display::Page) => {
+            Some("The game runs in a browser page, which has no window of its own.")
+        }
+        _ => None,
+    };
+    if no_display.is_some() {
+        return (no_display, None);
     }
     match device_refusal(readout, id) {
         Some(SettingRefusal::NoRayQueries) if readout.ray_queries_after_restart => {
@@ -283,22 +347,6 @@ fn write_store(path: &Path, choices: &RendererSettingsOverrides) -> Result<(), S
     fs::rename(&partial, path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Serves the panel from `driver` with the choices stored under
-/// `persistence_root`, applying them now.
-pub(crate) fn install(
-    host: &product_host::ProductHostVideoOptions,
-    driver: Arc<SceneDriver>,
-    persistence_root: Option<&Path>,
-    streamed: bool,
-) {
-    let options = VideoOptions::open(persistence_root, streamed);
-    let choices = options.choices();
-    if !choices.is_empty() {
-        driver.set_player_settings(choices);
-    }
-    host.set_handler(move |request| options.answer(&driver, request));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,14 +391,19 @@ mod tests {
         choices.choose("antialiasing", &json!("2x")).unwrap();
         write_store(&path, &choices).unwrap();
         assert_eq!(read_store(&path).unwrap(), Some(choices));
-        assert_eq!(VideoOptions::open(Some(&root), false).choices(), choices);
+        assert_eq!(
+            VideoOptions::open(Some(&root), Display::Window).choices(),
+            choices
+        );
         fs::write(
             &path,
             "{\"version\":1,\"choices\":{\"antialiasing\":\"lots\"}}",
         )
         .unwrap();
         assert!(read_store(&path).is_err());
-        assert!(VideoOptions::open(Some(&root), false).choices().is_empty());
+        assert!(VideoOptions::open(Some(&root), Display::Window)
+            .choices()
+            .is_empty());
         assert_eq!(read_store(&root.join("absent.json")).unwrap(), None);
         // The Engine wrote the store, so its numbers are read as they are:
         // the renderer draws a render scale clamped to its range.
@@ -365,13 +418,15 @@ mod tests {
         // A sample count antialiasing does not name is refused as it reads.
         fs::write(&path, "{\"version\":1,\"choices\":{\"antialiasing\":3}}").unwrap();
         assert!(read_store(&path).unwrap_err().contains("antialiasing 3"));
-        assert!(VideoOptions::open(Some(&root), false).choices().is_empty());
+        assert!(VideoOptions::open(Some(&root), Display::Window)
+            .choices()
+            .is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn the_catalogue_names_values_choices_and_refusals() {
-        let options = VideoOptions::open(None, true);
+        let options = VideoOptions::open(None, Display::Stream);
         let product = render_model::RendererSettingsDescriptor::DEFAULT;
         let mut player = RendererSettingsOverrides::default();
         player.choose("antialiasing", &json!("off")).unwrap();
@@ -417,12 +472,33 @@ mod tests {
             entry("vsync")["refused"].is_string(),
             "streamed output has no display"
         );
+        assert_eq!(
+            entry("windowMode")["refused"],
+            "The game is streamed to a browser page, which has no window of its own."
+        );
+        // A page that hosts the game has no window either; its canvas
+        // presents as the renderer says.
+        let page = VideoOptions::open(None, Display::Page).catalogue(&readout);
+        let entry = |id: &str| {
+            page["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(entry("vsync")["refused"], Value::Null);
+        assert_eq!(
+            entry("windowMode")["refused"],
+            "The game runs in a browser page, which has no window of its own."
+        );
         assert_eq!(catalogue["presets"][0]["id"], "low");
     }
 
     #[test]
     fn a_ray_traced_choice_waits_for_a_restart_only_on_a_gpu_that_traces_rays() {
-        let options = VideoOptions::open(None, false);
+        let options = VideoOptions::open(None, Display::Window);
         let product = render_model::RendererSettingsDescriptor::DEFAULT;
         let mut player = RendererSettingsOverrides::default();
         player.choose("rayTracedShadows", &json!(true)).unwrap();

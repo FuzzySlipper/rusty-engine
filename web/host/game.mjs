@@ -28,6 +28,9 @@ const loading = (async () => {
 let saves;
 let host;
 let scene;
+// The renderer starting on the page's canvas, from when the page hands it
+// over, and then the link that carries the product's calls to it.
+let starting;
 // The frame loop, once there is a product to run.
 let loop;
 // The canvas's size in device pixels.
@@ -61,35 +64,61 @@ function publish(taken) {
     if (page.length) postMessage({ outputs: page, baseline: false });
 }
 
-// Starts the renderer on the page's canvas and puts the product's saves in
-// place, then creates the product and attaches the page. The page's
-// baseline goes out when the first frame is shown, and its connect is
-// answered then: until then the page is loading.
-async function connect(canvas) {
+// Puts the product's saves in place, with the player's video options among
+// them, and starts the renderer on the page's canvas.
+async function startRenderer(canvas) {
     const loaded = await loading;
     host = loaded.host;
+    if (saves) {
+        mountSaves(loaded.files, SAVES, await saves);
+        if (!host.persistence(SAVES)) throw refusal();
+    }
     drawn = [canvas.width, canvas.height];
     scene = await loaded.module.Scene.start(canvas, host.rendererOptions());
     const renderer = link(host, scene);
     renderer.report();
-    if (saves) {
-        mountSaves(loaded.files, SAVES, await saves);
-        if (!host.persistence(SAVES)) throw new Error(host.take().error);
-    }
-    if (!host.start()) throw new Error(host.take().error ?? 'the product did not start');
+    return renderer;
+}
+
+// Draws at `size`, in device pixels.
+function fit(size) {
+    if (size[0] !== drawn[0] || size[1] !== drawn[1]) scene.resize(...(drawn = size));
+}
+
+// Creates the product and attaches the page, whose canvas has this `size`
+// by now. The page's baseline goes out when the first frame is shown, and
+// its connect is answered then: until then the page is loading.
+async function connect(size) {
+    const renderer = await starting;
+    fit(size);
+    if (!host.start()) throw refusal();
     // A frame loop that stops leaves no game to show: the page says why.
     loop = run(host, scene, renderer, publish, (failure) => postMessage({ failure }));
     return loop.take().receipts.find((receipt) => receipt.kind === 'operation').result;
 }
 
+// What the video options panel reads: the catalogue, after `change` (its
+// request's body) when there is one. It needs the renderer, not the product.
+async function videoOptions(change) {
+    const renderer = await starting;
+    if (change !== undefined) {
+        if (!host.changeVideoOptions(change)) throw refusal();
+        renderer.deliver();
+    }
+    renderer.report();
+    return host.videoOptions();
+}
+
 // Why a driver call answered 0. What it published all the same reaches the
 // page with the next frame.
 function refusal() {
-    return new Error(loop.take().error ?? 'the driver refused the call');
+    return new Error((loop ?? host).take().error ?? 'the driver refused the call');
 }
 
 function call(data) {
+    if (data.canvas) starting = startRenderer(data.canvas);
     if (data.connect) return connect(data.connect);
+    if (data.videoOptions) return videoOptions(data.videoOptions.change);
     if (data.saves) {
         saves = openSaves(data.saves);
         return undefined;
@@ -105,8 +134,7 @@ function call(data) {
     }
     if (data.presentation) {
         const report = data.presentation;
-        const size = [report.cssWidth, report.cssHeight].map((css) => Math.max(1, Math.round(css * report.devicePixelRatio)));
-        if (size[0] !== drawn[0] || size[1] !== drawn[1]) scene.resize(...(drawn = size));
+        fit([report.cssWidth, report.cssHeight].map((css) => Math.max(1, Math.round(css * report.devicePixelRatio))));
         // A report the runtime does not take is sent again when it changes.
         return host.presentation(report) === 1;
     }
