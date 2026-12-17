@@ -95,17 +95,20 @@ fn send(sound: Sound) {
 
 /// The sound module as the runtime's audio player. It remembers what the
 /// module was told, so that a clip's bytes cross once and an entity's
-/// position only when a sound attached to it moves.
+/// position when it changed.
 #[derive(Default)]
 pub struct SoundModule {
     clips: BTreeSet<String>,
     /// The entity each attached voice follows.
     attached: BTreeMap<AudioHandle, u64>,
+    /// Where the module has the entities it was told of.
     entities: BTreeMap<u64, [f32; 3]>,
 }
 
 impl SoundModule {
-    /// Tells the module where `followed` entities are, if they moved.
+    /// Tells the module where `followed` entities are, if that changed. One
+    /// that is gone is nowhere: what is attached to it must not start where
+    /// it last was.
     fn place(
         &mut self,
         followed: impl IntoIterator<Item = u64>,
@@ -113,14 +116,34 @@ impl SoundModule {
     ) {
         let moved: Vec<_> = followed
             .into_iter()
-            .filter_map(|entity| Some((entity, entities.entity_position(entity)?)))
+            .map(|entity| (entity, entities.entity_position(entity)))
             .filter(|(entity, position)| {
-                self.entities.insert(*entity, *position) != Some(*position)
+                let told = match position {
+                    Some(position) => self.entities.insert(*entity, *position),
+                    None => self.entities.remove(entity),
+                };
+                told != *position
             })
             .collect();
         if !moved.is_empty() {
             send(Sound::Entities(moved));
         }
+    }
+
+    /// Places every entity a sound may start at in the call that follows:
+    /// `named` ones, those of the voices, and those told before, whose
+    /// one-shots may still play and start again after a hold.
+    fn place_all(
+        &mut self,
+        named: impl IntoIterator<Item = u64>,
+        entities: &impl AudioEntityPositions,
+    ) {
+        let all: BTreeSet<u64> = named
+            .into_iter()
+            .chain(self.attached.values().copied())
+            .chain(self.entities.keys().copied())
+            .collect();
+        self.place(all, entities);
     }
 }
 
@@ -139,7 +162,7 @@ impl AudioPlayer for SoundModule {
         clips: &impl AudioClipSource,
         entities: &impl AudioEntityPositions,
     ) {
-        let mut followed = BTreeSet::new();
+        let mut named = Vec::new();
         for op in ops {
             let PresentationOp::Audio { op, .. } = op else {
                 continue;
@@ -155,7 +178,6 @@ impl AudioPlayer for SoundModule {
                         self.attached.remove(handle);
                         if let Some(entity) = attached_to(emitter) {
                             self.attached.insert(*handle, entity);
-                            followed.insert(entity);
                         }
                     }
                     continue;
@@ -183,19 +205,18 @@ impl AudioPlayer for SoundModule {
                 }
             }
             if let Some(entity) = attached_to(&source.emitter) {
-                followed.insert(entity);
+                named.push(entity);
                 if let Some(voice) = voice {
                     self.attached.insert(voice, entity);
                 }
             }
         }
-        self.place(followed, entities);
+        self.place_all(named, entities);
         send(Sound::Apply(ops.to_vec()));
     }
 
     fn refresh(&mut self, entities: &impl AudioEntityPositions) {
         let followed: BTreeSet<u64> = self.attached.values().copied().collect();
-        self.entities.retain(|entity, _| followed.contains(entity));
         self.place(followed, entities);
     }
 
@@ -235,8 +256,9 @@ impl AudioPlayer for SoundModule {
         &mut self,
         suspended: bool,
         _clips: &impl AudioClipSource,
-        _entities: &impl AudioEntityPositions,
+        entities: &impl AudioEntityPositions,
     ) {
+        self.place_all([], entities);
         send(Sound::Suspended(suspended));
     }
 
@@ -244,8 +266,9 @@ impl AudioPlayer for SoundModule {
         &mut self,
         held: bool,
         _clips: &impl AudioClipSource,
-        _entities: &impl AudioEntityPositions,
+        entities: &impl AudioEntityPositions,
     ) {
+        self.place_all([], entities);
         send(Sound::WorldHeld(held));
     }
 
@@ -328,6 +351,10 @@ mod tests {
     const CLIP: &str = "sha256:step";
 
     fn emit(signal: u64) -> PresentationOp {
+        emit_at(signal, AudioEmitter::Global2d)
+    }
+
+    fn emit_at(signal: u64, emitter: AudioEmitter) -> PresentationOp {
         PresentationOp::Audio {
             meta: PresentationOpMeta::new(1),
             op: AudioProjectionOp::Emit {
@@ -348,7 +375,7 @@ mod tests {
                     max_distance: 10.0,
                     rolloff: AudioRolloff::Linear,
                     pan: 0.0,
-                    emitter: AudioEmitter::Global2d,
+                    emitter,
                     acoustics: AudioAcoustics::Dry,
                 },
             },
@@ -412,6 +439,58 @@ mod tests {
         carry();
         assert_eq!(heard(&mut module, told + 1, 2, 2), 0);
         assert_eq!(heard(&mut module, told + 2, 2, 2), 2, "the restored one");
+    }
+
+    struct Placed(Option<[f32; 3]>);
+
+    impl AudioEntityPositions for Placed {
+        fn entity_position(&self, _entity: u64) -> Option<[f32; 3]> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn an_entity_that_is_gone_is_told_before_what_may_start_at_it() {
+        let _alone = ALONE.lock();
+        link().waiting.clear();
+        let mut module = SoundModule::default();
+        let attached = |signal| {
+            emit_at(
+                signal,
+                AudioEmitter::EntityAttached {
+                    entity: 9,
+                    offset: [0.0; 3],
+                },
+            )
+        };
+        let told = || {
+            std::mem::take(&mut link().waiting)
+                .into_iter()
+                .map(|sound| match sound {
+                    Sound::Entities(moved) => format!("{moved:?}"),
+                    Sound::Apply(_) => "apply".into(),
+                    Sound::WorldHeld(held) => format!("held {held}"),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let no_clips = |_: &str| None;
+        let here = Placed(Some([1.0, 0.0, 0.0]));
+        module.apply(&[attached(1)], &no_clips, &here);
+        assert_eq!(told(), ["[(9, Some([1.0, 0.0, 0.0]))]", "apply"]);
+        module.refresh(&here);
+        module.apply(&[attached(2)], &no_clips, &here);
+        assert_eq!(told(), ["apply"], "still where it was told to be");
+
+        module.refresh(&Placed(None));
+        module.apply(&[attached(3)], &no_clips, &Placed(None));
+        assert_eq!(told(), ["[(9, None)]", "apply"]);
+
+        // A streamed one-shot may start again when the world goes on.
+        module.apply(&[attached(4)], &no_clips, &here);
+        told();
+        module.set_world_held(false, &no_clips, &Placed(None));
+        assert_eq!(told(), ["[(9, None)]", "held false"]);
     }
 
     #[test]

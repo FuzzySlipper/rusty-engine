@@ -13,7 +13,7 @@ use rusty_web_wire::{self as wire, Sound};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
-/// Where the entities sounds are attached to were last said to be.
+/// Where the entities sounds are attached to are, as last told.
 #[derive(Default)]
 struct Entities(HashMap<u64, [f32; 3]>);
 
@@ -91,7 +91,12 @@ impl Mixer {
                     .retain_clips(|identity| kept.contains_key(identity));
             }
             Sound::Entities(moved) => {
-                self.entities.0.extend(moved);
+                for (entity, position) in moved {
+                    match position {
+                        Some(position) => self.entities.0.insert(entity, position),
+                        None => self.entities.0.remove(&entity),
+                    };
+                }
                 self.realizer.refresh(&self.entities);
             }
             Sound::Apply(ops) => self.realizer.apply(&ops, &clips, &self.entities),
@@ -149,11 +154,8 @@ mod tests {
         bytes
     }
 
-    /// A one-shot told as the product module tells it is heard, held with
-    /// the world, and reported once it has ended.
-    #[test]
-    fn a_told_one_shot_plays_holds_with_the_world_and_is_reported_ended() {
-        let emit = PresentationOp::Audio {
+    fn emit(emitter: AudioEmitter) -> PresentationOp {
+        PresentationOp::Audio {
             meta: PresentationOpMeta::new(1),
             op: AudioProjectionOp::Emit {
                 signal_id: "step".into(),
@@ -173,16 +175,26 @@ mod tests {
                     max_distance: 10.0,
                     rolloff: AudioRolloff::Linear,
                     pan: 0.0,
-                    emitter: AudioEmitter::Global2d,
+                    emitter,
                     acoustics: AudioAcoustics::Dry,
                 },
             },
-        };
+        }
+    }
+
+    fn tell(mixer: &mut Mixer, sounds: &[Sound]) {
+        mixer.tell(&wire::encode(&sounds.to_vec())).unwrap();
+    }
+
+    fn heard(mix: &[f32]) -> bool {
+        mix.iter().any(|sample| sample.abs() > 0.01)
+    }
+
+    /// A one-shot told as the product module tells it is heard, held with
+    /// the world, and reported once it has ended.
+    #[test]
+    fn a_told_one_shot_plays_holds_with_the_world_and_is_reported_ended() {
         let mut mixer = Mixer::new(SAMPLE_RATE).unwrap();
-        let tell = |mixer: &mut Mixer, sounds: &[Sound]| {
-            mixer.tell(&wire::encode(&sounds.to_vec())).unwrap();
-        };
-        let heard = |mix: &[f32]| mix.iter().any(|sample| sample.abs() > 0.01);
         tell(
             &mut mixer,
             &[
@@ -191,7 +203,7 @@ mod tests {
                     bytes: clip(),
                 },
                 Sound::WorldHeld(false),
-                Sound::Apply(vec![emit]),
+                Sound::Apply(vec![emit(AudioEmitter::Global2d)]),
             ],
         );
         assert!(heard(&mixer.mix(1_920)));
@@ -209,5 +221,41 @@ mod tests {
             [RealizedAudioFact::OneShotCompleted { signal_handle, .. }]
                 if signal_handle == AudioSignalHandle::new(SIGNAL)
         ));
+    }
+
+    /// As in one process: a sound attached to an entity that is nowhere
+    /// does not play where the entity last was; it is reported.
+    #[test]
+    fn a_one_shot_on_an_entity_that_is_gone_is_reported_and_not_heard() {
+        let attached = || {
+            Sound::Apply(vec![emit(AudioEmitter::EntityAttached {
+                entity: 9,
+                offset: [0.0; 3],
+            })])
+        };
+        let mut mixer = Mixer::new(SAMPLE_RATE).unwrap();
+        tell(
+            &mut mixer,
+            &[
+                Sound::Clip {
+                    identity: CLIP.into(),
+                    bytes: clip(),
+                },
+                Sound::WorldHeld(false),
+                Sound::Entities(vec![(9, Some([1.0, 0.0, 0.0]))]),
+                attached(),
+            ],
+        );
+        assert!(heard(&mixer.mix(9_600)));
+        mixer.mix(9_600);
+        mixer.played();
+        tell(&mut mixer, &[Sound::Entities(vec![(9, None)]), attached()]);
+        assert!(!heard(&mixer.mix(9_600)));
+        let played: wire::Played = wire::decode(&mixer.played()).unwrap();
+        assert!(
+            matches!(played.facts[..], [RealizedAudioFact::Diagnostic { .. }]),
+            "{:?}",
+            played.facts
+        );
     }
 }

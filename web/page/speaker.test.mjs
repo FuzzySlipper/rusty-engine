@@ -1,5 +1,6 @@
 // node --test web/page/speaker.test.mjs: what the audio worklet asks the
-// sound worker for and what it plays, on stand-ins for both ends.
+// sound worker for and what it plays, on stand-ins for both ends, and a page
+// whose browser refuses the worker.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -72,4 +73,25 @@ test('a late worker leaves one counted gap, the mix goes on where it was and sta
     while (!page.asked.length) page.play();
     const { gaps, gapFrames } = page.asked[0];
     assert.deepEqual([gaps, gapFrames], [1, played.length - mixed]);
+});
+
+test('a browser that refuses the sound worker leaves the game a port and one warning', async (t) => {
+    const gestures = [];
+    globalThis.document = { addEventListener: (_gesture, play) => gestures.push(play) };
+    globalThis.Worker = class {
+        constructor() {
+            throw new DOMException('not here', 'SecurityError');
+        }
+    };
+    globalThis.AudioContext = class {
+        constructor() {
+            assert.fail('there is nothing to play');
+        }
+    };
+    const warn = t.mock.method(console, 'warn', () => {});
+    const { startSound } = await import('./speaker.mjs');
+    const port = startSound();
+    port.postMessage('what to play');
+    for (const play of gestures) play();
+    assert.deepEqual(warn.mock.calls.map(({ arguments: [said] }) => said), ['This page plays no sound: not here']);
 });

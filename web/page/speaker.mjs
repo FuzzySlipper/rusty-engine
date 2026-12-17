@@ -13,14 +13,22 @@ export function startSound() {
         if (!refused) console.warn(`This page plays no sound: ${reason?.message ?? reason}`);
         refused = true;
     };
-    const worker = new Worker(new URL('./sound.mjs', import.meta.url), { type: 'module' });
+    const game = new MessageChannel();
+    let worker;
+    try {
+        worker = new Worker(new URL('./sound.mjs', import.meta.url), { type: 'module' });
+    } catch (reason) {
+        // Nobody hears what the game tells, as when the mixer has failed.
+        game.port1.close();
+        refuse(reason);
+        return game.port2;
+    }
     worker.onerror = (event) => {
         event.preventDefault();
         // A mixer that failed once fails at every call after.
         worker.terminate();
         refuse(event.message ?? 'its sound worker did not start');
     };
-    const game = new MessageChannel();
     worker.postMessage({ game: game.port1 }, [game.port1]);
 
     let context;

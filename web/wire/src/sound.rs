@@ -16,8 +16,9 @@ pub enum Sound {
     },
     /// The Engine no longer owns this clip.
     Forget(String),
-    /// Where entities that sounds are attached to are now.
-    Entities(Vec<(u64, [f32; 3])>),
+    /// Where entities that sounds are attached to are now; none for one that
+    /// is nowhere.
+    Entities(Vec<(u64, Option<[f32; 3]>)>),
     Apply(Vec<PresentationOp>),
     Reset,
     StopAll,
