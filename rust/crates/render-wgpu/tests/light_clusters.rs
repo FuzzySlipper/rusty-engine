@@ -167,6 +167,123 @@ fn clustered_shading_draws_the_looped_picture() {
     assert_screenshot("light-clusters", &clustered);
 }
 
+/// Each kind of light, with a range and without one, lights a clustered
+/// view as it lights a looped one. A fragment's cluster is shaded by
+/// `add_ranged_light` alone (`lighting.wgsl`), which is right only while
+/// a cluster names nothing but point and spot lights with a range
+/// (`is_global`, `light_clusters.wgsl`): a kind binned that the cluster's
+/// loop does not shade, or one in neither list, is a light missing here.
+#[test]
+fn every_kind_of_light_lights_a_clustered_view_as_a_looped_one() {
+    const LIGHT: u64 = 300;
+    let off = LightShadowIntent::Disabled;
+    let point = |range| LightDescriptor::Point {
+        color: [0.3, 0.9, 0.4],
+        intensity: 6.0,
+        enabled: true,
+        position: [-2.0, 1.5, -1.0],
+        range,
+        decay: 2.0,
+        shadow_intent: off,
+        shadow: Default::default(),
+    };
+    let spot = |range| LightDescriptor::Spot {
+        color: [0.9, 0.3, 0.8],
+        intensity: 8.0,
+        enabled: true,
+        position: [2.0, 2.5, -1.0],
+        direction: [0.1, -1.0, 0.1],
+        range,
+        decay: 2.0,
+        outer_angle_radians: 0.7,
+        penumbra: 0.3,
+        shadow_intent: off,
+        shadow: Default::default(),
+    };
+    let kinds = [
+        (
+            "ambient",
+            LightDescriptor::Ambient {
+                color: [0.5, 0.6, 0.9],
+                intensity: 0.6,
+                enabled: true,
+                range: None,
+                shadow_intent: off,
+                shadow: Default::default(),
+            },
+        ),
+        (
+            "hemisphere",
+            LightDescriptor::Hemisphere {
+                color: [0.4, 0.6, 1.0],
+                ground_color: [0.6, 0.4, 0.2],
+                intensity: 0.8,
+                enabled: true,
+            },
+        ),
+        (
+            "directional",
+            LightDescriptor::Directional {
+                color: [1.0, 0.9, 0.7],
+                intensity: 1.2,
+                enabled: true,
+                direction: [0.3, -1.0, -0.2],
+                range: None,
+                shadow_intent: off,
+                shadow: Default::default(),
+            },
+        ),
+        ("point with a range", point(Some(5.0))),
+        ("point without one", point(None)),
+        ("spot with a range", spot(Some(6.0))),
+        ("spot without one", spot(None)),
+    ];
+    // The floor and crates under one small ranged lamp in a corner, so
+    // every view has a light to bin and clusters.
+    let mut harness = lit_scene();
+    harness.apply(
+        (1..POINT_LIGHTS)
+            .map(|index| 100 + index)
+            .chain([200, 201])
+            .map(|handle| RenderDiff::Destroy {
+                handle: RenderHandle::new(handle),
+            })
+            .collect(),
+    );
+    let without = render_with(&mut harness, false);
+    for (name, light) in kinds {
+        harness.apply(vec![RenderDiff::CreateLight {
+            handle: RenderHandle::new(LIGHT),
+            parent: None,
+            light,
+        }]);
+        let looped = render_with(&mut harness, false);
+        let clustered = render_with(&mut harness, true);
+        let readout = harness.renderer.gpu_readout().light_clusters;
+        if let Some(reason) = &readout.refused {
+            eprintln!("clustering refused on this device: {reason}");
+            return;
+        }
+        assert!(readout.enabled, "{name}: {:?}", readout.fallback);
+        // The light shows, so a view that lost it would differ.
+        let shows = differing(&without, &looped);
+        assert!(
+            shows > 0.05,
+            "{name} lights {:.2}% of the view",
+            shows * 100.0
+        );
+        let fraction = differing(&looped, &clustered);
+        assert!(
+            fraction < 0.002,
+            "{name}: {:.2}% of pixels differ between looped and clustered shading",
+            fraction * 100.0
+        );
+        harness.apply(vec![RenderDiff::Destroy {
+            handle: RenderHandle::new(LIGHT),
+        }]);
+    }
+}
+
 #[test]
 fn more_global_lights_than_the_list_names_loop_and_say_so() {
     let mut harness = lit_scene();

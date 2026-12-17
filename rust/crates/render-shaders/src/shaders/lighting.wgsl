@@ -4,7 +4,7 @@
 // F0 0.04 tinted by metalness) under the pass's light rows, in linear light
 // with no tone mapping; the sRGB target encodes the output.
 
-#import rusty::types::{PI, RAY_SUN}
+#import rusty::types::{PI, RAY_SUN, Light}
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_sun_shadow
 #endif
@@ -353,6 +353,78 @@ fn probe_light(position: vec3<f32>, normal: vec3<f32>, reflected: vec3<f32>, wan
 var<private> diffuse_wrap: f32;
 #endif
 
+// What a light of `color` arriving along `direction` adds: `facing` is the
+// share its angle to the surface lets in.
+fn add_incident(
+    color: vec3<f32>,
+    attenuation: f32,
+    facing: f32,
+    direction: vec3<f32>,
+    f0: vec3<f32>,
+    view: vec3<f32>,
+    normal: vec3<f32>,
+    roughness: f32,
+    irradiance: ptr<function, vec3<f32>>,
+    specular: ptr<function, vec3<f32>>,
+) {
+    let incident = color * attenuation * facing;
+    *irradiance += incident;
+#ifdef DIFFUSE_WRAP
+    // Only the diffuse wraps: a highlight needs the light in front.
+    let lit = color * attenuation * clamp(dot(normal, direction), 0.0, 1.0);
+    *specular += lit * brdf_ggx(direction, view, normal, roughness, f0);
+#else
+    *specular += incident * brdf_ggx(direction, view, normal, roughness, f0);
+#endif
+}
+
+// The share of the light a surface turned `direction`'s way takes.
+fn light_facing(normal: vec3<f32>, direction: vec3<f32>) -> f32 {
+#ifdef DIFFUSE_WRAP
+    return clamp((dot(normal, direction) + diffuse_wrap) / (1.0 + diffuse_wrap), 0.0, 1.0);
+#else
+    return clamp(dot(normal, direction), 0.0, 1.0);
+#endif
+}
+
+// A point (`kind` 3) or spot (4) light. A cluster names no other kind
+// (`is_global`, `light_clusters.wgsl`), so a fragment's cluster calls
+// this alone, and the sky, sun, cascade and cloud code is in `add_light`
+// only: a shader compiler makes a copy of everything a call reaches at
+// each place that calls it.
+fn add_ranged_light(
+    light: Light,
+    kind: u32,
+    f0: vec3<f32>,
+    view: vec3<f32>,
+    normal: vec3<f32>,
+    world_position: vec3<f32>,
+    roughness: f32,
+    irradiance: ptr<function, vec3<f32>>,
+    specular: ptr<function, vec3<f32>>,
+) {
+    let to_light = light.position_range.xyz - world_position;
+    let distance = length(to_light);
+    let direction = to_light / max(distance, 1e-6);
+    var attenuation = distance_attenuation(distance, light.position_range.w, light.direction_decay.w);
+    if kind == 4u {
+        let angle = dot(-direction, normalize(light.direction_decay.xyz));
+        attenuation = attenuation * smoothstep(light.extra.x, light.extra.y, angle);
+    }
+    let facing = light_facing(normal, direction);
+    // A light that cannot reach the fragment needs no shadow lookup.
+    let shadow = u32(light.extra.w);
+    if shadow > 0u && attenuation * facing > 0.0 {
+        var layer = shadow - 1u;
+        if kind == 3u {
+            layer += point_face(world_position - light.position_range.xyz);
+        }
+        attenuation = attenuation * shadow_visibility(layer, world_position, normal);
+    }
+    add_incident(light.color_kind.rgb, attenuation, facing, direction, f0, view, normal, roughness,
+        irradiance, specular);
+}
+
 fn add_light(
     index: u32,
     f0: vec3<f32>,
@@ -370,80 +442,54 @@ fn add_light(
     sky_open: ptr<function, f32>,
 ) {
     let light = lights[index];
-        let kind = u32(light.color_kind.w);
-        let color = light.color_kind.rgb;
-        if kind == 0u {
+    let kind = u32(light.color_kind.w);
+    let color = light.color_kind.rgb;
+    if kind == 0u {
 #ifndef RAY_GI
-            let sky_layer = u32(light.extra.w);
-            var sky = 1.0;
-            if sky_layer > 0u {
-                sky = sky_visibility(sky_layer - 1u, world_position, normal);
-            }
-            *irradiance += color * occlusion * sky * probe_ambient;
-            *environment += color * occlusion * sky * probe_ambient;
-            if sky_layer > 0u {
-                *sky_open = min(*sky_open, sky);
-            }
-#endif
-        } else if kind == 1u {
-#ifndef RAY_GI
-            *irradiance += mix(light.extra.rgb, color, 0.5 * normal.y + 0.5) * occlusion * probe_outside;
-            *environment += mix(light.extra.rgb, color, 0.5 * reflected.y + 0.5) * occlusion * probe_outside;
-#endif
-        } else {
-            var direction = -normalize(light.direction_decay.xyz);
-            var attenuation = 1.0;
-            if kind != 2u {
-                let to_light = light.position_range.xyz - world_position;
-                let distance = length(to_light);
-                direction = to_light / max(distance, 1e-6);
-                attenuation = distance_attenuation(distance, light.position_range.w, light.direction_decay.w);
-                if kind == 4u {
-                    let angle = dot(-direction, normalize(light.direction_decay.xyz));
-                    attenuation = attenuation * smoothstep(light.extra.x, light.extra.y, angle);
-                }
-            }
-#ifdef DIFFUSE_WRAP
-            let facing = clamp((dot(normal, direction) + diffuse_wrap) / (1.0 + diffuse_wrap), 0.0, 1.0);
-#else
-            let facing = clamp(dot(normal, direction), 0.0, 1.0);
-#endif
-            // A light that cannot reach the fragment needs no shadow lookup.
-            let shadow = u32(light.extra.w);
-            if shadow > 0u && attenuation * facing > 0.0 {
-                if kind == 2u && shadow == RAY_SUN {
-                    // The sun whose shadows are traced as rays: its
-                    // cascades are not drawn. A pass that does not trace
-                    // (`RAY_SHADOWS`) sees it unshadowed.
-#ifdef RAY_SHADOWS
-                    attenuation = attenuation
-                        * ray_sun_shadow(world_position, normal, direction, distance(world_position, frame.camera.xyz));
-#endif
-                } else if kind == 2u {
-                    attenuation = attenuation
-                        * cascade_visibility(shadow - 1u, world_position, normal, light.position_range, light.extra.xyz);
-                } else {
-                    var layer = shadow - 1u;
-                    if kind == 3u {
-                        layer += point_face(world_position - light.position_range.xyz);
-                    }
-                    attenuation = attenuation * shadow_visibility(layer, world_position, normal);
-                }
-            }
-            if kind == 2u && attenuation * facing > 0.0 {
-                // The cloud layer shades the sun and moon, drifting with it.
-                attenuation = attenuation * cloud_light(world_equivalent(world_position), direction);
-            }
-            let incident = color * attenuation * facing;
-            *irradiance += incident;
-#ifdef DIFFUSE_WRAP
-            // Only the diffuse wraps: a highlight needs the light in front.
-            let lit = color * attenuation * clamp(dot(normal, direction), 0.0, 1.0);
-            *specular += lit * brdf_ggx(direction, view, normal, roughness, f0);
-#else
-            *specular += incident * brdf_ggx(direction, view, normal, roughness, f0);
-#endif
+        let sky_layer = u32(light.extra.w);
+        var sky = 1.0;
+        if sky_layer > 0u {
+            sky = sky_visibility(sky_layer - 1u, world_position, normal);
         }
+        *irradiance += color * occlusion * sky * probe_ambient;
+        *environment += color * occlusion * sky * probe_ambient;
+        if sky_layer > 0u {
+            *sky_open = min(*sky_open, sky);
+        }
+#endif
+    } else if kind == 1u {
+#ifndef RAY_GI
+        *irradiance += mix(light.extra.rgb, color, 0.5 * normal.y + 0.5) * occlusion * probe_outside;
+        *environment += mix(light.extra.rgb, color, 0.5 * reflected.y + 0.5) * occlusion * probe_outside;
+#endif
+    } else if kind == 2u {
+        let direction = -normalize(light.direction_decay.xyz);
+        var attenuation = 1.0;
+        let facing = light_facing(normal, direction);
+        // A light that cannot reach the fragment needs no shadow lookup.
+        let shadow = u32(light.extra.w);
+        if shadow > 0u && attenuation * facing > 0.0 {
+            if shadow == RAY_SUN {
+                // The sun whose shadows are traced as rays: its
+                // cascades are not drawn. A pass that does not trace
+                // (`RAY_SHADOWS`) sees it unshadowed.
+#ifdef RAY_SHADOWS
+                attenuation = attenuation
+                    * ray_sun_shadow(world_position, normal, direction, distance(world_position, frame.camera.xyz));
+#endif
+            } else {
+                attenuation = attenuation
+                    * cascade_visibility(shadow - 1u, world_position, normal, light.position_range, light.extra.xyz);
+            }
+        }
+        if attenuation * facing > 0.0 {
+            // The cloud layer shades the sun and moon, drifting with it.
+            attenuation = attenuation * cloud_light(world_equivalent(world_position), direction);
+        }
+        add_incident(color, attenuation, facing, direction, f0, view, normal, roughness, irradiance, specular);
+    } else {
+        add_ranged_light(light, kind, f0, view, normal, world_position, roughness, irradiance, specular);
+    }
 }
 
 // The sky's irradiance along `normal`: its harmonics' sum there.
@@ -508,24 +554,37 @@ fn standard_radiance(
     let environment_share = max(metalness, MIRRORS_ENVIRONMENT);
     let probe = probe_light(world_position, normal, reflected, environment_share > 0.0 || frame.sky_light.x > 0.0);
 #endif
-    if frame.cluster_grid.w == 1u {
-        // The global list, then the fragment's cluster.
-        let global_base = frame.cluster_grid.x * frame.cluster_grid.y * frame.cluster_grid.z * CLUSTER_STRIDE;
-        let global_count = min(clusters[global_base], CLUSTER_STRIDE - 1u);
-        for (var slot = 0u; slot < global_count; slot = slot + 1u) {
-            add_light(clusters[global_base + 1u + slot], f0, view, normal, world_position, roughness,
-                occlusion, reflected, probe.ambient, probe.outside, &irradiance, &specular, &environment, &sky_open);
+    // The lights every fragment takes, by one index for all of them: the
+    // global list when clustered, every light of the pass otherwise.
+    let clustered = frame.cluster_grid.w == 1u;
+    let global_base = frame.cluster_grid.x * frame.cluster_grid.y * frame.cluster_grid.z * CLUSTER_STRIDE;
+    var everywhere = frame.counts.x;
+    if clustered {
+        everywhere = min(clusters[global_base], CLUSTER_STRIDE - 1u);
+    }
+    for (var slot = 0u; slot < everywhere; slot = slot + 1u) {
+        var index = frame.counts.y + slot;
+        if clustered {
+            index = clusters[global_base + 1u + slot];
         }
+        add_light(index, f0, view, normal, world_position, roughness, occlusion, reflected,
+            probe.ambient, probe.outside, &irradiance, &specular, &environment, &sky_open);
+    }
+    if clustered {
+        // The fragment's cluster: point and spot lights with a range,
+        // the only lights a cluster names (`is_global` in
+        // `light_clusters.wgsl` keeps every other out; change the two
+        // together, or a light goes missing). A loop of its own, because
+        // the loop above reads the same rows for every fragment and
+        // this one does not: together, every light's row and kind would
+        // differ per fragment, and the sun and sky lose the branches a
+        // GPU takes once for all fragments.
         let base = fragment_cluster(world_position) * CLUSTER_STRIDE;
         let count = min(clusters[base], CLUSTER_STRIDE - 1u);
         for (var slot = 0u; slot < count; slot = slot + 1u) {
-            add_light(clusters[base + 1u + slot], f0, view, normal, world_position, roughness,
-                occlusion, reflected, probe.ambient, probe.outside, &irradiance, &specular, &environment, &sky_open);
-        }
-    } else {
-        for (var index = frame.counts.y; index < frame.counts.y + frame.counts.x; index = index + 1u) {
-            add_light(index, f0, view, normal, world_position, roughness, occlusion, reflected,
-                probe.ambient, probe.outside, &irradiance, &specular, &environment, &sky_open);
+            let light = lights[clusters[base + 1u + slot]];
+            add_ranged_light(light, u32(light.color_kind.w), f0, view, normal, world_position, roughness,
+                &irradiance, &specular);
         }
     }
 #ifdef RAY_GI

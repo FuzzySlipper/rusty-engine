@@ -43,6 +43,9 @@ const CLUSTER_CAPACITY: u32 = CLUSTER_STRIDE - 1u;
 const WORKGROUP: u32 = 64u;
 
 // A light every fragment sees: no position, or no range to bound it.
+// Every other light is a point or spot light with a range, and only those
+// are binned: `rusty::lighting` shades a fragment's cluster with
+// `add_ranged_light`, which knows no other kind. Change the two together.
 fn is_global(light: Light) -> bool {
     let kind = u32(light.color_kind.w);
     return kind < 3u || light.position_range.w <= 0.0;
