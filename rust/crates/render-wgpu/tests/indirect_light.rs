@@ -1251,6 +1251,47 @@ fn a_part_that_moves_far_outside_starts_no_bake_and_the_next_one_sees_it() {
     assert!(stood(&[70.0, 90.0, 200.0]) == there);
 }
 
+/// Boxes that share faces, some of them glowing, bake to the same light
+/// whatever order they were made in.
+#[test]
+fn a_scene_bakes_the_same_in_whatever_order_its_parts_were_made() {
+    let baked = |order: [u64; 6]| {
+        let mut harness = own_lights();
+        ground_with_bricks(&mut harness);
+        let mut glow = material("material/glow", [0.5, 0.5, 0.5, 1.0], None);
+        glow.emission_color = [1.0, 0.5, 0.2];
+        glow.emission_intensity = 8.0;
+        let cube = |name: &str, of: &str| {
+            static_mesh(name, box_mesh([0.0; 3], [2.0, 2.0, 2.0], |_| 0), of)
+        };
+        harness.apply(vec![
+            RenderDiff::DefineMaterial { material: glow },
+            cube("mesh/stone", "material/ground"),
+            cube("mesh/glow", "material/glow"),
+        ]);
+        for at in order {
+            // Two to a place, the one in the other's stead.
+            let place = transform([-3.0 + 2.0 * (at / 2) as f32, 0.0, -2.0], 0.0, [1.0; 3]);
+            let mesh = ["mesh/stone", "mesh/glow"][at as usize % 2];
+            harness.apply(vec![instance(40 + at, None, mesh, place)]);
+        }
+        harness.render(&over_the_ground());
+        bake(&mut harness);
+        harness.apply(
+            (0..6)
+                .map(|at| RenderDiff::Destroy {
+                    handle: RenderHandle::new(40 + at),
+                })
+                .collect(),
+        );
+        harness.render(&over_the_ground()).1
+    };
+    let first = baked([0, 1, 2, 3, 4, 5]);
+    for order in [[5, 4, 3, 2, 1, 0], [1, 0, 2, 3, 5, 4], [3, 5, 1, 4, 2, 0]] {
+        assert!(baked(order) == first, "{order:?}");
+    }
+}
+
 /// A mesh defined again under the same name is another mesh to the bake.
 #[test]
 fn a_mesh_defined_again_is_baked_as_it_is_now() {

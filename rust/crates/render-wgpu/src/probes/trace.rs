@@ -3,6 +3,7 @@
 //! parts of a batch; the sky a missed ray sees; and the direct light a hit
 //! receives through shadow rays.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
@@ -406,6 +407,42 @@ impl Part {
         let half = half + (centre.abs() + half) * 1e-6;
         (centre - half, centre + half)
     }
+
+    /// An order by what the parts are. Those it calls equal are alike in all
+    /// a ray can meet.
+    fn cmp(&self, other: &Self) -> Ordering {
+        let placed = |part: &Self| {
+            let Placed {
+                model,
+                albedo,
+                emission,
+                two_sided,
+            } = part.placed;
+            (model.to_cols_array().into_iter())
+                .chain(albedo.to_array())
+                .chain(emission.to_array())
+                .chain([f32::from(u8::from(two_sided))])
+        };
+        by_value(placed(self), placed(other)).then_with(|| {
+            if Arc::ptr_eq(&self.tree, &other.tree) {
+                return Ordering::Equal;
+            }
+            let (own, others) = (&self.tree.triangles, &other.tree.triangles);
+            (own.len().cmp(&others.len())).then_with(|| by_value(numbers(own), numbers(others)))
+        })
+    }
+}
+
+fn numbers(triangles: &[Corners]) -> impl Iterator<Item = f32> + '_ {
+    (triangles.iter().flatten()).flat_map(|corner| corner.to_array())
+}
+
+/// The order of two lists of as many numbers.
+fn by_value(a: impl Iterator<Item = f32>, b: impl Iterator<Item = f32>) -> Ordering {
+    (a.zip(b))
+        .map(|(a, b)| a.total_cmp(&b))
+        .find(|order| order.is_ne())
+        .unwrap_or(Ordering::Equal)
 }
 
 /// What a ray met.
@@ -425,10 +462,14 @@ pub(super) struct Scene {
 }
 
 impl Scene {
+    /// The parts may come in any order: of two surfaces in one place the
+    /// tree's order decides which a ray meets, and that is by what they are,
+    /// so that a scene bakes the same however it was put together.
     pub fn new(parts: impl Iterator<Item = (Arc<MeshTree>, Placed)>) -> Self {
-        let parts: Vec<Part> = parts
+        let mut parts: Vec<Part> = parts
             .filter_map(|(tree, placed)| Part::new(tree, placed))
             .collect();
+        parts.sort_unstable_by(Part::cmp);
         let boxes: Vec<_> = parts.iter().map(Part::bounds).collect();
         let (nodes, order) = tree_over(&boxes, 1);
         let mut parts: Vec<_> = parts.into_iter().map(Some).collect();
@@ -710,6 +751,61 @@ mod tests {
             // Stretched by its parent after it was turned, so sheared.
             let sheared = Mat4::from_scale(Vec3::new(1.0, 2.5, 0.6)) * model;
             assert_hits_as_placed(sheared);
+        }
+    }
+
+    /// Two surfaces in one place, a part that is there twice, and a mesh that
+    /// differs from another in one corner only.
+    #[test]
+    fn what_a_ray_meets_does_not_depend_on_the_order_of_the_parts() {
+        let tree = |tip: f32| {
+            let mut sides = shape();
+            sides[3][2].y += tip;
+            MeshTree::over(sides.into_iter())
+                .map(Arc::new)
+                .expect("a shape")
+        };
+        let same = tree(0.0);
+        let trees = [same.clone(), same, tree(0.0), tree(0.0), tree(0.01)];
+        let parts: Vec<_> = (trees.iter().enumerate())
+            .flat_map(|(at, tree)| {
+                let placed = move |x: f32| Placed {
+                    model: Mat4::from_translation(Vec3::X * x),
+                    albedo: Vec3::splat(if at == 1 || at == 2 { 0.7 } else { 0.2 }),
+                    emission: Vec3::X * (at / 4) as f32,
+                    two_sided: at == 1,
+                };
+                [0.0, 1.0, 5.0].map(|x| (tree.clone(), placed(x)))
+            })
+            .collect();
+        let met = |step: usize, reversed: bool| {
+            let mut mixed: Vec<_> = (0..parts.len())
+                .map(|at| parts[at * step % parts.len()].clone())
+                .collect();
+            if reversed {
+                mixed.reverse();
+            }
+            let scene = Scene::new(mixed.into_iter());
+            (fibonacci(400).into_iter())
+                .map(|direction| {
+                    let hit = scene.trace(-direction * 9.0, direction, 50.0, false);
+                    hit.map(|hit| {
+                        let Hit {
+                            distance,
+                            normal,
+                            albedo,
+                            emission,
+                            two_sided,
+                        } = hit;
+                        (distance, normal, albedo, emission, two_sided)
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = met(1, false);
+        assert!(first.iter().flatten().count() > 20);
+        for (step, reversed) in [(1, true), (2, false), (4, true), (7, false)] {
+            assert!(met(step, reversed) == first, "{step} {reversed}");
         }
     }
 
