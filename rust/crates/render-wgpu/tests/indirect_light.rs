@@ -189,6 +189,37 @@ fn the_skys_light_comes_through_an_open_roof_before_the_first_frame_and_after() 
     assert_eq!(first, beside);
 }
 
+/// Another thread that waits on the device may be the one to hear that the
+/// sky's light has been read; the bake waits for it all the same.
+#[test]
+fn a_bake_now_bakes_while_another_thread_waits_on_the_device() {
+    let mut harness = own_lights();
+    room(&mut harness, false);
+    harness.apply(lit_sky(0.5));
+    harness.apply(vec![volume(IndirectAmbient::Sky, 1)]);
+    followed(&mut harness);
+    let over = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                let mut other = own_lights();
+                while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                    other.render(&over_the_ground());
+                }
+            });
+        }
+        let missed = (0..200)
+            .filter(|step| {
+                let before = harness.renderer.indirect_light_readout().bakes;
+                harness.apply(lit_sky(if step % 2 == 0 { 0.2 } else { 0.5 }));
+                bake(&mut harness).bakes == before
+            })
+            .count();
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(missed, 0, "bakes that did not happen, of 200");
+    });
+}
+
 /// The sky changes as a bake that other changes kept waiting starts. The
 /// bake still sees the last sky, whose light the new one's replaces over the
 /// next frames, and the volume follows once it has.

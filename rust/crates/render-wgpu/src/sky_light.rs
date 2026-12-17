@@ -430,15 +430,18 @@ impl SkyLight {
             self.read_behind = true;
             return Poll::Ready(None);
         }
-        let (staging, mapped, scene) = match self.reading.take() {
-            Some(reading) => reading,
-            None => {
-                let reading = self.begin_reading(gpu);
-                gpu.wait();
-                reading
-            }
+        let ((staging, mapped, scene), waited) = match self.reading.take() {
+            Some(reading) => (reading, false),
+            None => (self.begin_reading(gpu), gpu.wait()),
         };
-        match mapped.try_recv() {
+        // Another thread that polls the device may still be running the
+        // callback as the wait returns.
+        let read = if waited {
+            mapped.recv().map_err(|_| TryRecvError::Disconnected)
+        } else {
+            mapped.try_recv()
+        };
+        match read {
             Ok(Ok(())) => {}
             Err(TryRecvError::Empty) => {
                 self.reading = Some((staging, mapped, scene));
