@@ -355,7 +355,8 @@ pub(crate) struct Volume {
     bricks: Bricks,
     states: Vec<BrickState>,
     field: Field,
-    /// The BVH over triangles beyond every brick.
+    /// The BVH over triangles that reach beyond the bricks, also those that
+    /// cross their edge: a ray that has left the bricks meets them there.
     outside: Option<Arc<Bvh>>,
     outside_dirty: bool,
     /// Every brick has been baked at least once: the shader may read the
@@ -653,7 +654,7 @@ pub(crate) struct Batch {
     /// Every brick's current BVH.
     blas: Vec<Option<Arc<Bvh>>>,
     outside: Option<Arc<Bvh>>,
-    /// The outside rebuilds from the triangles beyond every brick.
+    /// The outside rebuilds from the triangles that reach beyond the bricks.
     outside_rebuild: bool,
     /// The parts whose triangles the rebuilds may take.
     sources: Vec<Source>,
@@ -723,7 +724,7 @@ fn run_batch(batch: Batch, emit: &mut dyn FnMut(BrickResult) -> bool) {
             .iter()
             .filter(|source| !source.within(min, max))
         {
-            source.triangles(|t| !t.touches(min, max), &mut triangles);
+            source.triangles(|t| !t.within(min, max), &mut triangles);
         }
         outside = (!triangles.is_empty()).then(|| Arc::new(Bvh::build(triangles)));
         if !emit(BrickResult::Outside {

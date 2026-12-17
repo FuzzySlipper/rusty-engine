@@ -32,6 +32,12 @@ impl Triangle {
         let (lo, hi) = self.bounds();
         lo.cmple(max).all() && hi.cmpge(min).all()
     }
+
+    /// Whether the whole triangle lies within `min..=max`.
+    pub fn within(&self, min: Vec3, max: Vec3) -> bool {
+        let (lo, hi) = self.bounds();
+        lo.cmpge(min).all() && hi.cmple(max).all()
+    }
 }
 
 #[derive(Clone, Copy)]

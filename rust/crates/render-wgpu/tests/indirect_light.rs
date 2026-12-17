@@ -189,6 +189,52 @@ fn the_skys_light_comes_through_an_open_roof_before_the_first_frame_and_after() 
     assert_eq!(first, beside);
 }
 
+/// A closed hall 80 m wide and deep around a volume of two 16 m bricks, one
+/// on the other. Its roof crosses the upper brick and goes on far beyond it,
+/// and a ray from the lower one reaches it out there.
+#[test]
+fn a_roof_that_crosses_the_edge_of_the_bricks_keeps_the_sky_out() {
+    let mut harness = own_lights();
+    let mut stone = material("material/stone", [0.7, 0.7, 0.7, 1.0], None);
+    stone.roughness = 1.0;
+    let mut ops = vec![
+        RenderDiff::DefineMaterial { material: stone },
+        ambient(0.6),
+        RenderDiff::SetIndirectLight {
+            indirect_light: Some(IndirectLightDescriptor {
+                center: [8.0, 9.0, 8.0],
+                extent: [6.0, 9.0, 6.0],
+                spacing: 2.0,
+                bounces: 1,
+                ambient: IndirectAmbient::Sky,
+            }),
+        },
+    ];
+    let slabs: [([f32; 3], [f32; 3]); 6] = [
+        ([-40.0, 0.0, -40.0], [40.0, 1.0, 40.0]),
+        ([-40.0, 20.0, -40.0], [40.0, 21.0, 40.0]),
+        ([-41.0, 0.0, -40.0], [-40.0, 21.0, 40.0]),
+        ([40.0, 0.0, -40.0], [41.0, 21.0, 40.0]),
+        ([-40.0, 0.0, -41.0], [40.0, 21.0, -40.0]),
+        ([-40.0, 0.0, 40.0], [40.0, 21.0, 41.0]),
+    ];
+    for (index, (min, max)) in slabs.iter().enumerate() {
+        let asset = format!("mesh/hall{index}");
+        let mesh = box_mesh(*min, *max, |_| 0);
+        ops.push(static_mesh(&asset, mesh, "material/stone"));
+        let at = transform([0.0; 3], 0.0, [1.0; 3]);
+        ops.push(instance(10 + index as u64, None, &asset, at));
+    }
+    harness.apply(ops);
+    assert_eq!(bake(&mut harness).bricks, 2);
+    let down = camera([4.0, 6.0, 8.0], 0.0, -60.0);
+    let floor = pixel(&harness.render(&down).1, (WIDTH / 2, HEIGHT / 2));
+    assert!(
+        floor.iter().all(|c| *c <= 4),
+        "no sky reaches a closed hall: {floor:?}"
+    );
+}
+
 #[test]
 fn a_wall_thinner_than_the_spacing_keeps_the_sky_beyond_it_out_of_a_closed_room() {
     // 1 m walls under probes 2 m apart that reach past them: the probes
