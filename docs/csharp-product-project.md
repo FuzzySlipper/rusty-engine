@@ -856,6 +856,9 @@ bool drawn = engine.Graphics.ReadResourcePreparation().CompletedBatch >= batch;
 
 A batch is usually drawn one or two updates after it is opened. A product that
 needs a location visible before the player reaches it can wait for its batch.
+A batch does not hold the standard shader's pipelines: the first frame that
+draws the location compiles those it has not used before, so that frame can
+still be a long one, seconds where the driver's shader cache is cold.
 Without a renderer (no window or stream), nothing is prepared or drawn, so
 `CompletedBatch` equals `LastBatch` straight away.
 
