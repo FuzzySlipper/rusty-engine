@@ -1156,7 +1156,8 @@ impl Splats {
     }
 
     /// Upload a splat primitive's Gaussians or cards, or `None` on a device
-    /// that draws no splats. Cards draw with `atlas`, their asset's
+    /// that draws no splats; refused when the device cannot make or bind
+    /// either of its buffers. Cards draw with `atlas`, their asset's
     /// ([`Self::card_atlas`]), whose colour image cuts each card to the part
     /// its tile shows.
     pub fn upload(
@@ -1165,12 +1166,14 @@ impl Splats {
         label: &str,
         splats: &GlbSplats,
         atlas: Option<(&CardAtlas, &crate::resources::DecodedImage)>,
-    ) -> Option<SplatSet> {
-        let pipelines = self.pipelines.as_ref()?;
+    ) -> Result<Option<SplatSet>, String> {
+        let Some(pipelines) = self.pipelines.as_ref() else {
+            return Ok(None);
+        };
         let (words, bounds) = match (&splats.cards, atlas) {
             (Some(cards), Some((_, image))) => card_words(splats, cards, image),
             // Cards without their atlas draw nothing.
-            (Some(_), None) => return None,
+            (Some(_), None) => return Ok(None),
             (None, _) => gaussian_words(splats),
         };
         let count = splats.centres.len() as u32;
@@ -1179,23 +1182,34 @@ impl Splats {
             // An empty buffer cannot be bound: keep one record's room.
             let mut bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
             bytes.resize(bytes.len().max(room), 0);
-            crate::gpu::buffer_init(
-                &gpu.device,
-                &wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: &bytes,
-                    usage: wgpu::BufferUsages::STORAGE,
-                },
-            )
+            // The set's group binds each buffer whole.
+            let binding = gpu.storage_binding_bytes();
+            if bytes.len() as u64 > binding {
+                return Err(format!(
+                    "{label} could not be uploaded and draws nothing: its {} bytes are over the device's storage binding of {binding}",
+                    bytes.len()
+                ));
+            }
+            crate::gpu::allocating(&gpu.device, || {
+                crate::gpu::buffer_init(
+                    &gpu.device,
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: &bytes,
+                        usage: wgpu::BufferUsages::STORAGE,
+                    },
+                )
+            })
+            .map_err(|error| format!("{label} could not be uploaded and draws nothing: {error}"))
         };
-        let gaussians = storage(&words, GAUSSIAN_BYTES as usize);
+        let gaussians = storage(&words, GAUSSIAN_BYTES as usize)?;
         let mut stream = stream_words(
             skin.as_ref().map(|(words, _)| words.as_slice()),
             &surface_words(splats),
         );
         let (color_sets, unfit_color_sets) =
             push_color_sets(&mut stream, splats, gpu.storage_binding_bytes());
-        let streams = storage(&stream, STREAM_BYTES as usize);
+        let streams = storage(&stream, STREAM_BYTES as usize)?;
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &pipelines.gaussian_layout,
@@ -1215,7 +1229,7 @@ impl Splats {
             .as_ref()
             .and(atlas)
             .map(|(atlas, _)| atlas.clone());
-        Some(SplatSet {
+        Ok(Some(SplatSet {
             count,
             bounds,
             joint_bounds: skin.map(|(_, bounds)| bounds),
@@ -1226,7 +1240,7 @@ impl Splats {
             unfit_color_sets,
             cards,
             group,
-        })
+        }))
     }
 
     /// A card asset's atlas: display-referred colour and straight alpha,
@@ -4545,9 +4559,11 @@ mod tests {
         let sets = [
             splats
                 .upload(&gpu, "first", &first, None)
+                .expect("not refused")
                 .expect("uploaded"),
             splats
                 .upload(&gpu, "second", &second, None)
+                .expect("not refused")
                 .expect("uploaded"),
         ];
         let depth = device

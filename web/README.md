@@ -284,7 +284,10 @@ What a browser changes is in a few places of that crate:
   and everything else draws. A browser device's buffers hold at most 1 GiB,
   because a browser throws for a larger buffer made with its contents
   mapped, at a size it does not state; one over that is made unmapped and
-  refused the same way. One the device cannot make for another reason
+  refused the same way. Two content-sized textures are not made through
+  it and are not refused: a video's planes (`video.rs`), sized by its
+  frames, and the distance-field atlas (`distance_fields.rs`), which grows
+  with the fields in it. One the device cannot make for another reason
   (out of memory) is known too late to refuse: the console names it, the
   renderer goes on, and what draws with it draws nothing.
 - **No thread starts**, so deferred textures and meshes are prepared on the

@@ -707,13 +707,18 @@ impl Renderer {
                     .cards
                     .as_ref()
                     .and_then(|cards| model.textures.get(cards.atlas)?.image.as_ref());
-                let Some(set) = self.splats.upload(
+                let set = match self.splats.upload(
                     &self.gpu,
                     &format!("{label} splats {mesh_index}/{primitive_index}"),
                     splats,
                     atlas.as_ref().zip(image),
-                ) else {
-                    continue;
+                ) {
+                    Ok(Some(set)) => set,
+                    Ok(None) => continue,
+                    Err(refusal) => {
+                        repairs.push(refusal);
+                        continue;
+                    }
                 };
                 repairs.extend(set.color_set_refusal().map(|refusal| {
                     format!("{label} splats {mesh_index}/{primitive_index}: {refusal}")
