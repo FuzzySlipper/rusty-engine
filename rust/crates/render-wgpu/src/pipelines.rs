@@ -8,9 +8,10 @@
 //! (`Variants`); a target set, the casters and the pre-pass make every known
 //! one when they first draw. Never while drawing.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::batch::Pass;
+use crate::frame::ViewLayer;
 use crate::motion::MotionWrite;
 use crate::shaders::{Entry, Features, Shaders};
 use crate::target::{ColorTarget, DEPTH_FORMAT};
@@ -208,13 +209,14 @@ pub(crate) struct Layouts {
     pub variants: Variants,
 }
 
-/// The (features, pass) pairs parts draw with, noted as parts are derived.
-/// Each world pipeline set, the caster pipelines and the pre-pass pipelines
-/// make every known pair when they first draw, and each later pair as a
-/// part brings it, so a frame never searches its lists for pipelines.
+/// The (features, pass) pairs parts draw with, noted as parts are derived,
+/// and the view layers their parts are on (`ViewLayer::bit`). A world
+/// pipeline set holds every known pair of the layers drawn into it, and
+/// the caster and pre-pass pipelines every known pair once they draw, so a
+/// frame never searches its lists for pipelines.
 #[derive(Default)]
 pub(crate) struct Variants {
-    known: BTreeSet<(Features, Pass)>,
+    pub(crate) known: BTreeMap<(Features, Pass), u8>,
     /// Shadow casters have drawn.
     pub casters: bool,
     /// The ambient occlusion pre-pass has drawn.
@@ -247,8 +249,10 @@ pub(crate) struct Pipelines {
     /// each made as a view first draws it (`Layouts::prepare_sky_motion`).
     sky_motion: [Option<wgpu::RenderPipeline>; 3],
     pub(crate) world: HashMap<(Features, Pass), wgpu::RenderPipeline>,
-    /// The world draws into this target: it holds every known variant.
-    pub draws_world: bool,
+    /// The view layers whose passes draw into this target
+    /// (`ViewLayer::bit`): it holds every known variant of their parts,
+    /// and of no other layer's.
+    pub layers: u8,
 }
 
 impl Pipelines {
@@ -1024,7 +1028,7 @@ impl Layouts {
             ),
             sky_motion: [None, None, None],
             world: HashMap::new(),
-            draws_world: false,
+            layers: 0,
         }
     }
 
@@ -1087,39 +1091,62 @@ impl Layouts {
         true
     }
 
-    /// A part draws `features` in `pass`: make its pipelines on each world
-    /// set, and its caster and pre-pass pipelines once those draw. Returns
-    /// how many were made.
+    /// A part on `layer` draws `features` in `pass`: whatever the workers
+    /// have not made of its pipelines (`variants.rs`) is made here, on each
+    /// set the layer draws into, and its caster and pre-pass pipelines once
+    /// those draw. Returns how many were made.
     pub fn note_variant(
         &mut self,
         device: &wgpu::Device,
         sets: &mut [Pipelines],
         features: Features,
         pass: Pass,
+        layer: ViewLayer,
     ) -> u32 {
-        if !self.variants.known.insert((features, pass)) {
+        let layers = self.variants.known.entry((features, pass)).or_default();
+        if *layers & layer.bit() != 0 {
             return 0;
         }
+        let new = std::mem::replace(layers, *layers | layer.bit()) == 0;
         let mut made = 0;
-        for set in sets.iter_mut().filter(|set| set.draws_world) {
+        for set in sets.iter_mut().filter(|set| set.layers & layer.bit() != 0) {
             made += u32::from(self.prepare(device, set, features, pass));
         }
-        if self.variants.casters {
+        if new && self.variants.casters {
             made += u32::from(self.prepare_caster(device, features, pass));
         }
-        if self.variants.prepass && pass < Pass::Lines {
+        if new && self.variants.prepass && pass < Pass::Lines {
             made += u32::from(self.prepare_prepass(device, features, pass));
         }
         made
     }
 
-    /// The world draws into `set` from now on: make every known variant on
-    /// it. Returns how many pipelines were made.
-    pub fn draw_world_on(&mut self, device: &wgpu::Device, set: &mut Pipelines) -> u32 {
-        if std::mem::replace(&mut set.draws_world, true) {
+    /// `layer`'s passes draw into `set`, now and from now on: make every
+    /// known variant of the layer's parts it lacks. Returns how many
+    /// pipelines were made. A target named before it draws
+    /// (`Renderer::name_world_targets`) lacks none, the workers having made
+    /// them before its parts drew; one that was not (rays, a reading, a
+    /// setting changed as the game runs) makes them here.
+    pub fn draw_world_on(
+        &mut self,
+        device: &wgpu::Device,
+        set: &mut Pipelines,
+        layer: ViewLayer,
+    ) -> u32 {
+        set.layers |= layer.bit();
+        let drawn = |(variant, layers): (&(Features, Pass), &u8)| {
+            *layers & layer.bit() == 0 || set.world.contains_key(variant)
+        };
+        if self.variants.known.iter().all(drawn) {
             return 0;
         }
-        let known: Vec<(Features, Pass)> = self.variants.known.iter().copied().collect();
+        let known: Vec<(Features, Pass)> = self
+            .variants
+            .known
+            .iter()
+            .filter(|(_, layers)| **layers & layer.bit() != 0)
+            .map(|(variant, _)| *variant)
+            .collect();
         known
             .into_iter()
             .map(|(features, pass)| u32::from(self.prepare(device, set, features, pass)))
@@ -1132,7 +1159,7 @@ impl Layouts {
         if std::mem::replace(&mut self.variants.casters, true) {
             return 0;
         }
-        let known: Vec<(Features, Pass)> = self.variants.known.iter().copied().collect();
+        let known: Vec<(Features, Pass)> = self.variants.known.keys().copied().collect();
         known
             .into_iter()
             .map(|(features, pass)| u32::from(self.prepare_caster(device, features, pass)))
@@ -1145,7 +1172,7 @@ impl Layouts {
         if std::mem::replace(&mut self.variants.prepass, true) {
             return 0;
         }
-        let known: Vec<(Features, Pass)> = self.variants.known.iter().copied().collect();
+        let known: Vec<(Features, Pass)> = self.variants.known.keys().copied().collect();
         known
             .into_iter()
             .filter(|(_, pass)| *pass < Pass::Lines)

@@ -1127,7 +1127,7 @@ fn static_mesh_layer_weights_blend_a_terrain_layer_material_across_the_mesh() {
 }
 
 #[test]
-fn materials_share_a_pipeline_per_feature_set_made_when_the_material_is_defined() {
+fn materials_share_a_pipeline_per_feature_set_made_before_a_part_draws_with_it() {
     let mut harness = Harness::new(RendererOptions::default());
     let masked = |id: &str, color| RenderMaterialDescriptor {
         alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
@@ -1169,8 +1169,8 @@ fn materials_share_a_pipeline_per_feature_set_made_when_the_material_is_defined(
     let view = camera([0.0, 1.5, 4.0], 0.0, -15.0);
 
     // Red and green compile no features and share one pipeline; blue's alpha
-    // mask is a second. The target is new, so both are made for this frame,
-    // each for mirrored parts too.
+    // mask is a second. Nobody named the target (`SceneDriver` does), so
+    // both are made as it first draws, each for mirrored parts too.
     let (first, _) = harness.render(&view);
     assert_eq!(
         (first.draws, first.pipeline_binds, first.pipelines_created),
@@ -1178,7 +1178,8 @@ fn materials_share_a_pipeline_per_feature_set_made_when_the_material_is_defined(
     );
 
     // Another masked material reuses blue's pipeline; a voxel surface is a
-    // new feature set, compiled when it is defined rather than when drawn.
+    // new feature set, compiled as its part is applied rather than when
+    // drawn.
     harness.apply(vec![
         RenderDiff::DefineMaterial {
             material: masked("material/yellow", [0.8, 0.8, 0.2, 1.0]),

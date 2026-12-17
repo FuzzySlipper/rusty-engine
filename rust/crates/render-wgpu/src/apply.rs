@@ -14,6 +14,7 @@ use render_model::{
 use wgpu::util::DeviceExt;
 
 use crate::batch::Pass;
+use crate::frame::ViewLayer;
 use crate::glb::UvTransform;
 use crate::pipelines::VERTEX_FLOATS;
 use crate::resources::{self, ResourceSource};
@@ -90,6 +91,7 @@ impl Renderer {
         if !frame.ops.is_empty() {
             self.scene_generation += 1;
         }
+        self.replaced.clear();
         for op in &frame.ops {
             if let Err(detail) = self.apply_op(op, resources) {
                 issues.push(ApplyIssue {
@@ -683,8 +685,20 @@ impl Renderer {
                     self.distance_fields.release(slot);
                 }
                 self.tables.payload_meshes.insert(*handle, mesh);
-                if let NodeKind::Primitive { has_payload, .. } = &mut self.node_mut(*handle)?.kind {
-                    *has_payload = true;
+                let first = match &mut self.node_mut(*handle)?.kind {
+                    NodeKind::Primitive { has_payload, .. } => {
+                        !std::mem::replace(has_payload, true)
+                    }
+                    _ => false,
+                };
+                if first {
+                    // Its first mesh: until now it held its primitive's
+                    // stand-in parts, so it is a new object, and waits
+                    // for its pipelines as one (`rebuild_parts`).
+                    let stand_in = std::mem::take(&mut self.node_mut(*handle)?.parts);
+                    for part in stand_in {
+                        self.tables.parts.remove(part);
+                    }
                 }
                 // The parts are the same groups over new geometry: each keeps
                 // its predecessor's previous model, so a deformed mesh that
@@ -870,6 +884,11 @@ impl Renderer {
         if matches!(kind, NodeKind::Sprite(_) | NodeKind::PartsRig(_)) {
             self.tables.sprites.insert(handle);
         }
+        // A child draws in its parent's layer (`update_subtree`), known
+        // here so its parts ask for their pipelines in that layer.
+        let world_layer = parent
+            .and_then(|parent| self.tables.nodes.get(&parent))
+            .map_or(layer, |parent| parent.world_layer);
         self.tables.nodes.insert(
             handle,
             NodeRow {
@@ -882,9 +901,10 @@ impl Renderer {
                 visible,
                 world_visible: visible,
                 layer,
-                world_layer: layer,
+                world_layer,
                 shadow_casting,
                 entity,
+                succeeds_drawn: entity.is_some_and(|entity| self.replaced.contains(&entity)),
                 kind,
                 parts: Vec::new(),
                 names: Vec::new(),
@@ -909,6 +929,11 @@ impl Renderer {
         let mut stack = vec![(handle, node)];
         let mut removed = vec![handle];
         while let Some((handle, node)) = stack.pop() {
+            // The frame may make the entity's node again, under a new
+            // handle (an appearance that cannot change in place).
+            if let Some(entity) = node.entity.filter(|_| !node.parts.is_empty()) {
+                self.replaced.insert(entity);
+            }
             for part in node.parts {
                 self.tables.parts.remove(part);
             }
@@ -988,6 +1013,10 @@ impl Renderer {
         let Some(node) = self.tables.nodes.get_mut(&handle) else {
             return;
         };
+        // A node that draws goes on drawing through a change to what it
+        // draws with (below), and so does one made in place of one that
+        // drew.
+        let drew = !node.parts.is_empty() || node.succeeds_drawn;
         for part in std::mem::take(&mut node.parts) {
             self.tables.parts.remove(part);
         }
@@ -1458,26 +1487,34 @@ impl Renderer {
                 lines: part.wireframe || mesh.topology == Topology::Lines,
                 features,
             };
-            // A part drawing a product shader's variant not yet made waits
-            // for it, and the whole node with it (below).
+            // A part drawing a variant not yet made waits for it, and the
+            // whole node with it (below). A node that drew does not wait
+            // on the standard shader: a material or mesh changed under it
+            // makes the variant here, as the part is noted, so the node
+            // never leaves the picture for a frame. A product shader's
+            // variant is never composed in a call (#10913), so its node
+            // waits either way.
             let selected = part_levels.get(index).is_some() && self.tables.parts.selecting;
             let selected_class = PartClass {
                 features: class.features | Features::SCATTER_SELECTED,
                 ..class
             };
-            let ready = self.part_variant_ready(class);
+            let view_layer = ViewLayer::of(layer);
+            let may_wait = !drew || class.features.product() != 0;
+            let ready = !may_wait || self.part_variant_ready(class, Some(view_layer));
             // Both asked for, so both are made at once.
-            let selected_ready = !selected || self.part_variant_ready(selected_class);
+            let selected_ready = !(selected && may_wait)
+                || self.part_variant_ready(selected_class, Some(view_layer));
             if !(ready && selected_ready) {
                 waiting = true;
             }
             if waiting {
                 continue;
             }
-            self.prepare_part(class);
+            self.prepare_part(class, view_layer);
             if selected {
                 // Its selected copies draw with their own pipelines.
-                self.prepare_part(selected_class);
+                self.prepare_part(selected_class, view_layer);
             }
             let id = self
                 .tables
@@ -1738,8 +1775,13 @@ impl Renderer {
         self.preparation.readout()
     }
 
-    /// Take in the deferred textures and meshes, and the product shader
-    /// variants, workers have prepared, at the start of a committed call.
+    /// Whether any node has parts: the scene draws something.
+    pub(crate) fn draws_parts(&self) -> bool {
+        self.tables.parts.meta.iter().any(Option::is_some)
+    }
+
+    /// Take in the deferred textures and meshes, and the shader variants,
+    /// workers have prepared, at the start of a committed call.
     /// Returns those that failed.
     pub fn take_prepared(&mut self) -> Vec<ApplyIssue> {
         self.install_prepared(false)
@@ -1769,6 +1811,7 @@ impl Renderer {
                     self.rebuild_parts(handle);
                 }
             }
+            self.preparation.taken_in();
             if !wait || !took || self.preparation.is_idle() {
                 return issues;
             }
@@ -2014,56 +2057,48 @@ impl Renderer {
             Features::SKINNED,
             Features::SKINNED | Features::VERTEX_TANGENTS,
         ] {
-            self.part_variant_ready(PartClass {
-                blend: blends(descriptor),
-                shadow: false,
-                double_sided: descriptor.double_sided,
-                lines: false,
-                features: features | streams,
-            });
+            self.part_variant_ready(
+                PartClass {
+                    blend: blends(descriptor),
+                    shadow: false,
+                    double_sided: descriptor.double_sided,
+                    lines: false,
+                    features: features | streams,
+                },
+                None,
+            );
         }
     }
 
-    /// Make the pipelines a part of `class` draws with, mirrored or not, on
-    /// every set that needs them (`Layouts::note_variant`).
-    fn prepare_part(&mut self, class: PartClass) {
+    /// Note the variants a part of `class` on `layer` draws with, mirrored
+    /// or not (`Layouts::note_variant`); the workers made their pipelines
+    /// (`part_variant_ready`).
+    fn prepare_part(&mut self, class: PartClass, layer: ViewLayer) {
         for mirrored in [false, true] {
             self.layouts.note_variant(
                 &self.gpu.device,
                 &mut self.pipelines,
                 class.features,
                 Pass::of(class, mirrored),
+                layer,
             );
         }
     }
 
-    /// Make a material's pipelines on every target the world draws into so
-    /// far and for the shadow casters, so its first draw does not compile
-    /// them.
+    /// Ask the workers for a product shader's material's variant as it is
+    /// defined, so its error is known and a part drawing it draws at once
+    /// (`variants.rs`). A standard material asks for nothing: its pipelines
+    /// follow the parts that draw it, which add their meshes' features.
     pub(crate) fn prepare_material(&mut self, features: Features, blend: bool, double_sided: bool) {
-        let passes = material_passes(blend, double_sided);
-        // A product shader's are made on the workers (`variants.rs`).
         if features.product() != 0 {
+            let passes = material_passes(blend, double_sided);
             self.request_variant(features, passes, crate::variants::Wanted::Material);
-            return;
-        }
-        let device = &self.gpu.device;
-        // Compiled even before any target exists, so a product shader's
-        // error is known when its material is defined.
-        self.layouts.world_shader(device, features);
-        for &pass in passes {
-            for pipelines in self.pipelines.iter_mut().filter(|set| set.draws_world) {
-                self.layouts.prepare(device, pipelines, features, pass);
-            }
-            if self.options.shadows {
-                self.layouts.prepare_caster(device, features, pass);
-            }
         }
     }
 
-    /// Ask the workers to make what drawing `features` (a product shader's)
-    /// in `passes` needs and is not made yet (`variants.rs`). Whether
-    /// everything is made, so it draws.
+    /// Ask the workers to make what drawing `features` in `passes` needs
+    /// and is not made yet (`variants.rs`). Whether everything is made, so
+    /// it draws.
     fn request_variant(
         &mut self,
         features: Features,
@@ -2096,15 +2131,16 @@ impl Renderer {
         false
     }
 
-    /// Whether a part of `class` draws now: a product shader's variant it
-    /// draws with is made, or is asked for and it waits.
-    fn part_variant_ready(&mut self, class: PartClass) -> bool {
-        if class.features.product() == 0 {
-            return true;
-        }
+    /// Whether a part of `class` on `layer` draws now: the variant it draws
+    /// with is made, or is asked for and it waits.
+    fn part_variant_ready(&mut self, class: PartClass, layer: Option<ViewLayer>) -> bool {
         let mut passes = vec![Pass::of(class, false), Pass::of(class, true)];
         passes.dedup();
-        self.request_variant(class.features, &passes, crate::variants::Wanted::Part)
+        self.request_variant(
+            class.features,
+            &passes,
+            crate::variants::Wanted::Part(layer),
+        )
     }
 
     /// A product shader variant materials with `features` asked for was

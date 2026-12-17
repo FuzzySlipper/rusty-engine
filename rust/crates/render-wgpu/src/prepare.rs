@@ -8,12 +8,20 @@
 //! instance of an animated mesh being prepared, or a material sampling a
 //! texture being prepared, draws nothing (`rebuild_parts`).
 //!
-//! A product shader's variants are made here too, always (`variants.rs`):
-//! what draws one draws nothing until it is taken in.
+//! Shader variants are made here too, always (`variants.rs`): what draws
+//! one draws nothing until it is taken in.
 //!
-//! Each call's deferred definitions belong to the batch the Engine numbered
-//! for it ([`Renderer::set_preparation_batch`]); the readout says which
-//! batches are done, as the services' deferred residency does.
+//! Each call's definitions belong to the batch the Engine numbered for it
+//! ([`Renderer::set_preparation_batch`]); the readout says which batches
+//! are done, as the services' deferred residency does. A variant that
+//! taking a mesh or texture in asks for belongs to that one's batch, so a
+//! batch is done when what it brought can draw.
+//!
+//! A browser has no workers: a job runs where it starts, and a pipeline
+//! made there is compiled by the GPU process after. The browser's frame
+//! loop submits no frame, and so applies no call that would take the job
+//! in, until the GPU has done the one before (`web/host/driver.mjs`), so a
+//! batch there covers the compile too.
 
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
@@ -32,7 +40,7 @@ pub(crate) enum Definition {
     Texture(TextureDescriptor),
     Mesh(Box<StaticMeshAsset>),
     Animated(Box<AnimatedMeshAsset>),
-    /// A product shader's variant: these features in these passes.
+    /// A shader variant: these features, wanted for this.
     Variant {
         features: crate::shaders::Features,
         wanted: crate::variants::Wanted,
@@ -92,6 +100,9 @@ pub(crate) struct Preparation {
     generation: u64,
     /// The batch the definitions now applied belong to.
     batch: u64,
+    /// The earliest batch of what is being taken in now: what taking it in
+    /// starts belongs to that batch.
+    taking_in: Option<u64>,
     /// Definitions prepared and taken in, and those that failed.
     installed: u64,
     failed: u64,
@@ -107,6 +118,7 @@ impl Default for Preparation {
             finished,
             generation: 0,
             batch: 0,
+            taking_in: None,
             installed: 0,
             failed: 0,
         }
@@ -117,10 +129,11 @@ impl Default for Preparation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PreparationReadout {
     /// Every batch numbered up to this one is drawn: its deferred textures
-    /// and meshes were prepared and taken in, or failed.
+    /// and meshes and the shader variants its parts draw with were
+    /// prepared and taken in, or failed.
     pub completed_batch: u64,
-    /// Deferred textures and meshes, and product shader variants, not yet
-    /// taken in.
+    /// Deferred textures and meshes, and shader variants, not yet taken
+    /// in.
     pub pending: u32,
     /// Taken in, and failed (the renderer's skipped ops name why; a
     /// product shader that does not compose fails).
@@ -151,7 +164,7 @@ impl Preparation {
             id.clone(),
             Pending {
                 generation,
-                batch: self.batch,
+                batch: self.taking_in.unwrap_or(self.batch),
                 definition,
             },
         );
@@ -178,12 +191,15 @@ impl Preparation {
     }
 
     /// What workers have finished that is still wanted, with its
-    /// definition; with `wait`, until nothing is pending.
+    /// definition; with `wait`, until nothing is pending. What taking
+    /// these in starts belongs to the earliest of their batches, until
+    /// [`Self::taken_in`].
     pub(crate) fn take_finished(
         &mut self,
         wait: bool,
     ) -> Vec<(Definition, Result<Prepared, String>)> {
         let mut taken = Vec::new();
+        self.taking_in = None;
         loop {
             let finished = if wait && !self.pending.is_empty() {
                 match self.finished.recv() {
@@ -211,9 +227,19 @@ impl Preparation {
                 Ok(prepared) if !prepared.failed() => self.installed += 1,
                 _ => self.failed += 1,
             }
+            self.taking_in = Some(
+                self.taking_in
+                    .map_or(pending.batch, |batch| batch.min(pending.batch)),
+            );
             taken.push((pending.definition, finished.result));
         }
         taken
+    }
+
+    /// What [`Self::take_finished`] returned is taken in: what starts from
+    /// now on belongs to the batch being applied.
+    pub(crate) fn taken_in(&mut self) {
+        self.taking_in = None;
     }
 
     pub(crate) fn readout(&self) -> PreparationReadout {
@@ -276,4 +302,37 @@ fn run(job: Job, finished: &mpsc::Sender<Finished>) {
         generation: job.generation,
         result,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn variant() -> Definition {
+        Definition::Variant {
+            features: crate::shaders::Features::default(),
+            wanted: crate::variants::Wanted::Part(None),
+        }
+    }
+
+    fn made() -> Work {
+        Box::new(|| Ok(Prepared::Variant(Box::default())))
+    }
+
+    /// What taking a batch's work in starts belongs to that batch, not the
+    /// one being applied; what a call starts itself belongs to the call's.
+    #[test]
+    fn what_taking_a_batch_in_starts_joins_that_batch() {
+        let mut preparation = Preparation::default();
+        preparation.set_batch(1);
+        preparation.start("mesh".to_owned(), variant(), made());
+        preparation.set_batch(3);
+        assert_eq!(preparation.take_finished(true).len(), 1);
+        preparation.start("its pipelines".to_owned(), variant(), made());
+        assert_eq!(preparation.readout().completed_batch, 0);
+        preparation.taken_in();
+        preparation.start("the call's".to_owned(), variant(), made());
+        assert_eq!(preparation.take_finished(true).len(), 2);
+        assert_eq!(preparation.readout().completed_batch, 3);
+    }
 }

@@ -1036,3 +1036,53 @@ fn a_reach_past_the_tiles_a_field_stands_is_warned_of_once_when_set() {
         .iter()
         .any(|event| format!("{event:?}").contains("Distances")));
 }
+
+#[test]
+fn a_tile_a_worker_places_joins_the_batch_of_the_call_that_takes_it_in() {
+    let mut services = services();
+    services.begin_call(binding());
+    let api = services.api();
+    let paint = material(&api);
+    let look = blade(&api, paint);
+    let field = create(&api, 8.0, 8.0);
+    set_layer(
+        &api,
+        layer(
+            field,
+            GRASS,
+            look,
+            NativeOptionalMaterial { material: paint },
+            1.0,
+        ),
+    );
+    ops(&mut services);
+    services.begin_call(binding());
+    let api = services.api();
+    for request in &requests(&api, field) {
+        assert!(commit(&api, field, request, 2.0));
+    }
+    // Each call that stages a tile's patches is a batch of its own, and
+    // one that stages none is not: a tile's pipelines belong to the call
+    // that takes its placement in, whichever call asked for the tile.
+    let mut batch = services.preparation_batch();
+    let mut placed = 0;
+    loop {
+        let operations = ops(&mut services);
+        let new = operations.iter().any(crate::appearance::draws_anew);
+        assert_eq!(
+            services.preparation_batch(),
+            batch + u64::from(new),
+            "{operations:?}"
+        );
+        batch = services.preparation_batch();
+        placed += operations
+            .iter()
+            .filter(|op| matches!(op, RenderDiff::CreateScatterPatch { .. }))
+            .count();
+        if !services.wait_for_vegetation_placement() {
+            break;
+        }
+        services.begin_call(binding());
+    }
+    assert!(placed > 0, "the workers placed the field's tiles");
+}

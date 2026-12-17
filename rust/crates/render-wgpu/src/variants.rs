@@ -1,32 +1,57 @@
-//! A product shader's variants made on the preparation workers (#10913).
-//! Composing a product shader into the world and caster entries and making
-//! their pipelines costs tens of milliseconds a variant with a warm driver
-//! cache and up to seconds with a cold one, so it never runs where a call
-//! is applied or a frame drawn: a material or part that needs a variant not
-//! yet made asks for it here (`Renderer::request_variant`), and what draws
+//! Shader variants made on the preparation workers (#10913, #11834): the
+//! standard shader's and a product shader's alike. Composing the world and
+//! caster entries and making their pipelines costs milliseconds a variant
+//! with a warm driver cache and a fifth of a second or more with a cold
+//! one, so it never runs where a call is applied or a frame drawn: a part
+//! that needs a variant not yet made, or a material defined with a product
+//! shader, asks for it here (`Renderer::request_variant`), and what draws
 //! it draws nothing until a later committed call takes it in
 //! (`prepare.rs`). The worker composes with its own family, as the
 //! renderer's composes; the modules and pipelines it makes are those
 //! `Layouts` would have made, and are kept as if it had.
+//!
+//! A variant's world pipelines are made on the targets its layer draws
+//! into. The output's are named before it draws
+//! (`Renderer::name_world_targets`), so a level's are made before its first
+//! frame; a target that first draws later, after a setting changed, makes
+//! its own as it does (`Layouts::draw_world_on`).
 
 use std::cell::RefCell;
 
 use crate::batch::Pass;
+use crate::frame::ViewLayer;
 use crate::pipelines::{compiled, Layouts, Pipelines, ShadowPipelines, VariantLayouts};
 use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
 
-/// What a variant is wanted for. Either makes its pipelines on each target
-/// the world draws into, its casters when shadows may draw, and its
-/// pre-pass pipelines once that draws, so a part drawing a material made
-/// ahead of it draws at once.
+/// What a variant is wanted for. Either makes its casters when shadows
+/// may draw and its pre-pass pipelines once that draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wanted {
-    /// A material defined with these features (`Renderer::prepare_material`):
-    /// its world entry too, so its error is known.
+    /// A product shader's material defined with these features
+    /// (`Renderer::prepare_material`): its world entry too, so its error is
+    /// known, and its pipelines on every target the world layer draws
+    /// into, so a part drawing a material made ahead of it draws at once.
     Material,
-    /// A part drawing them (`Layouts::note_variant`).
-    Part,
+    /// A part on this view layer drawing them (`Layouts::note_variant`):
+    /// its pipelines on each target the layer draws into. A skinned
+    /// mesh's, asked ahead for a product shader's material, names none and
+    /// takes every target.
+    Part(Option<ViewLayer>),
+}
+
+impl Wanted {
+    /// Whether the variant's world pipelines are made on a target these
+    /// `layers` draw into.
+    fn on(self, layers: u8) -> bool {
+        match self {
+            Self::Part(Some(layer)) => layers & layer.bit() != 0,
+            // A material names no layer: the world's, where most draw. A
+            // part drawing it elsewhere asks for that layer's.
+            Self::Material => layers & ViewLayer::World.bit() != 0,
+            Self::Part(None) => layers != 0,
+        }
+    }
 }
 
 /// One module or pipeline a variant still needs.
@@ -57,7 +82,8 @@ pub(crate) struct VariantWork {
     world_shaders: Vec<(Features, wgpu::ShaderModule)>,
     shadow_shaders: Vec<(Features, wgpu::ShaderModule)>,
     layouts: VariantLayouts,
-    product: ProductShader,
+    /// None for the standard shader.
+    product: Option<ProductShader>,
 }
 
 /// What a worker made, to keep as `Layouts` keeps what it makes.
@@ -75,8 +101,7 @@ pub(crate) struct MadeVariant {
 
 impl Layouts {
     /// What drawing `features` in `passes` for `wanted` needs that is not
-    /// made yet; nothing for a standard variant, which is made where it is
-    /// needed.
+    /// made yet.
     pub(crate) fn variant_work(
         &self,
         sets: &[Pipelines],
@@ -85,9 +110,6 @@ impl Layouts {
         wanted: Wanted,
         shadows: bool,
     ) -> Option<VariantWork> {
-        if features.product() == 0 {
-            return None;
-        }
         let mut needs = Vec::new();
         if wanted == Wanted::Material && !self.world_shaders.contains_key(&features) {
             needs.push(Need::Module(features));
@@ -95,7 +117,7 @@ impl Layouts {
         let (casters, prepass) = (shadows || self.variants.casters, self.variants.prepass);
         for &pass in passes {
             for (set, pipelines) in sets.iter().enumerate() {
-                if pipelines.draws_world && !pipelines.world.contains_key(&(features, pass)) {
+                if wanted.on(pipelines.layers) && !pipelines.world.contains_key(&(features, pass)) {
                     needs.push(Need::World {
                         set,
                         target: pipelines.target,
@@ -162,7 +184,10 @@ impl Layouts {
             world_shaders,
             shadow_shaders,
             layouts: self.variant_layouts.clone(),
-            product: self.shaders.product_shader(features.product())?.clone(),
+            product: match features.product() {
+                0 => None,
+                product => Some(self.shaders.product_shader(product)?.clone()),
+            },
         })
     }
 
@@ -205,7 +230,7 @@ impl VariantWork {
     }
 
     fn make_with(self, family: &mut Shaders, device: &wgpu::Device) -> MadeVariant {
-        let product = family.product(self.product);
+        let product = self.product.map_or(0, |product| family.product(product));
         // The worker's family numbers the shader its own way; the features
         // made here are keyed as the renderer's.
         let local = |features: Features| match features.product() {
@@ -277,5 +302,436 @@ impl VariantWork {
             }
         }
         made
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use render_host_contracts::{
+        RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
+    };
+    use render_model::{
+        Antialiasing, Geometry, Material, RenderDiff, RenderFrameDiff, RenderHandle, RenderLayer,
+        RenderMetadata, RenderNode, RendererSettingsDescriptor, ScreenReflectionsQuality,
+        SkyLightDescriptor,
+    };
+
+    use crate::frame::ViewLayer;
+    use crate::{NoResources, OffscreenTarget, Renderer, RendererOptions};
+
+    fn camera() -> RendererCompositionCamera {
+        RendererCompositionCamera {
+            id: "camera".to_owned(),
+            pose: RendererCameraPose {
+                position: [0.0, 0.0, 3.0],
+                pitch_degrees: 0.0,
+                yaw_degrees: 0.0,
+            },
+            basis: None,
+            projection: RendererCameraProjection::Perspective {
+                fov_y_degrees: 60.0,
+                near: 0.1,
+                far: 100.0,
+            },
+            motion: None,
+            viewmodel_fov_y_degrees: 0.0,
+        }
+    }
+
+    /// A cube and a line in the scene, a cube in the viewmodel, and two
+    /// cubes in the backdrop, one as a child of the other, under a sky
+    /// light.
+    fn level() -> RenderFrameDiff {
+        let node = |handle, parent: Option<u64>, layer, geometry| RenderDiff::Create {
+            handle: RenderHandle::new(handle),
+            parent: parent.map(RenderHandle::new),
+            node: RenderNode {
+                layer,
+                ..RenderNode::new(geometry)
+            },
+        };
+        let cube = |handle, parent, layer| node(handle, parent, layer, Geometry::Cube);
+        let line = Geometry::Line {
+            a: [-1.0, 0.0, 0.0],
+            b: [1.0, 0.0, 0.0],
+        };
+        let mut world = render_presentation::PresentationWorld::default();
+        world
+            .apply(RenderFrameDiff {
+                publication: None,
+                ops: vec![
+                    cube(1, None, RenderLayer::Scene),
+                    cube(5, None, RenderLayer::Viewmodel),
+                    node(4, None, RenderLayer::Scene, line),
+                    cube(2, None, RenderLayer::Backdrop),
+                    cube(3, Some(2), RenderLayer::Scene),
+                    RenderDiff::SetSkyLight {
+                        sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+                    },
+                ],
+            })
+            .expect("the fixture is admitted")
+    }
+
+    /// A level applied to a renderer whose output's targets are named has
+    /// its pipelines made by the workers, in its batch, and draws nothing
+    /// until they are taken in; its first frame then makes none, with and
+    /// without multisampling, under a temporal stage, and with screen
+    /// reflections off and on. A target only the
+    /// backdrop draws into (the sky light's capture) holds only the
+    /// backdrop's.
+    #[test]
+    fn a_levels_pipelines_are_made_in_its_batch_on_the_targets_its_layers_draw_into() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let cases = [
+            Antialiasing::Off,
+            Antialiasing::Msaa4,
+            Antialiasing::Temporal,
+        ]
+        .into_iter()
+        .flat_map(|antialiasing| {
+            [ScreenReflectionsQuality::Off, ScreenReflectionsQuality::Low]
+                .map(|reflections| (antialiasing, reflections))
+        });
+        for (antialiasing, screen_reflections) in cases {
+            let case = format!("{antialiasing:?}, reflections {screen_reflections:?}");
+            let settings = RendererSettingsDescriptor {
+                antialiasing,
+                screen_reflections,
+                ..RendererSettingsDescriptor::DEFAULT
+            };
+            let mut renderer =
+                Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+            // As `SceneDriver` applies a call: the sky light the level
+            // turns on names its capture's target after the level's parts
+            // asked for their pipelines.
+            renderer.name_world_targets();
+            renderer.set_preparation_batch(1);
+            assert!(renderer.apply(&level(), &NoResources).is_empty());
+            renderer.name_world_targets();
+            let readout = renderer.preparation_readout();
+            assert!(readout.pending > 0, "{case}: {readout:?}");
+            assert_eq!(readout.completed_batch, 0, "{case}");
+            let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+            let waiting = renderer.render_offscreen(&camera(), &target);
+            assert_eq!(waiting.instances, 0, "{case}: the level waits");
+
+            assert!(renderer.settle_prepared().is_empty());
+            let readout = renderer.preparation_readout();
+            assert_eq!(
+                (readout.completed_batch, readout.pending, readout.failed),
+                (1, 0, 0),
+                "{case}"
+            );
+            let first = renderer.render_offscreen(&camera(), &target);
+            assert!(first.instances > 0, "{case}: the level draws");
+            assert_eq!(first.pipelines_created, 0, "{case}");
+
+            let known = &renderer.layouts.variants.known;
+            assert!(!known.is_empty());
+            let backdrop = ViewLayer::Backdrop.bit();
+            for set in &renderer.pipelines {
+                for variant in set.world.keys() {
+                    assert_ne!(
+                        known[variant] & set.layers,
+                        0,
+                        "{case}: {:?} holds {variant:?}",
+                        set.target
+                    );
+                }
+                let drawn = known
+                    .values()
+                    .filter(|layers| **layers & set.layers != 0)
+                    .count();
+                assert_eq!(set.world.len(), drawn, "{case}: {:?}", set.target);
+            }
+            // The sky light's capture of the backdrop, and a temporal
+            // stage's backdrop pass, draw nothing of the scene. Without
+            // multisampling or a temporal stage (asked for, or refused by
+            // the adapter) the picture's target is the capture's too.
+            let effective = renderer.settings_readout().effective.antialiasing;
+            assert_eq!(
+                renderer.pipelines.iter().any(|set| set.layers == backdrop
+                    && !set.world.is_empty()
+                    && set.world.len() < known.len()),
+                effective != Antialiasing::Off,
+                "{case}: {effective:?} in effect"
+            );
+        }
+    }
+
+    /// An object that draws stays in the picture when a change brings it
+    /// a variant not made yet: that one is made as the change is applied,
+    /// where a new object waits for the workers (above).
+    #[test]
+    fn an_object_that_draws_does_not_wait_for_a_variant_a_change_brings() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        renderer.name_world_targets();
+        let cube = |handle| RenderDiff::Create {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            node: RenderNode::new(Geometry::Cube),
+        };
+        let wireframe = |handle| RenderDiff::Update {
+            handle: RenderHandle::new(handle),
+            transform: None,
+            material: Some(Material {
+                wireframe: true,
+                ..Material::DEFAULT
+            }),
+            visible: None,
+            metadata: None,
+        };
+        let apply = |renderer: &mut Renderer, ops| {
+            let frame = RenderFrameDiff {
+                publication: None,
+                ops,
+            };
+            assert!(renderer.apply(&frame, &NoResources).is_empty());
+        };
+        apply(&mut renderer, vec![cube(1)]);
+        assert!(renderer.settle_prepared().is_empty());
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        assert!(renderer.render_offscreen(&camera(), &target).instances > 0);
+
+        apply(&mut renderer, vec![wireframe(1)]);
+        assert_eq!(renderer.preparation_readout().pending, 0);
+        let changed = renderer.render_offscreen(&camera(), &target);
+        assert!(changed.instances > 0, "the cube draws its edges at once");
+        assert_eq!(changed.pipelines_created, 0);
+    }
+
+    /// A renderer whose targets nobody named (a capture's, a ghost
+    /// plate's) draws a level as it is applied, making its pipelines in
+    /// its first frame, and a setting changed after it drew makes the new
+    /// target's as that first draws.
+    #[test]
+    fn a_target_not_named_makes_its_pipelines_as_it_first_draws() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        assert!(renderer.apply(&level(), &NoResources).is_empty());
+        assert!(renderer.settle_prepared().is_empty());
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        let first = renderer.render_offscreen(&camera(), &target);
+        assert!(first.instances > 0);
+        assert!(first.pipelines_created > 0);
+        assert_eq!(
+            renderer
+                .render_offscreen(&camera(), &target)
+                .pipelines_created,
+            0
+        );
+        let single = OffscreenTarget::new(&gpu, 128, 72, 1);
+        let other = renderer.render_offscreen(&camera(), &single);
+        assert!(other.instances > 0);
+        assert!(other.pipelines_created > 0);
+    }
+
+    /// An entity's node made again under a new handle, as an appearance
+    /// that cannot change in place is, stands in for the node that drew:
+    /// it does not wait for a variant not yet made. Another entity's
+    /// node, made in the same frame, waits for its own.
+    #[test]
+    fn an_entity_made_again_under_a_new_handle_stays_in_the_picture() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        renderer.name_world_targets();
+        let made = |handle, entity, material| RenderDiff::Create {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            node: RenderNode {
+                material,
+                metadata: RenderMetadata {
+                    source_entity: Some(entity),
+                    ..RenderMetadata::default()
+                },
+                ..RenderNode::new(Geometry::Cube)
+            },
+        };
+        let apply = |renderer: &mut Renderer, ops| {
+            let frame = RenderFrameDiff {
+                publication: None,
+                ops,
+            };
+            assert!(renderer.apply(&frame, &NoResources).is_empty());
+        };
+        let solid = Material::DEFAULT;
+        apply(&mut renderer, vec![made(1, 7, solid)]);
+        assert!(renderer.settle_prepared().is_empty());
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        let one = renderer.render_offscreen(&camera(), &target).instances;
+        assert!(one > 0);
+
+        let edges = Material {
+            wireframe: true,
+            ..solid
+        };
+        let glass = Material {
+            color: [1.0, 1.0, 1.0, 0.5],
+            ..solid
+        };
+        apply(
+            &mut renderer,
+            vec![
+                RenderDiff::Destroy {
+                    handle: RenderHandle::new(1),
+                },
+                made(2, 7, edges),
+                made(3, 8, glass),
+            ],
+        );
+        assert!(renderer.preparation_readout().pending > 0, "the new one");
+        let replaced = renderer.render_offscreen(&camera(), &target);
+        assert_eq!(replaced.instances, one, "the entity stays in the picture");
+        assert!(renderer.settle_prepared().is_empty());
+        let both = renderer.render_offscreen(&camera(), &target);
+        assert_eq!(both.instances, 2 * one);
+    }
+
+    /// A voxel chunk's node is made as a primitive and given its mesh
+    /// after: the mesh is what it first draws, so it waits for a variant
+    /// not made yet as a new object does. A later mesh under it does not.
+    #[test]
+    fn a_nodes_first_mesh_waits_as_a_new_object_and_a_later_one_does_not() {
+        use render_model::{
+            MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
+            MeshBufferLayout, MeshGroupDescriptor, MeshIndexWidth, MeshPayloadDescriptor,
+            MeshPayloadSource, MeshProvenance,
+        };
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        renderer.name_world_targets();
+        let attribute = |name, components| MeshAttribute {
+            name,
+            components,
+            kind: MeshAttributeKind::F32,
+        };
+        // A card facing the camera; `occluded` bakes vertex occlusion into
+        // it, which is a variant of its own.
+        let card = |occluded: bool| MeshPayloadDescriptor {
+            texture_space: None,
+            distance_field: None,
+            layout: MeshBufferLayout {
+                vertex_count: 4,
+                index_count: 6,
+                index_width: MeshIndexWidth::U32,
+                attributes: [
+                    Some(attribute(MeshAttributeName::Position, 3)),
+                    Some(attribute(MeshAttributeName::Normal, 3)),
+                    occluded.then(|| attribute(MeshAttributeName::Color, 4)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            },
+            groups: vec![MeshGroupDescriptor {
+                material_slot: 0,
+                start: 0,
+                count: 6,
+            }],
+            bounds: MeshBoundsDescriptor {
+                min: [-1.0, -1.0, 0.0],
+                max: [1.0, 1.0, 0.0],
+            },
+            source: MeshPayloadSource::Inline {
+                positions: vec![
+                    -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,
+                ]
+                .into(),
+                normals: [0.0, 0.0, 1.0].repeat(4).into(),
+                uvs: None,
+                colors: occluded.then(|| [1.0, 1.0, 1.0, 0.5].repeat(4).into()),
+                indices: vec![0, 1, 2, 0, 2, 3].into(),
+            },
+            provenance: MeshProvenance::VoxelChunk,
+            layer_weights: None,
+            layer_palette: Vec::new(),
+            billboard: false,
+            vertex_occlusion: occluded,
+            morph: None,
+            product_data: None,
+            water_bed: None,
+        };
+        let apply = |renderer: &mut Renderer, ops| {
+            let frame = RenderFrameDiff {
+                publication: None,
+                ops,
+            };
+            assert!(renderer.apply(&frame, &NoResources).is_empty());
+        };
+        let node = |handle| RenderDiff::Create {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            node: RenderNode::new(Geometry::Cube),
+        };
+        let mesh = |handle, occluded| RenderDiff::ReplaceMeshPayload {
+            handle: RenderHandle::new(handle),
+            payload: card(occluded),
+        };
+        // The plain variant, made for a chunk already there.
+        apply(&mut renderer, vec![node(1), mesh(1, false)]);
+        assert!(renderer.settle_prepared().is_empty());
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        let one = renderer.render_offscreen(&camera(), &target).instances;
+        assert!(one > 0);
+
+        // A new chunk, in one frame and across two: its stand-in drew
+        // nothing of it, and its mesh's variant is the workers' to make.
+        apply(&mut renderer, vec![node(2)]);
+        apply(&mut renderer, vec![mesh(2, true)]);
+        assert!(renderer.preparation_readout().pending > 0);
+        let waiting = renderer.render_offscreen(&camera(), &target);
+        assert_eq!(waiting.instances, one, "the new chunk waits");
+        assert_eq!(waiting.pipelines_created, 0);
+        assert!(renderer.settle_prepared().is_empty());
+        let both = renderer.render_offscreen(&camera(), &target);
+        assert_eq!(both.instances, 2 * one);
+        assert_eq!(both.pipelines_created, 0);
+
+        // The first chunk meshed again with the other variant: it draws.
+        apply(&mut renderer, vec![mesh(1, true)]);
+        assert_eq!(renderer.preparation_readout().pending, 0);
+        let again = renderer.render_offscreen(&camera(), &target);
+        assert_eq!(again.instances, 2 * one);
+    }
+
+    /// A renderer replaced while it draws (`SceneDriver::rebaseline`) shows
+    /// the scene whole in its first frame; the first one, which drew
+    /// nothing, leaves its level to the workers.
+    #[test]
+    fn a_replaced_renderer_draws_what_the_last_one_drew_in_its_first_frame() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let driver = crate::SceneDriver::new(gpu.clone(), RendererOptions::default());
+        let call = |step| crate::CommittedCall {
+            changes: vec![crate::SceneChange::Frame(level())],
+            resources: Box::new(NoResources),
+            entities: Default::default(),
+            state: crate::SceneState {
+                elapsed_seconds: 0.0,
+                world_revision: step,
+                step,
+                held: true,
+                lead: None,
+                preparation_batch: 1,
+            },
+        };
+        let draw = || {
+            let (drawn, _) = driver.draw(|renderer, _| {
+                let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+                renderer.render_offscreen(&camera(), &target)
+            });
+            drawn
+        };
+        driver.apply(call(1));
+        assert_eq!(draw().instances, 0, "a first level waits for the workers");
+        driver.settle_prepared();
+        let whole = draw().instances;
+        assert!(whole > 0);
+
+        driver.rebaseline(call(2));
+        let first = draw();
+        assert_eq!(first.instances, whole, "nothing is missing");
+        assert_eq!(driver.preparation_readout().pending, 0);
     }
 }

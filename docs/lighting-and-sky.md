@@ -811,11 +811,16 @@ material compiles only the features its contents use:
 | Wind | `MaterialRequest.WindBend` or `WindFlutter` is nonzero (or a static mesh asset's material has `wind`): the part sways in [the scene's wind](#wind) in the world and shadow passes alike. `WindBend` is how far each metre of a vertex's height above the part's origin leans with the wind at unit strength, in metres, so a trunk or stalk bends from its root; `WindFlutter` is how far a vertex circles at unit strength, in metres, times its colour's alpha, so leaves and grass tips flutter while their roots (alpha 0) hold; a mesh without vertex colours flutters whole. Masked leaves resolve anti-aliased under multisampling: a masked material covers its pixel's samples by its alpha sharpened about the cutoff, and masked sprites do the same |
 
 Materials with the same features share pipelines and batch together. A new
-feature set compiles once, when its first material is defined, or for a
-mesh's own streams (terrain layer weights, vertex occlusion) when the first
-part drawing it is created, then once more for each further pass it draws
-in. A target the world first draws into, and the first shadow or ambient
-occlusion pass, make every feature set already in use. The shader is composed from importable WGSL modules in
+feature set, a material's with the mesh's own streams (terrain layer
+weights, vertex occlusion), compiles once for each pass it draws in, on the
+renderer's workers, when the first object drawing it is created; the object
+draws nothing until then, and its call's [preparation
+batch](csharp-product-project.md#deferred-textures-and-meshes) says when. A
+feature set is made only on the targets its objects' layer draws into: the
+scene's are not made for the sky light's capture of the backdrop. A target nobody could name before it
+drew (a capture's, one a setting just changed), and the first shadow or
+ambient occlusion pass, make every feature set already in use as they first
+draw. The shader is composed from importable WGSL modules in
 `render-shaders/src/shaders/` (`types`, `view`, `material`, `surface`,
 `lighting`, `tonemap`, `finish`, `shade`).
 

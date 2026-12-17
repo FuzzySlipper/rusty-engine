@@ -1773,7 +1773,8 @@ pub(crate) struct RuntimeAppearanceCall {
     /// the Engine's tween call's `TweenTime::host_seconds`, none otherwise.
     /// Portraits play by it.
     host_seconds: f64,
-    /// This call opened a deferred resource: `state.preparation_batch` is its.
+    /// This call opened a deferred resource or published a new object:
+    /// `state.preparation_batch` is its.
     preparation_batched: bool,
     /// Caller handles released this call while the sky, a moon, the star
     /// field or the decal atlas named them: the camera view republishes
@@ -1784,7 +1785,7 @@ pub(crate) struct RuntimeAppearanceCall {
 impl RuntimeAppearanceCall {
     /// This call's work the renderer prepares on its workers forms its
     /// preparation batch.
-    fn join_preparation_batch(&mut self) {
+    pub(crate) fn join_preparation_batch(&mut self) {
         if !self.preparation_batched {
             self.preparation_batched = true;
             self.state.preparation_batch += 1;
@@ -9226,6 +9227,22 @@ fn instance_target(
         .flatten()
 }
 
+/// Whether `op` gives the renderer something it has not drawn: a new
+/// object, or a mesh for one. It can draw with pipelines not made yet,
+/// which the renderer makes on its workers, so the call that stages it is a
+/// preparation batch, as one that defers a resource is.
+pub(crate) fn draws_anew(op: &RenderDiff) -> bool {
+    matches!(
+        op,
+        RenderDiff::Create { .. }
+            | RenderDiff::CreateStaticMeshInstance { .. }
+            | RenderDiff::CreateAnimatedMeshInstance { .. }
+            | RenderDiff::CreateScatterPatch { .. }
+            | RenderDiff::ReplaceMeshPayload { .. }
+            | RenderDiff::DefineStaticMesh { .. }
+    )
+}
+
 pub(crate) fn push_extra_frame(
     staged: &mut RuntimeAppearanceCall,
     frame: render_model::RenderFrameDiff,
@@ -9233,6 +9250,12 @@ pub(crate) fn push_extra_frame(
     let now = staged.clock.0;
     staged.state.poses.observe_frame(&frame, now);
     staged.state.parts_rigs.observe_frame(&frame);
+    // Joined here, as the product's call stages it, so the batch reads
+    // back within the call; the frames other services stage join as the
+    // call settles (`EngineServiceSet::settle_call`).
+    if frame.ops.iter().any(draws_anew) {
+        staged.join_preparation_batch();
+    }
     staged
         .outputs
         .push(RuntimeAppearanceCallOutput::Frame(frame));
@@ -15044,6 +15067,44 @@ pub(super) mod tests {
                 ..
             }]
         ));
+    }
+
+    /// The renderer makes a new object's pipelines on its workers, so the
+    /// call publishing one is a preparation batch; a call moving it is not.
+    #[test]
+    fn a_call_that_publishes_a_new_object_joins_a_preparation_batch() {
+        let mut bridge =
+            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        bridge.begin_call();
+        let cube = bridge.create_primitive(primitive_request()).unwrap();
+        assert_eq!(bridge.preparation_batch(), 0, "an appearance draws nothing");
+        let mut fact = appearance_fact(cube);
+        unsafe { bridge.stage_snapshot(&fact, 1) }.expect("a snapshot");
+        assert_eq!(bridge.preparation_batch(), 1);
+        bridge.end_call();
+
+        bridge.begin_call();
+        fact.transform.translation.x += 1.0;
+        unsafe { bridge.stage_snapshot(&fact, 1) }.expect("a snapshot");
+        assert_eq!(bridge.preparation_batch(), 1);
+        bridge.end_call();
+
+        // The batch is drawn once the renderer has made its pipelines, and
+        // stays drawn: a renderer that reports less afterwards (one
+        // rebuilt, making the world's pipelines again) takes nothing back.
+        let report = |completed_batch, pending| {
+            Some(crate::RendererPreparation {
+                completed_batch,
+                pending,
+                failed: 0,
+            })
+        };
+        bridge.ingest_renderer_preparation(report(0, 3));
+        assert_eq!(bridge.resource_preparation().completed_batch, 0);
+        bridge.ingest_renderer_preparation(report(1, 0));
+        assert_eq!(bridge.resource_preparation().completed_batch, 1);
+        bridge.ingest_renderer_preparation(report(0, 3));
+        assert_eq!(bridge.resource_preparation().completed_batch, 1);
     }
 
     #[test]

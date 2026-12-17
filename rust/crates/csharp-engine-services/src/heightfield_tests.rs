@@ -1025,3 +1025,122 @@ fn a_water_channel_draws_beside_its_tiles_unshadowed_and_survives_packing() {
     );
     services.finish_call().unwrap();
 }
+
+/// What a call stages, and the preparation batch after it against the one
+/// before the call began.
+fn staged(services: &mut EngineServiceSet, before: u64) -> (Vec<RenderDiff>, u64) {
+    let operations = ops(services);
+    (operations, services.preparation_batch() - before)
+}
+
+#[test]
+fn a_call_that_brings_terrain_something_new_to_draw_joins_a_preparation_batch() {
+    let mut services = services();
+    services.begin_call(binding());
+    let api = services.api();
+    let ground_material = material(&api);
+    let materials = [NativeHeightfieldMaterial {
+        index: 0,
+        material: ground_material,
+    }];
+    let mut heightfield = NativeHeightfieldHandle::default();
+    let terrain = &api.heightfield;
+    assert_eq!(
+        unsafe {
+            (terrain.create)(
+                terrain.context,
+                &create_request(&materials, point(3.0, -2.0)),
+                &mut heightfield,
+                std::ptr::null_mut(),
+            )
+        },
+        ABI_OK
+    );
+    for request in &requests(&api, heightfield) {
+        assert!(commit(&api, heightfield, request));
+    }
+    // The tiles are meshed and staged as the call settles: the batch is
+    // the call's from then, not while the product is still in it.
+    assert_eq!(services.preparation_batch(), 0);
+    let (tiles, joined) = staged(&mut services, 0);
+    assert!(tiles.iter().any(crate::appearance::draws_anew), "{tiles:?}");
+    assert_eq!(joined, 1, "the tiles' pipelines are the call's batch");
+
+    // A call that brings nothing new joins none.
+    services.begin_call(binding());
+    let (quiet, joined) = staged(&mut services, 1);
+    assert!(
+        !quiet.iter().any(crate::appearance::draws_anew),
+        "{quiet:?}"
+    );
+    assert_eq!(joined, 0);
+
+    // A voxel scene's chunks, staged by its own service.
+    services.begin_call(binding());
+    let api = services.api();
+    let stone = material(&api);
+    let mut session = NativeSpatialSessionHandle::default();
+    let edits = [NativeVoxelEdit {
+        state: 0,
+        kind: NativeVoxelEditKind::Set,
+        address: NativeVoxelAddress { x: 0, y: 0, z: 0 },
+        material_slot: 1,
+    }];
+    let bindings = [NativeVoxelSceneMaterialBinding {
+        material_slot: 1,
+        material: stone,
+    }];
+    let mut presentation = NativeVoxelScenePresentationHandle::default();
+    unsafe {
+        assert_eq!(
+            (api.spatial.create_session)(
+                api.spatial.context,
+                NativeSpatialSessionConfig {
+                    collision_voxel_size: 1.0,
+                    collision_chunk_size: 8,
+                    voxel_surface_mode: NativeVoxelSurfaceMode::GreedyCubes,
+                },
+                &mut session,
+                std::ptr::null_mut(),
+            ),
+            ABI_OK
+        );
+        let mut receipt = NativeVoxelEditReceipt::default();
+        let mut error = std::mem::zeroed::<NativeOperationErrorReceipt>();
+        assert_eq!(
+            (api.voxel.apply_edits)(
+                api.voxel.context,
+                &NativeVoxelEditTransaction {
+                    session,
+                    edits: edits.as_ptr(),
+                    edits_len: edits.len(),
+                },
+                &mut receipt,
+                &mut error,
+            ),
+            ABI_OK
+        );
+        let scenes = &api.voxel_scene_presentation;
+        assert_eq!(
+            (scenes.project_scene)(
+                scenes.context,
+                &NativeProjectVoxelSceneRequest {
+                    session,
+                    materials: bindings.as_ptr(),
+                    materials_len: bindings.len(),
+                },
+                &mut presentation,
+                &mut error,
+            ),
+            ABI_OK
+        );
+    }
+    let (chunks, joined) = staged(&mut services, 1);
+    assert!(
+        chunks
+            .iter()
+            .any(|op| matches!(op, RenderDiff::Create { .. })),
+        "{chunks:?}"
+    );
+    assert_eq!(joined, 1, "the chunks' pipelines are the call's batch");
+}

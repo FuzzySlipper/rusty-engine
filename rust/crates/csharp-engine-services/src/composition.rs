@@ -1076,6 +1076,18 @@ impl EngineServiceSet {
             );
         }
         output.frames.append(&mut self.water_field.frames);
+        // Terrain, vegetation and water stage what they draw as the call
+        // settles, a tile a worker placed among it in the call that takes
+        // it in: a call that brings any of them something new to draw is a
+        // preparation batch, as one whose Graphics work does is
+        // (`appearance::push_extra_frame`).
+        if output
+            .frames
+            .iter()
+            .any(|frame| frame.ops.iter().any(crate::appearance::draws_anew))
+        {
+            calls.appearance.join_preparation_batch();
+        }
         for item in &mut output.appearance {
             match item {
                 CsharpAppearanceCallOutput::Frame(frame) => {

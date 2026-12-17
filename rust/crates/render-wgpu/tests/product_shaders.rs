@@ -999,10 +999,10 @@ fn a_product_shader_and_its_keyword_variant_are_made_off_the_call_and_draw_once_
     let readout = harness.renderer.preparation_readout();
     assert!(readout.pending > 0, "{readout:?}");
     assert_eq!(readout.completed_batch, 0);
-    // The standard box draws; the shaded one waits for its variant.
+    // Each box waits for its variant.
     let (_, waiting) = harness.render(&view);
     assert_ne!(pixel(&waiting, right.0, right.1), [0, 255, 0, 255]);
-    let standard = pixel(&waiting, left.0, left.1);
+    let background = pixel(&waiting, left.0, left.1);
 
     // The workers finish; a later committed call takes the variant in.
     assert!(harness.renderer.settle_prepared().is_empty());
@@ -1014,7 +1014,8 @@ fn a_product_shader_and_its_keyword_variant_are_made_off_the_call_and_draw_once_
     );
     let (_, drawn) = harness.render(&view);
     assert_eq!(pixel(&drawn, right.0, right.1), [0, 255, 0, 255]);
-    assert_eq!(pixel(&drawn, left.0, left.1), standard);
+    let standard = pixel(&drawn, left.0, left.1);
+    assert_ne!(standard, background, "the standard box draws too");
 
     // A keyword variant is its own variant, made the same way.
     harness.apply(vec![

@@ -393,7 +393,7 @@ pub(crate) struct BackdropCamera {
 }
 
 /// Which retained layers a view pass draws.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ViewLayer {
     /// Every layer but the viewmodel and the backdrop.
     World,
@@ -404,6 +404,11 @@ pub(crate) enum ViewLayer {
 }
 
 impl ViewLayer {
+    /// Its bit in a set of view layers (`Pipelines::layers`).
+    pub(crate) fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
     /// The view layer that draws a retained layer.
     pub(crate) fn of(layer: RenderLayer) -> Self {
         match layer {
@@ -3881,10 +3886,13 @@ impl Renderer {
         };
         let format_index = pipeline_set(&mut self.pipelines, &self.layouts, hdr_format);
         let sky_index = pipeline_set(&mut self.pipelines, &self.layouts, target);
-        // A target the world first draws into makes every known variant.
-        let mut pipelines_created = self
-            .layouts
-            .draw_world_on(&self.gpu.device, &mut self.pipelines[format_index]);
+        // A target a layer first draws into, not named before
+        // (`name_world_targets`), makes every known variant of the layer.
+        let mut pipelines_created = self.layouts.draw_world_on(
+            &self.gpu.device,
+            &mut self.pipelines[format_index],
+            view.layer,
+        );
         // A world view's occlusion: its depth pre-pass draws the opaque
         // batches with the pre-pass pipelines, which compile like the
         // caster pipelines.

@@ -823,8 +823,23 @@ compiles the shader's variants on its workers from when the call ends.
 Objects drawing with the material draw nothing until then
 ([product shaders](lighting-and-sky.md#product-shaders)).
 
-Each product call that opens anything deferred is a preparation batch,
-numbered in order. A batch is drawn once every texture and mesh in it has been
+The pipelines an object draws with are made this way too, with no flag, for
+the standard shader as for a product one. A call that publishes a new object
+joins a batch; the renderer makes the pipelines its objects need and do not
+have yet on its workers, and a new object draws nothing until its own are
+taken in. Pipelines follow the objects that draw, so a level's are made once
+its objects are published, not when its materials are defined. An object
+already drawing never leaves the picture: when a material, mesh or
+appearance changed under it needs a standard pipeline not made yet, that one
+is made in the call, as a long update where the driver's shader cache is
+cold. A product shader is the exception: an object given a material whose
+shader is not compiled yet draws nothing until it is, so make the material in
+an earlier call.
+
+Each product call that opens anything deferred, or brings the renderer
+something new to draw (a new object, or a mesh for one, whether Graphics,
+terrain, vegetation or water stages it), is a preparation batch, numbered in
+order. A batch is drawn once every texture, mesh and pipeline in it has been
 taken in:
 
 ```csharp
@@ -833,6 +848,7 @@ RenderResourceInfo texture = engine.Graphics.OpenResourceFromContent(
     new RenderResourceContentRequest(reference, TextureFilter.Nearest, TextureWrap.Repeat,
         TextureColorSpace.Srgb, "", Deferred: true));
 // ... the location's other textures, materials and meshes, Deferred: true ...
+// ... and, behind the loading screen, the publish that creates its objects ...
 ulong batch = engine.Graphics.ReadResourcePreparation().LastBatch;
 // Later, in any call:
 bool drawn = engine.Graphics.ReadResourcePreparation().CompletedBatch >= batch;
@@ -841,11 +857,15 @@ bool drawn = engine.Graphics.ReadResourcePreparation().CompletedBatch >= batch;
 `ReadResourcePreparation` reports:
 
 - `LastBatch`: the latest batch, including the current call's once it has
-  opened something deferred.
+  opened something deferred or published a new object through Graphics.
+  Heightfields, voxel scenes, vegetation and water stage what they draw as a
+  call ends, so their call's batch reads from the next call on; a tile their
+  workers make later belongs to the call that takes it in.
 - `CompletedBatch`: every batch numbered up to it is drawn, or has failed. It
   never goes back, even when the renderer is rebuilt and prepares the committed
   world again.
-- `PendingResources`: the deferred textures and meshes the renderer had not
+- `PendingResources`: the deferred textures and meshes, and the sets of
+  pipelines, the renderer had not
   taken in as of the start of this call, and the deferred mesh partitions still
   being cut ([deferred partitions](csharp-lifecycle.md#runtime-generated-geometry))
   and character bodies still being built
@@ -854,11 +874,26 @@ bool drawn = engine.Graphics.ReadResourcePreparation().CompletedBatch >= batch;
   does not decode. The renderer's skipped ops name why, and whatever draws a
   failed resource draws as it would for one the renderer could not realize.
 
-A batch is usually drawn one or two updates after it is opened. A product that
-needs a location visible before the player reaches it can wait for its batch.
-A batch does not hold the standard shader's pipelines: the first frame that
-draws the location compiles those it has not used before, so that frame can
-still be a long one, seconds where the driver's shader cache is cold.
+A batch is usually drawn one or two updates after it is opened, and seconds
+after where it brings pipelines the driver's shader cache does not hold. A
+product that needs a location visible before the player reaches it publishes
+the location's objects behind its loading screen and waits for that call's
+batch: the frame that first shows the location then compiles none of the
+pipelines its objects draw with. A product that shows a location in the
+update that publishes it sees its objects appear as their pipelines are
+made, a few frames on, in short frames.
+
+Read `LastBatch` once, when the wait starts, after everything the location
+shows has been published and its terrain and vegetation report nothing
+pending. A game that creates something every update raises `LastBatch`
+every update, so a wait that reads it again each time never ends.
+
+The pipelines a batch holds are those of the targets the output's settings
+draw into. While a ray-traced setting draws (ray-traced shadows, ambient
+occlusion or indirect light), the targets follow from what each frame
+traces, so none is made ahead: the first frame that draws a location makes
+its pipelines, which can be a long one. So does the first frame after a
+setting changed while the game runs draws into a new target.
 Without a renderer (no window or stream), nothing is prepared or drawn, so
 `CompletedBatch` equals `LastBatch` straight away.
 

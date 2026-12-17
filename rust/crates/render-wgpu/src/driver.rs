@@ -315,7 +315,10 @@ impl SceneDriver {
 
     /// Hands over a complete baseline that replaces the renderer, after a
     /// product call's renderer work was lost or the world was replaced. No
-    /// draw sees the empty renderer in between.
+    /// draw sees the empty renderer in between, nor one whose parts wait
+    /// for their pipelines: where the renderer replaced was drawing
+    /// something, the new one's preparation is settled as it takes the
+    /// baseline up.
     pub fn rebaseline(&self, baseline: CommittedCall) {
         let now = self.now();
         self.hand_over(Edit::Rebaseline(baseline, now));
@@ -354,6 +357,13 @@ impl SceneDriver {
                 // The fog regions' cells are the renderer's, not the
                 // scene's: the new renderer starts from the old one's.
                 let fog_field = scene.renderer.read_fog_field();
+                // A picture with something in it stays whole: the new
+                // renderer's parts would wait for the workers to make their
+                // pipelines, and its deferred resources, so they are
+                // waited for here, before a frame is drawn. A renderer that
+                // drew nothing (the first one attached) leaves a level to
+                // the workers, as a call that loads one does.
+                let drew = scene.renderer.draws_parts();
                 scene.renderer = Renderer::new(&self.gpu, self.options);
                 scene.renderer.seed_fog_field(fog_field);
                 let observer = scene.observer;
@@ -384,6 +394,10 @@ impl SceneDriver {
                     state,
                     now,
                 );
+                if drew {
+                    let issues = scene.renderer.settle_prepared();
+                    scene.record_issues(issues);
+                }
                 let shown = scene.overlay_shown.clone();
                 scene.renderer.set_overlay_shown(shown);
                 let views = scene.inspection_views.clone();
@@ -985,8 +999,10 @@ impl Scene {
         state: SceneState,
         now: f64,
     ) -> bool {
-        // What workers prepared since the last call is taken in first, so
-        // every reading shows it from this call on.
+        // The output's targets are named before anything asks for a
+        // pipeline on them. What workers prepared since the last call is
+        // taken in first, so every reading shows it from this call on.
+        self.renderer.name_world_targets();
         self.renderer.set_preparation_batch(state.preparation_batch);
         let installed = self.renderer.preparation_readout();
         let issues = self.renderer.take_prepared();
@@ -1007,6 +1023,10 @@ impl Scene {
             };
             applied = true;
             self.record_issues(issues);
+        }
+        // A setting the call changed draws into other targets.
+        if !changes.is_empty() {
+            self.renderer.name_world_targets();
         }
         let previous_seconds = self.elapsed_seconds;
         let advanced = state.elapsed_seconds - self.elapsed_seconds;

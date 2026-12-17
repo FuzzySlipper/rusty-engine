@@ -457,6 +457,7 @@ fn time_the_worker_has_taken_is_still_pending() {
 fn a_presented_field_draws_its_wet_cells_and_holds_its_material() {
     let mut valley = Valley::new();
     valley.run(60.0);
+    let batch = valley.services.preparation_batch();
     valley.services.begin_call(binding());
     let api = valley.services.api();
     let material = material(&api);
@@ -473,6 +474,8 @@ fn a_presented_field_draws_its_wet_cells_and_holds_its_material() {
         ABI_OK
     );
     let mut call = valley.services.finish_call().unwrap();
+    // The surface's pipelines are the call's preparation batch.
+    assert_eq!(valley.services.preparation_batch(), batch + 1);
     let ops: Vec<_> = call
         .take_output()
         .frames

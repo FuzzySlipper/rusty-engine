@@ -78,7 +78,8 @@ fn a_deferred_texture_and_mesh_draw_once_taken_in_and_every_batch_completes() {
         );
         assert!(!reddish(centre(&pixels)));
 
-        // Workers finish; the next committed call takes them in.
+        // Workers finish; the next committed call takes them in, and the
+        // box's shadow pipelines, asked for as what it waited for arrived.
         assert!(harness.renderer.settle_prepared().is_empty());
         harness.renderer.set_preparation_batch(2);
         assert_eq!(
@@ -86,7 +87,7 @@ fn a_deferred_texture_and_mesh_draw_once_taken_in_and_every_batch_completes() {
             PreparationReadout {
                 completed_batch: 2,
                 pending: 0,
-                installed: u64::from(pending),
+                installed: u64::from(pending) + 1,
                 failed: 0,
             }
         );

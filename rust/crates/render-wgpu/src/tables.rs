@@ -660,6 +660,10 @@ pub(crate) struct NodeRow {
     /// The entity the node was published for (`source_entity`), which
     /// overlay items name.
     pub entity: Option<u64>,
+    /// Made by the frame that destroyed a node drawing for the same
+    /// entity: it stands in for that node, and waits for the standard
+    /// shader no more than one that draws does (`rebuild_parts`).
+    pub succeeds_drawn: bool,
     pub kind: NodeKind,
     pub parts: Vec<PartId>,
     /// The `names` ids of the assets and materials its parts were derived

@@ -377,6 +377,9 @@ impl Renderer {
             );
         }
         issues.extend(source.apply(&unpublished(ops), resources));
+        // The capture draws the whole source: it waits for what the
+        // workers make of it.
+        issues.extend(source.settle_prepared());
         if let Some(issue) = issues.first() {
             return Err(format!(
                 "ghost plate capture: the frozen scene's {} op is not realized: {}",

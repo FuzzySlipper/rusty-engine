@@ -748,6 +748,9 @@ pub struct Renderer {
     /// Nodes drawing nothing until a product shader variant one of their
     /// parts draws with is taken in (`variants.rs`).
     waiting_for_variants: std::collections::BTreeSet<render_model::RenderHandle>,
+    /// The entities whose drawing nodes the frame being applied has
+    /// destroyed (`NodeRow::succeeds_drawn`).
+    replaced: std::collections::HashSet<u64>,
     /// Material features whose product shader did not compose, and why:
     /// those materials draw with the standard shade stage.
     failed_variants: HashMap<shaders::Features, String>,
@@ -1003,6 +1006,7 @@ impl Renderer {
             ray_sun_toward: None,
             preparation: prepare::Preparation::default(),
             waiting_for_variants: std::collections::BTreeSet::new(),
+            replaced: std::collections::HashSet::new(),
             failed_variants: HashMap::new(),
             animation_time: 0.0,
             presentation_time: 0.0,
@@ -1166,6 +1170,76 @@ impl Renderer {
             self.options.samples
         } else {
             RendererSettingsDescriptor::DEFAULT.antialiasing.samples()
+        }
+    }
+
+    /// Name the targets an output's world passes will draw into, while
+    /// none has drawn: the workers then make a level's pipelines on them
+    /// before its first frame (`variants.rs`), and the frame makes none.
+    /// What draws an output calls this around each call it applies
+    /// (`SceneDriver`), so a setting the call changes names its targets
+    /// before the call's parts are taken in; a renderer that only reads (a
+    /// capture's, a ghost plate's) names none, and its targets make theirs
+    /// as they first draw. So does a target named after parts drew (a
+    /// setting changed as the game runs): its first frame comes before any
+    /// worker could finish.
+    ///
+    /// They follow from the settings as a frame's do (`draw_primary`,
+    /// `encode_view`): the picture's samples and motion under the stage
+    /// selected, the backdrop's passes without motion, and the sky light's
+    /// one-sample capture of the backdrop while that light is on. A target
+    /// an overlay's guides or a reading add is not named either, and none
+    /// is while a ray-traced setting draws: its targets follow from what
+    /// each frame traces.
+    pub(crate) fn name_world_targets(&mut self) {
+        if self.ray_shadows.is_some() {
+            return;
+        }
+        let temporal = UpscaleMethod::selected(
+            &self.options,
+            self.temporal_refusal().is_none(),
+            self.dlss_refusal().is_none(),
+        )
+        .is_some_and(UpscaleMethod::temporal);
+        let screen_reflections =
+            self.screen_reflection_march().is_some() && self.layouts.reflect.is_some();
+        let target = |samples, motion| target::ColorTarget {
+            motion,
+            screen_reflections,
+            ..target::ColorTarget::new(finish::HDR_FORMAT, samples)
+        };
+        let (world, viewmodel, backdrop) = (
+            frame::ViewLayer::World.bit(),
+            frame::ViewLayer::Viewmodel.bit(),
+            frame::ViewLayer::Backdrop.bit(),
+        );
+        // A temporal stage's picture is single-sample, and its backdrop
+        // writes no motion; the sky light, while it is on, captures the
+        // backdrop so too.
+        let mut named = match temporal {
+            true => vec![
+                (target(1, true), world | viewmodel),
+                (target(1, false), backdrop),
+            ],
+            false => vec![(target(self.samples(), false), world | viewmodel | backdrop)],
+        };
+        if self
+            .tables
+            .sky_light
+            .is_some_and(|sky_light| sky_light.intensity > 0.0)
+        {
+            named.push((target(1, false), backdrop));
+        }
+        for (key, layers) in named {
+            let index = match self.pipelines.iter().position(|set| set.target == key) {
+                Some(index) => index,
+                None => {
+                    self.pipelines
+                        .push(self.layouts.pipelines(&self.gpu.device, key));
+                    self.pipelines.len() - 1
+                }
+            };
+            self.pipelines[index].layers |= layers;
         }
     }
 
