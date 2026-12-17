@@ -425,10 +425,10 @@ impl SkyLight {
     }
 
     /// The shader's copy's nine irradiance coefficients, read back (144
-    /// bytes), and the sky they are of; `None` before a build. The probe bake takes them as the sky a
-    /// missed ray sees. The first call waits on the device for them, a short
-    /// while. A browser cannot wait: there it is pending, and a later
-    /// frame's call answers.
+    /// bytes), and the sky they are of; `None` before a build. The probe bake
+    /// takes them as the sky a missed ray sees. The first call waits on the
+    /// device for them, a short while. A browser cannot wait: there it is
+    /// pending, and a later frame's call answers.
     pub fn read_irradiance(&mut self, gpu: &Gpu) -> Poll<Option<Irradiance>> {
         if !self.built() {
             self.read_behind = true;

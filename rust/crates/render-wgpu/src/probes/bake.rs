@@ -617,9 +617,21 @@ pub(super) const NO_WALL: f32 = 0.0;
 /// the sample, so a wall thinner than the spacing does not pass the light
 /// beyond it, and a wall with an opening keeps its light through the
 /// opening; a face's probes are shared with the neighbouring cell, so the
-/// sample stays continuous between cells.
+/// sample stays continuous between cells. A cell with every probe inside
+/// geometry has no walls.
 pub(super) fn cell_walls(field: &Field, low: [u32; 3]) -> [f32; 3] {
     let grid = &field.grid;
+    let rock = (0..8_u32).all(|corner| {
+        let probe = std::array::from_fn(|axis| {
+            (low[axis] + ((corner >> axis) & 1)).min(grid.dims[axis] - 1)
+        });
+        !field.raw_valid[grid.index(probe)]
+    });
+    if rock {
+        // Passages narrower than the spacing: no side of such a cell is the
+        // better one, and a corner of it may have no light.
+        return [NO_WALL; 3];
+    }
     std::array::from_fn(|axis| {
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
         let mut farthest = 0.0_f32;
@@ -826,6 +838,18 @@ mod tests {
         // (x, y) = (0, 1) corner.
         assert_eq!(walls[1], NO_WALL);
         assert!((walls[2] - 4.0).abs() < 1e-6, "{walls:?}");
+    }
+
+    /// A passage between the probes: a surface in it reads all eight, not the
+    /// cell's highest alone, which may have no light.
+    #[test]
+    fn a_cell_with_every_probe_in_geometry_has_no_walls() {
+        let grid = grid([1.0, 1.0, 1.0], 1.0);
+        let mut field = Field::new(grid);
+        assert_eq!(cell_walls(&field, [0; 3]), [NO_WALL; 3]);
+        // One open probe, and the cell is read from its side.
+        field.raw_valid[grid.index([1, 1, 1])] = true;
+        assert_eq!(cell_walls(&field, [0; 3]), [15.0; 3]);
     }
 
     #[test]

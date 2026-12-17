@@ -574,7 +574,8 @@ mod tests {
                 BrickResult::Baked(settled) => {
                     field.follow(&batch.bricks, &settled);
                     for Block { range, texels } in &settled.blocks {
-                        // A brick of a later group may have changed them since.
+                        // Not their values: the field may hold later ones,
+                        // of a brick beside these.
                         assert_eq!(texels.len(), cells_in(*range).len() * 16);
                     }
                     bricks.extend(settled.bricks.iter().map(|(brick, _)| *brick));
