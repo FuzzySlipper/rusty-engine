@@ -453,6 +453,14 @@ impl Gpu {
             .clone()
     }
 
+    /// Calls `finished` when the GPU has done the work submitted so far. A
+    /// browser's draw returns before its GPU process has compiled the
+    /// frame's pipelines, so there this is when the frame can be shown; a
+    /// native device calls it from the next poll or submit after the work.
+    pub fn on_submitted_work_done(&self, finished: impl FnOnce() + Send + 'static) {
+        self.queue.on_submitted_work_done(finished);
+    }
+
     /// Whether the adapter is a software rasterizer (llvmpipe, WARP): it
     /// starts, draws correctly and refuses expensive features cleanly, but
     /// its look and cost are not evidence for real GPUs.

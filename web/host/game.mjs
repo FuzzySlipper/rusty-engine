@@ -3,7 +3,7 @@
 // product's UI (`../page`). The page's transport (`../page/transport.mjs`)
 // calls it by message; each call here is answered in order.
 import { dotnet } from './_framework/dotnet.js';
-import { driver, link, run, watchDevice } from './driver.mjs';
+import { driver, link, run } from './driver.mjs';
 
 const LIFECYCLE = { pause: 0, resume: 1, shutdown: 2 };
 // The desktop host's answer to input it queued for its loop
@@ -11,7 +11,6 @@ const LIFECYCLE = { pause: 0, resume: 1, shutdown: 2 };
 // the page's outputs.
 const queued = (count) => ({ accepted: true, code: 'PRODUCT_HOST_INPUT_QUEUED', disposition: 'accepted', count, acceptedCount: count, droppedCount: 0 });
 
-const device = watchDevice();
 // Both modules load, and the product module names its product, while the
 // page mounts the product's UI.
 const loading = (async () => {
@@ -41,17 +40,24 @@ function outputs(taken) {
 // task that draws a frame, and the page is posted it there, as one batch: the
 // UI moves on with its world, to the step the frame drew. The first take
 // of all is the page's baseline, the product as attaching found it, and
-// goes ahead of the rest as its own batch.
+// goes ahead of the rest as its own batch, when the first frame is shown.
 let baseline = true;
+// Resolved when the first frame is shown.
+let opened;
+const open = new Promise((resolve) => { opened = resolve; });
 function publish(taken) {
-    if (baseline) postMessage({ outputs: outputs(taken.shift()), baseline: true });
+    if (baseline) {
+        postMessage({ outputs: outputs(taken.shift()), baseline: true });
+        opened();
+    }
     baseline = false;
     const page = taken.flatMap(outputs);
     if (page.length) postMessage({ outputs: page, baseline: false });
 }
 
 // Starts the renderer on the page's canvas, then creates the product and
-// attaches the page. The page's baseline goes out with the first frame.
+// attaches the page. The page's baseline goes out when the first frame is
+// shown, and its connect is answered then: until then the page is loading.
 async function connect(canvas) {
     const loaded = await loading;
     host = loaded.host;
@@ -61,7 +67,7 @@ async function connect(canvas) {
     renderer.report();
     if (!host.start()) throw new Error(host.take().error ?? 'the product did not start');
     // A frame loop that stops leaves no game to show: the page says why.
-    loop = run(host, scene, renderer, device(), publish, (failure) => postMessage({ failure }));
+    loop = run(host, scene, renderer, publish, (failure) => postMessage({ failure }));
     return loop.take().receipts.find((receipt) => receipt.kind === 'operation').result;
 }
 
@@ -95,8 +101,11 @@ function call(data) {
 
 let calls = Promise.resolve();
 self.onmessage = ({ data }) => {
+    const answer = (result) => postMessage({ answer: data.call, result }, result?.bytes ? [result.bytes.buffer] : []);
     calls = calls.then(() => call(data)).then(
-        (result) => postMessage({ answer: data.call, result }, result?.bytes ? [result.bytes.buffer] : []),
+        // A page is connected when its first frame is shown. Its other
+        // calls (the UI's files) are answered meanwhile.
+        (result) => { data.connect ? open.then(() => answer(result)) : answer(result); },
         (error) => postMessage({ answer: data.call, error: String(error?.message ?? error) }),
     );
 };

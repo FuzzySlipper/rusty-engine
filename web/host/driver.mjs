@@ -106,43 +106,38 @@ export function link(host, scene) {
     };
 }
 
-/// Watches for the GPU device the renderer module requests, which is a
-/// page's only handle on when the GPU has finished a frame. Call it before
-/// `Scene.start`; the answer returns the device once there is one.
-export function watchDevice() {
-    let device;
-    const requestDevice = GPUAdapter.prototype.requestDevice;
-    GPUAdapter.prototype.requestDevice = async function request(...descriptor) {
-        device = await requestDevice.apply(this, descriptor);
-        return device;
-    };
-    return () => device;
-}
-
 /// The page's frame loop: each animation frame observes the page's clock,
 /// hands the renderer what the product's calls committed, and draws.
 ///
-/// `shown` is called once for each frame drawn, in the task that drew it,
-/// with everything taken since the frame before, oldest first, and the
-/// frame (`Scene.draw`'s answer). The browser takes the canvas when that
-/// task ends, so what a page shows of the product is handed to it with the
-/// frame of the same step: never a step's outputs without its world, and no
-/// new world over the outputs of an older step.
+/// The loop opens with the product as attaching left it. It draws that
+/// first frame and then waits for the renderer to say the GPU has finished
+/// it (`Scene.finished`), which is where the browser compiles the frame's
+/// pipelines: seconds on a first visit. Nothing is observed during that
+/// wait. The page's clock starts when the frame is shown, so no gameplay
+/// time passes unseen, and `shown` is first called then, with everything
+/// taken so far (the page's baseline) and that frame.
 ///
-/// No frame is submitted while the GPU has not finished the one before,
-/// which is where the first frame's pipelines compile, and a draw may be
-/// skipped (a surface that has to be reconfigured). The product goes on
-/// being observed meanwhile; the page keeps the frame and the outputs it
-/// has, and the next frame drawn brings every step since at once.
+/// After that `shown` is called once for each frame drawn, in the task
+/// that drew it, with everything taken since the frame before, oldest
+/// first, and the frame (`Scene.draw`'s answer). The browser takes the
+/// canvas when that task ends, so what a page shows of the product is
+/// handed to it with the frame of the same step: never a step's outputs
+/// without its world, and no new world over the outputs of an older step.
 ///
-/// A frame that throws, or a GPU that fails the frame it was given (a lost
-/// device), ends the loop: the reason goes to the console and to `failed`.
-/// Returns `stop`, and `take`: the driver's take for a caller outside the
-/// loop (a lifecycle call), whose outputs go with the next frame like the
-/// loop's.
-export function run(host, scene, renderer, device, shown, failed) {
-    let [first, drawing, stopped] = [undefined, false, false];
-    // What was taken since the last frame drawn, oldest first.
+/// No frame is submitted while the GPU has not finished the one before (a
+/// frame that first uses a pipeline takes long, and a draw behind it would
+/// block), and a draw may be skipped (a surface that has to be
+/// reconfigured). Once open, the product goes on being observed meanwhile;
+/// the page keeps the frame and the outputs it has, and the next frame
+/// drawn brings every step since at once.
+///
+/// A frame that throws (a lost device makes `Scene.draw` throw) ends the
+/// loop: the reason goes to the console and to `failed`. Returns `stop`,
+/// and `take`: the driver's take for a caller outside the loop (a
+/// lifecycle call), whose outputs go with the next frame like the loop's.
+export function run(host, scene, renderer, shown, failed) {
+    let [first, drawing, opening, stopped] = [undefined, false, true, false];
+    // What was taken since the last frame handed over, oldest first.
     const waiting = [];
     const take = () => {
         const taken = host.take();
@@ -159,19 +154,27 @@ export function run(host, scene, renderer, device, shown, failed) {
     const frame = (now) => {
         if (stopped) return;
         try {
-            first ??= now;
-            renderer.report();
-            host.observe(now - first);
-            take();
-            renderer.deliver();
+            // The first frame is being finished: the product stands.
+            if (!(opening && drawing)) {
+                renderer.report();
+                if (!opening) {
+                    first ??= now;
+                    host.observe(now - first);
+                }
+                take();
+                renderer.deliver();
+            }
             if (!drawing) {
                 const drawn = JSON.parse(scene.draw());
                 if (drawn.skipped === undefined) {
                     drawing = true;
-                    shown(waiting.splice(0), drawn);
-                    device.queue.onSubmittedWorkDone().then(() => {
+                    if (!opening) shown(waiting.splice(0), drawn);
+                    scene.finished().then(() => {
                         drawing = false;
-                    }, fail);
+                        if (!opening || stopped) return;
+                        opening = false;
+                        shown(waiting.splice(0), drawn);
+                    }).catch(fail);
                 }
             }
         } catch (error) {

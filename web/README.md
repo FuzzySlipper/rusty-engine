@@ -95,28 +95,41 @@ driver call runs.
 
 `run` in `host/driver.mjs` is the page's frame loop: each animation frame
 reports, observes the page's clock, takes what was published, hands the
-renderer its messages and draws. Two rules keep a page honest:
+renderer its messages and draws. Three rules keep a page honest:
 
-- **A page is handed a step's outputs with the frame that drew the step.**
-  In the task that draws a frame, the loop hands over everything taken
-  since the frame before, oldest first; the browser takes the canvas when
-  that task ends. So a page never has a step's outputs without its world,
-  nor a new world over an older step's outputs. No frame is submitted while
-  the GPU has not finished the one before, which is where a first frame's
-  pipelines compile, and a draw can be skipped (a surface being
-  reconfigured). The product goes on being observed meanwhile, so a
-  realtime game plays unseen for that wait; the page keeps the frame and
-  outputs it has, and the next frame drawn brings every step since at once.
-  The loop cannot see when a frame reaches the screen: a frame the GPU is
-  slow over shows that much after its outputs reach the page.
-- **A loop that stops says why.** A frame that throws, or a device that
-  fails a frame, stops the loop with the reason on the console and, on a
-  product's page, in place of the game.
+- **No gameplay time passes before the first frame is shown.** A draw
+  returns before the browser's GPU process has compiled the frame's
+  pipelines, and a product's first frame needs every one it draws with: a
+  fraction of a second for a title screen, tens of seconds for a large
+  world on a first visit.
+  The loop draws the product as attaching left it and waits for the
+  renderer to say the GPU has finished that frame (`Scene.finished`). It
+  observes nothing meanwhile. The page's clock starts when the frame is
+  shown, and the page is handed its baseline then; until then the product
+  page says it is loading (`page/index.html`).
+- **After that, a page is handed a step's outputs with the frame that drew
+  the step.** In the task that draws a frame, the loop hands over
+  everything taken since the frame before, oldest first; the browser takes
+  the canvas when that task ends. So a page never has a step's outputs
+  without its world, nor a new world over an older step's outputs. No frame
+  is submitted while the GPU has not finished the one before, so a frame
+  that first uses a pipeline does not make the draws behind it block, and a
+  draw can be skipped (a surface being reconfigured). Once open, the
+  product goes on being observed meanwhile, so a realtime game plays unseen
+  for a wait like that; the page keeps the frame and outputs it has, and
+  the next frame drawn brings every step since at once. The loop cannot see
+  when a frame reaches the screen: a frame the GPU is slow over shows that
+  much after its outputs reach the page. A level a product loads later is
+  the product's to cover, with a loading screen that lifts on
+  `ReadResourcePreparation().CompletedBatch` as on a desktop: a batch is
+  taken in by the draw after the one that made its pipelines, and that draw
+  is not submitted until the GPU has compiled them.
+- **A loop that stops says why.** A frame that throws stops the loop with
+  the reason on the console and, on a product's page, in place of the
+  game. `Scene.draw` throws once the device is lost.
 
-The loop learns that the GPU has finished from the device, which it finds
-by patching `GPUAdapter.prototype.requestDevice` (`watchDevice`): a stopgap
-until the renderer module reports it. `node --test host/driver.test.mjs`
-checks both rules on stand-ins for the modules and the GPU.
+`node --test host/driver.test.mjs` checks the rules on stand-ins for the
+modules and the GPU.
 
 Not carried yet: landmarks, video playback facts, ghost plates, the
 renderer's statistics and presentation readouts, captures, debug commands
@@ -148,8 +161,8 @@ code as on a desktop page. The adapter carries and decides nothing:
 - **Start.** The game worker loads both modules while the page mounts the
   UI. Connecting hands it the world's canvas (the one the application host
   lays out, transferred); it starts the renderer, creates the product and
-  attaches the page. The page's baseline goes out with the first frame
-  drawn.
+  attaches the page. The page's baseline goes out when the first frame is
+  shown; the page says "Loading" until then.
 - **Outputs.** With each frame drawn the worker posts, as one batch, what
   `page` held for every observation since the frame before (`run`, above).
   An input's typed result and a changed readout arrive among them, as on the
@@ -181,8 +194,11 @@ observed. `Scene.open(canvas, snapshot, choices)` instead rebaselines the
 driver from a snapshot, as `rusty-scene-render` does on desktop; `choices` is
 a JSON object of player settings by id. Either way `draw()` draws a frame to
 the canvas, answering what applying the waiting calls took (`applyMs`) apart
-from drawing the frame (`renderMs`), and `readout()` returns the adapter, the settings the device
-refused, the timed passes and the ops the renderer skipped.
+from drawing the frame (`renderMs`); `finished()` is a promise that the GPU
+has done the frames drawn so far, which is when a frame whose pipelines the
+browser had to compile is shown; and `readout()` returns the adapter, the
+settings the device refused, the timed passes and the ops the renderer
+skipped.
 
 The renderer is the desktop's, built with `render-wgpu`'s `webgpu` feature.
 What a browser changes is in a few places of that crate:
@@ -295,7 +311,9 @@ node run.mjs <snapshot.rscene> --out web.png
 `renderer/run.mjs` serves the page and the worker to headless Chromium
 (WebGPU on Linux needs `--enable-unsafe-webgpu` and Vulkan, which both
 scripts pass), draws the snapshot for `--frames` frames at 1920×1080 and prints the first
-frame's cost, the later frames' times and the renderer's readout. It exits 1
+frame's cost, how long the first frame took to show from the worker's start
+(`firstShownMs`), the longest draw call after it, the later frames' times
+and the renderer's readout. It exits 1
 if nothing drew or the console took an error (the renderer reports a
 device's errors there). `--choose id=value` sets a player setting as
 `rusty-scene-render --choose` does, `--profile <dir>` keeps the browser's

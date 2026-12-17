@@ -43,6 +43,9 @@ struct Waiting {
 
 thread_local! {
     static WAITING: RefCell<Waiting> = RefCell::default();
+    /// The promises `Scene::finished` gave that the GPU has yet to answer,
+    /// each by its number, and the last number given.
+    static FINISHING: RefCell<(u32, HashMap<u32, js_sys::Function>)> = RefCell::default();
 }
 
 /// A call's resources in the product module, read when the scene applies
@@ -355,13 +358,18 @@ impl Scene {
 
     /// Draws one frame to the canvas. Returns what it drew, as JSON, with
     /// what applying the waiting calls took (`applyMs`) apart from drawing
-    /// the frame (`renderMs`); the browser shows the canvas when the
-    /// worker's task ends.
-    pub fn draw(&mut self) -> String {
+    /// the frame (`renderMs`). The browser takes the canvas when the
+    /// worker's task ends and shows it when its GPU process has done the
+    /// frame's work (`finished`). Throws once the device is lost: nothing
+    /// draws after that.
+    pub fn draw(&mut self) -> Result<String, JsError> {
+        if let Some(cause) = self.driver.gpu().lost() {
+            return Err(JsError::new(&format!("the GPU device was lost ({cause})")));
+        }
         let began = web_time::Instant::now();
         let frame = match self.surface.acquire(self.driver.gpu()) {
             Ok(frame) => frame,
-            Err(skip) => return json!({ "skipped": format!("{skip:?}") }).to_string(),
+            Err(skip) => return Ok(json!({ "skipped": format!("{skip:?}") }).to_string()),
         };
         let acquired = web_time::Instant::now();
         let surface = &mut self.surface;
@@ -377,7 +385,7 @@ impl Scene {
         let milliseconds = |from: web_time::Instant, to: web_time::Instant| {
             to.duration_since(from).as_secs_f64() * 1_000.0
         };
-        json!({
+        Ok(json!({
             "acquireMs": milliseconds(began, acquired),
             "applyMs": milliseconds(acquired, applied),
             "renderMs": milliseconds(applied, rendered),
@@ -394,7 +402,32 @@ impl Scene {
             "pipelineBinds": stats.pipeline_binds,
             "partsUploaded": stats.parts_uploaded,
         })
-        .to_string()
+        .to_string())
+    }
+
+    /// A promise that resolves when the GPU has finished the frames drawn
+    /// so far. A draw returns before the browser has compiled the
+    /// pipelines its frame needs: a first frame, or one that first uses a
+    /// shader, is shown only then, and a frame submitted behind that work
+    /// blocks in its draw. A lost device resolves it too, and the next
+    /// `draw` says so.
+    pub fn finished(&self) -> js_sys::Promise {
+        let gpu = self.driver.gpu();
+        js_sys::Promise::new(&mut |resolve, _| {
+            let number = FINISHING.with(|finishing| {
+                let mut finishing = finishing.borrow_mut();
+                finishing.0 = finishing.0.wrapping_add(1);
+                let number = finishing.0;
+                finishing.1.insert(number, resolve);
+                number
+            });
+            gpu.on_submitted_work_done(move || {
+                let resolve = FINISHING.with(|finishing| finishing.borrow_mut().1.remove(&number));
+                if let Some(resolve) = resolve {
+                    let _ = resolve.call0(&JsValue::UNDEFINED);
+                }
+            });
+        })
     }
 
     /// The renderer's readouts, as JSON: the adapter, each setting the
@@ -460,6 +493,7 @@ impl Scene {
             "ambientOcclusionReadout": format!("{:?}", readout.ambient_occlusion),
             "deviceLost": readout.device_lost,
             "preparation": {
+                "completedBatch": preparation.completed_batch,
                 "pending": preparation.pending,
                 "installed": preparation.installed,
                 "failed": preparation.failed,

@@ -2,8 +2,9 @@
 //   node run.mjs <snapshot.rscene> [--out <png>] [--width 1920] [--height 1080]
 //                [--frames 240] [--choose id=value]... [--report <json>]
 //                [--trace <json>] [--profile <dir>] [--chromium <executable>]
-// Prints the worker's report with frame statistics, and writes the canvas
-// as the page shows it after the last frame; --trace writes a Chromium trace
+// Prints the worker's report with frame statistics (from the worker's start
+// to the first frame shown, and the longest draw call after it), and writes
+// the canvas as the page shows it after the last frame; --trace writes a Chromium trace
 // with the worker's CPU profile. Exits 1 if nothing drew or the console
 // took an error.
 import { createServer } from 'node:http';
@@ -108,6 +109,10 @@ const summary = {
     moduleMs: report.moduleMs,
     openMs: report.openMs,
     opened: report.opened,
+    // From the worker's start (module, snapshot, device, first draw) to the
+    // GPU having finished the first frame, and the longest draw call after.
+    firstShownMs: report.firstShownMs,
+    longestDrawAfterFirstMs: Math.max(...drawn.slice(1).map((frame) => frame.drawMs)),
     firstFrames: drawn.slice(0, 4).map((frame) => ({ drawMs: frame.drawMs, doneMs: frame.doneMs, sinceLastMs: frame.sinceLastMs, pipelinesCreated: frame.pipelinesCreated })),
     warmFrames: warm.length,
     drawMs: { median: median(warm.map((frame) => frame.drawMs)), p95: percentile(warm.map((frame) => frame.drawMs), 0.95), max: Math.max(...warm.map((frame) => frame.drawMs)) },

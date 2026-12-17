@@ -8,6 +8,8 @@
     <style>
       html, body { margin: 0; min-height: 100%; background: #11151d; color: #e6edf3; font: 16px system-ui, sans-serif; }
       #application { min-height: 100vh; }
+      /* Until the product's first frame is shown, the page says it is loading. */
+      body:not([data-rusty-product-host-state])::after, body[data-rusty-product-host-state="starting"]::after { content: "Loading"; position: fixed; inset: 0; z-index: 2147483646; display: grid; place-items: center; background: #11151d; letter-spacing: 0.08em; }
       #rusty-runtime-shell-failure { position: fixed; inset: 0; z-index: 2147483647; margin: 0; padding: 2rem; overflow: auto; background: #11151d; white-space: pre-wrap; }
     </style>
   </head>

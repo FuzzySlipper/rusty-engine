@@ -114,7 +114,7 @@ try {
             steps.push(await step());
             await pause(500);
             steps.push(await step());
-            return { steps, ...(await page.evaluate(() => ({ frames: window.fixture.frames, late: window.fixture.late, apart: window.fixture.apart, refusals: window.fixture.refusals, failed: window.fixture.failed }))) };
+            return { steps, ...(await page.evaluate(() => ({ frames: window.fixture.frames, late: window.fixture.late, apart: window.fixture.apart, refusals: window.fixture.refusals, failed: window.fixture.failed, opened: window.fixture.opened }))) };
         };
         report.live = await live('');
         if (option('--out')) await page.screenshot({ path: join(option('--out'), 'live.png') });
@@ -179,7 +179,11 @@ if (renderer) {
         // With every frame drawn, the HUD shown names the step the frame drew.
         if (!live.frames || live.apart.length) problems.push(`${name}: ${live.apart?.length} of ${live.frames} frames drew another step than the HUD shown named: ${JSON.stringify(live.apart?.slice(0, 8))}`);
         if (!(before === stood && ran > stood + 20 && after === ran)) problems.push(`${name} steps ${JSON.stringify(live.steps)}: the world runs only while W is held`);
+        // The clock is not observed before the first frame is shown.
+        if (live.opened?.observedBefore.length !== 0) problems.push(`${name}: the loop observed the clock before its first frame was shown: ${JSON.stringify(live.opened)}`);
     }
+    // A busy GPU's first frame is waited for.
+    if (!(report.busy?.opened?.waitedMs >= 120)) problems.push(`busy: the first frame was handed over after ${report.busy?.opened?.waitedMs} ms`);
     // A busy GPU draws fewer frames, and those bring several steps at once.
     if (!(report.busy?.late > 3 && report.busy.frames < report.live?.frames / 2)) problems.push(`busy: ${report.busy?.frames} frames (${report.live?.frames} unhindered), ${report.busy?.late} of them bringing more than one step`);
     // The picture after each observation against the one before it: the

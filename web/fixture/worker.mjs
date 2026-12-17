@@ -5,7 +5,7 @@
 // product's own publications. Asked to run `live`, it runs the page's frame
 // loop on the browser's own clock instead, with the W key the page sends.
 import { dotnet } from './_framework/dotnet.js';
-import { driver, link, run, watchDevice } from './driver.mjs';
+import { driver, link, run } from './driver.mjs';
 
 // A 60 Hz clock whose every observation covers a whole fixed step.
 const STEP_MS = 16.666667;
@@ -19,7 +19,6 @@ function key(binding, sequence, edge) {
     };
 }
 
-const device = typeof GPUAdapter === 'undefined' ? () => undefined : watchDevice();
 // The live loop's input: what the page's keys become.
 let press = () => {};
 
@@ -52,7 +51,7 @@ self.onmessage = async ({ data }) => {
             const drawn = JSON.parse(scene.draw());
             const picture = data.canvas.convertToBlob({ type: 'image/png' });
             // No frame is submitted while an earlier one's pipelines compile.
-            await device().queue.onSubmittedWorkDone();
+            await scene.finished();
             report.pictures.push(await (await picture).arrayBuffer());
             return drawn;
         };
@@ -114,14 +113,25 @@ self.onmessage = async ({ data }) => {
 function live(host, scene, renderer, busy) {
     if (busy) {
         // A GPU that takes `busy` ms longer over each frame.
-        const queue = device().queue;
-        const done = queue.onSubmittedWorkDone.bind(queue);
-        queue.onSubmittedWorkDone = () => done().then(() => new Promise((resolve) => setTimeout(resolve, busy)));
+        const finished = scene.finished.bind(scene);
+        scene.finished = () => finished().then(() => new Promise((resolve) => setTimeout(resolve, busy)));
     }
+    // What the loop observed of the page's clock before it showed a frame,
+    // and how long that first frame took to finish.
+    const opening = { began: performance.now(), observed: [] };
+    const observe = host.observe;
+    host.observe = (ms) => {
+        if (opening.observed.length < 2) opening.observed.push(ms);
+        return observe(ms);
+    };
     let binding;
     let sequence = 0;
     press = (edge) => binding && host.input([key(binding, sequence++, edge)]);
     const shown = (taken, frame) => {
+        if (opening.began !== undefined) {
+            postMessage({ opened: { waitedMs: performance.now() - opening.began, observedBefore: opening.observed.slice(), step: frame.step } });
+            opening.began = undefined;
+        }
         const huds = [];
         for (const outputs of taken) {
             for (const output of outputs.page) {
@@ -135,7 +145,7 @@ function live(host, scene, renderer, busy) {
         postMessage({ frame: { step: frame.step, held: frame.held }, huds });
     };
     // What attaching published goes with the first frame.
-    run(host, scene, renderer, device(), shown).take();
+    run(host, scene, renderer, shown).take();
 }
 
 // A renderer handed nothing until the product is gone: created, attached,
@@ -149,12 +159,12 @@ async function late(host, scene, renderer, canvas) {
     for (let index = 0; index < attached; index += 1) scene.message(host.nextRendererMessage());
     const drawn = JSON.parse(scene.draw());
     const picture = canvas.convertToBlob({ type: 'image/png' });
-    await device().queue.onSubmittedWorkDone();
+    await scene.finished();
     const pictures = [await (await picture).arrayBuffer()];
     const pulled = { ...renderer.totals };
     // Then what shutting down committed.
     renderer.deliver();
     const after = JSON.parse(scene.draw());
-    await device().queue.onSubmittedWorkDone();
+    await scene.finished();
     postMessage({ late: { lifecycle, attached, drawn, pulled, after, readout: JSON.parse(scene.readout()) }, pictures }, pictures);
 }

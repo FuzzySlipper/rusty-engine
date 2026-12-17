@@ -5,15 +5,6 @@
 // The page posts { canvas, snapshot: ArrayBuffer, frames, choices }.
 import init, { Scene } from './pkg/rusty_web_renderer.js';
 
-// The renderer's device, taken as it is requested: the page's only handle
-// on when the GPU process has finished a frame.
-let device;
-const requestDevice = GPUAdapter.prototype.requestDevice;
-GPUAdapter.prototype.requestDevice = async function request(...descriptor) {
-    device = await requestDevice.apply(this, descriptor);
-    return device;
-};
-
 self.onmessage = async ({ data }) => {
     const report = { frames: [] };
     try {
@@ -34,10 +25,14 @@ self.onmessage = async ({ data }) => {
             report.frames.push(frame);
             // When the GPU process has finished the frame's commands: a
             // draw call returns before the browser compiles its pipelines.
-            done = device.queue.onSubmittedWorkDone().then(() => { frame.doneMs = performance.now() - before; });
-            // The first frame's pipelines are the first-use hitch; the
+            done = scene.finished().then(() => { frame.doneMs = performance.now() - before; });
+            // A page shows its first frame when that work is done, as the
+            // product page's loop waits for it (`host/driver.mjs`); the
             // frames after it are timed without that work queued behind them.
-            if (index === 0) await done;
+            if (index === 0) {
+                await done;
+                report.firstShownMs = performance.now() - started;
+            }
             last = index === 0 ? undefined : at;
         }
         await done;

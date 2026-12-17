@@ -1,55 +1,104 @@
-// node --test web/host/driver.test.mjs: the frame loop's rule for what a
-// page is shown, on stand-ins for the two modules and the GPU.
+// node --test web/host/driver.test.mjs: the frame loop's rules for when a
+// product is observed and what a page is shown, on stand-ins for the two
+// modules and the GPU.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { run } from './driver.mjs';
 
-// A loop on a clock the test steps by hand. Each animation frame is one
-// step and its take names that step; `draws` holds what the GPU has yet to
+// A loop on a clock the test steps by hand: each animation frame comes
+// 10 ms after the one before. Each observation is one step and a take
+// names the step it was taken at; `draws` holds what the GPU has yet to
 // finish, oldest first. `shown` keeps, for each frame handed to the page,
-// the steps of the takes that came with it and the step the frame drew.
+// the steps of the takes that came with it and the step the frame drew;
+// `observed` keeps what the product was told of the clock.
 function loop({ skip = () => false } = {}) {
     const frames = [];
     globalThis.requestAnimationFrame = (frame) => frames.push(frame);
-    const [shown, draws, failures] = [[], [], []];
-    let step = 0;
-    const host = { observe: () => { step += 1; }, take: () => ({ step }) };
-    const scene = { draw: () => JSON.stringify(skip() ? { skipped: 'Reconfigured' } : { step }) };
+    const [shown, draws, failures, observed] = [[], [], [], []];
+    let [step, now] = [0, 1000];
+    const host = { observe: (ms) => { observed.push(ms); step += 1; }, take: () => ({ step }) };
+    const scene = {
+        draw: () => JSON.stringify(skip() ? { skipped: 'Reconfigured' } : { step }),
+        finished: () => new Promise((finish, fail) => draws.push({ finish, fail })),
+    };
     const renderer = { report() {}, deliver() {} };
-    const device = { queue: { onSubmittedWorkDone: () => new Promise((finish, fail) => draws.push({ finish, fail })) } };
-    const running = run(host, scene, renderer, device, (taken, frame) => shown.push([taken.map((take) => take.step), frame.step]), (failure) => failures.push(failure));
-    return {
-        running, shown, draws, failures,
-        frame: () => frames.shift()(frames.length),
+    const running = run(host, scene, renderer, (taken, frame) => shown.push([taken.map((take) => take.step), frame.step]), (failure) => failures.push(failure));
+    const page = {
+        running, shown, draws, failures, observed,
+        frame: () => frames.shift()((now += 10)),
         // Lets the promise callbacks of a finished frame run.
         settle: () => new Promise((resolve) => setImmediate(resolve)),
+        // The GPU finishes the oldest frame it has.
+        async finish() {
+            draws.shift().finish();
+            await page.settle();
+        },
+        // The first frame, drawn and shown.
+        async open() {
+            page.frame();
+            await page.finish();
+            shown.length = 0;
+        },
     };
+    return page;
 }
 
-test('a frame is handed to the page with its take in the task that drew it', () => {
+test('the product stands until its first frame is shown, and the clock starts there', async () => {
     const page = loop();
+    page.frame();
+    page.frame();
+    page.frame();
+    assert.equal(page.draws.length, 1, 'one frame is drawn and waited for');
+    assert.deepEqual([page.shown, page.observed], [[], []], 'nothing is handed over or observed while the GPU finishes it');
+    await page.finish();
+    assert.deepEqual(page.shown, [[[0], 0]], 'the frame is handed over with what attaching published');
+    assert.deepEqual(page.observed, [], 'and no time has passed');
+    page.frame();
+    page.frame();
+    assert.deepEqual(page.observed, [0, 10], 'the clock runs from the next frame');
+});
+
+test('a first draw that is skipped is tried again, with the product still standing', async () => {
+    let skipping = true;
+    const page = loop({ skip: () => skipping });
+    page.frame();
+    page.frame();
+    assert.deepEqual([page.shown, page.draws.length, page.observed], [[], 0, []]);
+    skipping = false;
+    page.frame();
+    await page.finish();
+    assert.deepEqual(page.shown, [[[0, 0, 0], 0]]);
+    assert.deepEqual(page.observed, []);
+});
+
+test('once open, a frame is handed to the page with its take in the task that drew it', async () => {
+    const page = loop();
+    await page.open();
     page.frame();
     assert.deepEqual(page.shown, [[[1], 1]], 'before the GPU has finished it');
 });
 
 test('while the GPU is busy nothing is handed over, and the next frame drawn brings every step since', async () => {
     const page = loop();
+    await page.open();
     page.frame();
     page.frame();
     page.frame();
     assert.equal(page.draws.length, 1, 'no frame is submitted behind an unfinished one');
     assert.deepEqual(page.shown, [[[1], 1]], 'the page keeps frame 1 and its outputs');
-    page.draws.shift().finish();
-    await page.settle();
+    assert.equal(page.observed.length, 3, 'the product goes on being observed');
+    await page.finish();
     assert.deepEqual(page.shown, [[[1], 1]], 'a finished frame alone hands nothing over');
     page.frame();
     assert.deepEqual(page.shown, [[[1], 1], [[2, 3, 4], 4]], 'in order, the newest of them the step the frame drew');
 });
 
-test('a skipped draw hands nothing over and does not hold the next frame back', () => {
-    let skipping = true;
+test('a skipped draw hands nothing over and does not hold the next frame back', async () => {
+    let skipping = false;
     const page = loop({ skip: () => skipping });
+    await page.open();
+    skipping = true;
     page.frame();
     assert.deepEqual([page.shown, page.draws.length], [[], 0]);
     skipping = false;
@@ -59,22 +108,31 @@ test('a skipped draw hands nothing over and does not hold the next frame back', 
 
 test('a take from outside the loop goes with the next frame, in its place', async () => {
     const page = loop();
+    await page.open();
     page.frame();
     assert.equal(page.running.take().step, 1, 'the caller has its answer at once');
     assert.deepEqual(page.shown, [[[1], 1]]);
-    page.draws.shift().finish();
-    await page.settle();
+    await page.finish();
     page.frame();
     assert.deepEqual(page.shown, [[[1], 1], [[1, 2], 2]]);
 });
 
-test('a frame the device fails stops the loop and says why', async (context) => {
+test('a draw that throws stops the loop and says why', async (context) => {
+    context.mock.method(console, 'error', () => {});
+    const page = loop({ skip: () => { throw new Error('the GPU device was lost (Destroyed: )'); } });
+    page.frame();
+    assert.deepEqual(page.failures, ['the frame loop stopped: the GPU device was lost (Destroyed: )']);
+    assert.equal(page.draws.length, 0);
+});
+
+test('a frame the renderer fails stops the loop and says why', async (context) => {
     context.mock.method(console, 'error', () => {});
     const page = loop();
+    await page.open();
     page.frame();
-    page.draws.shift().fail(new Error('device lost'));
+    page.draws.shift().fail(new Error('no answer'));
     await page.settle();
-    assert.deepEqual(page.failures, ['the frame loop stopped: device lost']);
+    assert.deepEqual(page.failures, ['the frame loop stopped: no answer']);
     page.frame();
     assert.deepEqual([page.shown.length, page.draws.length], [1, 0], 'no frame follows');
 });
