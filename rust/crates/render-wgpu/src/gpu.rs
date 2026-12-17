@@ -374,9 +374,7 @@ impl Gpu {
         // is reported, and the renderer goes on without drawing. Any other
         // error is a renderer bug and panics, as wgpu's default handler does.
         // A browser has already dropped the call that raised it and goes on
-        // safely, and a content-sized allocation's error arrives here too
-        // (`allocating`), so there the error is reported and the renderer
-        // goes on.
+        // safely, so there the error is reported and the renderer goes on.
         let after_loss = Arc::clone(&lost);
         let browser = adapter.get_info().backend == wgpu::Backend::BrowserWebGpu;
         device.on_uncaptured_error(Arc::new(move |error| {
@@ -605,10 +603,13 @@ fn limits(
     color_bytes_limit: Option<u32>,
 ) -> wgpu::Limits {
     let cap = binding_limit.unwrap_or(u64::MAX);
+    let buffer = cap;
+    #[cfg(target_arch = "wasm32")]
+    let buffer = buffer.min(MAPPED_MOST);
     let defaults = wgpu::Limits::default();
     wgpu::Limits {
         max_storage_buffer_binding_size: adapter.max_storage_buffer_binding_size.min(cap),
-        max_buffer_size: adapter.max_buffer_size.min(cap),
+        max_buffer_size: adapter.max_buffer_size.min(buffer),
         max_color_attachment_bytes_per_sample: adapter
             .max_color_attachment_bytes_per_sample
             .max(defaults.max_color_attachment_bytes_per_sample)
@@ -759,18 +760,41 @@ pub(crate) fn report(message: &str) {
 /// What `create` makes, or the out-of-memory or validation error raised
 /// while making it, which would otherwise reach the uncaptured-error
 /// handler and panic. For resources sized by product content, which can ask
-/// for more than the device has room for or one buffer may hold. A browser
-/// device returns what it made either way; its error is reported, and what
-/// draws with the resource draws nothing.
-pub(crate) fn allocating<T>(
+/// for more than the device has room for or one buffer may hold.
+///
+/// A browser answers an error scope only after this call has returned to
+/// the page, too late for the caller. There what was made is measured
+/// against the device's size limits instead, the rule the browser itself
+/// refuses by, and one over them is dropped and refused here as a desktop
+/// device refuses it. The scopes still take the browser's errors for the
+/// allocation, and one the limits did not foretell (out of memory) is
+/// reported when it arrives; what draws with that resource draws nothing.
+pub(crate) fn allocating<T: Allocation>(
     device: &wgpu::Device,
     create: impl FnOnce() -> T,
 ) -> Result<T, wgpu::Error> {
-    // A browser answers an error scope only after this call has returned
-    // to the page, so there no scope is pushed: the error reaches the
-    // uncaptured-error handler, which names the resource and goes on.
     if device.adapter_info().backend == wgpu::Backend::BrowserWebGpu {
-        return Ok(create());
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let created = create();
+        // The scopes pop at once, innermost first; their answers come later.
+        let answers = (validation.pop(), memory.pop());
+        if let Some(over) = created.over(&device.limits()) {
+            return Err(wgpu::Error::Validation {
+                source: over.clone().into(),
+                description: over,
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let (validation, memory) = (answers.0.await, answers.1.await);
+            if let Some(error) = validation.or(memory) {
+                report(&format!("render-wgpu: wgpu error: {error}"));
+            }
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(answers);
+        return Ok(created);
     }
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -784,6 +808,83 @@ pub(crate) fn allocating<T>(
     }
 }
 
+/// What [`allocating`] makes, measured against a device's size limits.
+pub(crate) trait Allocation {
+    /// Why the device cannot hold it, if it is over a limit.
+    fn over(&self, limits: &wgpu::Limits) -> Option<String>;
+}
+
+impl Allocation for wgpu::Buffer {
+    fn over(&self, limits: &wgpu::Limits) -> Option<String> {
+        buffer_over(self.size(), limits)
+    }
+}
+
+impl Allocation for wgpu::Texture {
+    fn over(&self, limits: &wgpu::Limits) -> Option<String> {
+        texture_over(self.size(), self.dimension(), limits)
+    }
+}
+
+impl<A: Allocation, B: Allocation> Allocation for (A, B) {
+    fn over(&self, limits: &wgpu::Limits) -> Option<String> {
+        self.0.over(limits).or_else(|| self.1.over(limits))
+    }
+}
+
+// No browser device has ray queries.
+impl Allocation for wgpu::Blas {
+    fn over(&self, _: &wgpu::Limits) -> Option<String> {
+        None
+    }
+}
+
+impl Allocation for wgpu::Tlas {
+    fn over(&self, _: &wgpu::Limits) -> Option<String> {
+        None
+    }
+}
+
+fn buffer_over(bytes: u64, limits: &wgpu::Limits) -> Option<String> {
+    let most = limits.max_buffer_size;
+    (bytes > most).then(|| format!("a buffer of {bytes} bytes is over the device's {most}"))
+}
+
+fn texture_over(
+    size: wgpu::Extent3d,
+    dimension: wgpu::TextureDimension,
+    limits: &wgpu::Limits,
+) -> Option<String> {
+    let (side, deep) = match dimension {
+        wgpu::TextureDimension::D1 => (limits.max_texture_dimension_1d, 1),
+        wgpu::TextureDimension::D2 => (
+            limits.max_texture_dimension_2d,
+            limits.max_texture_array_layers,
+        ),
+        wgpu::TextureDimension::D3 => (
+            limits.max_texture_dimension_3d,
+            limits.max_texture_dimension_3d,
+        ),
+    };
+    let wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: depth,
+    } = size;
+    (width > side || height > side || depth > deep).then(|| {
+        format!("a {width}x{height}x{depth} texture is over the device's {side}x{side}x{deep}")
+    })
+}
+
+/// The most bytes a browser device's buffers are asked to hold. A browser
+/// throws, where it otherwise raises an error, for a buffer made mapped
+/// that it cannot map, and states no limit for that (Chromium maps 1.5 GiB
+/// and throws at 2 GiB, on a device whose buffers hold 4 GiB). So a browser
+/// device's buffers hold this much, and [`buffer_init`] makes a larger one
+/// unmapped, which that limit makes invalid as any other buffer over it.
+#[cfg(target_arch = "wasm32")]
+const MAPPED_MOST: u64 = 1 << 30;
+
 /// A buffer holding `contents`, as `DeviceExt::create_buffer_init` makes
 /// it, that does not panic on a lost device. There `create_buffer` returns
 /// an invalid buffer without raising an error, and wgpu's helper panics
@@ -796,6 +897,15 @@ pub(crate) fn buffer_init(
     // `create_buffer_init`'s padding: a mapped buffer's size is a nonzero
     // multiple of `COPY_BUFFER_ALIGNMENT`.
     let size = descriptor.contents.len() as u64;
+    #[cfg(target_arch = "wasm32")]
+    if size > MAPPED_MOST {
+        return device.create_buffer(&wgpu::BufferDescriptor {
+            label: descriptor.label,
+            size: size.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
+            usage: descriptor.usage,
+            mapped_at_creation: false,
+        });
+    }
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: descriptor.label,
         size: size
@@ -812,6 +922,49 @@ pub(crate) fn buffer_init(
         buffer.unmap();
     }
     buffer
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::{buffer_over, texture_over};
+
+    fn extent(width: u32, height: u32, depth_or_array_layers: u32) -> wgpu::Extent3d {
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers,
+        }
+    }
+
+    #[test]
+    fn a_texture_or_buffer_is_over_only_past_the_devices_limit() {
+        let limits = wgpu::Limits::default();
+        let (side, layers) = (
+            limits.max_texture_dimension_2d,
+            limits.max_texture_array_layers,
+        );
+        let flat = wgpu::TextureDimension::D2;
+        assert_eq!(
+            texture_over(extent(side, side, layers), flat, &limits),
+            None
+        );
+        for size in [
+            extent(side + 1, 1, 1),
+            extent(1, side + 1, 1),
+            extent(1, 1, layers + 1),
+        ] {
+            assert!(texture_over(size, flat, &limits).is_some(), "{size:?}");
+        }
+        let volume = wgpu::TextureDimension::D3;
+        let deep = limits.max_texture_dimension_3d;
+        assert_eq!(
+            texture_over(extent(deep, deep, deep), volume, &limits),
+            None
+        );
+        assert!(texture_over(extent(1, 1, deep + 1), volume, &limits).is_some());
+        assert_eq!(buffer_over(limits.max_buffer_size, &limits), None);
+        assert!(buffer_over(limits.max_buffer_size + 1, &limits).is_some());
+    }
 }
 
 /// The lib tests' one device, never dropped, and their turns on it.

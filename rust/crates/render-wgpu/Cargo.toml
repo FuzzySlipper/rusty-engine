@@ -65,6 +65,9 @@ web-time = "1.1"
 # The browser's console, where a module reports what a desktop build
 # writes to standard error (`gpu::report`).
 web-sys = { version = "0.3", features = ["console"] }
+# Reads an error scope's answer when the browser gives it
+# (`gpu::allocating`).
+wasm-bindgen-futures = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 # Servo's GL on Windows is ANGLE over D3D11, built with Servo.

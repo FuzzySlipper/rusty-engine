@@ -276,9 +276,15 @@ What a browser changes is in a few places of that crate:
   the worker returns to its event loop. The readbacks that block
   (`Gpu::wait`) return nothing there: a capture is black, and a rebaseline
   or a snapshot there loses the fog field the renderer had evolved. A
-  content-sized allocation the device cannot make is not refused as on
-  desktop: the console names it, the renderer goes on, and what would have
-  drawn with it draws nothing.
+  content-sized texture or buffer over the device's size limits is refused
+  as on desktop (`gpu::allocating` measures what it made against the
+  limits, the rule the browser refuses by): the op is skipped and reported,
+  and everything else draws. A browser device's buffers hold at most 1 GiB,
+  because a browser throws for a larger buffer made with its contents
+  mapped, at a size it does not state; one over that is made unmapped and
+  refused the same way. One the device cannot make for another reason
+  (out of memory) is known too late to refuse: the console names it, the
+  renderer goes on, and what draws with it draws nothing.
 - **No thread starts**, so deferred textures and meshes are prepared on the
   drawing thread, and the indirect light volume, which bakes on a thread,
   does not bake: the console says so once, and the scene is lit without it.

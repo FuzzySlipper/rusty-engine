@@ -4085,6 +4085,7 @@ dependencies = [
  "render-presentation",
  "render-shaders",
  "render-video",
+ "wasm-bindgen-futures",
  "web-sys",
  "web-time",
  "wgpu",

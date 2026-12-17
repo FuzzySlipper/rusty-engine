@@ -8677,6 +8677,7 @@ dependencies = [
  "svc-mesh",
  "url",
  "uuid 1.28.0",
+ "wasm-bindgen-futures",
  "web-sys",
  "web-time",
  "welding",
