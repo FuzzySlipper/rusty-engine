@@ -573,7 +573,7 @@ impl RuntimeOutputs for NativeOutputs {
 
     fn take_played_audio(&self, outputs: &mut [RuntimePublication]) {
         if self.audio_output.is_some() {
-            audio_output::take_audio_ops(outputs);
+            csharp_product_core::audio::take_audio_ops(outputs);
         }
     }
 

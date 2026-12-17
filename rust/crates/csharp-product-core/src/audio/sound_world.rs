@@ -2,7 +2,7 @@
 //! emitter behind a wall, down a bending passage, and in a cave against open
 //! ground. Each case runs the runtime's acoustics over a real voxel scene and
 //! measures the mixed PCM's level (RMS) and brightness (spectral centroid).
-//! `cargo test -p csharp-product-runtime sound_world -- --nocapture` prints
+//! `cargo test -p csharp-product-core sound_world -- --nocapture` prints
 //! each measurement as one `sound-world {json}` line.
 
 use std::sync::Arc;

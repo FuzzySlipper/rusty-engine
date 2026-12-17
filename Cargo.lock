@@ -2052,6 +2052,7 @@ dependencies = [
  "csharp-engine-services",
  "product-container",
  "product-host",
+ "render-audio",
  "render-host-contracts",
  "render-model",
  "render-presentation",

@@ -18,5 +18,6 @@ runtime-lifecycle.workspace = true
 runtime-ui.workspace = true
 
 [dev-dependencies]
+render-audio.workspace = true
 sha2.workspace = true
 tempfile.workspace = true

@@ -515,6 +515,7 @@ fn required_function<T>(function: Option<T>, name: &str) -> Result<T, CsharpProd
     })
 }
 
+pub mod audio;
 mod content_source_debug;
 pub mod manifest;
 mod outputs;

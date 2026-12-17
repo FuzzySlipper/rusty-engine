@@ -6,8 +6,13 @@ edition.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["device"]
+# The system's output device, through cpal.
+device = ["kira/cpal"]
+
 [dependencies]
-kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "pcm", "ogg", "vorbis", "mp3", "flac"] }
+kira = { version = "0.12", default-features = false, features = ["wav", "pcm", "ogg", "vorbis", "mp3", "flac"] }
 mint = "0.5"
 opus-decoder = "0.1"
 symphonia = { version = "0.6", default-features = false, features = ["ogg"] }

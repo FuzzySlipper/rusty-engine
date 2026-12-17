@@ -9,10 +9,13 @@
 //! plays on. Realized positions never flow back into Engine state; only
 //! natural completions and diagnostics are reported.
 //!
-//! Only this crate depends on kira and cpal.
+//! Only this crate depends on kira and cpal. Without its `device` feature it
+//! opens no output device and depends on no cpal, as a browser's build does:
+//! there [`OfflineBackend`] mixes each block as the page asks for it.
 
 mod offline;
 mod opus;
+mod player;
 mod rolloff;
 mod soundtrack;
 mod stream;
@@ -37,6 +40,10 @@ use kira::{
     StartTime, Tween,
 };
 use render_model::AudioContainer;
+pub use render_presentation::{
+    AcousticKey, AcousticSource, AudioClipSource, AudioEntityPositions, AudioPlayer,
+    NoEntityPositions, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
+};
 use render_presentation::{
     AudioAcoustics, AudioBus, AudioBusControl, AudioClipRef, AudioClock, AudioEmitter, AudioHandle,
     AudioProjectionDiagnostic, AudioProjectionDiagnosticCode, AudioProjectionOp, AudioSignalHandle,
@@ -81,54 +88,6 @@ const BUSES: [AudioBus; 4] = [
     AudioBus::Music,
 ];
 
-/// Encoded clip bytes by identity. The Engine owns the bytes; the
-/// realizer shares them while it decodes or streams the clip.
-pub trait AudioClipSource {
-    fn clip_bytes(&self, identity: &str) -> Option<Arc<[u8]>>;
-}
-
-impl<F> AudioClipSource for F
-where
-    F: Fn(&str) -> Option<Arc<[u8]>>,
-{
-    fn clip_bytes(&self, identity: &str) -> Option<Arc<[u8]>> {
-        self(identity)
-    }
-}
-
-/// World position of an entity for entity-attached emitters.
-pub trait AudioEntityPositions {
-    fn entity_position(&self, entity: u64) -> Option<[f32; 3]>;
-}
-
-/// No entity positions. Entity-attached voices then fail with a host
-/// diagnostic.
-pub struct NoEntityPositions;
-
-impl AudioEntityPositions for NoEntityPositions {
-    fn entity_position(&self, _entity: u64) -> Option<[f32; 3]> {
-        None
-    }
-}
-
-/// What the device did, in the order it happened. These map one to one onto
-/// the Engine's existing audio realization facts.
-#[derive(Debug, Clone, PartialEq)]
-pub enum RealizedAudioFact {
-    OneShotCompleted {
-        sequence: u32,
-        signal_handle: AudioSignalHandle,
-    },
-    VoiceCompleted {
-        sequence: u32,
-        handle: AudioHandle,
-    },
-    Diagnostic {
-        diagnostic: AudioProjectionDiagnostic,
-        signal_handle: Option<AudioSignalHandle>,
-    },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RealizedVoiceState {
     Playing,
@@ -142,49 +101,6 @@ pub struct AudioRealizationReadout {
     pub playing_voices: usize,
     pub one_shots: usize,
     pub decoded_clips: usize,
-}
-
-/// What the world's geometry does to one spatial sound on its way to the
-/// listener ([`AudioRealizer::set_acoustics`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct VoiceAcoustics {
-    /// Where the sound is heard from when it arrives by an open path round
-    /// the solid: the listener's position moved along the way the path
-    /// leaves it by the path's length. `None` hears it at its emitter.
-    pub heard_at: Option<[f32; 3]>,
-    /// The amplitude left after the solid it crosses, in 0..=1.
-    pub transmission: f32,
-    /// The low-pass cutoff the solid leaves, in hertz; `None` leaves the
-    /// sound unfiltered.
-    pub low_pass_hz: Option<f32>,
-}
-
-/// The listener's space: how much of each acoustic sound feeds its bus's
-/// reverb, and how long that reverb rings ([`AudioRealizer::set_space_reverb`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SpaceReverb {
-    /// Send amplitude in 0..=1.
-    pub send: f32,
-    /// kira reverb feedback in 0..1: larger rings longer.
-    pub feedback: f64,
-}
-
-/// One playing sound the world's geometry acts on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum AcousticKey {
-    Voice(AudioHandle),
-    OneShot(AudioSignalHandle),
-}
-
-/// A playing spatial sound with acoustics, where its emitter is now.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AcousticSource {
-    pub key: AcousticKey,
-    pub position: [f32; 3],
-    pub max_distance: f32,
-    pub rolloff: render_presentation::AudioRolloff,
-    /// Its playback has had no acoustics set yet.
-    pub fresh: bool,
 }
 
 /// Clip data shared by every playback of one clip. WAV decodes once, as the
@@ -456,6 +372,7 @@ struct Timing {
     soundtrack_rate: f64,
 }
 
+#[cfg(feature = "device")]
 impl AudioRealizer<DefaultBackend> {
     /// Opens the system default output device. kira follows later
     /// default-device changes itself; dropping the realizer closes the stream.

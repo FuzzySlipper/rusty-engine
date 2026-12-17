@@ -13,6 +13,7 @@
 mod animation;
 mod asset_view;
 mod audio;
+mod audio_player;
 mod billboard;
 mod frame;
 mod ghost_plate;
@@ -24,6 +25,7 @@ mod world;
 pub use animation::*;
 pub use asset_view::*;
 pub use audio::*;
+pub use audio_player::*;
 pub use billboard::*;
 pub use frame::*;
 pub use ghost_plate::*;
