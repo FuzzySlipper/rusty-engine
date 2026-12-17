@@ -113,8 +113,9 @@ pub(crate) struct MadeVariant {
 impl Layouts {
     /// What drawing `features` in `passes` for `wanted` needs that is not
     /// made yet; its casters only for what may cast a shadow (`casts`),
-    /// where shadows may draw (`shadows`, or they have), and its pre-pass
-    /// pipelines only for what may draw in the world.
+    /// where shadows may draw (`shadows`, or they have), its pre-pass
+    /// pipelines only for what may draw in the world, and its occluder
+    /// pipelines only for what occludes.
     pub(crate) fn variant_work(
         &self,
         sets: &[Pipelines],
@@ -150,9 +151,17 @@ impl Layouts {
                 });
             }
             if prepass && pass < Pass::Lines {
-                for samples in
-                    std::iter::once(1).chain(self.variants.occluder_samples.iter().copied())
-                {
+                // The pre-pass draws every opaque part at one sample; the
+                // occluder depth draws only what occludes, at each sample
+                // count a view has drawn it with.
+                let occluder = crate::frame::occludes(features);
+                let occluder_samples = self
+                    .variants
+                    .occluder_samples
+                    .iter()
+                    .copied()
+                    .filter(|_| occluder);
+                for samples in std::iter::once(1).chain(occluder_samples) {
                     if !self
                         .prepass
                         .pipelines
@@ -386,6 +395,44 @@ mod tests {
                 ],
             })
             .expect("the fixture is admitted")
+    }
+
+    /// A standard material named "material" with this alpha mode.
+    fn material(
+        alpha_mode: render_model::MaterialAlphaModeDescriptor,
+    ) -> render_model::RenderMaterialDescriptor {
+        use render_model::{MaterialUvStrategy, RenderMaterialDescriptor};
+        RenderMaterialDescriptor {
+            texture_transform: None,
+            stochastic_tiling: None,
+            terrain_layers: None,
+            shader: None,
+            id: "material".to_owned(),
+            color: [1.0; 4],
+            texture: None,
+            roughness: 0.5,
+            metalness: 0.0,
+            texture_tint: [1.0; 4],
+            emission_color: [0.0; 3],
+            emission_intensity: 0.0,
+            uv_strategy: MaterialUvStrategy::Flat,
+            alpha_mode,
+            double_sided: false,
+            voxel_surface: None,
+            normal_map: None,
+            triplanar: None,
+            emission_map: Default::default(),
+            occlusion_map: Default::default(),
+            unlit: false,
+            flat_shading: false,
+            keep_dry: false,
+            sinks_under_snow: false,
+            billboard: Default::default(),
+            wind: None,
+            water: None,
+            translucent_shadow: false,
+            screen_reflection: 0.0,
+        }
     }
 
     /// A card facing the camera; `occluded` bakes vertex occlusion into it,
@@ -960,49 +1007,142 @@ mod tests {
         assert_eq!(depth(&renderer), before + 1);
     }
 
+    /// The occluder depth draws only what occludes (`frame::occludes`): a
+    /// part whose material is cut out by its alpha gets its colour pipelines
+    /// and the pre-pass's single-sample one, and none at a sample count the
+    /// occluders drew with; an opaque part gets that one too.
+    #[test]
+    fn a_part_that_cannot_occlude_has_no_occluder_pipeline_made() {
+        use crate::shaders::Features;
+        use render_model::{
+            MaterialAlphaModeDescriptor, MeshCollisionPolicy, MeshMaterialSlot, StaticMeshAsset,
+            StaticMeshInstanceDescriptor, Transform,
+        };
+        const SAMPLES: u32 = 4;
+        const MIRRORED: crate::batch::Pass = crate::batch::Pass::OpaqueMirrored;
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        renderer.name_world_targets();
+        let apply = |renderer: &mut Renderer, ops: Vec<RenderDiff>| {
+            let frame = RenderFrameDiff {
+                publication: None,
+                ops,
+            };
+            assert!(renderer.apply(&frame, &NoResources).is_empty());
+            assert!(renderer.preparation_readout().pending > 0);
+            assert!(renderer.settle_prepared().is_empty());
+        };
+        // A world view has drawn its pre-pass, and its occluders at four
+        // samples per pixel.
+        apply(
+            &mut renderer,
+            vec![RenderDiff::Create {
+                handle: RenderHandle::new(1),
+                parent: None,
+                node: RenderNode::new(Geometry::Cube),
+            }],
+        );
+        assert!(renderer.layouts.start_prepass(&gpu.device) > 0);
+        assert!(renderer.layouts.prepare_occluder(
+            &gpu.device,
+            Features::default(),
+            crate::batch::Pass::Opaque,
+            SAMPLES
+        ));
+        // The samples per pixel of the depth-only pipelines made for
+        // cut-out variants.
+        let cut_out_depth = |renderer: &Renderer| {
+            let mut samples: Vec<u32> = renderer
+                .layouts
+                .prepass
+                .pipelines
+                .keys()
+                .filter(|(features, _, _)| features.contains(Features::MASK))
+                .map(|(_, _, samples)| *samples)
+                .collect();
+            samples.sort_unstable();
+            samples.dedup();
+            samples
+        };
+        // Whether a colour pipeline is made for these features.
+        let colour = |renderer: &Renderer, features: Features| {
+            renderer
+                .pipelines
+                .iter()
+                .any(|set| set.world.contains_key(&(features, MIRRORED)))
+        };
+        // Whether the opaque material's mirrored parts have an occluder
+        // pipeline at the occluders' sample count: the cube's features
+        // differ, and nothing has drawn a mirrored occluder.
+        let occluder = |renderer: &Renderer| {
+            renderer.layouts.prepass.pipelines.contains_key(&(
+                Features::default(),
+                MIRRORED,
+                SAMPLES,
+            ))
+        };
+        // A card with the material, in the world.
+        let carded = |handle, asset: &str, alpha_mode| {
+            vec![
+                RenderDiff::DefineMaterial {
+                    material: material(alpha_mode),
+                },
+                RenderDiff::DefineStaticMesh {
+                    asset: StaticMeshAsset {
+                        asset: asset.to_owned(),
+                        payload: card(false),
+                        material_slots: vec![MeshMaterialSlot {
+                            slot: 0,
+                            material: "material".to_owned(),
+                        }],
+                        collision: MeshCollisionPolicy::VisualOnly,
+                        deferred: false,
+                    },
+                },
+                RenderDiff::CreateStaticMeshInstance {
+                    handle: RenderHandle::new(handle),
+                    parent: None,
+                    instance: StaticMeshInstanceDescriptor {
+                        asset: asset.to_owned(),
+                        transform: Transform::IDENTITY,
+                        visible: true,
+                        material_overrides: Vec::new(),
+                        metadata: RenderMetadata::default(),
+                        layer: RenderLayer::Scene,
+                        shadow_casting: Default::default(),
+                    },
+                },
+            ]
+        };
+        apply(
+            &mut renderer,
+            carded(2, "leaf", MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 }),
+        );
+        assert!(colour(&renderer, Features::MASK));
+        assert_eq!(cut_out_depth(&renderer), [1], "the pre-pass's only");
+        assert!(!colour(&renderer, Features::default()) && !occluder(&renderer));
+        apply(
+            &mut renderer,
+            carded(3, "trunk", MaterialAlphaModeDescriptor::Opaque),
+        );
+        assert!(colour(&renderer, Features::default()));
+        assert!(occluder(&renderer), "an opaque part's occluder pipeline");
+        assert_eq!(cut_out_depth(&renderer), [1]);
+    }
+
     /// A deferred mesh taken in while a later batch's object is having the
     /// same variant made: the mesh's node draws with that variant, so its
     /// own batch is not complete until the node has its parts.
     #[test]
     fn a_batch_whose_mesh_arrives_stays_open_while_a_later_batch_makes_its_variant() {
         use render_model::{
-            MaterialAlphaModeDescriptor, MaterialUvStrategy, MeshCollisionPolicy, MeshMaterialSlot,
-            RenderMaterialDescriptor, StaticMeshAsset, StaticMeshInstanceDescriptor, Transform,
+            MaterialAlphaModeDescriptor, MeshCollisionPolicy, MeshMaterialSlot, StaticMeshAsset,
+            StaticMeshInstanceDescriptor, Transform,
         };
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let mut renderer = Renderer::new(&gpu, RendererOptions::default());
         renderer.name_world_targets();
-        let material = RenderMaterialDescriptor {
-            texture_transform: None,
-            stochastic_tiling: None,
-            terrain_layers: None,
-            shader: None,
-            id: "material".to_owned(),
-            color: [1.0; 4],
-            texture: None,
-            roughness: 0.5,
-            metalness: 0.0,
-            texture_tint: [1.0; 4],
-            emission_color: [0.0; 3],
-            emission_intensity: 0.0,
-            uv_strategy: MaterialUvStrategy::Flat,
-            alpha_mode: MaterialAlphaModeDescriptor::Opaque,
-            double_sided: false,
-            voxel_surface: None,
-            normal_map: None,
-            triplanar: None,
-            emission_map: Default::default(),
-            occlusion_map: Default::default(),
-            unlit: false,
-            flat_shading: false,
-            keep_dry: false,
-            sinks_under_snow: false,
-            billboard: Default::default(),
-            wind: None,
-            water: None,
-            translucent_shadow: false,
-            screen_reflection: 0.0,
-        };
+        let material = material(MaterialAlphaModeDescriptor::Opaque);
         let mesh = |asset: &str, deferred| RenderDiff::DefineStaticMesh {
             asset: StaticMeshAsset {
                 asset: asset.to_owned(),

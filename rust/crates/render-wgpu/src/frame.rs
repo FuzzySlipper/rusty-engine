@@ -5516,7 +5516,7 @@ fn moon_uniform(
 /// (`occlusion.rs`): its material keeps every sample it covers (none
 /// masked, no product shade stage that may discard), and it is not a
 /// scatter copy.
-fn occludes(features: Features) -> bool {
+pub(crate) fn occludes(features: Features) -> bool {
     !features.caster_fragment() && features.product() == 0 && !features.contains(Features::SCATTER)
 }
 
