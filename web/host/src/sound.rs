@@ -147,6 +147,17 @@ impl SoundModule {
     }
 }
 
+/// The emitter an op gives a sound.
+fn emitter(op: &AudioProjectionOp) -> Option<&AudioEmitter> {
+    match op {
+        AudioProjectionOp::Emit { descriptor, .. }
+        | AudioProjectionOp::Create { descriptor, .. }
+        | AudioProjectionOp::Restore { descriptor, .. } => Some(&descriptor.emitter),
+        AudioProjectionOp::Update { patch, .. } => patch.emitter.as_ref(),
+        _ => None,
+    }
+}
+
 /// The entity an emitter is attached to.
 fn attached_to(emitter: &AudioEmitter) -> Option<u64> {
     match emitter {
@@ -162,7 +173,13 @@ impl AudioPlayer for SoundModule {
         clips: &impl AudioClipSource,
         entities: &impl AudioEntityPositions,
     ) {
-        let mut named = Vec::new();
+        // Every place a voice is given on the way through the ops counts: it
+        // starts again at each.
+        let named = ops.iter().filter_map(|op| match op {
+            PresentationOp::Audio { op, .. } => emitter(op).and_then(attached_to),
+            _ => None,
+        });
+        self.place_all(named, entities);
         for op in ops {
             let PresentationOp::Audio { op, .. } = op else {
                 continue;
@@ -205,13 +222,11 @@ impl AudioPlayer for SoundModule {
                 }
             }
             if let Some(entity) = attached_to(&source.emitter) {
-                named.push(entity);
                 if let Some(voice) = voice {
                     self.attached.insert(voice, entity);
                 }
             }
         }
-        self.place_all(named, entities);
         send(Sound::Apply(ops.to_vec()));
     }
 
@@ -341,7 +356,8 @@ pub unsafe extern "C" fn rusty_web_sound_report(bytes: *const u8, len: usize) ->
 mod tests {
     use super::*;
     use render_presentation::{
-        AudioAcoustics, AudioBus, AudioClipRef, AudioRolloff, AudioSourceDescriptor,
+        AudioAcoustics, AudioBus, AudioBusControl, AudioClipRef, AudioClock, AudioRolloff,
+        AudioSourceDescriptor, AudioSourcePatch, AudioVoiceControl, AudioVoiceDesiredState,
         NoEntityPositions, PresentationOpMeta,
     };
 
@@ -364,7 +380,7 @@ mod tests {
                     clip: AudioClipRef {
                         asset: CLIP.into(),
                         identity: CLIP.into(),
-                        container: None,
+                        container: Some(render_model::AudioContainer::Wave),
                         duration_seconds: None,
                     },
                     bus: AudioBus::Sfx,
@@ -513,5 +529,275 @@ mod tests {
         assert_eq!(told(&[emit(1), emit(2)], true), ["clip"]);
         assert_eq!(told(&[emit(3)], false), ["forget"]);
         assert_eq!(told(&[emit(4)], true), ["clip"]);
+    }
+
+    const RATE: u32 = 48_000;
+
+    /// A tenth of a second of a rising ramp, mono 16-bit: a sound's moment
+    /// and its place both show in the mix.
+    fn ramp() -> Vec<u8> {
+        let frames = RATE / 10;
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend((36 + frames * 2).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend([1_u16, 1].map(u16::to_le_bytes).concat());
+        bytes.extend([RATE, RATE * 2].map(u32::to_le_bytes).concat());
+        bytes.extend([2_u16, 16].map(u16::to_le_bytes).concat());
+        bytes.extend(b"data");
+        bytes.extend((frames * 2).to_le_bytes());
+        for frame in 0..frames {
+            bytes.extend(((frame * 12_000 / frames) as i16 + 500).to_le_bytes());
+        }
+        bytes
+    }
+
+    /// Where a product's entities are; some are nowhere.
+    #[derive(Default)]
+    struct World(BTreeMap<u64, [f32; 3]>);
+
+    impl AudioEntityPositions for World {
+        fn entity_position(&self, entity: u64) -> Option<[f32; 3]> {
+            self.0.get(&entity).copied()
+        }
+    }
+
+    /// The browser's mixer, in a worker that reads each list at once, beside
+    /// one that the same calls are made of directly, as on a desktop.
+    struct Both {
+        linked: SoundModule,
+        worker: rusty_web_sound::Mixer,
+        direct: render_audio::AudioRealizer<render_audio::OfflineBackend>,
+    }
+
+    impl Both {
+        fn new() -> Self {
+            {
+                let mut link = link();
+                link.waiting.clear();
+                link.played.clear();
+                link.ended.clear();
+                (link.told, link.reset) = (0, 0);
+            }
+            let settings = render_audio::OfflineBackendSettings { sample_rate: RATE };
+            Self {
+                linked: SoundModule::default(),
+                worker: rusty_web_sound::Mixer::new(RATE).unwrap(),
+                direct: render_audio::AudioRealizer::with_backend_settings(settings).unwrap(),
+            }
+        }
+
+        /// What both play after a call, and what they report.
+        fn agree(&mut self, world: &World, after: &str) -> Vec<RealizedAudioFact> {
+            self.linked.refresh(world);
+            self.direct.refresh(world);
+            let told = std::mem::take(&mut link().waiting);
+            link().told += 1;
+            self.worker.tell(&wire::encode(&told)).unwrap();
+            let frames = RATE as usize / 100;
+            let heard = self.worker.mix(frames);
+            let expected = self.direct.backend_mut().render(frames);
+            let apart = heard.iter().zip(&expected).map(|(a, b)| (a - b).abs());
+            assert!(apart.fold(0.0, f32::max) < 1e-4, "the mixes part {after}");
+            self.direct.refresh(world);
+            let expected = self.direct.take_facts();
+            let played = self.worker.played();
+            if !played.is_empty() {
+                link().take_played(wire::decode(&played).unwrap());
+            }
+            let facts = self.linked.take_facts();
+            assert_eq!(facts, expected, "{after}");
+            facts
+        }
+    }
+
+    fn at(entity: u64) -> AudioEmitter {
+        AudioEmitter::EntityAttached {
+            entity,
+            offset: [0.0, 0.5, 0.0],
+        }
+    }
+
+    fn voice(emitter: AudioEmitter) -> AudioSourceDescriptor {
+        let PresentationOp::Audio { op, .. } = emit_at(0, emitter) else {
+            unreachable!()
+        };
+        let AudioProjectionOp::Emit { mut descriptor, .. } = op else {
+            unreachable!()
+        };
+        descriptor.spatial_blend = 1.0;
+        descriptor.looping = true;
+        descriptor
+    }
+
+    fn audio(op: AudioProjectionOp) -> PresentationOp {
+        PresentationOp::Audio {
+            meta: PresentationOpMeta::new(1),
+            op,
+        }
+    }
+
+    fn moved_to(voice: u64, emitter: AudioEmitter) -> PresentationOp {
+        audio(AudioProjectionOp::Update {
+            handle: AudioHandle::new(voice),
+            patch: AudioSourcePatch {
+                emitter: Some(emitter),
+                ..AudioSourcePatch::default()
+            },
+        })
+    }
+
+    #[test]
+    fn a_voice_moved_twice_in_one_call_plays_on_at_the_second() {
+        let _alone = ALONE.lock();
+        let ramp: std::sync::Arc<[u8]> = ramp().into();
+        let clips = |_: &str| Some(ramp.clone());
+        let place = |entity| (entity, [entity as f32, 0.0, 0.0]);
+        let world = World([1, 2, 3].map(place).into());
+        let mut both = Both::new();
+        let create = audio(AudioProjectionOp::Create {
+            handle: AudioHandle::new(1),
+            descriptor: voice(at(1)),
+        });
+        for ops in [vec![create], vec![moved_to(1, at(2)), moved_to(1, at(3))]] {
+            both.linked.apply(&ops, &clips, &world);
+            both.direct.apply(&ops, &clips, &world);
+            assert_eq!(both.agree(&world, "after a move"), []);
+        }
+        let heard = both.worker.mix(RATE as usize / 4);
+        assert!(heard.iter().any(|sample| sample.abs() > 0.01));
+    }
+
+    /// Whatever a product does with its sounds and its entities, in whatever
+    /// order, the link changes nothing about it.
+    #[test]
+    fn the_link_plays_and_reports_what_direct_calls_would() {
+        let _alone = ALONE.lock();
+        let ramp: std::sync::Arc<[u8]> = ramp().into();
+        let clips = |_: &str| Some(ramp.clone());
+        let mut state = 11_824_u64;
+        let mut pick = |choices: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % choices
+        };
+        let mut reported = 0;
+        for product in 0..12 {
+            let mut both = Both::new();
+            let mut world = World::default();
+            let [mut suspended, mut held] = [false; 2];
+            let mut sounds = 4;
+            for step in 0..40 {
+                for entity in 0..4 {
+                    match pick(6) {
+                        0 => drop(world.0.remove(&entity)),
+                        1 | 2 => {
+                            let place = [pick(9) as f32 - 4.0, 0.0, pick(9) as f32 - 4.0];
+                            world.0.insert(entity, place);
+                        }
+                        _ => {}
+                    }
+                }
+                let after = format!("in product {product} at step {step}");
+                match pick(12) {
+                    0 => {
+                        suspended = !suspended;
+                        both.linked.set_suspended(suspended, &clips, &world);
+                        both.direct.set_suspended(suspended, &clips, &world);
+                    }
+                    1 | 2 => {
+                        held = !held;
+                        both.linked.set_world_held(held, &clips, &world);
+                        both.direct.set_world_held(held, &clips, &world);
+                    }
+                    3 => {
+                        both.linked.reset();
+                        both.direct.reset();
+                    }
+                    _ => {}
+                }
+                let mut ops = Vec::new();
+                for _ in 0..pick(5) {
+                    let emitter = match pick(5) {
+                        0 => AudioEmitter::Global2d,
+                        _ => at(pick(4)),
+                    };
+                    let mut descriptor = voice(emitter.clone());
+                    descriptor.looping = pick(2) == 0;
+                    // As the Engine does, each sound has a handle of its own.
+                    let recent = AudioHandle::new(sounds - pick(4));
+                    let op = match pick(10) {
+                        0 | 1 => {
+                            sounds += 1;
+                            descriptor.looping = false;
+                            AudioProjectionOp::Emit {
+                                signal_id: "step".into(),
+                                signal_handle: AudioSignalHandle::new(sounds),
+                                descriptor,
+                            }
+                        }
+                        2 => {
+                            sounds += 1;
+                            AudioProjectionOp::Create {
+                                handle: AudioHandle::new(sounds),
+                                descriptor,
+                            }
+                        }
+                        3 => {
+                            sounds += 1;
+                            AudioProjectionOp::Restore {
+                                handle: AudioHandle::new(sounds),
+                                descriptor,
+                                desired_state: [
+                                    AudioVoiceDesiredState::Playing,
+                                    AudioVoiceDesiredState::Paused,
+                                ][pick(2) as usize],
+                                cursor_seconds: 0.1,
+                            }
+                        }
+                        4 | 5 => AudioProjectionOp::Update {
+                            handle: recent,
+                            patch: AudioSourcePatch {
+                                emitter: Some(emitter),
+                                ..AudioSourcePatch::default()
+                            },
+                        },
+                        6 => AudioProjectionOp::Update {
+                            handle: recent,
+                            patch: AudioSourcePatch {
+                                max_distance: Some(5.0 + pick(9) as f32),
+                                ..AudioSourcePatch::default()
+                            },
+                        },
+                        7 => AudioProjectionOp::Destroy { handle: recent },
+                        8 => AudioProjectionOp::BusControl {
+                            bus: AudioBus::Sfx,
+                            control: AudioBusControl::SetClock {
+                                clock: [AudioClock::Host, AudioClock::World][pick(2) as usize],
+                            },
+                        },
+                        _ => AudioProjectionOp::VoiceControl {
+                            handle: recent,
+                            control: [
+                                AudioVoiceControl::Pause,
+                                AudioVoiceControl::Resume,
+                                AudioVoiceControl::Retrigger,
+                            ][pick(3) as usize],
+                        },
+                    };
+                    ops.push(audio(op));
+                }
+                both.linked.apply(&ops, &clips, &world);
+                both.direct.apply(&ops, &clips, &world);
+                both.linked.refresh(&world);
+                both.direct.refresh(&world);
+                // A page may carry several calls across at once.
+                if pick(3) > 0 {
+                    reported += both.agree(&world, &after).len();
+                }
+            }
+        }
+        assert!(reported > 100, "{reported} reports: sounds end and fail");
     }
 }
