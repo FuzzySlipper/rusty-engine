@@ -943,13 +943,18 @@ impl ProbeVolume {
         true
     }
 
-    /// A batch bakes the bricks `bake` from `rows`, the world lights' rows
-    /// now. A light whose bricks are not all among them keeps the row it has:
-    /// the others are still baked from that one, and a slow fade is measured
-    /// from it however often another light rebakes some of them.
-    fn bakes_from(&mut self, rows: HashMap<RenderHandle, [f32; LIGHT_ROW]>, bake: &[usize]) {
+    /// The rows a batch of the bricks `bake` bakes from, given the world
+    /// lights' rows now in order of their handles. A light whose bricks are
+    /// not all among them lights these by the row it has, as the others are:
+    /// every brick of a light holds one level, which a flicker or a slow
+    /// fade is measured from.
+    fn bakes_from(
+        &mut self,
+        mut rows: Vec<(RenderHandle, [f32; LIGHT_ROW])>,
+        bake: &[usize],
+    ) -> Vec<(RenderHandle, [f32; LIGHT_ROW])> {
         let Some(volume) = &self.volume else {
-            return;
+            return rows;
         };
         let mut baking = vec![false; volume.bricks.len()];
         for brick in bake {
@@ -959,13 +964,20 @@ impl ProbeVolume {
             let bricks = volume.lit_by(row);
             bricks.into_iter().all(|brick| baking[brick])
         };
-        self.light_rows
-            .retain(|handle, row| rows.contains_key(handle) || !whole(row));
-        for (handle, row) in rows {
-            if whole(&row) && self.light_rows.get(&handle).is_none_or(&whole) {
-                self.light_rows.insert(handle, row);
+        self.light_rows.retain(|handle, row| {
+            let lit = rows.binary_search_by_key(handle, |(handle, _)| *handle);
+            lit.is_ok() || !whole(row)
+        });
+        for (handle, row) in &mut rows {
+            match self.light_rows.get(handle) {
+                Some(kept) if !(whole(row) && whole(kept)) => *row = *kept,
+                None if !whole(row) => {}
+                _ => {
+                    self.light_rows.insert(*handle, *row);
+                }
             }
         }
+        rows
     }
 
     /// The neutral rig's rows now: if they changed, the bricks within reach
@@ -1237,8 +1249,19 @@ impl Renderer {
             boxes.iter().any(|(min, max)| source.touches(*min, *max))
                 || (work.outside && !source.within(lo, hi))
         });
-        let mut rows: Vec<f32> = Vec::new();
-        self.world_light_rows(&mut rows);
+        let mut lights: Vec<_> = self
+            .tables
+            .lights
+            .iter()
+            .filter_map(|handle| Some((*handle, self.world_light_row(*handle)?)))
+            .collect();
+        lights.sort_by_key(|(handle, _)| *handle);
+        // What this batch reads is not a change for the next frame.
+        let lights = self.probes.bakes_from(lights, &work.bake);
+        let mut rows = self.world_rig_rows();
+        self.probes.rig_rows = rows.clone();
+        rows.extend(lights.iter().flat_map(|(_, row)| row));
+        self.tables.parts.read_by_bake();
         let pi = std::f32::consts::PI;
         let mut sky = Sky::NONE;
         for row in rows.as_chunks::<LIGHT_ROW>().0 {
@@ -1279,16 +1302,6 @@ impl Renderer {
                 sky.harmonics = Some(harmonics);
             }
         }
-        // What this batch reads is not a change for the next frame.
-        let light_rows = self
-            .tables
-            .lights
-            .iter()
-            .filter_map(|handle| Some((*handle, self.world_light_row(*handle)?)))
-            .collect();
-        self.probes.bakes_from(light_rows, &work.bake);
-        self.probes.rig_rows = self.world_rig_rows();
-        self.tables.parts.read_by_bake();
         let volume = self.probes.volume.as_ref()?;
         Some(Batch {
             generation: self.scene_generation,
@@ -1360,8 +1373,8 @@ impl Renderer {
         let now: HashSet<Reading> = relit.iter().filter_map(|id| parts.reading(*id)).collect();
         let posed: Vec<Reading> = posed.iter().filter_map(|id| parts.reading(*id)).collect();
         let mut marked = false;
-        for Reading { bounds, .. } in former.symmetric_difference(&now).chain(&posed) {
-            marked |= !bounds.is_empty() && self.probes.mark_bounds(bounds.min, bounds.max);
+        for Reading { reach, .. } in former.symmetric_difference(&now).chain(&posed) {
+            marked |= !reach.is_empty() && self.probes.mark_bounds(reach.min, reach.max);
         }
         marked
     }

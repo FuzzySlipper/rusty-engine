@@ -703,6 +703,9 @@ pub(crate) struct Reading {
     pub emission: Vec3,
     pub two_sided: bool,
     pub bounds: Aabb,
+    /// Everywhere it has been since its bricks were last marked for it: a
+    /// brick that rebuilt for something else may hold it as it was there.
+    pub reach: Aabb,
 }
 
 impl PartialEq for Reading {
@@ -712,7 +715,7 @@ impl PartialEq for Reading {
             && self.model == other.model
             && (self.albedo, self.emission) == (other.albedo, other.emission)
             && self.two_sided == other.two_sided
-            && self.bounds == other.bounds
+            && (self.bounds, self.reach) == (other.bounds, other.reach)
     }
 }
 
@@ -736,6 +739,7 @@ impl Reading {
                     geometry: now.geometry.clone(),
                     model: self.model,
                     bounds: self.bounds,
+                    reach: self.reach,
                     ..*now
                 }
     }
@@ -1045,6 +1049,7 @@ impl Parts {
             emission,
             two_sided: state.class.double_sided,
             bounds: state.world_bounds,
+            reach: state.world_bounds,
         })
     }
 
@@ -1122,13 +1127,15 @@ impl Parts {
         if self.lighting {
             let now = self.reading(id);
             let marked = &mut self.marked[id as usize];
-            let same = match (&*marked, &now) {
-                (Some(marked), Some(now)) => marked.still(now),
-                (marked, now) => marked.is_none() && now.is_none(),
-            };
-            if !same {
-                self.former.extend(std::mem::replace(marked, now));
-                self.relit.insert(id);
+            match (&mut *marked, &now) {
+                (Some(marked), Some(now)) if marked.still(now) => {
+                    marked.reach = marked.reach.union(&now.bounds);
+                }
+                (None, None) => {}
+                _ => {
+                    self.former.extend(std::mem::replace(marked, now));
+                    self.relit.insert(id);
+                }
             }
         }
     }

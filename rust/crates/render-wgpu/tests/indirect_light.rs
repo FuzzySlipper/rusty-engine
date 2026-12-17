@@ -674,6 +674,100 @@ fn a_torch_that_fades_slowly_rebakes_though_another_rebakes_some_of_its_bricks()
     assert_eq!(rebaked, [6, 10]);
 }
 
+/// A rebake of some of a lamp's bricks bakes them from the level the others
+/// have, so what is measured against that level holds for all of them.
+#[test]
+fn a_flicker_caught_by_a_partial_rebake_leaves_no_brick_at_its_level() {
+    let dimmed_after = |caught: f32| {
+        let mut harness = own_lights();
+        ground_with_bricks(&mut harness);
+        harness.apply(vec![
+            torch_at(3, None, CORNER),
+            torch_at(4, None, [20.0, 2.0, -20.0]),
+        ]);
+        harness.render(&over_the_ground());
+        bake(&mut harness);
+        assert!(!rebakes(&mut harness, caught), "{caught} is a flicker");
+        // The other torch moves a little and rebakes the bricks between them.
+        harness.apply(vec![torch_burning(4, [20.0, 2.1, -20.0], 1.0)]);
+        harness.render(&over_the_ground());
+        assert_eq!(bake(&mut harness).last_batch_bricks, 18);
+        rebakes(&mut harness, 0.8);
+        bake(&mut harness);
+        harness.render(&camera([-13.0, 2.0, -16.0], 0.0, -40.0)).1
+    };
+    assert!(dimmed_after(1.3) == dimmed_after(1.0));
+}
+
+/// A glowing panel, upright, its low x side at `x`.
+fn panel(x: f32) -> Vec<RenderDiff> {
+    let mut glow = material("material/glow", [0.5, 0.5, 0.5, 1.0], None);
+    glow.emission_color = [1.0, 0.5, 0.2];
+    glow.emission_intensity = 8.0;
+    let mesh = box_mesh([0.0, 0.0, 4.0], [0.002, 3.0, 8.0], |_| 0);
+    vec![
+        RenderDiff::DefineMaterial { material: glow },
+        static_mesh("mesh/panel", mesh, "material/glow"),
+        instance(
+            32,
+            None,
+            "mesh/panel",
+            transform([x, 0.0, 0.0], 0.0, [1.0; 3]),
+        ),
+    ]
+}
+
+/// The ground beside where a panel stood, once it has gone.
+fn after_a_panel(stood: &[f32]) -> Vec<u8> {
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    if let [first, ..] = stood {
+        harness.apply(panel(*first));
+    }
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    for x in stood.iter().skip(1) {
+        harness.apply(vec![RenderDiff::Update {
+            handle: RenderHandle::new(32),
+            transform: Some(transform([*x, 0.0, 0.0], 0.0, [1.0; 3])),
+            material: None,
+            visible: None,
+            metadata: None,
+        }]);
+        harness.render(&over_the_ground());
+        assert!(!harness.renderer.indirect_light_readout().pending);
+    }
+    // Something else comes to the brick beyond x = 16, which reads its parts.
+    harness.apply(vec![
+        static_mesh(
+            "mesh/crate",
+            box_mesh([22.0, 0.0, 5.0], [24.0, 2.0, 7.0], |_| 0),
+            "material/ground",
+        ),
+        instance(31, None, "mesh/crate", transform([0.0; 3], 0.0, [1.0; 3])),
+    ]);
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    if !stood.is_empty() {
+        harness.apply(vec![RenderDiff::Destroy {
+            handle: RenderHandle::new(32),
+        }]);
+    }
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    harness.render(&camera([16.0, 3.0, 12.0], 0.0, -30.0)).1
+}
+
+#[test]
+fn a_part_that_crept_into_another_brick_leaves_nothing_there_when_it_goes() {
+    let never = after_a_panel(&[]);
+    for stood in [&[15.994][..], &[15.994, 16.003]] {
+        let left = after_a_panel(stood);
+        let most = left.iter().zip(&never).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most < Some(8), "{stood:?}: {most:?}");
+    }
+}
+
 #[test]
 fn an_option_change_marks_only_the_rig_lights_it_changes() {
     let mut harness = own_lights();

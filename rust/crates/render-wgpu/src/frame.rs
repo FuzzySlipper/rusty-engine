@@ -1293,8 +1293,8 @@ impl Renderer {
         layers_changed
     }
 
-    /// The world's light rows, as `upload_lights` builds them, for the probe
-    /// bake.
+    /// The world's light rows, as `upload_lights` builds them, for the ray
+    /// trace.
     pub(crate) fn world_light_rows(&self, rows: &mut Vec<f32>) {
         rows.extend(self.world_rig_rows());
         self.retained_light_rows(rows, ViewLayer::World, None);
