@@ -8,7 +8,7 @@ use crate::Instant;
 use glam::Vec3;
 
 use super::trace::{direct, fibonacci, Scene, Sky};
-use super::{Grid, BACKFACE_LIMIT, NORMAL_OFFSET, OPEN_SIDE, RAYS};
+use super::{Bricks, Grid, BACKFACE_LIMIT, NORMAL_OFFSET, OPEN_SIDE, RAYS};
 
 pub(super) const SH_Y0: f32 = 0.282_095;
 pub(super) const SH_Y1: f32 = 0.488_603;
@@ -20,14 +20,16 @@ pub(super) type Sh = [Vec3; 4];
 #[derive(Clone)]
 pub(super) struct Field {
     pub grid: Grid,
-    /// Each probe's coefficients: its own where `raw_valid`, a fill from its
-    /// neighbours where only `filled`.
+    /// Each probe's coefficients: its own where `raw_valid`, else what
+    /// `ring` says.
     pub sh: Vec<Sh>,
     /// The probe's own rays mostly left geometry: its coefficients are its
     /// own.
     pub raw_valid: Vec<bool>,
-    /// The probe has coefficients, its own or filled.
-    pub filled: Vec<bool>,
+    /// How many steps from probes with light of their own the probe's was
+    /// filled over: 0 for such a probe, up to [`RINGS`], [`PLACEHOLDER`] or
+    /// [`UNFILLED`].
+    pub ring: Vec<u8>,
     /// The mean direction of the probe's rays that did not hit a back face.
     pub opens: Vec<Vec3>,
     /// The direction of the probe's nearest back-face hit.
@@ -44,11 +46,79 @@ impl Field {
             grid,
             sh: vec![[Vec3::ZERO; 4]; probes],
             raw_valid: vec![false; probes],
-            filled: vec![false; probes],
+            ring: vec![UNFILLED; probes],
             opens: vec![Vec3::ZERO; probes],
             exits: vec![Vec3::ZERO; probes],
             reach: vec![[1.0; 3]; probes],
         }
+    }
+
+    /// Take a brick's probes as they were baked.
+    fn put(&mut self, range: [[u32; 2]; 3], baked: &BrickBaked) {
+        for (local, cell) in cells_in(range).into_iter().enumerate() {
+            let index = self.grid.index(cell);
+            let open = baked.raw_valid[local];
+            self.raw_valid[index] = open;
+            (self.sh[index], self.ring[index]) = if open {
+                (baked.sh[local], 0)
+            } else {
+                ([Vec3::ZERO; 4], UNFILLED)
+            };
+            self.opens[index] = baked.opens[local];
+            self.exits[index] = baked.exits[local];
+            self.reach[index] = baked.reach[local];
+        }
+    }
+
+    /// Take `baked` bricks of the volume and fill what lies inside geometry
+    /// in and around them, once for all.
+    pub fn settle(
+        &mut self,
+        bricks: &Bricks,
+        baked: Vec<(usize, BrickBaked)>,
+        compact: bool,
+    ) -> Settled {
+        for (brick, baked) in &baked {
+            self.put(bricks.ranges[*brick], baked);
+        }
+        let boxes = around(
+            baked.iter().map(|(brick, _)| bricks.ranges[*brick]),
+            self.grid.dims,
+        );
+        let fills = (fill(self, &boxes).into_iter())
+            .map(|index| Fill {
+                index: index as u32,
+                ring: self.ring[index],
+                sh: self.sh[index],
+            })
+            .collect();
+        let blocks = (boxes.into_iter())
+            .map(|range| Block {
+                range,
+                texels: pack_region(self, range, compact),
+            })
+            .collect();
+        Settled {
+            bricks: baked,
+            fills,
+            blocks,
+        }
+    }
+
+    /// Take what another holder of this field took in [`Self::settle`].
+    pub fn follow(&mut self, bricks: &Bricks, settled: &Settled) {
+        for (brick, baked) in &settled.bricks {
+            self.put(bricks.ranges[*brick], baked);
+        }
+        for fill in &settled.fills {
+            self.ring[fill.index as usize] = fill.ring;
+            self.sh[fill.index as usize] = fill.sh;
+        }
+    }
+
+    /// The probe has light to give: its own, a fill or a placeholder.
+    pub fn lit(&self, index: usize) -> bool {
+        self.ring[index] != UNFILLED
     }
 
     /// Trilinear irradiance at a surface from the probes with values around
@@ -163,6 +233,28 @@ pub(super) struct BrickBaked {
     pub ms: f64,
 }
 
+/// Bricks as they go to the volume that is drawn.
+pub(super) struct Settled {
+    pub bricks: Vec<(usize, BrickBaked)>,
+    /// The other probes that they changed.
+    pub fills: Vec<Fill>,
+    /// All of it as the texture holds it.
+    pub blocks: Vec<Block>,
+}
+
+/// A probe inside geometry: its place in the field, and what it has there.
+pub(super) struct Fill {
+    pub index: u32,
+    pub ring: u8,
+    pub sh: Sh,
+}
+
+/// The texels of a range of probes ([`pack_region`]).
+pub(super) struct Block {
+    pub range: [[u32; 2]; 3],
+    pub texels: Vec<u16>,
+}
+
 /// The probe coordinates of a brick's range, x fastest.
 pub(super) fn cells_in(range: [[u32; 2]; 3]) -> Vec<[u32; 3]> {
     (range[2][0]..=range[2][1])
@@ -261,7 +353,7 @@ pub(super) fn bake_bricks(
                 let lookup = |index: usize| -> Option<Sh> {
                     match local_index(*range, grid.coords(index)) {
                         Some(local) => previous_valid[local].then(|| previous_sh[local]),
-                        None => snapshot.filled[index].then(|| snapshot.sh[index]),
+                        None => snapshot.lit(index).then(|| snapshot.sh[index]),
                     }
                 };
                 let origin = grid.position(**cell);
@@ -348,112 +440,142 @@ pub(super) fn bake_bricks(
         .collect()
 }
 
-/// Fill the probes of `lo..=hi` that sit inside geometry from their
-/// neighbours with values, so a trilinear sample at a wall never reads a
-/// dark hole. A probe on a surface (half its rays into the wall behind it)
-/// takes the neighbours on the side its rays found open; one inside a wall
-/// takes the side its nearest way out faces, so the room side of a thin wall
-/// does not read the daylight beyond it; one with neither takes every
-/// neighbour with a value. Earlier fills in the region are redone from the
-/// current values; repeated until nothing is left to fill from.
-pub(super) fn dilate_region(field: &mut Field, lo: [u32; 3], hi: [u32; 3]) {
-    let grid = field.grid;
-    let dims = grid.dims;
-    let cells = cells_in([[lo[0], hi[0]], [lo[1], hi[1]], [lo[2], hi[2]]]);
-    // Has a value: its own, a fill outside the region, or a fill made here.
-    let mut has = field.filled.clone();
-    for cell in &cells {
-        let index = grid.index(*cell);
-        has[index] = field.raw_valid[index];
-    }
-    for _ in 0..16 {
-        let mut fills = Vec::new();
-        for cell in &cells {
-            let [x, y, z] = *cell;
-            let index = grid.index(*cell);
-            if has[index] {
-                continue;
+/// How deep into geometry light is filled, in probes: what a sample on a
+/// surface reads is at most a cell's diagonal from a probe outside.
+pub(super) const RINGS: u8 = 3;
+
+/// A probe new to a volume that moved, with the light of the nearest one it
+/// had: no fill reads or replaces it.
+pub(super) const PLACEHOLDER: u8 = 254;
+
+/// A probe with no light: deeper in geometry than [`RINGS`], or not baked.
+pub(super) const UNFILLED: u8 = 255;
+
+/// A fill not made yet, within [`fill`].
+const PENDING: u8 = 253;
+
+/// Fill the probes of `boxes` that sit inside geometry from their
+/// neighbours, so a trilinear sample at a wall never reads a dark hole. A
+/// probe on a surface (half its rays into the wall behind it) takes the
+/// neighbours on the side its rays found open; one inside a wall takes the
+/// side its nearest way out faces, so the room side of a thin wall does not
+/// read the daylight beyond it; one with neither takes every neighbour with
+/// a value. All light comes from probes with their own, a ring at a time up
+/// to [`RINGS`], so it is the same whatever was filled before: where probes
+/// changed, a box takes in the `RINGS` around them, the farthest they reach.
+/// Answers the probes it filled, and those it left without light that had some.
+pub(super) fn fill(field: &mut Field, boxes: &[[[u32; 2]; 3]]) -> Vec<usize> {
+    let dims = field.grid.dims;
+    let mut pending = Vec::new();
+    let mut filled = Vec::new();
+    for range in boxes {
+        for cell in cells_in(*range) {
+            let index = field.grid.index(cell);
+            let ring = &mut field.ring[index];
+            if !field.raw_valid[index] && !matches!(*ring, PENDING | PLACEHOLDER) {
+                let had = std::mem::replace(ring, PENDING);
+                pending.push((index, cell, had));
             }
-            let neighbours = [
-                (x.checked_sub(1), Some(y), Some(z), -Vec3::X),
-                (
-                    (x + 1 < dims[0]).then_some(x + 1),
-                    Some(y),
-                    Some(z),
-                    Vec3::X,
-                ),
-                (Some(x), y.checked_sub(1), Some(z), -Vec3::Y),
-                (
-                    Some(x),
-                    (y + 1 < dims[1]).then_some(y + 1),
-                    Some(z),
-                    Vec3::Y,
-                ),
-                (Some(x), Some(y), z.checked_sub(1), -Vec3::Z),
-                (
-                    Some(x),
-                    Some(y),
-                    (z + 1 < dims[2]).then_some(z + 1),
-                    Vec3::Z,
-                ),
-            ];
-            let with_values: Vec<(usize, Vec3)> = neighbours
-                .into_iter()
-                .filter_map(|(nx, ny, nz, toward)| {
-                    let at = grid.index([nx?, ny?, nz?]);
-                    has[at].then_some((at, toward))
+        }
+    }
+    for ring in 1..=RINGS {
+        pending.retain(|&(index, cell, _)| {
+            // Those with a value before this ring, and which way they are.
+            let neighbours = || {
+                (0..3).flat_map(|axis| {
+                    let mut toward = Vec3::ZERO;
+                    toward[axis] = 1.0;
+                    let mut low = cell;
+                    low[axis] = low[axis].wrapping_sub(1);
+                    let mut high = cell;
+                    high[axis] += 1;
+                    [(low, -toward), (high, toward)]
                 })
-                .collect();
+            };
+            let with_values = || {
+                neighbours()
+                    .filter(|(at, _)| (0..3).all(|axis| at[axis] < dims[axis]))
+                    .map(|(at, toward)| (field.grid.index(at), toward))
+                    .filter(|(at, _)| field.ring[*at] < ring)
+            };
+            let mean = |facing: Option<Vec3>| {
+                let mut sum = [Vec3::ZERO; 4];
+                let mut count = 0.0;
+                for (at, toward) in with_values() {
+                    if facing.is_none_or(|side| toward.dot(side) > 0.0) {
+                        for (sum, c) in sum.iter_mut().zip(field.sh[at]) {
+                            *sum += c;
+                        }
+                        count += 1.0;
+                    }
+                }
+                (count > 0.0).then(|| sum.map(|c| c / count))
+            };
             let open = field.opens[index];
             let side = if open.length() > OPEN_SIDE {
                 Some(open)
             } else {
                 (field.exits[index] != Vec3::ZERO).then_some(field.exits[index])
             };
-            let mut from: Vec<usize> = match side {
-                Some(side) => with_values
-                    .iter()
-                    .filter(|(_, toward)| toward.dot(side) > 0.0)
-                    .map(|(at, _)| *at)
-                    .collect(),
-                None => Vec::new(),
+            let Some(sh) = side
+                .and_then(|side| mean(Some(side)))
+                .or_else(|| mean(None))
+            else {
+                return true;
             };
-            if from.is_empty() {
-                from = with_values.iter().map(|(at, _)| *at).collect();
-            }
-            if from.is_empty() {
-                continue;
-            }
-            let mut sum = [Vec3::ZERO; 4];
-            for at in &from {
-                for (sum, c) in sum.iter_mut().zip(field.sh[*at]) {
-                    *sum += c;
-                }
-            }
-            fills.push((index, sum.map(|c| c / from.len() as f32)));
-        }
-        if fills.is_empty() {
-            break;
-        }
-        for (index, sh) in fills {
             field.sh[index] = sh;
-            has[index] = true;
+            field.ring[index] = ring;
+            filled.push(index);
+            false
+        });
+    }
+    for (index, _, had) in pending {
+        field.ring[index] = UNFILLED;
+        if had != UNFILLED {
+            field.sh[index] = [Vec3::ZERO; 4];
+            filled.push(index);
         }
     }
-    for cell in &cells {
-        let index = grid.index(*cell);
-        field.filled[index] = has[index];
-    }
+    filled
 }
 
-/// The texels of `lo..=hi` as half floats, rows along x: red's block of
+/// The boxes a change of the probes in `ranges` reaches, in a volume of
+/// `dims`: those beside each other as one, where that takes in no more.
+pub(super) fn around(
+    ranges: impl Iterator<Item = [[u32; 2]; 3]>,
+    dims: [u32; 3],
+) -> Vec<[[u32; 2]; 3]> {
+    let size = |range: &[[u32; 2]; 3]| range.map(|[lo, hi]| hi + 1 - lo).iter().product::<u32>();
+    let mut boxes: Vec<[[u32; 2]; 3]> = Vec::new();
+    for range in ranges {
+        let rings = u32::from(RINGS);
+        let next = [0, 1, 2].map(|axis| {
+            let [lo, hi] = range[axis];
+            [lo.saturating_sub(rings), (hi + rings).min(dims[axis] - 1)]
+        });
+        if let Some(last) = boxes.last_mut() {
+            let both = [0, 1, 2].map(|axis| {
+                let ([a, b], [c, d]) = (last[axis], next[axis]);
+                [a.min(c), b.max(d)]
+            });
+            if size(&both) <= size(last) + size(&next) {
+                *last = both;
+                continue;
+            }
+        }
+        boxes.push(next);
+    }
+    boxes
+}
+
+/// The texels of `range` as half floats, rows along x: red's block of
 /// probes, then green's, then blue's, each probe its four coefficients; or
 /// `compact`, one block: the ambient coefficient's colour with the vertical
 /// coefficient's luminance (`lighting.wgsl` gives it the ambient's hue; the
 /// horizontal coefficients are dropped). Without `compact` a last block
 /// holds each probe's cell walls ([`cell_walls`]).
-pub(super) fn pack_region(field: &Field, lo: [u32; 3], hi: [u32; 3], compact: bool) -> Vec<u16> {
-    let cells = cells_in([[lo[0], hi[0]], [lo[1], hi[1]], [lo[2], hi[2]]]);
+pub(super) fn pack_region(field: &Field, range: [[u32; 2]; 3], compact: bool) -> Vec<u16> {
+    let cells = cells_in(range);
     let mut texels = Vec::with_capacity(cells.len() * 16);
     if compact {
         for cell in &cells {
@@ -640,10 +762,11 @@ mod tests {
         let bright = [Vec3::splat(4.0), Vec3::ZERO, Vec3::ZERO, Vec3::ZERO];
         let dark = [Vec3::splat(0.1), Vec3::ZERO, Vec3::ZERO, Vec3::ZERO];
         let probes = grid.probes();
-        let all = ([0, 0, 0], [2, 1, 1]);
+        let all = [[[0, 2], [0, 1], [0, 1]]];
         let mut field = Field::new(grid);
         field.sh = vec![dark; probes];
         field.raw_valid = vec![true; probes];
+        field.ring = vec![0; probes];
         // Along x: a bright outdoor probe, one on the wall between, a dark
         // room probe; the wall probe's rays were open toward the room.
         for (y, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
@@ -651,25 +774,26 @@ mod tests {
             field.raw_valid[grid.index([1, y, z])] = false;
             field.opens[grid.index([1, y, z])] = Vec3::X * 0.5;
         }
-        dilate_region(&mut field, all.0, all.1);
+        fill(&mut field, &all);
         for (y, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             let at = grid.index([1, y, z]);
-            assert!(field.filled[at] && !field.raw_valid[at]);
+            assert!(field.ring[at] == 1 && !field.raw_valid[at]);
             assert_eq!(field.sh[at], dark, "the room side fills the wall probe");
         }
         // A probe inside a wall takes the side its nearest way out faces.
         let mut field = Field::new(grid);
         field.sh = vec![dark; probes];
         field.raw_valid = vec![true; probes];
+        field.ring = vec![0; probes];
         field.sh[grid.index([0, 0, 0])] = bright;
         field.raw_valid[grid.index([1, 0, 0])] = false;
         field.exits[grid.index([1, 0, 0])] = Vec3::X;
-        dilate_region(&mut field, all.0, all.1);
+        fill(&mut field, &all);
         assert_eq!(field.sh[grid.index([1, 0, 0])], dark);
         // One with neither averages its neighbours, and a later fill of the
         // same region is redone from the current values.
         field.exits[grid.index([1, 0, 0])] = Vec3::ZERO;
-        dilate_region(&mut field, all.0, all.1);
+        fill(&mut field, &all);
         let filled = field.sh[grid.index([1, 0, 0])][0];
         assert!(filled.x > dark[0].x && filled.x < bright[0].x, "{filled}");
     }
@@ -712,7 +836,7 @@ mod tests {
         for (index, sh) in field.sh.iter_mut().enumerate() {
             *sh = [Vec3::new(index as f32, 0.0, 0.0); 4];
         }
-        let texels = pack_region(&field, [1, 0, 0], [2, 1, 1], false);
+        let texels = pack_region(&field, [[1, 2], [0, 1], [0, 1]], false);
         // 2 × 2 × 2 probes, 4 halfs each, three channels and the walls.
         assert_eq!(texels.len(), 8 * 4 * 4);
         // The red block starts at probe (1, 0, 0) = index 1, then (2, 0, 0).
@@ -729,7 +853,7 @@ mod tests {
             Vec3::splat(1.0),
             Vec3::splat(1.0),
         ];
-        let compact = pack_region(&field, [1, 0, 0], [2, 1, 1], true);
+        let compact = pack_region(&field, [[1, 2], [0, 1], [0, 1]], true);
         assert_eq!(compact.len(), 8 * 4);
         assert_eq!(
             &compact[..4],

@@ -17,7 +17,7 @@ use render_model::IndirectAmbient;
 
 use crate::Instant;
 
-use super::bake::{ms, BrickBaked, Field};
+use super::bake::{ms, Block, BrickBaked, Field, Fill, Settled};
 use super::trace::{MeshTree, MeshTrees, Placed, Scene, Sky};
 use super::{cells_in, Batch, BrickResult, Bricks, Grid, MeshRange, Source};
 
@@ -116,13 +116,16 @@ impl Away {
             });
             words.part(name, &source.placed);
         }
-        // Only a second bounce reads the probes there are.
-        let bounced = batch.bounces > 1;
-        words.0.push(u32::from(bounced));
-        if bounced {
-            words.floats(bytemuck::cast_slice(batch.snapshot.sh.as_flattened()));
-            words.flags(&batch.snapshot.filled);
-        }
+        words.0.push(u32::from(batch.compact));
+        let field = &batch.snapshot;
+        words.floats(bytemuck::cast_slice(field.sh.as_flattened()));
+        words
+            .0
+            .extend(field.ring.iter().map(|ring| u32::from(*ring)));
+        words.flags(&field.raw_valid);
+        words.floats(bytemuck::cast_slice(&field.opens));
+        words.floats(bytemuck::cast_slice(&field.exits));
+        words.floats(field.reach.as_flattened());
         self.batch = Some(words.0);
         self.bricks = batch.bricks;
         self.collect_ms = batch.collect_ms;
@@ -160,21 +163,7 @@ impl Away {
 
     fn result(&self, read: &mut Read) -> BrickResult {
         match read.u32() {
-            BAKED => {
-                let brick = read.u32() as usize;
-                let probes = cells_in(self.bricks.ranges[brick]).len();
-                BrickResult::Baked {
-                    brick,
-                    baked: BrickBaked {
-                        ms: f64::from(read.f32()),
-                        sh: read.values(probes),
-                        opens: read.values(probes),
-                        exits: read.values(probes),
-                        reach: read.values(probes),
-                        raw_valid: read.flags(probes),
-                    },
-                }
-            }
+            BAKED => BrickResult::Baked(read.settled(&self.bricks)),
             _ => BrickResult::Done {
                 ms: self.collect_ms + f64::from(read.f32()),
                 triangles: read.u32(),
@@ -195,6 +184,8 @@ pub struct Baker {
 struct Running {
     number: u32,
     batch: Batch,
+    /// The volume as its bricks come.
+    field: Field,
     scene: Scene,
     started: Instant,
 }
@@ -223,12 +214,17 @@ impl Baker {
         let scene = Scene::new(
             (parts.iter()).filter_map(|(name, placed)| Some((self.trees.get(name)?, *placed))),
         );
-        let mut snapshot = Field::new(grid);
-        if read.flag() {
-            let probes = grid.probes();
-            snapshot.sh = read.values(probes);
-            snapshot.filled = read.flags(probes);
-        }
+        let compact = read.flag();
+        let probes = grid.probes();
+        let field = Field {
+            grid,
+            sh: read.values(probes),
+            ring: read.words(probes).iter().map(|ring| *ring as u8).collect(),
+            raw_valid: read.flags(probes),
+            opens: read.values(probes),
+            exits: read.values(probes),
+            reach: read.values(probes),
+        };
         self.batch = Some(Running {
             number,
             batch: Batch {
@@ -240,9 +236,11 @@ impl Baker {
                 bake,
                 rows,
                 sky,
-                snapshot: Arc::new(snapshot),
+                snapshot: Arc::new(field.clone()),
+                compact,
                 collect_ms: 0.0,
             },
+            field,
             scene,
             started,
         });
@@ -254,18 +252,16 @@ impl Baker {
         let Running {
             number,
             batch,
+            field,
             scene,
             started,
         } = self.batch.as_mut()?;
         let mut words = Words(vec![*number]);
         if let Some(brick) = batch.bake.pop() {
             let baked = batch.bake_bricks(scene, &[brick]).remove(0);
-            words.u32s(&[BAKED, brick as u32, (baked.ms as f32).to_bits()]);
-            words.floats(bytemuck::cast_slice(baked.sh.as_flattened()));
-            words.floats(bytemuck::cast_slice(&baked.opens));
-            words.floats(bytemuck::cast_slice(&baked.exits));
-            words.floats(baked.reach.as_flattened());
-            words.flags(&baked.raw_valid);
+            let settled = field.settle(&batch.bricks, vec![(brick, baked)], batch.compact);
+            words.0.push(BAKED);
+            words.settled(&settled);
         } else {
             let triangles = scene.triangles() as u32;
             words.u32s(&[DONE, (ms(*started) as f32).to_bits(), triangles]);
@@ -301,6 +297,31 @@ impl Words {
 
     fn flags(&mut self, values: &[bool]) {
         self.0.extend(values.iter().map(|value| u32::from(*value)));
+    }
+
+    fn settled(&mut self, settled: &Settled) {
+        self.0.push(settled.bricks.len() as u32);
+        for (brick, baked) in &settled.bricks {
+            self.u32s(&[*brick as u32, (baked.ms as f32).to_bits()]);
+            self.floats(bytemuck::cast_slice(baked.sh.as_flattened()));
+            self.floats(bytemuck::cast_slice(&baked.opens));
+            self.floats(bytemuck::cast_slice(&baked.exits));
+            self.floats(baked.reach.as_flattened());
+            self.flags(&baked.raw_valid);
+        }
+        self.0.push(settled.fills.len() as u32);
+        for fill in &settled.fills {
+            self.u32s(&[fill.index, u32::from(fill.ring)]);
+            self.floats(bytemuck::cast_slice(&fill.sh));
+        }
+        self.0.push(settled.blocks.len() as u32);
+        for Block { range, texels } in &settled.blocks {
+            self.u32s(range.as_flattened());
+            self.0.push(texels.len() as u32 / 2);
+            let pairs = texels.as_chunks::<2>().0.iter();
+            self.0
+                .extend(pairs.map(|pair| bytemuck::cast::<[u16; 2], u32>(*pair)));
+        }
     }
 
     fn grid(&mut self, grid: &Grid) {
@@ -362,6 +383,43 @@ impl<'a> Read<'a> {
 
     fn flags(&mut self, count: usize) -> Vec<bool> {
         self.words(count).iter().map(|word| *word != 0).collect()
+    }
+
+    fn settled(&mut self, bricks: &Bricks) -> Settled {
+        Settled {
+            bricks: (0..self.u32())
+                .map(|_| {
+                    let brick = self.u32() as usize;
+                    let probes = cells_in(bricks.ranges[brick]).len();
+                    let baked = BrickBaked {
+                        ms: f64::from(self.f32()),
+                        sh: self.values(probes),
+                        opens: self.values(probes),
+                        exits: self.values(probes),
+                        reach: self.values(probes),
+                        raw_valid: self.flags(probes),
+                    };
+                    (brick, baked)
+                })
+                .collect(),
+            fills: (0..self.u32())
+                .map(|_| Fill {
+                    index: self.u32(),
+                    ring: self.u32() as u8,
+                    sh: [(); 4].map(|()| self.vec3()),
+                })
+                .collect(),
+            blocks: (0..self.u32())
+                .map(|_| {
+                    let range = [(); 3].map(|()| [self.u32(), self.u32()]);
+                    let pairs = self.u32() as usize;
+                    Block {
+                        range,
+                        texels: bytemuck::cast_slice(self.words(pairs)).to_vec(),
+                    }
+                })
+                .collect(),
+        }
     }
 
     fn indices(&mut self) -> Vec<usize> {
@@ -497,36 +555,47 @@ mod tests {
                 ..Sky::NONE
             },
             snapshot: volume.field.clone(),
+            compact: false,
             collect_ms: 0.0,
         }
     }
 
-    /// Each baked brick's bits in the order it arrived, and the triangles
-    /// the batch ended with.
-    fn bits(results: impl Iterator<Item = BrickResult>) -> (Vec<(usize, Vec<u32>)>, u32) {
+    /// The bricks of a batch in the order they came, the light they leave
+    /// `grid` with, and the triangles the batch ended with.
+    type Came = (Vec<usize>, Vec<u32>, u32);
+
+    fn came(batch: &Batch, results: impl Iterator<Item = BrickResult>) -> Came {
+        let mut field = Field::clone(&batch.snapshot);
         let mut bricks = Vec::new();
         let mut ended = None;
         for result in results {
             assert!(ended.is_none());
             match result {
-                BrickResult::Baked { brick, baked } => {
-                    let mut words = Words::default();
-                    words.floats(bytemuck::cast_slice(baked.sh.as_flattened()));
-                    words.floats(bytemuck::cast_slice(&baked.opens));
-                    words.floats(bytemuck::cast_slice(&baked.exits));
-                    words.floats(baked.reach.as_flattened());
-                    words.flags(&baked.raw_valid);
-                    bricks.push((brick, words.0));
+                BrickResult::Baked(settled) => {
+                    field.follow(&batch.bricks, &settled);
+                    for Block { range, texels } in &settled.blocks {
+                        // A brick of a later group may have changed them since.
+                        assert_eq!(texels.len(), cells_in(*range).len() * 16);
+                    }
+                    bricks.extend(settled.bricks.iter().map(|(brick, _)| *brick));
                 }
                 BrickResult::Done { triangles, .. } => ended = Some(triangles),
             }
         }
-        (bricks, ended.expect("the batch ended"))
+        let mut words = Words::default();
+        words.floats(bytemuck::cast_slice(field.sh.as_flattened()));
+        words
+            .0
+            .extend(field.ring.iter().map(|ring| u32::from(*ring)));
+        words.floats(bytemuck::cast_slice(&field.opens));
+        words.floats(bytemuck::cast_slice(&field.exits));
+        words.floats(field.reach.as_flattened());
+        (bricks, words.0, ended.expect("the batch ended"))
     }
 
-    fn away(away: &mut Away, batch: Batch) -> (Vec<(usize, Vec<u32>)>, u32) {
-        away.start(batch);
-        bits(std::iter::from_fn(|| away.take()))
+    fn away(away: &mut Away, batch: Batch) -> Came {
+        away.start(batch.clone());
+        came(&batch, std::iter::from_fn(|| away.take()))
     }
 
     /// The glowing wall of [`room`].
@@ -536,13 +605,13 @@ mod tests {
             .expect("a wall")
     }
 
-    fn on_threads(batch: Batch) -> (Vec<(usize, Vec<u32>)>, u32) {
+    fn on_threads(batch: Batch) -> Came {
         let mut results = Vec::new();
-        run_batch(batch, &Mutex::default(), &mut |result| {
+        run_batch(batch.clone(), &Mutex::default(), &mut |result| {
             results.push(result);
             true
         });
-        bits(results.into_iter())
+        came(&batch, results.into_iter())
     }
 
     /// The worker in the same process, which the test can look into.
@@ -591,8 +660,8 @@ mod tests {
         );
         let baked = [&lit, &dark, &moved].map(|batch| on_threads(batch.clone()));
         assert_eq!(baked[0].0.len(), lit.bricks.len());
-        assert_ne!(baked[0].0, baked[1].0);
-        assert_ne!(baked[0].0, baked[2].0);
+        assert_ne!(baked[0].1, baked[1].1);
+        assert_ne!(baked[0].1, baked[2].1);
 
         let worker = Seen::default();
         let mut renderer = Away::with(Box::new(worker.clone()));

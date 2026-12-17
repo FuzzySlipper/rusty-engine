@@ -253,6 +253,12 @@ draws exactly as before.
   (144 bytes, a short wait on the render thread). When the sky changes just as
   a bake starts, that bake still sees the last sky, and the volume bakes again
   once the new one's light is built.
+- The light inside geometry is filled from the probes outside within three
+  steps, the same in whatever order the bricks bake. The bounced light does
+  depend on it: from the second bounce on a brick reads its neighbours as they
+  were when the batch began, so a volume that moved somewhere and one first
+  baked there differ a little, by at most 9 of 255 in pictures of two dungeons
+  from where a player stands, and less each time their bricks bake again.
 - Walls thinner than the spacing keep the light beyond them out. Each
   probe's bake also casts a ray along each axis to see whether a wall lies
   within the next spacing, and the shader moves its trilinear sample to its

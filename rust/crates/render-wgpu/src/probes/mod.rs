@@ -56,7 +56,10 @@ use crate::tables::{CpuGeometry, PartId, Reading};
 use crate::{Gpu, Renderer};
 use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
-use bake::{bake_bricks, cells_in, dilate_region, ms, pack_region, BrickBaked, Field};
+use bake::{
+    bake_bricks, cells_in, fill, ms, pack_region, Block, BrickBaked, Field, Settled, PLACEHOLDER,
+    RINGS, UNFILLED,
+};
 pub(crate) use thumb::{material_mean, Thumb};
 use trace::{MeshTree, MeshTrees, Placed, Scene, Sky};
 
@@ -96,6 +99,8 @@ const LIGHT_ROW: usize = 16;
 /// Bricks a batch bakes at a time: enough that its threads seldom wait for
 /// each other, few enough that the first light comes soon.
 const TOGETHER: usize = 8;
+/// How long the render thread goes on taking bricks in a frame.
+const SHARE: Duration = Duration::from_micros(400);
 /// A brick's side in metres: the unit of rebake.
 pub(crate) const BRICK: f32 = 16.0;
 
@@ -481,15 +486,34 @@ impl Volume {
             field.sh[index] = self.field.sh[from];
             if inside {
                 field.raw_valid[index] = self.field.raw_valid[from];
-                field.filled[index] = self.field.filled[from];
+                field.ring[index] = self.field.ring[from];
                 field.opens[index] = self.field.opens[from];
                 field.exits[index] = self.field.exits[from];
                 field.reach[index] = self.field.reach[from];
                 *carried = true;
             } else {
-                field.filled[index] = self.field.filled[from];
+                field.ring[index] = if self.field.lit(from) {
+                    PLACEHOLDER
+                } else {
+                    UNFILLED
+                };
             }
         }
+        // What was filled from probes that the volume has left.
+        let mut edges = Vec::new();
+        for axis in 0..3 {
+            let mut edge = new.dims.map(|count| [0, count - 1]);
+            let rings = u32::from(RINGS).min(new.dims[axis]);
+            if delta[axis] > 0 {
+                edge[axis] = [0, rings - 1];
+                edges.push(edge);
+            }
+            if delta[axis] + i64::from(new.dims[axis]) < i64::from(old.dims[axis]) {
+                edge[axis] = [new.dims[axis] - rings, new.dims[axis] - 1];
+                edges.push(edge);
+            }
+        }
+        fill(&mut field, &edges);
         next.field = Arc::new(field);
         let by_cell: HashMap<[i64; 3], &BrickState> = (0..self.bricks.len())
             .map(|index| (self.bricks.cell(index), &self.states[index]))
@@ -700,6 +724,8 @@ pub(crate) struct Batch {
     /// the brick being baked. The baking thread makes itself a copy before it
     /// sends a brick.
     snapshot: Arc<Field>,
+    /// How the texture holds a probe.
+    compact: bool,
     collect_ms: f64,
 }
 
@@ -717,12 +743,9 @@ impl Batch {
     }
 }
 
-/// What a batch sends back, brick by brick.
+/// What a batch sends back, a few bricks at a time.
 enum BrickResult {
-    Baked {
-        brick: usize,
-        baked: BrickBaked,
-    },
+    Baked(Settled),
     Done {
         ms: f64,
         /// Triangles of the parts the batch traced.
@@ -735,6 +758,8 @@ enum BrickResult {
 /// still wanted; once it is not, the batch stops after the bricks it is at.
 fn run_batch(mut batch: Batch, trees: &Trees, emit: &mut dyn FnMut(BrickResult) -> bool) {
     let started = Instant::now();
+    // The volume as its bricks come, which the render thread follows.
+    let mut field = Field::clone(&batch.snapshot);
     batch.snapshot = if batch.bounces > 1 {
         Arc::new(Field::clone(&batch.snapshot))
     } else {
@@ -753,13 +778,11 @@ fn run_batch(mut batch: Batch, trees: &Trees, emit: &mut dyn FnMut(BrickResult) 
         scene
     };
     for bricks in batch.bake.chunks(TOGETHER) {
-        for (brick, baked) in bricks.iter().zip(batch.bake_bricks(&scene, bricks)) {
-            if !emit(BrickResult::Baked {
-                brick: *brick,
-                baked,
-            }) {
-                return;
-            }
+        let baked = batch.bake_bricks(&scene, bricks);
+        let baked = bricks.iter().copied().zip(baked).collect();
+        let settled = field.settle(&batch.bricks, baked, batch.compact);
+        if !emit(BrickResult::Baked(settled)) {
+            return;
         }
     }
     let ms = batch.collect_ms + ms(started);
@@ -918,8 +941,10 @@ impl ProbeVolume {
         self.volume = Some(volume);
         if complete {
             // The moved volume keeps drawing from what it carried.
-            let dims = self.texture_dims;
-            self.upload_region(gpu, [0, 0, 0], [dims[0] - 1, dims[1] - 1, dims[2] - 1]);
+            let range = self.texture_dims.map(|count| [0, count - 1]);
+            let field = &self.volume.as_ref().expect("set above").field;
+            let texels = pack_region(field, range, self.compact);
+            self.upload(gpu, &Block { range, texels });
         }
         self.readout.enabled = true;
         self.readout.dims = self.texture_dims;
@@ -1081,9 +1106,11 @@ impl ProbeVolume {
         self.schedule.dirty = None;
     }
 
-    /// Take the finished bricks of the running batch and upload them.
+    /// Take finished bricks of the running batch and upload them, for about
+    /// [`SHARE`] of a frame; the next frame goes on.
     pub fn poll(&mut self, gpu: &Gpu) {
-        loop {
+        let started = Instant::now();
+        while started.elapsed() < SHARE {
             let result = match &self.job {
                 Some(Job::Thread(results)) => match results.try_recv() {
                     Ok(result) => Some(result),
@@ -1123,30 +1150,20 @@ impl ProbeVolume {
             return;
         };
         match result {
-            BrickResult::Baked { brick, baked } => {
-                let field = Arc::make_mut(&mut volume.field);
-                let range = volume.bricks.ranges[brick];
-                for (local, cell) in cells_in(range).into_iter().enumerate() {
-                    let index = volume.grid.index(cell);
-                    field.sh[index] = baked.sh[local];
-                    field.raw_valid[index] = baked.raw_valid[local];
-                    field.filled[index] = baked.raw_valid[local];
-                    field.opens[index] = baked.opens[local];
-                    field.exits[index] = baked.exits[local];
-                    field.reach[index] = baked.reach[local];
+            BrickResult::Baked(settled) => {
+                Arc::make_mut(&mut volume.field).follow(&volume.bricks, &settled);
+                for (brick, baked) in &settled.bricks {
+                    let state = &mut volume.states[*brick];
+                    state.baked = true;
+                    state.in_flight = false;
+                    state.ms = baked.ms;
+                    self.readout.brick_ms = baked.ms;
+                    self.readout.brick_ms_max = self.readout.brick_ms_max.max(baked.ms);
+                    self.batch_bricks += 1;
                 }
-                let dims = volume.grid.dims;
-                let lo = [0, 1, 2].map(|axis| range[axis][0].saturating_sub(1));
-                let hi = [0, 1, 2].map(|axis| (range[axis][1] + 1).min(dims[axis] - 1));
-                dilate_region(field, lo, hi);
-                let state = &mut volume.states[brick];
-                state.baked = true;
-                state.in_flight = false;
-                state.ms = baked.ms;
-                self.readout.brick_ms = baked.ms;
-                self.readout.brick_ms_max = self.readout.brick_ms_max.max(baked.ms);
-                self.batch_bricks += 1;
-                self.upload_region(gpu, lo, hi);
+                for block in &settled.blocks {
+                    self.upload(gpu, block);
+                }
             }
             BrickResult::Done { ms, triangles } => {
                 self.job = None;
@@ -1166,13 +1183,10 @@ impl ProbeVolume {
         }
     }
 
-    /// Write the probes of `lo..=hi` to the texture.
-    fn upload_region(&mut self, gpu: &Gpu, lo: [u32; 3], hi: [u32; 3]) {
-        let Some(volume) = self.volume.as_ref() else {
-            return;
-        };
-        let texels = pack_region(&volume.field, lo, hi, self.compact);
-        let extent = [0, 1, 2].map(|axis| hi[axis] - lo[axis] + 1);
+    /// Write the texels of some probes to the texture.
+    fn upload(&mut self, gpu: &Gpu, Block { range, texels }: &Block) {
+        let lo = range.map(|[lo, _]| lo);
+        let extent = range.map(|[lo, hi]| hi - lo + 1);
         let per_channel = (extent[0] * extent[1] * extent[2] * 4) as usize;
         let depth = self.texture_dims[2];
         for channel in 0..slabs(self.compact) {
@@ -1432,6 +1446,7 @@ impl Renderer {
             rows,
             sky,
             snapshot: volume.field.clone(),
+            compact: self.probes.compact,
             collect_ms: ms(started),
         })
     }
@@ -1594,6 +1609,126 @@ mod tests {
         assert_eq!(volume.take_work().expect("marked").len(), 32);
     }
 
+    /// What a bake gives of the probes of `range`, whose volume starts at
+    /// `lattice`: open, or inside geometry with a way out, or with none.
+    /// Any numbers that follow from the place.
+    fn baked_by_place(range: [[u32; 2]; 3], lattice: [i64; 3]) -> BrickBaked {
+        let cells = cells_in(range);
+        let mut baked = BrickBaked {
+            sh: Vec::new(),
+            raw_valid: Vec::new(),
+            opens: Vec::new(),
+            exits: Vec::new(),
+            reach: vec![[1.0; 3]; cells.len()],
+            ms: 0.0,
+        };
+        for cell in cells {
+            // splitmix64
+            let mut state = (0..3).fold(1_u64, |state, axis| {
+                let k = lattice[axis] + i64::from(cell[axis]);
+                (state ^ k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            });
+            let mut next = || {
+                state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                ((z ^ (z >> 31)) >> 40) as f32 / (1 << 24) as f32
+            };
+            let (open, on_a_surface, inside) = (next() < 0.06, next() < 0.3, next() < 0.5);
+            let mut any = || Vec3::new(next(), next(), next());
+            let side = any() - 0.5;
+            baked.raw_valid.push(open);
+            baked.sh.push([any(), any(), any(), any()]);
+            baked
+                .opens
+                .push(if on_a_surface { side } else { Vec3::ZERO });
+            baked.exits.push(if inside { -side } else { Vec3::ZERO });
+        }
+        baked
+    }
+
+    /// Bakes `bricks` of `volume` in that order, so many to a frame, and
+    /// answers the texture that the volume then draws from.
+    fn arrive(volume: &mut Volume, bricks: &[usize], to_a_frame: usize) -> Vec<u16> {
+        let dims = volume.grid.dims;
+        let whole = dims.map(|count| [0, count - 1]);
+        let mut texture = pack_region(&volume.field, whole, false);
+        let mut worker = Field::clone(&volume.field);
+        let lattice = volume.grid.lattice();
+        for arrived in bricks.chunks(to_a_frame) {
+            let baked = (arrived.iter())
+                .map(|brick| {
+                    (
+                        *brick,
+                        baked_by_place(volume.bricks.ranges[*brick], lattice),
+                    )
+                })
+                .collect();
+            let settled = worker.settle(&volume.bricks, baked, false);
+            Arc::make_mut(&mut volume.field).follow(&volume.bricks, &settled);
+            for Block { range, texels } in &settled.blocks {
+                let cells = cells_in(*range);
+                for (at, texel) in texels.as_chunks::<4>().0.iter().enumerate() {
+                    let (slab, cell) = (at / cells.len(), cells[at % cells.len()]);
+                    let to = (slab * volume.grid.probes() + volume.grid.index(cell)) * 4;
+                    texture[to..to + 4].copy_from_slice(texel);
+                }
+            }
+        }
+        assert!(volume.field.sh == worker.sh, "the render thread follows");
+        assert!(
+            volume.field.ring == worker.ring,
+            "the render thread follows"
+        );
+        texture
+    }
+
+    #[test]
+    fn what_fills_geometry_is_the_same_in_whatever_order_the_bricks_came() {
+        let at = |x: f32| Volume::new(descriptor([x, 2.0, 0.0], [32.0, 24.0, 32.0], 2.0));
+        let mut standing = at(0.0);
+        let all: Vec<usize> = (0..standing.bricks.len()).collect();
+        let texture = arrive(&mut standing, &all, all.len());
+        for ring in [0, 1, 2, RINGS, UNFILLED] {
+            let probes = standing.field.ring.iter().filter(|r| **r == ring);
+            assert!(probes.count() > 20, "probes of ring {ring}");
+        }
+        let same = |volume: &Volume, drawn: Vec<u16>| {
+            assert_eq!(volume.grid, standing.grid);
+            assert!(volume.field.ring == standing.field.ring, "the rings");
+            assert!(volume.field.sh == standing.field.sh, "the light");
+            assert!(drawn == texture, "the texture");
+        };
+        for to_a_frame in [1, 3] {
+            let mut order: Vec<usize> = all.iter().rev().copied().collect();
+            let mut volume = at(0.0);
+            let drawn = arrive(&mut volume, &order, to_a_frame);
+            same(&volume, drawn);
+            // Again, over the fills there are, in an order of no rule.
+            order.sort_by_key(|brick| (brick * 7) % 11);
+            let drawn = arrive(&mut volume, &order, to_a_frame);
+            same(&volume, drawn);
+        }
+        // Walked there, with only the bricks that a move leaves to bake.
+        for from in [-48.0, 48.0] {
+            let mut volume = at(from);
+            let mut drawn = arrive(&mut volume, &all, 2);
+            for x in [from / 1.5, from / 3.0, 0.0] {
+                volume.take_work();
+                for state in &mut volume.states {
+                    state.baked = true;
+                    state.in_flight = false;
+                }
+                volume = volume.scrolled(at(x).request);
+                let bake = volume.take_work().expect("new bricks");
+                assert!(bake.len() < all.len());
+                drawn = arrive(&mut volume, &bake, 2);
+            }
+            same(&volume, drawn);
+        }
+    }
+
     #[test]
     fn a_moved_volume_keeps_its_probes_and_bakes_only_the_new_bricks() {
         let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [24.0, 4.0, 24.0], 2.0));
@@ -1603,7 +1738,7 @@ mod tests {
             *sh = [Vec3::splat(index as f32); 4];
         }
         field.raw_valid.fill(true);
-        field.filled.fill(true);
+        field.ring.fill(0);
         // Walls the bake found within a spacing of each probe.
         for (index, reach) in field.reach.iter_mut().enumerate() {
             *reach = [0.25, 0.5, 0.75].map(|fraction| fraction + (index % 3) as f32 * 0.05);
@@ -1628,8 +1763,8 @@ mod tests {
         assert_eq!(moved.field.reach[probe], volume.field.reach[old]);
         let [_, height, depth] = moved.grid.dims.map(|dim| dim - 1);
         assert_eq!(
-            pack_region(&moved.field, [0, 0, 0], [4, height, depth], false),
-            pack_region(&volume.field, [8, 0, 0], [12, height, depth], false),
+            pack_region(&moved.field, [[0, 4], [0, height], [0, depth]], false),
+            pack_region(&volume.field, [[8, 12], [0, height], [0, depth]], false),
         );
         // New probes take the nearest old value until their bricks bake.
         let new = moved.grid.index([23, 1, 5]);
@@ -1637,7 +1772,7 @@ mod tests {
             moved.field.sh[new],
             volume.field.sh[volume.grid.index([23, 1, 5])]
         );
-        assert!(moved.field.filled[new] && !moved.field.raw_valid[new]);
+        assert!(moved.field.ring[new] == PLACEHOLDER && !moved.field.raw_valid[new]);
         // The new column of cells bakes, and the column the old volume only
         // partly covered bakes again (its new probes hold placeholders).
         let mut moved = moved;
