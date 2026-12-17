@@ -212,7 +212,8 @@ draws exactly as before.
   drawing it (one nothing draws yet, such as a streamed chunk's new terrain
   palette variant, rebakes nothing); a point or spot light the cells within
   its range plus one; the sun, the sky, an ambient or hemisphere light, or a
-  texture the sky shows every brick.
+  texture the sky shows every brick, from the trees there are. A sky whose
+  light is off rebakes nothing.
 - A flicker rebakes nothing. A point or spot light that only
   changes colour or brightness rebakes once a channel is more than 25 % of
   the brighter level from the one its bricks were baked at, so a flame
@@ -223,6 +224,14 @@ draws exactly as before.
   centimetre (or a hundredth of a turn) from where its bricks last saw it,
   or its mean colour, emission or mesh changes: a texture stepping through a
   flipbook, a body at rest and the viewmodel rebake nothing.
+- A day that passes rebakes as it adds up. The sun, the sky and an ambient or
+  hemisphere light rebake every brick once their light on a surface may differ
+  by more than 5 % from what the volume was baked from: the sun after it has
+  turned 2.9 degrees or its colour or brightness has changed that much, the
+  sky once its mean colour or the blend of its two panoramas has. One that
+  jumps rebakes at once, and one that stopped within the 5 % is baked as it
+  stands ten seconds later. Until then the bounced light stays as baked while
+  the direct light follows.
 - Bakes start once the scene has been still for a quarter second, so a world
   built over many frames bakes once; while something inside keeps moving
   every frame they start every two seconds instead. Moving the request's

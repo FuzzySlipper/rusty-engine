@@ -1551,16 +1551,9 @@ impl Renderer {
     /// The sky, or the light built from it, changed: every brick of the
     /// indirect light volume should follow.
     pub(crate) fn touch_indirect_light(&mut self) {
-        if self.probes.mark_all() {
+        if self.probes.mark_probes() {
             self.probes.touch(Instant::now());
         }
-    }
-
-    /// The sky changed: its light follows over the next frames, and every
-    /// brick of the indirect light volume should follow that.
-    pub(crate) fn touch_sky(&mut self) {
-        self.sky_light.change(self.scene_generation);
-        self.touch_indirect_light();
     }
 
     /// Bake the volume's dirty bricks now, on this thread's workers, and
@@ -1571,6 +1564,7 @@ impl Renderer {
         // The batch reads the nodes' world state and the sky's light, which a
         // frame would have settled first.
         self.propagate_transforms();
+        self.settle_sky(Instant::now(), std::time::Duration::ZERO);
         self.progress_sky_light();
         match self.probe_batch() {
             Poll::Ready(Some(batch)) => self.probes.bake_now(&self.gpu, batch),

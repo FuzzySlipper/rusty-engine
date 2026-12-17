@@ -701,6 +701,7 @@ impl Renderer {
             if marked {
                 self.probes.touch(now);
             }
+            self.settle_sky(now, crate::probes::DRIFT_OVER);
             if self.probes.due(now) {
                 match self.probe_batch() {
                     Poll::Ready(Some(batch)) => self.probes.start(batch),
@@ -2831,7 +2832,7 @@ impl Renderer {
 
     /// What the sky's light is built from: the sky panorama (or the two it
     /// blends), or the background colour.
-    fn sky_source(&self) -> crate::sky_light::SkySource {
+    pub(crate) fn sky_source(&self) -> crate::sky_light::SkySource {
         use crate::sky_light::SkySource;
         match &self.tables.environment {
             Environment::Sky(sky) => {

@@ -225,6 +225,197 @@ fn a_sky_that_changes_as_a_bake_starts_lights_the_volume() {
     assert_eq!(changed, fresh);
 }
 
+/// The sun as a light of its own, this many degrees past noon.
+fn sun_at(degrees: f32, intensity: f32) -> LightDescriptor {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    LightDescriptor::Directional {
+        color: [1.0, 0.9, 0.8],
+        intensity,
+        enabled: true,
+        direction: [sin, -cos, 0.0],
+        range: None,
+        shadow_intent: LightShadowIntent::Disabled,
+        shadow: Default::default(),
+    }
+}
+
+/// A sky this bright whose light is on.
+fn lit_sky(level: f32) -> Vec<RenderDiff> {
+    vec![
+        RenderDiff::SetBackgroundColor {
+            color: [level, level, level, 1.0],
+        },
+        RenderDiff::SetSkyLight {
+            sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+        },
+    ]
+}
+
+/// The roofless room under a sky and a sun, not yet baked.
+fn sunlit_room(level: f32, degrees: f32) -> Harness {
+    let mut harness = own_lights();
+    room(&mut harness, false);
+    harness.apply(lit_sky(level));
+    harness.apply(vec![
+        RenderDiff::CreateLight {
+            handle: RenderHandle::new(2),
+            parent: None,
+            light: sun_at(degrees, 1.0),
+        },
+        volume(IndirectAmbient::Sky, 1),
+    ]);
+    harness
+}
+
+/// The picture once the sky's light, which is built over several frames, and
+/// the volume follow the scene.
+fn followed(harness: &mut Harness) -> Vec<u8> {
+    for _ in 0..2 {
+        bake(harness);
+        for _ in 0..10 {
+            harness.render(&at_the_divider());
+        }
+    }
+    assert!(!harness.renderer.indirect_light_readout().pending);
+    harness.render(&at_the_divider()).1
+}
+
+/// A frame after `changes`: whether the volume is to rebake.
+fn rebakes_after(harness: &mut Harness, changes: Vec<RenderDiff>) -> bool {
+    harness.apply(changes);
+    harness.render(&at_the_divider());
+    harness.renderer.indirect_light_readout().pending
+}
+
+/// A sun that turns or dims slowly and a sky that brightens slowly rebake the
+/// volume each time that adds up; one that jumps rebakes it at once.
+#[test]
+fn a_sun_and_a_sky_that_change_slowly_rebake_as_it_adds_up_and_a_jump_at_once() {
+    let turned = |degrees, intensity| {
+        vec![RenderDiff::UpdateLight {
+            handle: RenderHandle::new(2),
+            light: sun_at(degrees, intensity),
+        }]
+    };
+    let mut harness = sunlit_room(0.5, 0.0);
+    followed(&mut harness);
+    let mut steps = |change: &dyn Fn(f32) -> Vec<RenderDiff>| {
+        let mut rebaked = Vec::new();
+        for step in 1..=10 {
+            if rebakes_after(&mut harness, change(step as f32)) {
+                rebaked.push(step);
+                followed(&mut harness);
+            }
+        }
+        followed(&mut harness);
+        rebaked
+    };
+    // Five hundredths of the light is 2.9 degrees.
+    assert_eq!(steps(&|step| turned(0.7 * step, 1.0)), [5, 10]);
+    assert_eq!(steps(&|step| turned(7.0, 1.0 - 0.011 * step)), [5, 10]);
+    assert_eq!(steps(&|step| lit_sky(0.5 + 0.006 * step)), [5, 10]);
+    for jump in [turned(60.0, 0.89), turned(60.0, 0.0), lit_sky(0.05)] {
+        assert!(rebakes_after(&mut harness, jump));
+        followed(&mut harness);
+    }
+}
+
+/// Once the sun and the sky are still, the volume has their light, however
+/// little they moved since it was last baked.
+#[test]
+fn a_sun_and_a_sky_that_stop_moving_leave_their_own_light() {
+    let mut moved = sunlit_room(0.5, 40.0);
+    followed(&mut moved);
+    for step in 1..=4 {
+        let mut changes = lit_sky(0.5 - 0.005 * step as f32);
+        changes.push(RenderDiff::UpdateLight {
+            handle: RenderHandle::new(2),
+            light: sun_at(40.0 + 0.6 * step as f32, 1.0),
+        });
+        assert!(!rebakes_after(&mut moved, changes), "{step}");
+    }
+    let mut fresh = sunlit_room(0.48, 42.4);
+    assert!(followed(&mut moved) == followed(&mut fresh));
+}
+
+/// A sky with its light off lights no probe, so it rebakes none.
+#[test]
+fn a_sky_whose_light_is_off_rebakes_nothing() {
+    let mut harness = own_lights();
+    room(&mut harness, false);
+    harness.apply(vec![volume(IndirectAmbient::Sky, 1)]);
+    bake(&mut harness);
+    let sky = RenderDiff::SetBackgroundColor {
+        color: [0.9, 0.2, 0.1, 1.0],
+    };
+    assert!(!rebakes_after(&mut harness, vec![sky]));
+    assert!(rebakes_after(&mut harness, lit_sky(0.5)));
+}
+
+/// The texture a sky shows, defined again, rebakes by the sky's light alone.
+#[test]
+fn a_new_picture_in_the_sky_rebakes_only_while_its_light_is_on() {
+    let mut harness = own_lights();
+    room(&mut harness, false);
+    let picture = |harness: &mut Harness, color: [u8; 4]| RenderDiff::DefineTexture {
+        texture: (harness.resources).texture(
+            "texture/sky",
+            8,
+            4,
+            &color.repeat(8 * 4),
+            TextureWrap::Clamp,
+        ),
+    };
+    let red = picture(&mut harness, [200, 30, 30, 255]);
+    harness.apply(vec![
+        red,
+        RenderDiff::SetSkyBackground {
+            background: Some(SkyBackgroundDescriptor {
+                texture: "texture/sky".to_owned(),
+                blend: None,
+            }),
+        },
+        volume(IndirectAmbient::Sky, 1),
+    ]);
+    bake(&mut harness);
+    let blue = picture(&mut harness, [30, 30, 200, 255]);
+    assert!(!rebakes_after(&mut harness, vec![blue]));
+    harness.apply(vec![RenderDiff::SetSkyLight {
+        sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+    }]);
+    followed(&mut harness);
+    let green = picture(&mut harness, [30, 200, 30, 255]);
+    assert!(rebakes_after(&mut harness, vec![green]));
+}
+
+/// What rebakes some bricks while the sky changes slowly lights them by the
+/// sky the others have, or the edge between them would show.
+#[test]
+fn bricks_that_rebake_while_the_sky_changes_slowly_keep_the_light_of_the_others() {
+    let rebaked_under = |level: f32| {
+        let mut harness = own_lights();
+        ground_with_bricks(&mut harness);
+        harness.apply(lit_sky(0.5));
+        harness.apply(vec![torch_at(3, None, CORNER)]);
+        let first = bake(&mut harness);
+        harness.apply(lit_sky(level));
+        harness.apply(vec![torch_burning(3, [-19.0, 2.0, -20.0], 1.0)]);
+        let started = std::time::Instant::now();
+        while harness.renderer.indirect_light_readout().bakes == first.bakes {
+            assert!(started.elapsed().as_secs() < 60, "the bricks bake");
+            harness.render(&over_the_ground());
+        }
+        let after = harness.renderer.indirect_light_readout();
+        assert_eq!(after.last_batch_bricks, 18, "{after:?}");
+        harness.apply(lit_sky(0.5));
+        for _ in 0..10 {
+            harness.render(&over_the_ground());
+        }
+        harness.render(&camera([-13.0, 2.0, -16.0], 0.0, -40.0)).1
+    };
+    assert!(rebaked_under(0.48) == rebaked_under(0.5));
+}
+
 /// A closed hall 80 m wide and deep around a volume of two 16 m bricks, one
 /// on the other. Its roof crosses the upper brick and goes on far beyond it,
 /// and a ray from the lower one reaches it out there.

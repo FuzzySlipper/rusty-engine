@@ -1697,13 +1697,15 @@ impl Renderer {
         }
         self.tables.textures.insert(texture.id.clone(), uploaded);
         // The materials sampling it are defined again below, which rebakes
-        // their parts' bricks; a sky showing it lights every brick.
-        if let Environment::Sky(sky) = &self.tables.environment {
+        // their parts' bricks; a sky showing it lights every brick while its
+        // light is on.
+        let lit = (self.tables.sky_light).is_some_and(|light| light.intensity > 0.0);
+        if let (true, Environment::Sky(sky)) = (lit, &self.tables.environment) {
             let shown = std::iter::once(&sky.texture)
                 .chain(sky.blend.as_ref().map(|blend| &blend.texture))
                 .any(|shown| *shown == texture.id);
             if shown {
-                self.touch_sky();
+                self.follow_sky();
             }
         }
         if let Some(id) = self.tables.names.get(&texture.id) {

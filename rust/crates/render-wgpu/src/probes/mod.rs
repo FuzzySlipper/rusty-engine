@@ -47,6 +47,7 @@ use crate::Instant;
 use glam::{IVec3, Mat4, Vec3};
 use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle};
 
+use crate::sky_light::SkySource;
 use crate::tables::{Aabb, CpuGeometry, PartId, Reading};
 use crate::{Gpu, Renderer};
 use away::Away;
@@ -67,6 +68,14 @@ pub(crate) const MAX_WAIT: Duration = Duration::from_secs(2);
 /// share of the brighter of the two: a flame that flickers 14% about its level
 /// stays within it, from its dimmest to its brightest.
 const FLICKER: f32 = 0.25;
+/// The sun, the sky or an ambient or hemisphere light that moves slowly
+/// rebakes nothing until its light on a surface facing any way may be further
+/// than this from what the volume was baked from, as a share of its brightest:
+/// a sun's turn of 2.9 degrees, or a blend of skies that much further on.
+const DRIFT: f32 = 0.05;
+/// A light that has drifted less, then kept still this long, is baked as it
+/// stands. Longer than the steps a product moves its sun by.
+pub(crate) const DRIFT_OVER: Duration = Duration::from_secs(10);
 /// A probe with more back-face hits than this sits inside geometry.
 const BACKFACE_LIMIT: f32 = 0.25;
 /// Rays and surface lookups start this far off a surface.
@@ -382,6 +391,59 @@ fn flickers(baked: &[f32; LIGHT_ROW], row: &[f32; LIGHT_ROW]) -> bool {
             .all(|(was, is)| (was - is).abs() <= FLICKER * brightest)
 }
 
+/// Whether the light `row` of the sun, the sky or the surroundings is within
+/// `DRIFT` of `baked`, the row the volume was baked from.
+fn drifts(baked: &[f32; LIGHT_ROW], row: &[f32; LIGHT_ROW]) -> bool {
+    if is_lamp(row) || baked[3] != row[3] {
+        return false;
+    }
+    let (was, is) = (&baked[..3], &row[..3]);
+    let brightest = was.iter().chain(is).copied().fold(0.0, f32::max);
+    if row[3] as u32 == 2 {
+        // The most a surface facing any way can gain or lose of a channel.
+        let (from, to) = (Vec3::from_slice(&baked[8..]), Vec3::from_slice(&row[8..]));
+        return (was.iter().zip(is))
+            .all(|(was, is)| (from * *was - to * *is).length() <= DRIFT * brightest);
+    }
+    // A hemisphere's ground colour follows; an ambient row has none.
+    (baked.iter().zip(row)).all(|(was, is)| (was - is).abs() <= DRIFT * brightest)
+}
+
+/// The sky whose light the bake reads: what it is built from, and its mean
+/// colour at its intensity, where that is known.
+#[derive(Clone, PartialEq)]
+pub(crate) struct BakedSky {
+    source: SkySource,
+    level: Option<[f32; 3]>,
+}
+
+impl BakedSky {
+    /// Whether `now` is within `DRIFT` of this one.
+    fn drifts(&self, now: &Self) -> bool {
+        let near = match (&self.source, &now.source) {
+            (SkySource::Color(_), SkySource::Color(_)) => true,
+            (
+                SkySource::Panorama {
+                    first,
+                    second,
+                    amount,
+                },
+                SkySource::Panorama {
+                    first: now_first,
+                    second: now_second,
+                    amount: now_amount,
+                },
+            ) => (first, second) == (now_first, now_second) && (amount - now_amount).abs() <= DRIFT,
+            _ => false,
+        };
+        let (Some(was), Some(is)) = (self.level, now.level) else {
+            return false;
+        };
+        let brightest = was.iter().chain(&is).copied().fold(0.0, f32::max);
+        near && (was.iter().zip(&is)).all(|(was, is)| (was - is).abs() <= DRIFT * brightest)
+    }
+}
+
 /// What a batch has to do, taken from the dirty flags.
 pub(crate) struct Work {
     rebuild: Vec<usize>,
@@ -521,12 +583,16 @@ impl Volume {
         }
     }
 
-    fn mark_all(&mut self) {
+    /// Every brick rebakes, from the trees there are.
+    fn mark_probes(&mut self) {
         for state in &mut self.states {
-            state.blas_dirty = true;
             state.probes_dirty = true;
         }
-        self.outside_dirty = true;
+    }
+
+    /// Whether the next batch bakes every brick.
+    fn all_dirty(&self) -> bool {
+        self.states.iter().all(|state| state.probes_dirty)
     }
 
     fn pending_bricks(&self) -> u32 {
@@ -563,9 +629,22 @@ struct Schedule {
     /// When changes inside the box were first and last seen since the last
     /// bake started.
     dirty: Option<(Instant, Instant)>,
+    /// When a light of the sky last drifted, since what it drifted to was
+    /// last marked.
+    drifted: Option<Instant>,
 }
 
 impl Schedule {
+    /// Whether a light of the sky drifted and has kept still for `still`
+    /// since; once.
+    fn drift_over(&mut self, now: Instant, still: Duration) -> bool {
+        let over = (self.drifted).is_some_and(|last| now.duration_since(last) >= still);
+        if over {
+            self.drifted = None;
+        }
+        over
+    }
+
     fn touch(&mut self, now: Instant) {
         let first = self.dirty.map_or(now, |(first, _)| first);
         self.dirty = Some((first, now));
@@ -790,6 +869,11 @@ pub(crate) struct ProbeVolume {
     /// bricks the old and the new row reach.
     pub light_rows: HashMap<RenderHandle, [f32; LIGHT_ROW]>,
     pub rig_rows: Vec<f32>,
+    /// The sky the volume follows, as `light_rows` keeps the lights.
+    followed_sky: Option<BakedSky>,
+    /// The sky light's intensity and irradiance the last batch of every brick
+    /// read: one that bakes fewer bakes them by the same.
+    sky_light: Option<(f32, [[f32; 4]; 9])>,
     readout: IndirectLightReadout,
     /// Bytes uploaded since the frame began.
     frame_upload: u64,
@@ -821,6 +905,8 @@ impl ProbeVolume {
             batch_bricks: 0,
             light_rows: HashMap::new(),
             rig_rows: Vec::new(),
+            followed_sky: None,
+            sky_light: None,
             readout: IndirectLightReadout::default(),
             frame_upload: 0,
         }
@@ -926,14 +1012,23 @@ impl ProbeVolume {
 
     /// A light changed and lights the world with `row` now (`None`: not at
     /// all): the bricks within reach of its old and new row rebake, unless it
-    /// only flickers.
+    /// only flickers or drifts.
     pub fn mark_light(&mut self, handle: RenderHandle, row: Option<[f32; LIGHT_ROW]>) -> bool {
         let Some(volume) = self.volume.as_mut() else {
             return false;
         };
         let old = self.light_rows.get(&handle).copied();
-        if old == row || matches!((&old, &row), (Some(old), Some(row)) if flickers(old, row)) {
+        if old == row {
             return false;
+        }
+        if let (Some(old), Some(row)) = (&old, &row) {
+            if drifts(old, row) {
+                self.schedule.drifted = Some(Instant::now());
+                return false;
+            }
+            if flickers(old, row) {
+                return false;
+            }
         }
         match row {
             Some(row) => self.light_rows.insert(handle, row),
@@ -1001,11 +1096,11 @@ impl ProbeVolume {
         true
     }
 
-    /// Materials, textures or the sky changed: everything rebakes.
-    pub fn mark_all(&mut self) -> bool {
+    /// The light of the sky changed: every brick rebakes.
+    pub fn mark_probes(&mut self) -> bool {
         match self.volume.as_mut() {
             Some(volume) => {
-                volume.mark_all();
+                volume.mark_probes();
                 true
             }
             None => false,
@@ -1237,15 +1332,74 @@ impl Renderer {
     /// nothing is dirty. Pending while the sky's light is read back, with
     /// nothing taken yet.
     pub(crate) fn probe_batch(&mut self) -> Poll<Option<Batch>> {
-        let lit = self.tables.sky_light.filter(|light| light.intensity > 0.0);
-        let sky_light = match lit {
-            Some(light) => match self.sky_light.read_irradiance(&self.gpu) {
-                Poll::Ready(read) => read.map(|coefficients| (light.intensity, coefficients)),
-                Poll::Pending => return Poll::Pending,
-            },
-            None => None,
+        // A batch of some bricks lights them by the sky the others have.
+        if (self.probes.volume.as_ref()).is_some_and(Volume::all_dirty) {
+            let lit = self.tables.sky_light.filter(|light| light.intensity > 0.0);
+            self.probes.sky_light = match lit {
+                Some(light) => match self.sky_light.read_irradiance(&self.gpu) {
+                    Poll::Ready(read) => read.map(|coefficients| (light.intensity, coefficients)),
+                    Poll::Pending => return Poll::Pending,
+                },
+                None => None,
+            };
+            self.probes.followed_sky = self.baked_sky();
+        }
+        Poll::Ready(self.probe_batch_under(self.probes.sky_light))
+    }
+
+    /// The sky the bake reads now, while its light is on.
+    fn baked_sky(&self) -> Option<BakedSky> {
+        let light = self
+            .tables
+            .sky_light
+            .filter(|light| light.intensity > 0.0)?;
+        let source = self.sky_source();
+        let mean = |id| Some(self.tables.texture_thumbs.get(id)?.mean_all());
+        let color = match &source {
+            SkySource::Color(color) => Some(*color),
+            SkySource::Panorama {
+                first,
+                second,
+                amount,
+            } => mean(first)
+                .zip(mean(second))
+                .map(|(a, b)| std::array::from_fn(|c| a[c] + (b[c] - a[c]) * amount)),
+            SkySource::Captured { .. } => None,
         };
-        Poll::Ready(self.probe_batch_under(sky_light))
+        let level = color.map(|color| color.map(|c| c * light.intensity));
+        Some(BakedSky { source, level })
+    }
+
+    /// The sky or its light changed: every brick of the volume follows it,
+    /// at once or, while it only drifts, once that adds up or ends.
+    pub(crate) fn touch_sky(&mut self) {
+        let sky = self.baked_sky();
+        if sky == self.probes.followed_sky {
+            return;
+        }
+        if let (Some(was), Some(is)) = (&self.probes.followed_sky, &sky) {
+            if was.drifts(is) {
+                self.probes.schedule.drifted = Some(Instant::now());
+                return;
+            }
+        }
+        self.follow_sky();
+    }
+
+    /// Every brick of the volume rebakes by the sky and its lights as they
+    /// are now. The sky's light is built from it over the next frames.
+    pub(crate) fn follow_sky(&mut self) {
+        self.probes.followed_sky = self.baked_sky();
+        self.sky_light.change(self.scene_generation);
+        self.touch_indirect_light();
+    }
+
+    /// What the sky and its lights drifted to is baked once they have kept
+    /// still for `still`.
+    pub(crate) fn settle_sky(&mut self, now: Instant, still: Duration) {
+        if self.probes.schedule.drift_over(now, still) {
+            self.follow_sky();
+        }
     }
 
     /// The batch under a sky light of this intensity and these irradiance
@@ -1561,6 +1715,31 @@ mod tests {
             .expect("new bricks and the kept one");
         assert_eq!(work.bake.len(), 2 * (2 * 4) + 1);
         assert_eq!(work.rebuild.len(), 2 * 4 + 1);
+    }
+
+    #[test]
+    fn the_light_of_the_sky_rebakes_every_brick_and_no_tree() {
+        let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [24.0, 4.0, 24.0], 2.0));
+        while volume.take_work().is_some() {}
+        assert!(!volume.all_dirty());
+        volume.mark_probes();
+        assert!(volume.all_dirty());
+        let work = volume.take_work().expect("the bricks bake");
+        assert!(work.rebuild.is_empty() && !work.outside);
+        assert_eq!(work.bake.len(), volume.bricks.len());
+    }
+
+    #[test]
+    fn a_drift_is_over_once_after_it_has_been_still_long_enough() {
+        let mut schedule = Schedule::default();
+        let start = Instant::now();
+        assert!(!schedule.drift_over(start, Duration::ZERO));
+        schedule.drifted = Some(start);
+        assert!(!schedule.drift_over(start + DRIFT_OVER / 2, DRIFT_OVER));
+        schedule.drifted = Some(start + DRIFT_OVER / 2);
+        assert!(!schedule.drift_over(start + DRIFT_OVER, DRIFT_OVER));
+        assert!(schedule.drift_over(start + DRIFT_OVER * 2, DRIFT_OVER));
+        assert!(!schedule.drift_over(start + DRIFT_OVER * 3, DRIFT_OVER));
     }
 
     #[test]
