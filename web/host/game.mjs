@@ -115,6 +115,8 @@ async function videoOptions(change) {
     if (change !== undefined) {
         if (!host.changeVideoOptions(change)) throw refusal();
         renderer.deliver();
+        // A product that stands is drawn with the change.
+        loop?.wake();
     }
     renderer.report();
     return host.videoOptions();
@@ -148,7 +150,10 @@ function call(data) {
         const report = data.presentation;
         fit([report.cssWidth, report.cssHeight].map((css) => Math.max(1, Math.round(css * report.devicePixelRatio))));
         // A report the runtime does not take is sent again when it changes.
-        return host.presentation(report) === 1;
+        const taken = host.presentation(report) === 1;
+        // A product that stands is drawn at the page's new size.
+        loop?.wake();
+        return taken;
     }
     if (data.uiFile) return host?.uiFile(data.uiFile);
     throw new Error(`no call ${Object.keys(data)}`);

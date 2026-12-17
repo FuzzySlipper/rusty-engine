@@ -20,7 +20,10 @@
     // step is not the one the HUD then shown names.
     // `opened` is what the loop said of its first frame: how long it waited
     // for the GPU and what it had observed of the clock by then.
-    window.fixture = { hud: null, frames: 0, late: 0, apart: [], refusals: [], failed: null, opened: null };
+    // `lifecycle` keeps the answer to each lifecycle call a check made
+    // through `send` (`{ lifecycle: 0 | 1 | 2 }`; `{ clear: true }` is the
+    // HUD's Clear).
+    window.fixture = { hud: null, frames: 0, late: 0, apart: [], refusals: [], failed: null, opened: null, lifecycle: [], send: (message) => worker.postMessage(message) };
     worker.onmessage = ({ data }) => {
         if (data.frame) {
             // The HUD shown is the newest the frame brought, or else stays.
@@ -32,6 +35,7 @@
             if (data.huds.length) hud.textContent = `step ${shown.step}  ${shown.held ? 'held' : 'running'}  (hold W)`;
         }
         if (data.opened) window.fixture.opened = data.opened;
+        if (data.lifecycle) window.fixture.lifecycle.push(data.lifecycle);
         if (data.refusals || data.refused || data.error) window.fixture.refusals.push(data);
         if (data.failed) hud.textContent = window.fixture.failed = `${data.failed}\n${data.stack ?? ''}`;
     };

@@ -1127,19 +1127,15 @@ fn disposition_for_runtime_error(error: &ProductHostRuntimeError) -> ProductHost
 }
 
 fn deliver_paused_input<R: ProductHostRuntime>(state: &HostState<R>) {
-    let errors = state.runtime.session().with_locked_timed(
+    let errors = crate::deliver_input_and_publish(
+        &state.runtime,
+        || state.input_mailbox.drain(),
+        |receipt| publish_scheduled_input_receipt(state, receipt),
+        |receipt| publish_scheduled_receipt(state, receipt),
         || begin_telemetry(state, ProductHostOperationKind::Input),
-        |runtime| {
-            crate::scheduler::deliver_queued_input(
-                runtime,
-                state.input_mailbox.drain(),
-                &mut |receipt| publish_scheduled_input_receipt(state, receipt),
-                &mut |receipt| publish_scheduled_receipt(state, receipt),
-            )
-        },
         || finish_telemetry(state, ProductHostOperationKind::Input),
     );
-    let errors = errors.unwrap_or_else(|_| vec![crate::session::runtime_poisoned()]);
+    let errors = errors.unwrap_or_else(|error| vec![error]);
     for error in errors {
         publish_host_diagnostic(
             &state.diagnostics,

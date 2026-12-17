@@ -119,6 +119,45 @@ try {
         report.live = await live('');
         if (option('--out')) await page.screenshot({ path: join(option('--out'), 'live.png') });
         report.busy = await live('?busy=120');
+        // The host's lifecycle on the page's loop, with W held throughout:
+        // paused, the product's Clear while paused, resumed, shut down.
+        const lifecycle = async () => {
+            await page.goto(`http://127.0.0.1:${server.address().port}/live.html`);
+            await page.waitForFunction(() => window.fixture.hud || window.fixture.failed, undefined, { timeout: 60000 });
+            const look = () => page.evaluate(() => ({ step: window.fixture.hud?.step, pausedClears: window.fixture.hud?.pausedClears, frames: window.fixture.frames }));
+            const send = (message) => page.evaluate((message) => window.fixture.send(message), message);
+            const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const looks = {};
+            await page.keyboard.down('KeyW');
+            await pause(400);
+            await send({ lifecycle: 0 });
+            await pause(200);
+            looks.paused = await look();
+            await pause(1000);
+            looks.stillPaused = await look();
+            await send({ clear: true });
+            await pause(300);
+            looks.cleared = await look();
+            // The release is taken under the paused binding, a frame
+            // before the resume replaces it.
+            await page.keyboard.up('KeyW');
+            await pause(100);
+            await send({ lifecycle: 1 });
+            await pause(200);
+            await page.keyboard.down('KeyW');
+            await pause(100);
+            looks.resumed = await look();
+            await pause(500);
+            looks.ranOn = await look();
+            await page.keyboard.up('KeyW');
+            await send({ lifecycle: 2 });
+            await pause(300);
+            looks.shutDown = await look();
+            await pause(700);
+            looks.rested = await look();
+            return { looks, ...(await page.evaluate(() => ({ answers: window.fixture.lifecycle, refusals: window.fixture.refusals, failed: window.fixture.failed }))) };
+        };
+        report.lifecycleLive = await lifecycle();
     }
     console.log(JSON.stringify({ chromium: browser.version(), files, bytes, report }, null, 1));
 } finally {
@@ -182,6 +221,18 @@ if (renderer) {
         // The clock is not observed before the first frame is shown.
         if (live.opened?.observedBefore.length !== 0) problems.push(`${name}: the loop observed the clock before its first frame was shown: ${JSON.stringify(live.opened)}`);
     }
+    // The host's lifecycle on the page's loop.
+    const { looks = {}, answers, refusals, failed } = report.lifecycleLive ?? {};
+    if (failed || refusals?.length) problems.push(`lifecycle: ${JSON.stringify({ failed, refusals }).slice(0, 600)}`);
+    if (JSON.stringify(answers) !== JSON.stringify([{ operation: 0, accepted: 1, state: 'paused' }, { operation: 1, accepted: 1, state: 'running' }, { operation: 2, accepted: 1, state: 'shutdown' }])) problems.push(`lifecycle answers: ${JSON.stringify(answers)}`);
+    // Paused: no step, and frames go on being drawn.
+    if (!(looks.stillPaused?.step === looks.paused?.step && looks.stillPaused?.frames > looks.paused?.frames + 20)) problems.push(`paused: ${JSON.stringify([looks.paused, looks.stillPaused])}`);
+    // The product's Clear reaches it while paused, and its HUD the page.
+    if (!(looks.cleared?.pausedClears === looks.stillPaused?.pausedClears + 1 && looks.cleared?.step === looks.paused?.step)) problems.push(`a paused Clear: ${JSON.stringify([looks.stillPaused, looks.cleared])}`);
+    // Resumed: the world runs on from where it stood, a step a sixtieth.
+    if (!(looks.ranOn?.step > looks.resumed?.step + 15 && looks.ranOn?.step < looks.paused?.step + 60)) problems.push(`resumed: ${JSON.stringify([looks.paused, looks.resumed, looks.ranOn])}`);
+    // Shut down: the loop rests.
+    if (!(looks.rested?.frames === looks.shutDown?.frames && looks.rested?.step === looks.shutDown?.step)) problems.push(`shut down: ${JSON.stringify([looks.shutDown, looks.rested])}`);
     // A busy GPU's first frame is waited for.
     if (!(report.busy?.opened?.waitedMs >= 120)) problems.push(`busy: the first frame was handed over after ${report.busy?.opened?.waitedMs} ms`);
     // A busy GPU draws fewer frames, and those bring several steps at once.

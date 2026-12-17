@@ -19,11 +19,16 @@ function key(binding, sequence, edge) {
     };
 }
 
-// The live loop's input: what the page's keys become.
+// The live loop's input: what the page's keys become, and its HUD's Clear.
 let press = () => {};
+let clear = () => {};
+// A lifecycle call on the live loop: pause (0), resume (1), shut down (2).
+let lifecycle = () => {};
 
 self.onmessage = async ({ data }) => {
     if (data.key) return press(data.key);
+    if (data.clear) return clear();
+    if (data.lifecycle !== undefined) return lifecycle(data.lifecycle);
     try {
         const loadStarted = performance.now();
         const runtime = await dotnet.create();
@@ -127,6 +132,13 @@ function live(host, scene, renderer, busy) {
     let binding;
     let sequence = 0;
     press = (edge) => binding && host.input([key(binding, sequence++, edge)]);
+    clear = () => binding && host.input([{
+        runtime: binding.runtime,
+        sequence: String(sequence++),
+        context: 'gameplay.default',
+        intent: 'gameplay-time.clear',
+        value: { kind: 'product-payload', contract: 'gameplay-time.clear.v1', data: {} },
+    }]);
     const shown = (taken, frame) => {
         if (opening.began !== undefined) {
             postMessage({ opened: { waitedMs: performance.now() - opening.began, observedBefore: opening.observed.slice(), step: frame.step } });
@@ -145,7 +157,15 @@ function live(host, scene, renderer, busy) {
         postMessage({ frame: { step: frame.step, held: frame.held }, huds });
     };
     // What attaching published goes with the first frame.
-    run(host, scene, renderer, shown).take();
+    const running = run(host, scene, renderer, shown);
+    running.take();
+    // The call's answer goes to the page at once; what it published goes
+    // with the next frame, like the loop's own.
+    lifecycle = (operation) => {
+        const accepted = host.lifecycle(operation);
+        const answer = running.take().receipts.findLast((receipt) => receipt.kind === 'operation');
+        postMessage({ lifecycle: { operation, accepted, state: answer?.result.readout?.state } });
+    };
 }
 
 // A renderer handed nothing until the product is gone: created, attached,

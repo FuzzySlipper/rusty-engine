@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { linkSound, run } from './driver.mjs';
+import { linkSound, run, STANDS } from './driver.mjs';
 
 // A loop on a clock the test steps by hand: each animation frame comes
 // 10 ms after the one before. Each observation is one step and a take
@@ -13,13 +13,23 @@ import { linkSound, run } from './driver.mjs';
 // the steps of the takes that came with it and the step the frame drew;
 // `observed` keeps what the product was told of the clock. With `covered`
 // the page answers its first frame with a promise, as one that covers the
-// frame until its UI is ready, and `uncover` resolves it.
-function loop({ skip = () => false, covered = false } = {}) {
+// frame until its UI is ready, and `uncover` resolves it. While `stands()`
+// the product is one the host no longer observes: no step, and the host's
+// answer says so.
+function loop({ skip = () => false, covered = false, stands = () => false } = {}) {
     const frames = [];
     globalThis.requestAnimationFrame = (frame) => frames.push(frame);
     const [shown, draws, failures, observed] = [[], [], [], []];
     let [step, now] = [0, 1000];
-    const host = { observe: (ms) => { observed.push(ms); step += 1; }, take: () => ({ step }) };
+    const host = {
+        observe(ms) {
+            observed.push(ms);
+            if (stands()) return STANDS;
+            step += 1;
+            return 1;
+        },
+        take: () => ({ step }),
+    };
     const scene = {
         draw: () => JSON.stringify(skip() ? { skipped: 'Reconfigured' } : { step }),
         finished: () => new Promise((finish, fail) => draws.push({ finish, fail })),
@@ -38,6 +48,10 @@ function loop({ skip = () => false, covered = false } = {}) {
             await page.settle();
         },
         frame: () => frames.shift()((now += 10)),
+        // Time passes with no animation frame.
+        wait: (ms) => { now += ms; },
+        // Whether the loop has asked for no animation frame.
+        resting: () => frames.length === 0,
         // Lets the promise callbacks of a finished frame run.
         settle: () => new Promise((resolve) => setImmediate(resolve)),
         // The GPU finishes the oldest frame it has.
@@ -141,6 +155,60 @@ test('a take from outside the loop goes with the next frame, in its place', asyn
     await page.finish();
     page.frame();
     assert.deepEqual(page.shown, [[[1], 1], [[1, 2], 2]]);
+});
+
+test('a product that stands is shown once more, and then the loop rests until it is called', async () => {
+    let standing = false;
+    const page = loop({ stands: () => standing });
+    await page.open();
+    page.frame();
+    await page.finish();
+    standing = true;
+    page.frame();
+    assert.deepEqual(page.shown, [[[1], 1], [[1], 1]], 'the page is handed the frame the product stopped on');
+    assert.ok(page.resting(), 'and no animation frame is asked for');
+    await page.finish();
+    assert.ok(page.resting(), 'nor when the GPU has finished it');
+
+    // A call from outside (a lifecycle operation's take): one more frame.
+    page.running.take();
+    assert.ok(!page.resting());
+    page.frame();
+    assert.deepEqual(page.shown[2], [[1, 1], 1], 'its outputs reach the page with a frame');
+    assert.ok(page.resting());
+    await page.finish();
+    page.running.wake();
+    page.running.wake();
+    page.frame();
+    assert.ok(page.resting(), 'a wake is one frame, however often it is asked');
+    await page.finish();
+
+    // Observed again (resumed) half a minute on: the loop goes on from the
+    // frame that woke it.
+    page.wait(30_000);
+    standing = false;
+    page.running.take();
+    page.frame();
+    await page.finish();
+    page.frame();
+    assert.deepEqual(page.shown.slice(4), [[[1, 2], 2], [[3], 3]]);
+    assert.ok(!page.resting());
+    assert.deepEqual(page.observed.slice(-2), [30_040, 30_050], 'on the page\'s clock, which ran through the rest');
+});
+
+test('a product that stands while the GPU is busy is handed over before the loop rests', async () => {
+    let standing = false;
+    const page = loop({ stands: () => standing });
+    await page.open();
+    page.frame();
+    standing = true;
+    page.frame();
+    page.frame();
+    assert.ok(!page.resting(), 'what was taken since frame 1 has not reached the page');
+    await page.finish();
+    page.frame();
+    assert.deepEqual(page.shown, [[[1], 1], [[1, 1, 1], 1]]);
+    assert.ok(page.resting());
 });
 
 test('a draw that throws stops the loop and says why', async (context) => {

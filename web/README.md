@@ -64,7 +64,7 @@ calls:
 | `rusty_web_renderer_options(&bytes, &len)` | What the product's renderer starts from: the manifest's renderer settings and default light rigs, with the player's video options over them, for `Scene.start`. |
 | `rusty_web_start()` | Creates the product and attaches the page. |
 | `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
-| `rusty_web_observe(ms)` | One observation of the page's clock. Queued input is delivered and realtime advances. |
+| `rusty_web_observe(ms)` | One observation of the page's clock, as the desktop host's loop takes one for the runtime's schedule state: a running product is handed its queued input and realtime advances; a paused one admits no step and is handed the input its UI queued; any other is left alone. Answers 2 for a product that faulted or was shut down: nothing changes until the page calls again. |
 | `rusty_web_lifecycle(op)` | Pause (0), resume (1), shut down (2). |
 | `rusty_web_presentation(json, len)` | How the page presents the product: the report the desktop host's presentation route takes (size, pixel ratio, UI scale, anchored rects). The renderer follows the anchors at once; the product reads the rest (`CameraView.ReadSurface`). |
 | `rusty_web_take(&bytes, &len)` | What the calls answered since the last take, as JSON: `page` holds the outputs the desktop event stream carries, in its order (binding, baseline markers, UI projections, each input's result ahead of what its call published, a readout when it changes what a page shows); `receipts` holds each call's typed result in order with the range of `page` that is its; `renderer` counts what left for the renderer module and what encoding it cost; `refused` and `error` report failures. |
@@ -106,7 +106,7 @@ driver call runs.
 
 `run` in `host/driver.mjs` is the page's frame loop: each animation frame
 reports, observes the page's clock, takes what was published, hands the
-renderer its messages and draws. Three rules keep a page honest:
+renderer its messages and draws. Four rules keep a page honest:
 
 - **No gameplay time passes before the first frame is shown.** A draw
   returns before the browser's GPU process has compiled the frame's
@@ -137,6 +137,27 @@ renderer its messages and draws. Three rules keep a page honest:
   `ReadResourcePreparation().CompletedBatch` as on a desktop: a batch is
   taken in by the draw after the one that made its pipelines, and that draw
   is not submitted until the GPU has compiled them.
+- **What an observation does is the runtime's to say.** The loop observes
+  the page's clock every frame and decides nothing about it: the product
+  module asks the runtime's schedule state, as the desktop host's loop
+  does. A paused product (the host's lifecycle pause) admits no step and
+  no gameplay time, the input its UI sends still reaches it, its sounds
+  hold, and frames go on being drawn. The page's clock runs through a
+  pause, and a resumed product owes none of it: its next observation is a
+  fresh baseline. A tab behind another is not paused, and is not this
+  path. Chromium goes on giving its worker animation frames, fewer of them
+  (about 11 a second in a window). Each then covers several fixed steps,
+  of which the runtime admits its catch-up cap
+  (`lifecycle.fixedStep.maxCatchUpSteps`) and drops the rest, so the world
+  runs slow behind a tab (at 60 Hz with a cap of 4, about two thirds of
+  its speed) and owes nothing when the tab comes back.
+  A product that faulted or was shut down is observed no more
+  (`rusty_web_observe` answers 2). The loop draws one more frame, hands
+  the page what the product last published, and rests: it asks for no
+  animation frame, and the canvas keeps its picture. A fault's text is the
+  runtime's line on the console. A call that may change what is shown
+  wakes the loop for one frame (a lifecycle call, a presentation report, a
+  video option), and a resumed product goes on from there.
 - **A loop that stops says why.** A frame that throws stops the loop with
   the reason on the console and, on a product's page, in place of the
   game. `Scene.draw` throws once the device is lost.

@@ -62,6 +62,37 @@ where
         .map_err(|_| runtime_poisoned())?
 }
 
+/// Drains one host-mailbox snapshot through the runtime input owner with no
+/// realtime advance: what a host's loop does for a paused runtime, which
+/// admits no step while the claims its UI makes still reach the product. The
+/// receipts publish as they do ahead of an advance, and admission errors come
+/// back as recoverable observations.
+pub fn deliver_input_and_publish<R, F, I, P, B, E>(
+    owner: &ProductHostOperationOwner<R>,
+    drain: F,
+    mut publish_input: I,
+    mut publish: P,
+    begin: B,
+    finish: E,
+) -> Result<Vec<ProductHostRuntimeError>, ProductHostRuntimeError>
+where
+    R: ProductHostRuntime,
+    F: FnOnce() -> (Vec<ProductHostQueuedInput>, bool),
+    I: FnMut(ProductHostRuntimeReceipt<ProductHostInputResult>),
+    P: FnMut(ProductHostRuntimeReceipt<ProductHostOperationResult>),
+    B: FnOnce(),
+    E: FnOnce(),
+{
+    owner
+        .session()
+        .with_locked_timed(
+            begin,
+            |runtime| deliver_queued_input(runtime, drain(), &mut publish_input, &mut publish),
+            finish,
+        )
+        .map_err(|_| runtime_poisoned())
+}
+
 /// Hands one host-mailbox snapshot to the runtime input owner in arrival
 /// order, inside the caller's runtime owner scope. A realtime advance does this
 /// first, and so does a debug command: held playtest time advances only through

@@ -3,6 +3,10 @@
 // and the link that carries its renderer messages to the renderer module.
 // Both modules run in the one worker, so every call here is synchronous.
 
+/// `observe`'s answer for a product that is no longer observed: it faulted
+/// or was shut down, and nothing changes until the page calls it.
+export const STANDS = 2;
+
 /// The driver of a started .NET runtime (`dotnet.create()`).
 export function driver(runtime) {
     const module = runtime.Module;
@@ -37,6 +41,10 @@ export function driver(runtime) {
         /// system (`mountSaves` in `saves.mjs`), which the browser may not
         /// let it write (`lasting`); before `rendererOptions`.
         persistence: (root, lasting) => passing(encoder.encode(root), (at, length) => module._rusty_web_persistence(at, length, lasting ? 1 : 0)),
+        /// One observation of the page's clock. What it does is the
+        /// product module's to say, from the runtime's state: it advances a
+        /// running product, hands a paused one what its UI sent, and
+        /// answers `STANDS` for one it leaves alone.
         observe: (ms) => module._rusty_web_observe(ms),
         lifecycle: (operation) => module._rusty_web_lifecycle(operation),
         /// How the page presents the product (`ProductHostPresentationReport`).
@@ -177,12 +185,20 @@ export function linkSound(host, port, renderer) {
 /// the page keeps the frame and the outputs it has, and the next frame
 /// drawn brings every step since at once.
 ///
+/// A product that stands (`STANDS`: it faulted or was shut down) is drawn
+/// and handed over once more, and then the loop rests: no animation frame
+/// is asked for, and the page keeps the picture and the outputs it has. A
+/// call that may change what is shown wakes it for a frame (`take`, `wake`),
+/// and it goes on from there if the product is observed again (a resume).
+/// The page's clock runs through the rest, as through a pause: what a
+/// product owes of it is the runtime's to say, and a resumed one owes none.
+///
 /// A frame that throws (a lost device makes `Scene.draw` throw) ends the
 /// loop: the reason goes to the console and to `failed`. Returns `stop`,
-/// and `take`: the driver's take for a caller outside the loop (a
+/// `wake`, and `take`: the driver's take for a caller outside the loop (a
 /// lifecycle call), whose outputs go with the next frame like the loop's.
 export function run(host, scene, renderer, shown, failed) {
-    let [first, drawing, opening, stopped] = [undefined, false, true, false];
+    let [first, drawing, opening, stopped, resting] = [undefined, false, true, false, false];
     // What was taken since the last frame handed over, oldest first.
     const waiting = [];
     const take = () => {
@@ -199,6 +215,8 @@ export function run(host, scene, renderer, shown, failed) {
     };
     const frame = (now) => {
         if (stopped) return;
+        // The product stands, and this frame handed the page what it left.
+        let [stands, handed] = [false, false];
         try {
             // The first frame is being finished or shown: the product
             // stands.
@@ -206,7 +224,7 @@ export function run(host, scene, renderer, shown, failed) {
                 renderer.report();
                 if (!opening) {
                     first ??= now;
-                    host.observe(now - first);
+                    stands = host.observe(now - first) === STANDS;
                 }
                 take();
                 renderer.deliver();
@@ -215,7 +233,10 @@ export function run(host, scene, renderer, shown, failed) {
                 const drawn = JSON.parse(scene.draw());
                 if (drawn.skipped === undefined) {
                     drawing = true;
-                    if (!opening) shown(waiting.splice(0), drawn);
+                    if (!opening) {
+                        shown(waiting.splice(0), drawn);
+                        handed = true;
+                    }
                     scene.finished().then(async () => {
                         if (opening && !stopped) await shown(waiting.splice(0), drawn);
                         [drawing, opening] = [false, false];
@@ -225,11 +246,22 @@ export function run(host, scene, renderer, shown, failed) {
         } catch (error) {
             return fail(error);
         }
+        if (stands && handed) resting = true;
+        else requestAnimationFrame(frame);
+    };
+    const wake = () => {
+        if (!resting || stopped) return;
+        resting = false;
         requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
     return {
-        take,
+        take() {
+            const taken = take();
+            wake();
+            return taken;
+        },
+        wake,
         stop() {
             stopped = true;
         },

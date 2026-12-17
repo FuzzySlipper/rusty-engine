@@ -203,12 +203,23 @@ pub unsafe extern "C" fn rusty_web_input(json: *const u8, json_len: usize) -> i3
 }
 
 /// One observation of the page's clock, in milliseconds since it started.
+/// Answers 2 where the others answer 1 when the product is no longer
+/// observed (it faulted or was shut down): nothing changes until the page
+/// calls again.
 #[no_mangle]
 pub extern "C" fn rusty_web_observe(host_ms: f64) -> i32 {
-    with_host(|host| {
-        host.observe((host_ms * 1_000_000.0).round() as u64)
-            .map_err(|error| format!("{}: {}", error.code(), error.diagnostic()))
-    })
+    let mut observed = true;
+    let answered = with_host(|host| {
+        observed = host
+            .observe((host_ms * 1_000_000.0).round() as u64)
+            .map_err(|error| format!("{}: {}", error.code(), error.diagnostic()))?;
+        Ok(())
+    });
+    if answered == 1 && !observed {
+        2
+    } else {
+        answered
+    }
 }
 
 /// How the page presents the product: the JSON body the desktop host's

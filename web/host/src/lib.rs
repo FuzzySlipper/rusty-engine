@@ -2,10 +2,12 @@
 //!
 //! A page supplies three things: the product's bound table, the host clock
 //! and its input. This driver hands them to the call library the desktop host
-//! runs (`csharp-product-core`), through the scheduler step the desktop host
-//! loop calls (`product_host::advance_realtime_with_input_and_publish`), and
-//! gives back what those calls publish. It decides nothing about when a
-//! product updates, settles, rebaselines or publishes.
+//! runs (`csharp-product-core`), through the scheduler steps the desktop host
+//! loop calls for the runtime's schedule state
+//! (`product_host::advance_realtime_with_input_and_publish` while it runs,
+//! `deliver_input_and_publish` while it is paused), and gives back what those
+//! calls publish. It decides nothing about when a product updates, settles,
+//! rebaselines or publishes.
 //!
 //! The product's renderer output is the renderer module beside this one
 //! (`renderer`), when the page has attached it; without one its renderer
@@ -23,10 +25,11 @@ use csharp_product_core::{
     LoadedProductHost, NativeProductBindV1,
 };
 use product_host::{
-    advance_realtime_with_input_and_publish, CanonicalU64, ProductHostInputBatch,
-    ProductHostInputResult, ProductHostLifecycleOperation, ProductHostOperationOwner,
-    ProductHostOperationResult, ProductHostPresentation, ProductHostPresentationReport,
-    ProductHostQueuedInput, ProductHostRuntimeError, ProductHostRuntimeReceipt, ProductHostUiFiles,
+    advance_realtime_with_input_and_publish, deliver_input_and_publish, CanonicalU64,
+    ProductHostInputBatch, ProductHostInputResult, ProductHostLifecycleOperation,
+    ProductHostOperationOwner, ProductHostOperationResult, ProductHostPresentation,
+    ProductHostPresentationReport, ProductHostQueuedInput, ProductHostRuntimeError,
+    ProductHostRuntimeReceipt, ProductHostRuntimeScheduleState, ProductHostUiFiles,
     RuntimePublication,
 };
 use render_model::RendererSettingsOverrides;
@@ -213,22 +216,57 @@ impl WebHost {
         self.mailbox.push(ProductHostQueuedInput::Page(batch));
     }
 
-    /// One observation of the host clock: the queued input is delivered and
-    /// realtime advances to `host_ns`, as the desktop host's loop does it.
-    pub fn observe(&mut self, host_ns: u64) -> Result<(), ProductHostRuntimeError> {
-        let mailbox = std::mem::take(&mut self.mailbox);
+    /// One observation of the host clock, as the desktop host's loop takes
+    /// one (`scheduler_loop`): what is done follows the runtime's schedule
+    /// state. A running product is handed its queued input and realtime
+    /// advances to `host_ns`. A paused one admits no step, and the input its
+    /// UI queued reaches it now. Any other is left alone, its input waiting.
+    ///
+    /// Answers whether the product goes on being observed: a faulted or shut
+    /// down one changes nothing more until the page calls it (a resume, say).
+    pub fn observe(&mut self, host_ns: u64) -> Result<bool, ProductHostRuntimeError> {
+        let state = self.owner.realtime_schedule_state()?;
         let receipts = std::cell::RefCell::new(&mut self.receipts);
-        let (refused, _attribution) = advance_realtime_with_input_and_publish(
-            &self.owner,
-            || (mailbox, false),
-            CanonicalU64::new(host_ns),
-            |receipt| receipts.borrow_mut().push(Receipt::input(receipt)),
-            |receipt| receipts.borrow_mut().push(Receipt::operation(receipt)),
-            || {},
-            || {},
-        )?;
-        self.refused.extend(refused);
-        Ok(())
+        let publish_input = |receipt| receipts.borrow_mut().push(Receipt::input(receipt));
+        let publish = |receipt| receipts.borrow_mut().push(Receipt::operation(receipt));
+        let waiting = !self.mailbox.is_empty();
+        let mailbox = &mut self.mailbox;
+        let drain = || (std::mem::take(mailbox), false);
+        match state {
+            ProductHostRuntimeScheduleState::Running => {
+                let (refused, _attribution) = advance_realtime_with_input_and_publish(
+                    &self.owner,
+                    drain,
+                    CanonicalU64::new(host_ns),
+                    publish_input,
+                    publish,
+                    || {},
+                    || {},
+                )?;
+                self.refused.extend(refused);
+            }
+            ProductHostRuntimeScheduleState::Paused if waiting => {
+                let refused = deliver_input_and_publish(
+                    &self.owner,
+                    drain,
+                    publish_input,
+                    publish,
+                    || {},
+                    || {},
+                )?;
+                self.refused.extend(refused);
+            }
+            ProductHostRuntimeScheduleState::Unsupported
+            | ProductHostRuntimeScheduleState::Created
+            | ProductHostRuntimeScheduleState::Held
+            | ProductHostRuntimeScheduleState::Paused
+            | ProductHostRuntimeScheduleState::Faulted
+            | ProductHostRuntimeScheduleState::Shutdown => {}
+        }
+        Ok(!matches!(
+            state,
+            ProductHostRuntimeScheduleState::Faulted | ProductHostRuntimeScheduleState::Shutdown
+        ))
     }
 
     pub fn lifecycle(
