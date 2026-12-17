@@ -28,6 +28,7 @@ function handle() {
         flush: () => {
             file.flushed = bytes.slice();
         },
+        image: () => bytes.slice(),
         become: (image) => {
             bytes = image.slice();
         },
@@ -106,27 +107,57 @@ test('a log of mostly dead records is rewritten, and a stop on the way loses not
     assert.deepEqual(standing(logs), { still: 'here', slot: 'again 99' });
 });
 
-test('a rewrite whose last flush fails leaves the page and the next one on the same log', () => {
-    const logs = [handle(), handle()];
-    const log = open(logs, 100);
-    const { flush } = logs[1];
-    let flushes = 0;
-    logs[1].flush = () => {
-        flushes += 1;
-        if (flushes === 2) throw new Error('the disk failed');
-        flush();
-    };
+// Every call a rewrite makes on either log, failing in turn, before it takes
+// effect and after: whatever a later put says was saved, the next page reads.
+test('a rewrite that fails anywhere hides no later save from the next page', () => {
     const warn = console.warn;
     console.warn = () => {};
-    while (flushes < 2) log.put('slot', body('x'.repeat(40)), true);
+    const calls = ['truncate', 'write', 'flush', 'read'];
+    let failed = 0;
+    for (const which of [0, 1]) {
+        for (const call of calls) {
+            for (const after of [false, true]) {
+                for (let nth = 0; nth < 12; nth += 1) {
+                    for (const times of [1, 4]) {
+                        const logs = [handle(), handle()];
+                        const log = open(logs, 100);
+                        log.put('slot', body('x'.repeat(40)), true);
+                        log.put('slot', body('x'.repeat(40)), true);
+                        const real = logs[which][call];
+                        let count = 0;
+                        logs[which][call] = (...given) => {
+                            const fails = count >= nth && count < nth + times;
+                            count += 1;
+                            if (fails && !after) throw new Error('the disk failed');
+                            const result = real(...given);
+                            if (fails) throw new Error('the disk failed');
+                            return result;
+                        };
+                        for (const next of ['y'.repeat(40), 'z'.repeat(200), 'w'.repeat(50), 'v'.repeat(50), 'u'.repeat(300)]) {
+                            try {
+                                log.put('slot', body(next), true);
+                                log.flush();
+                            } catch {
+                                failed += 1;
+                                continue;
+                            }
+                            // The page closes, or the machine stops.
+                            for (const images of [logs.map((each) => each.image()), logs.map((each) => each.flushed)]) {
+                                const fresh = images.map((image) => {
+                                    const each = handle();
+                                    each.become(image);
+                                    return each;
+                                });
+                                assert.deepEqual(standing(fresh), { slot: next }, `${call} ${nth} of log ${which}, ${times} times, after ${after}`);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     console.warn = warn;
-    assert.deepEqual(standing(logs), { slot: 'x'.repeat(40) });
-    log.put('slot', body('y'.repeat(200)), true);
-    log.flush();
-    assert.deepEqual(standing(logs), { slot: 'y'.repeat(200) });
-    // The machine stops with only what was flushed.
-    for (const each of logs) each.become(each.flushed);
-    assert.deepEqual(standing(logs), { slot: 'y'.repeat(200) });
+    assert.ok(failed > 0);
 });
 
 test('storage that cannot be read starts the page without saves and is left as it is', async () => {

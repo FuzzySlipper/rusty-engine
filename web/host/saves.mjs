@@ -44,6 +44,8 @@ export class SaveLog {
     #records = new Map();
     // What those records come to.
     #standing = 0;
+    // The other log may have the greater generation, though it is not in use.
+    #contested = false;
 
     /// `logs` are two `FileSystemSyncAccessHandle`s, or what stands in for
     /// them where the browser gives none (`refusing`).
@@ -97,6 +99,7 @@ export class SaveLog {
     }
 
     #append(kind, path, body, synced) {
+        this.#settle();
         const log = this.#log;
         // What an append that failed left past the end is not a record.
         if (log.getSize() > this.#end) log.truncate(this.#end);
@@ -121,9 +124,21 @@ export class SaveLog {
         else this.#records.delete(path);
     }
 
+    // A rewrite that failed in its last write may have left a log that the
+    // next page would read in place of this one. It has every save so far;
+    // no other is taken until it is gone.
+    #settle() {
+        if (!this.#contested) return;
+        const other = this.#logs[1 - this.#current];
+        other.truncate(0);
+        other.flush();
+        this.#contested = false;
+    }
+
     // Copies what stands to the other file once most of the log is dead.
-    // The new generation is written last, so a stop on the way leaves the
-    // old log standing; so does a failure, and the next append tries again.
+    // The new generation is written last and makes the copy the log, so a
+    // stop or a failure on the way leaves the old log standing, and the next
+    // append tries again.
     #rewrite() {
         if (this.#end - this.#standing <= Math.max(this.#standing, this.#deadBytes)) return;
         const from = this.#log;
@@ -144,15 +159,14 @@ export class SaveLog {
             to.flush();
             const generation = new Uint8Array(START);
             new DataView(generation.buffer).setFloat64(0, this.#generation + 1, true);
+            this.#contested = true;
             write(to, generation, 0);
         } catch (error) {
             console.warn(`the saves' log was not rewritten: ${error}`);
+            return;
         }
-        // The next page reads the log with the greater generation, so that
-        // is the one to go on with, whatever failed.
-        const generation = generationOf(to);
-        if (generation <= this.#generation) return;
-        [this.#current, this.#generation, this.#end, this.#records] = [1 - this.#current, generation, at, records];
+        [this.#current, this.#generation, this.#end, this.#records] = [1 - this.#current, this.#generation + 1, at, records];
+        this.#contested = false;
         try {
             // Until the generation is in storage the old log may be needed.
             to.flush();
