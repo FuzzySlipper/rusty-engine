@@ -125,10 +125,12 @@ export function link(host, scene) {
 /// The loop opens with the product as attaching left it. It draws that
 /// first frame and then waits for the renderer to say the GPU has finished
 /// it (`Scene.finished`), which is where the browser compiles the frame's
-/// pipelines: seconds on a first visit. Nothing is observed during that
-/// wait. The page's clock starts when the frame is shown, so no gameplay
-/// time passes unseen, and `shown` is first called then, with everything
-/// taken so far (the page's baseline) and that frame.
+/// pipelines: seconds on a first visit. `shown` is first called then, with
+/// everything taken so far (the page's baseline) and that frame, and may
+/// answer a promise: a page that covers the frame until its UI is ready
+/// resolves it when its player sees the frame. Nothing is observed and
+/// nothing more is drawn until then. The page's clock starts there, so no
+/// gameplay time passes unseen.
 ///
 /// After that `shown` is called once for each frame drawn, in the task
 /// that drew it, with everything taken since the frame before, oldest
@@ -167,7 +169,8 @@ export function run(host, scene, renderer, shown, failed) {
     const frame = (now) => {
         if (stopped) return;
         try {
-            // The first frame is being finished: the product stands.
+            // The first frame is being finished or shown: the product
+            // stands.
             if (!(opening && drawing)) {
                 renderer.report();
                 if (!opening) {
@@ -182,11 +185,9 @@ export function run(host, scene, renderer, shown, failed) {
                 if (drawn.skipped === undefined) {
                     drawing = true;
                     if (!opening) shown(waiting.splice(0), drawn);
-                    scene.finished().then(() => {
-                        drawing = false;
-                        if (!opening || stopped) return;
-                        opening = false;
-                        shown(waiting.splice(0), drawn);
+                    scene.finished().then(async () => {
+                        if (opening && !stopped) await shown(waiting.splice(0), drawn);
+                        [drawing, opening] = [false, false];
                     }).catch(fail);
                 }
             }

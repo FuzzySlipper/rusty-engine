@@ -82,6 +82,8 @@ export function gameWorker(worker, surface) {
         },
         /// The page's presentation report, once there is a product to take it.
         reportPresentation: (report) => (connected ? call({ presentation: report }) : Promise.resolve(false)),
+        /// Says the player sees the first frame: the worker's clock starts.
+        shown: () => worker.postMessage({ shown: true }),
         /// Opens the saves of the product with this ID; before the page connects.
         openSaves: (product) => call({ saves: product }),
         /// The video options catalogue, after `change` (a panel's request

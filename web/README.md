@@ -107,10 +107,12 @@ renderer its messages and draws. Three rules keep a page honest:
   fraction of a second for a title screen, tens of seconds for a large
   world on a first visit.
   The loop draws the product as attaching left it and waits for the
-  renderer to say the GPU has finished that frame (`Scene.finished`). It
-  observes nothing meanwhile. The page's clock starts when the frame is
-  shown, and the page is handed its baseline then; until then the product
-  page says it is loading (`page/index.html`).
+  renderer to say the GPU has finished that frame (`Scene.finished`). The
+  page is handed its baseline then, which connects it. The product page
+  says it is loading until its UI has that answer (`page/index.html`), and
+  tells the worker once the browser has painted the page without the cover
+  (`page/main.mjs`). The loop observes nothing and draws nothing more
+  until then: the page's clock starts when the player sees the frame.
 - **After that, a page is handed a step's outputs with the frame that drew
   the step.** In the task that draws a frame, the loop hands over
   everything taken since the frame before, oldest first; the browser takes
@@ -169,7 +171,8 @@ code as on a desktop page. The adapter carries and decides nothing:
   connecting, or a video options panel the UI mounts before the page
   connects. Connecting then creates the product and attaches the page. The
   page's baseline goes out when the first frame is shown; the page says
-  "Loading" until then.
+  "Loading" until then, and the product stands until the page says the
+  cover is off (`shown`).
 - **Outputs.** With each frame drawn the worker posts, as one batch, what
   `page` held for every observation since the frame before (`run`, above).
   An input's typed result and a changed readout arrive among them, as on the

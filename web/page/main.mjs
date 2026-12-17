@@ -16,6 +16,7 @@ async function start(root) {
     // the browser may clear the saves when the disk runs low.
     navigator.storage?.persist().catch(() => {});
     await game.openSaves(bootstrap.product.id);
+    uncovering(game);
     await serveUiRequests(game);
     const { mountProductUi } = await import(new URL(bootstrap.ui.entry, document.baseURI).href);
     if (typeof mountProductUi !== 'function') throw new Error('Product UI entry must export mountProductUi(root, context)');
@@ -64,6 +65,19 @@ async function serveUiRequests(game) {
     // past its cache asks.
     active.postMessage('claim');
     await controlled;
+}
+
+// The page covers the world until the browser host has the product
+// (`index.html`). The worker holds the product at its first frame until
+// the browser has painted the page without that cover: the frame after the
+// one that first draws it so.
+function uncovering(game) {
+    const state = new MutationObserver(() => {
+        if ((document.body.dataset.rustyProductHostState ?? 'starting') === 'starting') return;
+        state.disconnect();
+        requestAnimationFrame(() => requestAnimationFrame(game.shown));
+    });
+    state.observe(document.body, { attributes: true, attributeFilter: ['data-rusty-product-host-state'] });
 }
 
 // Says in place of the game why there is none: a start that failed, or a

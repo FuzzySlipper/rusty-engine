@@ -51,17 +51,24 @@ function outputs(taken) {
 // of all is the page's baseline, the product as attaching found it, and
 // goes ahead of the rest as its own batch, when the first frame is shown.
 let baseline = true;
-// Resolved when the first frame is shown.
+// Resolved when the first frame is shown, which answers the page's connect.
 let opened;
 const open = new Promise((resolve) => { opened = resolve; });
+// Resolved when the page says its player sees that frame (`shown`): the
+// page covers the frame until its UI has the connect's answer.
+let seen;
+const uncovered = new Promise((resolve) => { seen = resolve; });
 function publish(taken) {
-    if (baseline) {
+    const first = baseline;
+    if (first) {
         postMessage({ outputs: outputs(taken.shift()), baseline: true });
         opened();
     }
     baseline = false;
     const page = taken.flatMap(outputs);
     if (page.length) postMessage({ outputs: page, baseline: false });
+    // The frame loop holds the product still until then.
+    return first ? uncovered : undefined;
 }
 
 // Puts the product's saves in place, with the player's video options among
@@ -144,6 +151,7 @@ function call(data) {
 
 let calls = Promise.resolve();
 self.onmessage = ({ data }) => {
+    if (data.shown) return seen();
     const answer = (result) => postMessage({ answer: data.call, result }, result?.bytes ? [result.bytes.buffer] : []);
     calls = calls.then(() => call(data)).then(
         // A page is connected when its first frame is shown. Its other

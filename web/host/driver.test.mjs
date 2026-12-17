@@ -11,8 +11,10 @@ import { run } from './driver.mjs';
 // names the step it was taken at; `draws` holds what the GPU has yet to
 // finish, oldest first. `shown` keeps, for each frame handed to the page,
 // the steps of the takes that came with it and the step the frame drew;
-// `observed` keeps what the product was told of the clock.
-function loop({ skip = () => false } = {}) {
+// `observed` keeps what the product was told of the clock. With `covered`
+// the page answers its first frame with a promise, as one that covers the
+// frame until its UI is ready, and `uncover` resolves it.
+function loop({ skip = () => false, covered = false } = {}) {
     const frames = [];
     globalThis.requestAnimationFrame = (frame) => frames.push(frame);
     const [shown, draws, failures, observed] = [[], [], [], []];
@@ -23,9 +25,18 @@ function loop({ skip = () => false } = {}) {
         finished: () => new Promise((finish, fail) => draws.push({ finish, fail })),
     };
     const renderer = { report() {}, deliver() {} };
-    const running = run(host, scene, renderer, (taken, frame) => shown.push([taken.map((take) => take.step), frame.step]), (failure) => failures.push(failure));
+    let uncover;
+    const uncovered = covered ? new Promise((resolve) => { uncover = resolve; }) : undefined;
+    const running = run(host, scene, renderer, (taken, frame) => {
+        shown.push([taken.map((take) => take.step), frame.step]);
+        return shown.length === 1 ? uncovered : undefined;
+    }, (failure) => failures.push(failure));
     const page = {
         running, shown, draws, failures, observed,
+        async uncover() {
+            uncover();
+            await page.settle();
+        },
         frame: () => frames.shift()((now += 10)),
         // Lets the promise callbacks of a finished frame run.
         settle: () => new Promise((resolve) => setImmediate(resolve)),
@@ -57,6 +68,21 @@ test('the product stands until its first frame is shown, and the clock starts th
     page.frame();
     page.frame();
     assert.deepEqual(page.observed, [0, 10], 'the clock runs from the next frame');
+});
+
+test('the product stands while the page still covers its first frame', async () => {
+    const page = loop({ covered: true });
+    page.frame();
+    await page.finish();
+    assert.deepEqual(page.shown, [[[0], 0]], 'the page has the frame and its baseline');
+    page.frame();
+    page.frame();
+    assert.deepEqual([page.observed, page.draws.length, page.shown.length], [[], 0, 1], 'nothing is observed, drawn or handed over under the cover');
+    await page.uncover();
+    page.frame();
+    page.frame();
+    assert.deepEqual(page.observed, [0, 10], 'the clock starts with the first frame after the page uncovered it');
+    assert.deepEqual(page.shown[1], [[1], 1], 'and that frame is handed over as any other');
 });
 
 test('a first draw that is skipped is tried again, with the product still standing', async () => {
