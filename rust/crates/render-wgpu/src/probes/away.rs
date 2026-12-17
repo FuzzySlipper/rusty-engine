@@ -476,6 +476,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::super::{run_batch, Volume, LIGHT_ROW};
+    use crate::animated::SkinnedPose;
     use crate::tables::CpuGeometry;
 
     use super::*;
@@ -613,6 +614,36 @@ mod tests {
             true
         });
         came(&batch, results.into_iter())
+    }
+
+    /// A character that stands still keeps its tree from batch to batch, and
+    /// one in a new pose gets a new one in its place.
+    #[test]
+    fn a_skinned_mesh_keeps_its_tree_until_its_pose_changes() {
+        let mut batch = room();
+        let pose = |batch: &mut Batch, x: f32| {
+            let wall = wall(batch);
+            let corners = [0, 1, 2, 3].map(|at| wall.cpu.positions[at].to_array());
+            let joint = Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+            wall.pose = Some(Arc::new(SkinnedPose::of_square(corners, joint)));
+        };
+        pose(&mut batch, 0.0);
+        let trees = Mutex::default();
+        let tree_after = |mut batch: Batch| {
+            let range = wall(&mut batch).range();
+            run_batch(batch, &trees, &mut |_| true);
+            let trees = trees.lock().expect("trees");
+            assert_eq!(trees.len(), 3);
+            trees.get(&range).expect("the wall's")
+        };
+        let first = tree_after(batch.clone());
+        let relit = Batch {
+            rows: Vec::new(),
+            ..batch.clone()
+        };
+        assert!(Arc::ptr_eq(&first, &tree_after(relit)));
+        pose(&mut batch, 2.0);
+        assert!(!Arc::ptr_eq(&first, &tree_after(batch)));
     }
 
     /// The worker in the same process, which the test can look into.

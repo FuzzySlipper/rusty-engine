@@ -318,11 +318,6 @@ impl<K: Clone + Eq + Hash + Send> MeshTrees<K> {
         missing.into_iter().collect()
     }
 
-    /// Forget the trees `gone` names.
-    pub fn forget(&mut self, gone: impl Fn(&K) -> bool) {
-        self.0.retain(|key, _| !gone(key));
-    }
-
     pub fn insert(&mut self, key: K, tree: Option<MeshTree>) {
         self.0.insert(key, tree.map(Arc::new));
     }

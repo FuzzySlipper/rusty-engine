@@ -99,6 +99,9 @@ const LIGHT_ROW: usize = 16;
 /// Bricks a batch bakes at a time: enough that its threads seldom wait for
 /// each other, few enough that the first light comes soon.
 const TOGETHER: usize = 8;
+/// Probes baked at a time: a full brick's at the finest spacing. Each keeps
+/// the records of its rays until its brick is done.
+const PROBES_TOGETHER: u32 = 32 * 32 * 32;
 /// How long the render thread goes on taking bricks in a frame.
 const SHARE: Duration = Duration::from_micros(400);
 /// A brick's side in metres: the unit of rebake.
@@ -753,6 +756,17 @@ enum BrickResult {
     },
 }
 
+/// How many of the bricks of these `ranges` bake next: the first, and those
+/// after it that fit beside it.
+fn together(ranges: impl Iterator<Item = [[u32; 2]; 3]>) -> usize {
+    let mut probes = 0;
+    let fitting = ranges.take(TOGETHER).take_while(|range| {
+        probes += range.map(|[lo, hi]| hi + 1 - lo).iter().product::<u32>();
+        probes <= PROBES_TOGETHER
+    });
+    fitting.count().max(1)
+}
+
 /// Run a batch: build the trees of the meshes `trees` does not have, then
 /// bake its bricks a few at a time. `emit` answers whether the batch is
 /// still wanted; once it is not, the batch stops after the bricks it is at.
@@ -773,11 +787,13 @@ fn run_batch(mut batch: Batch, trees: &Trees, emit: &mut dyn FnMut(BrickResult) 
             let tree = trees.get(&source.range())?;
             Some((tree, source.placed))
         }));
-        // The next batch finds another pose.
-        trees.forget(|range| range.pose.is_some());
         scene
     };
-    for bricks in batch.bake.chunks(TOGETHER) {
+    let mut left = &batch.bake[..];
+    while !left.is_empty() {
+        let next = together(left.iter().map(|brick| batch.bricks.ranges[*brick]));
+        let (bricks, after) = left.split_at(next);
+        left = after;
         let baked = batch.bake_bricks(&scene, bricks);
         let baked = bricks.iter().copied().zip(baked).collect();
         let settled = field.settle(&batch.bricks, baked, batch.compact);
@@ -1787,6 +1803,26 @@ mod tests {
             .take_work()
             .expect("new bricks and the kept one");
         assert_eq!(bake.len(), 2 * (2 * 4) + 1);
+    }
+
+    #[test]
+    fn bricks_bake_together_while_their_rays_need_no_more_than_a_dense_one() {
+        let groups = |center: f32, extent: f32, spacing: f32| {
+            let volume = Volume::new(descriptor([center; 3], [extent; 3], spacing));
+            let mut left = &volume.bricks.ranges[..];
+            let mut groups = Vec::new();
+            while !left.is_empty() {
+                let (group, after) = left.split_at(together(left.iter().copied()));
+                let probes: usize = group.iter().map(|range| cells_in(*range).len()).sum();
+                groups.push((group.len(), probes));
+                left = after;
+            }
+            groups
+        };
+        // The densest volume there can be: eight full bricks, one at a time.
+        assert_eq!(groups(16.0, 15.875, 0.5), [(1, 32 * 32 * 32); 8]);
+        assert_eq!(groups(16.0, 15.75, 1.0), [(8, 8 * 16 * 16 * 16)]);
+        assert_eq!(groups(32.0, 31.5, 2.0), [(8, 8 * 8 * 8 * 8); 8]);
     }
 
     #[test]

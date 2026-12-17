@@ -2746,6 +2746,46 @@ pub(crate) struct SkinnedPose {
 }
 
 impl SkinnedPose {
+    /// A square moved whole by one joint, for tests: its corners in the
+    /// order around it.
+    #[cfg(test)]
+    pub fn of_square(corners: [[f32; 3]; 4], joint: Mat4) -> Self {
+        let primitive = glb::GlbPrimitive {
+            positions: corners.to_vec(),
+            normals: vec![[0.0, 1.0, 0.0]; 4],
+            uvs: None,
+            uvs1: None,
+            tangents: None,
+            colors: None,
+            joints: Some(vec![[0; 4]; 4]),
+            weights: Some(vec![[1.0, 0.0, 0.0, 0.0]; 4]),
+            indices: vec![0, 1, 2, 0, 2, 3],
+            material: None,
+            core: None,
+            base: false,
+            morphs: None,
+        };
+        Self {
+            model: std::sync::Arc::new(GlbModel {
+                nodes: Vec::new(),
+                order: Vec::new(),
+                meshes: vec![vec![primitive]],
+                splats: Vec::new(),
+                skins: Vec::new(),
+                clips: Vec::new(),
+                materials: Vec::new(),
+                textures: Vec::new(),
+                morph_targets: Vec::new(),
+                cut_parents: Vec::new(),
+            }),
+            primitive: (0, 0),
+            palette: vec![joint],
+            pieces: Vec::new(),
+            copies: Vec::new(),
+            morph_weights: Vec::new(),
+        }
+    }
+
     /// The primitive's own vertices, then the copies.
     pub fn positions(&self) -> Vec<Vec3> {
         let primitive = &self.model.meshes[self.primitive.0][self.primitive.1];
