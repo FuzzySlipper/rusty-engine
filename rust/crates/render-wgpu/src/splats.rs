@@ -1232,17 +1232,23 @@ impl Splats {
     /// A card asset's atlas: display-referred colour and straight alpha,
     /// kept as it is (`Rgba8Unorm`, one level), sampled linearly and
     /// clamped; and its albedo atlas when it has one, which a lit figure
-    /// draws its colour from. `None` on a device that draws no splats.
+    /// draws its colour from. `None` on a device that draws no splats;
+    /// refused when the device cannot make either image, and the asset's
+    /// cards then draw nothing.
     pub fn card_atlas(
         &self,
         gpu: &Gpu,
         label: &str,
         image: &crate::resources::DecodedImage,
         albedo: Option<&crate::resources::DecodedImage>,
-    ) -> Option<CardAtlas> {
-        let pipelines = self.pipelines.as_ref()?;
-        let view = atlas_view(gpu, label, image);
-        let albedo = albedo.map(|albedo| atlas_view(gpu, &format!("{label} albedo"), albedo));
+    ) -> Result<Option<CardAtlas>, String> {
+        let Some(pipelines) = self.pipelines.as_ref() else {
+            return Ok(None);
+        };
+        let view = atlas_view(gpu, label, image)?;
+        let albedo = albedo
+            .map(|albedo| atlas_view(gpu, &format!("{label} albedo"), albedo))
+            .transpose()?;
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &pipelines.atlas_layout,
@@ -1262,10 +1268,10 @@ impl Splats {
                 },
             ],
         });
-        Some(CardAtlas {
+        Ok(Some(CardAtlas {
             group,
             albedo: albedo.is_some(),
-        })
+        }))
     }
 
     /// At the start of a frame: take the last frame's counts and timing,
@@ -3638,22 +3644,31 @@ impl Tally {
 }
 
 /// An atlas image as the cards sample it: as it is (`Rgba8Unorm`), one
-/// level.
-fn atlas_view(gpu: &Gpu, label: &str, image: &crate::resources::DecodedImage) -> wgpu::TextureView {
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: image.width,
-            height: image.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+/// level. Refused when the device cannot make a texture its size.
+fn atlas_view(
+    gpu: &Gpu,
+    label: &str,
+    image: &crate::resources::DecodedImage,
+) -> Result<wgpu::TextureView, String> {
+    let texture = crate::gpu::allocating(&gpu.device, || {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: image.width,
+                height: image.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    })
+    .map_err(|error| {
+        format!("{label} could not be uploaded and its cards are left out: {error}")
+    })?;
     gpu.queue.write_texture(
         texture.as_image_copy(),
         &image.rgba,
@@ -3664,7 +3679,7 @@ fn atlas_view(gpu: &Gpu, label: &str, image: &crate::resources::DecodedImage) ->
         },
         texture.size(),
     );
-    texture.create_view(&Default::default())
+    Ok(texture.create_view(&Default::default()))
 }
 
 /// The projection's group 2 over a depth pyramid.

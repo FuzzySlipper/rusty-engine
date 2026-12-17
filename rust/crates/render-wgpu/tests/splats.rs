@@ -2081,6 +2081,53 @@ fn cards(
     ]
 }
 
+/// An atlas wider than the device makes a texture is refused with its
+/// asset's definition (#11812): those cards draw nothing, and the cards of
+/// another asset beside them draw.
+#[test]
+fn cards_whose_atlas_the_device_cannot_make_are_left_out_and_reported() {
+    let mut harness = Harness::new(RendererOptions::default());
+    let (_, empty) = harness.render(&front());
+    let width = harness.gpu.max_texture_dimension() + 1;
+    let wide: Vec<u8> = (0..width * 16).flat_map(|_| RED).collect();
+    let card = [Card::facing([0.0; 3], 0.5, [0, 0])];
+    let refused = admit(
+        &mut harness,
+        "cards-wide",
+        cards_glb(&card, 16, (width, 16, &wide), None, [0.0; 3]),
+    );
+    let delta = harness
+        .world
+        .apply(RenderFrameDiff {
+            publication: None,
+            ops: vec![
+                RenderDiff::DefineAnimatedMesh {
+                    asset: refused.clone(),
+                },
+                splat_instance(1, &refused, [-1.0, 0.0, -3.0]),
+            ],
+        })
+        .expect("retained model admits the cards");
+    let issues = harness.renderer.apply(&delta, &harness.resources);
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.detail.contains("card atlas")
+                && issue.detail.contains("could not be uploaded")),
+        "{issues:?}"
+    );
+    let ops = cards(&mut harness, 2, &card, [1.0, 0.0, -3.0]);
+    harness.apply(ops);
+
+    let (_, rgba) = harness.render(&front());
+    let focal = (HEIGHT as f32 / 2.0) / 30f32.to_radians().tan();
+    let beside = |x: f32| ((WIDTH as f32 / 2.0 + focal * x / 3.0) as u32, HEIGHT / 2);
+    // The second asset's card shows its tile's red half, a quarter in.
+    assert_near(at(&rgba, beside(0.75)), [230, 40, 40], 3);
+    assert_eq!(at(&rgba, beside(-1.0)), at(&empty, beside(-1.0)));
+    assert_eq!(harness.gpu.lost(), None);
+}
+
 /// A card's tile is perspective-correct across it: turned 70° away, its
 /// tile's middle, where red meets green, stands at the card's centre, not
 /// at the middle of its corners on the screen (6 pixels nearer the near

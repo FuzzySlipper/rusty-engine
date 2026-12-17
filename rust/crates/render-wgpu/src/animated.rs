@@ -689,12 +689,17 @@ impl Renderer {
                             let albedo = cards
                                 .albedo
                                 .and_then(|albedo| model.textures.get(albedo)?.image.as_ref());
-                            self.splats.card_atlas(
-                                &self.gpu,
-                                &format!("{label} card atlas {}", cards.atlas),
-                                image,
-                                albedo,
-                            )
+                            self.splats
+                                .card_atlas(
+                                    &self.gpu,
+                                    &format!("{label} card atlas {}", cards.atlas),
+                                    image,
+                                    albedo,
+                                )
+                                .unwrap_or_else(|refusal| {
+                                    repairs.push(refusal);
+                                    None
+                                })
                         })
                         .clone()
                 });
