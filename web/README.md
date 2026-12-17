@@ -44,7 +44,11 @@ The module exports the driver's C functions (`host/src/exports.rs`,
 `host/src/renderer.rs`); `host/driver.mjs` wraps them for a worker. The
 product's C# `Main` copies the staged Product into the module's file system
 and calls `rusty_web_product` with the generated `ProductExports.BindV1`,
-which reads the manifest and creates nothing. The page's worker then calls:
+which reads the manifest and creates nothing. The manifest is read by the
+desktop host's reader, `csharp_product_core::manifest`: the content root,
+the fixed step, the input's intents, physical mappings and cursor mode, and
+the renderer block mean here what they mean there. The page's worker then
+calls:
 
 | Export | Does |
 | --- | --- |
@@ -310,13 +314,6 @@ host are not in the browser build:
   options and the inspection views live in `csharp-product-runtime`. The
   browser's only output is the renderer module, and the driver exports no
   debug command or video options route.
-- **The Product manifest reader.** `rusty-product-host` maps `product.json`
-  to a runtime configuration in its binary. The driver reads the fields it
-  needs itself (content root, fixed step, intents, cursor mode) and ignores
-  physical input mappings: a key or button a product maps to an intent
-  arrives as a fact and no intent, while a UI's direct commands work. The
-  `renderer` block is the exception: both hosts read it with
-  `csharp_product_core::manifest`.
 - **The host loop and its routes.** The HTTP host, its mailbox, event stream,
   telemetry and live-debug routes are `product-host`'s desktop loop. A page's
   worker calls the driver's exports instead.

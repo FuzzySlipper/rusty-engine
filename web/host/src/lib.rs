@@ -15,11 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use csharp_product_core::manifest::{
-    ManifestRenderer, ProductRendererSettings, PRODUCT_MANIFEST_NAME,
+    ProductRendererSettings, ProductRuntimeSettings, RuntimeManifest, PRODUCT_MANIFEST_NAME,
 };
 use csharp_product_core::{
-    product_from_bind, CsharpProductContent, CsharpProductRuntime, CsharpProductRuntimeConfig,
-    LoadedProductApi, LoadedProductHost, NativeInputCursorMode, NativeProductBindV1,
+    product_from_bind, CsharpProductContent, CsharpProductRuntime, LoadedProductApi,
+    LoadedProductHost, NativeProductBindV1,
 };
 use product_host::{
     advance_realtime_with_input_and_publish, CanonicalU64, ProductHostInputBatch,
@@ -28,8 +28,7 @@ use product_host::{
     ProductHostQueuedInput, ProductHostRuntimeError, ProductHostRuntimeReceipt, ProductHostUiFiles,
     RuntimePublication,
 };
-use runtime_input::{DirectInputIntentDescriptor, IntentValueKind};
-use runtime_lifecycle::{RuntimeInstanceId, RuntimeLifecycleConfig};
+use runtime_lifecycle::RuntimeInstanceId;
 
 mod exports;
 mod renderer;
@@ -84,53 +83,12 @@ pub struct WebHost {
     refused: Vec<ProductHostRuntimeError>,
 }
 
-/// What the driver reads of a staged Product's `product.json`.
-#[derive(serde::Deserialize)]
-struct Manifest {
-    content: ManifestContent,
-    lifecycle: ManifestLifecycle,
-    #[serde(default)]
-    input: ManifestInput,
-    #[serde(default)]
-    renderer: ManifestRenderer,
-}
-
-#[derive(serde::Deserialize)]
-struct ManifestContent {
-    root: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManifestLifecycle {
-    fixed_step: ManifestFixedStep,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManifestFixedStep {
-    hz: u32,
-    max_catch_up_steps: u32,
-}
-
-#[derive(serde::Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct ManifestInput {
-    cursor_mode: Option<String>,
-    #[serde(default)]
-    intents: Vec<ManifestIntent>,
-}
-
-#[derive(serde::Deserialize)]
-struct ManifestIntent {
-    id: String,
-    value: String,
-}
-
-/// A staged Product as its manifest describes it, before it is created.
+/// A staged Product as its manifest describes it, before it is created:
+/// the manifest as `csharp_product_core::manifest` reads it for every host.
 pub struct StagedProduct {
-    root: PathBuf,
-    manifest: Manifest,
+    /// The content root's directory.
+    content: PathBuf,
+    runtime: ProductRuntimeSettings,
     renderer: ProductRendererSettings,
 }
 
@@ -138,16 +96,13 @@ impl StagedProduct {
     /// Reads the manifest of the product staged at `root` (the directory
     /// `product.json` is in).
     pub fn read(root: &Path) -> Result<Self, String> {
-        let manifest = std::fs::read(root.join(PRODUCT_MANIFEST_NAME))
-            .map_err(|error| format!("{}: {error}", root.join(PRODUCT_MANIFEST_NAME).display()))?;
-        let mut manifest: Manifest =
-            serde_json::from_slice(&manifest).map_err(|error| format!("product.json: {error}"))?;
-        let renderer =
-            ProductRendererSettings::from_manifest(std::mem::take(&mut manifest.renderer))?;
+        let path = root.join(PRODUCT_MANIFEST_NAME);
+        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let manifest = RuntimeManifest::parse(&bytes)?;
         Ok(Self {
-            root: root.to_owned(),
-            manifest,
-            renderer,
+            content: root.join(&manifest.content.root),
+            runtime: ProductRuntimeSettings::from_manifest(&manifest.lifecycle, &manifest.input)?,
+            renderer: ProductRendererSettings::from_manifest(manifest.renderer)?,
         })
     }
 
@@ -193,26 +148,9 @@ impl WebHost {
         product: &StagedProduct,
         bind: impl FnOnce() -> Result<LoadedProductApi, csharp_product_core::CsharpProductRuntimeError>,
     ) -> Result<Self, String> {
-        let StagedProduct { root, manifest, .. } = product;
-        let lifecycle = RuntimeLifecycleConfig::new(
-            manifest.lifecycle.fixed_step.hz,
-            manifest.lifecycle.fixed_step.max_catch_up_steps,
-        )
-        .map_err(|error| format!("product.json lifecycle.fixedStep: {error}"))?;
-        let intents = manifest
-            .input
-            .intents
-            .iter()
-            .map(direct_intent)
-            .collect::<Result<Vec<_>, _>>()?;
-        let cursor_mode = match manifest.input.cursor_mode.as_deref() {
-            Some("unlocked") => NativeInputCursorMode::Unlocked,
-            _ => NativeInputCursorMode::PointerLock,
-        };
-        let config = CsharpProductRuntimeConfig::new(RuntimeInstanceId::new(1), lifecycle, intents)
-            .with_input_cursor_mode(cursor_mode);
-        let content = CsharpProductContent::admit(root.join(&manifest.content.root))
-            .map_err(|error| error.to_string())?;
+        let config = product.runtime.config(RuntimeInstanceId::new(1));
+        let content =
+            CsharpProductContent::admit(&product.content).map_err(|error| error.to_string())?;
         let runtime = CsharpProductRuntime::load_admitted_with(content, config, bind)
             .map_err(|error| error.to_string())?;
         let presentation = runtime.presentation();
@@ -290,18 +228,4 @@ impl WebHost {
     pub fn take_refused(&mut self) -> Vec<ProductHostRuntimeError> {
         std::mem::take(&mut self.refused)
     }
-}
-
-fn direct_intent(intent: &ManifestIntent) -> Result<DirectInputIntentDescriptor, String> {
-    if let Some(contract) = intent.value.strip_prefix("payload:") {
-        return Ok(DirectInputIntentDescriptor::product_payload(
-            &intent.id, contract,
-        ));
-    }
-    let kind = match intent.value.as_str() {
-        "digital" => IntentValueKind::Digital,
-        "axis" => IntentValueKind::Axis,
-        other => return Err(format!("product.json input intent {}: {other}", intent.id)),
-    };
-    DirectInputIntentDescriptor::new(&intent.id, kind).map_err(|error| error.to_string())
 }

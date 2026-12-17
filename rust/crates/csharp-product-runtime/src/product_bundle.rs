@@ -13,12 +13,12 @@ use std::{
 
 pub(super) use csharp_product_runtime::manifest::PRODUCT_MANIFEST_NAME;
 use csharp_product_runtime::manifest::{
-    field_error, ManifestPresentationAspect, ManifestRenderer, ProductRendererSettings,
+    field_error, ManifestPresentationAspect, ProductInputCursorMode, ProductRendererSettings,
+    ProductRuntimeSettings, RuntimeManifest,
 };
 use csharp_product_runtime::ProductSource;
 use product_container::{is_relative_path, join};
 
-use csharp_engine_abi::NativeInputCursorMode;
 use product_host::{
     ProductHostBootstrapInput, ProductHostBootstrapProduct, ProductHostBootstrapRenderer,
     ProductHostBootstrapUi, ProductHostBootstrapUiProjection, ProductHostBrowserBootstrap,
@@ -26,11 +26,9 @@ use product_host::{
     PRODUCT_HOST_BOOTSTRAP_PATH,
 };
 use render_model::RendererSettingsDescriptor;
-use runtime_input::{DirectInputIntentDescriptor, RuntimeInputMapping};
-use runtime_lifecycle::RuntimeLifecycleConfig;
 use serde::Deserialize;
 
-use super::{content_type, parse_direct_intent, parse_physical_mapping, ProductLoader};
+use super::{content_type, ProductLoader};
 
 const PRODUCT_ARTIFACT: &str = "rusty.product.bundle";
 const PRODUCT_UI_PREFIX: &str = "product-ui";
@@ -67,10 +65,9 @@ pub(super) struct ProductBundle {
     presentation_aspect: Option<ProductHostPresentationAspect>,
     /// Where committed audio plays (`audio.output`).
     pub(super) audio_output: csharp_product_runtime::AudioOutputSelection,
-    pub(super) lifecycle: RuntimeLifecycleConfig,
-    pub(super) direct_intents: Vec<DirectInputIntentDescriptor>,
-    pub(super) physical_mappings: Vec<RuntimeInputMapping>,
-    pub(super) input_cursor_mode: ProductInputCursorMode,
+    /// The fixed step and input the runtime is created with (`lifecycle`,
+    /// `input`).
+    pub(super) runtime: ProductRuntimeSettings,
     pub(super) bind_host: Ipv4Addr,
     pub(super) port: u16,
     pub(super) live_debug: bool,
@@ -94,6 +91,13 @@ impl ProductBundle {
             .map_err(|error| field_error("manifest", error))?;
         let manifest: Manifest = serde_json::from_slice(&bytes)
             .map_err(|error| field_error("manifest", format!("invalid JSON: {error}")))?;
+        // The fields every host reads, read as every host reads them.
+        let RuntimeManifest {
+            content,
+            lifecycle,
+            input,
+            renderer,
+        } = RuntimeManifest::parse(&bytes)?;
         if manifest.artifact != PRODUCT_ARTIFACT {
             return Err(field_error(
                 "artifact",
@@ -131,21 +135,21 @@ impl ProductBundle {
 
         let ui_root = product_directory(source, "", &manifest.ui.root, "ui.root")?;
         let ui_entry = product_file(source, &ui_root, &manifest.ui.entry, "ui.entry")?;
-        let content_root = product_directory(source, "", &manifest.content.root, "content.root")?;
+        let content_root = product_directory(source, "", &content.root, "content.root")?;
         for subtree in &manifest.content.ui {
             product_directory(source, &content_root, subtree, "content.ui")?;
         }
-        let render_output = match manifest.renderer.output.as_deref() {
+        let render_output = match renderer.output.as_deref() {
             None | Some("stream") => csharp_product_runtime::RenderOutput::Stream,
             Some("window") => csharp_product_runtime::RenderOutput::Window,
             Some(_) => return Err(field_error("renderer.output", "must be stream or window")),
         };
-        let window_ui = match manifest.renderer.window_ui.as_deref() {
+        let window_ui = match renderer.window_ui.as_deref() {
             None => WindowUi::Servo,
             Some(name) => WindowUi::parse(name)
                 .ok_or_else(|| field_error("renderer.windowUi", "must be chromium or servo"))?,
         };
-        let window_size = match manifest.renderer.window_size.as_deref() {
+        let window_size = match renderer.window_size.as_deref() {
             None => None,
             Some(text) => Some(
                 text.split_once('x')
@@ -159,7 +163,7 @@ impl ProductBundle {
                     })?,
             ),
         };
-        let presentation_aspect = match manifest.renderer.presentation_aspect {
+        let presentation_aspect = match renderer.presentation_aspect {
             None => None,
             Some(ManifestPresentationAspect { minimum, maximum })
                 if minimum.is_finite()
@@ -199,10 +203,9 @@ impl ProductBundle {
                 ))
             }
         };
-        let renderer_settings = ProductRendererSettings::from_manifest(manifest.renderer)?;
+        let renderer_settings = ProductRendererSettings::from_manifest(renderer)?;
 
-        let lifecycle = lifecycle(&manifest.lifecycle)?;
-        let (direct_intents, physical_mappings, input_cursor_mode) = input(&manifest.input)?;
+        let runtime = ProductRuntimeSettings::from_manifest(&lifecycle, &input)?;
         let bind_host = manifest
             .server
             .bind_host
@@ -227,10 +230,7 @@ impl ProductBundle {
             window_size,
             presentation_aspect,
             audio_output,
-            lifecycle,
-            direct_intents,
-            physical_mappings,
-            input_cursor_mode,
+            runtime,
             bind_host,
             port: manifest.server.port,
             live_debug: manifest.server.live_debug,
@@ -330,7 +330,11 @@ impl ProductBundle {
                 entry: format!("{PRODUCT_UI_PREFIX}/{}", self.ui_entry),
             },
             input: ProductHostBootstrapInput {
-                cursor_mode: self.input_cursor_mode.bootstrap(),
+                cursor_mode: match self.runtime.cursor_mode {
+                    ProductInputCursorMode::PointerLock => ProductHostCursorMode::PointerLock,
+                    ProductInputCursorMode::Unlocked => ProductHostCursorMode::Unlocked,
+                    ProductInputCursorMode::Confined => ProductHostCursorMode::Confined,
+                },
             },
             ui_projection: self.ui_projection.as_ref().map(|projection| {
                 ProductHostBootstrapUiProjection {
@@ -353,47 +357,6 @@ impl ProductBundle {
         );
         Ok(entries)
     }
-}
-
-fn lifecycle(value: &ManifestLifecycle) -> Result<RuntimeLifecycleConfig, String> {
-    RuntimeLifecycleConfig::new(value.fixed_step.hz, value.fixed_step.max_catch_up_steps)
-        .map_err(|error| field_error("lifecycle.fixedStep", error.to_string()))
-}
-
-fn input(
-    value: &ManifestInput,
-) -> Result<
-    (
-        Vec<DirectInputIntentDescriptor>,
-        Vec<RuntimeInputMapping>,
-        ProductInputCursorMode,
-    ),
-    String,
-> {
-    let direct_intents = value
-        .intents
-        .iter()
-        .map(|intent| {
-            parse_direct_intent(&format!("{}={}", intent.id, intent.value))
-                .map_err(|error| field_error("input.intents", error))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let physical_mappings = value
-        .mappings
-        .iter()
-        .map(|mapping| {
-            parse_physical_mapping(&format!(
-                "{}={}:{}",
-                mapping.id, mapping.intent, mapping.trigger
-            ))
-            .map_err(|error| field_error("input.mappings", error))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((
-        direct_intents,
-        physical_mappings,
-        ProductInputCursorMode::parse(value.cursor_mode.as_deref())?,
-    ))
 }
 
 /// A native artifact under `root`, loaded by path: hostfxr and the dynamic
@@ -522,11 +485,7 @@ struct Manifest {
     content: ManifestContent,
     ui_projection: Option<ManifestUiProjection>,
     #[serde(default)]
-    renderer: ManifestRenderer,
-    #[serde(default)]
     audio: ManifestAudio,
-    lifecycle: ManifestLifecycle,
-    input: ManifestInput,
     #[serde(default)]
     server: ManifestServer,
     /// The project names of the tools a release carries in `tools/`.
@@ -573,7 +532,6 @@ struct ManifestUiProjection {
 }
 #[derive(Debug, Deserialize)]
 struct ManifestContent {
-    root: String,
     /// Content subtrees the product UI may read.
     #[serde(default)]
     ui: Vec<String>,
@@ -582,73 +540,6 @@ struct ManifestContent {
 struct ManifestAudio {
     #[serde(default)]
     output: Option<String>,
-}
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManifestLifecycle {
-    fixed_step: ManifestFixedStep,
-}
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManifestFixedStep {
-    hz: u32,
-    max_catch_up_steps: u32,
-}
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManifestInput {
-    #[serde(default)]
-    cursor_mode: Option<String>,
-    #[serde(default)]
-    intents: Vec<ManifestIntent>,
-    #[serde(default)]
-    mappings: Vec<ManifestMapping>,
-}
-#[derive(Debug, Default, Clone, Copy)]
-pub(super) enum ProductInputCursorMode {
-    #[default]
-    PointerLock,
-    Unlocked,
-    Confined,
-}
-impl ProductInputCursorMode {
-    fn parse(value: Option<&str>) -> Result<Self, String> {
-        match value {
-            None | Some("pointer-lock") => Ok(Self::PointerLock),
-            Some("unlocked") => Ok(Self::Unlocked),
-            Some("confined") => Ok(Self::Confined),
-            Some(_) => Err(field_error(
-                "input.cursorMode",
-                "must be pointer-lock, unlocked or confined",
-            )),
-        }
-    }
-
-    pub(super) fn native(self) -> NativeInputCursorMode {
-        match self {
-            Self::PointerLock => NativeInputCursorMode::PointerLock,
-            Self::Unlocked => NativeInputCursorMode::Unlocked,
-            Self::Confined => NativeInputCursorMode::Confined,
-        }
-    }
-    fn bootstrap(self) -> ProductHostCursorMode {
-        match self {
-            Self::PointerLock => ProductHostCursorMode::PointerLock,
-            Self::Unlocked => ProductHostCursorMode::Unlocked,
-            Self::Confined => ProductHostCursorMode::Confined,
-        }
-    }
-}
-#[derive(Debug, Deserialize)]
-struct ManifestIntent {
-    id: String,
-    value: String,
-}
-#[derive(Debug, Deserialize)]
-struct ManifestMapping {
-    id: String,
-    intent: String,
-    trigger: String,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

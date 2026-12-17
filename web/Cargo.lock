@@ -4342,7 +4342,6 @@ dependencies = [
  "csharp-product-core",
  "product-host",
  "render-host-contracts",
- "runtime-input",
  "runtime-lifecycle",
  "rusty-web-wire",
  "serde",
