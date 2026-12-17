@@ -436,6 +436,57 @@ fn a_material_rebakes_only_the_bricks_of_the_parts_drawing_it() {
 }
 
 #[test]
+fn a_change_the_bake_does_not_read_rebakes_nothing() {
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    crate_of(&mut harness, [0.6, 0.6, 0.6, 1.0]);
+    // Held in the hand: placed about the camera, not in the world.
+    let mut held = instance(32, None, "mesh/crate", transform([0.0; 3], 0.0, [0.1; 3]));
+    if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut held {
+        instance.layer = RenderLayer::Viewmodel;
+    }
+    harness.apply(vec![held]);
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    let update = |handle, at: [f32; 3], visible| RenderDiff::Update {
+        handle: RenderHandle::new(handle),
+        transform: Some(transform(at, 0.0, [1.0; 3])),
+        material: None,
+        visible,
+        metadata: None,
+    };
+    let mut flipbook = material("material/crate", [0.6, 0.6, 0.6, 1.0], None);
+    flipbook.roughness = 1.0;
+    flipbook.texture_transform = Some(MaterialTextureTransformDescriptor {
+        scale: [0.25, 1.0],
+        offset: [0.5, 0.0],
+    });
+    for (what, change) in [
+        ("held, it sways", update(32, [0.0, 0.1, 0.0], None)),
+        ("placed where it is", update(31, [0.0; 3], None)),
+        (
+            "its texture steps on",
+            RenderDiff::DefineMaterial { material: flipbook },
+        ),
+    ] {
+        harness.apply(vec![change]);
+        harness.render(&over_the_ground());
+        let readout = harness.renderer.indirect_light_readout();
+        assert!(!readout.pending, "{what}: {readout:?}");
+    }
+    for (what, change) in [
+        ("hidden", update(31, [0.0; 3], Some(false))),
+        ("shown", update(31, [0.0; 3], Some(true))),
+        ("moved a little", update(31, [0.0, 0.1, 0.0], None)),
+    ] {
+        harness.apply(vec![change]);
+        harness.render(&over_the_ground());
+        let readout = bake(&mut harness);
+        assert_eq!(readout.last_batch_bricks, 8, "{what}: {readout:?}");
+    }
+}
+
+#[test]
 fn removing_one_of_two_identical_torches_rebakes_their_bricks() {
     let mut harness = own_lights();
     ground_with_bricks(&mut harness);
@@ -529,6 +580,98 @@ fn a_torch_its_parent_moves_or_hides_rebakes_where_it_was_and_where_it_is() {
     harness.render(&over_the_ground());
     let hidden = bake(&mut harness);
     assert_eq!(hidden.last_batch_bricks, 18, "{hidden:?}");
+}
+
+const CORNER: [f32; 3] = [-20.0, 2.0, -20.0];
+
+/// A torch of [`torch_at`] moved to `position`, as bright as `share` of it.
+fn torch_burning(handle: u64, position: [f32; 3], share: f32) -> RenderDiff {
+    RenderDiff::UpdateLight {
+        handle: RenderHandle::new(handle),
+        light: LightDescriptor::Point {
+            color: [1.0, 0.7, 0.4],
+            intensity: 20.0 * share,
+            enabled: true,
+            position,
+            range: Some(6.0),
+            decay: 2.0,
+            shadow_intent: LightShadowIntent::Disabled,
+            shadow: Default::default(),
+        },
+    }
+}
+
+/// A frame after the torch in the corner burns as bright as `share`: whether
+/// its bricks are to rebake.
+fn rebakes(harness: &mut Harness, share: f32) -> bool {
+    harness.apply(vec![torch_burning(3, CORNER, share)]);
+    harness.render(&over_the_ground());
+    harness.renderer.indirect_light_readout().pending
+}
+
+#[test]
+fn a_torch_that_flickers_rebakes_nothing_and_one_that_changes_rebakes_its_bricks() {
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    harness.apply(vec![torch_at(3, None, [-20.0, 2.0, -20.0])]);
+    // Baked at its dimmest, the flame is 24% of a level away at its brightest.
+    for baked_at in [0.88, 1.12, 1.0] {
+        rebakes(&mut harness, baked_at);
+        bake(&mut harness);
+        for step in 0..60 {
+            let share = 1.0 + 0.12 * (step as f32 * 0.7).sin();
+            assert!(!rebakes(&mut harness, share), "{baked_at} to {share}");
+        }
+        rebakes(&mut harness, 2.0);
+    }
+    // Dimmed for good, put out, lit and recoloured: each rebakes its bricks.
+    rebakes(&mut harness, 1.0);
+    bake(&mut harness);
+    for share in [0.7, 0.0, 1.0] {
+        assert!(rebakes(&mut harness, share), "{share}");
+        let baked = bake(&mut harness);
+        assert_eq!(baked.last_batch_bricks, 18, "{share}: {baked:?}");
+    }
+    let mut blue = torch_burning(3, CORNER, 1.0);
+    if let RenderDiff::UpdateLight {
+        light: LightDescriptor::Point { color, .. },
+        ..
+    } = &mut blue
+    {
+        *color = [0.4, 0.7, 1.0];
+    }
+    harness.apply(vec![blue]);
+    harness.render(&over_the_ground());
+    assert_eq!(bake(&mut harness).last_batch_bricks, 18);
+}
+
+#[test]
+fn a_torch_that_fades_slowly_rebakes_though_another_rebakes_some_of_its_bricks() {
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    harness.apply(vec![
+        torch_at(3, None, [-20.0, 2.0, -20.0]),
+        torch_at(4, None, [20.0, 2.0, -20.0]),
+    ]);
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    // Each step is within a flicker of the one before it.
+    let mut rebaked = Vec::new();
+    for step in 1..=10 {
+        let share = 1.0 - 0.05 * step as f32;
+        if rebakes(&mut harness, share) {
+            rebaked.push(step);
+            bake(&mut harness);
+        }
+        // The other torch moves a little and rebakes the bricks between them.
+        let beside = [20.0, 2.0 + 0.1 * step as f32, -20.0];
+        harness.apply(vec![torch_burning(4, beside, 1.0)]);
+        harness.render(&over_the_ground());
+        let beside = bake(&mut harness);
+        assert!(beside.last_batch_bricks == 18, "{beside:?}");
+    }
+    // 0.7 of 1.0, then 0.5 of 0.7.
+    assert_eq!(rebaked, [6, 10]);
 }
 
 #[test]

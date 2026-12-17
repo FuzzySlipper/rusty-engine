@@ -20,7 +20,7 @@ use crate::resources::{self, ResourceSource};
 use crate::shaders::Features;
 use crate::tables::{
     Aabb, Builtin, Environment, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshRef, NodeKind,
-    NodeRow, Part, PartClass, PartRow, SkinnedHistory, Topology,
+    NodeRow, Part, PartClass, PartRow, SkinnedHistory, Surface, Topology,
 };
 use crate::voxel::VoxelSurfaceUniform;
 use crate::Renderer;
@@ -1434,6 +1434,12 @@ impl Renderer {
             } else {
                 features.without(Features::LAYER_WEIGHTS)
             };
+            let surface = (mesh.topology == Topology::Triangles).then(|| Surface {
+                geometry: mesh.cpu.clone(),
+                mean: descriptor
+                    .and_then(|descriptor| self.tables.material_means.get(&descriptor.id))
+                    .map_or(Vec3::ONE, |mean| Vec3::from(*mean)),
+            });
             let displacement = descriptor
                 .and_then(|descriptor| descriptor.shader.as_ref())
                 // A negative bound would shrink the culling box; it grows none.
@@ -1477,6 +1483,9 @@ impl Renderer {
                 .tables
                 .parts
                 .insert(part, row, bounds, displacement, class);
+            if let Some(surface) = surface {
+                self.tables.parts.set_surface(id, surface);
+            }
             let level = part_levels.get(index).copied();
             self.tables.parts.state[id as usize].scatter_level = level;
             if let (Some((_, rows)), Some(0)) = (&scattered, level) {

@@ -1542,6 +1542,7 @@ impl Renderer {
 
     pub fn set_indirect_light(&mut self, indirect_light: Option<IndirectLightDescriptor>) {
         self.tables.indirect_light = indirect_light;
+        self.tables.parts.light(indirect_light.is_some());
         if self.probes.request(&self.gpu, indirect_light) {
             self.rebind_frame();
         }

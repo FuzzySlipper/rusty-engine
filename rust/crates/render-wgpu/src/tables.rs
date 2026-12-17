@@ -683,6 +683,74 @@ pub(crate) struct Part {
     pub wireframe: bool,
 }
 
+/// What a part is made of as the indirect light's bake sees it, fixed when
+/// its node's parts are derived.
+pub(crate) struct Surface {
+    pub geometry: std::sync::Arc<CpuGeometry>,
+    /// Its material's mean colour over its texture.
+    pub mean: Vec3,
+}
+
+/// All the indirect light's bake reads of a part: a write that leaves it as
+/// it was is no change to the volume (`probes`).
+pub(crate) struct Reading {
+    pub geometry: std::sync::Arc<CpuGeometry>,
+    pub first: u32,
+    pub count: u32,
+    pub model: Mat4,
+    pub mirrored: bool,
+    pub albedo: Vec3,
+    pub emission: Vec3,
+    pub two_sided: bool,
+    pub bounds: Aabb,
+}
+
+impl PartialEq for Reading {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.geometry, &other.geometry)
+            && (self.first, self.count) == (other.first, other.count)
+            && self.model == other.model
+            && (self.albedo, self.emission) == (other.albedo, other.emission)
+            && self.two_sided == other.two_sided
+            && self.bounds == other.bounds
+    }
+}
+
+impl Eq for Reading {}
+
+/// How far a part or a joint may be from where the indirect light's bricks
+/// were last marked for it, in metres and as a share of a turn or a scale,
+/// before it is a change there: a ragdoll at rest is posed on, never quite
+/// the same.
+pub(crate) const STILL: f32 = 0.01;
+
+impl Reading {
+    /// Whether the bake would read `now` as it does this.
+    fn still(&self, now: &Self) -> bool {
+        let Self { model, bounds, .. } = *now;
+        self.model.abs_diff_eq(model, STILL)
+            && self.bounds.min.abs_diff_eq(bounds.min, STILL)
+            && self.bounds.max.abs_diff_eq(bounds.max, STILL)
+            && *self
+                == Self {
+                    geometry: now.geometry.clone(),
+                    model: self.model,
+                    bounds: self.bounds,
+                    ..*now
+                }
+    }
+}
+
+impl std::hash::Hash for Reading {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::sync::Arc::as_ptr(&self.geometry).hash(state);
+        self.first.hash(state);
+        for lane in self.model.w_axis.to_array() {
+            lane.to_bits().hash(state);
+        }
+    }
+}
+
 /// How a part draws, fixed when its node's parts are derived.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PartClass {
@@ -826,10 +894,21 @@ pub(crate) struct Parts {
     /// Parts whose world transform was rewritten: culling and blend order
     /// may change, the batches do not.
     pub moved: HashSet<PartId>,
-    /// The former world bounds of parts removed or moved since the last
-    /// frame, for the indirect light volume's dirty bricks (`probes`): a
-    /// part that left a brick is a change there too.
-    pub former_bounds: Vec<Aabb>,
+    /// What the indirect light's bake reads of each part besides its row.
+    surfaces: Vec<Option<Surface>>,
+    /// There is an indirect light volume: the four below are kept for its
+    /// dirty bricks (`probes`).
+    pub lighting: bool,
+    /// What each part's bricks were last marked for: compared with this, not
+    /// with the last write, a slow drift marks when it adds up.
+    marked: Vec<Option<Reading>>,
+    /// The same of parts since removed or changed: a part that left a brick
+    /// is a change there too.
+    pub former: Vec<Reading>,
+    /// Parts whose reading changed, and skinned parts posed anew, whose
+    /// reading does not show it.
+    pub relit: HashSet<PartId>,
+    pub posed: HashSet<PartId>,
     /// Parts made since the last frame, whose previous model is their first
     /// (`motion.rs`).
     pub created: Vec<PartId>,
@@ -881,6 +960,8 @@ impl Parts {
             self.meta.push(Some(part));
             self.rows.push(row);
             self.state.push(state);
+            self.surfaces.push(None);
+            self.marked.push(None);
             self.gpu.resize(self.meta.len() * PART_ROW_FLOATS, 0.0);
             self.grown = true;
             (self.meta.len() - 1) as PartId
@@ -892,12 +973,10 @@ impl Parts {
     }
 
     pub fn remove(&mut self, id: PartId) {
+        self.former.extend(self.marked[id as usize].take());
+        self.surfaces[id as usize] = None;
         if let Some(part) = self.meta[id as usize].take() {
             self.release_key(part);
-            if self.state[id as usize].copies.is_none() {
-                self.former_bounds
-                    .push(self.state[id as usize].world_bounds);
-            }
         }
         if let Some(copies) = self.state[id as usize].copies.take() {
             self.freed_copies.push(copies);
@@ -905,6 +984,68 @@ impl Parts {
         self.dirty.remove(&id);
         self.free.push(id);
         self.regrouped = true;
+    }
+
+    /// Whether there is an indirect light volume. A new one bakes whole, so
+    /// what changed before it is no matter.
+    pub fn light(&mut self, lighting: bool) {
+        if self.lighting == lighting {
+            return;
+        }
+        self.lighting = lighting;
+        for id in 0..self.meta.len() {
+            self.marked[id] = lighting.then(|| self.reading(id as PartId)).flatten();
+        }
+        self.read_by_bake();
+    }
+
+    /// A batch reads every part as it is now.
+    pub fn read_by_bake(&mut self) {
+        self.former.clear();
+        self.relit.clear();
+        self.posed.clear();
+    }
+
+    /// What a part is made of, for the indirect light's bake.
+    pub fn set_surface(&mut self, id: PartId, surface: Surface) {
+        self.surfaces[id as usize] = Some(surface);
+    }
+
+    /// What the indirect light's bake reads of a part as last written:
+    /// `None` for one it leaves out, which is any but a shown, opaque part
+    /// of the world. Scattered copies are clutter, not the scene light
+    /// bounces in.
+    pub fn reading(&self, id: PartId) -> Option<Reading> {
+        let part = self.meta[id as usize].as_ref()?;
+        let state = &self.state[id as usize];
+        if !state.shown
+            || state.copies.is_some()
+            || state.layer != RenderLayer::Scene
+            || state.class.blend
+            || state.class.lines
+        {
+            return None;
+        }
+        let surface = self.surfaces[id as usize].as_ref()?;
+        let row = &self.gpu[id as usize * PART_ROW_FLOATS..][..PART_ROW_FLOATS];
+        let color = Vec3::from_slice(&row[28..31]);
+        let emission = Vec3::from_slice(&row[32..35]);
+        let (albedo, emission) = match part.material {
+            MaterialRef::Unlit => (Vec3::ZERO, color),
+            MaterialRef::LitFallback => (color, emission),
+            MaterialRef::Retained(_) => (color * surface.mean, emission),
+        };
+        Some(Reading {
+            geometry: surface.geometry.clone(),
+            first: part.first_index,
+            count: part.index_count,
+            model: Mat4::from_cols_slice(&row[..16]),
+            mirrored: state.mirrored,
+            albedo: albedo.min(Vec3::ONE),
+            emission,
+            two_sided: state.class.double_sided,
+            bounds: state.world_bounds,
+        })
     }
 
     /// Replace a part's fade (a morph's focus moved) and mark it for upload.
@@ -971,12 +1112,6 @@ impl Parts {
             .local_bounds
             .transformed(world)
             .grown(state.displacement);
-        // Scattered copies are not the indirect light's scene: they mark no
-        // bricks.
-        let scattered = state.copies.is_some();
-        if !scattered && !state.world_bounds.is_empty() && state.world_bounds != bounds {
-            self.former_bounds.push(state.world_bounds);
-        }
         state.world_bounds = bounds;
         state.mirrored = mirrored;
         state.shown = shown;
@@ -984,6 +1119,18 @@ impl Parts {
         state.casts_shadows = casts_shadows;
         self.dirty.insert(id);
         self.moved.insert(id);
+        if self.lighting {
+            let now = self.reading(id);
+            let marked = &mut self.marked[id as usize];
+            let same = match (&*marked, &now) {
+                (Some(marked), Some(now)) => marked.still(now),
+                (marked, now) => marked.is_none() && now.is_none(),
+            };
+            if !same {
+                self.former.extend(std::mem::replace(marked, now));
+                self.relit.insert(id);
+            }
+        }
     }
 
     /// Whether Debug-layer parts draw; their nodes write them again.

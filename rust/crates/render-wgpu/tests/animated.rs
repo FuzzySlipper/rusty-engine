@@ -1706,6 +1706,46 @@ fn shifted_pose(harness: &Harness, x: f32) -> RenderDiff {
     }
 }
 
+/// A character at rest, still posed every step, leaves the indirect light
+/// alone; one that moves, at once or a little at a time, rebakes it.
+#[test]
+fn a_pose_rebakes_the_indirect_light_once_it_moved_enough_to_see() {
+    let mut harness = Harness::new(RendererOptions::default());
+    character_scene(&mut harness);
+    harness.apply(vec![RenderDiff::SetIndirectLight {
+        indirect_light: Some(IndirectLightDescriptor {
+            center: [0.0; 3],
+            extent: [4.0; 3],
+            spacing: 1.0,
+            bounces: 1,
+            ambient: IndirectAmbient::Sky,
+        }),
+    }]);
+    let view = character_view();
+    harness.render(&view);
+    harness.renderer.bake_indirect_light_now();
+    let marks = |harness: &mut Harness, x: f32| {
+        let pose = shifted_pose(harness, x);
+        let issues = harness
+            .renderer
+            .apply(&RenderFrameDiff::from_ops(vec![pose]), &harness.resources);
+        assert!(issues.is_empty(), "{issues:?}");
+        harness.render(&view);
+        let marked = harness.renderer.indirect_light_readout().pending;
+        harness.renderer.bake_indirect_light_now();
+        marked
+    };
+    marks(&mut harness, 0.0);
+    for step in 0..10 {
+        assert!(!marks(&mut harness, 1e-3 * (step % 3) as f32), "{step}");
+    }
+    let drift: Vec<bool> = (1..=6)
+        .map(|step| marks(&mut harness, 4e-3 * step as f32))
+        .collect();
+    assert_eq!(drift, [false, false, true, false, false, true]);
+    assert!(marks(&mut harness, 0.2));
+}
+
 /// The character's motion after it moves 0.1 m along x by its node: what
 /// the same move by its pose must draw.
 fn moved_by_node() -> Vec<[f32; 2]> {

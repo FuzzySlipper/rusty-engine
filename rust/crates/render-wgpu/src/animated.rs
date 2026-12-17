@@ -91,6 +91,8 @@ pub(crate) struct AnimatedInstance {
     bounds_pending: bool,
     /// The pose the Engine evaluated for it last.
     pose: Option<EvaluatedPose>,
+    /// The pose the indirect light's bricks around it were last marked for.
+    lit_pose: Option<EvaluatedPose>,
     /// A pose arrived that its skinned buffers and parts do not show yet.
     pose_pending: bool,
     /// Each node's severed piece, by the pose's pieces: the piece whose
@@ -121,6 +123,27 @@ pub(crate) struct AnimatedInstance {
     /// Why the last of them was refused, until the operation that made the
     /// instance reports it.
     refusal: Option<String>,
+}
+
+/// Whether `now` poses every vertex about where `before` does, for the
+/// indirect light.
+fn still(before: &EvaluatedPose, now: &EvaluatedPose) -> bool {
+    let near = |before: &[[f32; 16]], now: &[[f32; 16]]| {
+        before.len() == now.len()
+            && before
+                .as_flattened()
+                .iter()
+                .zip(now.as_flattened())
+                .all(|(before, now)| (before - now).abs() <= crate::tables::STILL)
+    };
+    near(&before.nodes, &now.nodes)
+        && before.morph_weights == now.morph_weights
+        && before.pieces.len() == now.pieces.len()
+        && before
+            .pieces
+            .iter()
+            .zip(&now.pieces)
+            .all(|(before, now)| before.joint == now.joint && near(&before.nodes, &now.nodes))
 }
 
 /// A skinned splat set's palette for a pose: its GLB node, its set, and
@@ -847,6 +870,7 @@ impl Renderer {
                 inspection: AnimatedMeshInspection::default(),
                 bounds_pending: false,
                 pose: None,
+                lit_pose: None,
                 pose_pending: false,
                 owners: Vec::new(),
                 skinned: HashMap::new(),
@@ -1709,6 +1733,19 @@ impl Renderer {
     /// Re-write the instance's part rows with their node poses (rigid parts)
     /// and skinned bounds.
     pub(crate) fn write_animated_parts(&mut self, handle: RenderHandle) {
+        // Compared with the pose last marked, not the last one drawn, so a
+        // slow drift marks when it adds up.
+        let posed = self.tables.parts.lighting
+            && self.tables.animated.get_mut(&handle).is_some_and(|row| {
+                let same = match (&row.lit_pose, &row.pose) {
+                    (Some(lit), Some(pose)) => still(lit, pose),
+                    (lit, pose) => lit.is_none() && pose.is_none(),
+                };
+                if !same {
+                    row.lit_pose = row.pose.clone();
+                }
+                !same
+            });
         let (Some(instance), Some(node)) = (
             self.tables.animated.get(&handle),
             self.tables.nodes.get(&handle),
@@ -1741,6 +1778,9 @@ impl Renderer {
             state.local = Some(local);
             if let Some(bounds) = bounds {
                 state.local_bounds = bounds;
+            }
+            if skinned && posed {
+                self.tables.parts.posed.insert(*part);
             }
             self.tables.parts.write(
                 *part,

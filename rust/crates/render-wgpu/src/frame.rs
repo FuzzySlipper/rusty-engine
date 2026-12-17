@@ -654,7 +654,6 @@ impl Renderer {
         let moved = std::mem::take(&mut self.tables.parts.moved);
         let created = std::mem::take(&mut self.tables.parts.created);
         self.temporal.note_parts(&moved, &created);
-        let former = std::mem::take(&mut self.tables.parts.former_bounds);
         let runs_changed = std::mem::take(&mut self.tables.scatter_runs_changed);
         if self.tables.parts.selecting {
             // The selection gathers its runs again when they or their parts
@@ -685,19 +684,7 @@ impl Renderer {
             // A change inside the volume marks the bricks it reaches; they
             // bake once the scene is still.
             let now = crate::Instant::now();
-            let mut marked = false;
-            if self.probes.stale(self.scene_generation) {
-                let moved_bounds: Vec<_> = moved
-                    .iter()
-                    .map(|id| (*id, self.tables.parts.state[*id as usize].world_bounds))
-                    .filter(|(id, bounds)| !self.probes.covered_move(*id, bounds))
-                    .map(|(_, bounds)| bounds)
-                    .collect();
-                for bounds in former.into_iter().chain(moved_bounds) {
-                    marked |= self.probe_bounds_changed(&bounds);
-                }
-            }
-            self.probes.moves_seen();
+            let mut marked = self.mark_part_changes();
             if lights_changed {
                 marked |= self.mark_light_changes(&changed_lights);
             }

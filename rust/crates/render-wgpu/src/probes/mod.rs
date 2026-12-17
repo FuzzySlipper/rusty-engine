@@ -36,7 +36,7 @@ mod bake;
 pub(crate) mod thumb;
 mod trace;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,9 +44,9 @@ use std::time::Duration;
 use crate::Instant;
 
 use glam::{IVec3, Mat4, Vec3};
-use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle, RenderLayer};
+use render_model::{IndirectAmbient, IndirectLightDescriptor, RenderHandle};
 
-use crate::tables::{Aabb, CpuGeometry, MaterialRef, PartId, Topology};
+use crate::tables::{Aabb, CpuGeometry, PartId, Reading};
 use crate::{Gpu, Renderer};
 use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
@@ -61,6 +61,11 @@ pub(crate) const DEBOUNCE: Duration = Duration::from_millis(250);
 /// A scene that never stays still (something moving inside the box every
 /// frame) bakes this often.
 pub(crate) const MAX_WAIT: Duration = Duration::from_secs(2);
+/// A lamp that only changes its colour or brightness rebakes nothing until a
+/// channel is further than this from what its bricks were baked from, as a
+/// share of the brighter of the two: a flame that flickers 14% about its level
+/// stays within it, from its dimmest to its brightest.
+const FLICKER: f32 = 0.25;
 /// A probe with more back-face hits than this sits inside geometry.
 const BACKFACE_LIMIT: f32 = 0.25;
 /// Rays and surface lookups start this far off a surface.
@@ -357,6 +362,24 @@ pub(crate) struct Volume {
     complete: bool,
 }
 
+/// Whether a row is a point or spot light's.
+fn is_lamp(row: &[f32; LIGHT_ROW]) -> bool {
+    matches!(row[3] as u32, 3 | 4)
+}
+
+/// Whether `row` differs from `baked`, the row a light's bricks were baked
+/// from, by no more than a flame's flicker.
+fn flickers(baked: &[f32; LIGHT_ROW], row: &[f32; LIGHT_ROW]) -> bool {
+    let (was, is) = (&baked[..3], &row[..3]);
+    let brightest = was.iter().chain(is).copied().fold(0.0, f32::max);
+    is_lamp(row)
+        && baked[3..] == row[3..]
+        && was
+            .iter()
+            .zip(is)
+            .all(|(was, is)| (was - is).abs() <= FLICKER * brightest)
+}
+
 /// What a batch has to do, taken from the dirty flags.
 pub(crate) struct Work {
     rebuild: Vec<usize>,
@@ -476,21 +499,23 @@ impl Volume {
         marked
     }
 
-    /// A light changed: the bricks within its range rebake, or every brick
-    /// for an unbounded or global light.
-    fn mark_light(&mut self, row: &[f32; LIGHT_ROW]) {
-        let kind = row[3] as u32;
+    /// The bricks a light row reaches: those within its range and one
+    /// around, or every brick for an unbounded or global light.
+    fn lit_by(&self, row: &[f32; LIGHT_ROW]) -> Vec<usize> {
         let range = row[7];
-        if matches!(kind, 3 | 4) && range > 0.0 {
+        if is_lamp(row) && range > 0.0 {
             let position = Vec3::new(row[4], row[5], row[6]);
             let reach = Vec3::splat(range + BRICK);
-            for brick in self.bricks.touching(position - reach, position + reach) {
-                self.states[brick].probes_dirty = true;
-            }
+            self.bricks.touching(position - reach, position + reach)
         } else {
-            for state in &mut self.states {
-                state.probes_dirty = true;
-            }
+            (0..self.bricks.len()).collect()
+        }
+    }
+
+    /// A light changed: the bricks it reaches rebake.
+    fn mark_light(&mut self, row: &[f32; LIGHT_ROW]) {
+        for brick in self.lit_by(row) {
+            self.states[brick].probes_dirty = true;
         }
     }
 
@@ -758,15 +783,11 @@ pub(crate) struct ProbeVolume {
     away: Option<Away>,
     /// Bricks the running batch has baked so far.
     batch_bricks: u32,
-    /// Each retained world light's row as the last marking or batch read
-    /// it, and the neutral rig's rows: a change marks the bricks the old
-    /// and the new row reach.
+    /// The row each retained world light's bricks were last baked from, or
+    /// are marked to bake from, and the neutral rig's rows: a change marks the
+    /// bricks the old and the new row reach.
     pub light_rows: HashMap<RenderHandle, [f32; LIGHT_ROW]>,
     pub rig_rows: Vec<f32>,
-    /// Parts whose move the last batch already read, with the bounds it
-    /// read, so the frame that drains them does not mark their bricks again
-    /// unless they moved since.
-    covered_moved: HashMap<PartId, Aabb>,
     readout: IndirectLightReadout,
     /// Bytes uploaded since the frame began.
     frame_upload: u64,
@@ -798,7 +819,6 @@ impl ProbeVolume {
             batch_bricks: 0,
             light_rows: HashMap::new(),
             rig_rows: Vec::new(),
-            covered_moved: HashMap::new(),
             readout: IndirectLightReadout::default(),
             frame_upload: 0,
         }
@@ -895,17 +915,6 @@ impl ProbeVolume {
         true
     }
 
-    /// Whether the last batch already read this part where it is now; each
-    /// part is answered once.
-    pub fn covered_move(&mut self, part: PartId, bounds: &Aabb) -> bool {
-        self.covered_moved.remove(&part).as_ref() == Some(bounds)
-    }
-
-    /// The frame's moves have been looked at.
-    pub fn moves_seen(&mut self) {
-        self.covered_moved.clear();
-    }
-
     /// A retained change within `min..=max`.
     pub fn mark_bounds(&mut self, min: Vec3, max: Vec3) -> bool {
         self.volume
@@ -914,22 +923,49 @@ impl ProbeVolume {
     }
 
     /// A light changed and lights the world with `row` now (`None`: not at
-    /// all): the bricks within reach of its old and new row rebake.
+    /// all): the bricks within reach of its old and new row rebake, unless it
+    /// only flickers.
     pub fn mark_light(&mut self, handle: RenderHandle, row: Option<[f32; LIGHT_ROW]>) -> bool {
         let Some(volume) = self.volume.as_mut() else {
             return false;
         };
-        let old = match row {
+        let old = self.light_rows.get(&handle).copied();
+        if old == row || matches!((&old, &row), (Some(old), Some(row)) if flickers(old, row)) {
+            return false;
+        }
+        match row {
             Some(row) => self.light_rows.insert(handle, row),
             None => self.light_rows.remove(&handle),
         };
-        if old == row {
-            return false;
-        }
         for row in old.iter().chain(&row) {
             volume.mark_light(row);
         }
         true
+    }
+
+    /// A batch bakes the bricks `bake` from `rows`, the world lights' rows
+    /// now. A light whose bricks are not all among them keeps the row it has:
+    /// the others are still baked from that one, and a slow fade is measured
+    /// from it however often another light rebakes some of them.
+    fn bakes_from(&mut self, rows: HashMap<RenderHandle, [f32; LIGHT_ROW]>, bake: &[usize]) {
+        let Some(volume) = &self.volume else {
+            return;
+        };
+        let mut baking = vec![false; volume.bricks.len()];
+        for brick in bake {
+            baking[*brick] = true;
+        }
+        let whole = |row: &[f32; LIGHT_ROW]| {
+            let bricks = volume.lit_by(row);
+            bricks.into_iter().all(|brick| baking[brick])
+        };
+        self.light_rows
+            .retain(|handle, row| rows.contains_key(handle) || !whole(row));
+        for (handle, row) in rows {
+            if whole(&row) && self.light_rows.get(&handle).is_none_or(&whole) {
+                self.light_rows.insert(handle, row);
+            }
+        }
     }
 
     /// The neutral rig's rows now: if they changed, the bricks within reach
@@ -1244,21 +1280,15 @@ impl Renderer {
             }
         }
         // What this batch reads is not a change for the next frame.
-        self.probes.light_rows = self
+        let light_rows = self
             .tables
             .lights
             .iter()
             .filter_map(|handle| Some((*handle, self.world_light_row(*handle)?)))
             .collect();
+        self.probes.bakes_from(light_rows, &work.bake);
         self.probes.rig_rows = self.world_rig_rows();
-        self.probes.covered_moved = self
-            .tables
-            .parts
-            .moved
-            .iter()
-            .map(|id| (*id, self.tables.parts.state[*id as usize].world_bounds))
-            .collect();
-        self.tables.parts.former_bounds.clear();
+        self.tables.parts.read_by_bake();
         let volume = self.probes.volume.as_ref()?;
         Some(Batch {
             generation: self.scene_generation,
@@ -1282,65 +1312,31 @@ impl Renderer {
         })
     }
 
-    /// Every shown, opaque, triangle part of the world that `keep` admits,
-    /// with its albedo (the part colour times its texture's mean) and
-    /// emission.
+    /// What the bake reads of every part `keep` admits.
     fn probe_sources(&self, keep: impl Fn(&Source) -> bool) -> Vec<Source> {
         let parts = &self.tables.parts;
         let mut sources = Vec::new();
-        for (id, part) in parts.meta.iter().enumerate() {
-            let Some(part) = part else { continue };
-            let state = &parts.state[id];
-            // Scattered copies are clutter, not the scene light bounces in.
-            if !state.shown
-                || state.copies.is_some()
-                || state.layer != RenderLayer::Scene
-                || state.class.blend
-                || state.class.lines
-                || part.wireframe
-            {
-                continue;
-            }
-            let Some(mesh) = self.mesh(&part.mesh) else {
+        for id in 0..parts.meta.len() {
+            let Some(read) = parts.reading(id as PartId) else {
                 continue;
             };
-            if mesh.topology != Topology::Triangles {
-                continue;
-            }
-            let row = crate::tables::PART_ROW_FLOATS * id;
-            let gpu = &parts.gpu[row..row + crate::tables::PART_ROW_FLOATS];
-            let color = Vec3::new(gpu[28], gpu[29], gpu[30]);
-            let emission = Vec3::new(gpu[32], gpu[33], gpu[34]);
-            let (albedo, emission) = match &part.material {
-                MaterialRef::Unlit => (Vec3::ZERO, color),
-                MaterialRef::LitFallback => (color, emission),
-                MaterialRef::Retained(material) => {
-                    let mean = self
-                        .tables
-                        .materials
-                        .get(*material)
-                        .and_then(|row| self.tables.material_means.get(&row.descriptor.id))
-                        .copied()
-                        .unwrap_or([1.0; 3]);
-                    (color * Vec3::from(mean), emission)
-                }
-            };
-            let first = part.first_index as usize;
+            let first = read.first as usize;
             let source = Source {
-                cpu: mesh.cpu.clone(),
                 first,
-                end: (first + part.index_count as usize).min(mesh.cpu.indices.len()),
-                model: Mat4::from_cols_slice(&gpu[..16]),
-                mirrored: state.mirrored,
-                albedo: albedo.min(Vec3::ONE),
-                emission,
-                two_sided: state.class.double_sided,
-                bounds: state.world_bounds,
+                end: (first + read.count as usize).min(read.geometry.indices.len()),
+                cpu: read.geometry,
+                model: read.model,
+                mirrored: read.mirrored,
+                albedo: read.albedo,
+                emission: read.emission,
+                two_sided: read.two_sided,
+                bounds: read.bounds,
             };
             if keep(&source) {
-                // A mesh skinned on the GPU is posed on the CPU here.
-                let cpu = self
-                    .posed_geometry(&part.mesh)
+                // A skinned mesh is posed on the CPU here.
+                let cpu = parts.meta[id]
+                    .as_ref()
+                    .and_then(|part| self.posed_geometry(&part.mesh))
                     .unwrap_or(source.cpu.clone());
                 sources.push(Source { cpu, ..source });
             }
@@ -1348,9 +1344,26 @@ impl Renderer {
         sources
     }
 
-    /// Whether a part's world bounds are a change to the requested volume.
-    pub(crate) fn probe_bounds_changed(&mut self, bounds: &Aabb) -> bool {
-        !bounds.is_empty() && self.probes.mark_bounds(bounds.min, bounds.max)
+    /// Mark the bricks of every part that changed, since the last frame, in
+    /// what the bake reads of it: where it was and where it is. A part
+    /// written again as it was, or made again (a material stepping its
+    /// texture through a flipbook), marks nothing.
+    pub(crate) fn mark_part_changes(&mut self) -> bool {
+        let parts = &mut self.tables.parts;
+        let former: HashSet<Reading> = parts.former.drain(..).collect();
+        let relit = std::mem::take(&mut parts.relit);
+        let posed = std::mem::take(&mut parts.posed);
+        if !self.probes.stale(self.scene_generation) {
+            return false;
+        }
+        let parts = &self.tables.parts;
+        let now: HashSet<Reading> = relit.iter().filter_map(|id| parts.reading(*id)).collect();
+        let posed: Vec<Reading> = posed.iter().filter_map(|id| parts.reading(*id)).collect();
+        let mut marked = false;
+        for Reading { bounds, .. } in former.symmetric_difference(&now).chain(&posed) {
+            marked |= !bounds.is_empty() && self.probes.mark_bounds(bounds.min, bounds.max);
+        }
+        marked
     }
 }
 
