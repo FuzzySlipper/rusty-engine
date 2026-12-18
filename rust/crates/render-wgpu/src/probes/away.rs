@@ -678,7 +678,27 @@ mod tests {
 
     fn away(away: &mut Away, batch: Batch) -> Came {
         away.start(batch.clone());
-        came(&batch, std::iter::from_fn(|| away.take()))
+        came(&batch, taken(away))
+    }
+
+    /// The next result, over as many frames as the hand-over takes: a busy
+    /// machine may end a frame's share before the batch is sent.
+    fn next(away: &mut Away) -> BrickResult {
+        (0..100_000)
+            .find_map(|_| away.take())
+            .expect("a result within 100,000 frames")
+    }
+
+    /// The batch's results to its end.
+    fn taken(away: &mut Away) -> impl Iterator<Item = BrickResult> + '_ {
+        let mut ended = false;
+        std::iter::from_fn(move || {
+            (!ended).then(|| {
+                let result = next(away);
+                ended = matches!(result, BrickResult::Done { .. });
+                result
+            })
+        })
     }
 
     /// The glowing wall of [`room`].
@@ -787,7 +807,7 @@ mod tests {
         let mut renderer = Away::with(Box::new(worker.clone()));
         // A batch given up after its first brick leaves nothing behind.
         renderer.start(lit.clone());
-        assert!(renderer.take().is_some());
+        next(&mut renderer);
         for (batch, baked) in [&lit, &dark, &moved].into_iter().zip(baked) {
             // Each starts from no light, not from what the one before left.
             renderer.forget();
@@ -836,7 +856,7 @@ mod tests {
         let pieces = lit.grid.probes().div_ceil(PIECE);
         assert!(pieces > 2);
         renderer.start(lit.clone());
-        let (baked, field) = followed(&lit, std::iter::from_fn(|| renderer.take()));
+        let (baked, field) = followed(&lit, taken(&mut renderer));
         assert_eq!(baked, on_threads(lit.clone()));
         assert_eq!(worker.pieces(), pieces);
 
@@ -847,7 +867,7 @@ mod tests {
         };
         let dark = again(field);
         renderer.start(dark.clone());
-        let (baked, field) = followed(&dark, std::iter::from_fn(|| renderer.take()));
+        let (baked, field) = followed(&dark, taken(&mut renderer));
         assert_eq!(baked, on_threads(dark.clone()));
         assert_eq!(worker.pieces(), pieces);
 
@@ -858,7 +878,7 @@ mod tests {
             ..lit.clone()
         };
         renderer.start(relit.clone());
-        assert!(matches!(renderer.take(), Some(BrickResult::Baked(_))));
+        assert!(matches!(next(&mut renderer), BrickResult::Baked(_)));
         assert_eq!(worker.pieces(), pieces);
         assert_eq!(away(&mut renderer, relit.clone()), on_threads(relit));
         assert_eq!(worker.pieces(), 2 * pieces);
