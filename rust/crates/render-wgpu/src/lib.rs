@@ -762,13 +762,15 @@ pub struct Renderer {
     /// variant is being prepared: each draws as it was defined until then
     /// (`Renderer::insert_material`).
     redefining: std::collections::BTreeMap<u32, render_model::RenderMaterialDescriptor>,
-    /// The part variants a material defined again waits for besides its
-    /// own: what draws it would draw its new shader with its old one's
-    /// parts until they are in (`Renderer::place_material`).
-    redefining_parts: std::collections::BTreeMap<u32, Vec<String>>,
-    /// The part variants asked for and not made, while a material's users
-    /// are rebuilt with it (`Renderer::part_variant_ready`).
-    awaited_parts: Option<Vec<String>>,
+    /// What a material defined again waits for besides its own textures
+    /// and variant: what its users' new parts wait for (a part variant of
+    /// their own, a texture another of their materials samples), while
+    /// they keep the parts that drew, which would draw the new definition
+    /// with their old shader (`Renderer::place_material`).
+    redefining_waits: std::collections::BTreeMap<u32, Vec<String>>,
+    /// What the parts of users kept as they were wait for, while a
+    /// material's users are rebuilt with it (`Renderer::rebuild_node`).
+    kept_waits: Option<Vec<String>>,
     /// The entities whose drawing nodes the frame being applied has
     /// destroyed (`NodeRow::succeeds_drawn`).
     replaced: std::collections::HashSet<u64>,
@@ -1031,8 +1033,8 @@ impl Renderer {
             preparation: prepare::Preparation::default(),
             waiting_for_variants: std::collections::BTreeSet::new(),
             redefining: std::collections::BTreeMap::new(),
-            redefining_parts: std::collections::BTreeMap::new(),
-            awaited_parts: None,
+            redefining_waits: std::collections::BTreeMap::new(),
+            kept_waits: None,
             replaced: std::collections::HashSet::new(),
             failed_variants: HashMap::new(),
             animation_time: 0.0,

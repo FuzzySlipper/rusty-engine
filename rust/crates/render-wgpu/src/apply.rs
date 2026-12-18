@@ -134,7 +134,7 @@ impl Renderer {
                 );
                 for id in &released {
                     self.redefining.remove(id);
-                    self.redefining_parts.remove(id);
+                    self.redefining_waits.remove(id);
                 }
                 self.rebuild_users(&released);
             }
@@ -990,6 +990,25 @@ impl Renderer {
     }
 
     fn rebuild_node(&mut self, handle: RenderHandle, keep: bool) {
+        // What this node's new parts wait for, while a material's users are
+        // rebuilt with it (`place_material`); noted if it keeps its old
+        // parts meanwhile.
+        let watched = self.kept_waits.replace(Vec::new());
+        if watched.is_none() {
+            self.kept_waits = None;
+        }
+        let kept = self.rebuild_node_noting(handle, keep);
+        let noted = self.kept_waits.take();
+        self.kept_waits = watched.map(|mut waits| {
+            if kept {
+                waits.extend(noted.into_iter().flatten());
+            }
+            waits
+        });
+    }
+
+    /// `rebuild_node`: whether the node kept its old parts.
+    fn rebuild_node_noting(&mut self, handle: RenderHandle, keep: bool) -> bool {
         let animated = self
             .tables
             .nodes
@@ -1030,7 +1049,7 @@ impl Renderer {
                 _ => Vec::new(),
             };
         let Some(node) = self.tables.nodes.get_mut(&handle) else {
-            return;
+            return false;
         };
         // A node that draws goes on drawing through a change to what it
         // draws with (below), and so does one made in place of one that
@@ -1370,7 +1389,12 @@ impl Renderer {
                 continue;
             };
             if let Some(row) = materials.get(id) {
-                waits |= material_waits(&mut self.preparation, &row.descriptor, row.features, &[]);
+                let on =
+                    material_waits_on(&mut self.preparation, &row.descriptor, row.features, &[]);
+                waits |= !on.is_empty();
+                if let Some(noted) = &mut self.kept_waits {
+                    noted.extend(on);
+                }
             }
         }
         if waits {
@@ -1680,6 +1704,7 @@ impl Renderer {
             // Rigid GLB nodes draw at their pose under the instance.
             self.write_animated_parts(handle);
         }
+        held
     }
 
     /// Re-derive the nodes naming any of `ids` (`Tables::users`): an asset
@@ -2143,14 +2168,14 @@ impl Renderer {
         let id = self.tables.names.id(&descriptor.id);
         // It is defined once nothing waits (`redefine_ready_materials`); a
         // newer definition replaces it.
-        let parts = self.redefining_parts.remove(&id).unwrap_or_default();
+        let parts = self.redefining_waits.remove(&id).unwrap_or_default();
         if when_ready
             && self.tables.materials.get(id).is_some()
             && material_waits(&mut self.preparation, &descriptor, features, &parts)
         {
             self.redefining.insert(id, descriptor);
             if !parts.is_empty() {
-                self.redefining_parts.insert(id, parts);
+                self.redefining_waits.insert(id, parts);
             }
             return error.map_or(Ok(()), Err);
         }
@@ -2177,18 +2202,21 @@ impl Renderer {
         rebuilt.push(id);
         let watch = when_ready && replaced.is_some();
         if watch {
-            self.awaited_parts = Some(Vec::new());
+            self.kept_waits = Some(Vec::new());
         }
         self.rebuild_users_keeping(&rebuilt);
-        let awaited = self.awaited_parts.take().unwrap_or_default();
-        // A part of what draws it waits for a variant of its own (product
-        // data, say): kept, it would draw its old shader with the new
-        // definition's uniforms and textures. The row that drew draws on,
-        // and the definition waits for those variants too.
-        if let (true, Some(drawn)) = (!awaited.is_empty(), replaced) {
+        let mut kept_waits = self.kept_waits.take().unwrap_or_default();
+        // A user keeps the parts that drew while its new ones wait (for a
+        // part variant of their own, product data say, or a texture
+        // another of its materials samples): they would draw their old
+        // shader with the new definition's uniforms and textures. The row
+        // that drew draws on, and the definition waits for those too.
+        kept_waits.sort_unstable();
+        kept_waits.dedup();
+        if let (true, Some(drawn)) = (!kept_waits.is_empty(), replaced) {
             if let Some(waiting) = self.tables.materials.insert(id, drawn) {
                 self.redefining.insert(id, waiting.descriptor);
-                self.redefining_parts.insert(id, awaited);
+                self.redefining_waits.insert(id, kept_waits);
             }
             self.rebuild_users_keeping(&rebuilt);
         }
@@ -2309,8 +2337,8 @@ impl Renderer {
         passes.dedup();
         let wanted = crate::variants::Wanted::Part(layer);
         let ready = self.request_variant(class.features, &passes, wanted, casts);
-        if let (false, Some(awaited)) = (ready, &mut self.awaited_parts) {
-            awaited.push(variant_id(class.features, &passes, wanted));
+        if let (false, Some(noted)) = (ready, &mut self.kept_waits) {
+            noted.push(variant_id(class.features, &passes, wanted));
         }
         ready
     }
@@ -2976,26 +3004,40 @@ fn material_waits(
     preparation: &mut crate::prepare::Preparation,
     descriptor: &RenderMaterialDescriptor,
     features: Features,
-    parts: &[String],
+    also: &[String],
 ) -> bool {
+    !material_waits_on(preparation, descriptor, features, also).is_empty()
+}
+
+/// What a material waits on (`material_waits`), with `also`.
+fn material_waits_on(
+    preparation: &mut crate::prepare::Preparation,
+    descriptor: &RenderMaterialDescriptor,
+    features: Features,
+    also: &[String],
+) -> Vec<String> {
+    let mut on = Vec::new();
     if preparation.is_idle() {
-        return false;
+        return on;
     }
-    let mut waits = false;
-    for texture in descriptor.textures() {
-        waits |= preparation.join(texture);
-    }
-    if features.product() != 0 {
-        waits |= preparation.join(&variant_id(
+    let variant = (features.product() != 0).then(|| {
+        variant_id(
             features,
             material_passes(blends(descriptor), descriptor.double_sided),
             crate::variants::Wanted::Material,
-        ));
+        )
+    });
+    let ids = descriptor
+        .textures()
+        .cloned()
+        .chain(variant)
+        .chain(also.iter().cloned());
+    for id in ids {
+        if preparation.join(&id) {
+            on.push(id);
+        }
     }
-    for part in parts {
-        waits |= preparation.join(part);
-    }
-    waits
+    on
 }
 
 /// What a material bind group's uniform carries.
