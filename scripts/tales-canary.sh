@@ -11,7 +11,7 @@
 # A pair that already has a result is skipped. After a good build the tests and
 # the serve check both run. A failing step runs once more on Tales' own pin, so
 # the report says which failures are new with the pair. An outcome that repeats
-# the previous pair's is recorded, not sent again.
+# the last one sent is recorded, not sent again.
 set -uo pipefail
 
 engine_repo=FuzzySlipper/rusty-engine
@@ -56,10 +56,10 @@ if [[ -f $out/result ]]; then
 fi
 rm -rf "$out"
 mkdir -p "$out"
-previous=$(cat "$state/latest" 2>/dev/null || true)
 
 # The canary's own pair cache: a pair is about 250 MB and several publish a
-# day, so it keeps only the pairs of the current round.
+# day, so it keeps only the pairs of the current round. XDG_CACHE_HOME is where
+# rusty and Tales' Directory.Build.props already look for pairs.
 export XDG_CACHE_HOME=$state/cache
 checkout=$state/rusty-tales
 if [[ -d $checkout/.git ]]; then
@@ -82,7 +82,7 @@ serve() {
     curl -sf "${url%/}/product-bootstrap.json" -o bootstrap.json && grep -qF "$bootstrap_id" bootstrap.json && status=0
     ((status == 0)) || echo "The product served at $url without $bootstrap_id in /product-bootstrap.json."
     sed -n 1,400p "$(jq -r .log <<<"$started")" 2>/dev/null
-    rusty dev stop --project "$project"
+    rusty dev stop "$(jq -r .id <<<"$started")"
     return $status
 }
 
@@ -173,17 +173,18 @@ else
 fi
 [[ $result == pass ]] && echo "$report" >"$out/report.md"
 
-previous_signature=$(cat "$state/results/$previous/signature" 2>/dev/null || true)
 echo "$signature" >"$out/signature"
 echo "$result" >"$out/result"
-echo "$pair" >"$state/latest"
 echo "tales-canary: $pair $result (Tales ${commit:0:12}, pin $pin)"
 
-if [[ $signature == "$previous_signature" ]]; then
-    echo "tales-canary: same outcome as $previous; recorded, not sent again"
+# Only an outcome that reached every seat counts as told.
+if [[ $signature == "$(cat "$state/delivered" 2>/dev/null)" ]]; then
+    echo "tales-canary: same outcome as the last report sent; recorded, not sent again"
 else
+    delivered=true
     for address in "${recipients[@]}"; do
-        crew-claude send --to "$address" - <"$out/report.md" || echo "tales-canary: could not send to $address" >&2
+        crew-claude send --to "$address" - <"$out/report.md" || { delivered=false; echo "tales-canary: could not send to $address" >&2; }
     done
+    $delivered && echo "$signature" >"$state/delivered"
 fi
 [[ $result == pass ]]
