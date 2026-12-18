@@ -214,6 +214,19 @@ impl Scene {
         Ok(())
     }
 
+    /// A promise that resolves when the messages taken so far are applied
+    /// and what they asked to prepare is prepared and taken in, so the next
+    /// `draw` shows their new objects: a browser compiles a new object's
+    /// pipelines off its queue, and the object draws nothing until they
+    /// are in. One at a time (`SceneDriver::settle_prepared_later`).
+    pub fn prepared(&self) -> js_sys::Promise {
+        let driver = Arc::clone(&self.driver);
+        wasm_bindgen_futures::future_to_promise(async move {
+            driver.settle_prepared_later().await;
+            Ok(JsValue::UNDEFINED)
+        })
+    }
+
     /// Follows the page to a new size in device pixels: the surface gives
     /// the canvas that size when it next configures.
     pub fn resize(&mut self, width: u32, height: u32) {

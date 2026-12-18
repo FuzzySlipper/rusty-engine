@@ -53,6 +53,8 @@ self.onmessage = async ({ data }) => {
         const draw = async () => {
             if (!renderer) return undefined;
             renderer.deliver();
+            // A new object draws once its pipelines are in.
+            await scene.prepared();
             const drawn = JSON.parse(scene.draw());
             const picture = data.canvas.convertToBlob({ type: 'image/png' });
             // No frame is submitted while an earlier one's pipelines compile.
@@ -177,6 +179,7 @@ async function late(host, scene, renderer, canvas) {
     host.stop();
     // The attached world first, as the scripted check draws it.
     for (let index = 0; index < attached; index += 1) scene.message(host.nextRendererMessage());
+    await scene.prepared();
     const drawn = JSON.parse(scene.draw());
     const picture = canvas.convertToBlob({ type: 'image/png' });
     await scene.finished();
@@ -184,6 +187,7 @@ async function late(host, scene, renderer, canvas) {
     const pulled = { ...renderer.totals };
     // Then what shutting down committed.
     renderer.deliver();
+    await scene.prepared();
     const after = JSON.parse(scene.draw());
     await scene.finished();
     postMessage({ late: { lifecycle, attached, drawn, pulled, after, readout: JSON.parse(scene.readout()) }, pictures }, pictures);

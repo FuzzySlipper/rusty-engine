@@ -424,7 +424,10 @@ browser's files.
 `Scene.start(canvas, options)` (`renderer/src/worker.rs`) makes the device
 for the canvas and builds a `SceneDriver` for a product's calls;
 `message(bytes)` takes one and `report()` answers what the renderer
-observed. `Scene.open(canvas, snapshot, choices)` instead rebaselines the
+observed. `prepared()` resolves when the messages taken are applied and their
+new objects' pipelines are compiled and in: a new object draws nothing until
+then, so a check that compares each call's picture waits for it before it
+draws. `Scene.open(canvas, snapshot, choices)` instead rebaselines the
 driver from a snapshot, as `rusty-scene-render` does on desktop, and
 resolves when the browser has compiled the snapshot's pipelines; `choices` is
 a JSON object of player settings by id. Either way `draw()` draws a frame to
