@@ -103,6 +103,8 @@ pub struct SoundModule {
     attached: BTreeMap<AudioHandle, u64>,
     /// Where the module has the entities it was told of.
     entities: BTreeMap<u64, [f32; 3]>,
+    /// The video clip whose bytes the module keeps.
+    soundtrack: Option<String>,
 }
 
 impl SoundModule {
@@ -252,10 +254,15 @@ impl AudioPlayer for SoundModule {
         send(Sound::StopAll);
     }
 
-    /// The clip's bytes cross with each play: a clip that cannot be read
-    /// fails in the module, its sound simply absent, as in one process.
-    fn play_soundtrack(&mut self, clip: &[u8]) -> Result<(), String> {
-        send(Sound::Soundtrack(clip.to_vec()));
+    /// The module keeps the last clip's bytes, so they cross again only for
+    /// another clip. A clip that cannot be read fails in the module, its
+    /// sound simply absent, as in one process.
+    fn play_soundtrack(&mut self, identity: &str, clip: &[u8]) -> Result<(), String> {
+        let kept = self.soundtrack.as_deref() == Some(identity);
+        if !kept {
+            self.soundtrack = Some(identity.to_owned());
+        }
+        send(Sound::Soundtrack((!kept).then(|| clip.to_vec())));
         Ok(())
     }
 
@@ -459,6 +466,34 @@ mod tests {
         carry();
         assert_eq!(heard(&mut module, told + 1, 2, 2), 0);
         assert_eq!(heard(&mut module, told + 2, 2, 2), 2, "the restored one");
+    }
+
+    /// A video clip played again crosses without its bytes; another clip
+    /// crosses with its own.
+    #[test]
+    fn a_video_clips_bytes_cross_once_until_another_clip_plays() {
+        let _alone = ALONE.lock();
+        link().waiting.clear();
+        let mut module = SoundModule::default();
+        let mut play = |identity: &str| {
+            module
+                .play_soundtrack(identity, identity.as_bytes())
+                .unwrap();
+            module.stop_soundtrack();
+            std::mem::take(&mut link().waiting)
+                .into_iter()
+                .map(|sound| match sound {
+                    Sound::Soundtrack(bytes) => format!("{:?}", bytes.map(String::from_utf8)),
+                    Sound::StopSoundtrack => "stop".into(),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        assert_eq!(play("intro"), "Some(Ok(\"intro\")), stop");
+        assert_eq!(play("intro"), "None, stop");
+        assert_eq!(play("ending"), "Some(Ok(\"ending\")), stop");
+        assert_eq!(play("intro"), "Some(Ok(\"intro\")), stop");
     }
 
     struct Placed(Option<[f32; 3]>);

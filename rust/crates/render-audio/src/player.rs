@@ -23,7 +23,6 @@ impl<B: Backend> AudioPlayer for AudioRealizer<B> {
         fn refresh(&mut self, entities: &impl AudioEntityPositions);
         fn reset(&mut self);
         fn stop_all(&mut self);
-        fn play_soundtrack(&mut self, clip: &[u8]) -> Result<(), String>;
         fn stop_soundtrack(&mut self);
         fn set_listener_pose(&mut self, position: [f32; 3], forward: [f32; 3], up: [f32; 3]);
         fn set_suspended(&mut self, suspended: bool, clips: &impl AudioClipSource, entities: &impl AudioEntityPositions);
@@ -32,6 +31,10 @@ impl<B: Backend> AudioPlayer for AudioRealizer<B> {
         fn advance_held(&mut self, world_seconds: f64);
         fn take_facts(&mut self) -> Vec<RealizedAudioFact>;
         fn retain_clips(&mut self, admitted: impl Fn(&str) -> bool);
+    }
+
+    fn play_soundtrack(&mut self, _identity: &str, clip: &[u8]) -> Result<(), String> {
+        AudioRealizer::play_soundtrack(self, clip)
     }
 }
 

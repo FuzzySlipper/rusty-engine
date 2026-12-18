@@ -122,8 +122,10 @@ pub trait AudioPlayer {
     /// Stops every sound, for a runtime that has shut down.
     fn stop_all(&mut self);
 
-    /// Plays a video clip's own sound from its start.
-    fn play_soundtrack(&mut self, clip: &[u8]) -> Result<(), String>;
+    /// Plays a video clip's own sound from its start. `identity` names
+    /// `clip`'s bytes: a player that keeps a clip's bytes elsewhere needs
+    /// them again only for a clip it has not been given.
+    fn play_soundtrack(&mut self, identity: &str, clip: &[u8]) -> Result<(), String>;
 
     fn stop_soundtrack(&mut self);
 

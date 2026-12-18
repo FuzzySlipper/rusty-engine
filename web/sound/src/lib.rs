@@ -28,6 +28,8 @@ pub struct Mixer {
     realizer: AudioRealizer<OfflineBackend>,
     clips: HashMap<String, Arc<[u8]>>,
     entities: Entities,
+    /// The last video clip's bytes, to play it again from.
+    soundtrack: Vec<u8>,
     /// Lists told so far.
     told: u32,
 }
@@ -42,6 +44,7 @@ impl Mixer {
             realizer: AudioRealizer::with_backend_settings(OfflineBackendSettings { sample_rate })?,
             clips: HashMap::new(),
             entities: Entities::default(),
+            soundtrack: Vec::new(),
             told: 0,
         })
     }
@@ -117,7 +120,12 @@ impl Mixer {
             Sound::WorldRate(rate) => self.realizer.set_world_rate(rate),
             Sound::AdvanceHeld(seconds) => self.realizer.advance_held(seconds),
             // The runtime does not hear why a clip's sound could not play.
-            Sound::Soundtrack(clip) => drop(self.realizer.play_soundtrack(&clip)),
+            Sound::Soundtrack(clip) => {
+                if let Some(clip) = clip {
+                    self.soundtrack = clip;
+                }
+                drop(self.realizer.play_soundtrack(&self.soundtrack));
+            }
             Sound::StopSoundtrack => self.realizer.stop_soundtrack(),
         }
     }
@@ -263,13 +271,14 @@ mod tests {
     }
 
     /// A video clip's own sound plays from its start, holds with the world
-    /// and stops when the clip does, as in one process.
+    /// and stops when the clip does, as in one process, and plays again
+    /// from the bytes kept.
     #[test]
     fn a_video_clips_sound_plays_holds_and_stops() {
         // render-video's fixture: 1.5 s of a 440 Hz tone in WebM Opus.
         let clip = include_bytes!("../../../rust/crates/render-video/tests/fixtures/testsrc.webm");
         let mut mixer = Mixer::new(SAMPLE_RATE).unwrap();
-        tell(&mut mixer, &[Sound::Soundtrack(clip.to_vec())]);
+        tell(&mut mixer, &[Sound::Soundtrack(Some(clip.to_vec()))]);
         assert!(heard(&mixer.mix(4_800)), "heard from the start");
         tell(&mut mixer, &[Sound::WorldHeld(true)]);
         mixer.mix(4_800);
@@ -279,6 +288,8 @@ mod tests {
         tell(&mut mixer, &[Sound::StopSoundtrack]);
         mixer.mix(480);
         assert!(!heard(&mixer.mix(4_800)), "stopped with its clip");
+        tell(&mut mixer, &[Sound::Soundtrack(None)]);
+        assert!(heard(&mixer.mix(4_800)), "again from the start");
         assert!(mixer.played().is_empty(), "nothing is reported of it");
     }
 }

@@ -256,7 +256,9 @@ impl<P: AudioPlayer> AudioOutput<P> {
                     // playback; its sound is simply absent here.
                     match services.borrowed_renderer_resource(&clip.asset) {
                         Some(resource) => {
-                            let _ = self.player.play_soundtrack(resource.bytes());
+                            let _ = self
+                                .player
+                                .play_soundtrack(&clip.identity, resource.bytes());
                         }
                         None => self.player.stop_soundtrack(),
                     }

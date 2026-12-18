@@ -31,9 +31,10 @@ pub enum Sound {
     WorldHeld(bool),
     WorldRate(f64),
     AdvanceHeld(f64),
-    /// A playing video clip's bytes: its own sound plays from the start,
-    /// in place of any other clip's.
-    Soundtrack(#[serde(with = "serde_bytes")] Vec<u8>),
+    /// A video clip's own sound plays from its start, in place of any other
+    /// clip's: from these bytes, which the player keeps, or with none from
+    /// the clip it was last given.
+    Soundtrack(#[serde(with = "serde_bytes")] Option<Vec<u8>>),
     StopSoundtrack,
 }
 
