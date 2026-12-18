@@ -31,7 +31,7 @@ project=src/RustyTales.Game/RustyTales.Game.csproj
 tests=tests/RustyTales.Tests
 bootstrap_id='"id":"rusty-tales"'
 results_kept_days=30
-releases_listed=30
+releases_listed=100
 pairs_per_run=3
 only_pair=
 recipients=()
@@ -79,7 +79,8 @@ step() {
     esac
 }
 
-# What failed, one line each: compiler errors, host faults, and each failed
+# What failed, one line each: compiler errors, rusty CLI diagnostics
+# (RUSTY_NETWORK: and the like), host faults, and each failed
 # test with its whole error message (up to 12 lines, joined with " | "), so
 # the same test failing with other values is a different line. They tell a
 # repeat from a new failure and a pair's failures from Tales' own.
@@ -95,13 +96,13 @@ failure_lines() {
             if (line != "" && lines++ < 12) text = text (text != "" ? " | " : "") line
             next
         }
-        /: error [A-Z]+[0-9]+|^error|faulted|served at/ { print }
+        /: error [A-Z]+[0-9]+|^error|RUSTY_[A-Z_]+:|faulted|served at/ { print }
         END { flush() }' | sort -u | head -n 40
 }
 
 # The same lines with each failed test's first error line, in log order.
 failure_details() {
-    grep -E -A2 ': error [A-Z]+[0-9]+|^ +Failed [A-Za-z_]|^error|faulted|served at' "$1" \
+    grep -E -A2 ': error [A-Z]+[0-9]+|^ +Failed [A-Za-z_]|^error|RUSTY_[A-Z_]+:|faulted|served at' "$1" \
         | grep -vE '^--$|Error Message:' | sed -E "s|$checkout/||g" | awk '!seen[$0]++' | head -n 40
 }
 
@@ -180,7 +181,15 @@ ${known:-  (none line for line; compare the two logs)}"
         result="fail:$(IFS=,; echo "${failed[*]}")"
         # The outcome: what failed and how it compares with the pin, so the
         # same failure becoming new with a pair is a different outcome.
-        signature=$({ for name in "${failed[@]}"; do echo "$name"; failure_lines "$out/$name.log"; echo "${baseline[$name]:-}"; done; echo "$known_only"; } | sha256sum | cut -c1-16)
+        # A failed step with no line the parser knows can't be compared, so
+        # its outcome names the pair and is never taken for a repeat.
+        signature=$({
+            for name in "${failed[@]}"; do
+                echo "$name"; failure_lines "$out/$name.log"; echo "${baseline[$name]:-}"
+                [[ -n $(failure_lines "$out/$name.log") ]] || echo "unclassified $pair"
+            done
+            echo "$known_only"
+        } | sha256sum | cut -c1-16)
         {
             if $known_only; then
                 echo "Rusty Tales canary: nothing new on Engine pair $pair; Tales main ${commit:0:12} still fails its own known ${failed[*]} failures (also on its pin $pin)."
