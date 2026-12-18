@@ -384,7 +384,11 @@ const { succeeded, message } = await frame.contentWindow.rustyDebug.execute('tal
 ```
 
 A page built without it has no `rustyDebug` or `rustyContent` and ignores
-`?container=`: nothing outside its game worker can reach the product.
+`?container=`, and its game worker, which reads the same bootstrap, refuses
+a debug command or a container sent to it: nothing outside the game worker
+can reach the product. The module exports `rusty_web_debug` for this
+(`_rusty_web_debug` among its project's Emscripten exports, as the project
+`rusty build --web` builds and the fixture's list it).
 
 The command runs as on the desktop route, through the same code
 (`product_host::execute_debug_with_input_and_publish`): the input the page
@@ -394,8 +398,10 @@ commands) are answered by the shared core before the product's catalogue.
 `succeeded` false with the product's message is a command it refused or does
 not know, which the desktop route answers with 422. A call that failed (the
 product threw) rejects with the runtime's error, the desktop route's 500; as
-there, the product runs on. What the command published reaches the page with
-the next frame, in its order among the other calls' outputs.
+there, the product runs on. A command runs once the page's opening frame
+has been shown with its baseline (one sent earlier waits), and what it
+published reaches the page with the next frame drawn after it, in its order
+among the other calls' outputs.
 
 The commands a desktop host's outputs answer (`engine.inspect.*`, the frame
 readings `engine.renderer.camera`, `.drawing` and `.frame`, the gallery,

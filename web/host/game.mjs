@@ -23,12 +23,23 @@ const INSTALLED = '/installed';
 // a desktop release has its product.rpak.
 const PRODUCT = '/product.rpak';
 
+// Whether the page was built with live debug (`liveDebug` in its
+// bootstrap): only a playtest page runs debug commands and installs
+// containers. The worker reads the page's bootstrap itself, so no message
+// turns them on.
+let liveDebug = false;
+
 // Both modules load, and the product module names its product, while the
 // page mounts the product's UI. A rebuilt page's Product is taken: the
 // browser asks the site again rather than its cache.
 const loading = (async () => {
-    const [runtime, product] = await Promise.all([dotnet.create(), fetch(new URL('product.rpak', self.location.href), { cache: 'no-cache' })]);
+    const [runtime, product, bootstrap] = await Promise.all([
+        dotnet.create(),
+        fetch(new URL('product.rpak', self.location.href), { cache: 'no-cache' }),
+        fetch(new URL('product-bootstrap.json', self.location.href)).then((response) => response.json()),
+    ]);
     if (!product.ok) throw new Error(`the page's product.rpak could not be fetched: ${product.status} ${product.statusText}`);
+    liveDebug = bootstrap.liveDebug === true;
     runtime.Module.FS.writeFile(PRODUCT, new Uint8Array(await product.arrayBuffer()), { canOwn: true });
     await runtime.runMain(runtime.getConfig().mainAssemblyName, [PRODUCT]);
     const module = await import('./renderer/rusty_web_renderer.js');
@@ -109,6 +120,7 @@ async function startRenderer(canvas) {
 // next opens that name).
 async function installContainer(url) {
     const loaded = await loading;
+    if (!liveDebug) throw new Error(NOT_PLAYTEST);
     const location = containerLocation(url, self.location.href);
     // A newer container at the same URL is taken: the browser asks the site.
     // A redirect off the page's site fails the fetch, as that URL would.
@@ -153,6 +165,8 @@ async function videoOptions(change) {
 
 // Why a driver call answered 0. What it published all the same reaches the
 // page with the next frame.
+const NOT_PLAYTEST = 'this page was built without live debug: it runs no debug commands and installs no containers';
+
 function refusal() {
     return new Error((loop ?? host).take().error ?? 'the driver refused the call');
 }
@@ -176,6 +190,7 @@ function call(data) {
         return loop.take().receipts.findLast((receipt) => receipt.kind === 'operation').result;
     }
     if (data.debug !== undefined) {
+        if (!liveDebug) throw new Error(NOT_PLAYTEST);
         if (!loop) throw new Error('no product is started');
         // What the command published reaches the page with the next frame.
         if (!host.debug(data.debug)) throw refusal();
@@ -202,6 +217,15 @@ self.onmessage = ({ data }) => {
     // A container downloads beside the page's other calls, and is put in
     // place between two of them.
     if (data.install) return void installContainer(data.install).then(answer, failed);
+    // A debug command runs once the page's opening frame and its baseline
+    // are out: what it publishes then reaches the page with a frame drawn
+    // after its changes, never with the opening one. It waits outside the
+    // other calls, so a command sent before the page connects holds nothing.
+    if (data.debug !== undefined) {
+        return void open.then(() => {
+            calls = calls.then(() => call(data)).then(answer, failed);
+        });
+    }
     calls = calls.then(() => call(data)).then(
         // A page is connected when its first frame is shown. Its other
         // calls (the UI's files) are answered meanwhile.
