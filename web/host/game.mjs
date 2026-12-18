@@ -111,7 +111,8 @@ async function installContainer(url) {
     const loaded = await loading;
     const location = containerLocation(url, self.location.href);
     // A newer container at the same URL is taken: the browser asks the site.
-    const response = await fetch(location, { cache: 'no-cache' });
+    // A redirect off the page's site fails the fetch, as that URL would.
+    const response = await fetch(location, { cache: 'no-cache', mode: 'same-origin' });
     if (!response.ok) throw new Error(`the container ${location} could not be fetched: ${response.status} ${response.statusText}`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     const name = decodeURIComponent(location.pathname.split('/').pop());

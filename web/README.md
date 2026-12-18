@@ -54,10 +54,17 @@ This is experimental. A product's page is built with `rusty build --web`
 ## What a page calls
 
 The module exports the driver's C functions (`host/src/exports.rs`,
-`host/src/renderer.rs`); `host/driver.mjs` wraps them for a worker. The
-product's C# `Main` copies the staged Product into the module's file system
-and calls `rusty_web_product` with the generated `ProductExports.BindV1`,
-which reads the manifest and creates nothing. The manifest is read by the
+`host/src/renderer.rs`); `host/driver.mjs` wraps them for a worker. Each
+one in the tables below is an Emscripten export of the module's project
+(`EmccExportedFunction`, named with a leading `_`): the browser project
+`rusty build --web` builds ([`pack/RustyEngine.Web.csproj`](pack/RustyEngine.Web.csproj))
+and the fixture's list them all, and a page's worker calls every one, so a
+module without one stops the page with a TypeError where it is first called
+(`rusty_web_installed_content`, at every start). A new export goes into
+both lists. The module's C# `Main` calls `rusty_web_product` with the
+generated `ProductExports.BindV1` and where the staged Product is in the
+module's file system (a page's `product.rpak`, which the game worker puts
+there first), which reads the manifest and creates nothing. The manifest is read by the
 desktop host's reader, `csharp_product_core::manifest`: the content root,
 the fixed step, the input's intents, physical mappings and cursor mode, and
 the renderer block mean here what they mean there. The page's worker then
@@ -353,8 +360,9 @@ name, between two of the page's calls: the product never sees half a file,
 and the download does not hold the page's other calls. A container that
 cannot be fetched installs nothing; the promise rejects with the reason, and
 a page opened with one says so in place of the game. A URL on another site
-(another origin) is refused the same way, so a link cannot hand the product
-content from elsewhere.
+(another origin) is refused the same way, and so is a URL on the page's
+site that redirects to another (the fetch is `same-origin`), so a link
+cannot hand the product content from elsewhere.
 
 A container costs its size twice while the product has it open: once in the
 module's file system, which holds files in the page's memory outside the
