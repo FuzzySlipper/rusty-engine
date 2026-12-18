@@ -4,7 +4,7 @@
 [workspace]
 resolver = "2"
 members = ["host", "renderer", "sound", "wire"]
-exclude = ["vendor/kira"]
+exclude = ["vendor/kira", "vendor/wgpu"]
 
 [profile.release]
 opt-level = 3
@@ -14,3 +14,6 @@ opt-level = 3
 fidget-mesh = { path = "../rust/vendor/fidget-mesh" }
 # kira with streaming sounds in a Wasm build (vendor/kira/RUSTY_PATCH.md).
 kira = { path = "vendor/kira" }
+# wgpu with asynchronous render pipeline creation in a browser
+# (vendor/wgpu/RUSTY_PATCH.md).
+wgpu = { path = "vendor/wgpu" }

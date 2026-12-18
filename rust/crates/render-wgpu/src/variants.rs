@@ -66,6 +66,7 @@ impl Wanted {
 }
 
 /// One module or pipeline a variant still needs.
+#[derive(Clone, Copy)]
 enum Need {
     /// The world entry compiled with these features.
     Module(Features),
@@ -88,6 +89,7 @@ enum Need {
 
 /// What a worker makes a variant from: what it needs, the modules made
 /// already that it reuses, and the shader its features name.
+#[cfg_attr(all(feature = "webgpu", target_arch = "wasm32"), derive(Clone))]
 pub(crate) struct VariantWork {
     needs: Vec<Need>,
     world_shaders: Vec<(Features, wgpu::ShaderModule)>,
@@ -254,6 +256,24 @@ impl VariantWork {
     }
 
     fn make_with(self, family: &mut Shaders, device: &wgpu::Device) -> MadeVariant {
+        let make = |made: &mut MadeVariant, layouts: &VariantLayouts, need, shader| {
+            let pipeline = pipeline_with(layouts, need, &shader, |descriptor| {
+                device.create_render_pipeline(descriptor)
+            });
+            made.keep(need, pipeline);
+        };
+        self.make_each(family, device, make).0
+    }
+
+    /// Compose and make each module the variant needs, and hand each
+    /// pipeline it needs to `pipeline` with its module, in order. Returns
+    /// what is made and the layouts its pipelines are made with.
+    fn make_each(
+        self,
+        family: &mut Shaders,
+        device: &wgpu::Device,
+        mut pipeline: impl FnMut(&mut MadeVariant, &VariantLayouts, Need, wgpu::ShaderModule),
+    ) -> (MadeVariant, VariantLayouts) {
         let product = self.product.map_or(0, |product| family.product(product));
         // The worker's family numbers the shader its own way; the features
         // made here are keyed as the renderer's.
@@ -289,43 +309,146 @@ impl VariantWork {
             module
         };
         for need in self.needs {
-            match need {
+            let (entry, features) = match need {
                 Need::Module(features) => {
                     module(&mut made, Entry::World, features);
+                    continue;
                 }
                 Need::World {
-                    set,
                     target,
                     features,
                     pass,
-                } => {
-                    let shader = module(&mut made, Entry::World, compiled(target, features, pass));
-                    let pipeline = self
-                        .layouts
-                        .world_pipeline(device, target, &shader, features, pass);
-                    made.world.push((set, target, (features, pass), pipeline));
+                    ..
+                } => (Entry::World, compiled(target, features, pass)),
+                Need::Caster { features, .. } | Need::DepthOnly { features, .. } => {
+                    (Entry::Shadow, features)
                 }
-                Need::Caster { features, cull } => {
-                    let shader = module(&mut made, Entry::Shadow, features);
-                    let pipeline = self
-                        .layouts
-                        .caster_pipeline(device, &shader, features, cull);
-                    made.casters.push(((features, cull), pipeline));
+            };
+            let shader = module(&mut made, entry, features);
+            pipeline(&mut made, &self.layouts, need, shader);
+        }
+        (made, self.layouts)
+    }
+}
+
+/// The descriptor of the pipeline `need` names, made with `shader`, handed
+/// to `make`.
+fn pipeline_with<R>(
+    layouts: &VariantLayouts,
+    need: Need,
+    shader: &wgpu::ShaderModule,
+    make: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
+) -> R {
+    match need {
+        Need::Module(_) => unreachable!("a module is not a pipeline"),
+        Need::World {
+            target,
+            features,
+            pass,
+            ..
+        } => layouts.world_pipeline_with(target, shader, features, pass, make),
+        Need::Caster { features, cull } => {
+            layouts.caster_pipeline_with(shader, features, cull, make)
+        }
+        Need::DepthOnly {
+            features,
+            pass,
+            samples,
+        } => layouts.depth_only_pipeline_with(shader, features, pass, samples, make),
+    }
+}
+
+impl MadeVariant {
+    /// Keep the pipeline made for `need`.
+    fn keep(&mut self, need: Need, pipeline: wgpu::RenderPipeline) {
+        match need {
+            Need::Module(_) => {}
+            Need::World {
+                set,
+                target,
+                features,
+                pass,
+            } => self.world.push((set, target, (features, pass), pipeline)),
+            Need::Caster { features, cull } => self.casters.push(((features, cull), pipeline)),
+            Need::DepthOnly {
+                features,
+                pass,
+                samples,
+            } => self.depth_only.push(((features, pass, samples), pipeline)),
+        }
+    }
+}
+
+/// A browser compiles a pipeline asked for with `create_render_pipeline`
+/// on its device's queue, one after another, and every frame behind it
+/// waits. Asked for with `create_render_pipeline_async` it is compiled off
+/// the queue, several at once.
+#[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+impl VariantWork {
+    /// As [`Self::make`], with each pipeline asked for the browser's
+    /// asynchronous way: the modules are made and the first pipelines
+    /// asked for before this returns, and the variant is made when the
+    /// browser has compiled them all.
+    ///
+    /// A browser compiles a module's stages again for each pipeline asked
+    /// for while the first is compiling, so the first pipeline of each
+    /// module is asked for first, and the module's others when those are
+    /// made.
+    pub(crate) fn make_later(
+        self,
+        device: &wgpu::Device,
+    ) -> impl std::future::Future<Output = MadeVariant> + 'static {
+        fn ask(
+            layouts: &VariantLayouts,
+            device: &wgpu::Device,
+            need: Need,
+            shader: &wgpu::ShaderModule,
+        ) -> impl std::future::Future<Output = Result<wgpu::RenderPipeline, wgpu::Error>> + 'static
+        {
+            pipeline_with(layouts, need, shader, |descriptor| {
+                device.create_render_pipeline_async(descriptor)
+            })
+        }
+        let device = device.clone();
+        let (mut first, mut others) = (Vec::new(), Vec::new());
+        let (mut made, layouts) = FAMILY.with(|family| {
+            let sort = |_: &mut MadeVariant, layouts: &VariantLayouts, need, shader| {
+                if first.iter().any(|(_, asked, _)| *asked == shader) {
+                    others.push((need, shader));
+                } else {
+                    let later = ask(layouts, &device, need, &shader);
+                    first.push((need, shader, later));
                 }
-                Need::DepthOnly {
-                    features,
-                    pass,
-                    samples,
-                } => {
-                    let shader = module(&mut made, Entry::Shadow, features);
-                    let pipeline = self
-                        .layouts
-                        .depth_only_pipeline(device, &shader, features, pass, samples);
-                    made.depth_only.push(((features, pass, samples), pipeline));
+            };
+            self.make_each(&mut family.borrow_mut(), &device, sort)
+        });
+        async move {
+            let mut asked = first;
+            loop {
+                for (need, shader, later) in asked {
+                    let pipeline = match later.await {
+                        Ok(pipeline) => pipeline,
+                        // One the browser refuses is made as every other
+                        // pipeline is, so the device reports it the same
+                        // way.
+                        Err(_) => pipeline_with(&layouts, need, &shader, |descriptor| {
+                            device.create_render_pipeline(descriptor)
+                        }),
+                    };
+                    made.keep(need, pipeline);
                 }
+                if others.is_empty() {
+                    return made;
+                }
+                asked = std::mem::take(&mut others)
+                    .into_iter()
+                    .map(|(need, shader)| {
+                        let later = ask(&layouts, &device, need, &shader);
+                        (need, shader, later)
+                    })
+                    .collect();
             }
         }
-        made
     }
 }
 

@@ -38,6 +38,8 @@ job needs a Wasm toolchain.
   plays the mix.
 - [`vendor/kira`](vendor/kira/RUSTY_PATCH.md) is the mixer's library with
   streamed music built for Wasm.
+- [`vendor/wgpu`](vendor/wgpu/RUSTY_PATCH.md) is wgpu with a browser's
+  asynchronous pipeline creation, which no wgpu release has yet.
 - [`fixture`](fixture) is the Gameplay Time fixture
   ([`fixtures/csharp-gameplay-time`](../fixtures/csharp-gameplay-time)) as a
   browser module, with a worker that drives it, a page that runs it on the
@@ -135,10 +137,13 @@ renderer its messages and draws. Four rules keep a page honest:
   much after its outputs reach the page. A level a product loads later is
   the product's to cover, with a loading screen that lifts on
   `ReadResourcePreparation().CompletedBatch` as on a desktop. A browser
-  makes a batch's pipelines as its call is applied and compiles them after,
-  so the product is told of preparation as the newest frame the GPU has
-  finished left it: a batch is complete once its pipelines are compiled,
-  however many calls one draw applied.
+  is asked for a batch's shader variant pipelines as its call is applied,
+  with `createRenderPipelineAsync`: it compiles them off the device's
+  queue, several at once, frames are drawn under the cover meanwhile, and
+  the batch is complete when they are compiled and taken in
+  ([`vendor/wgpu`](vendor/wgpu/RUSTY_PATCH.md) adds the call). A pipeline a
+  call makes itself is still compiled after the call, so the product is
+  told of preparation as the newest frame the GPU has finished left it.
 - **What an observation does is the runtime's to say.** The loop observes
   the page's clock every frame and decides nothing about it: the product
   module asks the runtime's schedule state, as the desktop host's loop
@@ -352,7 +357,8 @@ browser's files.
 for the canvas and builds a `SceneDriver` for a product's calls;
 `message(bytes)` takes one and `report()` answers what the renderer
 observed. `Scene.open(canvas, snapshot, choices)` instead rebaselines the
-driver from a snapshot, as `rusty-scene-render` does on desktop; `choices` is
+driver from a snapshot, as `rusty-scene-render` does on desktop, and
+resolves when the browser has compiled the snapshot's pipelines; `choices` is
 a JSON object of player settings by id. Either way `draw()` draws a frame to
 the canvas, answering what applying the waiting calls took (`applyMs`) apart
 from drawing the frame (`renderMs`); `finished()` is a promise that the GPU

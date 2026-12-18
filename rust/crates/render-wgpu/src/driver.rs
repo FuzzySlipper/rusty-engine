@@ -855,6 +855,34 @@ impl SceneDriver {
         }
     }
 
+    /// As [`Self::settle_prepared`], for a browser: resolves when it has
+    /// compiled every pipeline and all of it is taken in. A page stays
+    /// live meanwhile, where waiting in a call would hold it for as long
+    /// as the browser compiles them one by one.
+    ///
+    /// The loop ends because every other job a browser starts has finished
+    /// where it started (`prepare.rs`), so once nothing is asked of the
+    /// browser, what is still pending is taken in here. A job that
+    /// finished some other way later would make this spin.
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    pub async fn settle_prepared_later(&self) {
+        loop {
+            let later = self.scene().renderer.prepared_later();
+            later.await;
+            let mut scene = self.scene();
+            let before = scene.renderer.preparation_readout();
+            let issues = scene.renderer.take_prepared();
+            scene.record_issues(issues);
+            let after = scene.renderer.preparation_readout();
+            if after != before {
+                scene.changed = true;
+            }
+            if after.pending == 0 {
+                return;
+            }
+        }
+    }
+
     /// The device the renderer draws with.
     pub fn gpu(&self) -> &Gpu {
         &self.gpu

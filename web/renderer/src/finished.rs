@@ -1,14 +1,16 @@
 //! What a product is told of deferred preparation: the readout as the
 //! newest frame the GPU has finished left it.
 //!
-//! A browser's renderer has no workers, so a batch's pipelines are made as
-//! its call is applied, and making one returns before the browser's GPU
+//! A browser's renderer has no workers. A batch's shader variants are
+//! finished when the browser has compiled their pipelines
+//! (`VariantWork::make_later`), but a pipeline a call makes itself is made
+//! as the call is applied, and making one returns before the browser's GPU
 //! process has compiled it. A draw that applies several calls can apply
 //! the batch's call and then take its work in, and so end with the batch
-//! complete while the GPU compiles for seconds. The frame is held until
-//! then (`Scene::finished`); a product told of the batch before would lift
-//! its loading screen over the freeze. So each draw's readout waits for
-//! that draw's work on the GPU, which is queued behind the compiling.
+//! complete while the GPU still compiles. The frame is held until then
+//! (`Scene::finished`); a product told of the batch before would lift its
+//! loading screen over the freeze. So each draw's readout waits for that
+//! draw's work on the GPU, which is queued behind the compiling.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

@@ -1799,6 +1799,13 @@ impl Renderer {
         self.install_prepared(false)
     }
 
+    /// Resolves when the browser has made the pipelines asked of it so far
+    /// (`Preparation::later`), for [`Self::take_prepared`] to take in.
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    pub fn prepared_later(&self) -> impl std::future::Future<Output = ()> + 'static {
+        self.preparation.later()
+    }
+
     /// Wait for every deferred texture and mesh and product shader variant
     /// being prepared, and those taking them in asks for, and take them in:
     /// what a reading that must show the whole committed scene does first
@@ -2139,15 +2146,23 @@ impl Renderer {
             return true;
         };
         let device = self.gpu.device.clone();
-        self.preparation.start(
+        #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+        let later = work.clone().make_later(&device);
+        let definition = crate::prepare::Definition::Variant { features, wanted };
+        let at_once = Box::new(move || {
+            Ok(crate::prepare::Prepared::Variant(Box::new(
+                work.make(&device),
+            )))
+        });
+        #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+        self.preparation.start_later(
             id,
-            crate::prepare::Definition::Variant { features, wanted },
-            Box::new(move || {
-                Ok(crate::prepare::Prepared::Variant(Box::new(
-                    work.make(&device),
-                )))
-            }),
+            definition,
+            async move { Ok(crate::prepare::Prepared::Variant(Box::new(later.await))) },
+            at_once,
         );
+        #[cfg(not(all(feature = "webgpu", target_arch = "wasm32")))]
+        self.preparation.start(id, definition, at_once);
         false
     }
 

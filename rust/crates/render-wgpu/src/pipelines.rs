@@ -1379,6 +1379,21 @@ impl VariantLayouts {
         features: Features,
         pass: Pass,
     ) -> wgpu::RenderPipeline {
+        self.world_pipeline_with(target, shader, features, pass, |descriptor| {
+            device.create_render_pipeline(descriptor)
+        })
+    }
+
+    /// [`Self::world_pipeline`]'s descriptor, handed to `make`: a browser
+    /// asks for the pipeline another way (`VariantWork::make_later`).
+    pub fn world_pipeline_with<R>(
+        &self,
+        target: ColorTarget,
+        shader: &wgpu::ShaderModule,
+        features: Features,
+        pass: Pass,
+        make: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
+    ) -> R {
         // Beside a motion target the variant writes motion too, and an
         // opaque one the guides beside guide targets; without one, skinned
         // vertices compile as any others.
@@ -1394,7 +1409,7 @@ impl VariantLayouts {
             Pass::BlendDoubleSided => (TRIANGLES, None, CCW, true),
         };
         let buffers = mesh_buffers(compiled, true);
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        make(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu world"),
             layout: Some(
                 match (
@@ -1485,8 +1500,21 @@ impl VariantLayouts {
         features: Features,
         cull_mode: Option<wgpu::Face>,
     ) -> wgpu::RenderPipeline {
+        self.caster_pipeline_with(shader, features, cull_mode, |descriptor| {
+            device.create_render_pipeline(descriptor)
+        })
+    }
+
+    /// [`Self::caster_pipeline`]'s descriptor, handed to `make`.
+    pub fn caster_pipeline_with<R>(
+        &self,
+        shader: &wgpu::ShaderModule,
+        features: Features,
+        cull_mode: Option<wgpu::Face>,
+        make: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
+    ) -> R {
         let buffers = mesh_buffers(features, false);
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        make(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu shadow"),
             layout: Some(&self.shadow),
             vertex: wgpu::VertexState {
@@ -1536,13 +1564,27 @@ impl VariantLayouts {
         pass: Pass,
         samples: u32,
     ) -> wgpu::RenderPipeline {
+        self.depth_only_pipeline_with(shader, features, pass, samples, |descriptor| {
+            device.create_render_pipeline(descriptor)
+        })
+    }
+
+    /// [`Self::depth_only_pipeline`]'s descriptor, handed to `make`.
+    pub fn depth_only_pipeline_with<R>(
+        &self,
+        shader: &wgpu::ShaderModule,
+        features: Features,
+        pass: Pass,
+        samples: u32,
+        make: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
+    ) -> R {
         let (cull_mode, front_face) = match pass {
             Pass::OpaqueMirrored | Pass::BlendMirrored => (BACK, CW),
             Pass::OpaqueDoubleSided | Pass::BlendDoubleSided | Pass::Lines => (None, CCW),
             Pass::Opaque | Pass::Blend => (BACK, CCW),
         };
         let buffers = mesh_buffers(features, false);
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        make(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu ambient occlusion pre-pass"),
             layout: Some(&self.shadow),
             vertex: wgpu::VertexState {

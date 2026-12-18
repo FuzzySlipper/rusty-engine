@@ -17,11 +17,11 @@
 //! taking a mesh or texture in asks for belongs to that one's batch, so a
 //! batch is done when what it brought can draw.
 //!
-//! A browser has no workers: a job runs where it starts, and a pipeline
-//! made there is compiled by the GPU process after. The browser's frame
-//! loop submits no frame, and so applies no call that would take the job
-//! in, until the GPU has done the one before (`web/host/driver.mjs`), so a
-//! batch there covers the compile too.
+//! A browser has no workers: a job runs where it starts. A shader
+//! variant's pipelines are asked of the browser there, which compiles them
+//! off its queue, and the variant is finished when it has
+//! (`VariantWork::make_later`): frames are drawn meanwhile, and a batch
+//! there covers the compile too.
 
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
@@ -86,6 +86,10 @@ struct Pending {
     generation: u64,
     batch: u64,
     definition: Definition,
+    /// The work of a definition a browser is preparing
+    /// ([`Preparation::start_later`]), to do in a call that waits for it.
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    at_once: Option<Work>,
 }
 
 /// The definitions being prepared, and the workers preparing them.
@@ -106,6 +110,10 @@ pub(crate) struct Preparation {
     /// Definitions prepared and taken in, and those that failed.
     installed: u64,
     failed: u64,
+    /// How many definitions a browser is preparing
+    /// ([`Self::start_later`]), and who waits for them ([`Self::later`]).
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    later: Arc<Mutex<(usize, Option<std::task::Waker>)>>,
 }
 
 impl Default for Preparation {
@@ -121,6 +129,8 @@ impl Default for Preparation {
             taking_in: None,
             installed: 0,
             failed: 0,
+            #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+            later: Arc::default(),
         }
     }
 }
@@ -177,6 +187,8 @@ impl Preparation {
                 generation,
                 batch: self.taking_in.unwrap_or(self.batch),
                 definition,
+                #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+                at_once: None,
             },
         );
         let job = Job {
@@ -195,6 +207,72 @@ impl Preparation {
         }
     }
 
+    /// Prepare `definition`, finished when `later` resolves: a variant's
+    /// pipelines, which a browser compiles off its queue
+    /// (`VariantWork::make_later`). No call can wait for that, so one that
+    /// must ([`Self::take_finished`]) does `at_once`, the same work, itself.
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    pub(crate) fn start_later(
+        &mut self,
+        id: String,
+        definition: Definition,
+        later: impl std::future::Future<Output = Result<Prepared, String>> + 'static,
+        at_once: Work,
+    ) {
+        self.generation += 1;
+        let generation = self.generation;
+        self.pending.insert(
+            id.clone(),
+            Pending {
+                generation,
+                batch: self.taking_in.unwrap_or(self.batch),
+                definition,
+                at_once: Some(at_once),
+            },
+        );
+        let finished = self.finished_sender.clone();
+        let asked = Arc::clone(&self.later);
+        asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0 += 1;
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = later.await;
+            // A renderer dropped since has no use for it.
+            let _ = finished.send(Finished {
+                id,
+                generation,
+                result,
+            });
+            let mut asked = asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            asked.0 -= 1;
+            if let Some(waker) = asked.1.take() {
+                waker.wake();
+            }
+        });
+    }
+
+    /// Resolves when the browser has finished everything
+    /// [`Self::start_later`] asked of it so far. One waiter at a time
+    /// (`SceneDriver::settle_prepared_later`, one a renderer): a second
+    /// would take the first's place and leave it waiting.
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    pub(crate) fn later(&self) -> impl std::future::Future<Output = ()> + 'static {
+        let asked = Arc::clone(&self.later);
+        std::future::poll_fn(move |context| {
+            let mut asked = asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if asked.0 == 0 {
+                return std::task::Poll::Ready(());
+            }
+            asked.1 = Some(context.waker().clone());
+            std::task::Poll::Pending
+        })
+    }
+
     /// `id` is defined at once, or released: whatever is being prepared
     /// for it is dropped.
     pub(crate) fn forget(&mut self, id: &str) {
@@ -211,6 +289,27 @@ impl Preparation {
     ) -> Vec<(Definition, Result<Prepared, String>)> {
         let mut taken = Vec::new();
         self.taking_in = None;
+        // What the browser has finished is taken as it is; what it has not
+        // is made here, and its own making of it is dropped when it comes.
+        #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+        if wait {
+            self.receive(false, &mut taken);
+            for (id, pending) in &mut self.pending {
+                if let Some(work) = pending.at_once.take() {
+                    let job = Job {
+                        id: id.clone(),
+                        generation: pending.generation,
+                        work,
+                    };
+                    run(job, &self.finished_sender);
+                }
+            }
+        }
+        self.receive(wait, &mut taken);
+        taken
+    }
+
+    fn receive(&mut self, wait: bool, taken: &mut Vec<(Definition, Result<Prepared, String>)>) {
         loop {
             let finished = if wait && !self.pending.is_empty() {
                 match self.finished.recv() {
@@ -244,7 +343,6 @@ impl Preparation {
             );
             taken.push((pending.definition, finished.result));
         }
-        taken
     }
 
     /// What [`Self::take_finished`] returned is taken in: what starts from

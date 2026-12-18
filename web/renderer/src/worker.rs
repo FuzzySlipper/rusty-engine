@@ -310,7 +310,7 @@ impl Scene {
         driver.seed_fog_field(snapshot.fog_field());
         // A snapshot's deferred textures and meshes were drawn when it was
         // written: the frames wait for them.
-        driver.settle_prepared();
+        driver.settle_prepared_later().await;
         let applied = now_ms();
         Ok(Scene {
             driver,
