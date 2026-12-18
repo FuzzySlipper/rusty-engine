@@ -8,10 +8,11 @@
 #
 #   scripts/tales-canary.sh [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to ADDRESS]...
 #
-# Each run checks, oldest first, the pairs published since the last one it
-# checked, at most 3 a run so a backlog after downtime stays short (the rest
-# wait for the next run); the first run checks only the newest, and --pair
-# checks just that pair. After a good build the tests and the serve check
+# Each run checks the published pairs that have no result yet, in the order
+# they were published, at most 3 a run so a backlog after downtime stays short
+# (the rest wait for the next run). Pairs published before the canary's first
+# run are left alone: that run checks only the newest. --pair checks just that
+# pair. After a good build the tests and the serve check
 # both run. A failing step runs once more on Tales' own pin, so the report
 # says which failures are new with the pair.
 #
@@ -79,17 +80,23 @@ step() {
 }
 
 # What failed, one line each: compiler errors, host faults, and each failed
-# test with its error message, so the same test failing differently is a
-# different line. They tell a repeat from a new failure and a pair's failures
-# from Tales' own.
+# test with its whole error message (up to 12 lines, joined with " | "), so
+# the same test failing with other values is a different line. They tell a
+# repeat from a new failure and a pair's failures from Tales' own.
 failure_lines() {
     [[ -f $1 ]] || return 0
     sed -E "s|$checkout/||g" "$1" | awk '
-        /^ +Failed [A-Za-z_]/ { if (name != "") print name; sub(/ \[[0-9.]+ m?s\]$/, ""); name = $0; message = 0; next }
-        name != "" && /Error Message:/ { message = 1; next }
-        name != "" && message { sub(/^ +/, ""); print name ": " $0; name = ""; message = 0; next }
+        function flush() { if (name != "") print name (text != "" ? ": " text : ""); name = ""; text = ""; lines = 0; message = 0 }
+        /^ +Failed [A-Za-z_]/ { flush(); sub(/ \[[0-9.]+ m?s\]$/, ""); name = $0; next }
+        name != "" && /^ +Error Message:/ { message = 1; next }
+        name != "" && message && /^ +Stack Trace:/ { flush(); next }
+        name != "" && message {
+            line = $0; gsub(/^ +| +$/, "", line); gsub(/ +/, " ", line)
+            if (line != "" && lines++ < 12) text = text (text != "" ? " | " : "") line
+            next
+        }
         /: error [A-Z]+[0-9]+|^error|faulted|served at/ { print }
-        END { if (name != "") print name }' | sort -u | head -n 40
+        END { flush() }' | sort -u | head -n 40
 }
 
 # The same lines with each failed test's first error line, in log order.
@@ -158,11 +165,12 @@ ${known:-  (none line for line; compare the two logs)}"
         fi
     fi
 
-    # Keep only this round's pairs, and results from the last month.
+    # Keep only this round's pairs, and logs and reports from the last month.
+    # A pair's small result files stay, so it is never checked again.
     for dir in "$XDG_CACHE_HOME"/rusty-engine/pairs/*; do
         case ${dir##*/} in "$pair" | "$pin") ;; *) rm -rf "$dir" ;; esac
     done
-    find "$state/results" -mindepth 1 -maxdepth 1 -type d -mtime +"$results_kept_days" -exec rm -rf {} +
+    find "$state/results" -mindepth 2 -maxdepth 2 \( -name '*.log' -o -name report.md \) -mtime +"$results_kept_days" -delete
 
     if ((${#failed[@]} == 0)); then
         result=pass
@@ -170,7 +178,9 @@ ${known:-  (none line for line; compare the two logs)}"
         echo "Rusty Tales canary: Tales main ${commit:0:12} builds, passes RustyTales.Tests and serves on Engine pair $pair. Logs: $out" >"$out/report.md"
     else
         result="fail:$(IFS=,; echo "${failed[*]}")"
-        signature=$(for name in "${failed[@]}"; do echo "$name"; failure_lines "$out/$name.log"; done | sha256sum | cut -c1-16)
+        # The outcome: what failed and how it compares with the pin, so the
+        # same failure becoming new with a pair is a different outcome.
+        signature=$({ for name in "${failed[@]}"; do echo "$name"; failure_lines "$out/$name.log"; echo "${baseline[$name]:-}"; done; echo "$known_only"; } | sha256sum | cut -c1-16)
         {
             if $known_only; then
                 echo "Rusty Tales canary: nothing new on Engine pair $pair; Tales main ${commit:0:12} still fails its own known ${failed[*]} failures (also on its pin $pin)."
@@ -222,42 +232,36 @@ status=0
 
 # Reports from earlier runs that did not reach every address, oldest first.
 while read -r out; do
-    [[ -f $out/result && ! -f $out/sent ]] || continue
+    [[ -f $out/result && -f $out/report.md && ! -f $out/sent ]] || continue
     report "$(basename "$out")" || status=1
 done < <(ls -dtr "$state"/results/*/ 2>/dev/null)
 
 if [[ -n $only_pair ]]; then
     pairs=("- $only_pair")
 else
-    # Every pair published since the last one checked, oldest first, as
-    # "createdAt version". The cursor is the last checked pair's createdAt.
-    listed=$(gh release list --repo "$engine_repo" --limit "$releases_listed" --json tagName,isDraft,createdAt \
-        --jq '[.[] | select(.isDraft | not) | select(.tagName | startswith("csharp-sdk-v"))] | sort_by(.createdAt) | .[] | "\(.createdAt) \(.tagName | ltrimstr("csharp-sdk-v"))"') || exit 1
-    cursor=$(cat "$state/cursor" 2>/dev/null)
-    if [[ -z $cursor ]]; then
-        mapfile -t pairs < <(tail -n 1 <<<"$listed")
-    else
-        mapfile -t pairs < <(awk -v cursor="$cursor" '$1 > cursor' <<<"$listed")
-    fi
+    # Published pairs in publication order, as "publishedAt version". A pair
+    # is staged as a draft and published later, so its publication time, not
+    # its creation, says when it became a candidate. $state/since is the
+    # first run's newest publication time; nothing published before it is
+    # checked.
+    listed=$(gh release list --repo "$engine_repo" --limit "$releases_listed" --json tagName,isDraft,publishedAt \
+        --jq '[.[] | select(.isDraft | not) | select(.tagName | startswith("csharp-sdk-v"))] | sort_by(.publishedAt) | .[] | "\(.publishedAt) \(.tagName | ltrimstr("csharp-sdk-v"))"') || exit 1
+    [[ -s $state/since ]] || tail -n 1 <<<"$listed" | cut -d' ' -f1 >"$state/since"
+    mapfile -t pairs < <(awk -v since="$(cat "$state/since")" '$1 >= since' <<<"$listed")
 fi
 
 checked=0
 for entry in "${pairs[@]}"; do
     [[ -n $entry ]] || continue
-    created=${entry%% *}
     pair=${entry#* }
-    if [[ -f $state/results/$pair/result ]]; then
-        echo "tales-canary: $pair already has a result ($(cat "$state/results/$pair/result"))"
-    else
-        if ((checked == pairs_per_run)); then
-            echo "tales-canary: $pairs_per_run pairs checked; $pair and later wait for the next run"
-            break
-        fi
-        checked=$((checked + 1))
-        (check "$pair") || { echo "tales-canary: $pair could not be checked; the next run tries again" >&2; exit 1; }
-        report "$pair" || status=1
-        [[ $(cat "$state/results/$pair/result") == pass ]] || status=1
+    [[ -f $state/results/$pair/result ]] && continue
+    if ((checked == pairs_per_run)); then
+        echo "tales-canary: $pairs_per_run pairs checked; $pair and later wait for the next run"
+        break
     fi
-    [[ $created == - ]] || echo "$created" >"$state/cursor"
+    checked=$((checked + 1))
+    (check "$pair") || { echo "tales-canary: $pair could not be checked; the next run tries again" >&2; exit 1; }
+    report "$pair" || status=1
+    [[ $(cat "$state/results/$pair/result") == pass ]] || status=1
 done
 exit $status
