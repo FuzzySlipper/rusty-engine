@@ -25,7 +25,8 @@ use csharp_product_core::{
     LoadedProductHost, NativeProductBindV1,
 };
 use product_host::{
-    advance_realtime_with_input_and_publish, deliver_input_and_publish, CanonicalU64,
+    advance_realtime_with_input_and_publish, deliver_input_and_publish,
+    execute_debug_with_input_and_publish, CanonicalU64, ProductHostDebugResult,
     ProductHostInputBatch, ProductHostInputResult, ProductHostLifecycleOperation,
     ProductHostOperationOwner, ProductHostOperationResult, ProductHostPresentation,
     ProductHostPresentationReport, ProductHostQueuedInput, ProductHostRuntimeError,
@@ -56,6 +57,7 @@ pub struct Receipt {
 pub enum Outcome {
     Input(ProductHostInputResult),
     Operation(ProductHostOperationResult),
+    Debug(ProductHostDebugResult),
 }
 
 impl Receipt {
@@ -71,6 +73,14 @@ impl Receipt {
         let (result, published) = receipt.into_parts();
         Self {
             outcome: Outcome::Operation(result),
+            published,
+        }
+    }
+
+    fn debug(receipt: ProductHostRuntimeReceipt<ProductHostDebugResult>) -> Self {
+        let (result, published) = receipt.into_parts();
+        Self {
+            outcome: Outcome::Debug(result),
             published,
         }
     }
@@ -267,6 +277,25 @@ impl WebHost {
             state,
             ProductHostRuntimeScheduleState::Faulted | ProductHostRuntimeScheduleState::Shutdown
         ))
+    }
+
+    /// Runs one debug command, as the desktop host's `debug/execute` route
+    /// does: the queued input reaches the product first. A command the
+    /// product or the Engine answered, failed or not, is a receipt; an error
+    /// is a failure of the call (the product faulted, say).
+    pub fn debug(&mut self, command: &str) -> Result<(), ProductHostRuntimeError> {
+        let receipts = std::cell::RefCell::new(&mut self.receipts);
+        let mailbox = &mut self.mailbox;
+        let (refused, answer) = execute_debug_with_input_and_publish(
+            &self.owner,
+            || (std::mem::take(mailbox), false),
+            command,
+            |receipt| receipts.borrow_mut().push(Receipt::input(receipt)),
+            |receipt| receipts.borrow_mut().push(Receipt::operation(receipt)),
+        )?;
+        self.refused.extend(refused);
+        self.receipts.push(Receipt::debug(answer?));
+        Ok(())
     }
 
     pub fn lifecycle(

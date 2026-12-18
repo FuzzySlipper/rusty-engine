@@ -93,5 +93,9 @@ export function gameWorker(worker, surface) {
         videoOptions: (change) => rendererCall({ videoOptions: { change } }),
         /// An image or font the product granted its UI (`files.sw.js`).
         uiFile: (id) => call({ uiFile: id }),
+        /// Runs a debug command, as the desktop host's `debug/execute`
+        /// route does: `{ succeeded, message }`, or a rejection when the
+        /// call failed.
+        debug: (command) => call({ debug: String(command) }),
     };
 }

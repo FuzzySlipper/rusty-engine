@@ -47,6 +47,9 @@ export function driver(runtime) {
         /// answers `STANDS` for one it leaves alone.
         observe: (ms) => module._rusty_web_observe(ms),
         lifecycle: (operation) => module._rusty_web_lifecycle(operation),
+        /// Runs one debug command after the queued input; its answer is the
+        /// last `debug` receipt of the next take.
+        debug: (command) => passing(encoder.encode(command), (at, length) => module._rusty_web_debug(at, length)),
         /// How the page presents the product (`ProductHostPresentationReport`).
         presentation: (report) => passing(encoder.encode(JSON.stringify(report)), (at, length) => module._rusty_web_presentation(at, length)),
         input: (events) => passing(encoder.encode(JSON.stringify(events)), (at, length) => module._rusty_web_input(at, length)),

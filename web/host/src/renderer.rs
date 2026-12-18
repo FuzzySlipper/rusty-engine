@@ -19,10 +19,12 @@ use csharp_engine_services::{
 };
 use csharp_product_core::audio::{take_audio_ops, AudioOutput};
 use csharp_product_core::{
-    native_settings_readout, CsharpProductRuntimeError, Display, RuntimeOutputs, Simulation,
-    WorldTime,
+    native_settings_readout, CsharpProductRuntime, CsharpProductRuntimeError, Display,
+    RuntimeOutputs, Simulation, WorldTime,
 };
-use product_host::RuntimePublication;
+use product_host::{
+    ProductHostDebugResult, ProductHostRuntimeError, ProductHostRuntimeReceipt, RuntimePublication,
+};
 use render_model::{RendererSettingsOverrides, RendererSettingsReadout};
 use rusty_web_wire::{self as wire, Change, Message};
 
@@ -127,6 +129,27 @@ pub(crate) fn settings() -> Option<RendererSettingsReadout> {
     link().settings
 }
 
+/// Debug commands only a desktop host answers: its outputs' inspection,
+/// frame readings, gallery and scene snapshot, and its window page's.
+/// The desktop names them in product-host's debug catalog (the `with_*`
+/// sections of `model.rs`) and answers them in csharp-product-runtime's
+/// `execute_output_debug`; a name added there belongs here too, or a page
+/// answers it with the product's "unknown command" instead of this.
+const DESKTOP_DEBUG_COMMANDS: &[&str] = &[
+    "engine.inspect.collision",
+    "engine.inspect.landmarks",
+    "engine.inspect.overlay",
+    "engine.inspect.target",
+    "engine.inspect.view",
+    "engine.renderer.camera",
+    "engine.renderer.drawing",
+    "engine.renderer.frame",
+    "engine.renderer.gallery",
+    "engine.renderer.snapshot",
+    "engine.ui.dom",
+    "engine.ui.eval",
+];
+
 /// A product's outputs in a browser: the renderer module beside this one and
 /// the sound module in the page's sound worker, when the page has attached
 /// them.
@@ -197,6 +220,29 @@ impl RuntimeOutputs for WebOutputs {
 
     fn report_frames(&mut self, services: &mut EngineServiceSet) {
         report(services);
+    }
+
+    /// The commands a desktop host's outputs answer (`csharp-product-runtime`)
+    /// and its window page (`product-host`) say that they are answered there,
+    /// rather than reaching the product as unknown.
+    fn execute_debug(
+        _runtime: &mut CsharpProductRuntime<Self>,
+        command: &str,
+    ) -> Option<Result<ProductHostRuntimeReceipt<ProductHostDebugResult>, ProductHostRuntimeError>>
+    {
+        let name = command.split_whitespace().next()?;
+        DESKTOP_DEBUG_COMMANDS.contains(&name).then(|| {
+            Ok(ProductHostRuntimeReceipt::new(
+                ProductHostDebugResult::new(
+                    false,
+                    format!(
+                        "{name} is answered by a desktop host: a browser page has no inspection \
+                         views, frame captures or scene snapshots, and its UI is this page"
+                    ),
+                ),
+                Vec::new(),
+            ))
+        })
     }
 
     fn realize_frames(

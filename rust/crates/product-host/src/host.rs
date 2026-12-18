@@ -1671,27 +1671,29 @@ fn invoke_debug_execute<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8]
         .with_locked_timed(
             || begin_telemetry(state, ProductHostOperationKind::ExecuteDebug),
             |runtime| {
-                if state.realtime_scheduler_enabled {
-                    // Input accepted before this command reaches the runtime
-                    // first; `engine.time.advance` steps held time with it.
-                    let errors = crate::scheduler::deliver_queued_input(
-                        runtime,
-                        state.input_mailbox.drain(),
-                        &mut |receipt| publish_scheduled_input_receipt(state, receipt),
-                        &mut |receipt| publish_scheduled_receipt(state, receipt),
+                // A host without the realtime scheduler queues no input.
+                let queued = if state.realtime_scheduler_enabled {
+                    state.input_mailbox.drain()
+                } else {
+                    (Vec::new(), false)
+                };
+                let (errors, result) = crate::scheduler::execute_debug_after_input(
+                    runtime,
+                    queued,
+                    command,
+                    &mut |receipt| publish_scheduled_input_receipt(state, receipt),
+                    &mut |receipt| publish_scheduled_receipt(state, receipt),
+                );
+                for error in errors {
+                    publish_host_diagnostic(
+                        &state.diagnostics,
+                        ProductHostLogSeverity::Warning,
+                        disposition_for_runtime_error(&error),
+                        error.code(),
+                        error.diagnostic(),
+                        [],
                     );
-                    for error in errors {
-                        publish_host_diagnostic(
-                            &state.diagnostics,
-                            ProductHostLogSeverity::Warning,
-                            disposition_for_runtime_error(&error),
-                            error.code(),
-                            error.diagnostic(),
-                            [],
-                        );
-                    }
                 }
-                let result = runtime.execute_debug(command);
                 let receipt = match result {
                     Ok(receipt) => receipt,
                     Err(error) => {

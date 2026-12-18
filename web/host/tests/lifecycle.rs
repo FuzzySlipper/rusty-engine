@@ -1,7 +1,9 @@
 //! What one observation of the page's clock does follows the runtime's
 //! schedule state, as the desktop host's loop does: a paused product admits
 //! no step and is handed what its UI sends, a resumed one owes none of the
-//! paused time, and a faulted or shut down one is left alone.
+//! paused time, and a faulted or shut down one is left alone. A debug
+//! command is run as the desktop host's route runs one: after the queued
+//! input.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -22,6 +24,10 @@ static ONE_PRODUCT: Mutex<()> = Mutex::new(());
 static UPDATES: AtomicUsize = AtomicUsize::new(0);
 static PAUSED_INTENTS: AtomicUsize = AtomicUsize::new(0);
 static UPDATE_STATUS: AtomicI32 = AtomicI32::new(ABI_OK);
+static DEBUG_STATUS: AtomicI32 = AtomicI32::new(ABI_OK);
+/// The fixture's last debug answer, borrowed by the runtime until it is
+/// released.
+static DEBUG_ANSWER: Mutex<String> = Mutex::new(String::new());
 
 /// A product call's success, as the generated bridge answers it.
 const ABI_OK: i32 = 1;
@@ -76,13 +82,39 @@ unsafe extern "C" fn paused_intents(
     ABI_OK
 }
 
+/// `fixture.intents` answers how many intents the paused product was
+/// handed; any other command is unknown to it.
 unsafe extern "C" fn debug(
     _handle: *mut c_void,
-    _command: *const NativeUtf8Slice,
+    command: *const NativeUtf8Slice,
     result: *mut NativeProductDebugResult,
 ) -> i32 {
-    // SAFETY: as `describe_debug`.
-    unsafe { describe_debug(_handle, result) }
+    // SAFETY: the runtime's command, readable for the call.
+    let command = unsafe { std::slice::from_raw_parts((*command).bytes, (*command).len) };
+    let (succeeded, message) = match command {
+        b"fixture.intents" => (1, PAUSED_INTENTS.load(Ordering::SeqCst).to_string()),
+        _ => (
+            0,
+            format!(
+                "Unknown debug command '{}'",
+                String::from_utf8_lossy(command)
+            ),
+        ),
+    };
+    let mut answer = DEBUG_ANSWER.lock().unwrap_or_else(PoisonError::into_inner);
+    *answer = message;
+    // SAFETY: the runtime's writable result, over bytes kept until the next
+    // command.
+    unsafe {
+        *result = NativeProductDebugResult {
+            succeeded,
+            message: NativeUtf8Slice {
+                bytes: answer.as_ptr(),
+                len: answer.len(),
+            },
+        };
+    }
+    DEBUG_STATUS.load(Ordering::SeqCst)
 }
 
 unsafe extern "C" fn describe_debug(
@@ -188,6 +220,7 @@ impl Page {
         UPDATES.store(0, Ordering::SeqCst);
         PAUSED_INTENTS.store(0, Ordering::SeqCst);
         UPDATE_STATUS.store(ABI_OK, Ordering::SeqCst);
+        DEBUG_STATUS.store(ABI_OK, Ordering::SeqCst);
         let mut page = Self {
             host,
             root,
@@ -258,6 +291,23 @@ impl Page {
         self.host.queue_input(
             ProductHostInputBatch::decode_json(&serde_json::to_vec(&event).unwrap()).unwrap(),
         );
+    }
+
+    /// Runs one debug command: the kinds of the receipts it answered, in
+    /// order, and its own result.
+    fn debug(&mut self, command: &str) -> (Vec<String>, serde_json::Value) {
+        self.host.debug(command).expect("a debug call");
+        let receipts: Vec<_> = self
+            .host
+            .take_receipts()
+            .iter()
+            .map(|receipt| serde_json::to_value(&receipt.outcome).unwrap())
+            .collect();
+        let kinds = receipts
+            .iter()
+            .map(|receipt| receipt["kind"].as_str().unwrap().to_owned())
+            .collect();
+        (kinds, receipts.last().unwrap()["result"].clone())
     }
 
     fn lifecycle(&mut self, operation: ProductHostLifecycleOperation) {
@@ -354,4 +404,61 @@ fn a_faulted_or_shut_down_product_is_left_alone() {
     }
     assert_eq!(updates(), 3);
     assert_eq!(page.admitted, resumed_at + 1);
+}
+
+#[test]
+fn a_debug_command_runs_after_the_queued_input_as_on_desktop() {
+    let _one = ONE_PRODUCT.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut page = Page::open("debug");
+    assert!(page.frame(STEP_NS));
+    page.lifecycle(ProductHostLifecycleOperation::Pause);
+
+    // Paused, the UI's action queued before the command reaches the product
+    // ahead of it, in the same receipt order as the desktop event stream.
+    page.act();
+    let (kinds, result) = page.debug("fixture.intents");
+    assert_eq!(kinds, ["input", "debug"]);
+    assert_eq!(result["succeeded"], true);
+    assert_eq!(result["message"], "1");
+
+    // The product's own answer to a command it has not: a failed result, not
+    // a failed call.
+    let (_, result) = page.debug("fixture.nothing");
+    assert_eq!(result["succeeded"], false);
+    assert_eq!(result["message"], "Unknown debug command 'fixture.nothing'");
+
+    // The Engine's own commands are answered by the shared core.
+    let (_, result) = page.debug("engine.time");
+    assert_eq!(result["succeeded"], true, "{result}");
+
+    // What only a desktop host's outputs answer says so.
+    for command in [
+        "engine.renderer.snapshot web.rscene",
+        "engine.inspect.view list",
+    ] {
+        let (_, result) = page.debug(command);
+        assert_eq!(result["succeeded"], false);
+        let message = result["message"].as_str().unwrap();
+        assert!(message.contains("answered by a desktop host"), "{message}");
+    }
+    assert_eq!(updates(), 0, "no step ran while paused");
+}
+
+#[test]
+fn a_debug_command_that_throws_fails_the_call_and_the_product_runs_on() {
+    let _one = ONE_PRODUCT.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut page = Page::open("debug-throws");
+    assert!(page.frame(STEP_NS));
+    DEBUG_STATUS.store(99, Ordering::SeqCst);
+    let error = page.host.debug("fixture.intents").unwrap_err();
+    assert_eq!(
+        error.code(),
+        "CSHARP_PRODUCT_CALL",
+        "{}",
+        error.diagnostic()
+    );
+    // As on desktop: a failed debug command does not stop the product.
+    page.read();
+    assert!(page.frame(STEP_NS));
+    assert_eq!(updates(), 1);
 }

@@ -233,6 +233,24 @@ pub unsafe extern "C" fn rusty_web_presentation(json: *const u8, json_len: usize
     with_host(|host| host.present(serde_json::from_slice(json).map_err(|error| error.to_string())?))
 }
 
+/// Runs one debug command, the UTF-8 text the desktop host's
+/// `debug/execute` route takes, after the queued input, as that route does.
+/// Its answer is the last `debug` receipt of the next take; what it published
+/// is in that take's `page`, in order. Answers 0 when the call failed (the
+/// product faulted, say), with the reason in the take's `error`.
+///
+/// # Safety
+/// `command` is `command_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_debug(command: *const u8, command_len: usize) -> i32 {
+    let command = unsafe { std::slice::from_raw_parts(command, command_len) };
+    with_host(|host| {
+        let command = std::str::from_utf8(command).map_err(|error| error.to_string())?;
+        host.debug(command)
+            .map_err(|error| format!("{}: {}", error.code(), error.diagnostic()))
+    })
+}
+
 /// Pauses (0), resumes (1) or shuts down (2) the product.
 #[no_mangle]
 pub extern "C" fn rusty_web_lifecycle(operation: i32) -> i32 {
@@ -293,17 +311,22 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
                 }
                 page.extend(ProductHostRuntimeOutput::from_publication(publication));
             }
-            if let Outcome::Operation(result) = &receipt.outcome {
-                let changed = result.readout().filter(|readout| {
-                    session
-                        .readout
-                        .as_ref()
-                        .is_none_or(|sent| readout.changes_browser_view(sent))
-                });
-                if let Some(readout) = changed {
-                    session.readout = Some(readout.clone());
-                    page.push(ProductHostRuntimeOutput::runtime_readout(readout.clone()));
-                }
+            // An operation's or a command's readout follows what it
+            // published when it changes what a page shows, as on desktop.
+            let readout = match &receipt.outcome {
+                Outcome::Operation(result) => result.readout(),
+                Outcome::Debug(result) => result.readout(),
+                Outcome::Input(_) => None,
+            };
+            let changed = readout.filter(|readout| {
+                session
+                    .readout
+                    .as_ref()
+                    .is_none_or(|sent| readout.changes_browser_view(sent))
+            });
+            if let Some(readout) = changed {
+                session.readout = Some(readout.clone());
+                page.push(ProductHostRuntimeOutput::runtime_readout(readout.clone()));
             }
             let mut entry = serde_json::to_value(&receipt.outcome).unwrap_or_default();
             entry["page"] = serde_json::json!([first, page.len()]);

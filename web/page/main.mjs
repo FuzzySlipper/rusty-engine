@@ -18,6 +18,7 @@ async function start(root) {
     // the browser may clear the saves when the disk runs low.
     navigator.storage?.persist().catch(() => {});
     await game.openSaves(bootstrap.product.id);
+    if (bootstrap.liveDebug === true) offerDebug(game);
     uncovering(game);
     await serveUiRequests(game);
     const { mountProductUi } = await import(new URL(bootstrap.ui.entry, document.baseURI).href);
@@ -37,6 +38,16 @@ async function start(root) {
         ...(bootstrap.uiProjection === undefined ? {} : { uiProjection: bootstrap.uiProjection }),
         ...(bootstrap.renderer.presentationAspect === undefined ? {} : { presentationAspectBounds: bootstrap.renderer.presentationAspect }),
         mountUi: (uiRoot, context) => mountProductUi(uiRoot, context),
+    });
+}
+
+// A page built with live debug (`liveDebug` in its bootstrap, as a desktop
+// host started with `--live-debug`) runs the product's debug commands for
+// its own script and, in a frame, for a page of the same origin around it:
+// `rustyDebug.execute(command)`. A page built without it has no way in.
+function offerDebug(game) {
+    Object.defineProperty(window, 'rustyDebug', {
+        value: Object.freeze({ execute: (command) => game.debug(command) }),
     });
 }
 

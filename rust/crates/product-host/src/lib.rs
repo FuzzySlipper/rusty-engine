@@ -116,7 +116,10 @@ pub use presentation::{
     ProductHostViewportAnchorReport, PRODUCT_HOST_PRESENTATION_PATH,
 };
 pub use publication::{RuntimePublication, RuntimeReceipt};
-pub use scheduler::{advance_realtime_with_input_and_publish, deliver_input_and_publish};
+pub use scheduler::{
+    advance_realtime_with_input_and_publish, deliver_input_and_publish,
+    execute_debug_with_input_and_publish, ProductHostDebugAfterInput,
+};
 pub use session::{ProductHostOperationOwner, RuntimeSession};
 pub use timeline::TimelineCompletionOutcome;
 pub use video_options::{

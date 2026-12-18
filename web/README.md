@@ -68,6 +68,7 @@ calls:
 | `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
 | `rusty_web_observe(ms)` | One observation of the page's clock, as the desktop host's loop takes one for the runtime's schedule state: a running product is handed its queued input and realtime advances; a paused one admits no step and is handed the input its UI queued; any other is left alone. Answers 2 for a product that faulted or was shut down: nothing changes until the page calls again. |
 | `rusty_web_lifecycle(op)` | Pause (0), resume (1), shut down (2). |
+| `rusty_web_debug(command, len)` | Runs one debug command, the text the desktop host's `debug/execute` route takes, after the queued input ([below](#debug-commands)). Its answer is the last `debug` receipt of the next take. |
 | `rusty_web_presentation(json, len)` | How the page presents the product: the report the desktop host's presentation route takes (size, pixel ratio, UI scale, anchored rects). The renderer follows the anchors at once; the product reads the rest (`CameraView.ReadSurface`). |
 | `rusty_web_take(&bytes, &len)` | What the calls answered since the last take, as JSON: `page` holds the outputs the desktop event stream carries, in its order (binding, baseline markers, UI projections, each input's result ahead of what its call published, a readout when it changes what a page shows); `receipts` holds each call's typed result in order with the range of `page` that is its; `renderer` counts what left for the renderer module and what encoding it cost; `refused` and `error` report failures. |
 | `rusty_web_ui_file(id, len, ...)` | An image or font the product granted its UI, by the ID its URL ends with: what it is served as, and its bytes. |
@@ -173,8 +174,7 @@ renderer its messages and draws. Four rules keep a page honest:
 modules and the GPU.
 
 Not carried yet: landmarks, video playback facts, ghost plates, the
-renderer's statistics and presentation readouts, captures and debug
-commands.
+renderer's statistics and presentation readouts, and captures.
 
 ## From the product's calls to the speakers
 
@@ -301,6 +301,34 @@ code as on a desktop page. The adapter carries and decides nothing:
 
 A browser with no WebGPU adapter shows the device's refusal in place of the
 game. There is no live-debug panel.
+
+### Debug commands
+
+A page whose bootstrap says `"liveDebug": true`, as a desktop host started
+with `--live-debug`, runs the product's debug commands for any script of the
+page, and for a page of the same origin that shows it in a frame:
+
+```js
+const { succeeded, message } = await frame.contentWindow.rustyDebug.execute('tales.state');
+```
+
+A page built without it has no `rustyDebug`, and nothing outside its game
+worker can reach the product. The command runs as on the desktop route,
+through the same code (`product_host::execute_debug_with_input_and_publish`):
+the input the page queued reaches the product first, a paused product
+answers, and the Engine's own commands (`engine.time.*`, the content, scene
+and renderer widget commands) are answered by the shared core before the
+product's catalogue. `succeeded` false with the product's message is a
+command it refused or does not know, which the desktop route answers with
+422. A call that failed (the product threw) rejects with the runtime's
+error, the desktop route's 500; as there, the product runs on. What the
+command published reaches the page with the next frame, in its order among
+the other calls' outputs.
+
+The commands a desktop host's outputs answer (`engine.inspect.*`, the frame
+readings `engine.renderer.camera`, `.drawing` and `.frame`, the gallery,
+`engine.renderer.snapshot`) and its window page's (`engine.ui.eval`,
+`engine.ui.dom`) answer here that only a desktop host does.
 
 ## Saves
 
@@ -537,7 +565,8 @@ host are not in the browser build:
 
 - **Outputs.** The window, render-output and capture jobs and the inspection
   views live in `csharp-product-runtime`. The browser's outputs are the
-  renderer and sound modules, and the driver exports no debug command.
+  renderer and sound modules; the debug commands that read those desktop
+  outputs [say so](#debug-commands).
 - **The host loop and its routes.** The HTTP host, its mailbox, event stream,
   telemetry and live-debug routes are `product-host`'s desktop loop. A page's
   worker calls the driver's exports instead.

@@ -146,6 +146,12 @@ function call(data) {
         if (!host.lifecycle(LIFECYCLE[data.lifecycle])) throw refusal();
         return loop.take().receipts.findLast((receipt) => receipt.kind === 'operation').result;
     }
+    if (data.debug !== undefined) {
+        if (!loop) throw new Error('no product is started');
+        // What the command published reaches the page with the next frame.
+        if (!host.debug(data.debug)) throw refusal();
+        return loop.take().receipts.findLast((receipt) => receipt.kind === 'debug').result;
+    }
     if (data.presentation) {
         const report = data.presentation;
         fit([report.cssWidth, report.cssHeight].map((css) => Math.max(1, Math.round(css * report.devicePixelRatio))));

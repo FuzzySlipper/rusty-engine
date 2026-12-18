@@ -6,8 +6,8 @@
 
 use crate::{
     session::{runtime_poisoned, ProductHostOperationOwner},
-    CanonicalU64, ProductHostInputResult, ProductHostOperationResult, ProductHostQueuedInput,
-    ProductHostRuntime, ProductHostRuntimeError, ProductHostRuntimeReceipt,
+    CanonicalU64, ProductHostDebugResult, ProductHostInputResult, ProductHostOperationResult,
+    ProductHostQueuedInput, ProductHostRuntime, ProductHostRuntimeError, ProductHostRuntimeReceipt,
     ProductHostUpdateAttribution,
 };
 
@@ -91,6 +91,57 @@ where
             finish,
         )
         .map_err(|_| runtime_poisoned())
+}
+
+/// What a debug command run after the queued input answers: the input
+/// errors, which the command goes on past, and the command's own answer.
+pub type ProductHostDebugAfterInput = (
+    Vec<ProductHostRuntimeError>,
+    Result<ProductHostRuntimeReceipt<ProductHostDebugResult>, ProductHostRuntimeError>,
+);
+
+/// Drains one host-mailbox snapshot through the runtime input owner, then
+/// runs one debug command, in one runtime owner scope: the desktop host's
+/// `debug/execute` route does this, and so does a host with no routes.
+pub fn execute_debug_with_input_and_publish<R, F, I, P>(
+    owner: &ProductHostOperationOwner<R>,
+    drain: F,
+    command: &str,
+    mut publish_input: I,
+    mut publish: P,
+) -> Result<ProductHostDebugAfterInput, ProductHostRuntimeError>
+where
+    R: ProductHostRuntime,
+    F: FnOnce() -> (Vec<ProductHostQueuedInput>, bool),
+    I: FnMut(ProductHostRuntimeReceipt<ProductHostInputResult>),
+    P: FnMut(ProductHostRuntimeReceipt<ProductHostOperationResult>),
+{
+    owner
+        .session()
+        .with_locked(|runtime| {
+            execute_debug_after_input(runtime, drain(), command, &mut publish_input, &mut publish)
+        })
+        .map_err(|_| runtime_poisoned())
+}
+
+/// Input accepted before a debug command reaches the runtime first, inside
+/// the caller's runtime owner scope: held playtest time advances only through
+/// debug commands (`engine.time.advance`), so that input must reach the steps
+/// the command runs.
+pub(crate) fn execute_debug_after_input<R, I, P>(
+    runtime: &mut R,
+    queued: (Vec<ProductHostQueuedInput>, bool),
+    command: &str,
+    publish_input: &mut I,
+    publish: &mut P,
+) -> ProductHostDebugAfterInput
+where
+    R: ProductHostRuntime,
+    I: FnMut(ProductHostRuntimeReceipt<ProductHostInputResult>),
+    P: FnMut(ProductHostRuntimeReceipt<ProductHostOperationResult>),
+{
+    let errors = deliver_queued_input(runtime, queued, publish_input, publish);
+    (errors, runtime.execute_debug(command))
 }
 
 /// Hands one host-mailbox snapshot to the runtime input owner in arrival

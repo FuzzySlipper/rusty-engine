@@ -255,30 +255,6 @@ impl<R: ProductHostRuntime> ProductHostOperationOwner<R> {
         self.with_runtime(|runtime| runtime.execute_debug(command))
     }
 
-    /// Bring already queued input into the same owner scope before a time command.
-    pub fn execute_debug_with_input<F>(
-        &self,
-        command: &str,
-        drain: F,
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostDebugResult>, ProductHostRuntimeError>
-    where
-        F: FnOnce() -> (Vec<ProductHostInputBatch>, bool),
-    {
-        self.with_runtime(|runtime| {
-            let (batches, overflowed) = drain();
-            let mut outputs = Vec::new();
-            if overflowed {
-                outputs.extend(runtime.recover_input_overflow()?.into_parts().1);
-            }
-            for batch in batches {
-                outputs.extend(runtime.input(batch)?.into_parts().1);
-            }
-            let (result, debug_outputs) = runtime.execute_debug(command)?.into_parts();
-            outputs.extend(debug_outputs);
-            Ok(ProductHostRuntimeReceipt::new(result, outputs))
-        })
-    }
-
     pub fn describe_debug(
         &self,
     ) -> Result<ProductHostRuntimeReceipt<crate::ProductHostDebugCatalog>, ProductHostRuntimeError>
