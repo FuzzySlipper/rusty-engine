@@ -168,6 +168,11 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
         .choose("antialiasing", &serde_json::json!("off"))
         .unwrap();
     scene.set_player_settings(player);
+    // The player restores the window through the window manager, from the
+    // default maximized: the window's draw makes that their choice, and it
+    // survives too.
+    scene.draw(|renderer, _| renderer.adopt_window_mode(render_model::WindowMode::Windowed));
+    player.window_mode = Some(render_model::WindowMode::Windowed);
     scene.rebaseline(call(Vec::new(), NoResources, state(4, true)));
     // The readouts are as the scene was last left: a reading that takes the
     // scene takes the rebaseline up first.

@@ -232,8 +232,6 @@ struct Scene {
     composition_revision: u64,
     observer: Option<RendererCameraPose>,
     viewport_anchors: RendererViewportAnchors,
-    /// The player's choices of renderer settings, kept across rebaselines.
-    player_settings: render_model::RendererSettingsOverrides,
     /// What inspection shows, kept across rebaselines.
     overlay_shown: crate::OverlayShown,
     /// The inspection views, kept across rebaselines.
@@ -294,7 +292,6 @@ impl SceneDriver {
                 inspection_views: Vec::new(),
                 selected_view: None,
                 viewport_anchors: RendererViewportAnchors::new(),
-                player_settings: render_model::RendererSettingsOverrides::default(),
             }),
             gpu,
             options,
@@ -364,13 +361,15 @@ impl SceneDriver {
                 // drew nothing (the first one attached) leaves a level to
                 // the workers, as a call that loads one does.
                 let drew = scene.renderer.draws_parts();
+                // The player's choices are the renderer's: the window may
+                // have made one since the panel last set them.
+                let player = scene.renderer.player_settings();
                 scene.renderer = Renderer::new(&self.gpu, self.options);
                 scene.renderer.seed_fog_field(fog_field);
                 let observer = scene.observer;
                 scene.renderer.set_observer(observer);
                 let anchors = scene.viewport_anchors.clone();
                 scene.renderer.set_viewport_anchors(anchors);
-                let player = scene.player_settings;
                 scene.renderer.set_player_settings(player);
                 scene.renderer_id += 1;
                 scene.composition = None;
@@ -607,7 +606,6 @@ impl SceneDriver {
     /// every product request; the next frame draws with them.
     pub fn set_player_settings(&self, player: render_model::RendererSettingsOverrides) {
         let mut scene = self.scene();
-        scene.player_settings = player;
         scene.renderer.set_player_settings(player);
         scene.changed = true;
     }

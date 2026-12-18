@@ -1148,6 +1148,12 @@ impl Renderer {
         self.realize_options(layered);
     }
 
+    /// The player's choices: the video options', and a window mode the
+    /// window showed by itself (`adopt_window_mode`).
+    pub fn player_settings(&self) -> RendererSettingsOverrides {
+        self.player_settings
+    }
+
     /// The player's choices (video options), applied over every product
     /// request from now on, and over the current one at once.
     pub fn set_player_settings(&mut self, player: RendererSettingsOverrides) {
