@@ -135,7 +135,10 @@ unsafe extern "C" fn describe_debug(
     ABI_OK
 }
 
-unsafe extern "C" fn release_debug_result(_handle: *mut c_void, _result: NativeProductDebugResult) {
+unsafe extern "C" fn release_debug_result(
+    _handle: *mut c_void,
+    _result: *const NativeProductDebugResult,
+) {
 }
 
 unsafe extern "C" fn observe_runtime(
@@ -153,7 +156,11 @@ unsafe extern "C" fn read_call_error(
     ABI_OK
 }
 
-unsafe extern "C" fn release_call_error(_handle: *mut c_void, _result: NativeProductCallError) {}
+unsafe extern "C" fn release_call_error(
+    _handle: *mut c_void,
+    _result: *const NativeProductCallError,
+) {
+}
 
 fn fixture_api() -> LoadedProductApi {
     let product = NativeProductApi {

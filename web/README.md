@@ -643,5 +643,5 @@ The Engine table has a call shape no .NET runtime P/Invoke shares; the
 fixture's `Program.cs` declares it (`rusty_web_signature`). A product that
 reaches another uncovered shape aborts at that call until it is declared the
 same way.
-A product call that throws reaches the page as the runtime's fault; an
-interpreted build stops the module with a memory fault instead.
+A product call that throws reaches the page as the runtime's fault, compiled
+or interpreted.

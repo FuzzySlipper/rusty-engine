@@ -2424,9 +2424,11 @@ pub type NativeProductDescribeDebug =
 
 /// Releases the exact product-owned UTF-8 buffer returned by
 /// [`NativeProductExecuteDebug`].  Rust calls this after every callback that
-/// may have initialized the result, including an ABI failure.
+/// may have initialized the result, including an ABI failure. The result is
+/// passed by pointer, borrowed for the call: Mono's interpreter on Wasm
+/// misreads a struct passed by value to a managed export.
 pub type NativeProductReleaseDebugResult =
-    unsafe extern "C" fn(*mut c_void, NativeProductDebugResult);
+    unsafe extern "C" fn(*mut c_void, *const NativeProductDebugResult);
 
 /// Reads the last failure recorded by a generated product callback. The
 /// callback returns a product-owned UTF-8 result that Rust copies immediately
@@ -2436,7 +2438,9 @@ pub type NativeProductReadCallError =
 
 /// Releases one product-owned callback diagnostic result, including failures
 /// where its callback returned a non-success status after initializing it.
-pub type NativeProductReleaseCallError = unsafe extern "C" fn(*mut c_void, NativeProductCallError);
+/// Passed by pointer, borrowed for the call, as `NativeProductReleaseDebugResult`.
+pub type NativeProductReleaseCallError =
+    unsafe extern "C" fn(*mut c_void, *const NativeProductCallError);
 
 /// Product functions supplied to Rust by the generated V1 bootstrap handshake.
 /// The generated `ProductBridge` fills every field and the host requires each
@@ -2479,12 +2483,14 @@ pub struct NativeProductApi {
     >,
     pub describe_debug:
         Option<unsafe extern "C" fn(*mut c_void, *mut NativeProductDebugResult) -> i32>,
-    pub release_debug_result: Option<unsafe extern "C" fn(*mut c_void, NativeProductDebugResult)>,
+    pub release_debug_result:
+        Option<unsafe extern "C" fn(*mut c_void, *const NativeProductDebugResult)>,
     pub observe_runtime:
         Option<unsafe extern "C" fn(*mut c_void, *const NativeProductRuntimeFacts)>,
     pub read_call_error:
         Option<unsafe extern "C" fn(*mut c_void, *mut NativeProductCallError) -> i32>,
-    pub release_call_error: Option<unsafe extern "C" fn(*mut c_void, NativeProductCallError)>,
+    pub release_call_error:
+        Option<unsafe extern "C" fn(*mut c_void, *const NativeProductCallError)>,
 }
 
 /// Fixed SHA-256 ABI fingerprint emitted from BindingGenerator's parsed C ABI

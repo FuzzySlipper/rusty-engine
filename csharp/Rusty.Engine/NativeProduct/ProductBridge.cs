@@ -486,12 +486,12 @@ public static unsafe class ProductBridge
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void ReleaseDebugResult(void* handle, NativeProductDebugResult result)
+    private static void ReleaseDebugResult(void* handle, NativeProductDebugResult* result)
     {
         try
         {
             if (handle is null) return;
-            NativeMemory.Free(result.message.bytes);
+            NativeMemory.Free(result->message.bytes);
         }
         catch { }
     }
@@ -510,13 +510,13 @@ public static unsafe class ProductBridge
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void ReleaseCallError(void* _, NativeProductCallError result)
+    private static void ReleaseCallError(void* _, NativeProductCallError* result)
     {
         try
         {
-            NativeMemory.Free(result.service.bytes);
-            NativeMemory.Free(result.operation.bytes);
-            NativeMemory.Free(result.message.bytes);
+            NativeMemory.Free(result->service.bytes);
+            NativeMemory.Free(result->operation.bytes);
+            NativeMemory.Free(result->message.bytes);
         }
         catch { }
     }

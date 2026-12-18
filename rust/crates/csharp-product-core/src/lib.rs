@@ -3783,7 +3783,7 @@ fn call_create(
     // SAFETY: the generated product owns every buffer in the result and the
     // matching release is required for every invocation, including a failed
     // create with no product handle.
-    unsafe { (api.release_call_error)(ptr::null_mut(), native_error) };
+    unsafe { (api.release_call_error)(ptr::null_mut(), &native_error) };
     if let Some(diagnostic) = diagnostic_result? {
         return Err(diagnostic);
     }
@@ -3847,7 +3847,7 @@ fn read_product_call_error(
     };
     // SAFETY: the product owns each result buffer and its matching release is
     // required even when the readout or its UTF-8 conversion failed.
-    unsafe { release(handle, native_error) };
+    unsafe { release(handle, &native_error) };
     copied.ok().flatten()
 }
 
@@ -3930,7 +3930,7 @@ fn call_debug(
     // SAFETY: this exact generated release callback owns the returned result
     // allocation. It is called once for every callback invocation, including
     // zero/default results and non-success statuses.
-    unsafe { release(handle, native) };
+    unsafe { release(handle, &native) };
     copied
 }
 
@@ -3955,7 +3955,7 @@ fn call_describe_debug(
     };
     // SAFETY: the same generated result-release function owns descriptor
     // result allocations, including a result initialized before ABI failure.
-    unsafe { release(handle, native) };
+    unsafe { release(handle, &native) };
     let result = copied?;
     if !result.succeeded() {
         return Err(CsharpProductRuntimeError::new(
@@ -5788,7 +5788,7 @@ mod tests {
 
     unsafe extern "C" fn product_error_fixture_release(
         _handle: *mut c_void,
-        _result: NativeProductCallError,
+        _result: *const NativeProductCallError,
     ) {
         PRODUCT_ERROR_RELEASES.fetch_add(1, Ordering::SeqCst);
     }
@@ -5823,7 +5823,7 @@ mod tests {
 
     unsafe extern "C" fn fixture_release_debug_result(
         _handle: *mut c_void,
-        _result: NativeProductDebugResult,
+        _result: *const NativeProductDebugResult,
     ) {
     }
 
@@ -5844,7 +5844,7 @@ mod tests {
 
     unsafe extern "C" fn fixture_release_call_error(
         _handle: *mut c_void,
-        _result: NativeProductCallError,
+        _result: *const NativeProductCallError,
     ) {
     }
 
@@ -6740,7 +6740,7 @@ mod tests {
 
     unsafe extern "C" fn release_debug_fixture(
         _handle: *mut c_void,
-        _result: NativeProductDebugResult,
+        _result: *const NativeProductDebugResult,
     ) {
         DEBUG_RELEASES.fetch_add(1, Ordering::SeqCst);
     }

@@ -955,7 +955,7 @@ mod tests {
 
     unsafe extern "C" fn release_debug_result(
         _handle: *mut c_void,
-        _result: NativeProductDebugResult,
+        _result: *const NativeProductDebugResult,
     ) {
     }
 
@@ -974,7 +974,10 @@ mod tests {
         ABI_OK
     }
 
-    unsafe extern "C" fn release_call_error(_handle: *mut c_void, _result: NativeProductCallError) {
+    unsafe extern "C" fn release_call_error(
+        _handle: *mut c_void,
+        _result: *const NativeProductCallError,
+    ) {
     }
 
     /// A product that commits nothing, on outputs that draw nothing.
