@@ -1169,8 +1169,8 @@ content root>`, so `content/supplies/icons/lamp.svg` is
 an `<img src="product-content/supplies/icons/lamp.svg">` resolves there from
 any module. Nothing else in the content root is reachable from the page, and
 the UI has no write path. The files are the ones staged with the product, in
-`rusty dev`, staged builds and release containers alike; an edit restages the
-product. These are pictures and fonts for the facts the UI shows, not world
+`rusty dev`, staged builds, release containers and a browser page
+(`rusty build --web`) alike; an edit restages the product. These are pictures and fonts for the facts the UI shows, not world
 presentation, which stays with the Engine renderer. For images in an
 independently loaded bundle or container, use `Ui.OpenImage`.
 

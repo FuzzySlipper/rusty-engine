@@ -33,10 +33,11 @@ pub struct Inputs<'a> {
 /// The browser host's own files the page takes from the runtime pack.
 const BROWSER_HOST: [&str; 2] = ["product-browser-host.js", "video-options"];
 /// What the page writes beside the web pack's files; each is replaced.
-const WRITTEN: [&str; 5] = [
+const WRITTEN: [&str; 6] = [
     "_framework",
     "engine",
     "product-ui",
+    "product-content",
     "product.rpak",
     "product-bootstrap.json",
 ];
@@ -80,6 +81,7 @@ pub fn assemble(inputs: &Inputs, page: &Path) -> Result<(), String> {
     }
     let ui_root = manifest["ui"]["root"].as_str().unwrap_or("ui");
     copy_tree(&inputs.staged.join(ui_root), &page.join("product-ui"))?;
+    copy_ui_content(&manifest, inputs.staged, page)?;
     let report = product_container::pack_product_container(
         inputs.staged,
         &page.join(product_container::CONTAINER_NAME),
@@ -134,6 +136,21 @@ fn bootstrap(manifest: &Value, pair: &str, commit: Option<&str>, live_debug: boo
         bootstrap["liveDebug"] = json!(true);
     }
     bootstrap
+}
+
+/// The content subtrees the product opened to its UI (`content.ui`), where
+/// a desktop host serves them: `product-content/<path within the content
+/// root>`, so the same UI finds them on the page's site.
+fn copy_ui_content(manifest: &Value, staged: &Path, page: &Path) -> Result<(), String> {
+    let root = staged.join(manifest["content"]["root"].as_str().unwrap_or("content"));
+    let subtrees = manifest["content"]["ui"].as_array().into_iter().flatten();
+    for subtree in subtrees.filter_map(Value::as_str) {
+        copy_tree(
+            &root.join(subtree),
+            &page.join("product-content").join(subtree),
+        )?;
+    }
+    Ok(())
 }
 
 /// The product repository's commit, `-dirty` with changes not committed;
@@ -215,5 +232,28 @@ mod tests {
         assert!(bootstrap(&manifest, "v", None, true)["product"]
             .get("commit")
             .is_none());
+    }
+
+    #[test]
+    fn the_content_opened_to_the_ui_is_where_a_desktop_host_serves_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (staged, page) = (root.path().join("staged"), root.path().join("page"));
+        for (path, text) in [
+            ("content/supplies/icons/lamp.svg", "<svg/>"),
+            ("content/supplies/icons/large/lamp.svg", "<svg/>"),
+            ("content/supplies/table.json", "{}"),
+        ] {
+            fs::create_dir_all(staged.join(path).parent().unwrap()).unwrap();
+            fs::write(staged.join(path), text).unwrap();
+        }
+        let manifest = json!({ "content": { "root": "content", "ui": ["supplies/icons", "supplies/icons/large"] } });
+        copy_ui_content(&manifest, &staged, &page).unwrap();
+        let served = page.join("product-content/supplies");
+        assert!(served.join("icons/lamp.svg").is_file());
+        assert!(served.join("icons/large/lamp.svg").is_file());
+        assert!(
+            !served.join("table.json").exists(),
+            "only the subtrees opened to the UI"
+        );
     }
 }

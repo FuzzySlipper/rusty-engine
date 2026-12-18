@@ -280,6 +280,7 @@ names the features the module uses instead, so the workload's own
 | `engine/product-browser-host.js`, `engine/video-options/` | the pair's runtime pack (`share/browser/engine`) |
 | `product.rpak` | the staged Product (its manifest, UI and content) in one container, as a release's `product.rpak`; the game worker puts it in the module's file system before the product is named |
 | `product-ui/` | the staged Product's `ui` folder, which the page mounts |
+| `product-content/` | the content subtrees the product opened to its UI (`RustyEngineProductUiContent`, `content.ui` in its manifest), at the paths a desktop host serves them; their files are also in `product.rpak`, so the page carries them twice |
 | `product-bootstrap.json` | the staged manifest as the page reads it, `liveDebug` with `--live-debug`, and what the page was built from: `engine.pair` and `product.commit` (`-dirty` with uncommitted changes), which the page logs when it starts |
 
 The web pack (`rusty-engine-web-pack-<version>.tar.xz`, one for every

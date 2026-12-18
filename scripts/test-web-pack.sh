@@ -40,8 +40,14 @@ cat > "$consumer/Directory.Build.props" <<EOF
     <RustyEngineProject>CsharpGameplayTime.csproj</RustyEngineProject>
     <RestoreAdditionalProjectSources>$XDG_CACHE_HOME/rusty-engine/pairs/$version/sdk-feed</RestoreAdditionalProjectSources>
   </PropertyGroup>
+  <!-- A content subtree opened to the UI, which the page serves where a desktop host does. -->
+  <ItemGroup>
+    <RustyEngineProductUiContent Include="icons" />
+  </ItemGroup>
 </Project>
 EOF
+mkdir -p "$consumer/content/icons"
+printf '<svg xmlns="http://www.w3.org/2000/svg"/>\n' > "$consumer/content/icons/lamp.svg"
 printf 'bin/\nobj/\n' > "$consumer/.gitignore"
 git -C "$consumer" init -q
 git -C "$consumer" add -A
@@ -57,9 +63,11 @@ fail() {
     exit 1
 }
 for file in index.html main.mjs game.mjs driver.mjs renderer/rusty_web_renderer.js sound/rusty_web_sound.js \
-    _framework/dotnet.js engine/product-browser-host.js product-ui/main.js product.rpak robots.txt; do
+    _framework/dotnet.js engine/product-browser-host.js product-ui/main.js product-content/icons/lamp.svg \
+    product.rpak robots.txt; do
     [[ -f "$page/$file" ]] || fail "the page has no $file"
 done
+[[ ! -e "$page/product-content/runner.glb" ]] || fail "the page serves content not opened to the UI"
 jq -e --arg version "$version" --arg commit "$commit" \
     '.engine.pair == $version and .product.commit == $commit and .product.id == "csharp-gameplay-time"
         and .ui.entry == "product-ui/main.js" and .liveDebug == true' \
