@@ -409,6 +409,7 @@ fn serve_video_options(
     }
     host.set_handler(move |request| {
         if let product_host::ProductHostVideoOptionsRequest::Change(change) = request {
+            options.follow_window(&driver.settings_readout().player);
             driver.set_player_settings(options.change(&change)?);
         }
         Ok(options.catalogue(&driver.settings_readout()))

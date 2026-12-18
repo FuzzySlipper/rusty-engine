@@ -222,7 +222,7 @@ fn a_display_without_an_immediate_mode_keeps_vsync_on() {
 }
 
 #[test]
-fn the_request_takes_the_window_mode_the_window_shows() {
+fn a_mode_the_window_shows_by_itself_is_the_players_choice() {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(vec![RenderDiff::SetRendererSettings {
         settings: settings(),
@@ -232,36 +232,42 @@ fn the_request_takes_the_window_mode_the_window_shows() {
         render_model::WindowMode::Fullscreen
     );
 
-    // The window reopened maximized, as the player left it: the renderer
-    // and the retained world take it (as the C# services do on ingest).
+    // The window reopened maximized, as the player left it: that is the
+    // player's choice, and the game's request stays fullscreen.
     harness
         .renderer
         .adopt_window_mode(render_model::WindowMode::Maximized);
-    harness
-        .world
-        .adopt_window_mode(render_model::WindowMode::Maximized);
     let readout = harness.renderer.settings_readout();
     assert_eq!(
-        readout.requested.window_mode,
-        render_model::WindowMode::Maximized
+        readout.player.window_mode,
+        Some(render_model::WindowMode::Maximized)
     );
     assert_eq!(
         readout.product.window_mode,
-        render_model::WindowMode::Maximized
+        render_model::WindowMode::Fullscreen
     );
     assert_eq!(
         harness.renderer.window_mode(),
         render_model::WindowMode::Maximized
     );
 
-    // A request for fullscreen again is a change from what the window shows.
+    // The game asking again does not undo the player's choice.
     harness.apply(vec![RenderDiff::SetRendererSettings {
         settings: settings(),
     }]);
     assert_eq!(
         harness.renderer.window_mode(),
-        render_model::WindowMode::Fullscreen
+        render_model::WindowMode::Maximized
     );
+
+    // A window showing what is requested makes no choice.
+    harness
+        .renderer
+        .set_player_settings(RendererSettingsOverrides::default());
+    harness
+        .renderer
+        .adopt_window_mode(render_model::WindowMode::Fullscreen);
+    assert_eq!(harness.renderer.settings_readout().player.window_mode, None);
 }
 
 #[test]

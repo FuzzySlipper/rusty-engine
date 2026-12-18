@@ -473,15 +473,6 @@ impl PresentationWorld {
         self.revision
     }
 
-    /// The retained renderer settings take the window mode the window shows
-    /// (render-wgpu `Renderer::adopt_window_mode`), so a request for that mode
-    /// is unchanged and a request for another reaches the renderer.
-    pub fn adopt_window_mode(&mut self, mode: render_model::WindowMode) {
-        if let Some(settings) = &mut self.retained.renderer_settings {
-            settings.window_mode = mode;
-        }
-    }
-
     /// Where every entity with a retained node is, each as
     /// [`Self::entity_world_position`] answers.
     pub fn entity_world_positions(&self) -> std::collections::HashMap<u64, [f32; 3]> {

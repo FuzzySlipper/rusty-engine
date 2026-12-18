@@ -211,9 +211,10 @@ fn on_a_monitor(position: PhysicalPosition<i32>, event_loop: &ActiveEventLoop) -
 }
 
 /// How the renderer's window-mode request and the window's mode follow each
-/// other. The request takes a mode the window comes to by itself (a
-/// remembered placement, the window manager); a request for another mode is
-/// asked of the window.
+/// other. A mode the window comes to by itself (a remembered placement, the
+/// window manager) becomes the player's window-mode choice
+/// (`Renderer::adopt_window_mode`), never the product's request; a request
+/// for another mode is asked of the window.
 #[derive(Debug, Default)]
 pub(crate) struct ModeFollow {
     /// The mode the window showed at the last frame; `None` before the
@@ -226,10 +227,10 @@ pub(crate) struct ModeFollow {
 }
 
 impl ModeFollow {
-    /// Whether the request takes `shown` before a frame draws: only a mode
+    /// Whether the renderer adopts `shown` before a frame draws: only a mode
     /// the window came to by itself. Its arriving at the mode it was asked
-    /// for is no new request: the request may have moved on since (the
-    /// player forgot a choice), and it stands.
+    /// for is no choice of the player's: the request may have moved on since
+    /// (the player chose "Game default"), and it stands.
     pub(crate) fn adopts(&self, shown: WindowMode) -> bool {
         self.adopted != Some(shown) && self.asked != Some(shown)
     }
@@ -288,52 +289,108 @@ mod tests {
         }
     }
 
-    /// One frame: the request takes the shown mode if it adopts it, and the
-    /// window is asked for what the request then is.
-    fn frame(
-        follow: &mut ModeFollow,
-        shown: WindowMode,
-        request: &mut WindowMode,
-    ) -> Option<WindowMode> {
-        if follow.adopts(shown) {
-            *request = shown;
+    /// The renderer's window mode as `Renderer::adopt_window_mode` keeps it:
+    /// the game's request, and the player's choice over it.
+    struct Request {
+        game: WindowMode,
+        player: Option<WindowMode>,
+    }
+
+    impl Request {
+        fn mode(&self) -> WindowMode {
+            self.player.unwrap_or(self.game)
         }
-        follow.drawn(shown, *request)
+
+        /// One frame: the renderer adopts the shown mode if it is the
+        /// window's own, and the window is asked for what is then requested.
+        fn frame(&mut self, follow: &mut ModeFollow, shown: WindowMode) -> Option<WindowMode> {
+            if follow.adopts(shown) && self.mode() != shown {
+                self.player = Some(shown);
+            }
+            follow.drawn(shown, self.mode())
+        }
+    }
+
+    use WindowMode::{Fullscreen, Maximized, Windowed};
+
+    fn windowed_game() -> (ModeFollow, Request) {
+        let mut follow = ModeFollow::default();
+        let mut request = Request {
+            game: Windowed,
+            player: None,
+        };
+        assert_eq!(request.frame(&mut follow, Windowed), None);
+        (follow, request)
     }
 
     #[test]
-    fn a_window_reaching_a_superseded_mode_is_asked_back_to_the_request() {
-        use WindowMode::{Fullscreen, Maximized, Windowed};
+    fn game_default_chosen_before_an_asked_mode_arrives_returns_to_the_game() {
+        // The player chooses fullscreen and chooses "Game default" before
+        // the window gets there, with no frame between (R11833-2) or with
+        // frames drawn while the platform has yet to apply it (R11833-3).
+        for frames_between in [0, 2] {
+            let (mut follow, mut request) = windowed_game();
+            request.player = Some(Fullscreen);
+            assert_eq!(request.frame(&mut follow, Windowed), Some(Fullscreen));
+            request.player = None;
+            for _ in 0..frames_between {
+                assert_eq!(request.frame(&mut follow, Windowed), None);
+            }
+            // The window reaches fullscreen as asked: no choice of the
+            // player's, so it is asked back.
+            assert_eq!(request.frame(&mut follow, Fullscreen), Some(Windowed));
+            assert_eq!(request.frame(&mut follow, Fullscreen), None);
+            assert_eq!(request.frame(&mut follow, Windowed), None);
+            assert_eq!((request.game, request.player), (Windowed, None));
+        }
+    }
+
+    #[test]
+    fn overlapping_asks_never_change_the_games_request() {
+        // Maximized is asked, then fullscreen, then "Game default", and the
+        // window applies both asks late (R11833-4).
+        let (mut follow, mut request) = windowed_game();
+        request.player = Some(Maximized);
+        assert_eq!(request.frame(&mut follow, Windowed), Some(Maximized));
+        request.player = Some(Fullscreen);
+        assert_eq!(request.frame(&mut follow, Windowed), Some(Fullscreen));
+        request.player = None;
+        // Maximized arriving reads as the window's own: it is the
+        // player's choice, never the game's.
+        assert_eq!(request.frame(&mut follow, Maximized), None);
+        assert_eq!((request.game, request.player), (Windowed, Some(Maximized)));
+        assert_eq!(request.frame(&mut follow, Fullscreen), Some(Maximized));
+        assert_eq!(request.frame(&mut follow, Maximized), None);
+        assert_eq!((request.game, request.player), (Windowed, Some(Maximized)));
+        // "Game default" again returns to the game's window.
+        request.player = None;
+        assert_eq!(request.frame(&mut follow, Maximized), Some(Windowed));
+        assert_eq!(request.frame(&mut follow, Windowed), None);
+        assert_eq!((request.game, request.player), (Windowed, None));
+    }
+
+    #[test]
+    fn a_mode_the_window_comes_to_by_itself_is_the_players() {
+        // The player maximizes the window through the window manager.
+        let (mut follow, mut request) = windowed_game();
+        assert_eq!(request.frame(&mut follow, Maximized), None);
+        assert_eq!((request.game, request.player), (Windowed, Some(Maximized)));
+        // The window reopens in its remembered mode under a game that asks
+        // for fullscreen.
         let mut follow = ModeFollow::default();
-        // A windowed game; the player chooses fullscreen and the window is
-        // asked for it.
-        let mut request = Windowed;
-        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
-        request = Fullscreen;
-        assert_eq!(frame(&mut follow, Windowed, &mut request), Some(Fullscreen));
-        // The player forgets the choice before the window gets there, and
-        // frames draw while the platform has yet to apply it.
-        request = Windowed;
-        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
-        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
-        // The window reaches fullscreen: it was asked to, so the request
-        // keeps windowed and the window is asked back.
-        assert_eq!(frame(&mut follow, Fullscreen, &mut request), Some(Windowed));
-        assert_eq!(request, Windowed);
-        assert_eq!(frame(&mut follow, Fullscreen, &mut request), None);
-        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
-        assert_eq!(request, Windowed);
-        // Forgetting a choice with no frame between it and the window
-        // arriving settles the same way.
-        request = Fullscreen;
-        assert_eq!(frame(&mut follow, Windowed, &mut request), Some(Fullscreen));
-        request = Windowed;
-        assert_eq!(frame(&mut follow, Fullscreen, &mut request), Some(Windowed));
-        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
-        assert_eq!(request, Windowed);
-        // The window manager maximizing it is the window's own move, and
-        // the request takes it.
-        assert_eq!(frame(&mut follow, Maximized, &mut request), None);
-        assert_eq!(request, Maximized);
+        let mut request = Request {
+            game: Fullscreen,
+            player: None,
+        };
+        assert_eq!(request.frame(&mut follow, Maximized), None);
+        assert_eq!(
+            (request.game, request.player),
+            (Fullscreen, Some(Maximized))
+        );
+        // A window that reopens as the game asks makes no choice.
+        let mut follow = ModeFollow::default();
+        request.player = None;
+        assert_eq!(request.frame(&mut follow, Fullscreen), None);
+        assert_eq!((request.game, request.player), (Fullscreen, None));
     }
 }

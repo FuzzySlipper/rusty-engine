@@ -119,13 +119,14 @@ TypeScript UI is composited over it.
   ([renderer settings](lighting-and-sky.md#renderer-settings)): the product
   sets its default (`RustyEngineProductWindowMode`, `maximized` unless set),
   changes it at runtime through `RendererSettings.Set`, and the player picks it
-  in the video options. The shell applies a change on its next frame. The
-  request follows how the window shows: when it reopens in a remembered mode,
-  or the player maximizes or restores it through the window manager, the
-  requested mode becomes that one, so `Read().Requested` is the window's mode
-  and a request for any other applies. Where the player has chosen a window
-  mode in the video options, that choice follows the window instead, and the
-  game's request stays its own. Leaving fullscreen through the window
+  in the video options. The shell applies a change on its next frame. A mode
+  the window comes to by itself, when it reopens in a remembered mode or the
+  player maximizes or restores it through the window manager, is the
+  player's window-mode choice: the video options show it and keep it, and
+  the game's request (`Read().Requested`) stays as the game set it. Choosing
+  "Game default" returns the window to the game's mode. The window arriving
+  at a mode the shell asked of it is no choice, even when the request has
+  moved on meanwhile: the shell asks the window back. Leaving fullscreen through the window
   manager is not seen (winit keeps its own fullscreen state); the next
   request applies as usual.
 - **Window placement.** A first window, with no placement remembered, opens in
@@ -135,8 +136,8 @@ TypeScript UI is composited over it.
   windowed size and position (where the platform reports one; Wayland does
   not), kept in `desktop-window` under the persistence root, so leaving
   maximized or fullscreen restores a real windowed size. The remembered mode
-  wins over the requested one it reopens under, until the product or player
-  asks for another. A position that no longer falls on a connected monitor is
+  is the player's window-mode choice, over the requested one it reopens
+  under, until the player chooses another or "Game default". A position that no longer falls on a connected monitor is
   dropped.
   - The saved position is the client area's. A new window's frame goes where
     it is asked to, so once the client area has landed the shell moves the

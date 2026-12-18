@@ -680,10 +680,6 @@ impl EngineServiceSet {
         let traced = readout.effective.ambient_occlusion
             == csharp_engine_abi::NativeAmbientOcclusionMode::DistanceField;
         self.fields_changed |= self.spatial.set_distance_fields(traced);
-        // The request follows how the window shows.
-        self.presentation_world.adopt_window_mode(
-            crate::renderer_settings::renderer_settings_descriptor(&readout.requested).window_mode,
-        );
         self.renderer_settings.ingest(readout);
     }
 

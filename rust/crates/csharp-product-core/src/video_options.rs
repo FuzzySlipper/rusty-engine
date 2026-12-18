@@ -142,6 +142,17 @@ impl VideoOptions {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Takes the player's window-mode choice from the renderer's (`player`),
+    /// where the desktop window makes it when it shows a mode by itself
+    /// (render-wgpu `Renderer::adopt_window_mode`), so the next change keeps
+    /// and stores it.
+    pub fn follow_window(&self, player: &RendererSettingsOverrides) {
+        self.choices
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .window_mode = player.window_mode;
+    }
+
     /// Takes the panel's change and stores it. The answer is every choice as
     /// it now stands, for the host to give its renderer.
     pub fn change(&self, change: &Value) -> Result<RendererSettingsOverrides, String> {
@@ -446,6 +457,31 @@ mod tests {
             read_store(&root.join(VIDEO_OPTIONS_FILE)).unwrap(),
             Some(kept)
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_window_mode_the_window_chose_is_kept_and_stored_by_the_next_change() {
+        let root = temporary_root("window");
+        let options = VideoOptions::open(Some(&root), Display::Window);
+        // The player maximized the window through the window manager: the
+        // renderer holds it as their choice.
+        let mut renderer = RendererSettingsOverrides::default();
+        renderer.choose("windowMode", &json!("maximized")).unwrap();
+        options.follow_window(&renderer);
+        let off = json!({"choose": {"id": "antialiasing", "value": "off"}});
+        let changed = options.change(&off).unwrap();
+        assert_eq!(
+            changed.window_mode,
+            Some(render_model::WindowMode::Maximized)
+        );
+        assert_eq!(
+            read_store(&root.join(VIDEO_OPTIONS_FILE)).unwrap(),
+            Some(changed)
+        );
+        // "Game default" forgets it.
+        let forgot = options.change(&json!({"forget": "windowMode"})).unwrap();
+        assert_eq!(forgot.window_mode, None);
         let _ = fs::remove_dir_all(&root);
     }
 

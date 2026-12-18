@@ -1466,17 +1466,21 @@ impl Renderer {
         self.options.window_mode
     }
 
-    /// The window shows `mode` other than by the product's request: it
-    /// reopened in the player's remembered mode, the player changed it
-    /// through the window manager, or it shows the player's video option.
-    /// The player's choice of window mode takes it where there is one, and
-    /// the product's request stays its own; otherwise the request takes it,
-    /// so the product reads how the window shows and a request for any other
-    /// mode is a change the window applies.
+    /// The window shows `mode` other than by the request: it reopened in
+    /// the player's remembered mode, the player changed it through the
+    /// window manager, or it shows the player's video option. A mode the
+    /// window shows is the player's, never the product's: it becomes the
+    /// player's window-mode choice where it differs from the request, and
+    /// the product's request stays as the product set it ("Game default"
+    /// returns to it).
     pub fn adopt_window_mode(&mut self, mode: render_model::WindowMode) {
-        match &mut self.player_settings.window_mode {
-            Some(chosen) => *chosen = mode,
-            None => self.product_settings.window_mode = mode,
+        if self
+            .player_settings
+            .apply(self.product_settings)
+            .window_mode
+            != mode
+        {
+            self.player_settings.window_mode = Some(mode);
         }
         self.options.window_mode = mode;
         if let Some(waiting) = &mut self.pending_options {
