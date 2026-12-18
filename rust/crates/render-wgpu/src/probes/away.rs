@@ -4,9 +4,12 @@
 //! `run_batch` bakes it there.
 //!
 //! The worker keeps the meshes' trees, so a mesh's triangles cross once, and
-//! a batch carries where its parts are, the light rows and the probes. A mesh
-//! that a batch has no part of is gone there too. Messages are 32-bit words,
-//! the size of all that is in them.
+//! a batch carries where its parts are and the light rows. A mesh that a
+//! batch has no part of is gone there too. The worker also keeps the probes
+//! as its last batch left them, which are the renderer's once it has taken
+//! that batch to its end; otherwise (a new or moved volume, a batch given
+//! up) they cross again, a piece a message. Messages are 32-bit words, the
+//! size of all that is in them.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
@@ -43,6 +46,10 @@ pub fn bake_indirect_light_in(start: fn() -> Box<dyn BakeWorker>) {
 // What a message to the worker starts with.
 const MESH: u32 = 0;
 const BATCH: u32 = 1;
+const PROBES: u32 = 2;
+/// Probes a message of them carries: a few hundred kilobytes, so that the
+/// hand-over can stop between two. A test's small volume crosses in several.
+const PIECE: usize = if cfg!(test) { 100 } else { 8192 };
 // What a message from it starts with, after its batch's number.
 const BAKED: u32 = 0;
 const DONE: u32 = 1;
@@ -57,9 +64,14 @@ pub(super) struct Away {
     /// next new one will be.
     names: HashMap<MeshRange, u32>,
     next: u32,
-    /// The last batch's messages not sent yet.
+    /// The last batch's messages not sent yet: its meshes, the probes it
+    /// starts from and the first of them to send next, and the batch.
     meshes: VecDeque<(u32, Source)>,
+    probes: Option<(Arc<Field>, usize)>,
     batch: Option<Vec<u32>>,
+    /// The worker holds the probes the renderer has: it was told no field
+    /// since its last batch, which the renderer took to its end.
+    held: bool,
     bricks: Bricks,
     collect_ms: f64,
 }
@@ -77,7 +89,9 @@ impl Away {
             names: HashMap::new(),
             next: 0,
             meshes: VecDeque::new(),
+            probes: None,
             batch: None,
+            held: false,
             bricks: Bricks {
                 b0: [0; 3],
                 nb: [0; 3],
@@ -85,6 +99,12 @@ impl Away {
             },
             collect_ms: 0.0,
         }
+    }
+
+    /// The renderer's probes changed other than by following the worker:
+    /// the next batch sends them.
+    pub fn forget(&mut self) {
+        self.held = false;
     }
 
     /// Gives the worker `batch` in place of the one it has, over the next
@@ -117,15 +137,9 @@ impl Away {
             words.part(name, &source.placed);
         }
         words.0.push(u32::from(batch.compact));
-        let field = &batch.snapshot;
-        words.floats(bytemuck::cast_slice(field.sh.as_flattened()));
-        words
-            .0
-            .extend(field.ring.iter().map(|ring| u32::from(*ring)));
-        words.flags(&field.raw_valid);
-        words.floats(bytemuck::cast_slice(&field.opens));
-        words.floats(bytemuck::cast_slice(&field.exits));
-        words.floats(field.reach.as_flattened());
+        let held = std::mem::take(&mut self.held);
+        words.flags(&[held]);
+        self.probes = (!held).then(|| (batch.snapshot.clone(), 0));
         self.batch = Some(words.0);
         self.bricks = batch.bricks;
         self.collect_ms = batch.collect_ms;
@@ -145,11 +159,25 @@ impl Away {
                     }
                     self.worker.send(&words.0);
                 }
-                None => {
-                    if let Some(batch) = self.batch.take() {
-                        self.worker.send(&batch);
+                None => match &mut self.probes {
+                    Some((field, first)) => {
+                        let end = (*first + PIECE).min(field.grid.probes());
+                        let mut words = Words(vec![PROBES, *first as u32]);
+                        words.grid(&field.grid);
+                        words.probes(field, *first..end);
+                        *first = end;
+                        if end == field.grid.probes() {
+                            // The renderer's alone again before a brick comes.
+                            self.probes = None;
+                        }
+                        self.worker.send(&words.0);
                     }
-                }
+                    None => {
+                        if let Some(batch) = self.batch.take() {
+                            self.worker.send(&batch);
+                        }
+                    }
+                },
             }
         }
         loop {
@@ -161,13 +189,17 @@ impl Away {
         }
     }
 
-    fn result(&self, read: &mut Read) -> BrickResult {
+    fn result(&mut self, read: &mut Read) -> BrickResult {
         match read.u32() {
             BAKED => BrickResult::Baked(read.settled(&self.bricks)),
-            _ => BrickResult::Done {
-                ms: self.collect_ms + f64::from(read.f32()),
-                triangles: read.u32(),
-            },
+            _ => {
+                // The renderer follows every brick it took.
+                self.held = true;
+                BrickResult::Done {
+                    ms: self.collect_ms + f64::from(read.f32()),
+                    triangles: read.u32(),
+                }
+            }
         }
     }
 }
@@ -179,6 +211,9 @@ pub struct Baker {
     /// The trees of the meshes it was told, by their names.
     trees: MeshTrees<u32>,
     batch: Option<Running>,
+    /// The probes as its last batch left them, and those being sent.
+    held: Option<Field>,
+    sent: Option<Field>,
 }
 
 struct Running {
@@ -194,11 +229,24 @@ impl Baker {
     /// Takes one message. A batch replaces the one there is.
     pub fn tell(&mut self, message: &[u32]) {
         let mut read = Read(message);
-        if read.u32() == MESH {
-            let name = read.u32();
-            let corners: Vec<[Vec3; 3]> = read.values(read.0.len() / 9);
-            self.trees.insert(name, MeshTree::over(corners.into_iter()));
-            return;
+        match read.u32() {
+            MESH => {
+                let name = read.u32();
+                let corners: Vec<[Vec3; 3]> = read.values(read.0.len() / 9);
+                self.trees.insert(name, MeshTree::over(corners.into_iter()));
+                return;
+            }
+            PROBES => {
+                let first = read.u32() as usize;
+                let grid = read.grid();
+                if first == 0 {
+                    self.sent = Some(Field::new(grid));
+                }
+                let field = self.sent.as_mut().expect("the probes' first piece");
+                read.probes(field, first);
+                return;
+            }
+            _ => {}
         }
         let started = Instant::now();
         let number = read.u32();
@@ -215,16 +263,13 @@ impl Baker {
             (parts.iter()).filter_map(|(name, placed)| Some((self.trees.get(name)?, *placed))),
         );
         let compact = read.flag();
-        let probes = grid.probes();
-        let field = Field {
-            grid,
-            sh: read.values(probes),
-            ring: read.words(probes).iter().map(|ring| *ring as u8).collect(),
-            raw_valid: read.flags(probes),
-            opens: read.values(probes),
-            exits: read.values(probes),
-            reach: read.values(probes),
+        let field = if read.flag() {
+            self.held.take()
+        } else {
+            self.held = None;
+            self.sent.take()
         };
+        let field = field.expect("the probes the batch starts from");
         self.batch = Some(Running {
             number,
             batch: Batch {
@@ -265,7 +310,7 @@ impl Baker {
         } else {
             let triangles = scene.triangles() as u32;
             words.u32s(&[DONE, (ms(*started) as f32).to_bits(), triangles]);
-            self.batch = None;
+            self.held = self.batch.take().map(|running| running.field);
         }
         Some(words.0)
     }
@@ -322,6 +367,20 @@ impl Words {
             self.0
                 .extend(pairs.map(|pair| bytemuck::cast::<[u16; 2], u32>(*pair)));
         }
+    }
+
+    /// The probes `range` of `field`.
+    fn probes(&mut self, field: &Field, range: std::ops::Range<usize>) {
+        self.floats(bytemuck::cast_slice(field.sh[range.clone()].as_flattened()));
+        (self.0).extend(
+            field.ring[range.clone()]
+                .iter()
+                .map(|ring| u32::from(*ring)),
+        );
+        self.flags(&field.raw_valid[range.clone()]);
+        self.floats(bytemuck::cast_slice(&field.opens[range.clone()]));
+        self.floats(bytemuck::cast_slice(&field.exits[range.clone()]));
+        self.floats(field.reach[range].as_flattened());
     }
 
     fn grid(&mut self, grid: &Grid) {
@@ -383,6 +442,22 @@ impl<'a> Read<'a> {
 
     fn flags(&mut self, count: usize) -> Vec<bool> {
         self.words(count).iter().map(|word| *word != 0).collect()
+    }
+
+    /// Probes from `first` on into `field`, as many as there are.
+    fn probes(&mut self, field: &mut Field, first: usize) {
+        let words = 12 + 1 + 1 + 3 + 3 + 3;
+        let range = first..first + self.0.len() / words;
+        let count = range.len();
+        field.sh[range.clone()].copy_from_slice(&self.values(count));
+        let rings = self.words(count).iter().map(|ring| *ring as u8);
+        (field.ring[range.clone()].iter_mut())
+            .zip(rings)
+            .for_each(|(to, ring)| *to = ring);
+        field.raw_valid[range.clone()].copy_from_slice(&self.flags(count));
+        field.opens[range.clone()].copy_from_slice(&self.values(count));
+        field.exits[range.clone()].copy_from_slice(&self.values(count));
+        field.reach[range].copy_from_slice(&self.values(count));
     }
 
     fn settled(&mut self, bricks: &Bricks) -> Settled {
@@ -566,6 +641,11 @@ mod tests {
     type Came = (Vec<usize>, Vec<u32>, u32);
 
     fn came(batch: &Batch, results: impl Iterator<Item = BrickResult>) -> Came {
+        followed(batch, results).0
+    }
+
+    /// What [`came`] says, and the probes the renderer has after it.
+    fn followed(batch: &Batch, results: impl Iterator<Item = BrickResult>) -> (Came, Field) {
         let mut field = Field::clone(&batch.snapshot);
         let mut bricks = Vec::new();
         let mut ended = None;
@@ -592,7 +672,8 @@ mod tests {
         words.floats(bytemuck::cast_slice(&field.opens));
         words.floats(bytemuck::cast_slice(&field.exits));
         words.floats(field.reach.as_flattened());
-        (bricks, words.0, ended.expect("the batch ended"))
+        let ended = ended.expect("the batch ended");
+        ((bricks, words.0, ended), field)
     }
 
     fn away(away: &mut Away, batch: Batch) -> Came {
@@ -654,6 +735,7 @@ mod tests {
     struct Told {
         baker: Baker,
         meshes: usize,
+        pieces: usize,
     }
 
     impl Seen {
@@ -662,12 +744,18 @@ mod tests {
             let told = self.0.lock().expect("told");
             (told.meshes, told.baker.trees.len())
         }
+
+        /// The messages of probes it was sent so far.
+        fn pieces(&self) -> usize {
+            self.0.lock().expect("told").pieces
+        }
     }
 
     impl BakeWorker for Seen {
         fn send(&mut self, message: &[u32]) {
             let mut told = self.0.lock().expect("told");
             told.meshes += usize::from(message[0] == MESH);
+            told.pieces += usize::from(message[0] == PROBES);
             told.baker.tell(message);
         }
 
@@ -701,6 +789,8 @@ mod tests {
         renderer.start(lit.clone());
         assert!(renderer.take().is_some());
         for (batch, baked) in [&lit, &dark, &moved].into_iter().zip(baked) {
+            // Each starts from no light, not from what the one before left.
+            renderer.forget();
             assert_eq!(away(&mut renderer, batch.clone()), baked);
             assert_eq!(worker.counts(), (3, 3));
         }
@@ -714,6 +804,7 @@ mod tests {
         let mut renderer = Away::with(Box::new(worker.clone()));
         let mut batch = room();
         for sent in 3..10 {
+            renderer.forget();
             assert_eq!(
                 away(&mut renderer, batch.clone()),
                 on_threads(batch.clone())
@@ -727,9 +818,54 @@ mod tests {
             });
         }
         // A batch replaced before its mesh was sent: the next one sends it.
+        renderer.forget();
         renderer.start(batch.clone());
         assert_eq!(worker.counts(), (9, 3));
         assert_eq!(away(&mut renderer, batch.clone()), on_threads(batch));
         assert_eq!(worker.counts(), (10, 3));
+    }
+
+    /// A batch after one the renderer took to its end starts from the probes
+    /// the worker kept, which are the renderer's, and sends none; after one
+    /// given up, or once the renderer's changed otherwise, they cross again.
+    #[test]
+    fn the_worker_keeps_the_probes_the_renderer_followed() {
+        let worker = Seen::default();
+        let mut renderer = Away::with(Box::new(worker.clone()));
+        let lit = room();
+        let pieces = lit.grid.probes().div_ceil(PIECE);
+        assert!(pieces > 2);
+        renderer.start(lit.clone());
+        let (baked, field) = followed(&lit, std::iter::from_fn(|| renderer.take()));
+        assert_eq!(baked, on_threads(lit.clone()));
+        assert_eq!(worker.pieces(), pieces);
+
+        let again = |field: Field| Batch {
+            rows: Vec::new(),
+            snapshot: Arc::new(field),
+            ..lit.clone()
+        };
+        let dark = again(field);
+        renderer.start(dark.clone());
+        let (baked, field) = followed(&dark, std::iter::from_fn(|| renderer.take()));
+        assert_eq!(baked, on_threads(dark.clone()));
+        assert_eq!(worker.pieces(), pieces);
+
+        // Given up after a brick, which the worker settled and the renderer
+        // did not follow.
+        let relit = Batch {
+            snapshot: Arc::new(field.clone()),
+            ..lit.clone()
+        };
+        renderer.start(relit.clone());
+        assert!(matches!(renderer.take(), Some(BrickResult::Baked(_))));
+        assert_eq!(worker.pieces(), pieces);
+        assert_eq!(away(&mut renderer, relit.clone()), on_threads(relit));
+        assert_eq!(worker.pieces(), 2 * pieces);
+
+        renderer.forget();
+        let moved = again(field);
+        assert_eq!(away(&mut renderer, moved.clone()), on_threads(moved));
+        assert_eq!(worker.pieces(), 3 * pieces);
     }
 }

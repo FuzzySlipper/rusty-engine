@@ -952,6 +952,9 @@ impl ProbeVolume {
         // A running batch belongs to the old grid.
         self.job = None;
         self.batch_bricks = 0;
+        if let Some(away) = &mut self.away {
+            away.forget();
+        }
         let rebind = self.ensure_texture(gpu, volume.grid.dims);
         let complete = volume.complete;
         self.volume = Some(volume);
@@ -1151,6 +1154,9 @@ impl ProbeVolume {
         self.baked_generation = batch.generation;
         self.job = None;
         self.batch_bricks = 0;
+        if let Some(away) = &mut self.away {
+            away.forget();
+        }
         let mut results = Vec::new();
         run_batch(batch, &self.trees, &mut |result| {
             results.push(result);
