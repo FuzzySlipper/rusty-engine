@@ -231,9 +231,8 @@ What a browser changes:
   clip's bytes are taken in before it first plays, and while a WAV is then
   decoded whole: nothing to hear for an effect or a few megabytes of music,
   but from about ten megabytes (three minutes of stereo as FLAC or WAV) it
-  can be a gap in what already plays. MP3, Ogg Vorbis and FLAC are decoded
-  ahead between blocks and keep well ahead. Ogg Opus does not: its decoder
-  takes most of the time a sound plays for, so it plays with gaps.
+  can be a gap in what already plays. MP3, Ogg Vorbis, Ogg Opus and FLAC are
+  decoded ahead between blocks and keep well ahead.
 
 ## A product's page
 

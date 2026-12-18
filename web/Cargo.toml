@@ -12,6 +12,8 @@ opt-level = 3
 # The root workspace's vendored crate that this dependency tree reaches.
 [patch.crates-io]
 fidget-mesh = { path = "../rust/vendor/fidget-mesh" }
+# opus-decoder with its transforms on rustfft (rust/vendor/opus-decoder/RUSTY_PATCH.md).
+opus-decoder = { path = "../rust/vendor/opus-decoder" }
 # kira with streaming sounds in a Wasm build (vendor/kira/RUSTY_PATCH.md).
 kira = { path = "vendor/kira" }
 # wgpu with asynchronous render pipeline creation in a browser

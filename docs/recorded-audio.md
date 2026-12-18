@@ -97,7 +97,8 @@ so products can release their final clip references in `Dispose`.
 
 Opus streams through symphonia's Ogg demuxer and seeking, and the pure-Rust
 `opus-decoder` (MIT/Apache-2.0, no FFI) decodes it, applying the OpusHead
-output gain. Its output matches libopus for the fixtures, and seeks decode
+output gain. The Engine carries it with faster transforms
+(`rust/vendor/opus-decoder/RUSTY_PATCH.md`). Its output matches libopus for the fixtures, and seeks decode
 80 ms of pre-roll. The listener follows the camera of the lowest-ordered
 primary view in the committed view composition, and an entity-attached voice
 follows the committed graphics node published for its entity
