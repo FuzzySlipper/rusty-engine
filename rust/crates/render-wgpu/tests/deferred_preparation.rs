@@ -216,3 +216,109 @@ fn a_texture_prepared_before_anything_samples_it_draws_when_a_material_does() {
         centre(&pixels)
     );
 }
+
+#[test]
+fn a_material_moved_to_a_texture_being_prepared_draws_as_it_was_until_it_is_in() {
+    const BLUE: [u8; 4] = [30, 30, 220, 255];
+    let mut harness = Harness::new(RendererOptions::default());
+    harness.settle = false;
+    harness.renderer.set_preparation_batch(1);
+    let ops = textured_box(&mut harness, false, false);
+    harness.apply(ops);
+    let (_, pixels) = harness.render(&view());
+    assert!(reddish(centre(&pixels)), "{:?}", centre(&pixels));
+
+    // The material moves to a texture prepared on a worker; a box made
+    // meanwhile draws it too.
+    harness.renderer.set_preparation_batch(2);
+    let mut texture =
+        harness
+            .resources
+            .texture("texture/blue", 2, 2, &BLUE.repeat(4), TextureWrap::Clamp);
+    texture.deferred = true;
+    let beside = Transform {
+        translation: [1.5, 0.0, 0.0],
+        ..Transform::IDENTITY
+    };
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture },
+        RenderDiff::DefineMaterial {
+            material: material("material/red", [1.0; 4], Some("texture/blue")),
+        },
+        instance(2, None, "mesh/box", beside),
+    ]);
+    assert_eq!(harness.renderer.preparation_readout().pending, 1);
+    for frame in 0..3 {
+        let (stats, pixels) = harness.render(&view());
+        assert_eq!(stats.instances, 2, "frame {frame}: both boxes draw");
+        assert!(
+            reddish(centre(&pixels)),
+            "frame {frame}: as it was, never a stand-in: {:?}",
+            centre(&pixels)
+        );
+    }
+
+    // Taken in, the material is as it was last defined.
+    assert!(harness.renderer.settle_prepared().is_empty());
+    harness.renderer.set_preparation_batch(3);
+    let (stats, pixels) = harness.render(&view());
+    assert_eq!(stats.instances, 2);
+    let pixel = centre(&pixels);
+    assert!(pixel[2] > 2 * pixel[0].max(20), "blue: {pixel:?}");
+}
+
+#[test]
+fn a_waiting_material_is_defined_when_its_texture_stops_being_prepared() {
+    const BLUE: [u8; 4] = [30, 30, 220, 255];
+    // As a material with a texture never defined draws.
+    let missing = {
+        let mut harness = Harness::new(RendererOptions::default());
+        let mut ops = textured_box(&mut harness, false, false);
+        ops.remove(0);
+        harness.apply(ops);
+        centre(&harness.render(&view()).1)
+    };
+    for released in [false, true] {
+        let mut harness = Harness::new(RendererOptions::default());
+        harness.settle = false;
+        harness.renderer.set_preparation_batch(1);
+        let ops = textured_box(&mut harness, false, false);
+        harness.apply(ops);
+        harness.renderer.set_preparation_batch(2);
+        let mut texture =
+            harness
+                .resources
+                .texture("texture/blue", 2, 2, &BLUE.repeat(4), TextureWrap::Clamp);
+        texture.deferred = true;
+        harness.apply(vec![
+            RenderDiff::DefineTexture {
+                texture: texture.clone(),
+            },
+            RenderDiff::DefineMaterial {
+                material: material("material/red", [1.0; 4], Some("texture/blue")),
+            },
+        ]);
+        assert!(reddish(centre(&harness.render(&view()).1)));
+
+        // The next call defines the texture at once, or releases it: nothing
+        // is taken in, and the material is as last defined in that call's
+        // frame.
+        harness.renderer.set_preparation_batch(3);
+        let op = if released {
+            RenderDiff::ReleaseTexture {
+                id: "texture/blue".to_owned(),
+            }
+        } else {
+            texture.deferred = false;
+            RenderDiff::DefineTexture { texture }
+        };
+        harness.apply(vec![op]);
+        assert_eq!(harness.renderer.preparation_readout().pending, 0);
+        let pixel = centre(&harness.render(&view()).1);
+        if released {
+            assert_eq!(pixel, missing, "as a texture never defined");
+        } else {
+            assert!(pixel[2] > 2 * pixel[0].max(20), "blue: {pixel:?}");
+        }
+    }
+}

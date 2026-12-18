@@ -1037,11 +1037,14 @@ fn shade(surface: Surface) -> vec4<f32> {
   `CSHARP_SHADER`, and costs what opening any small file costs. The renderer
   composes the shader with the standard modules, and makes its pipelines, on
   its workers once a material uses it, from when the call creating the
-  material ends; a keyword variant is compiled the same way. Whatever draws
-  with the material draws nothing until it is taken in at the start of a
-  later call, usually a few frames on (seconds with a cold driver shader
-  cache), so the window, the stream and a capture show it from the same
-  frame. The material's call joins a [preparation
+  material ends; a keyword variant is compiled the same way. An object
+  drawing with a new material draws nothing until it is taken in at the
+  start of a later call, usually a few frames on (seconds with a cold driver
+  shader cache), so the window, the stream and a capture show it from the
+  same frame. A material updated in place stays as it was until then, for
+  every object drawing it. An appearance replaced by one with another
+  material is a new object, so make that material in an earlier call. The
+  material's call joins a [preparation
   batch](csharp-product-project.md#deferred-textures-and-meshes), so
   `ReadResourcePreparation` says when it draws, and making a material before
   anything draws with it compiles the shader ahead. A skinned mesh draws a

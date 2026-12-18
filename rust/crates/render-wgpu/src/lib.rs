@@ -748,6 +748,10 @@ pub struct Renderer {
     /// Nodes drawing nothing until a product shader variant one of their
     /// parts draws with is taken in (`variants.rs`).
     waiting_for_variants: std::collections::BTreeSet<render_model::RenderHandle>,
+    /// Materials defined again while a texture they sample or their
+    /// variant is being prepared: each draws as it was defined until then
+    /// (`Renderer::insert_material`).
+    redefining: std::collections::BTreeMap<u32, render_model::RenderMaterialDescriptor>,
     /// The entities whose drawing nodes the frame being applied has
     /// destroyed (`NodeRow::succeeds_drawn`).
     replaced: std::collections::HashSet<u64>,
@@ -1006,6 +1010,7 @@ impl Renderer {
             ray_sun_toward: None,
             preparation: prepare::Preparation::default(),
             waiting_for_variants: std::collections::BTreeSet::new(),
+            redefining: std::collections::BTreeMap::new(),
             replaced: std::collections::HashSet::new(),
             failed_variants: HashMap::new(),
             animation_time: 0.0,

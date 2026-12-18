@@ -982,6 +982,14 @@ fn shaded_by(id: &str, shader: &str) -> RenderMaterialDescriptor {
 
 #[test]
 fn a_product_shader_and_its_keyword_variant_are_made_off_the_call_and_draw_once_taken_in() {
+    // With product data, the box's part draws a variant of its own beside
+    // the material's.
+    for data in [false, true] {
+        keyword_variant(data);
+    }
+}
+
+fn keyword_variant(data: bool) {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
         shadows: true,
@@ -996,6 +1004,11 @@ fn a_product_shader_and_its_keyword_variant_are_made_off_the_call_and_draw_once_
     harness.renderer.set_preparation_batch(1);
     harness.apply(vec![keyed("shader/keyed", &[])]);
     scene(&mut harness, shaded_by("material/right", "shader/keyed"));
+    if data {
+        let mut mesh = box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |_| 0);
+        mesh.product_data = Some(vec![0.0; 24 * 4].into());
+        harness.apply(vec![static_mesh("mesh/right", mesh, "material/right")]);
+    }
     let readout = harness.renderer.preparation_readout();
     assert!(readout.pending > 0, "{readout:?}");
     assert_eq!(readout.completed_batch, 0);
@@ -1017,7 +1030,9 @@ fn a_product_shader_and_its_keyword_variant_are_made_off_the_call_and_draw_once_
     let standard = pixel(&drawn, left.0, left.1);
     assert_ne!(standard, background, "the standard box draws too");
 
-    // A keyword variant is its own variant, made the same way.
+    // A keyword variant is its own variant, made the same way. The box,
+    // which draws, keeps its look until it is taken in, and then swaps;
+    // no frame makes a pipeline for it.
     harness.apply(vec![
         keyed("shader/keyed+BLUE", &["BLUE"]),
         RenderDiff::DefineMaterial {
@@ -1025,13 +1040,30 @@ fn a_product_shader_and_its_keyword_variant_are_made_off_the_call_and_draw_once_
         },
     ]);
     assert!(harness.renderer.preparation_readout().pending > 0);
-    let (_, waiting) = harness.render(&view);
-    assert_ne!(pixel(&waiting, right.0, right.1), [0, 0, 255, 255]);
-    assert!(harness.renderer.settle_prepared().is_empty());
-    assert_eq!(
-        pixel(&harness.render(&view).1, right.0, right.1),
-        [0, 0, 255, 255]
-    );
+    for frame in 0..3 {
+        let (stats, waiting) = harness.render(&view);
+        assert_eq!(
+            pixel(&waiting, right.0, right.1),
+            [0, 255, 0, 255],
+            "frame {frame} ({data})"
+        );
+        assert_eq!(stats.pipelines_created, 0, "frame {frame} ({data})");
+    }
+    // Taken in call by call as a game does, it is the old look or the new
+    // one in every frame, never neither.
+    let started = std::time::Instant::now();
+    loop {
+        assert!(harness.renderer.take_prepared().is_empty());
+        let (stats, frame) = harness.render(&view);
+        assert_eq!(stats.pipelines_created, 0, "({data})");
+        match pixel(&frame, right.0, right.1) {
+            [0, 0, 255, 255] => break,
+            [0, 255, 0, 255] => {}
+            other => panic!("neither look ({data}): {other:?}"),
+        }
+        assert!(started.elapsed().as_secs() < 30, "the variant is made");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 #[test]

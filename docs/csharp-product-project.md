@@ -807,8 +807,9 @@ the same call on.
 Until then, whatever draws them draws nothing. An object whose static mesh is
 being prepared is not drawn, and neither is an object with a material that
 samples a texture being prepared, nor an instance of an animated mesh being
-prepared. The Engine still imports a deferred animated mesh in the call, so
-its clips, joints and morph targets read, and its instances animate and pose,
+prepared. A material updated to sample a texture being prepared stays as it
+was until the texture is in, for every object drawing it, new ones too. The
+Engine still imports a deferred animated mesh in the call, so its clips, joints and morph targets read, and its instances animate and pose,
 at once; only drawing waits. Nothing appears half-built or with a fallback
 colour. Other users of a texture still being prepared, such as a sky, a sprite
 or a decal, draw as they would before it was defined.
@@ -820,7 +821,8 @@ product can open a location's resources ahead of building it.
 A product shader is always compiled this way, with no flag: a call that
 creates or updates a material shaded by one joins a batch, and the renderer
 compiles the shader's variants on its workers from when the call ends.
-Objects drawing with the material draw nothing until then
+Objects drawing with a new material draw nothing until then; a material
+updated in place stays as it was until then, for every object drawing it
 ([product shaders](lighting-and-sky.md#product-shaders)).
 
 The pipelines an object draws with are made this way too, with no flag, for
@@ -832,9 +834,11 @@ its objects are published, not when its materials are defined. An object
 already drawing never leaves the picture: when a material, mesh or
 appearance changed under it needs a standard pipeline not made yet, that one
 is made in the call, as a long update where the driver's shader cache is
-cold. A product shader is the exception: an object given a material whose
-shader is not compiled yet draws nothing until it is, so make the material in
-an earlier call.
+cold. A product shader's variant is never compiled in a call: an object
+whose material is updated to one not compiled yet goes on drawing as it did
+until it is, then swaps. An appearance replaced by one with another material
+is a new object, and draws nothing until that material's shader is compiled,
+so make the material in an earlier call.
 
 Each product call that opens anything deferred, or brings the renderer
 something new to draw (a new object, or a mesh for one, whether Graphics,

@@ -100,6 +100,10 @@ impl Renderer {
                 });
             }
         }
+        // What a waiting material waits on may stop being prepared in the
+        // call: defined at once in place of a deferred one, released, or
+        // its shader redefined.
+        self.redefine_ready_materials();
         issues
     }
 
@@ -128,6 +132,9 @@ impl Renderer {
                         .get(id)
                         .filter(|id| self.tables.materials.remove(*id).is_some()),
                 );
+                for id in &released {
+                    self.redefining.remove(id);
+                }
                 self.rebuild_users(&released);
             }
             RenderDiff::DefineStaticMesh { asset } => self.define_static_mesh(asset, resources)?,
@@ -971,6 +978,17 @@ impl Renderer {
     /// the assets and materials the node names, defined or not, become its
     /// entries in `Tables::users`, so their changes re-derive it.
     pub(crate) fn rebuild_parts(&mut self, handle: RenderHandle) {
+        self.rebuild_node(handle, false);
+    }
+
+    /// Re-derive a node after a change to what it draws with alone, its
+    /// meshes as they were: a node that draws keeps its parts while what
+    /// it changes to waits (below).
+    pub(crate) fn rebuild_parts_keeping(&mut self, handle: RenderHandle) {
+        self.rebuild_node(handle, true);
+    }
+
+    fn rebuild_node(&mut self, handle: RenderHandle, keep: bool) {
         let animated = self
             .tables
             .nodes
@@ -1017,8 +1035,23 @@ impl Renderer {
         // draws with (below), and so does one made in place of one that
         // drew.
         let drew = !node.parts.is_empty() || node.succeeds_drawn;
-        for part in std::mem::take(&mut node.parts) {
-            self.tables.parts.remove(part);
+        // A primitive or a mesh instance whose material changed in place
+        // (`place_material`) and whose new parts wait (below), for a
+        // product shader variant of their own, goes on drawing with what it
+        // had until that is in, then swaps: its meshes are the same, so its
+        // parts still draw as they did, with the material's bind group as
+        // now defined, whose textures are all in. A scatter patch gives its
+        // copies' rows back first, for its new parts.
+        let keeping = keep
+            && matches!(
+                node.kind,
+                NodeKind::Primitive { .. } | NodeKind::StaticMesh { .. }
+            );
+        let mut kept = std::mem::take(&mut node.parts);
+        if !keeping {
+            for part in kept.drain(..) {
+                self.tables.parts.remove(part);
+            }
         }
         let names = &mut self.tables.names;
         let materials = &self.tables.materials;
@@ -1330,29 +1363,13 @@ impl Renderer {
         // is being prepared, or its product shader's variant made
         // (`prepare.rs`): the material is defined again, or its users
         // rebuilt, when it is taken in, which rebuilds the node.
-        // Each one it waits on is its batch's work from now on, whichever
-        // batch started it (`Preparation::join`).
-        let preparation = &mut self.preparation;
-        let wanted = crate::variants::Wanted::Material;
         let mut waits = false;
-        if !preparation.is_idle() {
-            for (part, _) in &parts {
-                let MaterialRef::Retained(id) = part.material else {
-                    continue;
-                };
-                let Some(row) = materials.get(id) else {
-                    continue;
-                };
-                for texture in row.descriptor.textures() {
-                    waits |= preparation.join(texture);
-                }
-                if row.features.product() != 0 {
-                    waits |= preparation.join(&variant_id(
-                        row.features,
-                        material_passes(blends(&row.descriptor), row.descriptor.double_sided),
-                        wanted,
-                    ));
-                }
+        for (part, _) in &parts {
+            let MaterialRef::Retained(id) = part.material else {
+                continue;
+            };
+            if let Some(row) = materials.get(id) {
+                waits |= material_waits(&mut self.preparation, &row.descriptor, row.features);
             }
         }
         if waits {
@@ -1624,10 +1641,34 @@ impl Renderer {
                 }
             }
         }
+        // Kept while a material it drew with is defined: one released
+        // rebuilds it.
+        let materials = &self.tables.materials;
+        let held = (waits || waiting)
+            && !kept.is_empty()
+            && kept.iter().all(
+                |&part| match self.tables.parts.meta[part as usize].as_ref() {
+                    Some(Part {
+                        material: MaterialRef::Retained(id),
+                        ..
+                    }) => materials.get(*id).is_some(),
+                    _ => true,
+                },
+            );
+        if !held {
+            for part in kept.drain(..) {
+                self.tables.parts.remove(part);
+            }
+        }
+        if let Some(node) = self.tables.nodes.get_mut(&handle) {
+            if held {
+                used.extend_from_slice(&node.names);
+            }
+        }
         used.sort_unstable();
         used.dedup();
         if let Some(node) = self.tables.nodes.get_mut(&handle) {
-            node.parts = ids;
+            node.parts = if held { kept } else { ids };
             let previous = std::mem::replace(&mut node.names, used);
             unlink_users(&mut self.tables.users, handle, &previous);
             for id in &node.names {
@@ -1643,15 +1684,25 @@ impl Renderer {
     /// Re-derive the nodes naming any of `ids` (`Tables::users`): an asset
     /// or material they name was defined, redefined or released.
     pub(crate) fn rebuild_users(&mut self, ids: &[u32]) {
-        let handles: BTreeSet<RenderHandle> = ids
-            .iter()
+        for handle in self.users_of_any(ids) {
+            self.rebuild_parts(handle);
+        }
+    }
+
+    /// The same, after materials they name changed in place: a node that
+    /// draws keeps its parts while what they change to waits.
+    fn rebuild_users_keeping(&mut self, ids: &[u32]) {
+        for handle in self.users_of_any(ids) {
+            self.rebuild_parts_keeping(handle);
+        }
+    }
+
+    fn users_of_any(&self, ids: &[u32]) -> BTreeSet<RenderHandle> {
+        ids.iter()
             .filter_map(|id| self.tables.users.get(id))
             .flatten()
             .copied()
-            .collect();
-        for handle in handles {
-            self.rebuild_parts(handle);
-        }
+            .collect()
     }
 
     /// The nodes naming `id`, in handle order.
@@ -1767,6 +1818,13 @@ impl Renderer {
             .materials
             .sampling(&texture.id)
             .map(|row| row.descriptor.clone())
+            .filter(|descriptor| {
+                // One defined again since is defined below, as it is now.
+                self.tables
+                    .names
+                    .get(&descriptor.id)
+                    .is_none_or(|id| !self.redefining.contains_key(&id))
+            })
             .collect();
         for descriptor in dependents {
             // A product shader's error was reported when it was defined.
@@ -1825,14 +1883,30 @@ impl Renderer {
             let took = !finished.is_empty();
             let mut variants = false;
             self.install_finished(finished, &mut issues, &mut variants);
+            self.redefine_ready_materials();
             if variants {
                 for handle in std::mem::take(&mut self.waiting_for_variants) {
-                    self.rebuild_parts(handle);
+                    self.rebuild_parts_keeping(handle);
                 }
             }
             self.preparation.taken_in();
             if !wait || !took || self.preparation.is_idle() {
                 return issues;
+            }
+        }
+    }
+
+    /// Define the materials defined again while what they changed to was
+    /// prepared, as they were last defined: one that still waits waits on.
+    fn redefine_ready_materials(&mut self) {
+        if self.redefining.is_empty() {
+            return;
+        }
+        let ids: Vec<u32> = self.redefining.keys().copied().collect();
+        for id in ids {
+            if let Some(descriptor) = self.redefining.remove(&id) {
+                // Its errors were reported when it was defined.
+                let _ = self.define_material(descriptor);
             }
         }
     }
@@ -1928,7 +2002,7 @@ impl Renderer {
                 self.tables.textures.get(id).map(|texture| texture.size)
             })
         });
-        self.insert_material(descriptor, &params)
+        self.place_material(descriptor, &params, true)
     }
 
     /// Compose the image effect from its shader as now defined, or turn it
@@ -2002,6 +2076,18 @@ impl Renderer {
         descriptor: RenderMaterialDescriptor,
         params: &MaterialParams,
     ) -> Result<(), String> {
+        self.place_material(descriptor, params, false)
+    }
+
+    /// The same, for a material the product defines: defined again while a
+    /// texture it samples or its variant is being prepared (`when_ready`),
+    /// it draws as it was until then, so what draws it goes on as it did.
+    fn place_material(
+        &mut self,
+        descriptor: RenderMaterialDescriptor,
+        params: &MaterialParams,
+        when_ready: bool,
+    ) -> Result<(), String> {
         let texture = descriptor
             .texture
             .as_ref()
@@ -2041,6 +2127,16 @@ impl Renderer {
             self.prepare_material(features, blends(&descriptor), descriptor.double_sided);
         }
         let id = self.tables.names.id(&descriptor.id);
+        // It is defined once nothing waits (`redefine_ready_materials`); a
+        // newer definition replaces it.
+        if when_ready
+            && self.tables.materials.get(id).is_some()
+            && material_waits(&mut self.preparation, &descriptor, features)
+        {
+            self.redefining.insert(id, descriptor);
+            return error.map_or(Ok(()), Err);
+        }
+        self.redefining.remove(&id);
         self.tables.materials.insert(
             id,
             MaterialRow {
@@ -2061,7 +2157,7 @@ impl Renderer {
         let name = self.tables.names.name(id).to_owned();
         let mut rebuilt = self.forget_impostors(&name);
         rebuilt.push(id);
-        self.rebuild_users(&rebuilt);
+        self.rebuild_users_keeping(&rebuilt);
         error.map_or(Ok(()), Err)
     }
 
@@ -2195,6 +2291,12 @@ impl Renderer {
             .values()
             .filter(|row| row.features == features)
             .map(|row| row.descriptor.clone())
+            .filter(|descriptor| {
+                self.tables
+                    .names
+                    .get(&descriptor.id)
+                    .is_none_or(|id| !self.redefining.contains_key(&id))
+            })
             .collect();
         if failed {
             for descriptor in made {
@@ -2207,7 +2309,7 @@ impl Renderer {
             .iter()
             .filter_map(|descriptor| self.tables.names.get(&descriptor.id))
             .collect();
-        self.rebuild_users(&ids);
+        self.rebuild_users_keeping(&ids);
     }
 
     /// A material's bind group and the features its variant compiles, its
@@ -2830,6 +2932,32 @@ pub(crate) fn upload_rgba_texture(
             )
         }),
     })
+}
+
+/// Whether a material waits: a texture it samples is being prepared, or
+/// its product shader's variant made (`prepare.rs`). Each one it waits on is
+/// its batch's work from now on, whichever batch started it
+/// (`Preparation::join`).
+fn material_waits(
+    preparation: &mut crate::prepare::Preparation,
+    descriptor: &RenderMaterialDescriptor,
+    features: Features,
+) -> bool {
+    if preparation.is_idle() {
+        return false;
+    }
+    let mut waits = false;
+    for texture in descriptor.textures() {
+        waits |= preparation.join(texture);
+    }
+    if features.product() != 0 {
+        waits |= preparation.join(&variant_id(
+            features,
+            material_passes(blends(descriptor), descriptor.double_sided),
+            crate::variants::Wanted::Material,
+        ));
+    }
+    waits
 }
 
 /// What a material bind group's uniform carries.
