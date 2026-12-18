@@ -689,10 +689,23 @@ mod tests {
         }
         assert_eq!(received, b"hello");
 
-        let members = host_bridge.read_members(host).unwrap();
-        let members = unsafe { std::slice::from_raw_parts(members.members, members.members_len) };
-        assert_eq!(members.len(), 2);
-        assert!(members[1].awaiting_view && members[1].path == NativeSessionPath::Direct);
+        // A connection reports its path once Iroh has selected one, which
+        // can come after the first message on a loaded machine. Relay is
+        // disabled here, so the path it reports is direct.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let guest_member = loop {
+            let members = host_bridge.read_members(host).unwrap();
+            let members =
+                unsafe { std::slice::from_raw_parts(members.members, members.members_len) };
+            assert_eq!(members.len(), 2);
+            if members[1].path != NativeSessionPath::None || Instant::now() > deadline {
+                break members[1];
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            host_bridge.begin_call();
+        };
+        assert!(guest_member.awaiting_view, "the guest still awaits a view");
+        assert_eq!(guest_member.path, NativeSessionPath::Direct);
 
         // Identities persist under the root, so a rejoin keeps its member.
         assert!(root
