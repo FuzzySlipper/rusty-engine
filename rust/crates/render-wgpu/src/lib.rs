@@ -762,11 +762,16 @@ pub struct Renderer {
     /// variant is being prepared: each draws as it was defined until then
     /// (`Renderer::insert_material`).
     redefining: std::collections::BTreeMap<u32, render_model::RenderMaterialDescriptor>,
-    /// What a material defined again waits for besides its own textures
-    /// and variant: what its users' new parts wait for (a part variant of
-    /// their own, a texture another of their materials samples), while
-    /// they keep the parts that drew, which would draw the new definition
-    /// with their old shader (`Renderer::place_material`).
+    /// What a material defined again waits for: its own textures and
+    /// variant being prepared, and what its users' new parts wait for (a
+    /// part variant of their own, a texture another of their materials
+    /// samples) while they keep the parts that drew, which would draw the
+    /// new definition with their old shader (`Renderer::place_material`).
+    /// A take-in defines it again once none of these is still prepared
+    /// (`Renderer::redefine_ready_materials`). A user's other material
+    /// defined again meanwhile can leave a texture here that no user
+    /// samples any more; that only lengthens the wait, until the texture is
+    /// taken in.
     redefining_waits: std::collections::BTreeMap<u32, Vec<String>>,
     /// What the parts of users kept as they were wait for, while a
     /// material's users are rebuilt with it (`Renderer::rebuild_node`).
