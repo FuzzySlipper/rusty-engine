@@ -4723,9 +4723,11 @@ mod tests {
     /// apart (`polar.wgsl`, #11886): the blend of an unbent joint and one
     /// turned 90° about an axis no frame axis lies on, at even and uneven
     /// weights, of two joints turned 90° about different axes, of a scaled
-    /// joint, and of two joints 179.5° apart, each turns by an orthogonal
-    /// matrix of determinant 1, the polar factor of the blend (what is left
-    /// of it is symmetric). A blend with no orientation of its own turns by
+    /// joint, of two joints 179.5° apart, and of four nearly cancelling (one
+    /// unbent and three turned 179.9° about x, y and z at equal weights,
+    /// columns 0.0006 long), each turns by an orthogonal matrix of
+    /// determinant 1, the polar factor of the blend (what is left of it is
+    /// symmetric). A blend with no orientation of its own turns by
     /// its heaviest joint: an unbent joint and a half turn at equal weights
     /// (singular), and half turns about x, y and z at equal weights (−I/3).
     #[test]
@@ -4752,7 +4754,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
         let axis = Vec3::new(1.0, 1.0, 0.3).normalize();
         let bent = Mat3::from_axis_angle(axis, FRAC_PI_2);
         // Each case's joints and weights, the heaviest first.
-        let cases: [&[(f32, Mat3)]; 8] = [
+        let nearly_half = 179.9f32.to_radians();
+        let cases: [&[(f32, Mat3)]; 9] = [
             &[(0.5, Mat3::IDENTITY), (0.5, bent)],
             &[(0.75, Mat3::IDENTITY), (0.25, bent)],
             &[
@@ -4764,6 +4767,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
             &[
                 (0.5, Mat3::IDENTITY),
                 (0.5, Mat3::from_axis_angle(axis, 179.5f32.to_radians())),
+            ],
+            &[
+                (64.0 / 255.0, Mat3::IDENTITY),
+                (64.0 / 255.0, Mat3::from_rotation_x(nearly_half)),
+                (64.0 / 255.0, Mat3::from_rotation_y(nearly_half)),
+                (64.0 / 255.0, Mat3::from_rotation_z(nearly_half)),
             ],
             &[(0.5, Mat3::IDENTITY), (0.5, Mat3::from_rotation_x(PI))],
             &[
@@ -4781,7 +4790,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
             })
             .collect();
         // The last two keep no orientation of their own.
-        let heaviest_turns = 6;
+        let heaviest_turns = 7;
         let columns: Vec<[f32; 12]> = blends
             .iter()
             .zip(&cases)
