@@ -80,7 +80,8 @@ step() {
 }
 
 # What failed, one line each: compiler errors, rusty CLI diagnostics
-# (RUSTY_NETWORK: and the like), host faults, and each failed
+# (RUSTY_NETWORK: and the like), host faults, an aborted test run (a crashed
+# test host), and each failed
 # test with its whole error message (up to 12 lines, joined with " | "), so
 # the same test failing with other values is a different line. They tell a
 # repeat from a new failure and a pair's failures from Tales' own.
@@ -88,6 +89,7 @@ failure_lines() {
     [[ -f $1 ]] || return 0
     sed -E "s|$checkout/||g" "$1" | awk '
         function flush() { if (name != "") print name (text != "" ? ": " text : ""); name = ""; text = ""; lines = 0; message = 0 }
+        /Test Run Aborted|test run was aborted|Test host process crashed/ { flush(); print; next }
         /^ +Failed [A-Za-z_]/ { flush(); sub(/ \[[0-9.]+ m?s\]$/, ""); name = $0; next }
         name != "" && /^ +Error Message:/ { message = 1; next }
         name != "" && message && /^ +Stack Trace:/ { flush(); next }
@@ -102,7 +104,7 @@ failure_lines() {
 
 # The same lines with each failed test's first error line, in log order.
 failure_details() {
-    grep -E -A2 ': error [A-Z]+[0-9]+|^ +Failed [A-Za-z_]|^error|RUSTY_[A-Z_]+:|faulted|served at' "$1" \
+    grep -E -A2 ': error [A-Z]+[0-9]+|^ +Failed [A-Za-z_]|^error|RUSTY_[A-Z_]+:|Test Run Aborted|test run was aborted|Test host process crashed|faulted|served at' "$1" \
         | grep -vE '^--$|Error Message:' | sed -E "s|$checkout/||g" | awk '!seen[$0]++' | head -n 40
 }
 
