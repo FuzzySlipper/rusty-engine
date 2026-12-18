@@ -78,7 +78,15 @@ export function gameWorker(worker, surface) {
             },
             subscribeOutputs: (listener) => subscribeOutputBatches((outputs) => outputs.forEach((output) => listener(output))),
             subscribeOutputBatches,
-            dispose: () => worker.terminate(),
+            /// The host is done with the game: every call still waiting
+            /// rejects, with the failure that ended it where there was
+            /// one, and so does every later call.
+            dispose() {
+                failure ??= 'the page closed its game worker';
+                for (const { reject } of pending.values()) reject(new Error(failure));
+                pending.clear();
+                worker.terminate();
+            },
         },
         /// Where the game's sound goes (`speaker.mjs`), before it connects.
         playSound: (port) => call({ sound: port }, [port]),
