@@ -19,16 +19,18 @@
     // than one step's HUD (the GPU was busy); `apart` keeps each frame whose
     // step is not the one the HUD then shown names.
     // `opened` is what the loop said of its first frame: how long it waited
-    // for the GPU and what it had observed of the clock by then.
+    // for the GPU, what it had observed of the clock by then and how many
+    // parts it drew; `standing` is the most any frame of its step drew.
     // `lifecycle` keeps the answer to each lifecycle call a check made
     // through `send` (`{ lifecycle: 0 | 1 | 2 }`; `{ clear: true }` is the
     // HUD's Clear).
-    window.fixture = { hud: null, frames: 0, late: 0, apart: [], refusals: [], failed: null, opened: null, lifecycle: [], send: (message) => worker.postMessage(message) };
+    window.fixture = { hud: null, frames: 0, late: 0, apart: [], refusals: [], failed: null, opened: null, standing: 0, lifecycle: [], send: (message) => worker.postMessage(message) };
     worker.onmessage = ({ data }) => {
         if (data.frame) {
             // The HUD shown is the newest the frame brought, or else stays.
             window.fixture.hud = data.huds.at(-1) ?? window.fixture.hud;
             window.fixture.frames += 1;
+            if (data.frame.step === window.fixture.opened?.step) window.fixture.standing = Math.max(window.fixture.standing, data.frame.draws);
             if (data.huds.length > 1) window.fixture.late += 1;
             const shown = window.fixture.hud;
             if (shown?.step !== data.frame.step) window.fixture.apart.push([shown?.step, data.frame.step]);

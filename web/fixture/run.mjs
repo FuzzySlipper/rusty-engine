@@ -114,7 +114,7 @@ try {
             steps.push(await step());
             await pause(500);
             steps.push(await step());
-            return { steps, ...(await page.evaluate(() => ({ frames: window.fixture.frames, late: window.fixture.late, apart: window.fixture.apart, refusals: window.fixture.refusals, failed: window.fixture.failed, opened: window.fixture.opened }))) };
+            return { steps, ...(await page.evaluate(() => ({ frames: window.fixture.frames, late: window.fixture.late, apart: window.fixture.apart, refusals: window.fixture.refusals, failed: window.fixture.failed, opened: window.fixture.opened, standing: window.fixture.standing }))) };
         };
         report.live = await live('');
         if (option('--out')) await page.screenshot({ path: join(option('--out'), 'live.png') });
@@ -220,6 +220,7 @@ if (renderer) {
         if (!(before === stood && ran > stood + 20 && after === ran)) problems.push(`${name} steps ${JSON.stringify(live.steps)}: the world runs only while W is held`);
         // The clock is not observed before the first frame is shown.
         if (live.opened?.observedBefore.length !== 0) problems.push(`${name}: the loop observed the clock before its first frame was shown: ${JSON.stringify(live.opened)}`);
+        if (!(live.opened?.draws >= live.standing)) problems.push(`${name}: the first frame drew ${live.opened?.draws} parts and later frames of its step ${live.standing}: it was shown before its pipelines were in`);
     }
     // The host's lifecycle on the page's loop.
     const { looks = {}, answers, refusals, failed } = report.lifecycleLive ?? {};

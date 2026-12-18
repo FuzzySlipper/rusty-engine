@@ -190,9 +190,11 @@ export function linkSound(host, port, renderer) {
 /// hands the renderer what the product's calls committed, and draws.
 ///
 /// The loop opens with the product as attaching left it. It draws that
-/// first frame and then waits for the renderer to say the GPU has finished
-/// it (`Scene.finished`), which is where the browser compiles the frame's
-/// pipelines: seconds on a first visit. `shown` is first called then, with
+/// first frame once the opening scene's new objects are prepared
+/// (`Scene.prepared`: a browser compiles a new object's pipelines off its
+/// queue, and the object draws nothing until they are in), and then waits
+/// for the renderer to say the GPU has finished it (`Scene.finished`):
+/// seconds on a first visit. `shown` is first called then, with
 /// everything taken so far (the page's baseline) and that frame, and may
 /// answer a promise: a page that covers the frame until its UI is ready
 /// resolves it when its player sees the frame. Nothing is observed and
@@ -241,6 +243,19 @@ export function run(host, scene, renderer, shown, failed) {
         console.error(diagnostic);
         failed?.(diagnostic);
     };
+    // Draws the first frame and, once the GPU has finished it, hands the
+    // page its baseline. A skipped draw is tried again at the next frame.
+    const open = () => {
+        const drawn = JSON.parse(scene.draw());
+        if (drawn.skipped !== undefined) {
+            drawing = false;
+            return;
+        }
+        scene.finished().then(async () => {
+            if (!stopped) await shown(waiting.splice(0), drawn);
+            [drawing, opening] = [false, false];
+        }).catch(fail);
+    };
     const frame = (now) => {
         if (stopped) return;
         // The product stands, and this frame handed the page what it left.
@@ -257,17 +272,19 @@ export function run(host, scene, renderer, shown, failed) {
                 take();
                 renderer.deliver();
             }
-            if (!drawing) {
+            if (!drawing && opening) {
+                drawing = true;
+                scene.prepared().then(() => {
+                    if (!stopped) open();
+                }).catch(fail);
+            } else if (!drawing) {
                 const drawn = JSON.parse(scene.draw());
                 if (drawn.skipped === undefined) {
                     drawing = true;
-                    if (!opening) {
-                        shown(waiting.splice(0), drawn);
-                        handed = true;
-                    }
-                    scene.finished().then(async () => {
-                        if (opening && !stopped) await shown(waiting.splice(0), drawn);
-                        [drawing, opening] = [false, false];
+                    shown(waiting.splice(0), drawn);
+                    handed = true;
+                    scene.finished().then(() => {
+                        drawing = false;
                     }).catch(fail);
                 }
             }

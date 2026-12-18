@@ -143,7 +143,7 @@ function live(host, scene, renderer, busy) {
     }]);
     const shown = (taken, frame) => {
         if (opening.began !== undefined) {
-            postMessage({ opened: { waitedMs: performance.now() - opening.began, observedBefore: opening.observed.slice(), step: frame.step } });
+            postMessage({ opened: { waitedMs: performance.now() - opening.began, observedBefore: opening.observed.slice(), step: frame.step, draws: frame.draws } });
             opening.began = undefined;
         }
         const huds = [];
@@ -156,7 +156,7 @@ function live(host, scene, renderer, busy) {
             const refusals = outputs.receipts.filter((receipt) => !receipt.result.accepted).map((receipt) => receipt.result);
             if (refusals.length || outputs.refused.length || outputs.error) postMessage({ refusals, refused: outputs.refused, error: outputs.error });
         }
-        postMessage({ frame: { step: frame.step, held: frame.held }, huds });
+        postMessage({ frame: { step: frame.step, held: frame.held, draws: frame.draws }, huds });
     };
     // What attaching published goes with the first frame.
     const running = run(host, scene, renderer, shown);

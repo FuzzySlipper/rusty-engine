@@ -15,8 +15,10 @@ import { containerLocation, install, linkSound, run, STANDS } from './driver.mjs
 // the page answers its first frame with a promise, as one that covers the
 // frame until its UI is ready, and `uncover` resolves it. While `stands()`
 // the product is one the host no longer observes: no step, and the host's
-// answer says so.
-function loop({ skip = () => false, covered = false, stands = () => false } = {}) {
+// answer says so. With `preparing` the opening scene's new objects wait for
+// their pipelines until `prepare` resolves them; without it they are in at
+// once, as if prepared in the draw's own task.
+function loop({ skip = () => false, covered = false, stands = () => false, preparing = false } = {}) {
     const frames = [];
     globalThis.requestAnimationFrame = (frame) => frames.push(frame);
     const [shown, draws, failures, observed] = [[], [], [], []];
@@ -30,7 +32,11 @@ function loop({ skip = () => false, covered = false, stands = () => false } = {}
         },
         take: () => ({ step }),
     };
+    let prepare;
     const scene = {
+        prepared: () => (preparing
+            ? new Promise((resolve) => { prepare = resolve; })
+            : { then: (prepared) => (prepared(), { catch() {} }) }),
         draw: () => JSON.stringify(skip() ? { skipped: 'Reconfigured' } : { step }),
         finished: () => new Promise((finish, fail) => draws.push({ finish, fail })),
     };
@@ -45,6 +51,11 @@ function loop({ skip = () => false, covered = false, stands = () => false } = {}
         running, shown, draws, failures, observed,
         async uncover() {
             uncover();
+            await page.settle();
+        },
+        // The opening scene's pipelines are in.
+        async prepare() {
+            prepare();
             await page.settle();
         },
         frame: () => frames.shift()((now += 10)),
@@ -82,6 +93,20 @@ test('the product stands until its first frame is shown, and the clock starts th
     page.frame();
     page.frame();
     assert.deepEqual(page.observed, [0, 10], 'the clock runs from the next frame');
+});
+
+test('the first frame waits for the opening scene\'s pipelines, with the product standing', async () => {
+    const page = loop({ preparing: true });
+    page.frame();
+    page.frame();
+    await page.settle();
+    assert.deepEqual([page.draws.length, page.shown, page.observed], [0, [], []], 'nothing is drawn, handed over or observed');
+    await page.prepare();
+    assert.equal(page.draws.length, 1, 'the first frame is drawn once they are in');
+    await page.finish();
+    assert.deepEqual(page.shown, [[[0], 0]], 'and handed over with the baseline when the GPU has finished it');
+    page.frame();
+    assert.deepEqual(page.observed, [0], 'the clock starts after it');
 });
 
 test('the product stands while the page still covers its first frame', async () => {

@@ -112,13 +112,13 @@ driver call runs.
 reports, observes the page's clock, takes what was published, hands the
 renderer its messages and draws. Four rules keep a page honest:
 
-- **No gameplay time passes before the first frame is shown.** A draw
-  returns before the browser's GPU process has compiled the frame's
-  pipelines, and a product's first frame needs every one it draws with: a
-  fraction of a second for a title screen, tens of seconds for a large
-  world on a first visit.
-  The loop draws the product as attaching left it and waits for the
-  renderer to say the GPU has finished that frame (`Scene.finished`). The
+- **No gameplay time passes before the first frame is shown.** A
+  product's first frame needs every pipeline it draws with: a fraction of a
+  second for a title screen, tens of seconds for a large world on a first
+  visit. The browser compiles a new object's pipelines off its queue and
+  the object draws nothing until they are in, so the loop waits for them
+  (`Scene.prepared`), draws the product as attaching left it and waits for
+  the renderer to say the GPU has finished that frame (`Scene.finished`). The
   page is handed its baseline then, which connects it. The product page
   says it is loading until its UI has that answer (`page/index.html`), and
   tells the worker once the browser has painted the page without the cover
