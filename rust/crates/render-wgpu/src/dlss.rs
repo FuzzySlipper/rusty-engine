@@ -265,6 +265,18 @@ mod built {
         MODES[nearest]
     }
 
+    /// Why a device NGX cannot run Ray Reconstruction on refuses it.
+    fn no_ray_reconstruction(gpu: &Gpu) -> Refused {
+        let info = gpu.adapter.get_info();
+        Refused {
+            refusal: SettingRefusal::UnsupportedAdapter,
+            detail: format!(
+                "{} ({}) has no DLSS Ray Reconstruction",
+                info.name, info.driver
+            ),
+        }
+    }
+
     fn failed(what: &str, error: DlssError) -> Refused {
         Refused {
             refusal: SettingRefusal::InitializationFailed,
@@ -620,6 +632,11 @@ mod built {
             if self.sdk.is_none() {
                 self.sdk = Some(gpu.ngx.get_or_init(|| start(gpu)).clone());
             }
+            // Known before a frame, so the targets named ahead of one
+            // (`Renderer::name_world_targets`) are those it draws into.
+            if !gpu.ray_reconstruction && self.reconstruction_failed.is_none() {
+                self.reconstruction_failed = Some(no_ray_reconstruction(gpu));
+            }
         }
 
         pub fn refusal(&self) -> Option<Refused> {
@@ -677,14 +694,7 @@ mod built {
                 None => unreachable!("DLSS runs only once prepared"),
             };
             if !gpu.ray_reconstruction {
-                let info = gpu.adapter.get_info();
-                return Err(Refused {
-                    refusal: SettingRefusal::UnsupportedAdapter,
-                    detail: format!(
-                        "{} ({}) has no DLSS Ray Reconstruction",
-                        info.name, info.driver
-                    ),
-                });
+                return Err(no_ray_reconstruction(gpu));
             }
             let mode = mode(render_scale);
             if self
