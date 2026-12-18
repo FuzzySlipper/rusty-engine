@@ -1522,6 +1522,23 @@ impl Renderer {
         }
     }
 
+    /// Whether a directional light of the world layer casts: one whose
+    /// shadows rays trace, where they do (`upload_lights`).
+    pub(crate) fn world_sun_casts(&self) -> bool {
+        self.tables.lights.iter().any(|handle| {
+            self.tables.nodes.get(handle).is_some_and(|node| {
+                matches!(
+                    &node.kind,
+                    NodeKind::Light(light @ LightDescriptor::Directional { .. })
+                        if node.world_visible
+                            && ViewLayer::of(node.world_layer) == ViewLayer::World
+                            && light_row(light, &node.world).is_some()
+                            && !shadows::light_layers(light, &node.world, 0).is_empty()
+                )
+            })
+        })
+    }
+
     /// The brightest enabled directional light of the world layer (by
     /// intensity times its brightest channel; the lowest handle on a tie).
     fn brightest_sun(&self) -> Option<Sun> {

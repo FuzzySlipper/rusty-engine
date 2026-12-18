@@ -1185,50 +1185,59 @@ impl Renderer {
     /// worker could finish.
     ///
     /// They follow from the settings as a frame's do (`draw_primary`,
-    /// `encode_view`): the picture's samples and motion under the stage
-    /// selected, the backdrop's passes without motion, and the sky light's
-    /// one-sample capture of the backdrop while that light is on. A target
-    /// an overlay's guides or a reading add is not named either, and none
-    /// is while a ray-traced setting draws: its targets follow from what
-    /// each frame traces.
+    /// `draw_primary_view`, `encode_view`): the picture's samples, motion
+    /// and guides under the stage selected; the world's traced sun shadows
+    /// while a world sun casts, and its rays' light where they denoise; the
+    /// viewmodel without either, and without motion under Ray
+    /// Reconstruction; the backdrop's passes without motion; and the sky
+    /// light's one-sample capture of the backdrop while that light is on. A
+    /// target an overlay's guides or a reading add is not named.
     pub(crate) fn name_world_targets(&mut self) {
-        if self.ray_shadows.is_some() {
-            return;
-        }
-        let temporal = UpscaleMethod::selected(
+        let stage = UpscaleMethod::selected(
             &self.options,
             self.temporal_refusal().is_none(),
             self.dlss_refusal().is_none(),
-        )
-        .is_some_and(UpscaleMethod::temporal);
+        );
+        let temporal = stage.is_some_and(UpscaleMethod::temporal);
+        let lit = self.ray_gi_wanted();
+        let reconstruct = stage == Some(UpscaleMethod::Dlss)
+            && lit
+            && self.one_whole_view()
+            && self.upscale.ray_reconstruction_refusal().is_none();
+        let guides = (reconstruct || lit && self.ray_gi_without_denoiser)
+            && self.gpu.guides_refusal().is_none();
+        let motion = temporal || guides;
+        // A temporal stage's picture is single-sample.
+        let samples = if temporal { 1 } else { self.samples() };
         let screen_reflections =
             self.screen_reflection_march().is_some() && self.layouts.reflect.is_some();
-        let target = |samples, motion| target::ColorTarget {
-            motion,
+        let plain = |samples| target::ColorTarget {
             screen_reflections,
             ..target::ColorTarget::new(finish::HDR_FORMAT, samples)
         };
-        let (world, viewmodel, backdrop) = (
-            frame::ViewLayer::World.bit(),
-            frame::ViewLayer::Viewmodel.bit(),
-            frame::ViewLayer::Backdrop.bit(),
-        );
-        // A temporal stage's picture is single-sample, and its backdrop
-        // writes no motion; the sky light, while it is on, captures the
-        // backdrop so too.
-        let mut named = match temporal {
-            true => vec![
-                (target(1, true), world | viewmodel),
-                (target(1, false), backdrop),
-            ],
-            false => vec![(target(self.samples(), false), world | viewmodel | backdrop)],
+        let picture = target::ColorTarget {
+            motion,
+            guides,
+            ..plain(samples)
         };
+        let world = target::ColorTarget {
+            ray_shadows: self.ray_shadows_drawn() && self.world_sun_casts(),
+            ray_gi: lit && samples == 1 && (reconstruct || self.ray_gi_without_denoiser),
+            ..picture
+        };
+        let viewmodel = if reconstruct { plain(1) } else { picture };
+        let backdrop = plain(samples);
+        let mut named = vec![
+            (world, frame::ViewLayer::World.bit()),
+            (viewmodel, frame::ViewLayer::Viewmodel.bit()),
+            (backdrop, frame::ViewLayer::Backdrop.bit()),
+        ];
         if self
             .tables
             .sky_light
             .is_some_and(|sky_light| sky_light.intensity > 0.0)
         {
-            named.push((target(1, false), backdrop));
+            named.push((plain(1), frame::ViewLayer::Backdrop.bit()));
         }
         for (key, layers) in named {
             let index = match self.pipelines.iter().position(|set| set.target == key) {

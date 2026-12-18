@@ -704,6 +704,116 @@ mod tests {
         }
     }
 
+    /// Under ray-traced settings too: the world's targets with its traced
+    /// sun shadows, under multisampling and a temporal stage, with
+    /// ray-traced occlusion, and with rays' light and its guides. Neither
+    /// the first frame nor the next makes a world pipeline, whether or not
+    /// it traces yet.
+    #[test]
+    fn a_levels_pipelines_are_made_in_its_batch_under_ray_traced_settings() {
+        use render_model::{
+            AmbientOcclusionMode, AmbientOcclusionSettings, GlobalIllumination, LightDescriptor,
+            LightShadowIntent,
+        };
+        let (_turn, gpu) = crate::gpu::test_device::alone();
+        if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
+            eprintln!("this device traces no rays ({refusal:?}): nothing to name");
+            return;
+        }
+        let traced = RendererSettingsDescriptor {
+            shadows: true,
+            ray_traced_shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let cases = [
+            ("traced shadows, 4x", traced, false),
+            (
+                "traced shadows, temporal",
+                RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Temporal,
+                    ..traced
+                },
+                false,
+            ),
+            (
+                "traced occlusion",
+                RendererSettingsDescriptor {
+                    ambient_occlusion: AmbientOcclusionSettings {
+                        mode: AmbientOcclusionMode::RayTraced,
+                        ..AmbientOcclusionSettings::DEFAULT
+                    },
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                false,
+            ),
+            (
+                "traced light, temporal",
+                RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Temporal,
+                    global_illumination: GlobalIllumination::RayTraced,
+                    ..traced
+                },
+                true,
+            ),
+        ];
+        let sun = RenderDiff::CreateLight {
+            handle: RenderHandle::new(100),
+            parent: None,
+            light: LightDescriptor::Directional {
+                color: [1.0; 3],
+                intensity: 3.0,
+                enabled: true,
+                direction: [0.8, -1.0, 0.0],
+                range: None,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: Default::default(),
+            },
+        };
+        let world_pipelines = |renderer: &Renderer| {
+            renderer
+                .pipelines
+                .iter()
+                .map(|set| set.world.len())
+                .sum::<usize>()
+        };
+        for (case, settings, without_denoiser) in cases {
+            let mut renderer =
+                Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+            renderer.set_ray_gi_without_denoiser(without_denoiser);
+            let mut level = level();
+            level.ops.push(sun.clone());
+            renderer.name_world_targets();
+            renderer.set_preparation_batch(1);
+            assert!(renderer.apply(&level, &NoResources).is_empty());
+            renderer.name_world_targets();
+            assert!(renderer.preparation_readout().pending > 0, "{case}");
+            let traces = renderer.ray_shadows_drawn();
+            assert_eq!(
+                renderer.pipelines.iter().any(|set| set.target.ray_shadows),
+                traces,
+                "{case}: the world's traced target is named"
+            );
+            if without_denoiser {
+                assert!(
+                    renderer
+                        .pipelines
+                        .iter()
+                        .any(|set| set.target.ray_gi && set.target.guides),
+                    "{case}: the world's lit target is named"
+                );
+            }
+
+            assert!(renderer.settle_prepared().is_empty());
+            let made = world_pipelines(&renderer);
+            let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+            for frame in ["first", "second"] {
+                let drawn = renderer.render_offscreen(&camera(), &target);
+                assert!(drawn.instances > 0, "{case}: the level draws");
+                assert_eq!(world_pipelines(&renderer), made, "{case}: {frame} frame");
+            }
+        }
+    }
+
     /// An object that draws stays in the picture when a change brings it
     /// a variant not made yet: that one is made as the change is applied,
     /// where a new object waits for the workers (above).

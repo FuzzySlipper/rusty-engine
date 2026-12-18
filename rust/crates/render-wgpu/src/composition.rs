@@ -660,7 +660,7 @@ impl Renderer {
 
     /// Whether this frame's primary output is one view over all of it, as
     /// Ray Reconstruction's one history needs.
-    fn one_whole_view(&self) -> bool {
+    pub(crate) fn one_whole_view(&self) -> bool {
         let Some(composition) = &self.composition.composition else {
             return true;
         };
