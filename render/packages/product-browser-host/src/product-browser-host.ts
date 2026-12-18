@@ -139,7 +139,8 @@ export interface ProductBrowserRuntimeAdapter {
   readonly waitUntilOutputSubscriptionReady?: () => Promise<void>;
   /** Confirms that the page has applied the baseline of `epoch`. */
   readonly confirmOutputBaseline?: (epoch: number) => void;
-  readonly dispose: () => Promise<void> | void;
+  /** Closes the transport; `cause` is the failure that ended the page, when one did. */
+  readonly dispose: (cause?: string) => Promise<void> | void;
 }
 
 export interface ProductBrowserHostOptions {
@@ -504,7 +505,7 @@ export async function mountProductBrowserHostWithApplication(
 
   let cadence: ProductBrowserCadence | null = null;
   let removePageDiagnosticListeners: (() => void) | null = null;
-  const closeTransport = (): void => {
+  const closeTransport = (cause?: string): void => {
     if (transportClosed) return;
     transportClosed = true;
     started = false;
@@ -518,8 +519,8 @@ export async function mountProductBrowserHostWithApplication(
     // This exact report route remains callable after disposal. Send after the
     // state transition so stopped-host diagnostics never claim open streams.
     publishHealth();
-    void Promise.resolve(transport.dispose()).catch((cause: unknown) => {
-      reportFailure(cause, 'transport_failed');
+    void Promise.resolve(transport.dispose(cause)).catch((failed: unknown) => {
+      reportFailure(failed, 'transport_failed');
     });
   };
   const failAndClose = (
@@ -527,7 +528,7 @@ export async function mountProductBrowserHostWithApplication(
     code: ProductBrowserHostError['code'],
   ): ProductBrowserHostError => {
     const error = reportFailure(cause, code);
-    closeTransport();
+    closeTransport(error.message);
     return error;
   };
 
@@ -1034,7 +1035,7 @@ export async function mountProductBrowserHostWithApplication(
     removePageDiagnosticListeners?.();
     removePageDiagnosticListeners = null;
     try {
-      await transport.dispose();
+      await transport.dispose(error.message);
     } catch {
       // Preserve the startup cause; disposal remains best effort on a failed mount.
     }

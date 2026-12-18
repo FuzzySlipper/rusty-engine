@@ -742,3 +742,46 @@ for (const terminalFirst of [false, true]) {
     });
   });
 }
+
+test('a mount that fails closes the transport with its cause', async () => {
+  await withFakeRoot(async (root) => {
+    const causes: (string | undefined)[] = [];
+    await assert.rejects(mountProductBrowserHostWithApplication({
+      root,
+      transport: { ...adapter, dispose: (cause) => { causes.push(cause); } },
+      mountUi: async () => undefined,
+      autoStart: false,
+    }, async () => { throw new Error('the product UI refused to mount'); }), /the product UI refused to mount/);
+    assert.deepEqual(causes, ['the product UI refused to mount']);
+  });
+});
+
+test('an output that fails for good closes the transport with its cause', async () => {
+  await withFakeRoot(async (root) => {
+    let emit: ProductBrowserRuntimeOutputBatchListener | null = null;
+    const causes: (string | undefined)[] = [];
+    const host = await mountProductBrowserHostWithApplication({
+      root,
+      transport: {
+        ...adapter,
+        subscribeOutputBatches: (listener) => {
+          emit = listener;
+          return () => { emit = null; };
+        },
+        dispose: (cause) => { causes.push(cause); },
+      },
+      mountUi: async () => undefined,
+      autoStart: false,
+    }, async () => ({ ...fakeApplication({}), uiProjection: undefined }) as never);
+    const publish = emit as unknown as ProductBrowserRuntimeOutputBatchListener;
+    publish([{
+      kind: 'ui-projection',
+      envelope: { runtime: RUNNING, sequence: '1', stream: 'hud', contract: 'hud.v1', value: 1 } as never,
+    }], { epoch: 1, baseline: true, recovery: 'none' });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(host.readout().state, 'failed');
+    assert.deepEqual(causes, ['runtime emitted a UI projection but no projection contract was mounted']);
+    await host.dispose();
+    assert.deepEqual(causes.slice(1), [undefined], 'a plain disposal names no cause');
+  });
+});

@@ -4,15 +4,20 @@
 // host over HTTP. It carries calls and outputs and decides nothing: the
 // worker advances the game on its own clock.
 
+const CLOSED = 'the page closed its game worker';
+
 /// `surface` answers the canvas the Engine's browser host laid out for the
 /// world, once it is mounted.
 export function gameWorker(worker, surface) {
     const pending = new Map();
     const [batches, failures] = [new Set(), new Set()];
     let [nextCall, epoch, connected] = [1, 0, false];
-    let failure;
+    // The first known cause that ended the game wins; a game closed with
+    // none ends with `CLOSED`.
+    let [failure, closed] = [undefined, false];
+    const ended = () => failure ?? (closed ? CLOSED : undefined);
     const call = (message, transfer = []) => new Promise((resolve, reject) => {
-        if (failure) return reject(new Error(failure));
+        if (ended()) return reject(new Error(ended()));
         pending.set(nextCall, { resolve, reject });
         worker.postMessage({ call: nextCall, ...message }, transfer);
         nextCall += 1;
@@ -78,12 +83,13 @@ export function gameWorker(worker, surface) {
             },
             subscribeOutputs: (listener) => subscribeOutputBatches((outputs) => outputs.forEach((output) => listener(output))),
             subscribeOutputBatches,
-            /// The host is done with the game: every call still waiting
-            /// rejects, with the failure that ended it where there was
-            /// one, and so does every later call.
-            dispose() {
-                failure ??= 'the page closed its game worker';
-                for (const { reject } of pending.values()) reject(new Error(failure));
+            /// The host is done with the game, ended by `cause` when one
+            /// ended it: every call still waiting rejects, and so does every
+            /// later call.
+            dispose(cause) {
+                failure ??= cause;
+                closed = true;
+                for (const { reject } of pending.values()) reject(new Error(ended()));
                 pending.clear();
                 worker.terminate();
             },
