@@ -92,10 +92,10 @@ pub(crate) struct MaterialRow {
     /// The texture-space length its triplanar sampling repeats by exactly,
     /// which its parts' texture origins wrap by (`texture_period`).
     pub texture_period: Option<f64>,
-    /// A product material's albedo factor for the indirect light
-    /// (`probes::material_mean`), of the definition this row draws; white
-    /// for one the renderer makes.
-    pub mean: Option<[f32; 3]>,
+    /// A product material's albedo and emission factors for the indirect
+    /// light (`probes::material_mean`), of the definition this row draws;
+    /// white for one the renderer makes.
+    pub mean: Option<crate::probes::MaterialMean>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -697,6 +697,9 @@ pub(crate) struct Surface {
     pub geometry: std::sync::Arc<CpuGeometry>,
     /// Its material's mean colour over its texture.
     pub mean: Vec3,
+    /// Its material's mean colour over its emission map: the share of its
+    /// emission its surface gives on average.
+    pub glow: Vec3,
 }
 
 /// All the indirect light's bake reads of a part: a write that leaves it as
@@ -1059,7 +1062,7 @@ impl Parts {
         let (albedo, emission) = match part.material {
             MaterialRef::Unlit => (Vec3::ZERO, color),
             MaterialRef::LitFallback => (color, emission),
-            MaterialRef::Retained(_) => (color * surface.mean, emission),
+            MaterialRef::Retained(_) => (color * surface.mean, emission * surface.glow),
         };
         Some(Reading {
             geometry: surface.geometry.clone(),

@@ -1363,6 +1363,56 @@ fn a_glowing_part_relights_the_far_ground_when_it_goes_or_comes() {
     }
 }
 
+/// The ground beside the panel of `glowing_box(15.5, ..)` glowing at
+/// `intensity`, through an emission map lit on `lit` of its 64 texels or
+/// through none, once the volume is baked.
+fn beside_a_glow(intensity: f32, lit: Option<usize>) -> Vec<u8> {
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    let mut parts = glowing_box(15.5, [1.0, 3.0, 4.0]);
+    let RenderDiff::DefineMaterial { material } = &mut parts[0] else {
+        unreachable!()
+    };
+    material.emission_intensity = intensity;
+    if let Some(lit) = lit {
+        material.emission_map = Some(MaterialEmissionMapDescriptor {
+            texture: "texture/glow".to_owned(),
+        });
+        let texels: Vec<u8> = (0..64)
+            .flat_map(|at| if at < lit { [255; 4] } else { [0, 0, 0, 255] })
+            .collect();
+        let texture =
+            (harness.resources).texture("texture/glow", 8, 8, &texels, TextureWrap::Repeat);
+        parts.insert(0, RenderDiff::DefineTexture { texture });
+    }
+    harness.apply(parts);
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    // The ground in front of the panel, which this view does not see.
+    harness.render(&camera([16.0, 8.0, -6.0], 0.0, -89.0)).1
+}
+
+/// A part that glows through a map lit on an eighth of it lends the volume
+/// an eighth of its light: the ground beside it is lit as by a part glowing
+/// an eighth as brightly with no map.
+#[test]
+fn a_part_glowing_through_a_mostly_dark_map_lends_the_maps_share_of_its_light() {
+    let most = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+    let mapped = beside_a_glow(8.0, Some(8));
+    let eighth = beside_a_glow(1.0, None);
+    let whole = beside_a_glow(8.0, None);
+    assert!(
+        most(&mapped, &eighth) < Some(3),
+        "{:?}",
+        most(&mapped, &eighth)
+    );
+    assert!(
+        most(&mapped, &whole) > Some(20),
+        "{:?}",
+        most(&mapped, &whole)
+    );
+}
+
 /// A wall far beyond the volume, where it stands.
 fn far_panel(x: f32) -> Transform {
     transform([x, 0.0, 0.0], 0.0, [20.0; 3])

@@ -181,8 +181,8 @@ the world's shown opaque triangles, and keeps what arrives as low-order
 spherical harmonics (four RGB coefficients a probe). A ray that leaves the scene sees the sky:
 the hemisphere light, the sky's light when it is on, and the ambient light
 when `ambient` is `IndirectAmbient.Sky`. A ray that hits a surface sees its
-emission and its colour (times its texture's mean, or its atlas region's)
-lit by the directional, point and spot lights that reach it through shadow
+emission (times its emission map's mean) and its colour (times its texture's
+mean, or its atlas region's) lit by the directional, point and spot lights that reach it through shadow
 rays; `bounces` passes (1 to 4) carry that light on, each pass one bounce
 further. A probe inside rock is filled from its neighbours: one on a wall's
 surface from the side its rays found open, one inside the wall from the side

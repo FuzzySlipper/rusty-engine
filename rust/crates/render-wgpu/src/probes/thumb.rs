@@ -92,9 +92,39 @@ impl Thumb {
     }
 }
 
-/// A material's albedo factor: its texture's mean colour, a voxel surface's
-/// over its atlas region, or white without a texture.
+/// What the indirect light's bake reads of a material's textures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MaterialMean {
+    /// Its albedo factor: its texture's mean colour, a voxel surface's over
+    /// its atlas region, or white without a texture.
+    pub albedo: [f32; 3],
+    /// Its emission factor: its emission map's mean colour, or white without
+    /// one, as the shader multiplies the emission by the map.
+    pub emission: [f32; 3],
+}
+
+impl MaterialMean {
+    pub const WHITE: Self = Self {
+        albedo: [1.0; 3],
+        emission: [1.0; 3],
+    };
+}
+
+/// A material's means: `emissive` is the texture its emission map samples.
 pub(crate) fn material_mean(
+    descriptor: &render_model::RenderMaterialDescriptor,
+    emissive: Option<&str>,
+    thumbs: &HashMap<String, Thumb>,
+) -> MaterialMean {
+    MaterialMean {
+        albedo: albedo_mean(descriptor, thumbs),
+        emission: emissive
+            .and_then(|id| thumbs.get(id))
+            .map_or([1.0; 3], Thumb::mean_all),
+    }
+}
+
+fn albedo_mean(
     descriptor: &render_model::RenderMaterialDescriptor,
     thumbs: &HashMap<String, Thumb>,
 ) -> [f32; 3] {

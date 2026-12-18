@@ -732,6 +732,7 @@ impl Renderer {
                     let mean = (slot == NO_TEXTURE)
                         .then_some(row.mean)
                         .flatten()
+                        .map(|mean| mean.albedo)
                         .unwrap_or([1.0; 3]);
                     (row_words, mean)
                 }

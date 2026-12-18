@@ -1509,9 +1509,11 @@ impl Renderer {
             } else {
                 features.without(Features::LAYER_WEIGHTS)
             };
+            let mean = mean.unwrap_or(crate::probes::MaterialMean::WHITE);
             let surface = (mesh.topology == Topology::Triangles).then(|| Surface {
                 geometry: mesh.cpu.clone(),
-                mean: mean.map_or(Vec3::ONE, Vec3::from),
+                mean: Vec3::from(mean.albedo),
+                glow: Vec3::from(mean.emission),
             });
             let displacement = descriptor
                 .and_then(|descriptor| descriptor.shader.as_ref())
@@ -2193,7 +2195,15 @@ impl Renderer {
                     |texture| self.tables.textures.get(texture).map(|held| held.repeat),
                 ),
                 mean: when_ready.then(|| {
-                    crate::probes::material_mean(&descriptor, &self.tables.texture_thumbs)
+                    crate::probes::material_mean(
+                        &descriptor,
+                        params
+                            .maps
+                            .emissive
+                            .as_ref()
+                            .map(|map| map.texture.as_str()),
+                        &self.tables.texture_thumbs,
+                    )
                 }),
                 descriptor,
                 bind_group,
@@ -4159,7 +4169,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             let id = renderer.tables.names.id("material/wall");
             let drawn = |renderer: &Renderer| {
                 let row = renderer.tables.materials.get(id).unwrap();
-                (row.descriptor.texture.clone().unwrap(), row.mean.unwrap())
+                (
+                    row.descriptor.texture.clone().unwrap(),
+                    row.mean.unwrap().albedo,
+                )
             };
 
             // Defined again to what is not ready yet: it waits.
@@ -4265,7 +4278,16 @@ fn shade(surface: Surface) -> vec4<f32> {
             )
             .is_empty());
         let id = renderer.tables.names.id("material/wall");
-        let mean = |renderer: &Renderer| renderer.tables.materials.get(id).unwrap().mean.unwrap();
+        let mean = |renderer: &Renderer| {
+            renderer
+                .tables
+                .materials
+                .get(id)
+                .unwrap()
+                .mean
+                .unwrap()
+                .albedo
+        };
         let [r, _, b] = mean(&renderer);
         assert!(r > b, "red: {:?}", mean(&renderer));
 
