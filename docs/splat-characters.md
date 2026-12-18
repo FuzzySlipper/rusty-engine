@@ -116,8 +116,9 @@ which a lit figure draws.
   word that holds the tile's side, so it adds no resident bytes. A card
   whose tile has no alpha is dropped when projected. Villager 381's cards
   keep 94% of their area: his tiles' alpha is a soft disc.
-- **Skinned**, the blend of a card's joints moves its centre and carries
-  its half-axes, as it carries the figure around it.
+- **Skinned**, the blend of a card's joints moves its centre, and the
+  rotation nearest the blend turns its half-axes and normal, as a
+  Gaussian's: it keeps its size where its joints bend apart.
 - **Refused** by the import tools, and warned of by a running product's
   admission: a missing attribute, attributes of different lengths, a
   `_TILE_ORIGIN` that is not two unsigned shorts, no `tilePx`, an
@@ -563,15 +564,16 @@ engine.Animation.SetSplatAppearance(new(townsman, Vector3.One, 0, 0.5f, default,
 - **Material.** With `Material`, each Gaussian's occlusion, roughness and
   metalness come from its `_ALBEDO` alpha byte (the high nibble occlusion,
   0 enclosed to 15 open; bits 3 to 1 roughness; bit 0 metal). Without it
-  they are 1, 1 and 0.
+  they are 1, 1 and 0. Cards have no material: with it they draw their
+  albedo atlas at 1, 1 and 0.
 - **Normals.** With `_NORMAL` the asset's normals light him, and his
   clothes shade as smooth forms. Without it, each Gaussian's shortest axis
   stands in, pointing away from the centre of the Gaussians its heaviest
   joint carries: right for the flat Gaussians on his surface, a guess for
   round ones, so lighting from the fallback is mottled.
-- **Pixel grid.** Each block is averaged (colour, depth and normal), lit
-  once, then snapped to the palette: a block takes one shade, and shadows
-  fall on the block grid.
+- **Pixel grid.** Each block is averaged (colour, depth, normal and
+  material), lit once, then snapped to the palette: a block takes one
+  shade, and shadows fall on the block grid.
 - **Runs.** Lit figures draw in runs of their own, apart from unlit ones
   and from lit ones with another floor.
 - **Cost.** A lit figure always keeps the depth and normal (0.55 ms rather
@@ -723,8 +725,11 @@ engine.Animation.SetSplatAppearance(look with { Transparency = 0.5f });
   - each joint's matrix in the instance's space with its scale removed (a
     joint's scale never inflates the Gaussians), times its inverse bind;
   - the four joints blended linearly by weight;
-  - the centre moved by the blend, and the Gaussian turned by the blend
-    with its columns' lengths removed.
+  - the centre moved by the blend, and the Gaussian and its normal turned
+    by the rotation nearest the blend (the orthogonal factor of its polar
+    decomposition, a few Newton steps, one where the joints agree): where
+    joints bend apart the blend shears and shrinks, and the rotation does
+    neither.
 
   Only the palette, three rows a joint, is written per frame.
 - **Kernel.** It is the one the splats were trained with, as the web SDK

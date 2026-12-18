@@ -1,6 +1,7 @@
 #define_import_path rusty::splat_common
 
 #import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index}
+#import rusty::polar::polar_rotation
 
 // What a splat run's projection shares (render-wgpu `splats.rs`): a set's
 // parameters, the run's sort keys and draw, the skinning palettes, a set's
@@ -149,6 +150,13 @@ fn blended_rows(first: u32, skin: vec2<u32>) -> mat4x4<f32> {
     }
     rows[3] = vec4<f32>(0.0, 0.0, 0.0, weights.x + weights.y + weights.z + weights.w);
     return rows;
+}
+
+// The rotation a blend of joints (`blended_rows`) turns a splat by: the
+// rotation nearest the blend's linear part (`polar_rotation`), without the
+// shear and shrink of joints turned apart or a joint's scale.
+fn blended_turn(rows: mat4x4<f32>) -> mat3x3<f32> {
+    return polar_rotation(transpose(mat3x3<f32>(rows[0].xyz, rows[1].xyz, rows[2].xyz)));
 }
 
 fn moved(rows: mat4x4<f32>, point: vec3<f32>) -> vec3<f32> {

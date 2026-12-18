@@ -80,8 +80,9 @@ struct Block {
 };
 
 // The block under the fragment: the layer's coverage-weighted average
-// colour, depth and normal, lit once at the block's centre, then snapped
-// to the palette by its sRGB value. None (discarded) under the cutoff.
+// colour, depth, normal and material, lit once at the block's centre, then
+// snapped to the palette by its sRGB value. None (discarded) under the
+// cutoff.
 fn lit_block(position: vec4<f32>) -> Block {
     let sums = block_sums(position, true);
     if sums.color.a <= 0.0 || sums.color.a < grid.cutoff.x * sums.count {
@@ -91,7 +92,8 @@ fn lit_block(position: vec4<f32>) -> Block {
     let depth = 1.0 - sums.depth / sums.color.a;
     let centre = vec2<f32>(sums.corner) + 0.5 * f32(grid.block.z);
     let normal = world_normal(facing_normal(sums.normal / sums.color.a));
-    let color = lit(srgb_to_linear(display), normal, world_at(centre, depth), vec3<f32>(1.0, 1.0, 0.0));
+    let material = clamp(sums.material / sums.color.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    let color = lit(srgb_to_linear(display), normal, world_at(centre, depth), material);
     return Block(snapped(linear_to_srgb(color), color), depth);
 }
 

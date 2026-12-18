@@ -28,7 +28,7 @@
 // reactive mask.
 
 #import rusty::splat_layer::{layer, surface_layer, grid, srgb_to_linear, linear_to_srgb, block_sums, snapped, layer_opacity}
-#import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, moved, cull, octahedral, group_tint, color_set, keep, hidden}
+#import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, color_set, keep, hidden}
 
 // One Gaussian of a splat resource, two words of four:
 // [0] centre xyz (f32 bits), colour (r, g, b, opacity as unorm8, r lowest);
@@ -165,8 +165,9 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     // Skinned: the linear blend of its joints' matrices moves its centre,
-    // and the blend with its columns' lengths removed turns it, so a joint's
-    // scale never inflates it.
+    // and the rotation nearest the blend turns it (`blended_turn`), so it
+    // keeps its shape where its joints bend apart and a joint's scale never
+    // inflates it.
     var turn = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
     // Where it stood in the previous frame, in the previous instance space.
     var previous_centre = centre;
@@ -180,16 +181,7 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
             if project.skin.w == 1u && project.skin.z != project.skin.x {
                 previous_centre = moved(blended_rows(project.skin.z, skin), rest);
             }
-            let columns = mat3x3<f32>(
-                vec3<f32>(rows[0].x, rows[1].x, rows[2].x),
-                vec3<f32>(rows[0].y, rows[1].y, rows[2].y),
-                vec3<f32>(rows[0].z, rows[1].z, rows[2].z),
-            );
-            turn = mat3x3<f32>(
-                columns[0] / max(length(columns[0]), 1e-8),
-                columns[1] / max(length(columns[1]), 1e-8),
-                columns[2] / max(length(columns[2]), 1e-8),
-            );
+            turn = blended_turn(rows);
         }
     }
     // A lit run draws the albedo where the set has one, at the colour's

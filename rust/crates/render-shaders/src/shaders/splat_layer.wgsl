@@ -83,12 +83,14 @@ fn facing_normal(xy: vec2<f32>) -> vec3<f32> {
 }
 
 // One block of a run's pixel grid summed over the layer: its colour and
-// coverage, its depth and normal weighted as its colour, and how many of
-// its pixels lie inside the grid's rectangle.
+// coverage, its depth, and in a lit run its normal and its occlusion,
+// roughness and metalness (`material_at`), each weighted as its colour,
+// and how many of its pixels lie inside the grid's rectangle.
 struct BlockSums {
     color: vec4<f32>,
     depth: f32,
     normal: vec2<f32>,
+    material: vec3<f32>,
     count: f32,
     corner: vec2<i32>,
 };
@@ -100,16 +102,21 @@ fn block_sums(position: vec4<f32>, lit: bool) -> BlockSums {
     let corner = anchor + vec2<i32>(floor(vec2<f32>(pixel - anchor) / f32(side))) * side;
     let low = grid.rect.xy;
     let high = grid.rect.zw;
-    var sums = BlockSums(vec4<f32>(0.0), 0.0, vec2<f32>(0.0), 0.0, corner);
+    var sums = BlockSums(vec4<f32>(0.0), 0.0, vec2<f32>(0.0), vec3<f32>(0.0), 0.0, corner);
     for (var y = 0; y < side; y++) {
         for (var x = 0; x < side; x++) {
             let at = corner + vec2<i32>(x, y);
             if all(at >= low) && all(at < high) {
                 let drawn = at - grid.origin.xy;
                 sums.color += textureLoad(layer, drawn, 0);
-                sums.depth += textureLoad(surface_layer, drawn, 0).x;
+                let surface = textureLoad(surface_layer, drawn, 0);
+                sums.depth += surface.x;
                 if lit {
-                    sums.normal += normal_at(drawn);
+                    // `normal_at` and `material_at`, each texel read once.
+                    let normal = textureLoad(normal_layer, drawn, 0);
+                    sums.normal += select(surface.yz, normal.xy, grid.cutoff.z > 0.5);
+                    let material = textureLoad(material_layer, drawn, 0);
+                    sums.material += vec3<f32>(normal.z, material.xy);
                 }
                 sums.count += 1.0;
             }

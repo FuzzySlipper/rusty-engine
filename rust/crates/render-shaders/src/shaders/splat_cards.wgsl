@@ -22,7 +22,7 @@
 // colour is: the layer blends it as it is and only the composite decodes it.
 
 #import rusty::splat_layer::{srgb_to_linear, linear_to_srgb}
-#import rusty::splat_common::{project, draw_args, skin_of, surface_of, ALPHA_MIN, rotation_matrix, half_float, blended_rows, moved, cull, octahedral, group_tint, keep, hidden}
+#import rusty::splat_common::{project, draw_args, skin_of, surface_of, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, keep, hidden}
 
 // One card of a card resource, two words of four:
 // [0] centre xyz (f32 bits), its tile's top-left texel (x, y as u16, x
@@ -41,8 +41,11 @@ struct Card {
 // instance's colour multiplier in linear light; `look`: x its tile's
 // top-left texel (as the resource's), y the tile's side and drawn rectangle
 // (as the resource's), z its group's tint
-// (sRGB target rgb and weight, unorm8), w 1 when it draws its colour from
-// the albedo atlas.
+// (sRGB target rgb and weight, unorm8), w what a lit run draws (`splats.rs`
+// `ProjectSlot::range`): 0 the colour atlas, 1 the albedo atlas, 2 the
+// albedo atlas under `SplatAppearance::material`. A card asset has no
+// material of its own, so 2 draws as 1, at occlusion and roughness 1 and
+// metalness 0 (`card_lit_out`).
 struct ProjectedCard {
     centre: vec4<f32>,
     u: vec4<f32>,
@@ -95,10 +98,12 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = rotation_matrix(rotation / max(length(rotation), 1e-8));
     var u = r[0] * half_float(card.frame.z & 0xffffu);
     var v = r[1] * half_float(card.frame.z >> 16u);
-    // Skinned: the linear blend of its joints' matrices moves its centre and
-    // carries its half-axes, as it carries the figure around the card.
+    // Skinned: the linear blend of its joints' matrices moves its centre,
+    // and the rotation nearest the blend turns its half-axes and normal
+    // (`blended_turn`), as a Gaussian's: it keeps its size and shape where
+    // its joints bend apart.
     var previous_centre = centre;
-    // What carries its normal: the blend, when skinned.
+    // What turns its normal: the blend's rotation, when skinned.
     var carried = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
     if project.skin.y == 1u {
         let skin = skin_of(index);
@@ -110,10 +115,9 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
             if project.skin.w == 1u && project.skin.z != project.skin.x {
                 previous_centre = moved(blended_rows(project.skin.z, skin), rest);
             }
-            let blend = transpose(mat3x3<f32>(rows[0].xyz, rows[1].xyz, rows[2].xyz)) * (1.0 / rows[3].w);
-            u = blend * u;
-            v = blend * v;
-            carried = blend;
+            carried = blended_turn(rows);
+            u = carried * u;
+            v = carried * v;
         }
     }
     var clip = project.clip_from_model * vec4<f32>(centre, 1.0);
@@ -234,7 +238,7 @@ fn card_colour(in: CardVarying) -> vec4<f32> {
         discard;
     }
     var colour = texel.rgb;
-    if in.albedo == 1u {
+    if in.albedo >= 1u {
         // One level: an explicit level samples outside uniform control flow.
         colour = textureSampleLevel(albedo_atlas, atlas_sampler, in.uv, 0.0).rgb;
     }

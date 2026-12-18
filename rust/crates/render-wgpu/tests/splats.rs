@@ -391,6 +391,153 @@ fn a_skinned_splat_figure_takes_its_pose_from_a_clip_pack_bound_by_joint_names()
     assert_eq!(at(&rgba, on_plane(0.0, 1.5)), background);
 }
 
+/// Write `values` over the bytes accessor `accessor` of GLB parts reads.
+fn overwrite(document: &serde_json::Value, bin: &mut [u8], accessor: usize, values: &[u8]) {
+    let view = &document["bufferViews"][document["accessors"][accessor]["bufferView"]
+        .as_u64()
+        .expect("a view") as usize];
+    let offset = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+    bin[offset..offset + values.len()].copy_from_slice(values);
+}
+
+/// `body`, skinned on the arm fixtures' rig, as instance 1 posed by a clip
+/// pack holding its arm turned 90° about (1, 1, 0.3), an axis no frame axis
+/// lies on.
+fn bent(harness: &mut Harness, mut body: AnimatedMeshAsset) -> Vec<RenderDiff> {
+    use support::splat_glb::arm_clip_pack_glb;
+    let (document, mut bin) = parts(&arm_clip_pack_glb());
+    let axis = glam::Vec3::new(1.0, 1.0, 0.3).normalize() * std::f32::consts::FRAC_1_SQRT_2;
+    let turn = [axis.x, axis.y, axis.z, std::f32::consts::FRAC_1_SQRT_2];
+    let keys: Vec<u8> = turn
+        .iter()
+        .chain(&turn)
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    overwrite(&document, &mut bin, 1, &keys);
+    let pack = admit_pack(harness, glb(&document, &bin));
+    let hash = pack.identity.clone().expect("identity");
+    body.clip_packs.push(AnimationClipPack {
+        asset: format!("animation-clip-pack/{}", hash.trim_start_matches("sha256:")),
+        runtime_format: pack.runtime_format,
+        identity: hash.clone(),
+        rig: pack.rig.clone().expect("the pack's rig"),
+        clips: pack.clips.clone(),
+        provenance: AnimationClipPackProvenance {
+            producer: "fixture".to_owned(),
+            source_identity: hash,
+            target_identity: body.identity.clone().expect("identity"),
+            license: "CC0".to_owned(),
+        },
+        binding: AnimationClipPackBinding::JointNames,
+        translation_fits: Vec::new(),
+    });
+    let RenderDiff::CreateAnimatedMeshInstance {
+        handle,
+        parent,
+        mut instance,
+    } = splat_instance(1, &body, [0.0; 3])
+    else {
+        unreachable!()
+    };
+    instance.playback = Some(AnimatedMeshPlaybackCommand::Sample {
+        clip: "raise".to_owned(),
+        normalized_time: 0.0,
+    });
+    vec![
+        RenderDiff::DefineAnimatedMesh { asset: body },
+        RenderDiff::CreateAnimatedMeshInstance {
+            handle,
+            parent,
+            instance,
+        },
+    ]
+}
+
+/// A round Gaussian at a joint carried half by the joint above it and half
+/// by the one below, bent 90° about an axis no frame axis lies on, stays
+/// round (#11886): it turns by the rotation nearest its joints' blend, which
+/// shears it 1.28 : 1 on the screen once its columns' lengths are only
+/// removed.
+#[test]
+fn a_gaussian_between_bent_joints_keeps_its_shape() {
+    use support::splat_glb::skinned_splat_glb;
+    let mut harness = Harness::new(RendererOptions::default());
+    let camera = camera([0.0, 1.0, 6.0], 0.0, 0.0);
+    let (_, empty) = harness.render(&camera);
+    // At the arm's joint, half on `root` and half on `arm`.
+    let (document, mut bin) = parts(&skinned_splat_glb(
+        &[Gaussian::round([0.0, 1.0, 0.0], 0.4, [0, 255, 0, 255])],
+        &[0],
+    ));
+    overwrite(&document, &mut bin, 4, &[0, 1, 0, 0]);
+    overwrite(&document, &mut bin, 5, &[128, 127, 0, 0]);
+    let body = admit(&mut harness, "bent", glb(&document, &bin));
+    let ops = bent(&mut harness, body);
+    harness.apply(ops);
+    let (_, rgba) = harness.render(&camera);
+    // Its footprint's second moments about its centre, weighted by how far
+    // each pixel's green stands above the empty view's.
+    let (cx, cy) = on_plane(0.0, 1.0);
+    let (mut total, mut xx, mut yy, mut xy) = (0.0, 0.0, 0.0, 0.0);
+    for y in cy - 40..cy + 40 {
+        for x in cx - 40..cx + 40 {
+            let weight = (at(&rgba, (x, y))[1] - at(&empty, (x, y))[1]).max(0) as f64;
+            let (dx, dy) = (x as f64 - cx as f64, y as f64 - cy as f64);
+            total += weight;
+            xx += weight * dx * dx;
+            yy += weight * dy * dy;
+            xy += weight * dx * dy;
+        }
+    }
+    assert!(total > 0.0, "the Gaussian draws");
+    let (xx, yy, xy) = (xx / total, yy / total, xy / total);
+    let mean = (xx + yy) / 2.0;
+    let spread = (((xx - yy) / 2.0).powi(2) + xy * xy).sqrt();
+    let ratio = ((mean + spread) / (mean - spread)).sqrt();
+    assert!(ratio < 1.05, "its axes stand {ratio} : 1");
+}
+
+/// A card at a joint carried half by the joint above it and half by the
+/// one below, bent 90° about an axis no frame axis lies on, keeps its size
+/// (#11886): it turns 45° about that axis, the rotation nearest its joints'
+/// blend, and covers 0.72 of the screen it covers unbent (0.77 of the
+/// pixels, with its edges'); carried by the blend itself it shrank to half
+/// (0.55 of the pixels).
+#[test]
+fn a_card_between_bent_joints_keeps_its_size() {
+    use support::splat_glb::skinned_cards_glb;
+    let camera = camera([0.0, 1.0, 6.0], 0.0, 0.0);
+    let covered = |weights: [u8; 4]| {
+        let mut harness = Harness::new(RendererOptions::default());
+        let (_, empty) = harness.render(&camera);
+        let (width, height, rgba) = atlas();
+        let body = admit(
+            &mut harness,
+            "bent-card",
+            skinned_cards_glb(
+                &[Card::facing([0.0, 1.0, 0.0], 0.5, [0, 0])],
+                16,
+                (width, height, &rgba),
+                &[[0, 1, 0, 0]],
+                &[weights],
+            ),
+        );
+        let ops = bent(&mut harness, body);
+        harness.apply(ops);
+        let (_, drawn) = harness.render(&camera);
+        drawn
+            .chunks(4)
+            .zip(empty.chunks(4))
+            .filter(|(drawn, empty)| drawn != empty)
+            .count() as f64
+    };
+    let unbent = covered([255, 0, 0, 0]);
+    let between = covered([128, 127, 0, 0]);
+    assert!(unbent > 500.0, "the card draws: {unbent} pixels");
+    let share = between / unbent;
+    assert!((0.7..0.85).contains(&share), "it covers {share} of itself");
+}
+
 /// A clip pack whose skeleton is wrapped in a non-joint node of its own (a
 /// Z-up export's armature, turned +90° about x) binds by joint names to a
 /// figure whose top joint is `Hips`, no `root` above it: the wrapper's turn
@@ -999,6 +1146,89 @@ fn a_lit_splat_takes_the_suns_light_at_its_normal_down_to_its_floor() {
         [byte(0.05), byte(0.02), byte(0.01)],
         1,
     );
+}
+
+/// A lit figure under `Material` on a pixel grid lights each block with its
+/// Gaussians' occlusion, roughness and metalness averaged as its colour is
+/// (#11886): steel, cloth and an enclosed cavity, each a flat grey disc
+/// facing the camera under a sun from behind it and an ambient light, draw
+/// on a 4-pixel grid as they draw smooth, and unlike one another.
+#[test]
+fn a_gridded_lit_figure_takes_its_material_as_a_smooth_one_does() {
+    let options = RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    };
+    // The `_ALBEDO` alpha byte: occlusion in the high nibble, roughness in
+    // bits 3..1, metal in bit 0.
+    const CLOTH: u8 = 0xF0 | 7 << 1;
+    const STEEL: u8 = 0xF0 | 1 << 1 | 1;
+    const CAVITY: u8 = 7 << 1;
+    let render = |byte: u8, pixel_grid: u32| {
+        let mut harness = Harness::new(options);
+        let disc = Gaussian {
+            scale: [0.3, 0.3, 0.005],
+            albedo: Some([180, 180, 180, byte]),
+            ..Gaussian::round([0.0; 3], 0.3, [180, 180, 180, 255])
+        };
+        let mut ops = splats(&mut harness, 1, &[disc], [0.0, 0.0, -3.0]);
+        ops.extend([
+            RenderDiff::CreateLight {
+                handle: RenderHandle::new(20),
+                parent: None,
+                light: LightDescriptor::Directional {
+                    color: [1.0; 3],
+                    intensity: 1.5,
+                    enabled: true,
+                    direction: [0.0, 0.0, -1.0],
+                    range: None,
+                    shadow_intent: LightShadowIntent::Disabled,
+                    shadow: Default::default(),
+                },
+            },
+            RenderDiff::CreateLight {
+                handle: RenderHandle::new(21),
+                parent: None,
+                light: LightDescriptor::Ambient {
+                    color: [1.0; 3],
+                    intensity: 1.0,
+                    enabled: true,
+                    shadow_intent: LightShadowIntent::Disabled,
+                    shadow: Default::default(),
+                    range: None,
+                },
+            },
+            RenderDiff::SetSplatAppearance {
+                handle: RenderHandle::new(1),
+                appearance: SplatAppearance {
+                    lighting: SplatLighting::Lit,
+                    material: true,
+                    pixel_grid,
+                    ..SplatAppearance::default()
+                },
+            },
+        ]);
+        harness.apply(ops);
+        at(&harness.render(&front()).1, CENTRE)
+    };
+    let mut drawn = Vec::new();
+    for (name, byte) in [("cloth", CLOTH), ("steel", STEEL), ("cavity", CAVITY)] {
+        let smooth = render(byte, 0);
+        let gridded = render(byte, 4);
+        assert!(
+            smooth.iter().zip(gridded).all(|(s, g)| (s - g).abs() <= 4),
+            "{name}: gridded {gridded:?}, smooth {smooth:?}"
+        );
+        drawn.push((name, smooth));
+    }
+    for (index, (name, colour)) in drawn.iter().enumerate() {
+        for (other, other_colour) in &drawn[index + 1..] {
+            assert!(
+                (luminance(*colour) - luminance(*other_colour)).abs() > 30,
+                "{name} {colour:?} draws as {other} {other_colour:?}"
+            );
+        }
+    }
 }
 
 /// A lit figure's diffuse light wraps past the terminator by its diffuse
@@ -3349,8 +3579,8 @@ fn a_lit_card_takes_the_suns_light_at_its_normal_down_to_its_floor() {
     assert_near(temporal([0.0, 0.0, 1.0]), behind, 3);
 }
 
-/// Lit, a card draws its colour from its albedo atlas; unlit, from its
-/// colour atlas.
+/// Lit, a card draws its colour from its albedo atlas, with `Material` or
+/// without; unlit, from its colour atlas.
 #[test]
 fn a_lit_card_draws_its_albedo_atlas_and_an_unlit_one_its_colour() {
     let options = RendererOptions {
@@ -3363,7 +3593,7 @@ fn a_lit_card_draws_its_albedo_atlas_and_an_unlit_one_its_colour() {
         .chunks(4)
         .flat_map(|_| [40u8, 60, 220, 255])
         .collect();
-    let render = |lit| {
+    let render = |lit, material| {
         let mut harness = Harness::new(options);
         lit_card(
             &mut harness,
@@ -3373,14 +3603,27 @@ fn a_lit_card_draws_its_albedo_atlas_and_an_unlit_one_its_colour() {
             Some([0.0, 0.0, 1.0]),
             Some(&blue),
         );
+        if material {
+            harness.apply(vec![RenderDiff::SetSplatAppearance {
+                handle: RenderHandle::new(1),
+                appearance: SplatAppearance {
+                    lighting: SplatLighting::Lit,
+                    material: true,
+                    ..SplatAppearance::default()
+                },
+            }]);
+        }
         at(&harness.render(&front()).1, (CENTRE.0 - 8, CENTRE.1))
     };
-    assert_near(render(false), [230, 40, 40], 3);
-    let lit = render(true);
+    assert_near(render(false, false), [230, 40, 40], 3);
+    let lit = render(true, false);
     assert!(
         lit[2] > lit[1] && lit[2] > lit[0],
         "lit {lit:?} draws the albedo's blue"
     );
+    // Under `Material` too (#11886): a card has no material, so it draws
+    // its albedo atlas as without.
+    assert_near(render(true, true), lit, 2);
 }
 
 /// Without `_NORMAL` a card's normal is its outward guess, from the centre

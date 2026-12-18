@@ -619,6 +619,69 @@ pub fn cards_glb(
     glb(&document, &bin)
 }
 
+/// [`cards_glb`]'s cards skinned on [`joints_json`] with an arm of length
+/// 1, as [`skinned_splat_glb`]'s Gaussians are: card i carried by joints
+/// `joints[i]` (0 root, 1 arm) at weights `weights[i]`.
+pub fn skinned_cards_glb(
+    cards: &[Card],
+    tile_pixels: u32,
+    atlas: (u32, u32, &[u8]),
+    joints: &[[u8; 4]],
+    weights: &[[u8; 4]],
+) -> Vec<u8> {
+    assert_eq!(cards.len(), joints.len());
+    assert_eq!(cards.len(), weights.len());
+    let (mut document, mut bin) = parts(&cards_glb(cards, tile_pixels, atlas, None, [0.0; 3]));
+    #[rustfmt::skip]
+    let inverse_binds: [f32; 32] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0,
+    ];
+    let mut push =
+        |document: &mut serde_json::Value, bytes: Vec<u8>, accessor: serde_json::Value| {
+            while !bin.len().is_multiple_of(4) {
+                bin.push(0);
+            }
+            let views = document["bufferViews"].as_array_mut().expect("views");
+            views.push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len()}));
+            let mut accessor = accessor;
+            accessor["bufferView"] = json!(views.len() - 1);
+            bin.extend_from_slice(&bytes);
+            let accessors = document["accessors"].as_array_mut().expect("accessors");
+            accessors.push(accessor);
+            accessors.len() - 1
+        };
+    let count = cards.len();
+    let joint_accessor = push(
+        &mut document,
+        joints.concat(),
+        json!({"componentType": 5121, "count": count, "type": "VEC4"}),
+    );
+    let weight_accessor = push(
+        &mut document,
+        weights.concat(),
+        json!({"componentType": 5121, "normalized": true, "count": count, "type": "VEC4"}),
+    );
+    let bind_accessor = push(
+        &mut document,
+        inverse_binds.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        json!({"componentType": 5126, "count": 2, "type": "MAT4"}),
+    );
+    let primitive = &mut document["meshes"][0]["primitives"][0]["attributes"];
+    primitive["JOINTS_0"] = json!(joint_accessor);
+    primitive["WEIGHTS_0"] = json!(weight_accessor);
+    let mut nodes = joints_json(1.0);
+    nodes
+        .as_array_mut()
+        .expect("nodes")
+        .push(json!({"name": "cards", "mesh": 0, "skin": 0}));
+    document["nodes"] = nodes;
+    document["scenes"] = json!([{"nodes": [0, 3]}]);
+    document["skins"] = json!([{"joints": [1, 2], "inverseBindMatrices": bind_accessor}]);
+    document["buffers"] = json!([{"byteLength": bin.len()}]);
+    glb(&document, &bin)
+}
+
 /// A splat figure's matte inset core for the fixtures: a square of side
 /// `2·half` facing +z at depth `z` in the figure's space.
 #[derive(Clone, Copy, Debug)]

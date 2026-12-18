@@ -450,7 +450,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 18] = [
+const MODULES: [(&str, &str); 19] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     (
         "shaders/hiz_common.wgsl",
@@ -483,6 +483,7 @@ const MODULES: [(&str, &str); 18] = [
         "shaders/splat_layer.wgsl",
         include_str!("shaders/splat_layer.wgsl"),
     ),
+    ("shaders/polar.wgsl", include_str!("shaders/polar.wgsl")),
     (
         "shaders/splat_common.wgsl",
         include_str!("shaders/splat_common.wgsl"),
