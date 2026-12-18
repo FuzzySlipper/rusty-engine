@@ -1129,3 +1129,119 @@ fn a_shader_redefined_while_its_variant_is_made_draws_as_redefined() {
         [255, 255, 0, 255]
     );
 }
+
+#[test]
+fn a_shader_redefined_while_a_material_waits_to_leave_it_leaves_that_wait_alone() {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let view = camera(VIEW.0, VIEW.1, VIEW.2);
+    let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
+    harness.apply(vec![keyed("shader/keyed", &[])]);
+    scene(&mut harness, shaded_by("material/right", "shader/keyed"));
+    assert_eq!(
+        pixel(&harness.render(&view).1, right.0, right.1),
+        [0, 255, 0, 255]
+    );
+    harness.settle = false;
+    // The material moves to another shader's variant, which is made...
+    harness.apply(vec![
+        keyed("shader/keyed+BLUE", &["BLUE"]),
+        RenderDiff::DefineMaterial {
+            material: shaded_by("material/right", "shader/keyed+BLUE"),
+        },
+    ]);
+    // ...while the shader it draws with is reloaded.
+    harness.apply(vec![RenderDiff::DefineShader {
+        shader: ShaderDescriptor {
+            id: "shader/keyed".to_owned(),
+            path: "shaders/keyed.wgsl".to_owned(),
+            source: KEYED.replace("0.0, 1.0, 0.0, 1.0", "1.0, 1.0, 0.0, 1.0"),
+            keywords: Vec::new(),
+        },
+    }]);
+    assert_eq!(
+        pixel(&harness.render(&view).1, right.0, right.1),
+        [0, 255, 0, 255],
+        "as it was meanwhile"
+    );
+    assert!(harness.renderer.settle_prepared().is_empty());
+    assert_eq!(
+        pixel(&harness.render(&view).1, right.0, right.1),
+        [0, 0, 255, 255],
+        "as last defined"
+    );
+}
+
+#[test]
+fn a_part_waiting_for_its_variant_draws_with_the_definition_it_drew_with() {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: true,
+        shadows: true,
+        ..RendererOptions::default()
+    });
+    let view = camera(VIEW.0, VIEW.1, VIEW.2);
+    let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
+    let dissolve = |id: &str, keywords: &[&str]| RenderDiff::DefineShader {
+        shader: ShaderDescriptor {
+            id: id.to_owned(),
+            path: "shaders/dissolve.wgsl".to_owned(),
+            source: DISSOLVE.to_owned(),
+            keywords: keywords.iter().map(|keyword| keyword.to_string()).collect(),
+        },
+    };
+    let dissolving = |shader: &str, threshold: f32, color: [f32; 4]| {
+        let mut descriptor = shaded_by("material/right", shader);
+        descriptor.color = color;
+        if let Some(shader) = &mut descriptor.shader {
+            shader.parameters[0][0] = threshold;
+        }
+        descriptor
+    };
+    let red = |[r, g, _, _]: [u8; 4]| u32::from(r) > 2 * u32::from(g.max(10));
+    // DISSOLVE cutting nothing away: the whole box.
+    harness.apply(vec![dissolve("shader/dissolve+DISSOLVE", &["DISSOLVE"])]);
+    scene(
+        &mut harness,
+        dissolving("shader/dissolve+DISSOLVE", 0.0, [0.8, 0.8, 0.8, 1.0]),
+    );
+    // Product data gives the box's part a variant of its own.
+    let mut mesh = box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |_| 0);
+    mesh.product_data = Some(vec![0.0; 24 * 4].into());
+    harness.apply(vec![static_mesh("mesh/right", mesh, "material/right")]);
+    let whole = pixel(&harness.render(&view).1, right.0, right.1);
+    assert!(!red(whole) && whole[0] > 40, "a lit grey box: {whole:?}");
+
+    // Defined again red, without DISSOLVE and with a threshold that would
+    // cut all of it away with it: the whole red box, and the old shader
+    // with the new definition in no frame.
+    harness.settle = false;
+    harness.apply(vec![
+        dissolve("shader/dissolve", &[]),
+        RenderDiff::DefineMaterial {
+            material: dissolving("shader/dissolve", 2.0, [0.8, 0.1, 0.1, 1.0]),
+        },
+    ]);
+    assert!(harness.renderer.preparation_readout().pending > 0);
+    let started = std::time::Instant::now();
+    let mut settled = 0;
+    while settled < 3 {
+        assert!(harness.renderer.take_prepared().is_empty());
+        if harness.renderer.preparation_readout().pending == 0 {
+            settled += 1;
+        }
+        let (stats, frame) = harness.render(&view);
+        assert_eq!(stats.pipelines_created, 0);
+        let at = pixel(&frame, right.0, right.1);
+        assert!(
+            at == whole || red(at),
+            "the whole box, as it was or red: {at:?}"
+        );
+        if settled == 3 {
+            assert!(red(at), "red once in: {at:?}");
+        }
+        assert!(started.elapsed().as_secs() < 30, "the variants are made");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}

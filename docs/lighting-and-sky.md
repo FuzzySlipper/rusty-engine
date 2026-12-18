@@ -1048,7 +1048,8 @@ fn shade(surface: Surface) -> vec4<f32> {
   shader cache), so the window, the stream and a capture show it from the
   same frame. A material updated in place stays as it was until then, for
   every object drawing it. An appearance replaced by one with another
-  material is a new object, so make that material in an earlier call. The
+  material is a new object, so make that material in an earlier call
+  (#11883). The
   material's call joins a [preparation
   batch](csharp-product-project.md#deferred-textures-and-meshes), so
   `ReadResourcePreparation` says when it draws, and making a material before

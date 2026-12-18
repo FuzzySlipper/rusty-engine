@@ -838,7 +838,7 @@ cold. A product shader's variant is never compiled in a call: an object
 whose material is updated to one not compiled yet goes on drawing as it did
 until it is, then swaps. An appearance replaced by one with another material
 is a new object, and draws nothing until that material's shader is compiled,
-so make the material in an earlier call.
+so make the material in an earlier call (#11883).
 
 Each product call that opens anything deferred, or brings the renderer
 something new to draw (a new object, or a mesh for one, whether Graphics,

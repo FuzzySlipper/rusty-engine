@@ -134,6 +134,7 @@ impl Renderer {
                 );
                 for id in &released {
                     self.redefining.remove(id);
+                    self.redefining_parts.remove(id);
                 }
                 self.rebuild_users(&released);
             }
@@ -1369,7 +1370,7 @@ impl Renderer {
                 continue;
             };
             if let Some(row) = materials.get(id) {
-                waits |= material_waits(&mut self.preparation, &row.descriptor, row.features);
+                waits |= material_waits(&mut self.preparation, &row.descriptor, row.features, &[]);
             }
         }
         if waits {
@@ -2048,17 +2049,24 @@ impl Renderer {
         {
             self.compose_image_effect(true)?;
         }
+        // Each material drawn with the shader, or defined again to it, is
+        // defined again as last defined: one waiting for another shader's
+        // variant (`redefining`) goes on waiting for it, drawing as it was.
+        let uses = |descriptor: &RenderMaterialDescriptor| {
+            descriptor
+                .shader
+                .as_ref()
+                .is_some_and(|used| used.shader == shader.id)
+        };
         let dependents: Vec<RenderMaterialDescriptor> = self
             .tables
             .materials
-            .values()
-            .filter(|row| {
-                row.descriptor
-                    .shader
-                    .as_ref()
-                    .is_some_and(|used| used.shader == shader.id)
+            .ids()
+            .filter_map(|id| {
+                let drawn = &self.tables.materials.get(id)?.descriptor;
+                let latest = self.redefining.get(&id).unwrap_or(drawn);
+                (uses(drawn) || uses(latest)).then(|| latest.clone())
             })
-            .map(|row| row.descriptor.clone())
             .collect();
         let mut errors: Vec<String> = Vec::new();
         for descriptor in dependents {
@@ -2135,15 +2143,19 @@ impl Renderer {
         let id = self.tables.names.id(&descriptor.id);
         // It is defined once nothing waits (`redefine_ready_materials`); a
         // newer definition replaces it.
+        let parts = self.redefining_parts.remove(&id).unwrap_or_default();
         if when_ready
             && self.tables.materials.get(id).is_some()
-            && material_waits(&mut self.preparation, &descriptor, features)
+            && material_waits(&mut self.preparation, &descriptor, features, &parts)
         {
             self.redefining.insert(id, descriptor);
+            if !parts.is_empty() {
+                self.redefining_parts.insert(id, parts);
+            }
             return error.map_or(Ok(()), Err);
         }
         self.redefining.remove(&id);
-        self.tables.materials.insert(
+        let replaced = self.tables.materials.insert(
             id,
             MaterialRow {
                 texture_period: crate::texture_period::texture_period(
@@ -2163,7 +2175,23 @@ impl Renderer {
         let name = self.tables.names.name(id).to_owned();
         let mut rebuilt = self.forget_impostors(&name);
         rebuilt.push(id);
+        let watch = when_ready && replaced.is_some();
+        if watch {
+            self.awaited_parts = Some(Vec::new());
+        }
         self.rebuild_users_keeping(&rebuilt);
+        let awaited = self.awaited_parts.take().unwrap_or_default();
+        // A part of what draws it waits for a variant of its own (product
+        // data, say): kept, it would draw its old shader with the new
+        // definition's uniforms and textures. The row that drew draws on,
+        // and the definition waits for those variants too.
+        if let (true, Some(drawn)) = (!awaited.is_empty(), replaced) {
+            if let Some(waiting) = self.tables.materials.insert(id, drawn) {
+                self.redefining.insert(id, waiting.descriptor);
+                self.redefining_parts.insert(id, awaited);
+            }
+            self.rebuild_users_keeping(&rebuilt);
+        }
         error.map_or(Ok(()), Err)
     }
 
@@ -2279,12 +2307,12 @@ impl Renderer {
     ) -> bool {
         let mut passes = vec![Pass::of(class, false), Pass::of(class, true)];
         passes.dedup();
-        self.request_variant(
-            class.features,
-            &passes,
-            crate::variants::Wanted::Part(layer),
-            casts,
-        )
+        let wanted = crate::variants::Wanted::Part(layer);
+        let ready = self.request_variant(class.features, &passes, wanted, casts);
+        if let (false, Some(awaited)) = (ready, &mut self.awaited_parts) {
+            awaited.push(variant_id(class.features, &passes, wanted));
+        }
+        ready
     }
 
     /// A product shader variant materials with `features` asked for was
@@ -2948,6 +2976,7 @@ fn material_waits(
     preparation: &mut crate::prepare::Preparation,
     descriptor: &RenderMaterialDescriptor,
     features: Features,
+    parts: &[String],
 ) -> bool {
     if preparation.is_idle() {
         return false;
@@ -2962,6 +2991,9 @@ fn material_waits(
             material_passes(blends(descriptor), descriptor.double_sided),
             crate::variants::Wanted::Material,
         ));
+    }
+    for part in parts {
+        waits |= preparation.join(part);
     }
     waits
 }
