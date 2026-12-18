@@ -259,8 +259,11 @@ jobs:
           toolchain: ${{ steps.versions.outputs.channel }}
           targets: wasm32-unknown-emscripten, wasm32-unknown-unknown
 
+      # Where the job's own user can install the workload.
       - name: Install .NET SDK
         uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           dotnet-version: 10.0.x
 
@@ -273,7 +276,8 @@ jobs:
         run: |
           name="wasm-bindgen-$BINDGEN-x86_64-unknown-linux-musl"
           gh release download "$BINDGEN" -R wasm-bindgen/wasm-bindgen -p "$name.tar.gz" -p "$name.tar.gz.sha256sum" -D "$RUNNER_TEMP"
-          (cd "$RUNNER_TEMP" && sha256sum -c "$name.tar.gz.sha256sum" && tar -xzf "$name.tar.gz")
+          # The release's checksum file names the archive by another path.
+          (cd "$RUNNER_TEMP" && echo "$(cut -d ' ' -f 1 "$name.tar.gz.sha256sum")  $name.tar.gz" | sha256sum -c - && tar -xzf "$name.tar.gz")
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
 
       - name: Restore Rust build cache
