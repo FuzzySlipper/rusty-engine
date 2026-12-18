@@ -247,6 +247,10 @@ pub struct GlbTexture {
     /// The sampler's minFilter reads mipmaps, or (unspecified) the texture
     /// is not nearest-filtered.
     pub mipmaps: bool,
+    /// Its image's colour reduced, when a material uses it as its emission
+    /// map: the indirect light's bake reads the map by its mean. Made with
+    /// the decode, so on a preparation worker for a deferred asset.
+    pub(crate) thumb: Option<crate::probes::Thumb>,
 }
 
 pub struct GlbModel {
@@ -519,6 +523,9 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         })
         .collect();
 
+    let emissive: std::collections::HashSet<usize> = (materials.iter())
+        .filter_map(|material| material.emissive_texture.map(|slot| slot.texture))
+        .collect();
     let textures = document
         .textures()
         .map(|texture| {
@@ -551,7 +558,13 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                 Some(gltf::texture::MagFilter::Nearest)
             );
             use gltf::texture::MinFilter;
+            let thumb = (image.as_ref())
+                .filter(|_| emissive.contains(&texture.index()))
+                .map(|image| {
+                    crate::probes::Thumb::of(&image.rgba, image.width, image.height, true)
+                });
             GlbTexture {
+                thumb,
                 image,
                 nearest,
                 repeat: sampler.wrap_s() == gltf::texture::WrappingMode::Repeat,

@@ -411,10 +411,6 @@ impl Renderer {
         let textures: Vec<String> = (0..model.textures.len())
             .map(|index| format!("{label}#texture/{index}"))
             .collect();
-        // The indirect light's bake reads an emission map by its mean.
-        let emissive: std::collections::HashSet<usize> = (model.materials.iter())
-            .filter_map(|material| material.emissive_texture.map(|slot| slot.texture))
-            .collect();
         for (index, (id, texture)) in textures.iter().zip(&model.textures).enumerate() {
             let white = || {
                 crate::apply::upload_rgba_texture(
@@ -446,11 +442,10 @@ impl Renderer {
             let Ok(uploaded) = uploaded else {
                 continue;
             };
-            match drawn.filter(|_| emissive.contains(&index)) {
-                Some(image) => self.tables.texture_thumbs.insert(
-                    id.clone(),
-                    crate::probes::Thumb::of(&image.rgba, image.width, image.height, true),
-                ),
+            // An emission map's mean, made with the decode (`GlbTexture::thumb`),
+            // while it draws its image.
+            match drawn.and(texture.thumb.clone()) {
+                Some(thumb) => self.tables.texture_thumbs.insert(id.clone(), thumb),
                 None => self.tables.texture_thumbs.remove(id),
             };
             self.tables.textures.insert(id.clone(), uploaded);
