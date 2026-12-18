@@ -3,7 +3,7 @@
 // product's UI (`../page`). The page's transport (`../page/transport.mjs`)
 // calls it by message; each call here is answered in order.
 import { dotnet } from './_framework/dotnet.js';
-import { driver, link, linkSound, run } from './driver.mjs';
+import { containerLocation, driver, install, link, linkSound, run } from './driver.mjs';
 import { mountSaves, openSaves } from './saves.mjs';
 
 const LIFECYCLE = { pause: 0, resume: 1, shutdown: 2 };
@@ -14,6 +14,9 @@ const queued = (count) => ({ accepted: true, code: 'PRODUCT_HOST_INPUT_QUEUED', 
 
 // Where the module's file system has the product's saves.
 const SAVES = '/saves';
+// Where it has the containers the page gives the product: its relative
+// container paths resolve there.
+const INSTALLED = '/installed';
 
 // Both modules load, and the product module names its product, while the
 // page mounts the product's UI.
@@ -83,12 +86,29 @@ async function startRenderer(canvas) {
         mountSaves(loaded.files, SAVES, opened);
         if (!host.persistence(SAVES, opened.lasting)) throw refusal();
     }
+    if (!host.installedContent(INSTALLED)) throw refusal();
     drawn = [canvas.width, canvas.height];
     scene = await loaded.module.Scene.start(canvas, host.rendererOptions());
     let renderer = link(host, scene);
     if (sound) renderer = linkSound(host, sound, renderer);
     renderer.report();
     return renderer;
+}
+
+// Fetches a container from the page's site and installs it whole under its
+// file name: before the product starts (a page names its containers when it
+// opens) or while it runs (a newer version, which the product opens when it
+// next opens that name).
+async function installContainer(url) {
+    const loaded = await loading;
+    const location = containerLocation(url, self.location.href);
+    // A newer container at the same URL is taken: the browser asks the site.
+    const response = await fetch(location, { cache: 'no-cache' });
+    if (!response.ok) throw new Error(`the container ${location} could not be fetched: ${response.status} ${response.statusText}`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const name = decodeURIComponent(location.pathname.split('/').pop());
+    install(loaded.files, INSTALLED, name, bytes);
+    return { name, byteLength: bytes.length };
 }
 
 // Draws at `size`, in device pixels.
@@ -169,10 +189,14 @@ let calls = Promise.resolve();
 self.onmessage = ({ data }) => {
     if (data.shown) return seen();
     const answer = (result) => postMessage({ answer: data.call, result }, result?.bytes ? [result.bytes.buffer] : []);
+    const failed = (error) => postMessage({ answer: data.call, error: String(error?.message ?? error) });
+    // A container downloads beside the page's other calls, and is put in
+    // place between two of them.
+    if (data.install) return void installContainer(data.install).then(answer, failed);
     calls = calls.then(() => call(data)).then(
         // A page is connected when its first frame is shown. Its other
         // calls (the UI's files) are answered meanwhile.
         (result) => { data.connect ? open.then(() => answer(result)) : answer(result); },
-        (error) => postMessage({ answer: data.call, error: String(error?.message ?? error) }),
+        failed,
     );
 };

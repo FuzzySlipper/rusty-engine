@@ -154,6 +154,33 @@ pub unsafe extern "C" fn rusty_web_persistence(
     }
 }
 
+/// Resolves the named product's relative container paths under the UTF-8
+/// path `directory`, a directory of the module's file system where the page
+/// puts the containers it is given. Called before `rusty_web_start`.
+///
+/// # Safety
+/// `directory` is `directory_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_installed_content(
+    directory: *const u8,
+    directory_len: usize,
+) -> i32 {
+    let directory = unsafe { std::slice::from_raw_parts(directory, directory_len) };
+    let mut session = SESSION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let kept = match (std::str::from_utf8(directory), &mut session.staged) {
+        (Ok(directory), Some((staged, _))) => {
+            staged.set_installed_content(directory.as_ref());
+            Ok(())
+        }
+        (Err(error), _) => Err(error.to_string()),
+        (_, None) => Err("no product is named".to_owned()),
+    };
+    drop(session);
+    answer(kept)
+}
+
 /// Creates the named product and attaches the page.
 #[no_mangle]
 pub extern "C" fn rusty_web_start() -> i32 {

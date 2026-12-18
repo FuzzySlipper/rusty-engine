@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { linkSound, run, STANDS } from './driver.mjs';
+import { containerLocation, install, linkSound, run, STANDS } from './driver.mjs';
 
 // A loop on a clock the test steps by hand: each animation frame comes
 // 10 ms after the one before. Each observation is one step and a take
@@ -245,4 +245,48 @@ test('sounds leave ahead of the frame they belong to, and what was played is rep
     linked.report();
     linked.deliver();
     assert.deepEqual(order, [['sounds', 1], ['deliver'], ['played', 7], ['report'], ['report'], ['deliver']]);
+});
+
+// The module's file system as `install` uses it: whole files by path, and a
+// rename that replaces the file at its target.
+function memoryFiles() {
+    const files = new Map();
+    return {
+        files,
+        mkdirTree() {},
+        writeFile(path, bytes) { files.set(path, bytes); },
+        rename(from, to) {
+            files.set(to, files.get(from));
+            files.delete(from);
+        },
+    };
+}
+
+test('a container is put in place whole, and a newer one replaces it', () => {
+    const fs = memoryFiles();
+    install(fs, '/installed', 'module.rpak', new Uint8Array([1, 2]));
+    assert.deepEqual([...fs.files.keys()], ['/installed/module.rpak']);
+    // What a product opened is the file the rename left, not one rewritten.
+    const first = fs.files.get('/installed/module.rpak');
+    install(fs, '/installed', 'module.rpak', new Uint8Array([3, 4, 5]));
+    assert.deepEqual([...fs.files.keys()], ['/installed/module.rpak']);
+    assert.deepEqual([...first], [1, 2]);
+    assert.deepEqual([...fs.files.get('/installed/module.rpak')], [3, 4, 5]);
+});
+
+test('a container is installed only under a plain file name', () => {
+    const fs = memoryFiles();
+    for (const name of ['', '../saves/x.rpak', 'a/b.rpak', '.hidden.rpak']) {
+        assert.throws(() => install(fs, '/installed', name, new Uint8Array(1)));
+    }
+    assert.equal(fs.files.size, 0);
+});
+
+test('a container comes only from the page\'s own site', () => {
+    const page = 'https://game.example/play/index.html?container=x.rpak';
+    assert.equal(containerLocation('x.rpak', page).href, 'https://game.example/play/x.rpak');
+    assert.equal(containerLocation('/content/x.rpak', page).href, 'https://game.example/content/x.rpak');
+    for (const url of ['https://elsewhere.example/x.rpak', '//elsewhere.example/x.rpak', 'http://game.example/x.rpak', 'https://game.example:8443/x.rpak', 'data:application/octet-stream,x']) {
+        assert.throws(() => containerLocation(url, page), /not on the page's site/);
+    }
 });

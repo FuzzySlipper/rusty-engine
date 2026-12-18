@@ -63,6 +63,7 @@ calls:
 | Export | Does |
 | --- | --- |
 | `rusty_web_persistence(root, len, lasts)` | Keeps the product's saves and the player's video options under this directory of the module's file system. `lasts` is 0 when the browser keeps nothing written there this time: each save fails, and a video option lasts for the session. Without the call the product's `Persistence` refuses, as on a desktop host started without a root. |
+| `rusty_web_installed_content(dir, len)` | Resolves the product's relative container paths (`ProductContentBundle.OpenContainer`) in this directory of the module's file system, where the page puts the [containers it is given](#content-containers), as a desktop host resolves them beside the product. Called before `rusty_web_start`. |
 | `rusty_web_renderer_options(&bytes, &len)` | What the product's renderer starts from: the manifest's renderer settings and default light rigs, with the player's video options over them, for `Scene.start`. |
 | `rusty_web_start()` | Creates the product and attaches the page. |
 | `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
@@ -302,6 +303,42 @@ code as on a desktop page. The adapter carries and decides nothing:
 A browser with no WebGPU adapter shows the device's refusal in place of the
 game. There is no live-debug panel.
 
+### Content containers
+
+A playtest page (one whose bootstrap says `"liveDebug": true`, as for
+[debug commands](#debug-commands)) can give its product content containers
+(`.rpak`) made after the page was built, and the product opens them as on desktop
+([installed beside the product](../docs/csharp-product-project.md#content-containers-installed-beside-the-product)):
+its relative container paths resolve in `/installed` of the module's file
+system, which `Host.ReadInstalledContentText()` answers.
+
+- **At the start.** A page opened as `index.html?container=<url>` (any
+  number of them) installs each before the product is created.
+- **Later.** `rustyContent.install(url)`, for the page's own script or a
+  same-origin page around it, resolves with `{ name, byteLength }` once the
+  container is in place. A newer container at the same URL replaces the one
+  installed: the game worker asks the site again rather than its cache. What
+  the product has open goes on as it was; the product opens the new one when
+  it next opens that name, as on desktop.
+
+The game worker fetches the URL from the page's site, writes the bytes
+beside their place and renames them into it whole, under the URL's file
+name, between two of the page's calls: the product never sees half a file,
+and the download does not hold the page's other calls. A container that
+cannot be fetched installs nothing; the promise rejects with the reason, and
+a page opened with one says so in place of the game. A URL on another site
+(another origin) is refused the same way, so a link cannot hand the product
+content from elsewhere.
+
+A container costs its size twice while the product has it open: once in the
+module's file system, which holds files in the page's memory outside the
+module, and once in the module's memory, where opening it copies the file
+(a desktop maps it). That copy counts against the module's 4 GB. For a
+100 MB container on Tales' page: fetching and installing it took 0.7 s
+(Chromium, 12700K) and 0.75 s (Edge, Ryzen 3700X), the module's memory grew
+by 116 MB and 114 MB when Tales opened it, and the browser's processes by
+about 200 MB in all.
+
 ### Debug commands
 
 A page whose bootstrap says `"liveDebug": true`, as a desktop host started
@@ -312,18 +349,19 @@ page, and for a page of the same origin that shows it in a frame:
 const { succeeded, message } = await frame.contentWindow.rustyDebug.execute('tales.state');
 ```
 
-A page built without it has no `rustyDebug`, and nothing outside its game
-worker can reach the product. The command runs as on the desktop route,
-through the same code (`product_host::execute_debug_with_input_and_publish`):
-the input the page queued reaches the product first, a paused product
-answers, and the Engine's own commands (`engine.time.*`, the content, scene
-and renderer widget commands) are answered by the shared core before the
-product's catalogue. `succeeded` false with the product's message is a
-command it refused or does not know, which the desktop route answers with
-422. A call that failed (the product threw) rejects with the runtime's
-error, the desktop route's 500; as there, the product runs on. What the
-command published reaches the page with the next frame, in its order among
-the other calls' outputs.
+A page built without it has no `rustyDebug` or `rustyContent` and ignores
+`?container=`: nothing outside its game worker can reach the product.
+
+The command runs as on the desktop route, through the same code
+(`product_host::execute_debug_with_input_and_publish`): the input the page
+queued reaches the product first, a paused product answers, and the Engine's
+own commands (`engine.time.*`, the content, scene and renderer widget
+commands) are answered by the shared core before the product's catalogue.
+`succeeded` false with the product's message is a command it refused or does
+not know, which the desktop route answers with 422. A call that failed (the
+product threw) rejects with the runtime's error, the desktop route's 500; as
+there, the product runs on. What the command published reaches the page with
+the next frame, in its order among the other calls' outputs.
 
 The commands a desktop host's outputs answer (`engine.inspect.*`, the frame
 readings `engine.renderer.camera`, `.drawing` and `.frame`, the gallery,

@@ -18,7 +18,7 @@ async function start(root) {
     // the browser may clear the saves when the disk runs low.
     navigator.storage?.persist().catch(() => {});
     await game.openSaves(bootstrap.product.id);
-    if (bootstrap.liveDebug === true) offerDebug(game);
+    if (bootstrap.liveDebug === true) await offerPlaytest(game);
     uncovering(game);
     await serveUiRequests(game);
     const { mountProductUi } = await import(new URL(bootstrap.ui.entry, document.baseURI).href);
@@ -42,10 +42,17 @@ async function start(root) {
 }
 
 // A page built with live debug (`liveDebug` in its bootstrap, as a desktop
-// host started with `--live-debug`) runs the product's debug commands for
-// its own script and, in a frame, for a page of the same origin around it:
-// `rustyDebug.execute(command)`. A page built without it has no way in.
-function offerDebug(game) {
+// host started with `--live-debug`) is a playtest page. For its own script
+// and, in a frame, for a page of the same origin around it, it runs the
+// product's debug commands (`rustyDebug.execute(command)`) and installs
+// content containers from its site (`rustyContent.install(url)`); those it
+// is opened with (`?container=<url>`, any number) are in place before the
+// product starts. A page built without it has none of these.
+async function offerPlaytest(game) {
+    for (const url of new URLSearchParams(location.search).getAll('container')) await game.install(url);
+    Object.defineProperty(window, 'rustyContent', {
+        value: Object.freeze({ install: (url) => game.install(url) }),
+    });
     Object.defineProperty(window, 'rustyDebug', {
         value: Object.freeze({ execute: (command) => game.debug(command) }),
     });

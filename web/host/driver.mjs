@@ -40,6 +40,9 @@ export function driver(runtime) {
         /// Keeps the product's saves under a directory of the module's file
         /// system (`mountSaves` in `saves.mjs`), which the browser may not
         /// let it write (`lasting`); before `rendererOptions`.
+        /// Resolves the product's relative container paths under a
+        /// directory of the module's file system; before `start`.
+        installedContent: (directory) => passing(encoder.encode(directory), (at, length) => module._rusty_web_installed_content(at, length)),
         persistence: (root, lasting) => passing(encoder.encode(root), (at, length) => module._rusty_web_persistence(at, length, lasting ? 1 : 0)),
         /// One observation of the page's clock. What it does is the
         /// product module's to say, from the runtime's state: it advances a
@@ -103,6 +106,28 @@ export function driver(runtime) {
         soundReport: (bytes) => (bytes.length === 0 ? module._rusty_web_sound_report(0, 0) : passing(bytes, (at, length) => module._rusty_web_sound_report(at, length))),
         rendererReport: (bytes) => (bytes.length === 0 ? module._rusty_web_renderer_report(0, 0) : passing(bytes, (at, length) => module._rusty_web_renderer_report(at, length))),
     };
+}
+
+/// Puts a container the page was given (`bytes`) at `name` in `directory`
+/// of the module's file system `files`, where the product's relative
+/// container paths resolve, as a desktop install does: written beside it
+/// and renamed into place whole, so a product never opens half of one, and
+/// one it has open is replaced, never rewritten.
+export function install(files, directory, name, bytes) {
+    if (name === '' || name.includes('/') || name.startsWith('.')) throw new Error(`a container cannot be installed as '${name}'`);
+    files.mkdirTree(directory);
+    const part = `${directory}/.${name}.part`;
+    files.writeFile(part, bytes, { canOwn: true });
+    files.rename(part, `${directory}/${name}`);
+}
+
+/// Where a container named by `url` comes from, resolved against the page
+/// (`page`, a URL): only the page's own site, so a link cannot hand the
+/// product content from another one.
+export function containerLocation(url, page) {
+    const location = new URL(url, page);
+    if (location.origin !== new URL(page).origin) throw new Error(`the container ${location} could not be fetched: it is not on the page's site`);
+    return location;
 }
 
 /// Joins a driver to a renderer module's `Scene`. Call `report` before

@@ -93,6 +93,11 @@ export function gameWorker(worker, surface) {
         videoOptions: (change) => rendererCall({ videoOptions: { change } }),
         /// An image or font the product granted its UI (`files.sw.js`).
         uiFile: (id) => call({ uiFile: id }),
+        /// Fetches a container from the page's site and installs it where
+        /// the product's relative container paths resolve:
+        /// `{ name, byteLength }`, or a rejection when it could not be
+        /// fetched, in which case nothing was installed.
+        install: (url) => call({ install: String(url) }),
         /// Runs a debug command, as the desktop host's `debug/execute`
         /// route does: `{ succeeded, message }`, or a rejection when the
         /// call failed.

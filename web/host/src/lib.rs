@@ -111,6 +111,8 @@ pub struct StagedProduct {
     persistence_root: Option<PathBuf>,
     /// Whether what is written there outlives the page.
     persistence_lasts: bool,
+    /// Where the product's relative container paths resolve.
+    installed_content: Option<PathBuf>,
 }
 
 impl StagedProduct {
@@ -126,6 +128,7 @@ impl StagedProduct {
             renderer: ProductRendererSettings::from_manifest(manifest.renderer)?,
             persistence_root: None,
             persistence_lasts: false,
+            installed_content: None,
         })
     }
 
@@ -136,6 +139,14 @@ impl StagedProduct {
     pub fn set_persistence_root(&mut self, root: &Path, lasts: bool) {
         self.persistence_root = Some(root.to_owned());
         self.persistence_lasts = lasts;
+    }
+
+    /// Resolves the product's relative container paths
+    /// (`ProductContentBundle.OpenContainer`) under `directory` of the
+    /// module's file system, where the page puts the containers it is given,
+    /// as a desktop host resolves them beside the product.
+    pub fn set_installed_content(&mut self, directory: &Path) {
+        self.installed_content = Some(directory.to_owned());
     }
 
     /// Where the product's saves are kept, when the page gave them a place.
@@ -195,6 +206,9 @@ impl WebHost {
         let mut config = product.runtime.config(RuntimeInstanceId::new(1));
         if let Some(root) = &product.persistence_root {
             config = config.with_persistence_root(root);
+        }
+        if let Some(directory) = &product.installed_content {
+            config = config.with_installed_content(directory);
         }
         let content =
             CsharpProductContent::admit(&product.content).map_err(|error| error.to_string())?;
