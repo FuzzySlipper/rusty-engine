@@ -92,6 +92,10 @@ pub(crate) struct MaterialRow {
     /// The texture-space length its triplanar sampling repeats by exactly,
     /// which its parts' texture origins wrap by (`texture_period`).
     pub texture_period: Option<f64>,
+    /// A product material's albedo factor for the indirect light
+    /// (`probes::material_mean`), of the definition this row draws; white
+    /// for one the renderer makes.
+    pub mean: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1243,7 +1247,6 @@ pub(crate) struct Tables {
     /// albedo (`probes.rs`).
     pub texture_thumbs: HashMap<String, crate::probes::Thumb>,
     /// Each material's albedo factor for the probe bake, by material id.
-    pub material_means: HashMap<String, [f32; 3]>,
     /// Product shaders by id, with the composer id materials shaded by
     /// them take (`Shaders::product`).
     pub shaders: HashMap<String, (render_model::ShaderDescriptor, u32)>,
@@ -1349,7 +1352,6 @@ impl Tables {
         Self {
             textures: HashMap::new(),
             texture_thumbs: HashMap::new(),
-            material_means: HashMap::new(),
             shaders: HashMap::new(),
             materials: Materials::default(),
             static_meshes: Slots::default(),

@@ -730,9 +730,8 @@ impl Renderer {
                     row_words[23] = params.roughness.to_bits();
                     row_words[27] = params.metalness.to_bits();
                     let mean = (slot == NO_TEXTURE)
-                        .then(|| self.tables.material_means.get(&row.descriptor.id))
+                        .then_some(row.mean)
                         .flatten()
-                        .copied()
                         .unwrap_or([1.0; 3]);
                     (row_words, mean)
                 }

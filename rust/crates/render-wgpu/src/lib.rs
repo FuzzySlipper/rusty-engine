@@ -771,6 +771,9 @@ pub struct Renderer {
     /// What the parts of users kept as they were wait for, while a
     /// material's users are rebuilt with it (`Renderer::rebuild_node`).
     kept_waits: Option<Vec<String>>,
+    /// How many material bind groups were made (`material_bind_group`).
+    #[cfg(test)]
+    materials_realized: std::cell::Cell<u32>,
     /// The entities whose drawing nodes the frame being applied has
     /// destroyed (`NodeRow::succeeds_drawn`).
     replaced: std::collections::HashSet<u64>,
@@ -1035,6 +1038,8 @@ impl Renderer {
             redefining: std::collections::BTreeMap::new(),
             redefining_waits: std::collections::BTreeMap::new(),
             kept_waits: None,
+            #[cfg(test)]
+            materials_realized: Default::default(),
             replaced: std::collections::HashSet::new(),
             failed_variants: HashMap::new(),
             animation_time: 0.0,

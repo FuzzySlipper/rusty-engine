@@ -1470,17 +1470,17 @@ impl Renderer {
                     Err(_) => part.wireframe = false,
                 }
             }
-            let (descriptor, features) = match part.material {
+            let (descriptor, features, mean) = match part.material {
                 MaterialRef::Retained(id) => match self.tables.materials.get(id) {
-                    Some(row) => (Some(&row.descriptor), row.features),
+                    Some(row) => (Some(&row.descriptor), row.features, row.mean),
                     // Named but not defined: the lit fallback until it is.
                     None => {
                         part.material = MaterialRef::LitFallback;
-                        (None, Features::default())
+                        (None, Features::default(), None)
                     }
                 },
-                MaterialRef::Unlit => (None, Features::UNLIT),
-                MaterialRef::LitFallback => (None, Features::default()),
+                MaterialRef::Unlit => (None, Features::UNLIT, None),
+                MaterialRef::LitFallback => (None, Features::default(), None),
             };
             let impostor = part_impostors.get(index).copied().unwrap_or(false);
             let core = part_cores.get(index).copied().unwrap_or(false);
@@ -1512,9 +1512,7 @@ impl Renderer {
             };
             let surface = (mesh.topology == Topology::Triangles).then(|| Surface {
                 geometry: mesh.cpu.clone(),
-                mean: descriptor
-                    .and_then(|descriptor| self.tables.material_means.get(&descriptor.id))
-                    .map_or(Vec3::ONE, |mean| Vec3::from(*mean)),
+                mean: mean.map_or(Vec3::ONE, Vec3::from),
             });
             let displacement = descriptor
                 .and_then(|descriptor| descriptor.shader.as_ref())
@@ -1929,13 +1927,23 @@ impl Renderer {
     }
 
     /// Define the materials defined again while what they changed to was
-    /// prepared, as they were last defined: one that still waits waits on.
+    /// prepared, as they were last defined, once nothing they wait on is
+    /// still being prepared: until then none is realized again (its terrain
+    /// layer arrays, say).
     fn redefine_ready_materials(&mut self) {
         if self.redefining.is_empty() {
             return;
         }
         let ids: Vec<u32> = self.redefining.keys().copied().collect();
         for id in ids {
+            let preparation = &mut self.preparation;
+            let waits = self
+                .redefining_waits
+                .get(&id)
+                .is_some_and(|on| on.iter().any(|waited| preparation.join(waited)));
+            if waits {
+                continue;
+            }
             if let Some(descriptor) = self.redefining.remove(&id) {
                 // Its errors were reported when it was defined.
                 let _ = self.define_material(descriptor);
@@ -2017,13 +2025,9 @@ impl Renderer {
     }
 
     fn define_material(&mut self, descriptor: RenderMaterialDescriptor) -> Result<(), String> {
-        self.tables.material_means.insert(
-            descriptor.id.clone(),
-            crate::probes::material_mean(&descriptor, &self.tables.texture_thumbs),
-        );
-        // The indirect light needs no mark of its own: `insert_material`
+        // The indirect light needs no mark of its own: placing the material
         // rebuilds the parts naming it, and their removed bounds rebake
-        // the bricks they reach.
+        // the bricks they reach; its albedo factor goes with its row.
         let texture = descriptor
             .texture
             .as_ref()
@@ -2168,15 +2172,14 @@ impl Renderer {
         let id = self.tables.names.id(&descriptor.id);
         // It is defined once nothing waits (`redefine_ready_materials`); a
         // newer definition replaces it.
-        let parts = self.redefining_waits.remove(&id).unwrap_or_default();
-        if when_ready
-            && self.tables.materials.get(id).is_some()
-            && material_waits(&mut self.preparation, &descriptor, features, &parts)
-        {
+        let also = self.redefining_waits.remove(&id).unwrap_or_default();
+        let waits_on = match when_ready && self.tables.materials.get(id).is_some() {
+            true => material_waits_on(&mut self.preparation, &descriptor, features, &also),
+            false => Vec::new(),
+        };
+        if !waits_on.is_empty() {
             self.redefining.insert(id, descriptor);
-            if !parts.is_empty() {
-                self.redefining_waits.insert(id, parts);
-            }
+            self.redefining_waits.insert(id, waits_on);
             return error.map_or(Ok(()), Err);
         }
         self.redefining.remove(&id);
@@ -2188,6 +2191,9 @@ impl Renderer {
                     params,
                     |texture| self.tables.textures.get(texture).map(|held| held.repeat),
                 ),
+                mean: when_ready.then(|| {
+                    crate::probes::material_mean(&descriptor, &self.tables.texture_thumbs)
+                }),
                 descriptor,
                 bind_group,
                 features,
@@ -2383,6 +2389,9 @@ impl Renderer {
         params: &MaterialParams,
         texture: &GpuTexture,
     ) -> (wgpu::BindGroup, Features) {
+        #[cfg(test)]
+        self.materials_realized
+            .set(self.materials_realized.get() + 1);
         let retained = |map: &MapSlot| self.tables.textures.contains_key(&map.texture);
         let params = MaterialParams {
             maps: MaterialMaps {
@@ -2996,20 +3005,10 @@ pub(crate) fn upload_rgba_texture(
     })
 }
 
-/// Whether a material waits: a texture it samples is being prepared, or
-/// its product shader's variant made (`prepare.rs`). Each one it waits on is
-/// its batch's work from now on, whichever batch started it
-/// (`Preparation::join`).
-fn material_waits(
-    preparation: &mut crate::prepare::Preparation,
-    descriptor: &RenderMaterialDescriptor,
-    features: Features,
-    also: &[String],
-) -> bool {
-    !material_waits_on(preparation, descriptor, features, also).is_empty()
-}
-
-/// What a material waits on (`material_waits`), with `also`.
+/// What a material waits on: each texture it samples that is being
+/// prepared, its product shader's variant being made (`prepare.rs`), and
+/// whichever of `also` are. Each is its batch's work from now on,
+/// whichever batch started it (`Preparation::join`).
 fn material_waits_on(
     preparation: &mut crate::prepare::Preparation,
     descriptor: &RenderMaterialDescriptor,
@@ -4029,18 +4028,63 @@ fn billboard_parameters(
 
 #[cfg(test)]
 mod tests {
-    use render_model::{MaterialAlphaModeDescriptor, MaterialUvStrategy, RenderMaterialDescriptor};
+    use std::borrow::Cow;
+    use std::collections::HashMap;
+
+    use render_model::{
+        MaterialAlphaModeDescriptor, MaterialUvStrategy, RenderDiff, RenderFrameDiff,
+        RenderMaterialDescriptor, TextureDescriptor, TexturePayloadSource,
+    };
 
     use super::MaterialParams;
+    use crate::{encode_png, Renderer, RendererOptions, ResourceSource};
 
-    #[test]
-    fn metalness_above_one_shades_as_a_metal() {
-        let material = |metalness| RenderMaterialDescriptor {
+    /// Resource-backed PNG textures, as the runtime admits them.
+    #[derive(Default)]
+    struct Pngs(HashMap<String, Vec<u8>>);
+
+    impl ResourceSource for Pngs {
+        fn bytes(&self, identity: &str) -> Option<Cow<'_, [u8]>> {
+            self.0
+                .get(identity)
+                .map(|png| Cow::Borrowed(png.as_slice()))
+        }
+    }
+
+    impl Pngs {
+        fn texture(&mut self, id: &str, rgba: [u8; 4]) -> TextureDescriptor {
+            let png = encode_png(2, 2, &rgba.repeat(4)).unwrap();
+            let texture = TextureDescriptor::admit_png_rgba8_resource(
+                id.to_owned(),
+                &png,
+                render_model::TextureFilter::Nearest,
+                render_model::TextureWrap::Clamp,
+                1,
+            )
+            .unwrap();
+            if let Some(TexturePayloadSource::Resource { resource }) =
+                texture.payload.as_ref().map(|payload| &payload.source)
+            {
+                self.0.insert(resource.clone(), png);
+            }
+            texture
+        }
+    }
+
+    fn textured(id: &str, texture: &str) -> RenderMaterialDescriptor {
+        RenderMaterialDescriptor {
+            texture: Some(texture.to_owned()),
+            ..material(id, 0.0)
+        }
+    }
+
+    fn material(id: &str, metalness: f32) -> RenderMaterialDescriptor {
+        RenderMaterialDescriptor {
             texture_transform: None,
             stochastic_tiling: None,
             terrain_layers: None,
             shader: None,
-            id: "material/metal".to_owned(),
+            id: id.to_owned(),
             color: [1.0; 4],
             texture: None,
             roughness: 0.5,
@@ -4065,7 +4109,74 @@ mod tests {
             water: None,
             translucent_shadow: false,
             screen_reflection: 0.0,
+        }
+    }
+
+    /// A material defined again to sample a texture being prepared is
+    /// realized (its bind group, its terrain layer arrays) once, when it
+    /// is placed: not again at each take-in while the texture is still
+    /// prepared. Its albedo factor for the indirect light is the
+    /// definition's it draws with until then.
+    #[test]
+    fn a_waiting_material_is_realized_when_placed_and_keeps_the_mean_it_draws_with() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        let mut pngs = Pngs::default();
+        let red = pngs.texture("texture/red", [255, 0, 0, 255]);
+        let mut blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
+        blue.deferred = true;
+        let diff = |ops| RenderFrameDiff {
+            publication: None,
+            ops,
         };
+        assert!(renderer
+            .apply(
+                &diff(vec![
+                    RenderDiff::DefineTexture { texture: red },
+                    RenderDiff::DefineMaterial {
+                        material: textured("material/wall", "texture/red"),
+                    },
+                ]),
+                &pngs,
+            )
+            .is_empty());
+        let id = renderer.tables.names.id("material/wall");
+        let mean = |renderer: &Renderer| renderer.tables.materials.get(id).unwrap().mean.unwrap();
+        let [r, _, b] = mean(&renderer);
+        assert!(r > b, "red: {:?}", mean(&renderer));
+
+        assert!(renderer
+            .apply(
+                &diff(vec![
+                    RenderDiff::DefineTexture { texture: blue },
+                    RenderDiff::DefineMaterial {
+                        material: textured("material/wall", "texture/blue"),
+                    },
+                ]),
+                &pngs,
+            )
+            .is_empty());
+        let realized = renderer.materials_realized.get();
+        // Take-ins with the texture still being prepared (nothing taken in
+        // yet, which `take_finished` does).
+        for _ in 0..3 {
+            renderer.redefine_ready_materials();
+        }
+        assert_eq!(renderer.materials_realized.get(), realized);
+        assert!(renderer.redefining.contains_key(&id), "it waits");
+        let [r, _, b] = mean(&renderer);
+        assert!(r > b, "the mean it draws with: {:?}", mean(&renderer));
+
+        assert!(renderer.settle_prepared().is_empty());
+        assert!(!renderer.redefining.contains_key(&id), "placed");
+        assert!(renderer.materials_realized.get() > realized);
+        let [r, _, b] = mean(&renderer);
+        assert!(b > r, "blue once placed: {:?}", mean(&renderer));
+    }
+
+    #[test]
+    fn metalness_above_one_shades_as_a_metal() {
+        let material = |metalness| material("material/metal", metalness);
         assert_eq!(MaterialParams::of(&material(1.5), None).metalness, 1.0);
         assert_eq!(MaterialParams::of(&material(0.25), None).metalness, 0.25);
     }
