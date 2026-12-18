@@ -463,10 +463,11 @@ fn a_tween_of_an_unpublished_object_ends_at_once_and_one_ends_when_its_object_is
         .expect("diagnostics sink");
     bridge.bind_diagnostics_sink(sink.clone());
     bridge.begin_call();
+    let hops = [hop()];
     let elsewhere = NativeTweenStartRequest {
         object_id: 99,
         ..request(
-            &[hop()],
+            &hops,
             &[],
             NativeTweenClock::World,
             NativeTweenStart::Replace,
