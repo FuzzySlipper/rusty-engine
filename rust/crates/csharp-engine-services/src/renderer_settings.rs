@@ -245,7 +245,7 @@ impl RuntimeRendererSettingsBridge {
 }
 
 /// A request as the retained model keeps it.
-pub(crate) fn renderer_settings_descriptor(
+pub fn renderer_settings_descriptor(
     request: &NativeRendererSettingsRequest,
 ) -> RendererSettingsDescriptor {
     RendererSettingsDescriptor {

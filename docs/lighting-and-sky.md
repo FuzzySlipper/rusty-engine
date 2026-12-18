@@ -433,8 +433,8 @@ same one the Engine's [video options](#video-options) panel draws. Each
 `RendererSettingOptionReadout` gives:
 - the setting's id, label, group and description;
 - its kind (`Toggle`, `Choice`, or `Range` with min, max, step and unit);
-- its Engine default, requested and drawn values, as text (`true`, `4x`,
-  `none`, `0.75`);
+- its Engine default, requested (the game's own) and drawn values, as text
+  (`true`, `4x`, `none`, `0.75`);
 - its refusal;
 - whether a change needs a restart (only `RayTracedShadows` and
   `GlobalIllumination` do);
@@ -462,7 +462,8 @@ how each setting is drawn, such as the pass that computes screen-space
 occlusion.
 
 The readout carries `Requested`, what the product or its manifest asked for,
-and `Effective`, what draws, with a refusal per setting the device draws
+without the player's [video options](#video-options), and `Effective`, what
+draws, the player's choices in it, with a refusal per setting the device draws
 differently: `NoComputeShaders` (distance-field occlusion and clustered
 lighting fall back to the screen-space pass and the light loop),
 `NoIndirectDraws` (GPU culling keeps the CPU list), `UnsupportedSampleCount`
@@ -673,7 +674,10 @@ draws a catalogue of every setting this pair has. The player's choices apply
 over the game's own: over the manifest at startup and over every
 `RendererSettings.Set`, so a game that sets its settings again does not undo
 them, and a choice the player forgets returns to the game's value. `Read()`
-reports `Requested` with the player's choices in it. The choices are kept for
+reports `Requested` as the game asked for it, without the player's choices,
+so a game that edits it with `Set(Read().Requested with { ... })` keeps its
+own values and the panel's "Game default" still returns to them. A choice
+shows in `Effective`, not as a refusal. The choices are kept for
 the install in `engine-video-options.json` under the persistence root, read
 at startup; a game run without a persistence root keeps them for the session
 only, and a damaged file, or one holding a choice the options do not name,

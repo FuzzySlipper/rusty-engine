@@ -185,9 +185,10 @@ pub enum NativeRendererSettingRefusal {
     NeedsDlss = 13,
 }
 
-/// What the renderer draws with: the last request (the manifest's values
-/// until the product sets others), the settings in effect after the
-/// device's refusals, and each refusal.
+/// What the renderer draws with: the product's last request (the manifest's
+/// values until the product sets others), without the player's video
+/// options; the settings in effect, with the player's options over the
+/// request and the device's refusals; and each refusal.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeRendererSettingsReadout {
@@ -239,8 +240,8 @@ pub struct NativeRendererSettingOptionReadout {
     pub unit: NativeUtf8Slice,
     /// The Engine's default value.
     pub engine_default: NativeUtf8Slice,
-    /// What is asked of the device: the product's value with the player's
-    /// video options over it.
+    /// What the product asked for (its manifest's value until it sets
+    /// another), without the player's video options.
     pub requested: NativeUtf8Slice,
     /// What draws.
     pub value: NativeUtf8Slice,

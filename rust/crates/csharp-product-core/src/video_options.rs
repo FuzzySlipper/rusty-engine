@@ -36,10 +36,12 @@ pub enum Display {
     Page,
 }
 
-/// The renderer's settings in effect and what the device refused, as
-/// `RendererSettings.Read` returns them. A stream has no display to
-/// synchronise with, and only a window has a window mode, so the others
-/// refuse those.
+/// The renderer's settings as `RendererSettings.Read` returns them: the
+/// product's own request, without the player's choices, so a product that
+/// edits it and sets it again keeps its values its own; the settings in
+/// effect, the player's choices among them; and what the device refused. A
+/// stream has no display to synchronise with, and only a window has a window
+/// mode, so the others refuse those.
 pub fn native_settings_readout(
     readout: &RendererSettingsReadout,
     display: Display,
@@ -74,7 +76,7 @@ pub fn native_settings_readout(
         refusal(readout.vsync)
     };
     NativeRendererSettingsReadout {
-        requested: renderer_settings_request(&readout.requested),
+        requested: renderer_settings_request(&readout.product),
         effective: renderer_settings_request(&effective),
         ambient_occlusion_refusal: refusal(readout.ambient_occlusion),
         antialiasing_refusal: refusal(readout.antialiasing),
@@ -516,6 +518,76 @@ mod tests {
             "The game runs in a browser page, which has no window of its own."
         );
         assert_eq!(catalogue["presets"][0]["id"], "low");
+    }
+
+    /// A game that edits its settings from `Read().Requested` and sets them
+    /// again keeps its own values: the player's choice of antialiasing over
+    /// the manifest's 4x stays the player's, and "Game default" returns to
+    /// 4x.
+    #[test]
+    fn a_game_that_edits_its_settings_keeps_its_own_values_under_the_players() {
+        let options = VideoOptions::open(None, Display::Window);
+        options
+            .change(&json!({"choose": {"id": "antialiasing", "value": "off"}}))
+            .unwrap();
+        let player = options.choices();
+        // The renderer applies the player's choices over every request.
+        let readout = |product: render_model::RendererSettingsDescriptor| {
+            let requested = player.apply(product);
+            RendererSettingsReadout {
+                requested,
+                product,
+                player,
+                effective: requested,
+                ambient_occlusion: None,
+                antialiasing: None,
+                vsync: None,
+                clustered_lighting: None,
+                gpu_culling: None,
+                occlusion_culling: None,
+                volumetric_fog: None,
+                volumetric_clouds: None,
+                screen_reflections: None,
+                ray_traced_shadows: None,
+                global_illumination: None,
+                anisotropic_filtering: None,
+                fog_field_readback: None,
+                ray_queries_after_restart: false,
+            }
+        };
+        let manifest = render_model::RendererSettingsDescriptor::DEFAULT;
+        let read = native_settings_readout(&readout(manifest), Display::Window);
+        assert_eq!(
+            read.requested.antialiasing,
+            csharp_engine_abi::NativeAntialiasing::Msaa4
+        );
+        assert_eq!(
+            read.effective.antialiasing,
+            csharp_engine_abi::NativeAntialiasing::Off
+        );
+        // `Set(Read().Requested with { Shadows = false })`.
+        let mut edited = read.requested;
+        edited.shadows = false;
+        let set = csharp_engine_services::renderer_settings_descriptor(&edited);
+        let catalogue = options.catalogue(&readout(set));
+        let entry = |id: &str| {
+            catalogue["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(entry("antialiasing")["gameDefault"], "4x");
+        assert_eq!(entry("antialiasing")["value"], "off");
+        assert_eq!(entry("shadows")["gameDefault"], false);
+        // "Game default" forgets the choice and draws the game's 4x again.
+        options.change(&json!({"forget": "antialiasing"})).unwrap();
+        assert_eq!(
+            options.choices().apply(set).antialiasing,
+            manifest.antialiasing
+        );
     }
 
     #[test]

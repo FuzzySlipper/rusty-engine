@@ -71,7 +71,7 @@ pub use render_output::RenderOutputWork;
 pub use render_resources::{
     CsharpRenderResource, CsharpRenderResourceKind, HeldRendererResources, RenderOutputResources,
 };
-pub use renderer_settings::renderer_settings_request;
+pub use renderer_settings::{renderer_settings_descriptor, renderer_settings_request};
 pub use tween::TweenTime;
 pub use video::VideoRealizationFact;
 
