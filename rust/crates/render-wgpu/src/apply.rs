@@ -113,6 +113,7 @@ impl Renderer {
             RenderDiff::ReleaseTexture { id } => {
                 self.preparation.forget(id);
                 self.tables.textures.remove(id);
+                self.tables.texture_thumbs.remove(id);
                 self.decals.texture_changed(id);
                 if let Some(id) = self.tables.names.get(id) {
                     self.effects.forget_texture(id);
@@ -1817,9 +1818,12 @@ impl Renderer {
         thumb: Option<crate::probes::Thumb>,
         uploaded: GpuTexture,
     ) {
-        if let Some(thumb) = thumb {
-            self.tables.texture_thumbs.insert(texture.id.clone(), thumb);
-        }
+        // A texture drawn without one (the white fallback) leaves no older
+        // image's mean behind.
+        match thumb {
+            Some(thumb) => self.tables.texture_thumbs.insert(texture.id.clone(), thumb),
+            None => self.tables.texture_thumbs.remove(&texture.id),
+        };
         self.tables.textures.insert(texture.id.clone(), uploaded);
         // The materials sampling it are defined again below, which rebakes
         // their parts' bricks; a sky showing it lights every brick while its
@@ -2194,17 +2198,17 @@ impl Renderer {
                     params,
                     |texture| self.tables.textures.get(texture).map(|held| held.repeat),
                 ),
-                mean: when_ready.then(|| {
-                    crate::probes::material_mean(
-                        &descriptor,
-                        params
-                            .maps
-                            .emissive
-                            .as_ref()
-                            .map(|map| map.texture.as_str()),
-                        &self.tables.texture_thumbs,
-                    )
-                }),
+                mean: {
+                    let emissive = (params.maps.emissive.as_ref()).map(|map| map.texture.as_str());
+                    let thumbs = &self.tables.texture_thumbs;
+                    Some(match when_ready {
+                        true => crate::probes::material_mean(&descriptor, emissive, thumbs),
+                        false => crate::probes::MaterialMean {
+                            emission: crate::probes::emission_mean(emissive, thumbs),
+                            ..crate::probes::MaterialMean::WHITE
+                        },
+                    })
+                },
                 descriptor,
                 bind_group,
                 features,
@@ -4247,6 +4251,69 @@ fn shade(surface: Surface) -> vec4<f32> {
                 "{superseded}: nothing placed again"
             );
         }
+    }
+
+    /// The indirect light reads a material's emission through the mean of
+    /// the emission map it draws with: none while its texture is released
+    /// (it draws white), the texture's own once defined, and none again
+    /// once a metadata-only texture (drawn white) replaces it.
+    #[test]
+    fn a_materials_emission_mean_is_the_map_it_draws_with() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        let mut pngs = Pngs::default();
+        let black = pngs.texture("texture/glow", [0, 0, 0, 255]);
+        let diff = |ops| RenderFrameDiff {
+            publication: None,
+            ops,
+        };
+        let mut glowing = material("material/glow", 0.0);
+        glowing.emission_color = [1.0; 3];
+        glowing.emission_intensity = 2.0;
+        glowing.emission_map = Some(render_model::MaterialEmissionMapDescriptor {
+            texture: "texture/glow".to_owned(),
+        });
+        let id = renderer.tables.names.id("material/glow");
+        let emission = |renderer: &Renderer| {
+            (renderer.tables.materials.get(id))
+                .and_then(|row| row.mean)
+                .map(|mean| mean.emission)
+        };
+
+        // Released before the material is defined: it draws white.
+        renderer.apply(
+            &diff(vec![
+                RenderDiff::DefineTexture {
+                    texture: black.clone(),
+                },
+                RenderDiff::ReleaseTexture {
+                    id: "texture/glow".to_owned(),
+                },
+                RenderDiff::DefineMaterial {
+                    material: glowing.clone(),
+                },
+            ]),
+            &pngs,
+        );
+        assert_eq!(emission(&renderer), Some([1.0; 3]));
+
+        // Defined black again: the material samples it and reads black.
+        renderer.apply(
+            &diff(vec![RenderDiff::DefineTexture {
+                texture: black.clone(),
+            }]),
+            &pngs,
+        );
+        assert_eq!(emission(&renderer), Some([0.0; 3]));
+
+        // Replaced by a metadata-only texture, drawn white.
+        let mut white = black;
+        white.payload = None;
+        renderer.apply(
+            &diff(vec![RenderDiff::DefineTexture { texture: white }]),
+            &pngs,
+        );
+        assert_eq!(emission(&renderer), Some([1.0; 3]));
     }
 
     /// A material defined again to sample a texture being prepared is

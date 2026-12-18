@@ -166,6 +166,15 @@ fn render(glb: Vec<u8>, lights: Vec<RenderDiff>) -> Vec<u8> {
         default_world_lights: false,
         ..RendererOptions::default()
     });
+    let mut ops = admitted(&mut harness, glb, Transform::IDENTITY);
+    ops.extend(lights);
+    harness.apply(ops);
+    harness.render(&camera([0.0, 0.0, 2.5], 0.0, 0.0)).1
+}
+
+/// The ops that place the plane admitted from `glb` at `transform`, its
+/// bytes given to `harness`.
+fn admitted(harness: &mut Harness, glb: Vec<u8>, transform: Transform) -> Vec<RenderDiff> {
     let imported = import_animated_glb_asset(
         &SourceUri::RelativePath("plane.glb".to_owned()),
         &glb,
@@ -183,7 +192,7 @@ fn render(glb: Vec<u8>, lights: Vec<RenderDiff>) -> Vec<u8> {
         ),
         glb,
     );
-    let mut ops = vec![
+    vec![
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
         },
@@ -198,7 +207,7 @@ fn render(glb: Vec<u8>, lights: Vec<RenderDiff>) -> Vec<u8> {
                 playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: asset.asset.clone(),
-                transform: Transform::IDENTITY,
+                transform,
                 visible: true,
                 material_overrides: Vec::new(),
                 playback: None,
@@ -207,10 +216,73 @@ fn render(glb: Vec<u8>, lights: Vec<RenderDiff>) -> Vec<u8> {
                 shadow_casting: Default::default(),
             },
         },
-    ];
-    ops.extend(lights);
+    ]
+}
+
+/// The ground in front of a plane 6 m wide, admitted from `glb`, standing
+/// on it and lit by nothing but its glow through the indirect light: the
+/// view looks down in front of the plane and does not see it.
+fn ground_before(glb: Vec<u8>) -> Vec<u8> {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut ops = admitted(&mut harness, glb, transform([0.0, 3.0, 0.0], 0.0, [3.0; 3]));
+    ops.extend([
+        RenderDiff::DefineMaterial {
+            material: material("material/ground", [0.6, 0.6, 0.6, 1.0], None),
+        },
+        static_mesh(
+            "mesh/ground",
+            box_mesh([-30.0, -1.0, -30.0], [30.0, 0.0, 30.0], |_| 0),
+            "material/ground",
+        ),
+        instance(3, None, "mesh/ground", Transform::IDENTITY),
+        RenderDiff::SetIndirectLight {
+            indirect_light: Some(IndirectLightDescriptor {
+                center: [0.0, 2.0, 0.0],
+                extent: [24.0, 4.0, 24.0],
+                spacing: 2.0,
+                bounces: 1,
+                ambient: IndirectAmbient::Sky,
+            }),
+        },
+    ]);
     harness.apply(ops);
-    harness.render(&camera([0.0, 0.0, 2.5], 0.0, 0.0)).1
+    let view = camera([0.0, 8.0, 7.0], 0.0, -89.0);
+    harness.render(&view);
+    harness
+        .renderer
+        .bake_indirect_light_now()
+        .expect("a volume is requested");
+    harness.render(&view).1
+}
+
+/// A GLB whose emissive texture lights half of it lends the indirect light
+/// half of its emission: the ground before it is lit as by the same plane
+/// glowing half as brightly with no texture.
+#[test]
+fn an_emissive_texture_lends_the_indirect_light_its_share_of_the_emission() {
+    let plane = |factor: f32, mapped: bool| {
+        let mut material = json!({
+            "pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 0.0, 1.0]},
+            "emissiveFactor": [factor, factor, factor],
+        });
+        if mapped {
+            material["emissiveTexture"] = json!({"index": 0});
+        }
+        plane_glb(material, &[pair(WHITE, BLACK)])
+    };
+    let most = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+    let mapped = ground_before(plane(1.0, true));
+    let half = ground_before(plane(0.5, false));
+    let whole = ground_before(plane(1.0, false));
+    assert!(most(&mapped, &half) < Some(3), "{:?}", most(&mapped, &half));
+    assert!(
+        most(&mapped, &whole) > Some(10),
+        "{:?}",
+        most(&mapped, &whole)
+    );
 }
 
 fn pixel(frame: &[u8], x: usize) -> [u8; 3] {

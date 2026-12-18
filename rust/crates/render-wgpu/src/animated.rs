@@ -411,6 +411,10 @@ impl Renderer {
         let textures: Vec<String> = (0..model.textures.len())
             .map(|index| format!("{label}#texture/{index}"))
             .collect();
+        // The indirect light's bake reads an emission map by its mean.
+        let emissive: std::collections::HashSet<usize> = (model.materials.iter())
+            .filter_map(|material| material.emissive_texture.map(|slot| slot.texture))
+            .collect();
         for (index, (id, texture)) in textures.iter().zip(&model.textures).enumerate() {
             let white = || {
                 crate::apply::upload_rgba_texture(
@@ -419,6 +423,7 @@ impl Renderer {
             };
             // An image the device cannot hold draws white, as one that did
             // not decode does.
+            let mut drawn = texture.image.as_ref();
             let uploaded = match &texture.image {
                 Some(image) => crate::apply::upload_rgba_texture(
                     &self.gpu,
@@ -433,12 +438,20 @@ impl Renderer {
                 )
                 .or_else(|error| {
                     repairs.push(format!("{label}: texture {index} drawn white: {error}"));
+                    drawn = None;
                     white()
                 }),
                 None => white(),
             };
             let Ok(uploaded) = uploaded else {
                 continue;
+            };
+            match drawn.filter(|_| emissive.contains(&index)) {
+                Some(image) => self.tables.texture_thumbs.insert(
+                    id.clone(),
+                    crate::probes::Thumb::of(&image.rgba, image.width, image.height, true),
+                ),
+                None => self.tables.texture_thumbs.remove(id),
             };
             self.tables.textures.insert(id.clone(), uploaded);
         }
@@ -836,6 +849,7 @@ impl Renderer {
                 .collect();
             for id in row.textures.into_iter().chain(row.linear_textures) {
                 self.tables.textures.remove(&id);
+                self.tables.texture_thumbs.remove(&id);
             }
             self.rebuild_users(&released);
         }

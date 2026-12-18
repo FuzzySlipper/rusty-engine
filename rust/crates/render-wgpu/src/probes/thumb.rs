@@ -118,10 +118,15 @@ pub(crate) fn material_mean(
 ) -> MaterialMean {
     MaterialMean {
         albedo: albedo_mean(descriptor, thumbs),
-        emission: emissive
-            .and_then(|id| thumbs.get(id))
-            .map_or([1.0; 3], Thumb::mean_all),
+        emission: emission_mean(emissive, thumbs),
     }
+}
+
+/// The mean colour of the emission map `emissive`, or white without one.
+pub(crate) fn emission_mean(emissive: Option<&str>, thumbs: &HashMap<String, Thumb>) -> [f32; 3] {
+    emissive
+        .and_then(|id| thumbs.get(id))
+        .map_or([1.0; 3], Thumb::mean_all)
 }
 
 fn albedo_mean(

@@ -92,9 +92,10 @@ pub(crate) struct MaterialRow {
     /// The texture-space length its triplanar sampling repeats by exactly,
     /// which its parts' texture origins wrap by (`texture_period`).
     pub texture_period: Option<f64>,
-    /// A product material's albedo and emission factors for the indirect
-    /// light (`probes::material_mean`), of the definition this row draws;
-    /// white for one the renderer makes.
+    /// A material's albedo and emission factors for the indirect light
+    /// (`probes::material_mean`), of the definition this row draws: a
+    /// product material's, or for one the renderer makes (a GLB's) white
+    /// albedo and its emission map's mean.
     pub mean: Option<crate::probes::MaterialMean>,
 }
 

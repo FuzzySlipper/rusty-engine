@@ -60,7 +60,7 @@ use bake::{
     bake_bricks, cells_in, fill, luminance_of, ms, pack_region, Block, BrickBaked, Field, Settled,
     PLACEHOLDER, RINGS, UNFILLED,
 };
-pub(crate) use thumb::{material_mean, MaterialMean, Thumb};
+pub(crate) use thumb::{emission_mean, material_mean, MaterialMean, Thumb};
 use trace::{MeshTree, MeshTrees, Placed, Scene, Sky};
 
 /// Rays per probe: L1 is low-frequency, so few are enough.
