@@ -628,7 +628,14 @@ host are not in the browser build:
   product reads a refusal (deferred navigation, static collision and mesh
   partitions, water fields), or goes without (acoustic routes, the air
   graph). Of those paths only the heightfield's has been run here; the rest
-  are read from the source.
+  are read from the source. The SDK's own pool work, a product's heightfield
+  and vegetation samplers and its preparation jobs (`EngineWorker`), runs on
+  the page's worker between its frames, one job at a time.
+
+The fixture compiles its C# ahead of time (`RunAOTCompilation`, which needs
+`PublishTrimmed`), so a page publishes in about two minutes. Interpreted, a
+product's samplers held the worker for most of a streamed level, and its
+frames and the GPU's answers to them waited behind them.
 
 Mono's interpreter calls a native function pointer through a thunk its build
 makes per signature, and it finds signatures only in P/Invoke declarations.
@@ -636,6 +643,5 @@ The Engine table has a call shape no .NET runtime P/Invoke shares; the
 fixture's `Program.cs` declares it (`rusty_web_signature`). A product that
 reaches another uncovered shape aborts at that call until it is declared the
 same way.
-A product call that throws reaches the page as the runtime's fault in an AOT
-build, and in an interpreted one stops the module with a memory fault
-instead.
+A product call that throws reaches the page as the runtime's fault; an
+interpreted build stops the module with a memory fault instead.

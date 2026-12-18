@@ -11,7 +11,11 @@
     <Nullable>enable</Nullable>
     <WasmBuildNative>true</WasmBuildNative>
     <CompressionEnabled>false</CompressionEnabled>
-    <PublishTrimmed>false</PublishTrimmed>
+    <!-- The product's C# compiled ahead of time: interpreted, a product's
+         heightfield and vegetation samplers held the page's only thread for
+         most of a streamed level. Compiling needs trimming. -->
+    <RunAOTCompilation>true</RunAOTCompilation>
+    <PublishTrimmed>true</PublishTrimmed>
     <WasmEnableWebcil>false</WasmEnableWebcil>
     <!-- Rust converts floats to integers with the saturating instructions. -->
     <EmccExtraLDFlags>-mnontrapping-fptoint</EmccExtraLDFlags>
