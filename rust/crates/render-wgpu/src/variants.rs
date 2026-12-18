@@ -997,6 +997,79 @@ mod tests {
         }
     }
 
+    /// Under traced sun shadows, a sun published hidden under a group
+    /// before the level, its hiding already propagated, and shown in the
+    /// level's batch: naming reads the sun as the next frame will place it,
+    /// so the batch makes the traced target's variants and the level's first
+    /// frame traces the sun and makes no world pipeline.
+    #[test]
+    fn a_hidden_sun_shown_in_the_levels_batch_is_traced_in_its_first_frame() {
+        let (_turn, gpu) = crate::gpu::test_device::alone();
+        if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
+            eprintln!("this device traces no rays ({refusal:?}): nothing to name");
+            return;
+        }
+        let settings = RendererSettingsDescriptor {
+            shadows: true,
+            ray_traced_shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let world_pipelines = |renderer: &Renderer| {
+            renderer
+                .pipelines
+                .iter()
+                .map(|set| set.world.len())
+                .sum::<usize>()
+        };
+        let group = RenderHandle::new(99);
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+        renderer.name_world_targets();
+        let mut hidden = RenderNode::new(Geometry::Group);
+        hidden.visible = false;
+        let RenderDiff::CreateLight { handle, light, .. } = sun() else {
+            unreachable!("a light");
+        };
+        let before = RenderFrameDiff {
+            publication: None,
+            ops: vec![
+                RenderDiff::Create {
+                    handle: group,
+                    parent: None,
+                    node: hidden,
+                },
+                RenderDiff::CreateLight {
+                    handle,
+                    parent: Some(group),
+                    light,
+                },
+            ],
+        };
+        // Its hiding propagated before any naming reads it.
+        assert!(renderer.apply(&before, &NoResources).is_empty());
+        renderer.advance_undrawn();
+        assert!(!renderer.pipelines.iter().any(|set| set.target.ray_shadows));
+
+        renderer.set_preparation_batch(1);
+        let mut level = level();
+        level.ops.push(RenderDiff::Update {
+            handle: group,
+            transform: None,
+            material: None,
+            visible: Some(true),
+            metadata: None,
+        });
+        assert!(renderer.apply(&level, &NoResources).is_empty());
+        renderer.name_world_targets();
+        assert!(renderer.pipelines.iter().any(|set| set.target.ray_shadows));
+        assert!(renderer.settle_prepared().is_empty());
+        let made = world_pipelines(&renderer);
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        let drawn = renderer.render_offscreen(&camera(), &target);
+        assert!(drawn.instances > 0, "the level draws");
+        assert!(renderer.ray_sun_toward.is_some(), "traced at once");
+        assert_eq!(world_pipelines(&renderer), made, "no world pipeline made");
+    }
+
     /// An object that draws stays in the picture when a change brings it
     /// a variant not made yet: that one is made as the change is applied,
     /// where a new object waits for the workers (above).

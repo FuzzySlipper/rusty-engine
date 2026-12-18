@@ -1528,20 +1528,48 @@ impl Renderer {
     }
 
     /// Whether a directional light of the world layer casts: one whose
-    /// shadows rays trace, where they do (`upload_lights`).
+    /// shadows rays trace, where they do (`upload_lights`). Read from the
+    /// committed tree, as the next frame will propagate it: targets are
+    /// named before the frame does (`Renderer::name_world_targets`).
     pub(crate) fn world_sun_casts(&self) -> bool {
         self.tables.lights.iter().any(|handle| {
-            self.tables.nodes.get(handle).is_some_and(|node| {
-                matches!(
-                    &node.kind,
-                    NodeKind::Light(light @ LightDescriptor::Directional { .. })
-                        if node.world_visible
-                            && ViewLayer::of(node.world_layer) == ViewLayer::World
-                            && light_row(light, &node.world).is_some()
-                            && !shadows::light_layers(light, &node.world, 0).is_empty()
-                )
-            })
+            let Some(node) = self.tables.nodes.get(handle) else {
+                return false;
+            };
+            let NodeKind::Light(light @ LightDescriptor::Directional { .. }) = &node.kind else {
+                return false;
+            };
+            let Some((world, visible, layer)) = self.committed_placement(*handle) else {
+                return false;
+            };
+            visible
+                && ViewLayer::of(layer) == ViewLayer::World
+                && light_row(light, &world).is_some()
+                && !shadows::light_layers(light, &world, 0).is_empty()
         })
+    }
+
+    /// A node's world transform, visibility and layer as the next
+    /// `propagate_transforms` will make them (`update_subtree`), without
+    /// writing them.
+    fn committed_placement(&self, handle: RenderHandle) -> Option<(glam::Mat4, bool, RenderLayer)> {
+        let node = self.tables.nodes.get(&handle)?;
+        let parent = node.parent.and_then(|parent| {
+            self.committed_placement(parent)
+                .map(|placement| (parent, placement))
+        });
+        let Some((parent_handle, (parent_world, parent_visible, parent_layer))) = parent else {
+            return Some((node.local, node.visible, node.layer));
+        };
+        let joint = node
+            .parent_joint_node
+            .and_then(|joint| self.joint_pose_at(parent_handle, joint))
+            .unwrap_or(glam::Mat4::IDENTITY);
+        Some((
+            parent_world * joint * node.local,
+            parent_visible && node.visible,
+            parent_layer,
+        ))
     }
 
     /// The brightest enabled directional light of the world layer (by
