@@ -2,11 +2,15 @@
 # One round of the Rusty Tales canary on den-agents (Den #11918).
 #
 # Builds, tests and serves Rusty Tales' main on the newest published Engine
-# pair, as a product receives it (never --engine-source), and reports to the
-# crew seats. It never gates a release: pairs are already published when it
-# runs. A user systemd timer on den-agents runs it (docs/verification.md).
+# pair, as a product receives it (never --engine-source), and reports it. It
+# never gates a release: pairs are already published when it runs.
+# A user systemd timer on den-agents runs it (docs/verification.md).
 #
-#   scripts/tales-canary.sh [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to ADDRESS]...
+#   scripts/tales-canary.sh [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to DESTINATION]...
+#
+# A destination is a crew address, or den:PROJECT/TASK for a message on a Den
+# task. Reports go to Den #11918 until a script can send crew messages
+# (crew-services #11943); then the default becomes the two lead seats.
 #
 # A pair that already has a result is skipped. After a good build the tests and
 # the serve check both run. A failing step runs once more on Tales' own pin, so
@@ -30,10 +34,10 @@ while (($#)); do
         --tales) tales=$2; shift 2 ;;
         --state) state=$2; shift 2 ;;
         --to) recipients+=("$2"); shift 2 ;;
-        *) echo "usage: $0 [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to ADDRESS]..." >&2; exit 2 ;;
+        *) echo "usage: $0 [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to DESTINATION]..." >&2; exit 2 ;;
     esac
 done
-((${#recipients[@]})) || recipients=(rusty-engine.lead rusty-tales.lead)
+((${#recipients[@]})) || recipients=(den:rusty-engine/11918)
 state=$(realpath -m "$state")
 
 # One round at a time. Children get the lock's descriptor closed (9>&-):
@@ -177,13 +181,24 @@ echo "$signature" >"$out/signature"
 echo "$result" >"$out/result"
 echo "tales-canary: $pair $result (Tales ${commit:0:12}, pin $pin)"
 
-# Only an outcome that reached every seat counts as told.
+# Sends the report to one destination.
+deliver() {
+    case $1 in
+        den:*/*)
+            local where=${1#den:}
+            den-tool den send_message --project-id "${where%/*}" --task-id "${where##*/}" \
+                --sender rusty-tales-canary --content "$(cat "$2")" >/dev/null ;;
+        *) crew-claude send --to "$1" - <"$2" ;;
+    esac
+}
+
+# Only an outcome that reached every destination counts as told.
 if [[ $signature == "$(cat "$state/delivered" 2>/dev/null)" ]]; then
     echo "tales-canary: same outcome as the last report sent; recorded, not sent again"
 else
     delivered=true
     for address in "${recipients[@]}"; do
-        crew-claude send --to "$address" - <"$out/report.md" || { delivered=false; echo "tales-canary: could not send to $address" >&2; }
+        deliver "$address" "$out/report.md" || { delivered=false; echo "tales-canary: could not send to $address" >&2; }
     done
     $delivered && echo "$signature" >"$state/delivered"
 fi

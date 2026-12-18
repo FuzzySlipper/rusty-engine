@@ -69,8 +69,8 @@ tests, `rusty dev` playtests and performance rides stay on their own hosts.
 
 After a pair publishes, the user timer `rusty-tales-canary.timer` on den-agents
 runs `scripts/tales-canary.sh` every 30 minutes: it builds, tests and serves
-Rusty Tales' main on the newest published pair and reports to the
-`rusty-engine.lead` and `rusty-tales.lead` seats. It never blocks a release.
+Rusty Tales' main on the newest published pair and posts each report as a
+message on Den task rusty-engine #11918. It never blocks a release.
 Results and logs are in `~/.local/state/rusty-tales-canary/results/<pair>/`.
 
 ## GPU verification
