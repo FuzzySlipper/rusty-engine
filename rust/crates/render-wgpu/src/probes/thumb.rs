@@ -10,6 +10,9 @@ pub(crate) struct Thumb {
     height: u32,
     side: u32,
     rgb: Vec<[f32; 3]>,
+    /// Texels in each cell: a side that does not divide the texture's puts
+    /// more in some cells, so a mean over cells weighs each by its texels.
+    counts: Vec<u32>,
 }
 
 impl Thumb {
@@ -55,6 +58,7 @@ impl Thumb {
             height,
             side,
             rgb,
+            counts,
         }
     }
 
@@ -74,17 +78,18 @@ impl Thumb {
         )
         .max(y0);
         let mut sum = [0.0_f64; 3];
-        let mut count = 0_u32;
+        let mut count = 0_u64;
         for y in y0..=y1 {
             for x in x0..=x1 {
-                let rgb = self.rgb[(y * self.side + x) as usize];
-                for (sum, c) in sum.iter_mut().zip(rgb) {
-                    *sum += f64::from(c);
+                let at = (y * self.side + x) as usize;
+                let texels = self.counts[at];
+                for (sum, c) in sum.iter_mut().zip(self.rgb[at]) {
+                    *sum += f64::from(c) * f64::from(texels);
                 }
-                count += 1;
+                count += u64::from(texels);
             }
         }
-        sum.map(|s| (s / f64::from(count.max(1))) as f32)
+        sum.map(|s| (s / count.max(1) as f64) as f32)
     }
 
     pub fn mean_all(&self) -> [f32; 3] {
@@ -173,5 +178,20 @@ mod tests {
         assert_eq!(thumb.mean([32, 32], [32, 32]), [0.0, 0.0, 0.0]);
         let all = thumb.mean_all();
         assert!((all[0] - 0.5).abs() < 1e-5 && (all[1] - 0.5).abs() < 1e-5);
+    }
+
+    /// A side the texture's does not divide leaves cells of one and of two
+    /// texel rows: the mean is the texels', not the cells'.
+    #[test]
+    fn a_thumbnail_means_its_texels_whatever_its_cells_hold() {
+        // 63x63, black but for its last row, which lands alone in a cell row.
+        let mut rgba = vec![0_u8; 63 * 63 * 4];
+        for x in 0..63 {
+            let at = (62 * 63 + x) * 4;
+            rgba[at..at + 3].copy_from_slice(&[255; 3]);
+        }
+        let thumb = Thumb::of(&rgba, 63, 63, true);
+        let all = thumb.mean_all();
+        assert!((all[0] - 1.0 / 63.0).abs() < 1e-6, "{all:?}");
     }
 }
