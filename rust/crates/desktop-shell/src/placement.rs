@@ -216,34 +216,36 @@ fn on_a_monitor(position: PhysicalPosition<i32>, event_loop: &ActiveEventLoop) -
 /// asked of the window.
 #[derive(Debug, Default)]
 pub(crate) struct ModeFollow {
-    /// The mode the request last took from the window; `None` before the
+    /// The mode the window showed at the last frame; `None` before the
     /// first frame.
     adopted: Option<WindowMode>,
-    /// A requested mode the window was asked to show and has not yet.
-    applying: Option<WindowMode>,
+    /// The mode the window was last asked to show, until it shows it. The
+    /// platform may apply it later than any frame (Wayland's configure), so
+    /// it stays asked even when the request moves back to the shown mode.
+    asked: Option<WindowMode>,
 }
 
 impl ModeFollow {
-    /// Whether the request takes `shown` before a frame draws. The window
-    /// arriving at the mode it was asked for is no new request: the request
-    /// may have moved on since (the player forgot a choice), and it stands.
+    /// Whether the request takes `shown` before a frame draws: only a mode
+    /// the window came to by itself. Its arriving at the mode it was asked
+    /// for is no new request: the request may have moved on since (the
+    /// player forgot a choice), and it stands.
     pub(crate) fn adopts(&self, shown: WindowMode) -> bool {
-        self.adopted != Some(shown) && self.applying != Some(shown)
+        self.adopted != Some(shown) && self.asked != Some(shown)
     }
 
     /// After a frame drew with the window showing `shown` and the renderer
     /// requesting `requested`, the mode to ask the window for, if any.
     pub(crate) fn drawn(&mut self, shown: WindowMode, requested: WindowMode) -> Option<WindowMode> {
-        self.adopted = Some(shown);
-        if requested == shown {
-            self.applying = None;
-            None
-        } else if self.applying != Some(requested) {
-            self.applying = Some(requested);
-            Some(requested)
-        } else {
-            None
+        if self.adopted != Some(shown) && self.asked == Some(shown) {
+            self.asked = None;
         }
+        self.adopted = Some(shown);
+        if requested == shown || self.asked == Some(requested) {
+            return None;
+        }
+        self.asked = Some(requested);
+        Some(requested)
     }
 }
 
@@ -309,13 +311,24 @@ mod tests {
         assert_eq!(frame(&mut follow, Windowed, &mut request), None);
         request = Fullscreen;
         assert_eq!(frame(&mut follow, Windowed, &mut request), Some(Fullscreen));
-        // The player forgets the choice before the window gets there.
+        // The player forgets the choice before the window gets there, and
+        // frames draw while the platform has yet to apply it.
         request = Windowed;
+        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
+        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
         // The window reaches fullscreen: it was asked to, so the request
         // keeps windowed and the window is asked back.
         assert_eq!(frame(&mut follow, Fullscreen, &mut request), Some(Windowed));
         assert_eq!(request, Windowed);
         assert_eq!(frame(&mut follow, Fullscreen, &mut request), None);
+        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
+        assert_eq!(request, Windowed);
+        // Forgetting a choice with no frame between it and the window
+        // arriving settles the same way.
+        request = Fullscreen;
+        assert_eq!(frame(&mut follow, Windowed, &mut request), Some(Fullscreen));
+        request = Windowed;
+        assert_eq!(frame(&mut follow, Fullscreen, &mut request), Some(Windowed));
         assert_eq!(frame(&mut follow, Windowed, &mut request), None);
         assert_eq!(request, Windowed);
         // The window manager maximizing it is the window's own move, and
