@@ -22,7 +22,7 @@ use csharp_product_core::manifest::{
 };
 use csharp_product_core::{
     product_from_bind, CsharpProductContent, CsharpProductRuntime, LoadedProductApi,
-    LoadedProductHost, NativeProductBindV1,
+    LoadedProductHost, NativeProductBindV1, ProductSource,
 };
 use product_host::{
     advance_realtime_with_input_and_publish, deliver_input_and_publish,
@@ -103,8 +103,11 @@ pub struct WebHost {
 /// A staged Product as its manifest describes it, before it is created:
 /// the manifest as `csharp_product_core::manifest` reads it for every host.
 pub struct StagedProduct {
-    /// The content root's directory.
-    content: PathBuf,
+    /// The staged Product: a directory, or the container a page's
+    /// `product.rpak` is (`rusty build --web`).
+    source: ProductSource,
+    /// The content root within `source`.
+    content: String,
     runtime: ProductRuntimeSettings,
     renderer: ProductRendererSettings,
     /// Where the product's saves are kept, when the page gave them a place.
@@ -116,14 +119,18 @@ pub struct StagedProduct {
 }
 
 impl StagedProduct {
-    /// Reads the manifest of the product staged at `root` (the directory
-    /// `product.json` is in).
+    /// Reads the manifest of the product staged at `root`: the directory
+    /// `product.json` is in, or a container holding it, as a desktop host
+    /// reads a release's `product.rpak`.
     pub fn read(root: &Path) -> Result<Self, String> {
-        let path = root.join(PRODUCT_MANIFEST_NAME);
-        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let source = ProductSource::open(root).map_err(|error| error.to_string())?;
+        let bytes = source
+            .read(PRODUCT_MANIFEST_NAME)
+            .map_err(|error| format!("{}: {error}", root.join(PRODUCT_MANIFEST_NAME).display()))?;
         let manifest = RuntimeManifest::parse(&bytes)?;
         Ok(Self {
-            content: root.join(&manifest.content.root),
+            content: manifest.content.root.clone(),
+            source,
             runtime: ProductRuntimeSettings::from_manifest(&manifest.lifecycle, &manifest.input)?,
             renderer: ProductRendererSettings::from_manifest(manifest.renderer)?,
             persistence_root: None,
@@ -210,8 +217,8 @@ impl WebHost {
         if let Some(directory) = &product.installed_content {
             config = config.with_installed_content(directory);
         }
-        let content =
-            CsharpProductContent::admit(&product.content).map_err(|error| error.to_string())?;
+        let content = CsharpProductContent::admit_from(&product.source, &product.content)
+            .map_err(|error| error.to_string())?;
         let runtime = CsharpProductRuntime::load_admitted_with(content, config, bind)
             .map_err(|error| error.to_string())?;
         let presentation = runtime.presentation();

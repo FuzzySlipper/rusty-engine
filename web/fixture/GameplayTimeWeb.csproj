@@ -18,7 +18,7 @@
     <PublishTrimmed>true</PublishTrimmed>
     <WasmEnableWebcil>false</WasmEnableWebcil>
     <!-- Rust converts floats to integers with the saturating instructions. -->
-    <EmccExtraLDFlags>-mnontrapping-fptoint</EmccExtraLDFlags>
+    <EmccExtraLDFlags>-mnontrapping-fptoint -Xlinker --features=bulk-memory,exception-handling,multivalue,mutable-globals,nontrapping-fptoint,reference-types,sign-ext,simd128 -Xlinker --no-check-features</EmccExtraLDFlags>
     <RustyEngineProductEntryType>CsharpGameplayTime.Product</RustyEngineProductEntryType>
     <RustyEngineRoot>$(MSBuildProjectDirectory)/../..</RustyEngineRoot>
     <RustyWebHostLibrary Condition="'$(RustyWebHostLibrary)' == ''">$(RustyEngineRoot)/web/target/wasm32-unknown-emscripten/release/librusty_web_host.a</RustyWebHostLibrary>

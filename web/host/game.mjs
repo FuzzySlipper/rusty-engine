@@ -18,11 +18,19 @@ const SAVES = '/saves';
 // container paths resolve there.
 const INSTALLED = '/installed';
 
+// Where the module's file system has the page's Product: the staged
+// Product packed in one container beside the page (`rusty build --web`), as
+// a desktop release has its product.rpak.
+const PRODUCT = '/product.rpak';
+
 // Both modules load, and the product module names its product, while the
-// page mounts the product's UI.
+// page mounts the product's UI. A rebuilt page's Product is taken: the
+// browser asks the site again rather than its cache.
 const loading = (async () => {
-    const runtime = await dotnet.create();
-    await runtime.runMain(runtime.getConfig().mainAssemblyName, []);
+    const [runtime, product] = await Promise.all([dotnet.create(), fetch(new URL('product.rpak', self.location.href), { cache: 'no-cache' })]);
+    if (!product.ok) throw new Error(`the page's product.rpak could not be fetched: ${product.status} ${product.statusText}`);
+    runtime.Module.FS.writeFile(PRODUCT, new Uint8Array(await product.arrayBuffer()), { canOwn: true });
+    await runtime.runMain(runtime.getConfig().mainAssemblyName, [PRODUCT]);
     const module = await import('./renderer/rusty_web_renderer.js');
     await module.default();
     return { host: driver(runtime), module, files: runtime.Module.FS };

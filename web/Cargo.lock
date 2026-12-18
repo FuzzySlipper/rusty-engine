@@ -4437,6 +4437,7 @@ version = "0.1.0"
 dependencies = [
  "csharp-engine-services",
  "csharp-product-core",
+ "product-container",
  "product-host",
  "render-audio",
  "render-host-contracts",

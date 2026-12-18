@@ -36,6 +36,9 @@ job needs a Wasm toolchain.
   browser host mounts the product's own UI over the world's canvas, on a
   transport to the game worker in place of the local host's HTTP routes, and
   plays the mix.
+- [`pack`](pack) is the browser project a product's sources compile in for
+  its page (`rusty build --web`, [below](#a-products-page)) and the module's
+  entry point.
 - [`vendor/kira`](vendor/kira/RUSTY_PATCH.md) is the mixer's library with
   streamed music built for Wasm.
 - [`vendor/wgpu`](vendor/wgpu/RUSTY_PATCH.md) is wgpu with a browser's
@@ -45,8 +48,8 @@ job needs a Wasm toolchain.
   browser module, with a worker that drives it, a page that runs it on the
   browser's clock, and a check that runs both in headless Chromium.
 
-This is experimental: there is no packaging, so a product cannot ship on it
-yet. Chromium is the only browser it is checked in.
+This is experimental. A product's page is built with `rusty build --web`
+([below](#a-products-page)); Chromium is the only browser it is checked in.
 
 ## What a page calls
 
@@ -240,21 +243,44 @@ What a browser changes:
 
 ## A product's page
 
-[`page`](page) shows a product's own UI over its world with no server: any
-static file host serves the folder. The page needs a secure context
-(`https`, or `localhost`), which WebGPU and service workers both require,
-and a host that serves `.mjs` as JavaScript and `.wasm` as
-`application/wasm`.
+`rusty build --web <page-dir>` writes a product's page from the product's
+repository: a folder any static file host serves, with no server behind it.
+The page needs a secure context (`https`, or `localhost`), which WebGPU and
+service workers both require, and a host that serves `.mjs` as JavaScript
+and `.wasm` as `application/wasm`. `--live-debug` makes it a playtest page
+([debug commands](#debug-commands), [content containers](#content-containers)).
+
+The command builds the product as `rusty build` does, then compiles the
+product's own sources again for the browser (`PublishRustyEngineWebModule`
+in the SDK package): the project the web pack carries
+([`pack/RustyEngine.Web.csproj`](pack/RustyEngine.Web.csproj)) imports the
+product project's sources, references and analyzers as its build resolved
+them, so the product's bind export and debug catalog are generated into the
+browser module too, and links the browser driver with Mono AOT. Nothing is
+added to the product's repository but `obj/Rusty.Engine/Web`. The machine
+needs the .NET workload `wasm-tools` and nothing else: the driver's objects
+name newer Wasm features than the workload's Binaryen knows, and the link
+names the features the module uses instead, so the workload's own
+`wasm-opt` optimizes it.
 
 | In the folder | From |
 | --- | --- |
-| `index.html`, `main.mjs`, `transport.mjs`, `files.sw.js`, `speaker.mjs`, `speaker.worklet.mjs` | [`page`](page) |
-| `game.mjs`, `driver.mjs`, `saves.mjs` | [`host`](host) |
-| `sound.mjs`, `sound/` | [`sound`](sound), `sound/pkg` (the sound module) |
-| `renderer/` | all of `renderer/pkg`: the renderer module and its `snippets/` folder, which holds the script of the indirect light's worker |
-| `_framework/` | the product module's `dotnet publish` |
-| `engine/product-browser-host.js`, `engine/video-options/index.js` | `render/artifacts`, as in a runtime pack |
-| `product-bootstrap.json`, `product-ui/` | what the desktop host serves a page from the staged Product: its bootstrap, and its `ui` folder |
+| `index.html`, `main.mjs`, `transport.mjs`, `files.sw.js`, `speaker.mjs`, `speaker.worklet.mjs` | [`page`](page), in the web pack |
+| `game.mjs`, `driver.mjs`, `saves.mjs` | [`host`](host), in the web pack |
+| `sound.mjs`, `sound/` | [`sound`](sound) and the sound module, in the web pack |
+| `renderer/` | the renderer module and its `snippets/` folder, which holds the script of the indirect light's worker, in the web pack |
+| `_framework/` | the product's browser module |
+| `engine/product-browser-host.js`, `engine/video-options/` | the pair's runtime pack (`share/browser/engine`) |
+| `product.rpak` | the staged Product (its manifest, UI and content) in one container, as a release's `product.rpak`; the game worker puts it in the module's file system before the product is named |
+| `product-ui/` | the staged Product's `ui` folder, which the page mounts |
+| `product-bootstrap.json` | the staged manifest as the page reads it, `liveDebug` with `--live-debug`, and what the page was built from: `engine.pair` and `product.commit` (`-dirty` with uncommitted changes), which the page logs when it starts |
+
+The web pack (`rusty-engine-web-pack-<version>.tar.xz`, one for every
+platform) is published beside the pair, and `rusty` fetches it on the first
+`--web` into the pair's `web-pack/`
+([`scripts/build-web-pack-archive.sh`](../scripts/build-web-pack-archive.sh)
+builds it). Rebuilding a page replaces what the command writes and keeps
+anything else in the folder.
 
 `main.mjs` is the runtime pack's page shell with one difference: the
 browser host (`mountProductBrowserHost`) is given `transport.mjs`'s adapter
@@ -504,16 +530,17 @@ eight storage buffers a shader stage.
 | --- | --- |
 | Rust | stable, with `rustup target add wasm32-unknown-emscripten` |
 | .NET SDK | 10.0, with `dotnet workload install wasm-tools` (Emscripten 3.1.56) |
-| Binaryen | 132 or newer, for a Release link |
 | Chromium and Node | for `fixture/run.mjs` and `renderer/run.mjs`; Playwright comes from `render/` |
 | wasm-bindgen | the CLI at the version `web/Cargo.lock` names (0.2.129), for the renderer and the sound module; with `rustup target add wasm32-unknown-unknown` |
 
-The workload's own Binaryen (117) does not know the Wasm features stable Rust
-declares, so a Release link's `wasm-opt` step fails with it. Give the build a
-tool directory whose `bin/` holds the workload's LLVM tools and a newer
-Binaryen's `wasm-*` tools, as `-p:EmscriptenSdkToolsPath=<dir>/`. A link at
-`-p:EmccLinkOptimizationFlag=-O1` skips that step and needs no second
-Binaryen.
+Stable Rust's objects name Wasm features (`bulk-memory-opt`,
+`call-indirect-overlong`) newer than the workload's own Binaryen (117), which
+then refuses the link's `wasm-opt` step. The fixture and a product's page link
+with the features the module uses named instead (`-Xlinker --features=...
+-Xlinker --no-check-features` in `EmccExtraLDFlags`, as
+[`pack/RustyEngine.Web.csproj`](pack/RustyEngine.Web.csproj) has them):
+`bulk-memory` and `reference-types` cover the newer two, and the workload's
+`wasm-opt` optimizes the module.
 
 ## Build and check
 
@@ -534,7 +561,7 @@ serve the browser unchanged.
 
 ```sh
 cd web/fixture
-dotnet publish -c Release -p:EmscriptenSdkToolsPath=<tools>/
+dotnet publish -c Release
 node run.mjs --chromium <chromium executable>
 ```
 

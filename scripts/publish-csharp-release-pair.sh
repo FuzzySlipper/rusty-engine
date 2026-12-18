@@ -121,6 +121,10 @@ for ((index = 0; index < ${#optional[@]}; index += 2)); do
     case "$(basename -- "$file")" in
         *"-$version-linux-x64."*) path='[$name]' ;;
         *"-$version-win-x64."*) path='["targets", "win-x64", $name]' ;;
+        # One archive for every platform, such as the web pack. It sits at
+        # pair-release.json's top level beside the linux-x64 assets, so its
+        # name must not be one of theirs.
+        *"-$version."*) path='[$name]' ;;
         *) echo "$(basename -- "$file") is not this pair's ($version)" >&2; exit 1 ;;
     esac
     assets+=("$file" "$file.sha256")

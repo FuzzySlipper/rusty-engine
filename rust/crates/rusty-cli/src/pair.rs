@@ -503,6 +503,12 @@ impl InstalledPair {
         self.root.join("desktop-pack")
     }
 
+    /// What the Engine builds for a browser page, installed beside the pair
+    /// on a product's first `rusty build --web` ([`install_web_pack`]).
+    pub fn web_pack(&self) -> PathBuf {
+        self.root.join("web-pack")
+    }
+
     /// Whether the pair's source is newer than this `rusty`'s, so the pair
     /// may document options this command lacks. Unknown when either was built
     /// without a source time (a contributor's `cargo build`, or an older pair).
@@ -565,6 +571,11 @@ fn release_asset_url(version: &str, asset: &str) -> String {
 
 fn desktop_archive_name(version: &str) -> String {
     format!("rusty-engine-desktop-pack-{version}-{TARGET}.tar.xz")
+}
+
+/// One web pack serves every platform.
+fn web_archive_name(version: &str) -> String {
+    format!("rusty-engine-web-pack-{version}.tar.xz")
 }
 
 fn chromium_archive_name(version: &str) -> String {
@@ -708,6 +719,48 @@ fn install_desktop_pack_from(
     }
     Ok((pack, true))
 }
+
+/// Installs the pair's web pack for `rusty build --web`, or reports the one
+/// already installed. It is published beside the pair.
+pub fn install_web_pack(pair: &InstalledPair) -> Result<(PathBuf, bool), String> {
+    install_web_pack_from(pair, &releases_base())
+}
+
+fn install_web_pack_from(pair: &InstalledPair, releases: &str) -> Result<(PathBuf, bool), String> {
+    let pack = pair.web_pack();
+    if pack.join(WEB_PACK_MANIFEST).is_file() {
+        return Ok((pack, false));
+    }
+    let name = web_archive_name(&pair.version);
+    let url = format!("{releases}/download/csharp-sdk-v{}/{name}", pair.version);
+    let download = IncomingDirectory::create(&pair.root, "web-download")?;
+    eprintln!(
+        "rusty: downloading the web pack for Engine pair {}",
+        pair.version
+    );
+    let archive = download_archive(&url, &name, &download.path)?.ok_or_else(|| {
+        format!(
+            "RUSTY_WEB_NOT_PUBLISHED: pair {} has no web pack at {url}. Pairs published before the web pack have none; move to a newer pair with `rusty update`.",
+            pair.version
+        )
+    })?;
+    let incoming = IncomingDirectory::create(&pair.root, "web-extract")?;
+    extract_xz(&archive, &incoming.path).map_err(|error| format!("RUSTY_WEB_ARCHIVE: {error}"))?;
+    let extracted = incoming.path.join(name.trim_end_matches(".tar.xz"));
+    if let Err(error) = fs::rename(&extracted, &pack) {
+        // Another install of the same pack finished first.
+        if !pack.join(WEB_PACK_MANIFEST).is_file() {
+            return Err(format!(
+                "RUSTY_CACHE: could not move the web pack into `{}`: {error}",
+                pack.display()
+            ));
+        }
+    }
+    Ok((pack, true))
+}
+
+/// What an installed web pack has at its root (`scripts/build-web-pack-archive.sh`).
+pub const WEB_PACK_MANIFEST: &str = "web-pack.json";
 
 /// Installs one exact published pair, or reports the one already installed.
 pub fn install_version(version: &str) -> Result<(InstalledPair, bool), String> {
@@ -1427,6 +1480,46 @@ mod tests {
         assert!(pack.join("runtime-manifest.json").is_file());
         // The next run uses it without downloading.
         assert!(!install_chromium_from(&pair, &releases).unwrap());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn the_web_pack_installs_beside_its_pair_once() {
+        let version = "0.1.0-dev.abc123def456";
+        let base = env::temp_dir().join(format!("rusty-web-pack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let pair = InstalledPair {
+            version: version.to_owned(),
+            root: base.join("cache/pairs").join(version),
+        };
+        fs::create_dir_all(&pair.root).unwrap();
+        let releases = format!("file://{}", base.join("releases").display());
+        let name = web_archive_name(version);
+        let stem = name.trim_end_matches(".tar.xz");
+        let staged = base.join("stage").join(stem);
+        fs::create_dir_all(staged.join("lib")).unwrap();
+        fs::write(staged.join(WEB_PACK_MANIFEST), b"{}").unwrap();
+        let release = base.join(format!("releases/download/csharp-sdk-v{version}"));
+        fs::create_dir_all(&release).unwrap();
+        assert!(Command::new("tar")
+            .arg("-cJf")
+            .arg(release.join(&name))
+            .arg("-C")
+            .arg(base.join("stage"))
+            .arg(stem)
+            .status()
+            .unwrap()
+            .success());
+        write_checksum(&release.join(&name));
+        let (pack, fetched) = install_web_pack_from(&pair, &releases).unwrap();
+        assert!(fetched);
+        assert_eq!(pack, pair.web_pack());
+        assert!(pack.join("lib").is_dir());
+        // The next page uses it without downloading.
+        assert_eq!(
+            install_web_pack_from(&pair, &releases).unwrap(),
+            (pack, false)
+        );
         fs::remove_dir_all(base).unwrap();
     }
 

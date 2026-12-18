@@ -24,3 +24,5 @@ serde_json = "1"
 [dev-dependencies]
 render-audio = { path = "../../rust/crates/render-audio", default-features = false }
 rusty-web-sound = { path = "../sound" }
+# A page's Product packed in one container (tests/lifecycle.rs).
+product-container = { path = "../../rust/crates/product-container" }

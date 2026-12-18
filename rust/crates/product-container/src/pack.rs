@@ -49,27 +49,15 @@ pub struct PackReport {
     pub loose_files: Vec<String>,
 }
 
-/// Packs a staged loose Product into `<release>/product.rpak`: the manifest,
-/// the UI root and the content root, with bundle membership from the staged
-/// bundle inventory. Every other staged file (CoreCLR assemblies, the
-/// NativeAOT module) is copied loose beside it, replacing the release's
-/// previous copy of each top-level directory. With `compress`, files that zstd
-/// shrinks enough are stored compressed (see [`write`]).
-pub fn pack_product(staged: &Path, release: &Path, compress: bool) -> Result<PackReport, Error> {
-    let source = ProductSource::open(staged)?;
-    let ProductSource::Directory(staged) = &source else {
-        return Err(Error::NotRegular(staged.display().to_string()));
-    };
-    // Packing removes and rewrites parts of the release directory, so it must
-    // not be the staged Product, lie inside it, or contain it: that would
-    // delete the inputs or pack the previous release into the next.
-    let resolved = resolve(release)?;
-    if resolved.starts_with(staged) || staged.starts_with(&resolved) {
-        return Err(Error::Overlap {
-            staged: staged.clone(),
-            release: resolved,
-        });
-    }
+/// What packing a staged Product writes: the container's entries and
+/// bundles, and the files left loose beside it.
+struct Plan<'a> {
+    entries: Vec<NewEntry<'a>>,
+    bundles: Vec<Bundle>,
+    loose: Vec<String>,
+}
+
+fn plan<'a>(source: &ProductSource, staged: &Path) -> Result<Plan<'a>, Error> {
     let manifest: Manifest =
         serde_json::from_slice(&source.read(MANIFEST)?).map_err(|error| Error::Corrupt {
             path: staged.join(MANIFEST),
@@ -102,7 +90,7 @@ pub fn pack_product(staged: &Path, release: &Path, compress: bool) -> Result<Pac
     let content_index = join(&content, CONTENT_INDEX);
     packed.remove(&index);
     packed.remove(&content_index);
-    let entries = packed
+    let entries: Vec<NewEntry<'a>> = packed
         .iter()
         .map(|path| NewEntry {
             path: path.clone(),
@@ -119,6 +107,55 @@ pub fn pack_product(staged: &Path, release: &Path, compress: bool) -> Result<Pac
         .filter(|path| !packed.contains(path) && *path != index && *path != content_index)
         .collect();
 
+    Ok(Plan {
+        entries,
+        bundles,
+        loose,
+    })
+}
+
+/// Packs a staged loose Product into the one container `out`, as
+/// [`pack_product`] does, without the files a release keeps loose beside it
+/// (a browser page has no use for them).
+pub fn pack_product_container(
+    staged: &Path,
+    out: &Path,
+    compress: bool,
+) -> Result<WriteReport, Error> {
+    let source = ProductSource::open(staged)?;
+    let ProductSource::Directory(staged) = &source else {
+        return Err(Error::NotRegular(staged.display().to_string()));
+    };
+    let plan = plan(&source, staged)?;
+    write(out, plan.entries, plan.bundles, compress)
+}
+
+/// Packs a staged loose Product into `<release>/product.rpak`: the manifest,
+/// the UI root and the content root, with bundle membership from the staged
+/// bundle inventory. Every other staged file (CoreCLR assemblies, the
+/// NativeAOT module) is copied loose beside it, replacing the release's
+/// previous copy of each top-level directory. With `compress`, files that zstd
+/// shrinks enough are stored compressed (see [`write`]).
+pub fn pack_product(staged: &Path, release: &Path, compress: bool) -> Result<PackReport, Error> {
+    let source = ProductSource::open(staged)?;
+    let ProductSource::Directory(staged) = &source else {
+        return Err(Error::NotRegular(staged.display().to_string()));
+    };
+    // Packing removes and rewrites parts of the release directory, so it must
+    // not be the staged Product, lie inside it, or contain it: that would
+    // delete the inputs or pack the previous release into the next.
+    let resolved = resolve(release)?;
+    if resolved.starts_with(staged) || staged.starts_with(&resolved) {
+        return Err(Error::Overlap {
+            staged: staged.clone(),
+            release: resolved,
+        });
+    }
+    let Plan {
+        entries,
+        bundles,
+        loose,
+    } = plan(&source, staged)?;
     fs::create_dir_all(release).map_err(Error::io(release))?;
     let container = release.join(CONTAINER_NAME);
     let report = write(&container, entries, bundles, compress)?;
@@ -306,6 +343,31 @@ mod tests {
             Some("rules")
         );
         assert_eq!(container.entry("content/loose.txt").unwrap().bundle, None);
+    }
+
+    #[test]
+    fn packs_the_container_alone_for_a_page() {
+        let directory = tempfile::tempdir().unwrap();
+        let staged = directory.path().join("staged");
+        staged_fixture(&staged);
+
+        let page = directory.path().join("page");
+        fs::create_dir_all(&page).unwrap();
+        let report = pack_product_container(&staged, &page.join(CONTAINER_NAME), false).unwrap();
+        assert_eq!(report.entries, 4);
+        // Nothing is copied beside it.
+        assert_eq!(fs::read_dir(&page).unwrap().count(), 1);
+        let source = ProductSource::open(&page.join(CONTAINER_NAME)).unwrap();
+        assert_eq!(
+            source.files("").unwrap(),
+            [
+                "content/loose.txt",
+                "content/rules/a.json",
+                "product.json",
+                "ui/main.js"
+            ]
+        );
+        assert_eq!(source.container().unwrap().bundles().len(), 1);
     }
 
     #[test]

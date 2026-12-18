@@ -26,7 +26,9 @@ pub use bytes::{ContentBytes, WeakContentBytes};
 pub use container::{write, Body, Bundle, Container, Entry, NewEntry, WriteReport};
 pub use exclude::{Exclusion, EXCLUDE_FILE};
 pub use index::{ContentIndex, IndexedFile, CONTENT_INDEX};
-pub use pack::{pack_content, pack_product, unpack_content, PackReport, CONTAINER_NAME};
+pub use pack::{
+    pack_content, pack_product, pack_product_container, unpack_content, PackReport, CONTAINER_NAME,
+};
 pub use source::ProductSource;
 
 use sha2::{Digest, Sha256};

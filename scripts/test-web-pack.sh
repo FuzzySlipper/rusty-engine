@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The web pack as a product's machine gets it: the pair installed from its
+# archive, the web pack fetched from a release mirror by the first
+# `rusty build --web`, and the Gameplay Time fixture's browser page built
+# with them from a copy that has no Engine checkout.
+# Needs the .NET SDK with the wasm-tools workload, jq and git.
+#
+# usage: scripts/test-web-pack.sh <pair.tar.gz> <web-pack.tar.xz>
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd "$script_dir/.." && pwd)
+[[ $# -eq 2 ]] || { echo "usage: scripts/test-web-pack.sh <pair.tar.gz> <web-pack.tar.xz>" >&2; exit 2; }
+pair=$(realpath "$1")
+web=$(realpath "$2")
+version=$(basename "$pair" | sed -E 's/^rusty-engine-csharp-pair-(.*)-linux-x64\.tar\.gz$/\1/')
+if [[ "$(basename "$web")" != "rusty-engine-web-pack-$version.tar.xz" ]]; then
+    echo "RUSTY_ENGINE_WEB_PACK_TEST: $(basename "$web") is not pair $version's web pack" >&2
+    exit 1
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/rusty-engine-web-pack.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+release="$work/releases/download/csharp-sdk-v$version"
+mkdir -p "$release" "$work/cache/rusty-engine" "$work/dotnet-home"
+cp "$web" "$web.sha256" "$release/"
+export XDG_CACHE_HOME="$work/cache" DOTNET_CLI_HOME="$work/dotnet-home" NUGET_PACKAGES="$work/nuget"
+printf '{"releases": "file://%s/releases"}\n' "$work" > "$XDG_CACHE_HOME/rusty-engine/config.json"
+tar -xzf "$pair" -C "$work" --strip-components=3 "rusty-engine-csharp-pair-$version-linux-x64/runtime-pack/bin/rusty"
+"$work/rusty" install --archive "$pair"
+rusty="$XDG_CACHE_HOME/rusty-engine/pairs/$version/runtime-pack/bin/rusty"
+
+consumer="$work/consumer"
+cp -r "$repo_root/fixtures/csharp-gameplay-time" "$consumer"
+cat > "$consumer/Directory.Build.props" <<EOF
+<Project>
+  <PropertyGroup>
+    <RustyEnginePackageVersion>$version</RustyEnginePackageVersion>
+    <RustyEngineFixtureSdkVersion>$version</RustyEngineFixtureSdkVersion>
+    <RustyEngineProject>CsharpGameplayTime.csproj</RustyEngineProject>
+    <RestoreAdditionalProjectSources>$XDG_CACHE_HOME/rusty-engine/pairs/$version/sdk-feed</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+</Project>
+EOF
+printf 'bin/\nobj/\n' > "$consumer/.gitignore"
+git -C "$consumer" init -q
+git -C "$consumer" add -A
+git -C "$consumer" -c user.name=consumer -c user.email=consumer@localhost commit -qm consumer
+commit=$(git -C "$consumer" rev-parse HEAD)
+
+page="$work/page"
+mkdir -p "$page"
+printf 'kept\n' > "$page/robots.txt"
+(cd "$consumer" && "$rusty" build --web "$page" --live-debug)
+fail() {
+    echo "RUSTY_ENGINE_WEB_PACK_TEST: $*" >&2
+    exit 1
+}
+for file in index.html main.mjs game.mjs driver.mjs renderer/rusty_web_renderer.js sound/rusty_web_sound.js \
+    _framework/dotnet.js engine/product-browser-host.js product-ui/main.js product.rpak robots.txt; do
+    [[ -f "$page/$file" ]] || fail "the page has no $file"
+done
+jq -e --arg version "$version" --arg commit "$commit" \
+    '.engine.pair == $version and .product.commit == $commit and .product.id == "csharp-gameplay-time"
+        and .ui.entry == "product-ui/main.js" and .liveDebug == true' \
+    "$page/product-bootstrap.json" > /dev/null || fail "unexpected bootstrap $(cat "$page/product-bootstrap.json")"
+# A page rebuilt without --live-debug is no playtest page.
+(cd "$consumer" && "$rusty" build --web "$page")
+jq -e 'has("liveDebug") | not' "$page/product-bootstrap.json" > /dev/null || fail "a rebuilt page kept liveDebug"
+[[ -f "$page/robots.txt" ]] || fail "rebuilding removed a file the command does not write"
+echo "web pack checks passed: pair $version, $(du -sh "$page" | cut -f1) page"

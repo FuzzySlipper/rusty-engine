@@ -1,0 +1,219 @@
+//! `rusty build --web`: a folder of static files any web server serves as
+//! the product's browser page (web/README.md, "A product's page"). It holds
+//! the page and its game worker, the renderer and sound modules (the web
+//! pack's), the browser host (the runtime pack's), the product's browser
+//! module (the SDK's `PublishRustyEngineWebModule`), its UI, its staged
+//! Product packed in one `product.rpak`, and the bootstrap the page starts
+//! from.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use serde_json::{json, Map, Value};
+
+/// What the page folder is built from.
+pub struct Inputs<'a> {
+    pub staged: &'a Path,
+    /// The browser module's `dotnet publish` output.
+    pub module: &'a Path,
+    pub web_pack: &'a Path,
+    /// The runtime pack whose `share/browser/engine` has the browser host.
+    pub runtime_pack: &'a Path,
+    /// The Engine pair the page is built on.
+    pub pair: &'a str,
+    /// The product's repository, whose commit the page names.
+    pub project_directory: &'a Path,
+    /// A playtest page: debug commands and containers from its site.
+    pub live_debug: bool,
+}
+
+/// The browser host's own files the page takes from the runtime pack.
+const BROWSER_HOST: [&str; 2] = ["product-browser-host.js", "video-options"];
+/// What the page writes beside the web pack's files; each is replaced.
+const WRITTEN: [&str; 5] = [
+    "_framework",
+    "engine",
+    "product-ui",
+    "product.rpak",
+    "product-bootstrap.json",
+];
+
+pub fn assemble(inputs: &Inputs, page: &Path) -> Result<(), String> {
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(inputs.staged.join("product.json")).map_err(|error| io(inputs.staged, error))?,
+    )
+    .map_err(|error| {
+        format!("RUSTY_BUILD_WEB: the staged product.json is invalid JSON: {error}")
+    })?;
+    let pack_page = inputs.web_pack.join("page");
+    fs::create_dir_all(page).map_err(|error| io(page, error))?;
+    // A rebuilt page has nothing of the last one's: its module's files are
+    // named by their contents.
+    let mut owned: Vec<PathBuf> = WRITTEN.iter().map(|name| page.join(name)).collect();
+    for entry in fs::read_dir(&pack_page).map_err(|error| io(&pack_page, error))? {
+        owned.push(page.join(entry.map_err(|error| io(&pack_page, error))?.file_name()));
+    }
+    for path in owned {
+        if path.is_dir() {
+            fs::remove_dir_all(&path).map_err(|error| io(&path, error))?;
+        } else if path.exists() {
+            fs::remove_file(&path).map_err(|error| io(&path, error))?;
+        }
+    }
+    copy_tree(&pack_page, page)?;
+    copy_tree(
+        &inputs.module.join("wwwroot/_framework"),
+        &page.join("_framework"),
+    )?;
+    let browser = inputs.runtime_pack.join("share/browser/engine");
+    for name in BROWSER_HOST {
+        let from = browser.join(name);
+        if from.is_dir() {
+            copy_tree(&from, &page.join("engine").join(name))?;
+        } else {
+            fs::create_dir_all(page.join("engine")).map_err(|error| io(page, error))?;
+            copy_file(&from, &page.join("engine").join(name))?;
+        }
+    }
+    let ui_root = manifest["ui"]["root"].as_str().unwrap_or("ui");
+    copy_tree(&inputs.staged.join(ui_root), &page.join("product-ui"))?;
+    let report = product_container::pack_product_container(
+        inputs.staged,
+        &page.join(product_container::CONTAINER_NAME),
+        false,
+    )
+    .map_err(|error| format!("RUSTY_BUILD_WEB: {error}"))?;
+    let bootstrap = bootstrap(
+        &manifest,
+        inputs.pair,
+        commit(inputs.project_directory).as_deref(),
+        inputs.live_debug,
+    );
+    let path = page.join("product-bootstrap.json");
+    fs::write(
+        &path,
+        serde_json::to_vec_pretty(&bootstrap).expect("a JSON value serializes"),
+    )
+    .map_err(|error| io(&path, error))?;
+    println!(
+        "Wrote the browser page {}; its product.rpak holds {} files ({} bytes)",
+        page.display(),
+        report.entries,
+        report.bytes
+    );
+    Ok(())
+}
+
+/// What the page starts from (`product-bootstrap.json`): the product's
+/// manifest as the page reads it, whether it is a playtest page, and what
+/// it was built from.
+fn bootstrap(manifest: &Value, pair: &str, commit: Option<&str>, live_debug: bool) -> Value {
+    let mut product = manifest["product"].as_object().cloned().unwrap_or_default();
+    if let Some(commit) = commit {
+        product.insert("commit".to_owned(), json!(commit));
+    }
+    let mut renderer = Map::new();
+    renderer.insert("output".to_owned(), json!("window"));
+    if let Some(aspect) = manifest["renderer"].get("presentationAspect") {
+        renderer.insert("presentationAspect".to_owned(), aspect.clone());
+    }
+    let mut bootstrap = json!({
+        "product": product,
+        "engine": { "pair": pair },
+        "ui": { "entry": format!("product-ui/{}", manifest["ui"]["entry"].as_str().unwrap_or_default()) },
+        "input": { "cursorMode": manifest["input"]["cursorMode"] },
+        "renderer": renderer,
+    });
+    if let Some(projection) = manifest.get("uiProjection") {
+        bootstrap["uiProjection"] = projection.clone();
+    }
+    if live_debug {
+        bootstrap["liveDebug"] = json!(true);
+    }
+    bootstrap
+}
+
+/// The product repository's commit, `-dirty` with changes not committed;
+/// none outside a Git checkout.
+fn commit(directory: &Path) -> Option<String> {
+    let git = |arguments: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(directory)
+            .args(arguments)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let head = git(&["rev-parse", "HEAD"])?;
+    let dirty = !git(&["status", "--porcelain"])?.is_empty();
+    Some(if dirty { format!("{head}-dirty") } else { head })
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|error| io(to, error))?;
+    for entry in fs::read_dir(from).map_err(|error| io(from, error))? {
+        let entry = entry.map_err(|error| io(from, error))?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        if source.is_dir() {
+            copy_tree(&source, &target)?;
+        } else {
+            copy_file(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+    fs::copy(from, to).map(drop).map_err(|error| {
+        format!(
+            "RUSTY_BUILD_WEB: could not copy `{}` to `{}`: {error}",
+            from.display(),
+            to.display()
+        )
+    })
+}
+
+fn io(path: &Path, error: std::io::Error) -> String {
+    format!("RUSTY_BUILD_WEB: `{}`: {error}", path.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bootstrap_is_the_manifest_the_page_reads_and_what_built_it() {
+        let manifest = json!({
+            "product": { "id": "tales", "title": "Tales" },
+            "ui": { "root": "ui", "entry": "main.js" },
+            "input": { "cursorMode": "unlocked", "intents": [] },
+            "uiProjection": { "expectedStream": "tales" },
+            "renderer": { "output": "stream", "presentationAspect": { "min": 1.5 } },
+            "server": { "liveDebug": true },
+        });
+        assert_eq!(
+            bootstrap(&manifest, "0.1.0-dev.abc", Some("123-dirty"), false),
+            json!({
+                "product": { "id": "tales", "title": "Tales", "commit": "123-dirty" },
+                "engine": { "pair": "0.1.0-dev.abc" },
+                "ui": { "entry": "product-ui/main.js" },
+                "input": { "cursorMode": "unlocked" },
+                "uiProjection": { "expectedStream": "tales" },
+                "renderer": { "output": "window", "presentationAspect": { "min": 1.5 } },
+            })
+        );
+        // Live debug is the build's choice, not the staged manifest's.
+        assert_eq!(
+            bootstrap(&manifest, "v", None, true)["liveDebug"],
+            json!(true)
+        );
+        assert!(bootstrap(&manifest, "v", None, true)["product"]
+            .get("commit")
+            .is_none());
+    }
+}

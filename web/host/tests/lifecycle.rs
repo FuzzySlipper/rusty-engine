@@ -204,24 +204,48 @@ struct Page {
 
 impl Page {
     fn open(label: &str) -> Self {
+        Self::staged(label, false)
+    }
+
+    /// A page whose Product is staged loose, or `packed` in one container
+    /// as `rusty build --web` gives a page its `product.rpak`.
+    fn staged(label: &str, packed: bool) -> Self {
         let root =
             std::env::temp_dir().join(format!("rusty-web-host-{label}-{}", std::process::id()));
         std::fs::create_dir_all(root.join("content")).unwrap();
-        std::fs::write(root.join("content/.rusty-content.json"), br#"{"files":[]}"#).unwrap();
-        std::fs::write(
-            root.join("product.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "content": { "root": "content" },
-                "lifecycle": { "fixedStep": { "hz": 60, "maxCatchUpSteps": 4 } },
-                "input": {
-                    "cursorMode": "unlocked",
-                    "intents": [{ "id": INTENT, "value": format!("payload:{CONTRACT}") }],
-                },
-            }))
-            .unwrap(),
-        )
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "content": { "root": "content" },
+            "lifecycle": { "fixedStep": { "hz": 60, "maxCatchUpSteps": 4 } },
+            "input": {
+                "cursorMode": "unlocked",
+                "intents": [{ "id": INTENT, "value": format!("payload:{CONTRACT}") }],
+            },
+        }))
         .unwrap();
-        let staged = StagedProduct::read(&root).unwrap();
+        let staged = if packed {
+            let container = root.join("product.rpak");
+            let entry = |path: &str, bytes| product_container::NewEntry {
+                path: path.to_owned(),
+                bundle: None,
+                body: product_container::Body::Bytes(bytes),
+            };
+            product_container::write(
+                &container,
+                vec![
+                    entry("product.json", &manifest),
+                    entry("content/greeting.txt", b"hello"),
+                ],
+                Vec::new(),
+                false,
+            )
+            .unwrap();
+            container
+        } else {
+            std::fs::write(root.join("content/.rusty-content.json"), br#"{"files":[]}"#).unwrap();
+            std::fs::write(root.join("product.json"), &manifest).unwrap();
+            root.clone()
+        };
+        let staged = StagedProduct::read(&staged).unwrap();
         let mut host = WebHost::start_with(&staged, || Ok(fixture_api())).unwrap();
         host.connect().unwrap();
         UPDATES.store(0, Ordering::SeqCst);
@@ -373,6 +397,16 @@ fn a_paused_product_admits_no_step_takes_its_ui_and_owes_nothing_on_resume() {
     }
     assert_eq!((page.admitted, updates()), (6, 6));
     assert_eq!(PAUSED_INTENTS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_product_packed_in_one_container_runs_as_from_its_directory() {
+    let _one = ONE_PRODUCT.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut page = Page::staged("packed", true);
+    for _ in 0..4 {
+        assert!(page.frame(STEP_NS));
+    }
+    assert_eq!((page.admitted, updates()), (3, 3));
 }
 
 #[test]

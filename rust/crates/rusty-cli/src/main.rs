@@ -9,6 +9,7 @@ mod asset;
 mod pair;
 mod release;
 mod session;
+mod web;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -37,6 +38,8 @@ const STAGED_PRODUCT_PROPERTY: &str = "RustyEngineStagedProductDirectory";
 const RELEASE_TOOLS_TARGET: &str = "PublishRustyEngineProductTools";
 const RELEASE_TOOLS_PROPERTY: &str = "RustyEngineReleaseToolsDirectory";
 const LAUNCHER_NAME_PROPERTY: &str = "RustyEngineProductLauncherName";
+const WEB_TARGET: &str = "PublishRustyEngineWebModule";
+const WEB_PUBLISH_PROPERTY: &str = "RustyEngineWebPublishDirectory";
 const WATCH_PATHS_PROPERTY: &str = "RustyEngineWatchPaths";
 const UI_SOURCE_ROOT_PROPERTY: &str = "RustyEngineProductUiSourceRoot";
 const UI_ROOT_PROPERTY: &str = "RustyEngineProductUiRoot";
@@ -767,6 +770,10 @@ struct BuildOptions {
     runtime: Option<PathBuf>,
     /// Store files zstd shrinks enough compressed in the packed Product.
     compress: bool,
+    /// Folder for the product's browser page.
+    web: Option<PathBuf>,
+    /// A playtest page: debug commands and containers from its site.
+    live_debug: bool,
 }
 
 #[derive(Debug)]
@@ -1180,10 +1187,14 @@ fn parse_build(values: Vec<String>) -> Result<BuildOptions, String> {
     let mut release = None;
     let mut runtime = None;
     let mut compress = false;
+    let mut web = None;
+    let mut live_debug = false;
     while let Some(value) = values.next() {
         match value.as_str() {
             "--project" => project = Some(PathBuf::from(required_value(&mut values, "--project")?)),
             "--release" => release = Some(PathBuf::from(required_value(&mut values, "--release")?)),
+            "--web" => web = Some(PathBuf::from(required_value(&mut values, "--web")?)),
+            "--live-debug" => live_debug = true,
             "--runtime" => runtime = Some(PathBuf::from(required_value(&mut values, "--runtime")?)),
             "--engine-source" => {
                 engine_source = Some(PathBuf::from(required_value(
@@ -1202,6 +1213,15 @@ fn parse_build(values: Vec<String>) -> Result<BuildOptions, String> {
             "RUSTY_ARGUMENT: --pack and --release each write a release; choose one".to_owned(),
         );
     }
+    if web.is_some() && (aot || pack.is_some() || release.is_some() || engine_source.is_some()) {
+        return Err(
+            "RUSTY_ARGUMENT: --web builds a browser page from the pinned pair's web pack; it takes no --aot, --pack, --release or --engine-source"
+                .to_owned(),
+        );
+    }
+    if live_debug && web.is_none() {
+        return Err("RUSTY_ARGUMENT: --live-debug applies to --web".to_owned());
+    }
     if compress && pack.is_none() && release.is_none() {
         return Err("RUSTY_ARGUMENT: --compress applies to --pack or --release".to_owned());
     }
@@ -1219,6 +1239,8 @@ fn parse_build(values: Vec<String>) -> Result<BuildOptions, String> {
         release,
         runtime,
         compress,
+        web,
+        live_debug,
     })
 }
 
@@ -1534,6 +1556,7 @@ fn build_usage() -> String {
     "usage: rusty build [--project <product.csproj>] [--aot] [--pack <release-dir> [--compress]] [--engine-source <rusty-engine-source>]
        rusty build [--project <product.csproj>] [--aot] --release <release-dir> [--compress]
                    [--runtime <runtime-pack> | --engine-source <rusty-engine-source>]
+       rusty build [--project <product.csproj>] --web <page-dir> [--live-debug]
 
 Restores against the pinned SDK in the shared cache, builds, and stages the CoreCLR product bundle
 (the SDK target StageRustyEngineCoreClrProduct). --aot runs VerifyRustyEngineAot, which also
@@ -1565,6 +1588,16 @@ The host comes from the pinned pair's runtime pack, its desktop pack for window 
 --runtime. Rebuilding replaces those entries and keeps anything else, such as content containers a
 player installed beside product.rpak.
 
+--web writes the product's browser page instead: a folder of static files any web server serves,
+for a Chromium-family browser with WebGPU. The product's sources are compiled again for the browser
+(Mono AOT) with the pinned pair's web pack, which `rusty` fetches on the first --web; the machine
+needs the .NET workload `wasm-tools` (`dotnet workload install wasm-tools`). The folder holds the
+page, the product's module in _framework/, its UI in product-ui/, its staged Product in
+product.rpak and product-bootstrap.json, which names the pair and the product's commit. Rebuilding
+replaces those and keeps anything else. --live-debug makes it a playtest page, as `rusty dev
+--live-debug` is: the page's script may run debug commands and install content containers from
+its site (web/README.md in the Engine repository).
+
 Plain `dotnet build`, `dotnet test` and `dotnet run` resolve the same SDK: the product's
 Directory.Build.props declares the pinned pair's feed (`rusty status` checks it).
 
@@ -1573,7 +1606,8 @@ Examples:
   rusty build --project src/Game/Game.csproj --aot
   rusty build --project src/Game/Game.csproj --pack release
   rusty build --project src/Game/Game.csproj --pack release --compress
-  rusty build --release release --compress"
+  rusty build --release release --compress
+  rusty build --web page --live-debug"
         .to_owned()
 }
 
@@ -2277,7 +2311,19 @@ fn build(options: &BuildOptions) -> Result<ExitCode, String> {
             warn_shape(&pin, &project);
         }
     }
-    let stage = if options.aot {
+    // A browser page is built with the pinned pair's web pack.
+    let web_pair = match options.web {
+        Some(_) => {
+            let pin = require_pin(&product_start(Some(&project))?)?;
+            let pair = pair::installed(&pin.version)?.ok_or_else(|| not_installed(&pin))?;
+            let (pack, _) = pair::install_web_pack(&pair)?;
+            Some((pair, pack))
+        }
+        None => None,
+    };
+    let stage = if web_pair.is_some() {
+        WEB_TARGET
+    } else if options.aot {
         AOT_TARGET
     } else {
         STAGE_TARGET
@@ -2299,6 +2345,13 @@ fn build(options: &BuildOptions) -> Result<ExitCode, String> {
     ];
     arguments.extend(source_properties(options.engine_source.as_deref())?);
     arguments.extend(DevelopmentRoots::of(&project)?.msbuild_properties()?);
+    if let Some((_, pack)) = &web_pair {
+        arguments.push(format!(
+            "-p:RustyEngineWebPack={}",
+            pack.to_str()
+                .ok_or("RUSTY_CACHE: the web pack's path must be UTF-8")?
+        ));
+    }
     let result_file =
         env::temp_dir().join(format!("rusty-build-stage-{}.json", std::process::id()));
     let properties: &[&str] = if options.release.is_some() {
@@ -2309,6 +2362,8 @@ fn build(options: &BuildOptions) -> Result<ExitCode, String> {
             "NetCoreRoot",
             "BundledNETCoreAppPackageVersion",
         ]
+    } else if web_pair.is_some() {
+        &[STAGED_PRODUCT_PROPERTY, WEB_PUBLISH_PROPERTY]
     } else if options.pack.is_some() {
         &[STAGED_PRODUCT_PROPERTY]
     } else {
@@ -2354,6 +2409,34 @@ fn build(options: &BuildOptions) -> Result<ExitCode, String> {
                 report.container.display(),
                 report.loose_files.len()
             );
+        }
+        if let (Some(page), Some((pair, pack))) = (&options.web, &web_pair) {
+            let result: Value =
+                serde_json::from_str(&result.clone().expect("--web reads properties")?).map_err(
+                    |error| format!("RUSTY_BUILD_WEB: the property result is not JSON: {error}"),
+                )?;
+            let property = |name: &str| -> Result<PathBuf, String> {
+                result["Properties"][name]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from)
+                    .ok_or_else(|| {
+                        format!("RUSTY_BUILD_WEB: property {name} produced no value; the pinned SDK predates --web")
+                    })
+            };
+            web::assemble(
+                &web::Inputs {
+                    staged: &property(STAGED_PRODUCT_PROPERTY)?,
+                    module: &property(WEB_PUBLISH_PROPERTY)?,
+                    web_pack: pack,
+                    runtime_pack: &pair.runtime_pack(),
+                    pair: &pair.version,
+                    project_directory: project.parent().unwrap_or(Path::new(".")),
+                    live_debug: options.live_debug,
+                },
+                &absolute(page)?,
+            )?;
         }
         if let Some(release) = &options.release {
             let result: Value = serde_json::from_str(&result.expect("--release reads properties")?)
@@ -2544,6 +2627,12 @@ fn status(options: &StatusOptions) -> Result<ExitCode, String> {
                             "chromium       not installed (fetched on the first window-output run of a product whose window UI is chromium)"
                         );
                     }
+                    let web = pair.web_pack();
+                    if web.join(pair::WEB_PACK_MANIFEST).is_file() {
+                        println!("web pack       {}", web.display());
+                    } else {
+                        println!("web pack       not installed (fetched on the first build --web)");
+                    }
                     println!("sdk feed       {}", pair.sdk_feed().display());
                 }
                 None => {
@@ -2649,6 +2738,26 @@ fn status(options: &StatusOptions) -> Result<ExitCode, String> {
                     version.as_deref().unwrap_or("of unknown version")
                 ));
             }
+            // Only a browser page needs it, so its absence is no problem.
+            let workloads = Command::new(&path)
+                .args(["workload", "list"])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+            println!(
+                "wasm-tools     {}",
+                match workloads {
+                    Some(list)
+                        if list
+                            .lines()
+                            .any(|line| line.trim_start().starts_with("wasm-tools ")) =>
+                        "installed",
+                    Some(_) =>
+                        "not installed (build --web needs it: dotnet workload install wasm-tools)",
+                    None => "unknown (dotnet workload list failed)",
+                }
+            );
         }
     }
     match env::var_os("DOTNET_ROOT") {

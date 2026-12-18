@@ -12,6 +12,16 @@
     </Task>
   </UsingTask>
 
+  <!-- What the product's browser module compiles (PublishRustyEngineWebModule). -->
+  <UsingTask TaskName="RustyEngineWebInputsTask"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Code Type="Class" Language="cs"
+            Source="$(MSBuildThisFileDirectory)Tasks/RustyEngineWebInputsTask.cs" />
+    </Task>
+  </UsingTask>
+
   <!-- Each bundle root's .rusty-exclude names files staging leaves out. -->
   <UsingTask TaskName="RustyEngineContentExcludeTask"
              TaskFactory="RoslynCodeTaskFactory"
@@ -446,6 +456,46 @@
     <MakeDir Directories="$(RustyEngineReleaseToolsDirectory)" />
     <Exec Condition="'@(RustyEngineProductTool)' != ''"
           Command="dotnet publish &quot;%(RustyEngineProductTool.FullPath)&quot; --configuration Release --output &quot;$(RustyEngineReleaseToolsDirectory)/%(RustyEngineProductTool.Filename)&quot; -p:SelfContained=false -p:AppHostDotNetSearch=AppRelative &quot;-p:AppHostRelativeDotNet=$([System.IO.Path]::Combine('..', '..', 'dotnet'))&quot; &quot;-p:RustyEngineUseSourceDevelopment=$(RustyEngineUseSourceDevelopment)&quot; &quot;-p:RustyEngineSourceDevelopmentPath=$(RustyEngineSourceDevelopmentPath)&quot;" />
+  </Target>
+
+  <!-- A browser page's module (what `rusty build` writes for a page): the
+       product's sources compiled again, for browser-wasm with Mono AOT, into the project the
+       Engine's web pack ($(RustyEngineWebPack)) carries, which links the
+       browser driver. The product's own project and outputs are untouched;
+       the browser project and its output live under obj/Rusty.Engine/Web. -->
+  <PropertyGroup>
+    <RustyEngineWebDirectory>$([System.IO.Path]::GetFullPath('$(RustyEngineStagedProductDirectory)/../Web'))</RustyEngineWebDirectory>
+    <RustyEngineWebPublishDirectory>$(RustyEngineWebDirectory)/publish</RustyEngineWebPublishDirectory>
+  </PropertyGroup>
+  <Target Name="PublishRustyEngineWebModule"
+          DependsOnTargets="StageRustyEngineCoreClrProduct">
+    <Error Condition="'$(RustyEngineWebPack)' == ''"
+           Text="PublishRustyEngineWebModule needs RustyEngineWebPack, the web pack's directory; `rusty build --web` gives it." />
+    <ItemGroup>
+      <_RustyEngineWebReference Include="@(ReferencePath)" Condition="'%(ReferencePath.FrameworkReferenceName)' == ''" />
+      <_RustyEngineWebAnalyzer Include="@(Analyzer)" Condition="'%(Analyzer.FrameworkReferenceName)' == ''" />
+      <_RustyEngineWebResource Include="@(EmbeddedResource)" Condition="'%(EmbeddedResource.Extension)' != '.resx'">
+        <LogicalName Condition="'%(EmbeddedResource.LogicalName)' == ''">%(EmbeddedResource.ManifestResourceName)</LogicalName>
+      </_RustyEngineWebResource>
+    </ItemGroup>
+    <RustyEngineWebInputsTask Output="$(RustyEngineWebDirectory)/product.props"
+                              AssemblyName="$(AssemblyName)"
+                              ProductEntryType="$(RustyEngineProductEntryType)"
+                              RootNamespace="$(RootNamespace)"
+                              DefineConstants="$(DefineConstants)"
+                              LangVersion="$(LangVersion)"
+                              Nullable="$(Nullable)"
+                              NoWarn="$(NoWarn)"
+                              Compile="@(Compile)"
+                              References="@(_RustyEngineWebReference)"
+                              Analyzers="@(_RustyEngineWebAnalyzer)"
+                              AdditionalFiles="@(AdditionalFiles)"
+                              Resources="@(_RustyEngineWebResource)" />
+    <Copy SourceFiles="$(RustyEngineWebPack)/build/RustyEngine.Web.csproj"
+          DestinationFiles="$(RustyEngineWebDirectory)/RustyEngine.Web.csproj"
+          SkipUnchangedFiles="true" />
+    <Exec Command="dotnet publish &quot;$(RustyEngineWebDirectory)/RustyEngine.Web.csproj&quot; --configuration Release --output &quot;$(RustyEngineWebPublishDirectory)&quot; &quot;-p:RustyEngineWebPack=$(RustyEngineWebPack)&quot;" />
+    <Message Importance="High" Text="Rusty Engine browser module published at $(RustyEngineWebPublishDirectory)" />
   </Target>
 
   <!-- One bundle that either loader can run, for comparing them. -->

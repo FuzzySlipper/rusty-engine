@@ -98,6 +98,10 @@ rusty update
   (`RustyEngineProductWindowUi`, or `--window-ui chromium`), that run also
   downloads and checks [Chromium's runtime](desktop-shell.md#running); no other
   product downloads it. `rusty build --release` fetches the same two.
+  The first `rusty build --web` downloads the pair's web pack
+  (`rusty-engine-web-pack-<version>.tar.xz`, one for every platform) into
+  `pairs/<version>/web-pack` and checks its SHA-256
+  ([a product's page](../web/README.md#a-products-page)).
   `rusty install` and `rusty update` fetch neither, so run the product in a
   window once before going offline.
 - `rusty update` is the only thing that moves the pin. It installs the target
@@ -227,7 +231,11 @@ exercises that archive with `scripts/test-csharp-release-pair.sh`, builds the
 desktop pack with `scripts/build-desktop-runtime-pack-archive.sh` and checks
 that its ABI matches the pair's, builds release information against the
 current Latest pair, and publishes the same archive and desktop pack with
-`scripts/publish-csharp-release-pair.sh`.
+`scripts/publish-csharp-release-pair.sh`. Its `pair-web` job builds the web
+pack with `scripts/build-web-pack-archive.sh` and checks it with
+`scripts/test-web-pack.sh`, which installs the Linux pair and builds the
+Gameplay Time fixture's page with `rusty build --web`; the web pack is
+published with the pair, as `web` in `pair-release.json`.
 
 The builders also leave `pair-manifest.json` and `runtime-manifest.json`
 beside their respective archives, so CI compares the ABI without decompressing

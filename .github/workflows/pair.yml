@@ -3,9 +3,10 @@ name: pair
 # Build, exercise and publish the matched C# SDK/runtime pair for each main
 # revision that changes what the pair contains: linux-x64 on GitHub's runner,
 # then win-x64 with DLSS on den-win11's self-hosted runner, reusing the Linux
-# pair's SDK package. The `pair` job publishes both targets at once, or nothing
-# when either build fails. The consumer check and the publication use the same
-# archives. Documentation-only changes do not produce a pair.
+# pair's SDK package, and beside it the web pack, one for every platform. The
+# `pair` job publishes them all at once, or nothing when any build fails. The
+# consumer checks and the publication use the same archives.
+# Documentation-only changes do not produce a pair.
 #
 # The repository is public: only a push to main and a manual dispatch (which
 # needs write access) reach the self-hosted runner, never a pull request. A
@@ -27,6 +28,9 @@ on:
       - 'scripts/*-csharp-release-pair.sh'
       - 'scripts/build-csharp-release-info.sh'
       - 'scripts/build-desktop-runtime-pack-archive.sh'
+      - 'scripts/build-web-pack-archive.sh'
+      - 'scripts/test-web-pack.sh'
+      - 'web/**'
       - 'scripts/build-symbols-archive.sh'
       - 'scripts/build-windows-pair.sh'
       - 'scripts/fixtures/**'
@@ -229,6 +233,84 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  # The web pack (`rusty build --web`, web/README.md), one for every
+  # platform, built from this revision beside the Windows pair and checked as
+  # a product's machine gets it: the Linux pair installed, the pack fetched
+  # from a release mirror, and the Gameplay Time fixture's page built.
+  pair-web:
+    needs: pair-linux
+    if: needs.pair-linux.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out Rusty Engine
+        uses: actions/checkout@v4
+
+      - name: Read the Rust toolchain and wasm-bindgen versions
+        id: versions
+        run: |
+          echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "bindgen=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' web/Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.versions.outputs.channel }}
+          targets: wasm32-unknown-emscripten, wasm32-unknown-unknown
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install the browser workload
+        run: dotnet workload install wasm-tools
+
+      - name: Install wasm-bindgen
+        env:
+          BINDGEN: ${{ steps.versions.outputs.bindgen }}
+        run: |
+          name="wasm-bindgen-$BINDGEN-x86_64-unknown-linux-musl"
+          gh release download "$BINDGEN" -R wasm-bindgen/wasm-bindgen -p "$name.tar.gz" -p "$name.tar.gz.sha256sum" -D "$RUNNER_TEMP"
+          (cd "$RUNNER_TEMP" && sha256sum -c "$name.tar.gz.sha256sum" && tar -xzf "$name.tar.gz")
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: engine-web-pack
+          workspaces: web -> target
+
+      # The link names its Wasm features for the workload's own Binaryen; a
+      # workload update that moves Binaryen or Emscripten shows here.
+      - name: Show the browser workload's tools
+        run: |
+          dotnet workload list
+          tools=$(ls -d "$(dirname "$(readlink -f "$(command -v dotnet)")")"/packs/Microsoft.NET.Runtime.Emscripten.*.Sdk.linux-x64/*/tools | sort -V | tail -n 1)
+          "$tools/bin/wasm-opt" --version
+          "$tools/bin/clang" --version | head -n 1
+
+      - name: Build the web pack
+        run: ./scripts/build-web-pack-archive.sh --output "$RUNNER_TEMP/web"
+
+      - name: Fetch the Linux pair
+        uses: actions/download-artifact@v4
+        with:
+          name: pair-linux-x64
+          path: ${{ runner.temp }}/linux
+
+      - name: Build a product's page with the pair and the web pack
+        run: ./scripts/test-web-pack.sh "$RUNNER_TEMP"/linux/pair/*.tar.gz "$RUNNER_TEMP"/web/rusty-engine-web-pack-*.tar.xz
+
+      - name: Keep the web pack for publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: pair-web
+          path: ${{ runner.temp }}/web/*.tar.xz*
+          compression-level: 0
+          retention-days: 3
+
   # den-win11 (crew-services docs/playtest-windows.md) keeps its Cargo target
   # and Chromium distribution in C:/ci between runs, and holds the DLSS SDK,
   # which is not redistributable and never leaves the machine.
@@ -294,7 +376,7 @@ jobs:
   # The check reviews gate on. It fails when either build failed, so a Windows
   # break fails `pair` on the commit that caused it, and publishes only on main.
   pair:
-    needs: [pair-linux, pair-windows]
+    needs: [pair-linux, pair-windows, pair-web]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
@@ -304,18 +386,19 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Require both targets
+      - name: Require every build
         id: builds
         env:
           LINUX: ${{ needs.pair-linux.result }}
           SKIP: ${{ needs.pair-linux.outputs.skip }}
           WINDOWS: ${{ needs.pair-windows.result }}
+          WEB: ${{ needs.pair-web.result }}
         run: |
-          echo "pair-linux: $LINUX, pair-windows: $WINDOWS"
+          echo "pair-linux: $LINUX, pair-windows: $WINDOWS, pair-web: $WEB"
           if [[ $LINUX == success && $SKIP == true ]]; then
             echo "this revision's pair is already published"
-          elif [[ $LINUX != success || $WINDOWS != success ]]; then
-            echo "a target failed to build; nothing is published" >&2
+          elif [[ $LINUX != success || $WINDOWS != success || $WEB != success ]]; then
+            echo "a build failed; nothing is published" >&2
             exit 1
           elif [[ $GITHUB_REF != refs/heads/main ]]; then
             echo "$GITHUB_REF is not main; both targets built and nothing is published"
@@ -339,12 +422,14 @@ jobs:
         run: |
           linux="$RUNNER_TEMP/targets/pair-linux-x64"
           windows="$RUNNER_TEMP/targets/pair-win-x64"
+          web="$RUNNER_TEMP/targets/pair-web"
           status=0
           ./scripts/publish-csharp-release-pair.sh "$linux"/pair/*.tar.gz "$linux/release-info" \
             --desktop "$linux"/desktop/rusty-engine-desktop-pack-*.tar.xz \
             --win-x64 "$windows"/pair/*.tar.gz "$windows"/desktop/rusty-engine-desktop-pack-*.tar.xz \
             --asset chromium "$linux"/desktop/rusty-engine-chromium-*.tar.xz \
             --asset chromium "$windows"/desktop/rusty-engine-chromium-*.tar.xz \
+            --asset web "$web"/rusty-engine-web-pack-*.tar.xz \
             --asset symbols "$linux"/symbols/*.tar.xz --asset symbols "$windows"/symbols/*.tar.xz || status=$?
           # 3: GitHub refuses this token a release on a commit whose workflow
           # files no branch head has. When main's changed during the build, a

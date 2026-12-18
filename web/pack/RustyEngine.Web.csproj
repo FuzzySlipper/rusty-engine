@@ -1,0 +1,58 @@
+<Project>
+  <!-- A product's browser module, as `rusty build` publishes it for a page
+       (PublishRustyEngineWebModule in the SDK package): the product's own
+       sources, references and analyzers (product.props, written from the
+       product project's build), compiled for browser-wasm with Mono AOT and
+       linked with the browser driver this web pack carries. The product
+       repository's Directory.Build files are the product project's, not this
+       one's. -->
+  <PropertyGroup>
+    <ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>
+    <ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>
+    <ImportDirectoryPackagesProps>false</ImportDirectoryPackagesProps>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk.WebAssembly" />
+  <Import Project="$(MSBuildThisFileDirectory)product.props" />
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <OutputType>Exe</OutputType>
+    <!-- product.props names every source; the product's own build already
+         generated its global usings and assembly attributes into them. -->
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <WasmBuildNative>true</WasmBuildNative>
+    <RunAOTCompilation>true</RunAOTCompilation>
+    <PublishTrimmed>true</PublishTrimmed>
+    <!-- Only assemblies marked trimmable (the framework, Rusty.Engine) are
+         trimmed; the product's are kept whole. -->
+    <TrimMode>partial</TrimMode>
+    <CompressionEnabled>false</CompressionEnabled>
+    <WasmEnableWebcil>false</WasmEnableWebcil>
+    <!-- Rust converts floats to integers with the saturating instructions.
+         The driver's Rust objects also name Wasm features newer than the
+         workload's Binaryen (bulk-memory-opt, call-indirect-overlong, which
+         bulk-memory and reference-types cover), so the link names the
+         features the module uses and the workload's own wasm-opt optimizes
+         it. -->
+    <EmccExtraLDFlags>-mnontrapping-fptoint -Xlinker --features=bulk-memory,exception-handling,multivalue,mutable-globals,nontrapping-fptoint,reference-types,sign-ext,simd128 -Xlinker --no-check-features</EmccExtraLDFlags>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(RustyEngineWebPack)/build/RustyEngineWebEntry.cs" />
+    <NativeFileReference Include="$(RustyEngineWebPack)/lib/librusty_web_host.a" />
+    <!-- What the game worker (game.mjs, driver.mjs) calls. -->
+    <EmccExportedFunction Include="_rusty_web_persistence;_rusty_web_installed_content;_rusty_web_video_options;_rusty_web_video_options_change" />
+    <EmccExportedFunction Include="_rusty_web_start;_rusty_web_input;_rusty_web_observe;_rusty_web_lifecycle;_rusty_web_take;_rusty_web_stop;_rusty_web_presentation;_rusty_web_ui_file;_rusty_web_debug" />
+    <EmccExportedFunction Include="_rusty_web_renderer_options;_rusty_web_renderer_take;_rusty_web_renderer_resource;_rusty_web_renderer_release;_rusty_web_renderer_report" />
+    <EmccExportedFunction Include="_rusty_web_sound_take;_rusty_web_sound_report" />
+    <WasmOptConfigurationFlags Include="--enable-nontrapping-float-to-int" />
+    <!-- The generated bind marshals through IL stubs. -->
+    <_MonoComponent Include="marshal-ilgen" />
+    <CompilerVisibleProperty Include="RustyEngineProductEntryType" />
+  </ItemGroup>
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk.WebAssembly" />
+</Project>

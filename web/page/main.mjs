@@ -13,6 +13,8 @@ async function start(root) {
     game.adapter.subscribeTerminalFailures(({ diagnostic }) => failed(diagnostic));
     const bootstrap = await (await fetch(new URL('product-bootstrap.json', document.baseURI))).json();
     document.title = bootstrap.product.title;
+    // What the page was built from (`rusty build --web`).
+    if (bootstrap.engine) console.info(`rusty: ${bootstrap.product.id} ${bootstrap.product.commit ?? '(no commit)'} on Engine pair ${bootstrap.engine.pair}`);
     // Chromium grants this without asking the player, by its own measure of
     // how the site is used, so each visit asks again. Until it is granted
     // the browser may clear the saves when the disk runs low.
