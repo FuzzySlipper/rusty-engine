@@ -226,6 +226,23 @@ Boundary checks inspect current dependencies and artifacts, not symbol names
 or exact build command text. Deliberate ABI adapter signatures may carry a
 local, reasoned Clippy exception; warnings-as-errors remains active.
 
+### Window frame timing
+
+`engine.renderer`'s `window.shown` gives each frame the window presented, with
+its time (`atUnixMs`) and the step it drew: a steady 60 Hz window shows about
+1,200 in 20 s, 16.7 ms apart. On Linux, measure it in a private headless KWin
+with its own cache:
+
+```sh
+XDG_CACHE_HOME=<new directory> dbus-run-session -- kwin_wayland --virtual \
+  --socket <name> --xwayland --no-lockscreen --width 1920 --height 1080
+```
+
+In the desktop session's `~/.cache`, a private KWin rebuilds KDE's service
+cache (`ksycoca6_*`) there again and again, holding its main thread about
+15 ms every half second, and the window misses a refresh or two at each:
+about two gaps a second of two or three refreshes that are not the Engine's.
+
 ## Window green-path check
 
 Game UI keeps to the [green path](csharp-product-style.md#game-ui-and-diagnostic-ui),

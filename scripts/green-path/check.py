@@ -1165,7 +1165,10 @@ def private_kwin(out):
     name = f'wayland-greenpath-{os.getpid()}'
     before = set(os.listdir('/tmp/.X11-unix'))
     bus = os.path.join(out, 'kwin-bus')
-    env = dict(os.environ, KWIN_WAYLAND_NO_PERMISSION_CHECKS='1', KWIN_SCREENSHOT_NO_PERMISSION_CHECKS='1')
+    # Its own cache: in the desktop session's, it rebuilds KDE's service cache
+    # every half second and the window misses refreshes.
+    env = dict(os.environ, KWIN_WAYLAND_NO_PERMISSION_CHECKS='1', KWIN_SCREENSHOT_NO_PERMISSION_CHECKS='1',
+               XDG_CACHE_HOME=os.path.join(out, 'kwin-cache'))
     process = subprocess.Popen(['dbus-run-session', '--', 'sh', '-c',
                                 f'echo "$DBUS_SESSION_BUS_ADDRESS" > "{bus}"; exec kwin_wayland --virtual --socket {name} '
                                 '--xwayland --no-lockscreen --width 1920 --height 1080'],
