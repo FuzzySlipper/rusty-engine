@@ -231,10 +231,11 @@ local, reasoned Clippy exception; warnings-as-errors remains active.
 `engine.renderer`'s `window.shown` gives each frame the window presented, with
 its time (`atUnixMs`) and the step it drew: a steady 60 Hz window shows about
 1,200 in 20 s, 16.7 ms apart. On Linux, measure it in a private headless KWin
-with its own cache:
+with its own cache, at an absolute path (Qt ignores a relative one and uses
+the desktop's):
 
 ```sh
-XDG_CACHE_HOME=<new directory> dbus-run-session -- kwin_wayland --virtual \
+XDG_CACHE_HOME=/absolute/new/directory dbus-run-session -- kwin_wayland --virtual \
   --socket <name> --xwayland --no-lockscreen --width 1920 --height 1080
 ```
 
