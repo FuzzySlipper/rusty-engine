@@ -102,5 +102,12 @@ export function gameWorker(worker, surface) {
         /// route does: `{ succeeded, message }`, or a rejection when the
         /// call failed.
         debug: (command) => call({ debug: String(command) }),
+        /// Ends the game with `reason`, for a page that could not start:
+        /// every call still waiting rejects with it, as when the worker
+        /// fails, and the worker stops.
+        stop(reason) {
+            fail(reason);
+            worker.terminate();
+        },
     };
 }
