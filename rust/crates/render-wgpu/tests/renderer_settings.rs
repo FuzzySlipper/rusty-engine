@@ -263,3 +263,57 @@ fn the_request_takes_the_window_mode_the_window_shows() {
         render_model::WindowMode::Fullscreen
     );
 }
+
+#[test]
+fn a_window_showing_the_players_mode_leaves_the_games_request_its_own() {
+    let mut harness = Harness::new(RendererOptions::default());
+    let windowed = RendererSettingsDescriptor {
+        window_mode: render_model::WindowMode::Windowed,
+        ..settings()
+    };
+    harness.apply(vec![RenderDiff::SetRendererSettings { settings: windowed }]);
+    let mut player = RendererSettingsOverrides::default();
+    player
+        .choose("windowMode", &serde_json::json!("fullscreen"))
+        .unwrap();
+    harness.renderer.set_player_settings(player);
+
+    // The window shows the player's fullscreen: the game still asked for
+    // a window.
+    harness
+        .renderer
+        .adopt_window_mode(render_model::WindowMode::Fullscreen);
+    let readout = harness.renderer.settings_readout();
+    assert_eq!(
+        readout.product.window_mode,
+        render_model::WindowMode::Windowed
+    );
+    assert_eq!(
+        readout.requested.window_mode,
+        render_model::WindowMode::Fullscreen
+    );
+
+    // The player maximizes it through the window manager: that is the
+    // player's choice now, and the game's request is unchanged.
+    harness
+        .renderer
+        .adopt_window_mode(render_model::WindowMode::Maximized);
+    let readout = harness.renderer.settings_readout();
+    assert_eq!(
+        readout.player.window_mode,
+        Some(render_model::WindowMode::Maximized)
+    );
+    assert_eq!(
+        readout.product.window_mode,
+        render_model::WindowMode::Windowed
+    );
+
+    // "Game default" forgets the choice and the game's window returns.
+    harness
+        .renderer
+        .set_player_settings(RendererSettingsOverrides::default());
+    assert_eq!(
+        harness.renderer.window_mode(),
+        render_model::WindowMode::Windowed
+    );
+}

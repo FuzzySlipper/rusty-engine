@@ -123,7 +123,9 @@ TypeScript UI is composited over it.
   request follows how the window shows: when it reopens in a remembered mode,
   or the player maximizes or restores it through the window manager, the
   requested mode becomes that one, so `Read().Requested` is the window's mode
-  and a request for any other applies. Leaving fullscreen through the window
+  and a request for any other applies. Where the player has chosen a window
+  mode in the video options, that choice follows the window instead, and the
+  game's request stays its own. Leaving fullscreen through the window
   manager is not seen (winit keeps its own fullscreen state); the next
   request applies as usual.
 - **Window placement.** A first window, with no placement remembered, opens in
