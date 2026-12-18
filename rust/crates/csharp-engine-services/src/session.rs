@@ -690,9 +690,9 @@ mod tests {
         assert_eq!(received, b"hello");
 
         // A connection reports its path once Iroh has selected one, which
-        // can come after the first message on a loaded machine. Relay is
-        // disabled here, so the path it reports is direct.
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // can come after the first message on a loaded machine: it is read
+        // within the message's deadline. Relay is disabled here, so the
+        // path it reports is direct.
         let guest_member = loop {
             let members = host_bridge.read_members(host).unwrap();
             let members =
