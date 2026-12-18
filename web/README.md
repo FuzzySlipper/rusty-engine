@@ -400,7 +400,8 @@ commands) are answered by the shared core before the product's catalogue.
 not know, which the desktop route answers with 422. A call that failed (the
 product threw) rejects with the runtime's error, the desktop route's 500; as
 there, the product runs on. A command runs once the page's opening frame
-has been shown with its baseline (one sent earlier waits), and what it
+has been shown with its baseline (one sent earlier waits, and rejects with
+the reason when the page cannot start), and what it
 published reaches the page with the next frame drawn after it, in its order
 among the other calls' outputs.
 

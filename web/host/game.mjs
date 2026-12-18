@@ -75,9 +75,12 @@ function outputs(taken) {
 // of all is the page's baseline, the product as attaching found it, and
 // goes ahead of the rest as its own batch, when the first frame is shown.
 let baseline = true;
-// Resolved when the first frame is shown, which answers the page's connect.
-let opened;
-const open = new Promise((resolve) => { opened = resolve; });
+// Resolved when the first frame is shown, which answers the page's connect;
+// rejected with why there will be none: the renderer did not start, the
+// connect failed, or the frame loop stopped before showing it.
+let opened, unopened;
+const open = new Promise((resolve, reject) => { [opened, unopened] = [resolve, reject]; });
+open.catch(() => {});
 // Resolved when the page says its player sees that frame (`shown`): the
 // page covers the frame until its UI has the connect's answer.
 let seen;
@@ -145,7 +148,10 @@ async function connect(size) {
     fit(size);
     if (!host.start()) throw refusal();
     // A frame loop that stops leaves no game to show: the page says why.
-    loop = run(host, scene, renderer, publish, (failure) => postMessage({ failure }));
+    loop = run(host, scene, renderer, publish, (failure) => {
+        unopened(new Error(failure));
+        postMessage({ failure });
+    });
     return loop.take().receipts.find((receipt) => receipt.kind === 'operation').result;
 }
 
@@ -173,7 +179,11 @@ function refusal() {
 
 function call(data) {
     if (data.sound) return void (sound = data.sound);
-    if (data.canvas) starting = startRenderer(data.canvas);
+    if (data.canvas) {
+        starting = startRenderer(data.canvas);
+        // A page whose renderer cannot start shows no opening frame.
+        starting.catch(unopened);
+    }
     if (data.connect) return connect(data.connect);
     if (data.videoOptions) return videoOptions(data.videoOptions.change);
     if (data.saves) {
@@ -221,15 +231,19 @@ self.onmessage = ({ data }) => {
     // are out: what it publishes then reaches the page with a frame drawn
     // after its changes, never with the opening one. It waits outside the
     // other calls, so a command sent before the page connects holds nothing.
+    // A page that never shows its opening frame answers it with why.
     if (data.debug !== undefined) {
         return void open.then(() => {
             calls = calls.then(() => call(data)).then(answer, failed);
-        });
+        }, failed);
     }
     calls = calls.then(() => call(data)).then(
         // A page is connected when its first frame is shown. Its other
         // calls (the UI's files) are answered meanwhile.
-        (result) => { data.connect ? open.then(() => answer(result)) : answer(result); },
-        failed,
+        (result) => { data.connect ? open.then(() => answer(result), failed) : answer(result); },
+        (error) => {
+            if (data.connect) unopened(error);
+            failed(error);
+        },
     );
 };
