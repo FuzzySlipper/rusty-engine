@@ -49,6 +49,9 @@ EOF
 mkdir -p "$consumer/content/icons"
 printf '<svg xmlns="http://www.w3.org/2000/svg"/>\n' > "$consumer/content/icons/lamp.svg"
 printf 'bin/\nobj/\n' > "$consumer/.gitignore"
+# A file of the product's own in the folder its page is built into.
+mkdir -p "$consumer/page"
+printf 'kept\n' > "$consumer/page/robots.txt"
 git -C "$consumer" init -q
 git -C "$consumer" add -A
 git -C "$consumer" -c user.name=consumer -c user.email=consumer@localhost commit -qm consumer
@@ -76,11 +79,15 @@ jq -e --arg version "$version" --arg commit "$commit" \
 (cd "$consumer" && "$rusty" build --web "$page")
 jq -e 'has("liveDebug") | not' "$page/product-bootstrap.json" > /dev/null || fail "a rebuilt page kept liveDebug"
 [[ -f "$page/robots.txt" ]] || fail "rebuilding removed a file the command does not write"
-# A page written inside the product's checkout, not ignored there, is what
-# the command made: built and rebuilt there, it names the clean commit.
-for build in first rebuild; do
+# What the command writes into a page inside the product's checkout, not
+# ignored there, is what it made: built and rebuilt there, the page names
+# the clean commit. The product's own file in that folder still counts.
+for build in first rebuild edited; do
+    [[ $build == edited ]] && printf 'edited\n' >> "$consumer/page/robots.txt"
     (cd "$consumer" && "$rusty" build --web page)
-    jq -e --arg commit "$commit" '.product.commit == $commit' "$consumer/page/product-bootstrap.json" > /dev/null \
-        || fail "the $build of a page inside the checkout names $(jq -r .product.commit "$consumer/page/product-bootstrap.json")"
+    expected=$commit
+    [[ $build == edited ]] && expected=$commit-dirty
+    jq -e --arg commit "$expected" '.product.commit == $commit' "$consumer/page/product-bootstrap.json" > /dev/null \
+        || fail "the $build page inside the checkout names $(jq -r .product.commit "$consumer/page/product-bootstrap.json")"
 done
 echo "web pack checks passed: pair $version, $(du -sh "$page" | cut -f1) page"

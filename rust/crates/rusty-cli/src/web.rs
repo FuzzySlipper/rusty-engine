@@ -57,11 +57,11 @@ pub fn assemble(inputs: &Inputs, page: &Path) -> Result<(), String> {
     for entry in fs::read_dir(&pack_page).map_err(|error| io(&pack_page, error))? {
         owned.push(page.join(entry.map_err(|error| io(&pack_page, error))?.file_name()));
     }
-    for path in owned {
+    for path in &owned {
         if path.is_dir() {
-            fs::remove_dir_all(&path).map_err(|error| io(&path, error))?;
+            fs::remove_dir_all(path).map_err(|error| io(path, error))?;
         } else if path.exists() {
-            fs::remove_file(&path).map_err(|error| io(&path, error))?;
+            fs::remove_file(path).map_err(|error| io(path, error))?;
         }
     }
     copy_tree(&pack_page, page)?;
@@ -91,7 +91,7 @@ pub fn assemble(inputs: &Inputs, page: &Path) -> Result<(), String> {
     let bootstrap = bootstrap(
         &manifest,
         inputs.pair,
-        commit(inputs.project_directory, page).as_deref(),
+        commit(inputs.project_directory, &owned).as_deref(),
         inputs.live_debug,
     );
     let path = page.join("product-bootstrap.json");
@@ -154,9 +154,10 @@ fn copy_ui_content(manifest: &Value, staged: &Path, page: &Path) -> Result<(), S
 }
 
 /// The product repository's commit, `-dirty` with changes not committed;
-/// none outside a Git checkout. The page, when it is written inside the
-/// checkout, is what the command made, not what it was built from.
-fn commit(directory: &Path, page: &Path) -> Option<String> {
+/// none outside a Git checkout. What the command `wrote`, when the page is
+/// inside the checkout, is what it made, not what it was built from; the
+/// rest of the page folder counts as the product's.
+fn commit(directory: &Path, wrote: &[PathBuf]) -> Option<String> {
     let git = |arguments: &[&str]| {
         Command::new("git")
             .arg("-C")
@@ -168,17 +169,23 @@ fn commit(directory: &Path, page: &Path) -> Option<String> {
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
     let head = git(&["rev-parse", "HEAD"])?;
-    let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
-    let inside = fs::canonicalize(page)
-        .ok()
-        .zip(fs::canonicalize(top).ok())
-        .and_then(|(page, top)| {
-            let inside = page.strip_prefix(top).ok()?;
-            let parts: Vec<_> = inside.iter().map(|part| part.to_string_lossy()).collect();
-            (!parts.is_empty()).then(|| format!(":(top,exclude){}", parts.join("/")))
-        });
+    let top = fs::canonicalize(git(&["rev-parse", "--show-toplevel"])?).ok()?;
+    // Each relative to the repository's top, joined with `/`.
+    let excluded: Vec<String> = wrote
+        .iter()
+        .filter_map(|path| {
+            let path = fs::canonicalize(path).ok()?;
+            let parts: Vec<_> = path
+                .strip_prefix(&top)
+                .ok()?
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect();
+            Some(format!(":(top,literal,exclude){}", parts.join("/")))
+        })
+        .collect();
     let mut status = vec!["status", "--porcelain", "--", ":(top)"];
-    status.extend(inside.as_deref());
+    status.extend(excluded.iter().map(String::as_str));
     let dirty = !git(&status)?.is_empty();
     Some(if dirty { format!("{head}-dirty") } else { head })
 }
@@ -273,17 +280,23 @@ mod tests {
     fn a_page_written_inside_the_checkout_leaves_its_commit_clean() {
         let root = tempfile::tempdir().unwrap();
         let repository = root.path().join("product");
+        let page = repository.join("page");
         let git = |arguments: &[&str]| {
-            let status = Command::new("git")
+            let output = Command::new("git")
                 .arg("-C")
                 .arg(&repository)
                 .args(arguments)
-                .status()
+                .output()
                 .unwrap();
-            assert!(status.success(), "git {arguments:?}");
+            assert!(output.status.success(), "git {arguments:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
         };
+        // The page folder holds a product source of its own; the command
+        // writes the rest.
         fs::create_dir_all(repository.join("src")).unwrap();
+        fs::create_dir_all(page.join("engine")).unwrap();
         fs::write(repository.join("src/Product.cs"), "class Product {}").unwrap();
+        fs::write(page.join("Gameplay.cs"), "class Gameplay {}").unwrap();
         git(&["init", "-q"]);
         git(&["add", "-A"]);
         git(&[
@@ -295,27 +308,21 @@ mod tests {
             "-qm",
             "product",
         ]);
-        let head = String::from_utf8(
-            Command::new("git")
-                .arg("-C")
-                .arg(&repository)
-                .args(["rev-parse", "HEAD"])
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap()
-        .trim()
-        .to_owned();
-        let page = repository.join("page");
-        fs::create_dir_all(&page).unwrap();
+        let head = git(&["rev-parse", "HEAD"]);
         fs::write(page.join("index.html"), "<!doctype html>").unwrap();
-        assert_eq!(commit(&repository, &page), Some(head.clone()));
-        fs::write(
-            repository.join("src/Product.cs"),
-            "class Product { int edited; }",
-        )
-        .unwrap();
-        assert_eq!(commit(&repository, &page), Some(format!("{head}-dirty")));
+        fs::write(page.join("engine/host.js"), "").unwrap();
+        let wrote = [page.join("index.html"), page.join("engine")];
+        assert_eq!(commit(&repository, &wrote), Some(head.clone()));
+        let edited = |path: &Path| {
+            let original = fs::read_to_string(path).unwrap();
+            fs::write(path, format!("{original} // edited")).unwrap();
+            let marked = commit(&repository, &wrote);
+            fs::write(path, original).unwrap();
+            marked
+        };
+        let dirty = Some(format!("{head}-dirty"));
+        assert_eq!(edited(&repository.join("src/Product.cs")), dirty);
+        assert_eq!(edited(&page.join("Gameplay.cs")), dirty);
+        assert_eq!(commit(&repository, &wrote), Some(head));
     }
 }
