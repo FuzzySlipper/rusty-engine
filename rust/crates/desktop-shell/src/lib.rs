@@ -269,11 +269,9 @@ struct Open {
     settle: placement::Settle,
     /// How the window shows, as of its last resize.
     shown: render_model::WindowMode,
-    /// The mode the renderer's request last took from the window
-    /// (`Renderer::adopt_window_mode`); `None` before the first frame.
-    adopted: Option<render_model::WindowMode>,
-    /// A requested mode the window was asked to show and has not yet.
-    applying: Option<render_model::WindowMode>,
+    /// How the renderer's mode request and the window's mode follow each
+    /// other.
+    follow: placement::ModeFollow,
     /// The last size and position the window had while windowed.
     windowed: winit::dpi::PhysicalSize<u32>,
     windowed_position: Option<winit::dpi::PhysicalPosition<i32>>,
@@ -464,8 +462,7 @@ impl Shell {
             presenter,
             settle,
             shown,
-            adopted: None,
-            applying: None,
+            follow: placement::ModeFollow::default(),
             windowed,
             windowed_position,
             refresh,
@@ -535,7 +532,7 @@ impl Shell {
         let locking = Instant::now();
         let mut drawn = (locking, locking);
         let shown = open.shown;
-        let adopt = open.adopted != Some(shown);
+        let adopt = open.follow.adopts(shown);
         let mut requested = shown;
         let step = self.scene.draw(&mut |renderer, now| {
             drawn.0 = Instant::now();
@@ -561,17 +558,11 @@ impl Shell {
         let presenting = Instant::now();
         surface.present(&self.gpu, frame);
         let presented = Instant::now();
-        // The request follows how the window shows (a remembered mode, the
-        // window manager), so a request for another mode is one to apply.
-        open.adopted = Some(shown);
-        if requested == shown {
-            open.applying = None;
-        } else if open.applying != Some(requested) {
+        if let Some(mode) = open.follow.drawn(shown, requested) {
             if shown == render_model::WindowMode::Windowed {
                 open.windowed_position = open.window.inner_position().ok();
             }
-            placement::show(&open.window, requested, open.windowed);
-            open.applying = Some(requested);
+            placement::show(&open.window, mode, open.windowed);
         }
         self.report.frames_presented += 1;
         self.scene.presented(PresentedFrame {

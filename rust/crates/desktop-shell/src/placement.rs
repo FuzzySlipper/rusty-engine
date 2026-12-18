@@ -210,6 +210,43 @@ fn on_a_monitor(position: PhysicalPosition<i32>, event_loop: &ActiveEventLoop) -
     })
 }
 
+/// How the renderer's window-mode request and the window's mode follow each
+/// other. The request takes a mode the window comes to by itself (a
+/// remembered placement, the window manager); a request for another mode is
+/// asked of the window.
+#[derive(Debug, Default)]
+pub(crate) struct ModeFollow {
+    /// The mode the request last took from the window; `None` before the
+    /// first frame.
+    adopted: Option<WindowMode>,
+    /// A requested mode the window was asked to show and has not yet.
+    applying: Option<WindowMode>,
+}
+
+impl ModeFollow {
+    /// Whether the request takes `shown` before a frame draws. The window
+    /// arriving at the mode it was asked for is no new request: the request
+    /// may have moved on since (the player forgot a choice), and it stands.
+    pub(crate) fn adopts(&self, shown: WindowMode) -> bool {
+        self.adopted != Some(shown) && self.applying != Some(shown)
+    }
+
+    /// After a frame drew with the window showing `shown` and the renderer
+    /// requesting `requested`, the mode to ask the window for, if any.
+    pub(crate) fn drawn(&mut self, shown: WindowMode, requested: WindowMode) -> Option<WindowMode> {
+        self.adopted = Some(shown);
+        if requested == shown {
+            self.applying = None;
+            None
+        } else if self.applying != Some(requested) {
+            self.applying = Some(requested);
+            Some(requested)
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +284,43 @@ mod tests {
         ] {
             assert_eq!(Placement::parse(text), None, "{text:?}");
         }
+    }
+
+    /// One frame: the request takes the shown mode if it adopts it, and the
+    /// window is asked for what the request then is.
+    fn frame(
+        follow: &mut ModeFollow,
+        shown: WindowMode,
+        request: &mut WindowMode,
+    ) -> Option<WindowMode> {
+        if follow.adopts(shown) {
+            *request = shown;
+        }
+        follow.drawn(shown, *request)
+    }
+
+    #[test]
+    fn a_window_reaching_a_superseded_mode_is_asked_back_to_the_request() {
+        use WindowMode::{Fullscreen, Maximized, Windowed};
+        let mut follow = ModeFollow::default();
+        // A windowed game; the player chooses fullscreen and the window is
+        // asked for it.
+        let mut request = Windowed;
+        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
+        request = Fullscreen;
+        assert_eq!(frame(&mut follow, Windowed, &mut request), Some(Fullscreen));
+        // The player forgets the choice before the window gets there.
+        request = Windowed;
+        // The window reaches fullscreen: it was asked to, so the request
+        // keeps windowed and the window is asked back.
+        assert_eq!(frame(&mut follow, Fullscreen, &mut request), Some(Windowed));
+        assert_eq!(request, Windowed);
+        assert_eq!(frame(&mut follow, Fullscreen, &mut request), None);
+        assert_eq!(frame(&mut follow, Windowed, &mut request), None);
+        assert_eq!(request, Windowed);
+        // The window manager maximizing it is the window's own move, and
+        // the request takes it.
+        assert_eq!(frame(&mut follow, Maximized, &mut request), None);
+        assert_eq!(request, Maximized);
     }
 }
