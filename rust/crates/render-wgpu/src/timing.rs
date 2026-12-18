@@ -291,9 +291,19 @@ mod tests {
             gpu.queue.submit([encoder.finish()]);
             timer.submitted();
         };
+        // Other tests poll the shared device too, and the one that maps the
+        // read-back runs its callback after the queue is idle: collect
+        // until it has.
         let read_back = |timer: &mut PassTimer| {
-            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-            timer.collect(&gpu);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while timer.pending.is_some() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the timing read-back never came back"
+                );
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+                timer.collect(&gpu);
+            }
         };
         gpu.begin_frame();
         run(&mut early);
