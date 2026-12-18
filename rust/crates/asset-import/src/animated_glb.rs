@@ -327,10 +327,15 @@ fn import_glb(
         keyframe_count,
     ) = if let Some(measured) = crate::splat_glb::measure(parsed, &mut checks) {
         // Gaussian splats: no triangles to measure or voxelize, no materials.
-        // A skinned one names its rig, for clip packs and joint reads.
-        let rig = match derive_clipless_rig_signature(&json_document, parsed, &mut checks) {
-            Ok(rig) => rig,
-            Err(message) => {
+        // A skinned one names its rig, for clip packs and joint reads; a
+        // refused one has none to read.
+        let rig = match measured
+            .as_ref()
+            .map(|_| derive_clipless_rig_signature(&json_document, parsed, &mut checks))
+        {
+            Err(_) => None,
+            Ok(Ok(rig)) => rig,
+            Ok(Err(message)) => {
                 diagnostics.push(ImportDiagnostic::warning(
                     ImportCode::InvalidAnimation,
                     asset_id.as_str(),

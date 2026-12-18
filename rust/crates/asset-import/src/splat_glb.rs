@@ -192,6 +192,9 @@ fn measure_splats(
             }
         }
     }
+    if !checks.is_trusted() {
+        check_inverse_binds(document)?;
+    }
     check_finite(document, data, checks)?;
     let parents = parents(document);
     let mut min = [f64::MAX; 3];
@@ -511,6 +514,9 @@ fn check_drawn_primitive<'a, 's>(
             }
         }
     }
+    if !checks.is_trusted() {
+        check_read_by_vertex(primitive, path)?;
+    }
     let reader = primitive.reader(data.clone());
     if let Some(joints) = reader.read_joints(0) {
         let highest = joints.into_u16().flatten().max().unwrap_or(0);
@@ -538,6 +544,67 @@ fn check_drawn_primitive<'a, 's>(
             return Err(refused(
                 format!("{path}.indices"),
                 format!("a primitive's indices reach past its {vertices} vertices"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A tool refuses joints or indices the gltf crate would panic on reading:
+/// of a shape or component type their stream may not have, or that
+/// [`opens`] refuses. A running product's are trusted.
+fn check_read_by_vertex(
+    primitive: &gltf::Primitive<'_>,
+    path: &str,
+) -> Result<(), ImportDiagnostic> {
+    use gltf::accessor::{DataType, Dimensions};
+    let readable = |accessor: &gltf::Accessor<'_>, dimensions: Dimensions, types: &[DataType]| {
+        accessor.dimensions() == dimensions
+            && types.contains(&accessor.data_type())
+            && opens(accessor)
+    };
+    if primitive
+        .get(&gltf::Semantic::Joints(0))
+        .is_some_and(|joints| !readable(&joints, Dimensions::Vec4, &[DataType::U8, DataType::U16]))
+    {
+        return Err(ImportDiagnostic::error(
+            ImportCode::MalformedSource,
+            format!("{path}.attributes.JOINTS_0"),
+            "JOINTS_0 is four unsigned bytes or shorts a vertex, with a stride that holds them",
+            "write JOINTS_0 as VEC4 of UNSIGNED_BYTE or UNSIGNED_SHORT",
+        ));
+    }
+    let types = [DataType::U8, DataType::U16, DataType::U32];
+    if primitive
+        .indices()
+        .is_some_and(|indices| !readable(&indices, Dimensions::Scalar, &types))
+    {
+        return Err(ImportDiagnostic::error(
+            ImportCode::MalformedSource,
+            format!("{path}.indices"),
+            "a primitive's indices are unsigned bytes, shorts or ints, at least one, with a stride that holds them",
+            "write the indices as SCALAR of UNSIGNED_BYTE, UNSIGNED_SHORT or UNSIGNED_INT",
+        ));
+    }
+    Ok(())
+}
+
+/// A tool refuses a skin's inverse bind matrices the gltf crate would panic
+/// on reading: not 4x4 floats, or of a stream [`opens`] refuses. A running
+/// product's are trusted.
+fn check_inverse_binds(document: &gltf::Document) -> Result<(), ImportDiagnostic> {
+    use gltf::accessor::{DataType, Dimensions};
+    for skin in document.skins() {
+        if skin.inverse_bind_matrices().is_some_and(|matrices| {
+            matrices.dimensions() != Dimensions::Mat4
+                || matrices.data_type() != DataType::F32
+                || !opens(&matrices)
+        }) {
+            return Err(ImportDiagnostic::error(
+                ImportCode::MalformedSource,
+                format!("source.skins[{}].inverseBindMatrices", skin.index()),
+                "a skin's inverse bind matrices are 4x4 floats, at least one, with a stride that holds them",
+                "write inverseBindMatrices as MAT4 of FLOAT",
             ));
         }
     }
@@ -1025,6 +1092,11 @@ where
     if accessor.dimensions().multiplicity() != N {
         checks.perceived(refused(format!("accessor {index} is not {N} components")))?;
         return Ok(None);
+    }
+    if !checks.is_trusted() && !opens(&accessor) {
+        return Err(refused(format!(
+            "accessor {index} has no values to read, or a stride shorter than its element"
+        )));
     }
     let normalized = accessor.normalized();
     let missing = || refused(format!("accessor {index} has no data"));
@@ -2460,5 +2532,184 @@ mod tests {
             render_model::AnimationRootConvention::InPlace
         );
         assert!(mesh.clips.is_empty());
+    }
+
+    /// Whether a tool refuses `bytes` with an error that names `locus`.
+    fn refused_at(bytes: &[u8], locus: &str) -> Result<(), String> {
+        let outcome = import(bytes);
+        if outcome.assets.is_none()
+            && outcome
+                .diagnostics
+                .iter()
+                .any(|d| d.is_error() && d.locus.contains(locus))
+        {
+            Ok(())
+        } else {
+            Err(format!("{:?}", outcome.diagnostics))
+        }
+    }
+
+    /// Edit a core added to a test GLB: `views` and `accessors` are its
+    /// first buffer view and accessor.
+    fn with_core(
+        document: &mut serde_json::Value,
+        offset: usize,
+        skinned: bool,
+        edit: impl FnOnce(&mut serde_json::Value, usize, usize),
+    ) {
+        let views = document["bufferViews"].as_array().unwrap().len();
+        let accessors = document["accessors"].as_array().unwrap().len();
+        add_core(document, offset, skinned, |_| {});
+        edit(document, views, accessors);
+    }
+
+    /// A tool reports a stream whose stride is shorter than its element,
+    /// which the gltf crate would panic on, by its accessor.
+    #[test]
+    fn a_stream_with_a_short_stride_is_reported_by_a_tool() {
+        let stride = |view: usize| {
+            move |d: &mut serde_json::Value| d["bufferViews"][view]["byteStride"] = 4.into()
+        };
+        let cases = [
+            ("splat POSITION", glb(|_| {}, stride(0)), "accessors[0]"),
+            ("splat _SCALE", glb(|_| {}, stride(2)), "accessors[2]"),
+            (
+                "card POSITION",
+                cards_glb(false, |_| {}, stride(0)),
+                "accessors[0]",
+            ),
+            (
+                "card _SCALE",
+                cards_glb(false, |_| {}, stride(2)),
+                "accessors[2]",
+            ),
+            (
+                "base mesh POSITION",
+                glb(
+                    |_| {},
+                    |d| {
+                        with_core(d, 88, false, |d, views, _| {
+                            d["meshes"][0]["primitives"][1]["extras"] =
+                                serde_json::json!({"splatBaseMesh": true});
+                            d["bufferViews"][views]["byteStride"] = 4.into();
+                        })
+                    },
+                ),
+                "accessors[4]",
+            ),
+            (
+                "inverseBindMatrices",
+                cards_glb(true, |_| {}, stride(6)),
+                "source.skins",
+            ),
+        ];
+        for (case, bytes, locus) in cases {
+            refused_at(&bytes, locus).unwrap_or_else(|d| panic!("{case}: {d}"));
+        }
+    }
+
+    /// A tool reports triangle indices and joints of a component type
+    /// their stream may not have, which the gltf crate would panic on.
+    #[test]
+    fn indices_or_joints_of_a_type_they_may_not_have_are_reported_by_a_tool() {
+        for component in [5120, 5122, 5126] {
+            let bytes = glb(
+                |_| {},
+                |d| {
+                    with_core(d, 88, false, |d, _, first| {
+                        d["accessors"][first + 5]["componentType"] = component.into();
+                    })
+                },
+            );
+            refused_at(&bytes, "primitives[1].indices")
+                .unwrap_or_else(|d| panic!("indices {component}: {d}"));
+        }
+        for component in [5120, 5122, 5125, 5126] {
+            let bytes = cards_glb(
+                true,
+                |_| {},
+                |d| {
+                    with_core(d, 160, true, |d, _, first| {
+                        d["accessors"][first + 3]["componentType"] = component.into();
+                    })
+                },
+            );
+            refused_at(&bytes, "primitives[1].attributes.JOINTS_0")
+                .unwrap_or_else(|d| panic!("JOINTS_0 {component}: {d}"));
+        }
+    }
+
+    /// A tool reports a stream without values or a sparse one that replaces
+    /// none, and one of the wrong shape, which a debug build of the gltf
+    /// crate would panic on.
+    #[test]
+    fn an_empty_or_misshapen_stream_is_reported_by_a_tool() {
+        let cases = [
+            (
+                "sparse POSITION that replaces none",
+                glb(
+                    |_| {},
+                    |d| {
+                        d["accessors"][0]["sparse"] = serde_json::json!({
+                            "count": 0,
+                            "indices": {"bufferView": 0, "componentType": 5121},
+                            "values": {"bufferView": 0},
+                        })
+                    },
+                ),
+                "accessors[0]",
+            ),
+            (
+                "no indices",
+                glb(
+                    |_| {},
+                    |d| {
+                        with_core(d, 88, false, |d, _, first| {
+                            d["accessors"][first + 5]["count"] = 0.into();
+                        })
+                    },
+                ),
+                "primitives[1].indices",
+            ),
+            (
+                "indices of two components",
+                glb(
+                    |_| {},
+                    |d| {
+                        with_core(d, 88, false, |d, _, first| {
+                            d["accessors"][first + 5]["type"] = "VEC2".into();
+                            d["accessors"][first + 5]["count"] = 1.into();
+                        })
+                    },
+                ),
+                "primitives[1].indices",
+            ),
+            (
+                "joints of three components",
+                cards_glb(
+                    true,
+                    |_| {},
+                    |d| {
+                        with_core(d, 160, true, |d, _, first| {
+                            d["accessors"][first + 3]["type"] = "VEC3".into();
+                        })
+                    },
+                ),
+                "primitives[1].attributes.JOINTS_0",
+            ),
+            (
+                "no inverse bind matrices",
+                cards_glb(true, |_| {}, |d| d["accessors"][6]["count"] = 0.into()),
+                "source.skins",
+            ),
+            (
+                "inverse bind matrices of four components",
+                cards_glb(true, |_| {}, |d| d["accessors"][6]["type"] = "VEC4".into()),
+                "source.skins",
+            ),
+        ];
+        for (case, bytes, locus) in cases {
+            refused_at(&bytes, locus).unwrap_or_else(|d| panic!("{case}: {d}"));
+        }
     }
 }
