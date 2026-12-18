@@ -99,12 +99,24 @@ failure_lines() {
             next
         }
         /: error [A-Z]+[0-9]+|^error|RUSTY_[A-Z_]+:|faulted|served at/ { print }
-        END { flush() }' | sort -u | head -n 40
+        END { flush() }' | sort -u
 }
 
-# The same lines with each failed test's first error line, in log order.
+aborted='Test Run Aborted|test run was aborted|Test host process crashed'
+
+# Lines for the report: an aborted run first, at most 40, then how many more.
+shown() {
+    local lines count
+    lines=$({ grep -E "$aborted" <<<"$1"; grep -vE "$aborted" <<<"$1"; } | sed '/^$/d')
+    count=$(grep -c . <<<"$lines")
+    head -n 40 <<<"$lines"
+    ((count <= 40)) || echo "  ... and $((count - 40)) more"
+}
+
+# The same lines with each failed test's first error line, an aborted run
+# first, then in log order, at most 40.
 failure_details() {
-    grep -E -A2 ': error [A-Z]+[0-9]+|^ +Failed [A-Za-z_]|^error|RUSTY_[A-Z_]+:|Test Run Aborted|test run was aborted|Test host process crashed|faulted|served at' "$1" \
+    { grep -E "$aborted" "$1"; grep -E -A2 ": error [A-Z]+[0-9]+|^ +Failed [A-Za-z_]|^error|RUSTY_[A-Z_]+:|$aborted|faulted|served at" "$1"; } \
         | grep -vE '^--$|Error Message:' | sed -E "s|$checkout/||g" | awk '!seen[$0]++' | head -n 40
 }
 
@@ -161,9 +173,9 @@ check() {
                 [[ -z $fresh && -n $known ]] || known_only=false
                 baseline[$name]="On Tales' own pin $pin this step fails too ($name-on-pin.log).
 New with this pair:
-${fresh:-  (none)}
+$(if [[ -n $fresh ]]; then shown "$fresh"; else echo "  (none)"; fi)
 Also failing on the pin, so not this pair's:
-${known:-  (none line for line; compare the two logs)}"
+$(if [[ -n $known ]]; then shown "$known"; else echo "  (none line for line; compare the two logs)"; fi)"
             done
         fi
     fi
