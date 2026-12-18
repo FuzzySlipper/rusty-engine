@@ -1389,8 +1389,7 @@ impl Renderer {
                 continue;
             };
             if let Some(row) = materials.get(id) {
-                let on =
-                    material_waits_on(&mut self.preparation, &row.descriptor, row.features, &[]);
+                let on = material_waits_on(&mut self.preparation, &row.descriptor, row.features);
                 waits |= !on.is_empty();
                 if let Some(noted) = &mut self.kept_waits {
                     noted.extend(on);
@@ -2172,9 +2171,11 @@ impl Renderer {
         let id = self.tables.names.id(&descriptor.id);
         // It is defined once nothing waits (`redefine_ready_materials`); a
         // newer definition replaces it.
-        let also = self.redefining_waits.remove(&id).unwrap_or_default();
+        // What a definition it replaces waited on is its own: this one
+        // waits on its dependencies alone, and its users' (below).
+        self.redefining_waits.remove(&id);
         let waits_on = match when_ready && self.tables.materials.get(id).is_some() {
-            true => material_waits_on(&mut self.preparation, &descriptor, features, &also),
+            true => material_waits_on(&mut self.preparation, &descriptor, features),
             false => Vec::new(),
         };
         if !waits_on.is_empty() {
@@ -3006,14 +3007,13 @@ pub(crate) fn upload_rgba_texture(
 }
 
 /// What a material waits on: each texture it samples that is being
-/// prepared, its product shader's variant being made (`prepare.rs`), and
-/// whichever of `also` are. Each is its batch's work from now on,
-/// whichever batch started it (`Preparation::join`).
+/// prepared, and its product shader's variant being made (`prepare.rs`).
+/// Each is its batch's work from now on, whichever batch started it
+/// (`Preparation::join`).
 fn material_waits_on(
     preparation: &mut crate::prepare::Preparation,
     descriptor: &RenderMaterialDescriptor,
     features: Features,
-    also: &[String],
 ) -> Vec<String> {
     let mut on = Vec::new();
     if preparation.is_idle() {
@@ -3026,12 +3026,7 @@ fn material_waits_on(
             crate::variants::Wanted::Material,
         )
     });
-    let ids = descriptor
-        .textures()
-        .cloned()
-        .chain(variant)
-        .chain(also.iter().cloned());
-    for id in ids {
+    for id in descriptor.textures().cloned().chain(variant) {
         if preparation.join(&id) {
             on.push(id);
         }
@@ -4109,6 +4104,135 @@ mod tests {
             water: None,
             translucent_shadow: false,
             screen_reflection: 0.0,
+        }
+    }
+
+    /// Shades with its first parameter, through the standard finish.
+    const FLAT: &str = "#import rusty::types::Surface
+#import rusty::material::material
+#import rusty::finish::finish
+
+fn shade(surface: Surface) -> vec4<f32> {
+    let colour = material.parameters[0];
+    return finish(vec4<f32>(colour.rgb, colour.a * surface.base.a), surface.world_position);
+}
+";
+
+    /// A material defined again while an earlier definition waits (for a
+    /// texture being prepared, or a product shader's variant made) is
+    /// placed as soon as what it draws with is ready, whatever the one it
+    /// replaced waited on; that taken in later changes nothing.
+    #[test]
+    fn a_material_defined_again_waits_on_its_own_dependencies_not_the_replaced_ones() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        for superseded in ["texture", "variant"] {
+            let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+            let mut pngs = Pngs::default();
+            let red = pngs.texture("texture/red", [255, 0, 0, 255]);
+            let green = pngs.texture("texture/green", [0, 255, 0, 255]);
+            let mut blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
+            blue.deferred = true;
+            let diff = |ops| RenderFrameDiff {
+                publication: None,
+                ops,
+            };
+            assert!(renderer
+                .apply(
+                    &diff(vec![
+                        RenderDiff::DefineTexture { texture: red },
+                        RenderDiff::DefineTexture { texture: green },
+                        RenderDiff::DefineShader {
+                            shader: render_model::ShaderDescriptor {
+                                id: "shader/flat".to_owned(),
+                                path: "shaders/flat.wgsl".to_owned(),
+                                source: FLAT.to_owned(),
+                                keywords: Vec::new(),
+                            },
+                        },
+                        RenderDiff::DefineMaterial {
+                            material: textured("material/wall", "texture/red"),
+                        },
+                    ]),
+                    &pngs,
+                )
+                .is_empty());
+            let id = renderer.tables.names.id("material/wall");
+            let drawn = |renderer: &Renderer| {
+                let row = renderer.tables.materials.get(id).unwrap();
+                (row.descriptor.texture.clone().unwrap(), row.mean.unwrap())
+            };
+
+            // Defined again to what is not ready yet: it waits.
+            let waiting = match superseded {
+                "texture" => {
+                    let blue = RenderDiff::DefineTexture {
+                        texture: blue.clone(),
+                    };
+                    vec![
+                        blue,
+                        RenderDiff::DefineMaterial {
+                            material: textured("material/wall", "texture/blue"),
+                        },
+                    ]
+                }
+                _ => vec![RenderDiff::DefineMaterial {
+                    material: RenderMaterialDescriptor {
+                        shader: Some(render_model::MaterialShaderDescriptor {
+                            shader: "shader/flat".to_owned(),
+                            parameters: Default::default(),
+                            textures: [None, None],
+                            displacement_bound: 0.0,
+                            skinned: false,
+                        }),
+                        ..textured("material/wall", "texture/red")
+                    },
+                }],
+            };
+            assert!(renderer.apply(&diff(waiting), &pngs).is_empty());
+            assert!(
+                renderer.redefining.contains_key(&id),
+                "{superseded}: it waits"
+            );
+            assert_eq!(drawn(&renderer).0, "texture/red", "{superseded}");
+
+            // Defined again to what is ready, before that is in: placed
+            // at once, the next frame green.
+            let realized = renderer.materials_realized.get();
+            assert!(renderer
+                .apply(
+                    &diff(vec![RenderDiff::DefineMaterial {
+                        material: textured("material/wall", "texture/green"),
+                    }]),
+                    &pngs,
+                )
+                .is_empty());
+            assert!(
+                renderer.preparation_readout().pending > 0,
+                "{superseded}: what it replaced waited on is still prepared"
+            );
+            assert!(
+                !renderer.redefining.contains_key(&id),
+                "{superseded}: placed"
+            );
+            let (texture, [r, g, b]) = drawn(&renderer);
+            assert_eq!(texture, "texture/green", "{superseded}");
+            assert!(g > r && g > b, "{superseded}: green");
+            assert_eq!(
+                renderer.materials_realized.get(),
+                realized + 1,
+                "{superseded}"
+            );
+
+            // What the replaced definition waited on, taken in: the row
+            // stays green and is not placed again.
+            assert!(renderer.settle_prepared().is_empty());
+            assert_eq!(drawn(&renderer).0, "texture/green", "{superseded}");
+            assert!(!renderer.redefining.contains_key(&id), "{superseded}");
+            assert_eq!(
+                renderer.materials_realized.get(),
+                realized + 1,
+                "{superseded}: nothing placed again"
+            );
         }
     }
 
