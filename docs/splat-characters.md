@@ -729,7 +729,8 @@ engine.Animation.SetSplatAppearance(look with { Transparency = 0.5f });
     by the rotation nearest the blend (the orthogonal factor of its polar
     decomposition, a few Newton steps, one where the joints agree): where
     joints bend apart the blend shears and shrinks, and the rotation does
-    neither.
+    neither. A blend with no orientation of its own (joints a half turn
+    apart at equal weights) turns by its heaviest joint instead.
 
   Only the palette, three rows a joint, is written per frame.
 - **Kernel.** It is the one the splats were trained with, as the web SDK

@@ -115,7 +115,7 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
             if project.skin.w == 1u && project.skin.z != project.skin.x {
                 previous_centre = moved(blended_rows(project.skin.z, skin), rest);
             }
-            carried = blended_turn(rows);
+            carried = blended_turn(project.skin.x, skin, rows);
             u = carried * u;
             v = carried * v;
         }

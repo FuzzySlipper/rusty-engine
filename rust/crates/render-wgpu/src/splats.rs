@@ -4722,12 +4722,16 @@ mod tests {
     /// A skinned splat or card turns by a rotation where its joints bend
     /// apart (`polar.wgsl`, #11886): the blend of an unbent joint and one
     /// turned 90° about an axis no frame axis lies on, at even and uneven
-    /// weights, of two joints turned 90° about different axes, and of a
-    /// scaled joint, each turns by an orthogonal matrix of determinant 1,
-    /// the polar factor of the blend (what is left of it is symmetric).
+    /// weights, of two joints turned 90° about different axes, of a scaled
+    /// joint, and of two joints 179.5° apart, each turns by an orthogonal
+    /// matrix of determinant 1, the polar factor of the blend (what is left
+    /// of it is symmetric). A blend with no orientation of its own turns by
+    /// its heaviest joint: an unbent joint and a half turn at equal weights
+    /// (singular), and half turns about x, y and z at equal weights (−I/3).
     #[test]
     fn a_bent_joints_blend_turns_by_a_rotation() {
         use glam::Mat3;
+        use std::f32::consts::{FRAC_PI_2, PI};
         use wgpu::util::DeviceExt;
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let device = &gpu.device;
@@ -4742,28 +4746,46 @@ mod tests {
 @group(0) @binding(1) var<storage, read_write> turns: array<mat3x3<f32>>;
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
-    turns[id.x] = polar_rotation(blends[id.x]);
+    turns[id.x] = blend_turn(blends[2u * id.x], blends[2u * id.x + 1u]);
 }}"
         );
         let axis = Vec3::new(1.0, 1.0, 0.3).normalize();
-        let bent = Mat3::from_axis_angle(axis, std::f32::consts::FRAC_PI_2);
-        let blend = |pairs: &[(f32, Mat3)]| {
-            pairs
-                .iter()
-                .fold(Mat3::ZERO, |sum, (weight, joint)| sum + *joint * *weight)
-        };
-        let blends = [
-            blend(&[(0.5, Mat3::IDENTITY), (0.5, bent)]),
-            blend(&[(0.75, Mat3::IDENTITY), (0.25, bent)]),
-            blend(&[
-                (0.5, Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-                (0.5, Mat3::from_rotation_y(std::f32::consts::FRAC_PI_2)),
-            ]),
-            blend(&[(0.5, Mat3::IDENTITY * 1.5), (0.5, bent * 1.5)]),
-            bent,
+        let bent = Mat3::from_axis_angle(axis, FRAC_PI_2);
+        // Each case's joints and weights, the heaviest first.
+        let cases: [&[(f32, Mat3)]; 8] = [
+            &[(0.5, Mat3::IDENTITY), (0.5, bent)],
+            &[(0.75, Mat3::IDENTITY), (0.25, bent)],
+            &[
+                (0.5, Mat3::from_rotation_x(FRAC_PI_2)),
+                (0.5, Mat3::from_rotation_y(FRAC_PI_2)),
+            ],
+            &[(0.5, Mat3::IDENTITY * 1.5), (0.5, bent * 1.5)],
+            &[(1.0, bent)],
+            &[
+                (0.5, Mat3::IDENTITY),
+                (0.5, Mat3::from_axis_angle(axis, 179.5f32.to_radians())),
+            ],
+            &[(0.5, Mat3::IDENTITY), (0.5, Mat3::from_rotation_x(PI))],
+            &[
+                (1.0 / 3.0, Mat3::from_rotation_x(PI)),
+                (1.0 / 3.0, Mat3::from_rotation_y(PI)),
+                (1.0 / 3.0, Mat3::from_rotation_z(PI)),
+            ],
         ];
+        let blends: Vec<Mat3> = cases
+            .iter()
+            .map(|joints| {
+                joints
+                    .iter()
+                    .fold(Mat3::ZERO, |sum, (weight, joint)| sum + *joint * *weight)
+            })
+            .collect();
+        // The last two keep no orientation of their own.
+        let heaviest_turns = 6;
         let columns: Vec<[f32; 12]> = blends
             .iter()
+            .zip(&cases)
+            .flat_map(|(blend, joints)| [*blend, joints[0].1])
             .map(|m| {
                 let [a, b, c] = [m.x_axis, m.y_axis, m.z_axis];
                 [a.x, a.y, a.z, 0.0, b.x, b.y, b.z, 0.0, c.x, c.y, c.z, 0.0]
@@ -4818,7 +4840,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(blends.len() as u32, 1, 1);
+            pass.dispatch_workgroups(cases.len() as u32, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, None);
         gpu.queue.submit([encoder.finish()]);
@@ -4830,7 +4852,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
             (m.x_axis.length_squared() + m.y_axis.length_squared() + m.z_axis.length_squared())
                 .sqrt()
         };
-        for (case, (blend, t)) in blends.iter().zip(turns).enumerate() {
+        for (case, ((blend, joints), t)) in blends.iter().zip(&cases).zip(turns).enumerate() {
             let turn = Mat3::from_cols(
                 Vec3::new(t[0], t[1], t[2]),
                 Vec3::new(t[4], t[5], t[6]),
@@ -4840,12 +4862,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
             assert!(orthogonal < 1e-4, "case {case}: ‖TᵀT − I‖ = {orthogonal}");
             let det = turn.determinant();
             assert!((det - 1.0).abs() < 1e-4, "case {case}: det = {det}");
-            let stretch = turn.transpose() * *blend;
-            let asymmetry = frobenius(stretch - stretch.transpose()) / frobenius(*blend);
-            assert!(
-                asymmetry < 1e-4,
-                "case {case}: TᵀB asymmetric by {asymmetry}"
-            );
+            if case < heaviest_turns {
+                let stretch = turn.transpose() * *blend;
+                let asymmetry = frobenius(stretch - stretch.transpose()) / frobenius(*blend);
+                assert!(
+                    asymmetry < 1e-4,
+                    "case {case}: TᵀB asymmetric by {asymmetry}"
+                );
+            } else {
+                let off = frobenius(turn - joints[0].1);
+                assert!(off < 1e-4, "case {case}: {off} from its heaviest joint");
+            }
         }
     }
 }

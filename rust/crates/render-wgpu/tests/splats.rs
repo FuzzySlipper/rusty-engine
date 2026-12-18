@@ -400,14 +400,18 @@ fn overwrite(document: &serde_json::Value, bin: &mut [u8], accessor: usize, valu
     bin[offset..offset + values.len()].copy_from_slice(values);
 }
 
+/// The arm turned 90° about (1, 1, 0.3), an axis no frame axis lies on
+/// (xyzw).
+fn oblique_bend() -> [f32; 4] {
+    let axis = glam::Vec3::new(1.0, 1.0, 0.3).normalize() * std::f32::consts::FRAC_1_SQRT_2;
+    [axis.x, axis.y, axis.z, std::f32::consts::FRAC_1_SQRT_2]
+}
+
 /// `body`, skinned on the arm fixtures' rig, as instance 1 posed by a clip
-/// pack holding its arm turned 90° about (1, 1, 0.3), an axis no frame axis
-/// lies on.
-fn bent(harness: &mut Harness, mut body: AnimatedMeshAsset) -> Vec<RenderDiff> {
+/// pack holding its arm turned by `turn` (xyzw).
+fn bent(harness: &mut Harness, mut body: AnimatedMeshAsset, turn: [f32; 4]) -> Vec<RenderDiff> {
     use support::splat_glb::arm_clip_pack_glb;
     let (document, mut bin) = parts(&arm_clip_pack_glb());
-    let axis = glam::Vec3::new(1.0, 1.0, 0.3).normalize() * std::f32::consts::FRAC_1_SQRT_2;
-    let turn = [axis.x, axis.y, axis.z, std::f32::consts::FRAC_1_SQRT_2];
     let keys: Vec<u8> = turn
         .iter()
         .chain(&turn)
@@ -453,30 +457,25 @@ fn bent(harness: &mut Harness, mut body: AnimatedMeshAsset) -> Vec<RenderDiff> {
     ]
 }
 
-/// A round Gaussian at a joint carried half by the joint above it and half
-/// by the one below, bent 90° about an axis no frame axis lies on, stays
-/// round (#11886): it turns by the rotation nearest its joints' blend, which
-/// shears it 1.28 : 1 on the screen once its columns' lengths are only
-/// removed.
-#[test]
-fn a_gaussian_between_bent_joints_keeps_its_shape() {
+/// The ratio of the screen axes of a round Gaussian at the arm fixtures'
+/// joint, carried by `root` and `arm` at `weights`, its arm turned by
+/// `turn`: its footprint's second moments about its centre, weighted by
+/// how far each pixel's green stands above the empty view's.
+fn axes_between_joints(weights: [u8; 2], turn: [f32; 4]) -> f64 {
     use support::splat_glb::skinned_splat_glb;
     let mut harness = Harness::new(RendererOptions::default());
     let camera = camera([0.0, 1.0, 6.0], 0.0, 0.0);
     let (_, empty) = harness.render(&camera);
-    // At the arm's joint, half on `root` and half on `arm`.
     let (document, mut bin) = parts(&skinned_splat_glb(
         &[Gaussian::round([0.0, 1.0, 0.0], 0.4, [0, 255, 0, 255])],
         &[0],
     ));
     overwrite(&document, &mut bin, 4, &[0, 1, 0, 0]);
-    overwrite(&document, &mut bin, 5, &[128, 127, 0, 0]);
+    overwrite(&document, &mut bin, 5, &[weights[0], weights[1], 0, 0]);
     let body = admit(&mut harness, "bent", glb(&document, &bin));
-    let ops = bent(&mut harness, body);
+    let ops = bent(&mut harness, body, turn);
     harness.apply(ops);
     let (_, rgba) = harness.render(&camera);
-    // Its footprint's second moments about its centre, weighted by how far
-    // each pixel's green stands above the empty view's.
     let (cx, cy) = on_plane(0.0, 1.0);
     let (mut total, mut xx, mut yy, mut xy) = (0.0, 0.0, 0.0, 0.0);
     for y in cy - 40..cy + 40 {
@@ -493,7 +492,27 @@ fn a_gaussian_between_bent_joints_keeps_its_shape() {
     let (xx, yy, xy) = (xx / total, yy / total, xy / total);
     let mean = (xx + yy) / 2.0;
     let spread = (((xx - yy) / 2.0).powi(2) + xy * xy).sqrt();
-    let ratio = ((mean + spread) / (mean - spread)).sqrt();
+    ((mean + spread) / (mean - spread).max(1e-9)).sqrt()
+}
+
+/// A round Gaussian at a joint carried half by the joint above it and half
+/// by the one below, bent 90° about an axis no frame axis lies on, stays
+/// round (#11886): it turns by the rotation nearest its joints' blend, which
+/// shears it 1.28 : 1 on the screen once its columns' lengths are only
+/// removed.
+#[test]
+fn a_gaussian_between_bent_joints_keeps_its_shape() {
+    let ratio = axes_between_joints([128, 127], oblique_bend());
+    assert!(ratio < 1.05, "its axes stand {ratio} : 1");
+}
+
+/// A round Gaussian carried at equal weights by joints a half turn apart
+/// about x stays round (#11886): their blend is singular, diag(1, 0, 0),
+/// with no rotation of its own, so it turns by its first heaviest joint
+/// rather than flattening to a line along x.
+#[test]
+fn a_gaussian_between_joints_a_half_turn_apart_keeps_its_shape() {
+    let ratio = axes_between_joints([127, 127], [1.0, 0.0, 0.0, 0.0]);
     assert!(ratio < 1.05, "its axes stand {ratio} : 1");
 }
 
@@ -522,7 +541,7 @@ fn a_card_between_bent_joints_keeps_its_size() {
                 &[weights],
             ),
         );
-        let ops = bent(&mut harness, body);
+        let ops = bent(&mut harness, body, oblique_bend());
         harness.apply(ops);
         let (_, drawn) = harness.render(&camera);
         drawn
@@ -1152,7 +1171,8 @@ fn a_lit_splat_takes_the_suns_light_at_its_normal_down_to_its_floor() {
 /// Gaussians' occlusion, roughness and metalness averaged as its colour is
 /// (#11886): steel, cloth and an enclosed cavity, each a flat grey disc
 /// facing the camera under a sun from behind it and an ambient light, draw
-/// on a 4-pixel grid as they draw smooth, and unlike one another.
+/// on a 2-pixel grid (Rusty Dagger's) and a 4-pixel one as they draw
+/// smooth, and unlike one another.
 #[test]
 fn a_gridded_lit_figure_takes_its_material_as_a_smooth_one_does() {
     let options = RendererOptions {
@@ -1214,11 +1234,13 @@ fn a_gridded_lit_figure_takes_its_material_as_a_smooth_one_does() {
     let mut drawn = Vec::new();
     for (name, byte) in [("cloth", CLOTH), ("steel", STEEL), ("cavity", CAVITY)] {
         let smooth = render(byte, 0);
-        let gridded = render(byte, 4);
-        assert!(
-            smooth.iter().zip(gridded).all(|(s, g)| (s - g).abs() <= 4),
-            "{name}: gridded {gridded:?}, smooth {smooth:?}"
-        );
+        for side in [2, 4] {
+            let gridded = render(byte, side);
+            assert!(
+                smooth.iter().zip(gridded).all(|(s, g)| (s - g).abs() <= 4),
+                "{name}: on a {side}-pixel grid {gridded:?}, smooth {smooth:?}"
+            );
+        }
         drawn.push((name, smooth));
     }
     for (index, (name, colour)) in drawn.iter().enumerate() {

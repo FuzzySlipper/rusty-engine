@@ -1,7 +1,7 @@
 #define_import_path rusty::splat_common
 
 #import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index}
-#import rusty::polar::polar_rotation
+#import rusty::polar::blend_turn
 
 // What a splat run's projection shares (render-wgpu `splats.rs`): a set's
 // parameters, the run's sort keys and draw, the skinning palettes, a set's
@@ -152,11 +152,24 @@ fn blended_rows(first: u32, skin: vec2<u32>) -> mat4x4<f32> {
     return rows;
 }
 
-// The rotation a blend of joints (`blended_rows`) turns a splat by: the
-// rotation nearest the blend's linear part (`polar_rotation`), without the
-// shear and shrink of joints turned apart or a joint's scale.
-fn blended_turn(rows: mat4x4<f32>) -> mat3x3<f32> {
-    return polar_rotation(transpose(mat3x3<f32>(rows[0].xyz, rows[1].xyz, rows[2].xyz)));
+// The rotation a blend of joints (`blended_rows`, from the palette at
+// `first`) turns a splat by: the rotation nearest the blend's linear part,
+// without the shear and shrink of joints turned apart or a joint's scale,
+// or its heaviest joint's where the blend has none (`blend_turn`). Ties go
+// to the first influence. Its rows were read for the blend just before.
+fn blended_turn(first: u32, skin: vec2<u32>, rows: mat4x4<f32>) -> mat3x3<f32> {
+    let weights = unpack4x8unorm(skin.y);
+    var heaviest = 0u;
+    for (var influence = 1u; influence < 4u; influence = influence + 1u) {
+        if weights[influence] > weights[heaviest] {
+            heaviest = influence;
+        }
+    }
+    let row = first + ((skin.x >> (8u * heaviest)) & 0xffu) * 3u;
+    return blend_turn(
+        transpose(mat3x3<f32>(rows[0].xyz, rows[1].xyz, rows[2].xyz)),
+        transpose(mat3x3<f32>(palettes[row].xyz, palettes[row + 1u].xyz, palettes[row + 2u].xyz)),
+    );
 }
 
 fn moved(rows: mat4x4<f32>, point: vec3<f32>) -> vec3<f32> {

@@ -181,7 +181,7 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
             if project.skin.w == 1u && project.skin.z != project.skin.x {
                 previous_centre = moved(blended_rows(project.skin.z, skin), rest);
             }
-            turn = blended_turn(rows);
+            turn = blended_turn(project.skin.x, skin, rows);
         }
     }
     // A lit run draws the albedo where the set has one, at the colour's
