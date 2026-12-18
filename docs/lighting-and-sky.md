@@ -216,7 +216,12 @@ draws exactly as before.
   the sun, the sky, an ambient or hemisphere light, or a texture the sky shows
   every brick. A sky whose light is off rebakes nothing, and neither does what
   changes more than a brick beyond the volume: the next bake sees it as it is
-  by then.
+  by then. A part that glows reaches farther, to the cells its glow still
+  lights by an irradiance of 0.01 or more (its emission's luminance times the
+  area of its bounds' faces, over the square of the distance): a panel 3 by
+  4 m at a luminance of 4 about 70 m, a core of 0.4 m at 2 no farther than
+  any part. Beyond that, a probe one of whose rays happens to meet it keeps
+  that ray's light until its brick rebakes.
 - A flicker rebakes nothing. A point or spot light that only
   changes colour or brightness rebakes once a channel is more than 25 % of
   the brighter level from the one its bricks were baked at, so a flame

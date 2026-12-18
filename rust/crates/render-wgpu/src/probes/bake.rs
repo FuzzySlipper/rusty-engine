@@ -661,7 +661,7 @@ pub(super) fn cell_walls(field: &Field, low: [u32; 3]) -> [f32; 3] {
 }
 
 /// Rec. 709 luminance.
-fn luminance_of(colour: Vec3) -> f32 {
+pub(super) fn luminance_of(colour: Vec3) -> f32 {
     colour.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 

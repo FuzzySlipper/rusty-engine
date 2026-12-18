@@ -1133,10 +1133,15 @@ fn a_flicker_caught_by_a_partial_rebake_leaves_no_brick_at_its_level() {
 
 /// A glowing panel, upright, its low x side at `x`, this thick.
 fn panel(x: f32, thick: f32) -> Vec<RenderDiff> {
+    glowing_box(x, [thick, 3.0, 4.0])
+}
+
+/// A box of this size glowing as brightly as a panel, its low x side at `x`.
+fn glowing_box(x: f32, [wide, tall, deep]: [f32; 3]) -> Vec<RenderDiff> {
     let mut glow = material("material/glow", [0.5, 0.5, 0.5, 1.0], None);
     glow.emission_color = [1.0, 0.5, 0.2];
     glow.emission_intensity = 8.0;
-    let mesh = box_mesh([0.0, 0.0, 4.0], [thick, 3.0, 8.0], |_| 0);
+    let mesh = box_mesh([0.0, 0.0, 4.0], [wide, tall, 4.0 + deep], |_| 0);
     vec![
         RenderDiff::DefineMaterial { material: glow },
         static_mesh("mesh/panel", mesh, "material/glow"),
@@ -1306,18 +1311,66 @@ fn a_part_that_crept_into_another_brick_leaves_nothing_there_when_it_goes() {
 fn a_part_on_the_line_between_two_bricks_leaves_nothing_when_it_goes() {
     let (never, left) = (after_a_panel(&[], 1.0), after_a_panel(&[16.0], 1.0));
     let most = left.iter().zip(&never).map(|(a, b)| a.abs_diff(*b)).max();
-    // A box this bright leaves 25 wherever it stood: the probes more than a
-    // brick around it that saw it do not rebake when it goes.
-    assert!(most < Some(40), "{most:?}");
+    assert!(most < Some(8), "{most:?}");
 }
 
-/// A glowing panel far beyond the volume, where it stands.
+/// The ground more than a brick from x = 16, z = 6 seen from above once a
+/// glowing box of this size has come (or, `went`, gone), and the bricks the
+/// change rebaked; with `change` false the box never came (stood all along).
+fn far_ground(size: [f32; 3], went: bool, change: bool) -> (Vec<Vec<u8>>, u32) {
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    if went {
+        harness.apply(glowing_box(15.5, size));
+    }
+    harness.render(&over_the_ground());
+    bake(&mut harness);
+    let mut bricks = 0;
+    if change {
+        harness.apply(if went {
+            vec![RenderDiff::Destroy {
+                handle: RenderHandle::new(32),
+            }]
+        } else {
+            glowing_box(15.5, size)
+        });
+        harness.render(&over_the_ground());
+        bricks = bake(&mut harness).last_batch_bricks;
+    }
+    let views = [(4.0, -20.0), (16.0, -20.0)].map(|(x, z)| camera([x, 8.0, z], 0.0, -89.0));
+    (views.map(|view| harness.render(&view).1).into(), bricks)
+}
+
+/// A bright part's glow reaches probes more than a brick away: when it goes
+/// or comes they rebake too, and the ground there is lit as if it had never
+/// stood or had stood all along. A small glow reaches no farther than any
+/// change does.
+#[test]
+fn a_glowing_part_relights_the_far_ground_when_it_goes_or_comes() {
+    for went in [true, false] {
+        let (changed, bricks) = far_ground([1.0, 3.0, 4.0], went, true);
+        assert_eq!(bricks, 32);
+        let (unchanged, _) = far_ground([1.0, 3.0, 4.0], !went, false);
+        for (changed, unchanged) in changed.iter().zip(&unchanged) {
+            let most = changed
+                .iter()
+                .zip(unchanged)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert!(most < Some(3), "went {went}: {most:?}");
+        }
+        assert_eq!(far_ground([0.4; 3], went, true).1, 18);
+    }
+}
+
+/// A wall far beyond the volume, where it stands.
 fn far_panel(x: f32) -> Transform {
     transform([x, 0.0, 0.0], 0.0, [20.0; 3])
 }
 
-/// Something beyond the volume moves all the time: no probe rebakes for it,
-/// and the next bake, whatever started it, sees it where it is by then.
+/// Something that does not glow moves beyond the volume all the time: no
+/// probe rebakes for it, and the next bake, whatever started it, sees it
+/// where it is by then, hiding some of the sky.
 #[test]
 fn a_part_that_moves_far_outside_starts_no_bake_and_the_next_one_sees_it() {
     let light = |level: f32| {
@@ -1336,8 +1389,14 @@ fn a_part_that_moves_far_outside_starts_no_bake_and_the_next_one_sees_it() {
     let stood = |at: &[f32]| {
         let mut harness = own_lights();
         ground_with_bricks(&mut harness);
-        harness.apply(panel(0.0, 0.1));
-        harness.apply(vec![moves(at[0])]);
+        harness.apply(vec![
+            static_mesh(
+                "mesh/panel",
+                box_mesh([0.0, 0.0, 4.0], [0.1, 3.0, 8.0], |_| 0),
+                "material/ground",
+            ),
+            instance(32, None, "mesh/panel", far_panel(at[0])),
+        ]);
         harness.render(&over_the_ground());
         let first = bake(&mut harness);
         for x in &at[1..] {

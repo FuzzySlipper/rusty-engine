@@ -57,8 +57,8 @@ use crate::{Gpu, Renderer};
 use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
 use bake::{
-    bake_bricks, cells_in, fill, ms, pack_region, Block, BrickBaked, Field, Settled, PLACEHOLDER,
-    RINGS, UNFILLED,
+    bake_bricks, cells_in, fill, luminance_of, ms, pack_region, Block, BrickBaked, Field, Settled,
+    PLACEHOLDER, RINGS, UNFILLED,
 };
 pub(crate) use thumb::{material_mean, Thumb};
 use trace::{MeshTree, MeshTrees, Placed, Scene, Sky};
@@ -106,6 +106,22 @@ const PROBES_TOGETHER: u32 = 32 * 32 * 32;
 const SHARE: Duration = Duration::from_micros(400);
 /// A brick's side in metres: the unit of rebake.
 pub(crate) const BRICK: f32 = 16.0;
+/// The faintest irradiance from a part's own glow that a change to the part
+/// rebakes probes for: farther off, they keep the light they had from it.
+const FAINTEST: f32 = 0.01;
+
+/// How far from its bounds a part's glow gives a probe [`FAINTEST`] or more:
+/// light of its luminance over at most the area of its bounds' three faces,
+/// falling with the square of the distance.
+fn glow_reach(
+    Reading {
+        emission, bounds, ..
+    }: &Reading,
+) -> f32 {
+    let size = bounds.max - bounds.min;
+    let area = size.x * size.y + size.y * size.z + size.z * size.x;
+    (luminance_of(*emission) * area / FAINTEST).sqrt()
+}
 
 /// What the volume reports through `engine.renderer`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -538,10 +554,11 @@ impl Volume {
         next
     }
 
-    /// A change within `min..=max`: the bricks it touches and those one
-    /// around rebake. Returns whether there are any.
-    fn mark_bounds(&mut self, min: Vec3, max: Vec3) -> bool {
-        let around = Vec3::splat(BRICK);
+    /// A change within `min..=max` that reaches `beyond` farther: the bricks
+    /// it touches and those one around, or those within its reach, rebake.
+    /// Returns whether there are any.
+    fn mark_bounds(&mut self, min: Vec3, max: Vec3, beyond: f32) -> bool {
+        let around = Vec3::splat(BRICK.max(beyond));
         let bricks = self.bricks.touching(min - around, max + around);
         for brick in &bricks {
             self.states[*brick].probes_dirty = true;
@@ -985,11 +1002,11 @@ impl ProbeVolume {
         true
     }
 
-    /// A retained change within `min..=max`.
-    pub fn mark_bounds(&mut self, min: Vec3, max: Vec3) -> bool {
+    /// A retained change within `min..=max` whose light reaches `beyond`.
+    pub fn mark_bounds(&mut self, min: Vec3, max: Vec3, beyond: f32) -> bool {
         self.volume
             .as_mut()
-            .is_some_and(|volume| volume.mark_bounds(min, max))
+            .is_some_and(|volume| volume.mark_bounds(min, max, beyond))
     }
 
     /// A light changed and lights the world with `row` now (`None`: not at
@@ -1520,8 +1537,9 @@ impl Renderer {
         let now: HashSet<Reading> = relit.iter().filter_map(|id| parts.reading(*id)).collect();
         let posed: Vec<Reading> = posed.iter().filter_map(|id| parts.reading(*id)).collect();
         let mut marked = false;
-        for Reading { reach, .. } in former.symmetric_difference(&now).chain(&posed) {
-            marked |= !reach.is_empty() && self.probes.mark_bounds(reach.min, reach.max);
+        for reading in former.symmetric_difference(&now).chain(&posed) {
+            let (reach, glow) = (reading.reach, glow_reach(reading));
+            marked |= !reach.is_empty() && self.probes.mark_bounds(reach.min, reach.max, glow);
         }
         marked
     }
@@ -1607,13 +1625,13 @@ mod tests {
         let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [24.0, 4.0, 24.0], 2.0));
         assert!(volume.take_work().is_some());
         assert!(volume.take_work().is_none());
-        assert!(volume.mark_bounds(Vec3::new(19.0, 1.0, 19.0), Vec3::new(21.0, 3.0, 21.0)));
+        assert!(volume.mark_bounds(Vec3::new(19.0, 1.0, 19.0), Vec3::new(21.0, 3.0, 21.0), 0.0));
         assert_eq!(volume.take_work().expect("marked").len(), 8);
         // One beyond the bricks marks those within a brick of it, and one
         // further out none.
-        assert!(volume.mark_bounds(Vec3::new(40.0, 0.0, 1.0), Vec3::new(41.0, 1.0, 2.0)));
+        assert!(volume.mark_bounds(Vec3::new(40.0, 0.0, 1.0), Vec3::new(41.0, 1.0, 2.0), 0.0));
         assert_eq!(volume.take_work().expect("marked").len(), 2 * 3);
-        assert!(!volume.mark_bounds(Vec3::new(49.0, 0.0, 1.0), Vec3::new(50.0, 1.0, 2.0)));
+        assert!(!volume.mark_bounds(Vec3::new(49.0, 0.0, 1.0), Vec3::new(50.0, 1.0, 2.0), 0.0));
         assert!(volume.take_work().is_none());
         // A ranged point light marks the bricks within its range plus one.
         let mut row = [0.0_f32; LIGHT_ROW];
