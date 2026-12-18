@@ -8,10 +8,12 @@
 #
 #   scripts/tales-canary.sh [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to ADDRESS]...
 #
-# Each run checks, oldest first, every pair published since the last one it
-# checked (the first run checks only the newest), or just --pair. After a good
-# build the tests and the serve check both run. A failing step runs once more
-# on Tales' own pin, so the report says which failures are new with the pair.
+# Each run checks, oldest first, the pairs published since the last one it
+# checked, at most 3 a run so a backlog after downtime stays short (the rest
+# wait for the next run); the first run checks only the newest, and --pair
+# checks just that pair. After a good build the tests and the serve check
+# both run. A failing step runs once more on Tales' own pin, so the report
+# says which failures are new with the pair.
 #
 # Reports go as crew mail from system/tales-canary (crew-system) to the
 # rusty-engine.lead and rusty-tales.lead seats, or to each --to address. A
@@ -29,6 +31,7 @@ tests=tests/RustyTales.Tests
 bootstrap_id='"id":"rusty-tales"'
 results_kept_days=30
 releases_listed=30
+pairs_per_run=3
 only_pair=
 recipients=()
 
@@ -238,6 +241,7 @@ else
     fi
 fi
 
+checked=0
 for entry in "${pairs[@]}"; do
     [[ -n $entry ]] || continue
     created=${entry%% *}
@@ -245,6 +249,11 @@ for entry in "${pairs[@]}"; do
     if [[ -f $state/results/$pair/result ]]; then
         echo "tales-canary: $pair already has a result ($(cat "$state/results/$pair/result"))"
     else
+        if ((checked == pairs_per_run)); then
+            echo "tales-canary: $pairs_per_run pairs checked; $pair and later wait for the next run"
+            break
+        fi
+        checked=$((checked + 1))
         (check "$pair") || { echo "tales-canary: $pair could not be checked; the next run tries again" >&2; exit 1; }
         report "$pair" || status=1
         [[ $(cat "$state/results/$pair/result") == pass ]] || status=1
