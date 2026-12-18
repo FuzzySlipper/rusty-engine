@@ -225,7 +225,10 @@ What a browser changes:
 - **The world's geometry is not heard** (`SetAcousticSpace`): the ways a sound
   takes round it are found on a thread. A product that names a space is told
   once on the console, and its sounds play dry.
-- **A video clip's own sound** is not played.
+- **A video clip's own sound is heard after its picture**, as every sound is
+  heard after the step that started it: the 60 ms kept here plus the device's
+  output latency, about 0.1 s in Edge on Windows. It starts from the clip's
+  start, and a desktop build plays it after only its device's latency.
 - **Sounds cross and decode where they are mixed**, where a desktop build
   shares the bytes and has threads for the rest. The mix stands still while a
   clip's bytes are taken in before it first plays, and while a WAV is then

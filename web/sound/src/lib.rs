@@ -116,6 +116,9 @@ impl Mixer {
             }
             Sound::WorldRate(rate) => self.realizer.set_world_rate(rate),
             Sound::AdvanceHeld(seconds) => self.realizer.advance_held(seconds),
+            // The runtime does not hear why a clip's sound could not play.
+            Sound::Soundtrack(clip) => drop(self.realizer.play_soundtrack(&clip)),
+            Sound::StopSoundtrack => self.realizer.stop_soundtrack(),
         }
     }
 }
@@ -257,5 +260,25 @@ mod tests {
             "{:?}",
             played.facts
         );
+    }
+
+    /// A video clip's own sound plays from its start, holds with the world
+    /// and stops when the clip does, as in one process.
+    #[test]
+    fn a_video_clips_sound_plays_holds_and_stops() {
+        // render-video's fixture: 1.5 s of a 440 Hz tone in WebM Opus.
+        let clip = include_bytes!("../../../rust/crates/render-video/tests/fixtures/testsrc.webm");
+        let mut mixer = Mixer::new(SAMPLE_RATE).unwrap();
+        tell(&mut mixer, &[Sound::Soundtrack(clip.to_vec())]);
+        assert!(heard(&mixer.mix(4_800)), "heard from the start");
+        tell(&mut mixer, &[Sound::WorldHeld(true)]);
+        mixer.mix(4_800);
+        assert!(!heard(&mixer.mix(4_800)), "held with the world");
+        tell(&mut mixer, &[Sound::WorldHeld(false)]);
+        assert!(heard(&mixer.mix(4_800)), "and on again");
+        tell(&mut mixer, &[Sound::StopSoundtrack]);
+        mixer.mix(480);
+        assert!(!heard(&mixer.mix(4_800)), "stopped with its clip");
+        assert!(mixer.played().is_empty(), "nothing is reported of it");
     }
 }

@@ -252,12 +252,16 @@ impl AudioPlayer for SoundModule {
         send(Sound::StopAll);
     }
 
-    /// A video clip's own sound is not played in a browser yet.
-    fn play_soundtrack(&mut self, _clip: &[u8]) -> Result<(), String> {
+    /// The clip's bytes cross with each play: a clip that cannot be read
+    /// fails in the module, its sound simply absent, as in one process.
+    fn play_soundtrack(&mut self, clip: &[u8]) -> Result<(), String> {
+        send(Sound::Soundtrack(clip.to_vec()));
         Ok(())
     }
 
-    fn stop_soundtrack(&mut self) {}
+    fn stop_soundtrack(&mut self) {
+        send(Sound::StopSoundtrack);
+    }
 
     fn set_listener_pose(&mut self, position: [f32; 3], forward: [f32; 3], up: [f32; 3]) {
         send(Sound::Listener {
