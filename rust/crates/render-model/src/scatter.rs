@@ -30,6 +30,30 @@ pub struct ScatterInstance {
     pub rank: f32,
 }
 
+impl crate::packed::Packed for ScatterInstance {
+    const SIZE: usize = 12 * 4;
+    fn put(&self, bytes: &mut Vec<u8>) {
+        let values = (self.translation.iter())
+            .chain(&self.rotation)
+            .chain([&self.scale])
+            .chain(&self.tint)
+            .chain([&self.rank]);
+        for value in values {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    fn get(bytes: &[u8]) -> Self {
+        let at = |i: usize| <f32 as crate::packed::Packed>::get(&bytes[i * 4..i * 4 + 4]);
+        Self {
+            translation: [at(0), at(1), at(2)],
+            rotation: [at(3), at(4), at(5), at(6)],
+            scale: at(7),
+            tint: [at(8), at(9), at(10)],
+            rank: at(11),
+        }
+    }
+}
+
 /// The most levels of detail a patch has beyond its own mesh.
 pub const MAX_SCATTER_LODS: usize = 3;
 
@@ -94,6 +118,9 @@ pub struct ScatterPatchDescriptor {
     /// The static mesh every copy draws.
     pub asset: String,
     pub material_overrides: Vec<MeshMaterialSlot>,
+    /// In a binary format, the copies' twelve floats each as bytes
+    /// (`packed`).
+    #[serde(with = "crate::packed")]
     pub instances: Vec<ScatterInstance>,
     #[serde(default)]
     pub fade: ScatterFade,

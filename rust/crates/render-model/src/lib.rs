@@ -14,6 +14,7 @@ mod mesh;
 mod mesh_partition;
 mod mesh_resource;
 mod overlay;
+mod packed;
 mod parts_rig;
 mod playback;
 mod pose;

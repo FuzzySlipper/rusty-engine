@@ -104,10 +104,22 @@ pub enum MeshProvenance {
 
 /// One stream of an inline mesh payload, shared rather than copied: a
 /// payload built from retained streams (a voxel chunk's mesh), cloned, or
-/// read by the renderer copies no values. It serializes as its values.
-#[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(transparent)]
+/// read by the renderer copies no values. It serializes as its values, or
+/// in a binary format as their bytes (`packed`).
+#[derive(Clone, PartialEq, Default)]
 pub struct MeshStream<T>(std::sync::Arc<Vec<T>>);
+
+impl<T: crate::packed::Packed + Serialize> Serialize for MeshStream<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::packed::serialize(&self.0, serializer)
+    }
+}
+
+impl<'de, T: crate::packed::Packed + Deserialize<'de>> Deserialize<'de> for MeshStream<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::packed::deserialize(deserializer).map(|values| Self(std::sync::Arc::new(values)))
+    }
+}
 
 impl<T> MeshStream<T> {
     /// The values, to change in place; copied first if another holder shares them.
@@ -300,6 +312,7 @@ pub struct MeshPayloadDescriptor {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MeshMorph {
+    #[serde(with = "crate::packed")]
     pub targets: Vec<f32>,
     pub start: f32,
     pub end: f32,
@@ -336,6 +349,7 @@ pub struct MeshDistanceField {
     pub cells: u32,
     pub origin: [f32; 3],
     pub extent: [f32; 3],
+    #[serde(with = "crate::packed")]
     pub data: Vec<u8>,
 }
 

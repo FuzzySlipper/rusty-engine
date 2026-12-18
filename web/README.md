@@ -114,7 +114,11 @@ first call and the baseline that follows it at start name the same bodies.
 The renderer module lets a body go with the last call that waited.
 
 Messages are CBOR (`wire/src/lib.rs`): JSON has no number for a float that is
-not finite, and one such value would stop a whole call. Nothing here goes
+not finite, and one such value would stop a whole call. A mesh's streams and a
+scatter patch's copies cross as one byte string each, their values
+little-endian (render-model `packed`), so the renderer reads a level's bulk
+in copies rather than value by value; JSON still writes them as numbers.
+Nothing here goes
 through the driver's session, so the renderer reads resources while no
 driver call runs.
 
