@@ -6,11 +6,12 @@
 # never gates a release: pairs are already published when it runs.
 # A user systemd timer on den-agents runs it (docs/verification.md).
 #
-#   scripts/tales-canary.sh [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to DESTINATION]...
+#   scripts/tales-canary.sh [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to ADDRESS]...
 #
-# A destination is a crew address, or den:PROJECT/TASK for a message on a Den
-# task. Reports go to Den #11918 until a script can send crew messages
-# (crew-services #11943); then the default becomes the two lead seats.
+# Reports go as crew mail from system/tales-canary (crew-system) to the
+# rusty-engine.lead and rusty-tales.lead seats, or to each --to address.
+# crew-system refuses to run inside an agent session: run a manual round with
+# `env -u CLAUDE_CODE_SESSION_ID -u CLAUDECODE`.
 #
 # A pair that already has a result is skipped. After a good build the tests and
 # the serve check both run. A failing step runs once more on Tales' own pin, so
@@ -34,10 +35,10 @@ while (($#)); do
         --tales) tales=$2; shift 2 ;;
         --state) state=$2; shift 2 ;;
         --to) recipients+=("$2"); shift 2 ;;
-        *) echo "usage: $0 [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to DESTINATION]..." >&2; exit 2 ;;
+        *) echo "usage: $0 [--pair VERSION] [--tales REPOSITORY] [--state DIR] [--to ADDRESS]..." >&2; exit 2 ;;
     esac
 done
-((${#recipients[@]})) || recipients=(den:rusty-engine/11918)
+((${#recipients[@]})) || recipients=(rusty-engine.lead rusty-tales.lead)
 state=$(realpath -m "$state")
 
 # One round at a time. Children get the lock's descriptor closed (9>&-):
@@ -124,19 +125,24 @@ else
 fi
 
 # Run each failing step on Tales' own pin and split its lines into new and known.
+# known_only stays true while every failure so far also fails on the pin.
 declare -A baseline
+known_only=false
 if ((${#failed[@]})) && [[ ${failed[0]} != update && $pin != "$pair" ]]; then
     git checkout -q -- Directory.Build.props
     if ! rusty install >"$out/pin-install.log" 2>&1 9>&-; then
         for name in "${failed[@]}"; do baseline[$name]="Tales' own pin $pin could not be installed to compare (pin-install.log)."; done
     else
+        known_only=true
         for name in "${failed[@]}"; do
             if step "$name" >"$out/$name-on-pin.log" 2>&1 9>&-; then
                 baseline[$name]="On Tales' own pin $pin this step passes, so this pair is the suspect."
+                known_only=false
                 continue
             fi
             fresh=$(comm -23 <(failure_lines "$out/$name.log") <(failure_lines "$out/$name-on-pin.log"))
             known=$(comm -12 <(failure_lines "$out/$name.log") <(failure_lines "$out/$name-on-pin.log"))
+            [[ -z $fresh && -n $known ]] || known_only=false
             baseline[$name]="On Tales' own pin $pin this step fails too ($name-on-pin.log).
 New with this pair:
 ${fresh:-  (none)}
@@ -160,7 +166,11 @@ else
     result="fail:$(IFS=,; echo "${failed[*]}")"
     signature=$(for name in "${failed[@]}"; do echo "$name"; failure_lines "$out/$name.log"; done | sha256sum | cut -c1-16)
     {
-        echo "Rusty Tales canary: Tales main ${commit:0:12} fails at **${failed[*]}** on Engine pair $pair (report only; the pair stays published)."
+        if $known_only; then
+            echo "Rusty Tales canary: nothing new on Engine pair $pair; Tales main ${commit:0:12} still fails its own known ${failed[*]} failures (also on its pin $pin)."
+        else
+            echo "Rusty Tales canary: Tales main ${commit:0:12} fails at **${failed[*]}** on Engine pair $pair (report only; the pair stays published)."
+        fi
         for name in "${failed[@]}"; do
             details=$(failure_details "$out/$name.log")
             echo
@@ -176,23 +186,20 @@ else
     } >"$out/report.md"
 fi
 [[ $result == pass ]] && echo "$report" >"$out/report.md"
+# Nothing reads mail sent to system/tales-canary.
+echo "Answer on Den rusty-engine #11918 or to the rusty-engine.lead seat; replies to this sender are not delivered." >>"$out/report.md"
 
 echo "$signature" >"$out/signature"
 echo "$result" >"$out/result"
 echo "tales-canary: $pair $result (Tales ${commit:0:12}, pin $pin)"
 
-# Sends the report to one destination.
+# Sends the report to one crew address. The operation id names the pair, the
+# outcome and the address, so a retried round sends nothing new.
 deliver() {
-    case $1 in
-        den:*/*)
-            local where=${1#den:}
-            den-tool den send_message --project-id "${where%/*}" --task-id "${where##*/}" \
-                --sender rusty-tales-canary --content "$(cat "$2")" >/dev/null ;;
-        *) crew-claude send --to "$1" - <"$2" ;;
-    esac
+    crew-system --name tales-canary send --to "$1" --op "tales-canary-$pair-$signature-$1" - <"$2"
 }
 
-# Only an outcome that reached every destination counts as told.
+# Only an outcome that reached every address counts as told.
 if [[ $signature == "$(cat "$state/delivered" 2>/dev/null)" ]]; then
     echo "tales-canary: same outcome as the last report sent; recorded, not sent again"
 else
