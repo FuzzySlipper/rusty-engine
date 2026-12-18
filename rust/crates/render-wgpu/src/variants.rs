@@ -707,6 +707,74 @@ mod tests {
         }
     }
 
+    /// Sky light turned on as a multisampled level draws names its
+    /// capture's single-sample target, which the workers fill: the capture
+    /// waits for them, so no frame makes the backdrop's pipelines there,
+    /// and starts once they are in.
+    #[test]
+    fn sky_light_turned_on_as_a_level_draws_captures_once_its_target_is_filled() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let settings = RendererSettingsDescriptor {
+            antialiasing: Antialiasing::Msaa4,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let world_pipelines = |renderer: &Renderer| {
+            renderer
+                .pipelines
+                .iter()
+                .map(|set| set.world.len())
+                .sum::<usize>()
+        };
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+        renderer.name_world_targets();
+        renderer.set_preparation_batch(1);
+        let mut dark = level();
+        dark.ops
+            .retain(|op| !matches!(op, RenderDiff::SetSkyLight { .. }));
+        // The backdrop shows in every world view.
+        dark.ops.push(RenderDiff::SetBackdrop {
+            camera: None,
+            backdrop: Some(render_model::BackdropDescriptor {
+                anchor: [0.0; 3],
+                origin: [0.0; 3],
+                scale: 1000.0,
+            }),
+        });
+        assert!(renderer.apply(&dark, &NoResources).is_empty());
+        renderer.name_world_targets();
+        assert!(renderer.settle_prepared().is_empty());
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        assert!(renderer.render_offscreen(&camera(), &target).instances > 0);
+
+        renderer.set_preparation_batch(2);
+        let light = RenderFrameDiff {
+            publication: None,
+            ops: vec![RenderDiff::SetSkyLight {
+                sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+            }],
+        };
+        assert!(renderer.apply(&light, &NoResources).is_empty());
+        renderer.name_world_targets();
+        assert!(
+            renderer.preparation_readout().pending > 0,
+            "the workers fill the capture's target"
+        );
+        let made = world_pipelines(&renderer);
+        let waiting = renderer.render_offscreen(&camera(), &target);
+        assert_eq!(waiting.pipelines_created, 0);
+        assert_eq!(world_pipelines(&renderer), made, "none made in the frame");
+        assert!(renderer.sky_light.captured().is_none(), "the capture waits");
+
+        assert!(renderer.settle_prepared().is_empty());
+        let made = world_pipelines(&renderer);
+        for frame in ["first", "second"] {
+            let drawn = renderer.render_offscreen(&camera(), &target);
+            assert_eq!(drawn.pipelines_created, 0, "{frame} frame");
+            assert_eq!(world_pipelines(&renderer), made, "{frame} frame");
+        }
+        assert!(renderer.sky_light.captured().is_some(), "captured once in");
+    }
+
     /// Under ray-traced settings too: the world's targets with its traced
     /// sun shadows, under multisampling and a temporal stage, with
     /// ray-traced occlusion, and with rays' light and its guides. Neither

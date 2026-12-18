@@ -3201,6 +3201,9 @@ impl Renderer {
             .is_some_and(|sky_light| sky_light.intensity > 0.0);
         let clouds = drawn_clouds(self.tables.clouds, self.tables.cloud_regions.len()).is_some();
         let wanted = on && (clouds || self.backdrop_shown(camera, camera_id));
+        if wanted && !self.sky_capture_ready() {
+            return;
+        }
         let moving = clouds
             || self
                 .particles

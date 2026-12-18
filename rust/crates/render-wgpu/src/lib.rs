@@ -1318,9 +1318,33 @@ impl Renderer {
             .sky_light
             .is_some_and(|sky_light| sky_light.intensity > 0.0)
         {
-            named.push((plain(1), frame::ViewLayer::Backdrop.bit()));
+            named.push((self.sky_capture_target(), frame::ViewLayer::Backdrop.bit()));
         }
         named
+    }
+
+    /// The target the sky light's capture draws the backdrop into.
+    fn sky_capture_target(&self) -> target::ColorTarget {
+        target::ColorTarget {
+            screen_reflections: self.screen_reflection_march().is_some()
+                && self.layouts.reflect.is_some(),
+            ..target::ColorTarget::new(finish::HDR_FORMAT, 1)
+        }
+    }
+
+    /// Whether the sky light's capture may draw: on an output that names its
+    /// targets, once the workers have filled its target with the backdrop's
+    /// variants (sky light turned on as a level draws). Until then the
+    /// capture waits, and the light is as it was.
+    pub(crate) fn sky_capture_ready(&self) -> bool {
+        let backdrop = frame::ViewLayer::Backdrop;
+        let key = self.sky_capture_target();
+        !self.names_targets
+            || self
+                .pipelines
+                .iter()
+                .find(|set| set.target == key)
+                .is_some_and(|set| !self.layouts.lacks(set, backdrop))
     }
 
     /// Hold pipelines for each target and the layers drawing into it.
