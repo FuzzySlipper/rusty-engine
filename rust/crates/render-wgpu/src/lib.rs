@@ -528,6 +528,16 @@ pub struct Renderer {
     /// The options in effect: `product_settings` with `player_settings` over
     /// them.
     options: RendererOptions,
+    /// Options asked for while a level draws whose targets or casters the
+    /// workers are making; `options` draw until they are in
+    /// (`Renderer::realize_options`).
+    pending_options: Option<RendererOptions>,
+    /// What draws an output names its targets (`name_world_targets`); a
+    /// renderer that only reads does not.
+    names_targets: bool,
+    /// The world sun's shadows draw as cascades while its traced target
+    /// lacks variants the workers are making (`Renderer::traced_world_ready`).
+    traced_waits: bool,
     product_settings: RendererSettingsDescriptor,
     player_settings: RendererSettingsOverrides,
     layouts: Layouts,
@@ -959,6 +969,9 @@ impl Renderer {
             product_settings: options.settings(),
             player_settings: RendererSettingsOverrides::default(),
             options,
+            pending_options: None,
+            names_targets: false,
+            traced_waits: false,
             layouts,
             pipelines: Vec::new(),
             tables: Tables::new(),
@@ -1131,7 +1144,50 @@ impl Renderer {
         self.set_options(self.options.with_settings(&self.product_settings));
     }
 
+    /// On an output that names its targets and draws a level, options that
+    /// draw into a target or cast with pipelines not made yet (4x to
+    /// temporal, shadows on, a sky light's capture) wait while the workers
+    /// make them: the picture keeps the options it has, the readout shows
+    /// them asked for, and a later committed call takes them in
+    /// (`advance_options`). Newer options replace waiting ones. Everything
+    /// else, and a renderer that only reads, takes them at once.
     fn realize_options(&mut self, options: RendererOptions) {
+        if self.names_targets && self.draws_parts() && !self.prepare_options(options) {
+            self.pending_options = Some(options);
+            return;
+        }
+        self.pending_options = None;
+        self.apply_options(options);
+    }
+
+    /// Name the targets `options` draw into beside those named, and ask the
+    /// workers for what they lack. Whether nothing is lacking.
+    fn prepare_options(&mut self, options: RendererOptions) -> bool {
+        if options.dlss {
+            self.upscale.prepare_dlss(&self.gpu);
+        }
+        // Named and asked for as under them: `request_variant` reads their
+        // shadows.
+        let drawn = std::mem::replace(&mut self.options, options);
+        let named = self.world_targets();
+        self.name_targets(named);
+        let ready = self.fill_named_targets();
+        self.options = drawn;
+        ready
+    }
+
+    /// Take waiting options in once what they draw with is: at the start of
+    /// a committed call (`install_prepared`).
+    pub(crate) fn advance_options(&mut self) {
+        if let Some(pending) = self.pending_options {
+            if self.prepare_options(pending) {
+                self.pending_options = None;
+                self.apply_options(pending);
+            }
+        }
+    }
+
+    fn apply_options(&mut self, options: RendererOptions) {
         let traced = |options: &RendererOptions| {
             options.ambient_occlusion.path == AmbientOcclusionPath::DistanceField
         };
@@ -1185,9 +1241,10 @@ impl Renderer {
     /// (`SceneDriver`), so a setting the call changes names its targets
     /// before the call's parts are taken in; a renderer that only reads (a
     /// capture's, a ghost plate's) names none, and its targets make theirs
-    /// as they first draw. So does a target named after parts drew (a
-    /// setting changed as the game runs): its first frame comes before any
-    /// worker could finish.
+    /// as they first draw. A target named after its layers' variants are
+    /// known (a world sun published after the level) is filled by the
+    /// workers (`fill_named_targets`); options that would draw into one wait
+    /// for it (`realize_options`).
     ///
     /// They follow from the settings as a frame's do (`draw_primary`,
     /// `draw_primary_view`, `encode_view`): the picture's samples, motion
@@ -1198,6 +1255,16 @@ impl Renderer {
     /// light's one-sample capture of the backdrop while that light is on. A
     /// target an overlay's guides or a reading add is not named.
     pub(crate) fn name_world_targets(&mut self) {
+        self.names_targets = true;
+        let named = self.world_targets();
+        if self.name_targets(named) {
+            self.fill_named_targets();
+        }
+    }
+
+    /// The targets the options in effect draw into, and the layers that
+    /// draw into each (`name_world_targets`).
+    fn world_targets(&self) -> Vec<(target::ColorTarget, u8)> {
         let stage = UpscaleMethod::selected(
             &self.options,
             self.temporal_refusal().is_none(),
@@ -1244,6 +1311,15 @@ impl Renderer {
         {
             named.push((plain(1), frame::ViewLayer::Backdrop.bit()));
         }
+        named
+    }
+
+    /// Hold pipelines for each target and the layers drawing into it.
+    /// Whether a layer now draws into a target that holds none of its
+    /// parts' variants yet, though they are known: a world sun published
+    /// after the level, a setting changed as the game runs.
+    fn name_targets(&mut self, named: Vec<(target::ColorTarget, u8)>) -> bool {
+        let mut added = 0;
         for (key, layers) in named {
             let index = match self.pipelines.iter().position(|set| set.target == key) {
                 Some(index) => index,
@@ -1253,8 +1329,71 @@ impl Renderer {
                     self.pipelines.len() - 1
                 }
             };
+            added |= layers & !self.pipelines[index].layers;
             self.pipelines[index].layers |= layers;
         }
+        self.layouts
+            .variants
+            .known
+            .values()
+            .any(|noted| noted & added != 0)
+    }
+
+    /// Ask the workers for every known variant the named targets lack, and
+    /// its casters where shadows draw (`Layouts::variant_work`), each
+    /// layer's together. Whether none is lacking.
+    fn fill_named_targets(&mut self) -> bool {
+        let mut wanted: Vec<(shaders::Features, frame::ViewLayer, Vec<batch::Pass>, bool)> =
+            Vec::new();
+        for (&(features, pass), &noted) in &self.layouts.variants.known {
+            for layer in frame::ViewLayer::ALL {
+                if noted & layer.bit() == 0 {
+                    continue;
+                }
+                let casts = noted & pipelines::Variants::CASTS != 0;
+                match wanted
+                    .iter_mut()
+                    .find(|(known, on, ..)| *known == features && *on == layer)
+                {
+                    Some((.., passes, cast)) => {
+                        passes.push(pass);
+                        *cast |= casts;
+                    }
+                    None => wanted.push((features, layer, vec![pass], casts)),
+                }
+            }
+        }
+        let mut ready = true;
+        for (features, layer, passes, casts) in wanted {
+            ready &= self.request_variant(
+                features,
+                &passes,
+                variants::Wanted::Part(Some(layer)),
+                casts,
+            );
+        }
+        ready
+    }
+
+    /// Whether the world's traced target, where its sun's shadows are traced,
+    /// holds every variant the world's parts draw: one named after they were
+    /// known is filled by the workers (`name_targets`), and the sun's
+    /// shadows draw as cascades until it is. A renderer that only reads
+    /// makes them as it first draws there.
+    pub(crate) fn traced_world_ready(&mut self) -> bool {
+        let world = frame::ViewLayer::World;
+        let ready = !self.names_targets
+            || self.world_targets().into_iter().all(|(key, layers)| {
+                !key.ray_shadows
+                    || layers & world.bit() == 0
+                    || self
+                        .pipelines
+                        .iter()
+                        .find(|set| set.target == key)
+                        .is_some_and(|set| !self.layouts.lacks(set, world))
+            });
+        self.traced_waits = !ready;
+        ready
     }
 
     /// Why frames draw without the temporal upscale stage: a software
@@ -1305,6 +1444,9 @@ impl Renderer {
             None => self.product_settings.window_mode = mode,
         }
         self.options.window_mode = mode;
+        if let Some(waiting) = &mut self.pending_options {
+            waiting.window_mode = mode;
+        }
     }
 
     /// The present modes of the display the renderer draws to, from which
@@ -1418,7 +1560,11 @@ impl Renderer {
                 effective.global_illumination = render_model::GlobalIllumination::Off;
             });
         RendererSettingsReadout {
-            requested,
+            // Options waiting for their pipelines are asked for; those
+            // drawing are in effect (`realize_options`).
+            requested: self
+                .pending_options
+                .map_or(requested, |pending| pending.settings()),
             product: self.product_settings,
             player: self.player_settings,
             effective,

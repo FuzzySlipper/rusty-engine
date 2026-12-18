@@ -1884,6 +1884,12 @@ impl Renderer {
             let mut variants = false;
             self.install_finished(finished, &mut issues, &mut variants);
             self.redefine_ready_materials();
+            self.advance_options();
+            if variants && self.traced_waits {
+                // The world sun's shadows are traced once its target is
+                // filled (`traced_world_ready`).
+                self.tables.lights_dirty = true;
+            }
             if variants {
                 for handle in std::mem::take(&mut self.waiting_for_variants) {
                     self.rebuild_parts_keeping(handle);
@@ -2220,7 +2226,7 @@ impl Renderer {
     /// Ask the workers to make what drawing `features` in `passes` needs
     /// and is not made yet (`variants.rs`), its casters only for what may
     /// cast (`casts`). Whether everything is made, so it draws.
-    fn request_variant(
+    pub(crate) fn request_variant(
         &mut self,
         features: Features,
         passes: &[Pass],

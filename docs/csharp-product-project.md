@@ -895,9 +895,15 @@ every update, so a wait that reads it again each time never ends.
 The pipelines a batch holds are those of the targets the output's settings
 draw into, ray-traced settings' included, and with shadows on the shadow
 pipelines of the objects that can cast one: a first-person view's objects, and
-those of a node that casts no shadow, have none made. The first frame after a
-setting changed while the game runs draws into a new target makes its
-pipelines, which can be a long one.
+those of a node that casts no shadow, have none made. A setting changed
+while a level draws that needs pipelines not made yet (antialiasing 4x to
+temporal, shadows turned on, a ray-traced setting) has them made the same way:
+the picture goes on drawing under the setting it had until they are in, a
+few frames on (seconds with a cold driver cache), then changes. The video
+options show the player's new choice at once, and what is in effect
+(`RendererSettings.Read().Effective`) changes with the picture. A world sun
+published after the level is drawn has its ray-traced shadows the same way,
+drawing shadow maps until then.
 Without a renderer (no window or stream), nothing is prepared or drawn, so
 `CompletedBatch` equals `LastBatch` straight away.
 

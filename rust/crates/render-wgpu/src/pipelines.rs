@@ -1142,8 +1142,8 @@ impl Layouts {
     /// known variant of the layer's parts it lacks. Returns how many
     /// pipelines were made. A target named before it draws
     /// (`Renderer::name_world_targets`) lacks none, the workers having made
-    /// them before its parts drew; one that was not (rays, a reading, a
-    /// setting changed as the game runs) makes them here.
+    /// them before its parts drew; one that was not (a reading's) makes
+    /// them here.
     pub fn draw_world_on(
         &mut self,
         device: &wgpu::Device,
@@ -1168,6 +1168,14 @@ impl Layouts {
             .into_iter()
             .map(|(features, pass)| u32::from(self.prepare(device, set, features, pass)))
             .sum()
+    }
+
+    /// Whether `set` lacks a known variant of `layer`'s parts.
+    pub fn lacks(&self, set: &Pipelines, layer: ViewLayer) -> bool {
+        self.variants
+            .known
+            .iter()
+            .any(|(variant, noted)| noted & layer.bit() != 0 && !set.world.contains_key(variant))
     }
 
     /// Shadow casters draw from now on: make the caster pipeline of every

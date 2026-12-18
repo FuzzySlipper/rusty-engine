@@ -13,8 +13,11 @@
 //! A variant's world pipelines are made on the targets its layer draws
 //! into. The output's are named before it draws
 //! (`Renderer::name_world_targets`), so a level's are made before its first
-//! frame; a target that first draws later, after a setting changed, makes
-//! its own as it does (`Layouts::draw_world_on`).
+//! frame. One named after they are known, by a setting changed as the level
+//! draws or a world sun published after it, is filled the same way, and
+//! the frame draws as it did until it is (`Renderer::realize_options`,
+//! `Renderer::traced_world_ready`); a reading's target makes its own as it
+//! first draws (`Layouts::draw_world_on`).
 
 use std::cell::RefCell;
 
@@ -460,7 +463,7 @@ mod tests {
     use render_model::{
         Antialiasing, Geometry, Material, RenderDiff, RenderFrameDiff, RenderHandle, RenderLayer,
         RenderMetadata, RenderNode, RendererSettingsDescriptor, ScreenReflectionsQuality,
-        SkyLightDescriptor,
+        SkyLightDescriptor, WindowMode,
     };
 
     use crate::frame::ViewLayer;
@@ -814,6 +817,186 @@ mod tests {
         }
     }
 
+    /// A casting sun for `level()`.
+    fn sun() -> RenderDiff {
+        use render_model::{LightDescriptor, LightShadowIntent};
+        RenderDiff::CreateLight {
+            handle: RenderHandle::new(100),
+            parent: None,
+            light: LightDescriptor::Directional {
+                color: [1.0; 3],
+                intensity: 3.0,
+                enabled: true,
+                direction: [0.8, -1.0, 0.0],
+                range: None,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: Default::default(),
+            },
+        }
+    }
+
+    /// A setting changed while a level draws that draws into a target, or
+    /// casts with pipelines, not made yet waits while the workers make
+    /// them: the picture keeps the setting it has, the readout shows the
+    /// new one asked for and the work pending, and once a later call takes
+    /// it in neither its first frame nor the next makes a pipeline.
+    #[test]
+    fn a_setting_changed_as_a_level_draws_waits_for_the_pipelines_it_draws_with() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let msaa = RendererSettingsDescriptor {
+            antialiasing: Antialiasing::Msaa4,
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let cases = [
+            (
+                "4x to temporal",
+                msaa,
+                RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Temporal,
+                    ..msaa
+                },
+            ),
+            (
+                "shadows on",
+                RendererSettingsDescriptor {
+                    shadows: false,
+                    ..msaa
+                },
+                msaa,
+            ),
+        ];
+        // The world and caster pipelines made.
+        let made = |renderer: &Renderer| {
+            let world: usize = renderer.pipelines.iter().map(|set| set.world.len()).sum();
+            (world, renderer.layouts.shadow.pipelines.len())
+        };
+        for (case, from, to) in cases {
+            let mut renderer = Renderer::new(&gpu, RendererOptions::default().with_settings(&from));
+            let mut level = level();
+            level.ops.push(sun());
+            renderer.name_world_targets();
+            renderer.set_preparation_batch(1);
+            assert!(renderer.apply(&level, &NoResources).is_empty());
+            renderer.name_world_targets();
+            assert!(renderer.settle_prepared().is_empty());
+            let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+            let drawn = renderer.render_offscreen(&camera(), &target);
+            assert!(drawn.instances > 0, "{case}: the level draws");
+            assert_eq!(drawn.pipelines_created, 0, "{case}");
+
+            // What draws, refusals of this adapter's included (screen
+            // reflections on some).
+            let drawn = renderer.settings_readout().effective;
+
+            // As `SceneDriver` applies the call that changes it.
+            renderer.set_settings(&to);
+            renderer.name_world_targets();
+            let readout = renderer.settings_readout();
+            assert_eq!(readout.requested, to, "{case}: asked for at once");
+            assert_eq!(readout.effective, drawn, "{case}: what draws");
+            assert!(
+                renderer.preparation_readout().pending > 0,
+                "{case}: its pipelines are pending work"
+            );
+            let samples = renderer.samples();
+            let waiting = renderer.render_offscreen(&camera(), &target);
+            assert!(waiting.instances > 0, "{case}: the level goes on drawing");
+            assert_eq!(waiting.pipelines_created, 0, "{case}: as it was");
+            // The player moves the window meanwhile: the waiting options
+            // show it as they apply.
+            renderer.adopt_window_mode(WindowMode::Fullscreen);
+
+            assert!(renderer.settle_prepared().is_empty());
+            assert_eq!(
+                renderer.settings_readout().effective,
+                // As a renderer made under `to` draws on this adapter.
+                RendererSettingsDescriptor {
+                    window_mode: WindowMode::Fullscreen,
+                    ..Renderer::new(&gpu, RendererOptions::default().with_settings(&to))
+                        .settings_readout()
+                        .effective
+                },
+                "{case}"
+            );
+            let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+            assert_eq!(
+                renderer.samples() != samples,
+                from.antialiasing != to.antialiasing,
+                "{case}"
+            );
+            // The first temporal frame still makes the sky's motion
+            // pipeline (`Layouts::prepare_sky_motion`), one small pipeline
+            // per motion target, as any level's first temporal frame does.
+            // `made` counts the world's and the casters', which none makes.
+            let before = made(&renderer);
+            for frame in ["first", "second"] {
+                let drawn = renderer.render_offscreen(&camera(), &target);
+                assert!(drawn.instances > 0, "{case}: the level draws");
+                assert_eq!(made(&renderer), before, "{case}: {frame} frame");
+            }
+        }
+    }
+
+    /// Under traced sun shadows, a world sun published after the level
+    /// names the world's traced target after its variants are known: the
+    /// workers fill it, the sun's shadows draw as cascades until they are
+    /// in, then traced, and no frame makes a world pipeline.
+    #[test]
+    fn a_sun_published_after_the_level_is_traced_once_its_target_is_filled() {
+        let (_turn, gpu) = crate::gpu::test_device::alone();
+        if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
+            eprintln!("this device traces no rays ({refusal:?}): nothing to fill");
+            return;
+        }
+        let settings = RendererSettingsDescriptor {
+            shadows: true,
+            ray_traced_shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let world_pipelines = |renderer: &Renderer| {
+            renderer
+                .pipelines
+                .iter()
+                .map(|set| set.world.len())
+                .sum::<usize>()
+        };
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default().with_settings(&settings));
+        renderer.name_world_targets();
+        renderer.set_preparation_batch(1);
+        assert!(renderer.apply(&level(), &NoResources).is_empty());
+        renderer.name_world_targets();
+        assert!(renderer.settle_prepared().is_empty());
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        renderer.render_offscreen(&camera(), &target);
+        assert!(!renderer.pipelines.iter().any(|set| set.target.ray_shadows));
+
+        renderer.set_preparation_batch(2);
+        let sun = RenderFrameDiff {
+            publication: None,
+            ops: vec![sun()],
+        };
+        assert!(renderer.apply(&sun, &NoResources).is_empty());
+        renderer.name_world_targets();
+        assert!(renderer.pipelines.iter().any(|set| set.target.ray_shadows));
+        let made = world_pipelines(&renderer);
+        assert!(
+            renderer.preparation_readout().pending > 0,
+            "the workers fill it"
+        );
+        renderer.render_offscreen(&camera(), &target);
+        assert!(renderer.ray_sun_toward.is_none(), "cascades meanwhile");
+        assert_eq!(world_pipelines(&renderer), made);
+
+        assert!(renderer.settle_prepared().is_empty());
+        let made = world_pipelines(&renderer);
+        for frame in ["first", "second"] {
+            renderer.render_offscreen(&camera(), &target);
+            assert!(renderer.ray_sun_toward.is_some(), "{frame} frame: traced");
+            assert_eq!(world_pipelines(&renderer), made, "{frame} frame");
+        }
+    }
+
     /// An object that draws stays in the picture when a change brings it
     /// a variant not made yet: that one is made as the change is applied,
     /// where a new object waits for the workers (above).
@@ -858,8 +1041,8 @@ mod tests {
 
     /// A renderer whose targets nobody named (a capture's, a ghost
     /// plate's) draws a level as it is applied, making its pipelines in
-    /// its first frame, and a setting changed after it drew makes the new
-    /// target's as that first draws.
+    /// its first frame, and a setting changed after it drew takes effect at
+    /// once and makes the new target's as that first draws.
     #[test]
     fn a_target_not_named_makes_its_pipelines_as_it_first_draws() {
         let (_turn, gpu) = crate::gpu::test_device::shared();

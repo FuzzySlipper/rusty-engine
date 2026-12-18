@@ -404,6 +404,8 @@ pub(crate) enum ViewLayer {
 }
 
 impl ViewLayer {
+    pub(crate) const ALL: [Self; 3] = [Self::World, Self::Viewmodel, Self::Backdrop];
+
     /// Its bit in a set of view layers (`Pipelines::layers`).
     pub(crate) fn bit(self) -> u8 {
         1 << self as u8
@@ -1226,7 +1228,10 @@ impl Renderer {
                 candidate.backdrop_row = Some(copy);
             }
         }
-        if self.ray_shadows_drawn() {
+        // Until the world's traced target holds its parts' variants, the
+        // sun's shadows draw as cascades (`traced_world_ready`).
+        self.traced_waits = false;
+        if self.ray_shadows_drawn() && self.traced_world_ready() {
             // Rays trace the brightest casting sun's shadows in the world
             // in place of its cascades; its backdrop cascades stay.
             let brightness = |candidate: &shadows::ShadowCandidate| {

@@ -59,7 +59,8 @@ pub struct RendererSettingsReadout {
     /// The player's choices (video options), applied over the product's.
     pub player: RendererSettingsOverrides,
     /// What draws: the request with each refused setting replaced by what
-    /// the device does instead.
+    /// the device does instead. A request whose pipelines are being made
+    /// while a level draws is not in effect until they are in.
     pub effective: RendererSettingsDescriptor,
     pub ambient_occlusion: Option<SettingRefusal>,
     pub antialiasing: Option<SettingRefusal>,
