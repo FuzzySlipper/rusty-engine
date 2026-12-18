@@ -91,7 +91,7 @@ pub fn assemble(inputs: &Inputs, page: &Path) -> Result<(), String> {
     let bootstrap = bootstrap(
         &manifest,
         inputs.pair,
-        commit(inputs.project_directory).as_deref(),
+        commit(inputs.project_directory, page).as_deref(),
         inputs.live_debug,
     );
     let path = page.join("product-bootstrap.json");
@@ -154,8 +154,9 @@ fn copy_ui_content(manifest: &Value, staged: &Path, page: &Path) -> Result<(), S
 }
 
 /// The product repository's commit, `-dirty` with changes not committed;
-/// none outside a Git checkout.
-fn commit(directory: &Path) -> Option<String> {
+/// none outside a Git checkout. The page, when it is written inside the
+/// checkout, is what the command made, not what it was built from.
+fn commit(directory: &Path, page: &Path) -> Option<String> {
     let git = |arguments: &[&str]| {
         Command::new("git")
             .arg("-C")
@@ -167,7 +168,18 @@ fn commit(directory: &Path) -> Option<String> {
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
     let head = git(&["rev-parse", "HEAD"])?;
-    let dirty = !git(&["status", "--porcelain"])?.is_empty();
+    let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    let inside = fs::canonicalize(page)
+        .ok()
+        .zip(fs::canonicalize(top).ok())
+        .and_then(|(page, top)| {
+            let inside = page.strip_prefix(top).ok()?;
+            let parts: Vec<_> = inside.iter().map(|part| part.to_string_lossy()).collect();
+            (!parts.is_empty()).then(|| format!(":(top,exclude){}", parts.join("/")))
+        });
+    let mut status = vec!["status", "--porcelain", "--", ":(top)"];
+    status.extend(inside.as_deref());
+    let dirty = !git(&status)?.is_empty();
     Some(if dirty { format!("{head}-dirty") } else { head })
 }
 
@@ -255,5 +267,55 @@ mod tests {
             !served.join("table.json").exists(),
             "only the subtrees opened to the UI"
         );
+    }
+
+    #[test]
+    fn a_page_written_inside_the_checkout_leaves_its_commit_clean() {
+        let root = tempfile::tempdir().unwrap();
+        let repository = root.path().join("product");
+        let git = |arguments: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&repository)
+                .args(arguments)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {arguments:?}");
+        };
+        fs::create_dir_all(repository.join("src")).unwrap();
+        fs::write(repository.join("src/Product.cs"), "class Product {}").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@localhost",
+            "commit",
+            "-qm",
+            "product",
+        ]);
+        let head = String::from_utf8(
+            Command::new("git")
+                .arg("-C")
+                .arg(&repository)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        let page = repository.join("page");
+        fs::create_dir_all(&page).unwrap();
+        fs::write(page.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(commit(&repository, &page), Some(head.clone()));
+        fs::write(
+            repository.join("src/Product.cs"),
+            "class Product { int edited; }",
+        )
+        .unwrap();
+        assert_eq!(commit(&repository, &page), Some(format!("{head}-dirty")));
     }
 }

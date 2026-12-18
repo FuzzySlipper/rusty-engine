@@ -76,4 +76,11 @@ jq -e --arg version "$version" --arg commit "$commit" \
 (cd "$consumer" && "$rusty" build --web "$page")
 jq -e 'has("liveDebug") | not' "$page/product-bootstrap.json" > /dev/null || fail "a rebuilt page kept liveDebug"
 [[ -f "$page/robots.txt" ]] || fail "rebuilding removed a file the command does not write"
+# A page written inside the product's checkout, not ignored there, is what
+# the command made: built and rebuilt there, it names the clean commit.
+for build in first rebuild; do
+    (cd "$consumer" && "$rusty" build --web page)
+    jq -e --arg commit "$commit" '.product.commit == $commit' "$consumer/page/product-bootstrap.json" > /dev/null \
+        || fail "the $build of a page inside the checkout names $(jq -r .product.commit "$consumer/page/product-bootstrap.json")"
+done
 echo "web pack checks passed: pair $version, $(du -sh "$page" | cut -f1) page"
