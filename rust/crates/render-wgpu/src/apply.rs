@@ -2215,6 +2215,18 @@ impl Renderer {
                 maps: params.maps.clone(),
             },
         );
+        // What its users wait for may change with it: a definition queued
+        // for a material they share looks again at the end of the call
+        // (`redefine_ready_materials`), not at what it waited on before.
+        if let Some(mine) = self.tables.users.get(&id) {
+            let users = &self.tables.users;
+            self.redefining_waits.retain(|queued, _| {
+                *queued == id
+                    || users
+                        .get(queued)
+                        .is_none_or(|theirs| theirs.is_disjoint(mine))
+            });
+        }
         // Parts bound to this material carry its colour and emission in their
         // rows, parts waiting for it draw the fallback, and impostors baked
         // with it bake again: re-derive the nodes that name it.

@@ -1251,111 +1251,135 @@ fn a_part_waiting_for_its_variant_draws_with_the_definition_it_drew_with() {
 /// the definition they drew with, until the texture is in.
 #[test]
 fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_drew_with() {
-    let mut harness = Harness::new(RendererOptions {
-        default_world_lights: true,
-        shadows: true,
-        ..RendererOptions::default()
-    });
-    let view = camera(VIEW.0, VIEW.1, VIEW.2);
-    let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
-    let dissolve = |id: &str, keywords: &[&str]| RenderDiff::DefineShader {
-        shader: ShaderDescriptor {
-            id: id.to_owned(),
-            path: "shaders/dissolve.wgsl".to_owned(),
-            source: DISSOLVE.to_owned(),
-            keywords: keywords.iter().map(|keyword| keyword.to_string()).collect(),
-        },
-    };
-    let dissolving = |id: &str, shader: &str, threshold: f32, color: [f32; 4]| {
-        let mut descriptor = shaded_by(id, shader);
-        descriptor.color = color;
-        if let Some(shader) = &mut descriptor.shader {
-            shader.parameters[0][0] = threshold;
-        }
-        descriptor
-    };
-    const GREY: [f32; 4] = [0.8, 0.8, 0.8, 1.0];
-    const RED: [f32; 4] = [0.8, 0.1, 0.1, 1.0];
-    let red = |[r, g, _, _]: [u8; 4]| u32::from(r) > 2 * u32::from(g.max(10));
-    harness.apply(vec![
-        dissolve("shader/dissolve+DISSOLVE", &["DISSOLVE"]),
-        dissolve("shader/dissolve", &[]),
-    ]);
-    // The box's rear face samples a texture.
-    let white = harness
-        .resources
-        .texture("texture/back", 2, 2, &[255; 16], TextureWrap::Clamp);
-    harness.apply(vec![
-        RenderDiff::DefineTexture { texture: white },
-        RenderDiff::DefineMaterial {
-            material: material("material/back", [1.0; 4], Some("texture/back")),
-        },
-    ]);
-    // DISSOLVE cutting nothing away: the whole box.
-    scene(
-        &mut harness,
-        dissolving("material/right", "shader/dissolve+DISSOLVE", 0.0, GREY),
-    );
-    let RenderDiff::DefineStaticMesh { mut asset } = static_mesh(
-        "mesh/right",
-        box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |normal| {
-            u16::from(normal[2] < 0.0)
-        }),
-        "material/right",
-    ) else {
-        unreachable!("a static mesh");
-    };
-    asset.material_slots.push(MeshMaterialSlot {
-        slot: 1,
-        material: "material/back".to_owned(),
-    });
-    harness.apply(vec![RenderDiff::DefineStaticMesh { asset }]);
-    let whole = pixel(&harness.render(&view).1, right.0, right.1);
-    assert!(!red(whole) && whole[0] > 40, "a lit grey box: {whole:?}");
-    // The variant the box's material is defined again with, made ahead
-    // under another.
-    harness.apply(vec![RenderDiff::DefineMaterial {
-        material: dissolving("material/spare", "shader/dissolve", 2.0, RED),
-    }]);
-
-    // The rear face's texture replaced, deferred, and the box's material
-    // defined again red without DISSOLVE, with a threshold that would cut
-    // all of it away with it: the whole box in every frame.
-    harness.settle = false;
-    let mut blue = harness.resources.texture(
-        "texture/back",
-        2,
-        2,
-        &[0, 0, 255, 255].repeat(4),
-        TextureWrap::Clamp,
-    );
-    blue.deferred = true;
-    harness.apply(vec![
-        RenderDiff::DefineTexture { texture: blue },
-        RenderDiff::DefineMaterial {
-            material: dissolving("material/right", "shader/dissolve", 2.0, RED),
-        },
-    ]);
-    assert!(harness.renderer.preparation_readout().pending > 0);
-    let started = std::time::Instant::now();
-    let mut settled = 0;
-    // A frame draws before each take-in, the first before the texture's.
-    while settled < 3 {
-        if harness.renderer.preparation_readout().pending == 0 {
-            settled += 1;
-        }
-        let (stats, frame) = harness.render(&view);
-        assert_eq!(stats.pipelines_created, 0);
-        let at = pixel(&frame, right.0, right.1);
-        assert!(
-            at == whole || red(at),
-            "the whole box, as it was or red: {at:?}"
+    // `rerouted`: the rear face moved to a texture already in while its
+    // old one is made, so nothing the box draws waits any more.
+    for rerouted in [false, true] {
+        let mut harness = Harness::new(RendererOptions {
+            default_world_lights: true,
+            shadows: true,
+            ..RendererOptions::default()
+        });
+        let view = camera(VIEW.0, VIEW.1, VIEW.2);
+        let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
+        let dissolve = |id: &str, keywords: &[&str]| RenderDiff::DefineShader {
+            shader: ShaderDescriptor {
+                id: id.to_owned(),
+                path: "shaders/dissolve.wgsl".to_owned(),
+                source: DISSOLVE.to_owned(),
+                keywords: keywords.iter().map(|keyword| keyword.to_string()).collect(),
+            },
+        };
+        let dissolving = |id: &str, shader: &str, threshold: f32, color: [f32; 4]| {
+            let mut descriptor = shaded_by(id, shader);
+            descriptor.color = color;
+            if let Some(shader) = &mut descriptor.shader {
+                shader.parameters[0][0] = threshold;
+            }
+            descriptor
+        };
+        const GREY: [f32; 4] = [0.8, 0.8, 0.8, 1.0];
+        const RED: [f32; 4] = [0.8, 0.1, 0.1, 1.0];
+        let red = |[r, g, _, _]: [u8; 4]| u32::from(r) > 2 * u32::from(g.max(10));
+        harness.apply(vec![
+            dissolve("shader/dissolve+DISSOLVE", &["DISSOLVE"]),
+            dissolve("shader/dissolve", &[]),
+        ]);
+        // The box's rear face samples a texture.
+        let white = harness
+            .resources
+            .texture("texture/back", 2, 2, &[255; 16], TextureWrap::Clamp);
+        let grey = harness.resources.texture(
+            "texture/grey",
+            2,
+            2,
+            &[200, 200, 200, 255].repeat(4),
+            TextureWrap::Clamp,
         );
-        if settled == 3 {
-            assert!(red(at), "red once in: {at:?}");
+        harness.apply(vec![
+            RenderDiff::DefineTexture { texture: white },
+            RenderDiff::DefineTexture { texture: grey },
+            RenderDiff::DefineMaterial {
+                material: material("material/back", [1.0; 4], Some("texture/back")),
+            },
+        ]);
+        // DISSOLVE cutting nothing away: the whole box.
+        scene(
+            &mut harness,
+            dissolving("material/right", "shader/dissolve+DISSOLVE", 0.0, GREY),
+        );
+        let RenderDiff::DefineStaticMesh { mut asset } = static_mesh(
+            "mesh/right",
+            box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |normal| {
+                u16::from(normal[2] < 0.0)
+            }),
+            "material/right",
+        ) else {
+            unreachable!("a static mesh");
+        };
+        asset.material_slots.push(MeshMaterialSlot {
+            slot: 1,
+            material: "material/back".to_owned(),
+        });
+        harness.apply(vec![RenderDiff::DefineStaticMesh { asset }]);
+        let whole = pixel(&harness.render(&view).1, right.0, right.1);
+        assert!(!red(whole) && whole[0] > 40, "a lit grey box: {whole:?}");
+        // The variant the box's material is defined again with, made ahead
+        // under another.
+        harness.apply(vec![RenderDiff::DefineMaterial {
+            material: dissolving("material/spare", "shader/dissolve", 2.0, RED),
+        }]);
+
+        // The rear face's texture replaced, deferred, and the box's material
+        // defined again red without DISSOLVE, with a threshold that would cut
+        // all of it away with it: the whole box in every frame.
+        harness.settle = false;
+        let mut blue = harness.resources.texture(
+            "texture/back",
+            2,
+            2,
+            &[0, 0, 255, 255].repeat(4),
+            TextureWrap::Clamp,
+        );
+        blue.deferred = true;
+        harness.apply(vec![
+            RenderDiff::DefineTexture { texture: blue },
+            RenderDiff::DefineMaterial {
+                material: dissolving("material/right", "shader/dissolve", 2.0, RED),
+            },
+        ]);
+        assert!(harness.renderer.preparation_readout().pending > 0);
+        if rerouted {
+            // Before any take-in: the rear face samples a texture in, and
+            // the red definition no longer waits on the one being made.
+            harness.apply(vec![RenderDiff::DefineMaterial {
+                material: material("material/back", [1.0; 4], Some("texture/grey")),
+            }]);
+            let (stats, frame) = harness.render(&view);
+            assert_eq!(stats.pipelines_created, 0);
+            let at = pixel(&frame, right.0, right.1);
+            assert!(red(at), "red while the rear's old texture is made: {at:?}");
+            assert!(harness.renderer.preparation_readout().pending > 0);
         }
-        assert!(started.elapsed().as_secs() < 30, "the texture is made");
-        assert!(harness.renderer.take_prepared().is_empty());
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        let started = std::time::Instant::now();
+        let mut settled = 0;
+        // A frame draws before each take-in, the first before the texture's.
+        while settled < 3 {
+            if harness.renderer.preparation_readout().pending == 0 {
+                settled += 1;
+            }
+            let (stats, frame) = harness.render(&view);
+            assert_eq!(stats.pipelines_created, 0);
+            let at = pixel(&frame, right.0, right.1);
+            assert!(
+                at == whole || red(at),
+                "the whole box, as it was or red: {at:?}"
+            );
+            if settled == 3 {
+                assert!(red(at), "red once in: {at:?}");
+            }
+            assert!(started.elapsed().as_secs() < 30, "the texture is made");
+            assert!(harness.renderer.take_prepared().is_empty());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 }
