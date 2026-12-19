@@ -1590,3 +1590,143 @@ fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_
         }
     }
 }
+
+/// A material defined again while a box drawing it with a texture being
+/// made waits, as does a second box drawing it alone. The first box's
+/// entity given a new node in place of the material, which keeps the
+/// parts that drew while its own wait for the texture; another material of
+/// the box then moved to a texture already in. The new node draws its own
+/// parts and names the waiting material no more, and the second box draws
+/// it as defined in the next frame, the texture still being made.
+#[test]
+fn a_material_waiting_with_a_box_made_again_draws_once_the_box_names_it_no_more() {
+    const ENTITY: u64 = 78;
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: true,
+        shadows: true,
+        ..RendererOptions::default()
+    });
+    let view = camera(VIEW.0, VIEW.1, VIEW.2);
+    let left = (WIDTH / 4 + 25, HEIGHT / 2);
+    let red = |[r, g, _, _]: [u8; 4]| u32::from(r) > 2 * u32::from(g.max(10));
+    const GREY: [f32; 4] = [0.8, 0.8, 0.8, 1.0];
+    let white = harness
+        .resources
+        .texture("texture/back", 2, 2, &[255; 16], TextureWrap::Clamp);
+    let grey = harness.resources.texture(
+        "texture/grey",
+        2,
+        2,
+        &[200, 200, 200, 255].repeat(4),
+        TextureWrap::Clamp,
+    );
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture: white },
+        RenderDiff::DefineTexture { texture: grey },
+        RenderDiff::DefineMaterial {
+            material: material("material/back", [1.0; 4], Some("texture/back")),
+        },
+        RenderDiff::DefineMaterial {
+            material: material("material/green", [0.1, 0.8, 0.1, 1.0], None),
+        },
+    ]);
+    scene(&mut harness, material("material/right", GREY, None));
+    // The right box's rear face samples the texture; the left box draws
+    // the right one's front material alone.
+    let RenderDiff::DefineStaticMesh { mut asset } = static_mesh(
+        "mesh/right",
+        box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |normal| {
+            u16::from(normal[2] < 0.0)
+        }),
+        "material/right",
+    ) else {
+        unreachable!("a static mesh");
+    };
+    asset.material_slots.push(MeshMaterialSlot {
+        slot: 1,
+        material: "material/back".to_owned(),
+    });
+    let instance_of =
+        |handle: u64, overrides: Vec<MeshMaterialSlot>| RenderDiff::CreateStaticMeshInstance {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            instance: StaticMeshInstanceDescriptor {
+                asset: "mesh/right".to_owned(),
+                transform: transform([1.2, 0.0, -3.0], 0.0, [1.0; 3]),
+                visible: true,
+                material_overrides: overrides,
+                metadata: RenderMetadata {
+                    source_entity: Some(ENTITY),
+                    ..RenderMetadata::default()
+                },
+                layer: RenderLayer::Scene,
+                shadow_casting: Default::default(),
+            },
+        };
+    harness.apply(vec![
+        RenderDiff::DefineStaticMesh { asset },
+        static_mesh(
+            "mesh/solo",
+            box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |_| 0),
+            "material/right",
+        ),
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(2),
+        },
+        instance(
+            40,
+            None,
+            "mesh/solo",
+            transform([-1.2, 0.0, -3.0], 0.0, [1.0; 3]),
+        ),
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(3),
+        },
+        instance_of(30, Vec::new()),
+    ]);
+    let before = pixel(&harness.render(&view).1, left.0, left.1);
+    assert!(!red(before) && before[0] > 40, "a lit grey box: {before:?}");
+
+    // The rear face's texture replaced, deferred, and the material defined
+    // again red: it waits with the right box.
+    harness.settle = false;
+    let mut blue = harness.resources.texture(
+        "texture/back",
+        2,
+        2,
+        &[0, 0, 255, 255].repeat(4),
+        TextureWrap::Clamp,
+    );
+    blue.deferred = true;
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture: blue },
+        RenderDiff::DefineMaterial {
+            material: material("material/right", [0.8, 0.1, 0.1, 1.0], None),
+        },
+    ]);
+    let at = pixel(&harness.render(&view).1, left.0, left.1);
+    assert_eq!(at, before, "grey while it waits");
+    // The right box's entity given a node drawing green in its place,
+    // which keeps the parts that drew; then its rear face moved to a
+    // texture in, before any take-in.
+    harness.apply(vec![
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(30),
+        },
+        instance_of(
+            31,
+            vec![MeshMaterialSlot {
+                slot: 0,
+                material: "material/green".to_owned(),
+            }],
+        ),
+    ]);
+    harness.apply(vec![RenderDiff::DefineMaterial {
+        material: material("material/back", [1.0; 4], Some("texture/grey")),
+    }]);
+    let (stats, frame) = harness.render(&view);
+    assert_eq!(stats.pipelines_created, 0);
+    let at = pixel(&frame, left.0, left.1);
+    assert!(red(at), "red while the old texture is made: {at:?}");
+    assert!(harness.renderer.preparation_readout().pending > 0);
+}

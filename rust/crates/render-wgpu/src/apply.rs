@@ -2344,6 +2344,10 @@ impl Renderer {
         let name = self.tables.names.name(id).to_owned();
         let mut rebuilt = self.forget_impostors(&name);
         rebuilt.push(id);
+        // The queued definitions sharing a user with it before its users
+        // are rebuilt, which may unlink them (a node made again in place
+        // of one that drew, say, drawing what it kept until now).
+        let sharing = self.sharing_a_user(id);
         let watch = when_ready && replaced.is_some();
         if watch {
             self.kept_waits = Some(Vec::new());
@@ -2366,18 +2370,29 @@ impl Renderer {
             return error.map_or(Ok(()), Err);
         }
         // What its users wait for may change with it: a definition queued
-        // for a material they share looks again at the end of the call
-        // (`redefine_ready_materials`), not at what it waited on before.
-        if let Some(mine) = self.tables.users.get(&id) {
-            let users = &self.tables.users;
-            self.redefining_waits.retain(|queued, _| {
-                *queued == id
-                    || users
-                        .get(queued)
-                        .is_none_or(|theirs| theirs.is_disjoint(mine))
-            });
+        // for a material they shared, or share now, looks again at the end
+        // of the call (`redefine_ready_materials`), not at what it waited
+        // on before.
+        for queued in sharing.into_iter().chain(self.sharing_a_user(id)) {
+            self.redefining_waits.remove(&queued);
         }
         error.map_or(Ok(()), Err)
+    }
+
+    /// The materials defined again and waiting (`redefining_waits`) that
+    /// share a user with material `id`.
+    fn sharing_a_user(&self, id: u32) -> Vec<u32> {
+        let (Some(mine), false) = (self.tables.users.get(&id), self.redefining_waits.is_empty())
+        else {
+            return Vec::new();
+        };
+        (self.redefining_waits.keys().copied())
+            .filter(|queued| {
+                *queued != id
+                    && (self.tables.users.get(queued))
+                        .is_some_and(|theirs| !theirs.is_disjoint(mine))
+            })
+            .collect()
     }
 
     /// Ask for the variants a skinned mesh's part draws a product shader
