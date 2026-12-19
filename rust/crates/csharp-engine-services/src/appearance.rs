@@ -4113,7 +4113,7 @@ impl RuntimeAppearanceBridge {
                 "CSHARP_RENDER_RESOURCE_IN_USE",
                 format!(
                     "renderer resource `{name}` is released while the sky, a moon, the star \
-                     field, the decal atlas or the image effect uses it; they draw without it"
+                     field, a decal atlas or the image effect uses it; they draw without it"
                 ),
             );
             staged.sky_released.push(handle);

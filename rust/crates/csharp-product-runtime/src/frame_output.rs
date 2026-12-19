@@ -1193,6 +1193,12 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             normals: readout.decals.normals,
             emissive: readout.decals.emissive,
             emission: readout.decals.emission,
+            images: readout.decals.images,
+            pages: readout.decals.pages,
+            page_size: readout.decals.page_size,
+            page_bytes: readout.decals.page_bytes,
+            packs: readout.decals.packs,
+            left_out: readout.decals.left_out,
         },
         parts_rig_grid: ProductHostPartsRigGridStatistics {
             drawn: readout.parts_rig_grid.drawn,

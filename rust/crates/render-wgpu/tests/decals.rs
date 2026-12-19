@@ -183,6 +183,7 @@ fn decal(center: [f32; 3], size: [f32; 3]) -> DecalDescriptor {
         on_animated: false,
         fade_start: 0.0,
         fade_end: 0.0,
+        atlas: None,
     }
 }
 
@@ -309,10 +310,10 @@ fn the_angle_falloff_keeps_the_projection_off_a_steps_riser() {
             HEIGHT / 2 - 4..HEIGHT / 2 + 4,
         )
     };
-    harness.apply(vec![place(1, over_edge)]);
+    harness.apply(vec![place(1, over_edge.clone())]);
     let smeared = render(&mut harness, &view);
     over_edge.angle_falloff = true;
-    harness.apply(vec![place(1, over_edge)]);
+    harness.apply(vec![place(1, over_edge.clone())]);
     let kept = render(&mut harness, &view);
     assert!(
         riser(&smeared) > riser(&bare) + 60.0,
@@ -352,10 +353,10 @@ fn vegetation_copies_are_passed_by_unless_the_decal_asks() {
     let view = above(0.0, 2.5, -11.0);
     let bare = render(&mut harness, &view);
     let mut over_posts = decal([0.0, 0.2, -11.0], [3.4, 1.0, 3.4]);
-    harness.apply(vec![place(1, over_posts)]);
+    harness.apply(vec![place(1, over_posts.clone())]);
     let passed = render(&mut harness, &view);
     over_posts.on_vegetation = true;
-    harness.apply(vec![place(1, over_posts)]);
+    harness.apply(vec![place(1, over_posts.clone())]);
     let laid = render(&mut harness, &view);
     // The middle post's top, under the camera.
     let post = |rgba: &[u8]| centre(rgba);
@@ -445,10 +446,10 @@ fn animated_meshes_are_passed_by_unless_the_decal_asks() {
     let view = camera([4.0, 3.0, 6.0], -33.690_067, -11.750_674);
     let bare = render(&mut harness, &view);
     let mut over_body = decal([0.0, 1.0, 0.0], [3.0, 3.0, 3.0]);
-    harness.apply(vec![place(1, over_body)]);
+    harness.apply(vec![place(1, over_body.clone())]);
     let passed = render(&mut harness, &view);
     over_body.on_animated = true;
-    harness.apply(vec![place(1, over_body)]);
+    harness.apply(vec![place(1, over_body.clone())]);
     let laid = render(&mut harness, &view);
     assert_eq!(passed, bare, "the body is passed by");
     assert!(
@@ -466,7 +467,7 @@ fn a_decal_fades_out_between_its_fade_times() {
     let mut fading = decal([0.0, 0.0, 2.0], [1.0, 0.5, 1.0]);
     fading.fade_start = 10.0;
     fading.fade_end = 12.0;
-    harness.apply(vec![place(1, fading)]);
+    harness.apply(vec![place(1, fading.clone())]);
     let mut seen = Vec::new();
     for seconds in [9.0, 11.0, 12.5] {
         harness.renderer.set_animation_time(seconds);
@@ -529,7 +530,7 @@ fn a_nearest_mipmapped_atlas_stays_crisp() {
                     emission: None,
                 }),
             },
-            place(1, white),
+            place(1, white.clone()),
         ]);
         counts.push(distinct(&render(&mut harness, &view)));
     }
@@ -576,10 +577,10 @@ fn a_normal_atlas_bends_the_light() {
     flat.uv_rect = [0.0, 0.0, 0.25, 0.25];
     flat.color = [1.0; 4];
     let view = above(0.0, 3.0, 2.0);
-    harness.apply(vec![place(1, flat)]);
+    harness.apply(vec![place(1, flat.clone())]);
     let level = render(&mut harness, &view);
     flat.normal_strength = 1.0;
-    harness.apply(vec![place(1, flat)]);
+    harness.apply(vec![place(1, flat.clone())]);
     let bent = render(&mut harness, &view);
     let [before, after] = [&level, &bent].map(|rgba| rgb(rgba, WIDTH / 2, HEIGHT / 2)[0]);
     assert!(
@@ -596,10 +597,10 @@ fn an_emissive_decal_glows_and_placing_it_again_changes_its_glow() {
     let view = above(0.0, 3.0, 2.0);
     let mut coal = decal([0.0, 0.0, 2.0], [1.0, 0.5, 1.0]);
     coal.color = [0.0, 0.0, 0.0, 1.0];
-    harness.apply(vec![place(1, coal)]);
+    harness.apply(vec![place(1, coal.clone())]);
     let cold = render(&mut harness, &view);
     coal.emission = [3.0, 0.0, 0.0];
-    harness.apply(vec![place(1, coal)]);
+    harness.apply(vec![place(1, coal.clone())]);
     let glowing = render(&mut harness, &view);
     assert!(
         centre(&cold).abs() < 2.0 && centre(&glowing) > 150.0,
@@ -612,7 +613,7 @@ fn an_emissive_decal_glows_and_placing_it_again_changes_its_glow() {
         "outside the box is bare"
     );
     coal.emission = [0.0; 3];
-    harness.apply(vec![place(1, coal)]);
+    harness.apply(vec![place(1, coal.clone())]);
     assert_eq!(render(&mut harness, &view), cold);
 }
 
@@ -663,7 +664,7 @@ fn emission_comes_from_the_colour_atlas_or_an_emission_atlas() {
                 emission: None,
             }),
         },
-        place(1, coal),
+        place(1, coal.clone()),
     ]);
     let checkered = render(&mut harness, &view);
     harness.apply(vec![RenderDiff::SetDecalAtlas {
@@ -687,4 +688,284 @@ fn emission_comes_from_the_colour_atlas_or_an_emission_atlas() {
     );
     let readout = harness.renderer.gpu_readout().decals;
     assert!(readout.emission && readout.emissive == 1);
+}
+
+/// A `side`-square image of one `rgba`, defined as texture `id` in the
+/// colour space `space`.
+fn solid(
+    harness: &mut Harness,
+    id: &str,
+    side: u32,
+    rgba: [u8; 4],
+    space: TextureColorSpace,
+) -> RenderDiff {
+    let png = encode_png(side, side, &rgba.repeat((side * side) as usize)).expect("encode");
+    let mut texture = TextureDescriptor::admit_png_rgba8_resource(
+        id.to_owned(),
+        &png,
+        TextureFilter::Linear,
+        TextureWrap::Clamp,
+        1,
+    )
+    .expect("admit the image");
+    let payload = texture.payload.as_mut().expect("a resource");
+    payload.color_space = space;
+    if let TexturePayloadSource::Resource { resource } = &payload.source {
+        harness.resources.insert(resource, png);
+    }
+    RenderDiff::DefineTexture { texture }
+}
+
+fn own_atlas(color: &str, normals: Option<&str>, emission: Option<&str>) -> DecalAtlasDescriptor {
+    DecalAtlasDescriptor {
+        color: color.into(),
+        normals: normals.map(Into::into),
+        emission: emission.map(Into::into),
+    }
+}
+
+/// The pixels where `solo` differs from `bare`, and the mean colour of
+/// `picture` over them.
+fn over(bare: &[u8], solo: &[u8], picture: &[u8]) -> (usize, [f64; 3]) {
+    let (mut count, mut sum) = (0, [0.0; 3]);
+    for (index, (a, b)) in bare.chunks(4).zip(solo.chunks(4)).enumerate() {
+        let moved: u32 = (0..3).map(|c| u32::from(a[c].abs_diff(b[c]))).sum();
+        if moved > 40 {
+            count += 1;
+            for (c, sum) in sum.iter_mut().enumerate() {
+                *sum += f64::from(picture[index * 4 + c]);
+            }
+        }
+    }
+    (count, sum.map(|sum| sum / count.max(1) as f64))
+}
+
+/// Renders the decals together, and each alone (bound as itself, the single
+/// image path), with `bare` the view without them.
+fn together_and_alone(
+    harness: &mut Harness,
+    view: &RendererCompositionCamera,
+    decals: &[DecalDescriptor],
+) -> (Vec<u8>, Vec<Vec<u8>>, Vec<u8>) {
+    let bare = render(harness, view);
+    let mut alone = Vec::new();
+    for decal in decals {
+        harness.apply(vec![place(1, decal.clone())]);
+        alone.push(render(harness, view));
+        harness.apply(vec![RenderDiff::RemoveDecal { id: 1 }]);
+    }
+    harness.apply(
+        decals
+            .iter()
+            .enumerate()
+            .map(|(index, decal)| place(10 + index as u64, decal.clone()))
+            .collect(),
+    );
+    (render(harness, view), alone, bare)
+}
+
+/// Decals in one view each draw their own image (#11971): two name images
+/// of their own, of different sizes, and a third the scene's atlas. Each
+/// draws its own colour, as it does alone, where the image is bound as
+/// itself. Removing a decal keeps the pages; a new image packs them again,
+/// dropping the image no decal names.
+#[test]
+fn decals_in_one_view_each_sample_their_own_image() {
+    let mut harness = scene();
+    let images = vec![
+        solid(
+            &mut harness,
+            "texture/scorch",
+            8,
+            [220, 30, 30, 255],
+            TextureColorSpace::Srgb,
+        ),
+        solid(
+            &mut harness,
+            "texture/sigil",
+            16,
+            [30, 30, 220, 255],
+            TextureColorSpace::Srgb,
+        ),
+        solid(
+            &mut harness,
+            "texture/mark",
+            4,
+            [30, 220, 30, 255],
+            TextureColorSpace::Srgb,
+        ),
+        solid(
+            &mut harness,
+            "texture/rune",
+            4,
+            [220, 220, 30, 255],
+            TextureColorSpace::Srgb,
+        ),
+        solid(
+            &mut harness,
+            "texture/banner",
+            32,
+            [220, 220, 220, 255],
+            TextureColorSpace::Srgb,
+        ),
+        RenderDiff::SetDecalAtlas {
+            atlas: Some(own_atlas("texture/mark", None, None)),
+        },
+    ];
+    harness.apply(images);
+    let view = above(0.0, 3.0, 2.0);
+    let at = |x: f32, atlas: Option<DecalAtlasDescriptor>| DecalDescriptor {
+        color: [1.0; 4],
+        atlas,
+        ..decal([x, 0.0, 2.0], [1.0, 0.5, 1.0])
+    };
+    let decals = [
+        at(-1.5, Some(own_atlas("texture/scorch", None, None))),
+        at(0.0, Some(own_atlas("texture/sigil", None, None))),
+        at(1.5, None),
+    ];
+    let (together, alone, bare) = together_and_alone(&mut harness, &view, &decals);
+    for (solo, dominant) in alone.iter().zip([0, 2, 1]) {
+        let (pixels, mean) = over(&bare, solo, &together);
+        let (_, own) = over(&bare, solo, solo);
+        assert!(pixels > 200, "the decal shows: {pixels} pixels");
+        let most = (0..3).max_by(|a, b| mean[*a].total_cmp(&mean[*b])).unwrap();
+        assert_eq!(most, dominant, "its own colour: {mean:?}");
+        for c in 0..3 {
+            assert!(
+                (mean[c] - own[c]).abs() < 3.0,
+                "as it draws alone: {mean:?} and {own:?}"
+            );
+        }
+    }
+    let readout = harness.renderer.gpu_readout().decals;
+    assert_eq!(
+        (
+            readout.images,
+            readout.pages,
+            readout.page_size,
+            readout.left_out
+        ),
+        (3, 2, 16, 0),
+        "16 + 8 + 4 texels square fill a 16-texel page and part of another: {readout:?}"
+    );
+    let packs = readout.packs;
+    harness.apply(vec![RenderDiff::RemoveDecal { id: 11 }]);
+    render(&mut harness, &view);
+    let readout = harness.renderer.gpu_readout().decals;
+    assert_eq!((readout.packs, readout.images), (packs, 3), "kept");
+    // The middle decal cycles through images, as impacts do: the sigil
+    // stays packed beside the rune while both fit the pages, so cycling
+    // back and forth packs once.
+    let cycle = |harness: &mut Harness, image: &str| {
+        harness.apply(vec![place(11, at(0.0, Some(own_atlas(image, None, None))))]);
+        render(harness, &view);
+        harness.renderer.gpu_readout().decals
+    };
+    let readout = cycle(&mut harness, "texture/rune");
+    assert_eq!(
+        (readout.packs, readout.images, readout.page_size),
+        (packs + 1, 4, 16),
+        "the sigil kept beside the rune: {readout:?}"
+    );
+    for image in ["texture/sigil", "texture/rune", "texture/sigil"] {
+        let readout = cycle(&mut harness, image);
+        assert_eq!(
+            readout.packs,
+            packs + 1,
+            "{image} still packed: {readout:?}"
+        );
+    }
+    // An image that keeping the others beside would need larger pages for
+    // drops the ones no decal names.
+    let readout = cycle(&mut harness, "texture/banner");
+    assert_eq!(
+        (readout.packs, readout.images, readout.page_size),
+        (packs + 2, 3, 32),
+        "the sigil and rune dropped: {readout:?}"
+    );
+}
+
+/// Normal and emission images are each decal's own (#11971): beside one
+/// another, one decal's normals bend the light and the other's leave it,
+/// and each glows in its own emission image's colour.
+#[test]
+fn each_decal_bends_and_glows_by_its_own_images() {
+    let mut harness = scene();
+    let linear = TextureColorSpace::Linear;
+    let srgb = TextureColorSpace::Srgb;
+    let images = vec![
+        solid(&mut harness, "texture/white-a", 4, [255; 4], srgb),
+        solid(&mut harness, "texture/white-b", 8, [255; 4], srgb),
+        // Leaning along the box's x and up its region (linear, as normal
+        // pages read them); and flat.
+        solid(&mut harness, "texture/lean", 4, [230, 40, 180, 255], linear),
+        solid(
+            &mut harness,
+            "texture/flat",
+            8,
+            [128, 128, 255, 255],
+            linear,
+        ),
+        solid(&mut harness, "texture/black-a", 4, [0, 0, 0, 255], srgb),
+        solid(&mut harness, "texture/black-b", 8, [0, 0, 0, 255], srgb),
+        solid(&mut harness, "texture/red", 4, [255, 0, 0, 255], srgb),
+        solid(&mut harness, "texture/blue", 8, [0, 0, 255, 255], srgb),
+    ];
+    harness.apply(images);
+    // The bend shows in the light the sun leaves on the frame's middle
+    // (`a_normal_atlas_bends_the_light`): one decal lies there, the other
+    // beside it, each with its own normal image, then the two swap images.
+    let view = above(0.0, 3.0, 2.0);
+    let middle = |picture: &[u8]| rgb(picture, WIDTH / 2, HEIGHT / 2)[0];
+    let mut changes = Vec::new();
+    for [here, beside] in [
+        ["texture/lean", "texture/flat"],
+        ["texture/flat", "texture/lean"],
+    ] {
+        let pair = |strength: f32| {
+            let at = |x: f32, color: &str, normals: &str| DecalDescriptor {
+                color: [1.0; 4],
+                normal_strength: strength,
+                atlas: Some(own_atlas(color, Some(normals), None)),
+                ..decal([x, 0.0, 2.0], [1.0, 0.5, 1.0])
+            };
+            vec![
+                place(1, at(0.0, "texture/white-a", here)),
+                place(2, at(1.5, "texture/white-b", beside)),
+            ]
+        };
+        harness.apply(pair(0.0));
+        let level = render(&mut harness, &view);
+        harness.apply(pair(1.0));
+        let bent = render(&mut harness, &view);
+        changes.push((middle(&bent) - middle(&level)).abs());
+        let readout = harness.renderer.gpu_readout().decals;
+        assert!(readout.normals && readout.pages >= 4, "packed: {readout:?}");
+    }
+    assert!(
+        changes[0] > 4.0 && changes[1] < 1.0,
+        "the leaning normals bend the light where they lie, the flat ones do not: {changes:?}"
+    );
+    harness.apply(vec![
+        RenderDiff::RemoveDecal { id: 1 },
+        RenderDiff::RemoveDecal { id: 2 },
+    ]);
+
+    let glowing = |x: f32, color: &str, emission: &str| DecalDescriptor {
+        color: [1.0; 4],
+        emission: [3.0; 3],
+        atlas: Some(own_atlas(color, None, Some(emission))),
+        ..decal([x, 0.0, 2.0], [1.0, 0.5, 1.0])
+    };
+    let coals = [
+        glowing(-1.0, "texture/black-a", "texture/red"),
+        glowing(1.0, "texture/black-b", "texture/blue"),
+    ];
+    let (together, alone, bare) = together_and_alone(&mut harness, &view, &coals);
+    let [(_, red), (_, blue)] = [&alone[0], &alone[1]].map(|solo| over(&bare, solo, &together));
+    assert!(red[0] > 150.0 && red[2] < 40.0, "red glow: {red:?}");
+    assert!(blue[2] > 150.0 && blue[0] < 40.0, "blue glow: {blue:?}");
+    let readout = harness.renderer.gpu_readout().decals;
+    assert!(readout.emission && readout.emissive == 2, "{readout:?}");
 }

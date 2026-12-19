@@ -7,8 +7,23 @@
 //! bucket's. The grid and the rows are built on the CPU when the decals
 //! change and uploaded in one buffer; a still scene costs no upload.
 //! World views lay them; viewmodel and backdrop views bind an empty set.
+//!
+//! Each decal draws a region of an atlas: its own (`DecalDescriptor::atlas`)
+//! or the scene's (`SetDecalAtlas`), each a colour texture with an optional
+//! normal and emission texture laid out the same. The world pass binds one
+//! texture array per channel (colour, normals, emission). Where every decal
+//! names one texture for a channel, that texture is bound as a one-layer
+//! array of itself, nothing copied. Where they name several, each is copied
+//! with its mip chain into a page: a square power-of-two slot per image (the
+//! power of two holding its larger side), packed largest first in Morton
+//! order into layers the size of the largest slot. A row carries each
+//! channel's rectangle and layer, so decals in one view each sample their
+//! own image. The pages are packed again only when a texture appears that
+//! they lack, or one they hold is defined again; images no decal names any
+//! more stay while they fit in pages no larger than before and are dropped
+//! once they would not.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use render_model::{DecalAtlasDescriptor, DecalDescriptor};
 
@@ -18,18 +33,41 @@ use crate::tables::GpuTexture;
 /// `decals.wgsl` DECAL_BUCKETS, DECAL_CELL_METRES and DECAL_ROW_WORDS.
 const BUCKETS: usize = 16384;
 const CELL_METRES: f32 = 2.0;
-const ROW_WORDS: usize = 32;
-const HEADER_WORDS: usize = 4;
+const ROW_WORDS: usize = 40;
+const HEADER_WORDS: usize = 8;
 const ANGLE_FALLOFF: u32 = 1;
 const ON_VEGETATION: u32 = 2;
 const ON_ANIMATED: u32 = 4;
+/// `decals.wgsl` DECAL_CHANNEL_SHIFT, DECAL_CHANNEL_BITS and DECAL_PAGED:
+/// each channel's bits in a row's flags, past the decal's own: 1 sampled,
+/// then 2 bits its filter, then 8 in pages (the shader keeps its taps in
+/// its region, whose side the header gives).
+const CHANNEL_SHIFT: u32 = 8;
+const CHANNEL_BITS: u32 = 4;
+const SAMPLED: u32 = 1;
+const PAGED: u32 = 8;
+/// `decals.wgsl` filters: the mip chain trilinear (anisotropic on a GPU), the
+/// chain magnified nearest (`NearestMipmapped`), the base level nearest
+/// (`Nearest`), the base level linear (a texture of one level).
+const FILTER_LINEAR: u32 = 0;
+const FILTER_CRISP: u32 = 1;
+const FILTER_NEAREST: u32 = 2;
+const FILTER_BASE: u32 = 3;
 /// The sampled textures a world pass binds with decals: the material's 8,
-/// the frame's 3, the view's occlusion, then the decal atlas, its normals
-/// and its emission (15, within WebGPU's guaranteed 16).
+/// the frame's 3, the view's occlusion, then the decal colour, normal and
+/// emission arrays (15, within WebGPU's guaranteed 16).
 pub(crate) const WORLD_SAMPLED_TEXTURES: u32 = 15;
-/// `decals.wgsl` header flags.
-const NORMAL_ATLAS: u32 = 1;
-const EMISSION_ATLAS: u32 = 2;
+/// The channels, and the format of each one's pages: colour and emission
+/// are read as sRGB, normals as linear.
+const COLOR: usize = 0;
+const NORMALS: usize = 1;
+const EMISSION: usize = 2;
+const PAGE_FORMATS: [wgpu::TextureFormat; 3] = [
+    wgpu::TextureFormat::Rgba8UnormSrgb,
+    wgpu::TextureFormat::Rgba8Unorm,
+    wgpu::TextureFormat::Rgba8UnormSrgb,
+];
+const CHANNEL_NAMES: [&str; 3] = ["colour", "normal", "emission"];
 
 /// What the decals hold and cost, for `engine.renderer`'s `gpu.decals`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -45,11 +83,25 @@ pub struct DecalReadout {
     pub upload_bytes: u64,
     /// The CPU microseconds the last rebuild of the grid and rows took.
     pub build_micros: f64,
-    /// A normal atlas bends the surfaces.
+    /// Some decal's normal texture bends the surfaces.
     pub normals: bool,
-    /// Decals that emit light, and whether an emission atlas gives it.
+    /// Decals that emit light, and whether some decal's emission texture
+    /// gives it.
     pub emissive: u32,
     pub emission: bool,
+    /// Distinct images the decals sample, over the three channels.
+    pub images: u32,
+    /// The pages they were copied into: layers over the three channels, the
+    /// side of the largest channel's, and their GPU bytes. None for images
+    /// bound directly.
+    pub pages: u32,
+    pub page_size: u32,
+    pub page_bytes: u64,
+    /// Times the pages were packed, and images left out of the last packing
+    /// (a format a page cannot copy, or no room): their decals draw without
+    /// them.
+    pub packs: u32,
+    pub left_out: u32,
 }
 
 pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -59,11 +111,12 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         ty,
         count: None,
     };
-    let texture = wgpu::BindingType::Texture {
+    let pages = wgpu::BindingType::Texture {
         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-        view_dimension: wgpu::TextureViewDimension::D2,
+        view_dimension: wgpu::TextureViewDimension::D2Array,
         multisampled: false,
     };
+    let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("render-wgpu decals"),
         entries: &[
@@ -75,13 +128,12 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                     min_binding_size: None,
                 },
             ),
-            fragment(1, texture),
-            fragment(
-                2,
-                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            ),
-            fragment(3, texture),
-            fragment(4, texture),
+            fragment(1, pages),
+            fragment(2, sampler),
+            fragment(3, pages),
+            fragment(4, pages),
+            fragment(5, sampler),
+            fragment(6, sampler),
         ],
     })
 }
@@ -92,9 +144,105 @@ fn bucket(cell_x: i32, cell_z: i32) -> usize {
         & (BUCKETS - 1)
 }
 
+/// Where a channel's image is: the layer, and its texels in level 0 of the
+/// pages (origin and size); a directly bound image is layer 0 at the origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Placement {
+    layer: u32,
+    origin: [u32; 2],
+    size: [u32; 2],
+    filter: u32,
+    paged: bool,
+}
+
+/// A channel's images as packed into pages.
+struct Pages {
+    view: wgpu::TextureView,
+    side: u32,
+    layers: u32,
+    bytes: u64,
+    placed: HashMap<String, Placement>,
+    /// The images it was packed for, present or not, so a texture that
+    /// arrives later or is defined again packs it anew.
+    packed_for: BTreeSet<String>,
+    left_out: u32,
+}
+
+/// What a channel binds.
+enum Bound {
+    /// No decal samples the channel.
+    Nothing,
+    /// One image, bound as itself.
+    Direct(String),
+    Pages(Pages),
+}
+
+/// The three samplers: trilinear (anisotropic on a GPU), magnified nearest
+/// with the chain trilinear, and nearest.
+fn samplers(gpu: &Gpu) -> [wgpu::Sampler; 3] {
+    let sampler = |label, mag_filter, min_filter, mipmap_filter, anisotropy_clamp| {
+        gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some(label),
+            mag_filter,
+            min_filter,
+            mipmap_filter,
+            anisotropy_clamp,
+            ..Default::default()
+        })
+    };
+    use wgpu::{FilterMode, MipmapFilterMode};
+    [
+        sampler(
+            "render-wgpu decals linear",
+            FilterMode::Linear,
+            FilterMode::Linear,
+            MipmapFilterMode::Linear,
+            if gpu.is_software() {
+                1
+            } else {
+                crate::apply::MATERIAL_ANISOTROPY
+            },
+        ),
+        sampler(
+            "render-wgpu decals crisp",
+            FilterMode::Nearest,
+            FilterMode::Linear,
+            MipmapFilterMode::Linear,
+            1,
+        ),
+        sampler(
+            "render-wgpu decals nearest",
+            FilterMode::Nearest,
+            FilterMode::Nearest,
+            MipmapFilterMode::Nearest,
+            1,
+        ),
+    ]
+}
+
+/// How a texture is sampled (`decals.wgsl` filters).
+fn filter_of(texture: &GpuTexture) -> u32 {
+    match (texture.mipped.is_some(), texture.nearest) {
+        (true, false) => FILTER_LINEAR,
+        (true, true) => FILTER_CRISP,
+        (false, true) => FILTER_NEAREST,
+        (false, false) => FILTER_BASE,
+    }
+}
+
 pub(crate) struct Decals {
     decals: BTreeMap<u64, DecalDescriptor>,
     atlas: Option<DecalAtlasDescriptor>,
+    /// Per channel, how many decals name each texture as their own atlas's;
+    /// and how many decals have no atlas of their own (the scene's).
+    named: [HashMap<String, u32>; 3],
+    scene_atlas_users: u32,
+    bound: [Bound; 3],
+    /// Textures defined again since the last prepare.
+    redefined: HashSet<String>,
+    /// Images already warned about, so each is said once.
+    warned: HashSet<String>,
+    samplers: [wgpu::Sampler; 3],
     /// The words the world pass reads, and the buffer holding them.
     words: Vec<u32>,
     buffer: Option<wgpu::Buffer>,
@@ -108,6 +256,23 @@ pub(crate) struct Decals {
     readout: DecalReadout,
 }
 
+/// A decal's atlas: its own, or the scene's.
+fn atlas_of<'a>(
+    decal: &'a DecalDescriptor,
+    scene: Option<&'a DecalAtlasDescriptor>,
+) -> Option<&'a DecalAtlasDescriptor> {
+    decal.atlas.as_ref().or(scene)
+}
+
+/// An atlas's texture for each channel.
+fn channels(atlas: &DecalAtlasDescriptor) -> [Option<&str>; 3] {
+    [
+        Some(atlas.color.as_str()),
+        atlas.normals.as_deref(),
+        atlas.emission.as_deref(),
+    ]
+}
+
 impl Decals {
     pub fn new(gpu: &Gpu, layout: &wgpu::BindGroupLayout, white: &GpuTexture) -> Self {
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -116,10 +281,24 @@ impl Decals {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let empty = bind_group(gpu, layout, &buffer, [white; 3]);
+        let samplers = samplers(gpu);
+        let white_array = array_view(&white.texture);
+        let empty = bind_group(
+            gpu,
+            layout,
+            &buffer,
+            [&white_array, &white_array, &white_array],
+            &samplers,
+        );
         Self {
             decals: BTreeMap::new(),
             atlas: None,
+            named: Default::default(),
+            scene_atlas_users: 0,
+            bound: [Bound::Nothing, Bound::Nothing, Bound::Nothing],
+            redefined: HashSet::new(),
+            warned: HashSet::new(),
+            samplers,
             words: Vec::new(),
             buffer: None,
             world: None,
@@ -130,33 +309,182 @@ impl Decals {
         }
     }
 
+    /// Counts (`by` 1) or stops counting (`by` -1) the textures `decal`
+    /// names as its own.
+    fn count(&mut self, decal: &DecalDescriptor, by: i32) {
+        let Some(atlas) = &decal.atlas else {
+            self.scene_atlas_users = self.scene_atlas_users.saturating_add_signed(by);
+            return;
+        };
+        for (channel, texture) in channels(atlas).into_iter().enumerate() {
+            let Some(texture) = texture else { continue };
+            let named = &mut self.named[channel];
+            let count = named.entry(texture.to_owned()).or_default();
+            *count = count.saturating_add_signed(by);
+            if *count == 0 {
+                named.remove(texture);
+            }
+        }
+    }
+
     pub fn set(&mut self, id: u64, decal: DecalDescriptor) {
-        self.decals.insert(id, decal);
+        self.count(&decal, 1);
+        if let Some(previous) = self.decals.insert(id, decal) {
+            self.count(&previous, -1);
+        }
         self.dirty = true;
     }
 
     pub fn remove(&mut self, id: u64) {
-        self.dirty |= self.decals.remove(&id).is_some();
+        if let Some(previous) = self.decals.remove(&id) {
+            self.count(&previous, -1);
+            self.dirty = true;
+        }
     }
 
     pub fn set_atlas(&mut self, atlas: Option<DecalAtlasDescriptor>) {
         if self.atlas != atlas {
             self.atlas = atlas;
-            self.rebind = true;
             self.dirty = true;
         }
     }
 
-    /// Texture `id` was defined or released: the atlas binds it again if it
-    /// names it.
+    /// Texture `id` was defined or released: what binds or packs it does so
+    /// again.
     pub fn texture_changed(&mut self, id: &str) {
-        if self.atlas.as_ref().is_some_and(|atlas| {
-            atlas.color == id
-                || atlas.normals.as_deref() == Some(id)
-                || atlas.emission.as_deref() == Some(id)
-        }) {
-            self.rebind = true;
+        let scene = self
+            .atlas
+            .as_ref()
+            .is_some_and(|atlas| channels(atlas).contains(&Some(id)));
+        if scene || self.named.iter().any(|named| named.contains_key(id)) {
+            self.redefined.insert(id.to_owned());
             self.dirty = true;
+        }
+    }
+
+    /// The textures each channel samples.
+    fn needed(&self) -> [BTreeSet<String>; 3] {
+        let mut needed: [BTreeSet<String>; 3] = Default::default();
+        for (channel, named) in self.named.iter().enumerate() {
+            needed[channel].extend(named.keys().cloned());
+        }
+        if self.scene_atlas_users > 0 {
+            if let Some(atlas) = &self.atlas {
+                for (channel, texture) in channels(atlas).into_iter().enumerate() {
+                    needed[channel].extend(texture.map(str::to_owned));
+                }
+            }
+        }
+        needed
+    }
+
+    /// Bind or pack each channel's images as the decals now name them.
+    fn settle_channels(&mut self, gpu: &Gpu, textures: &HashMap<String, GpuTexture>) {
+        let needed = self.needed();
+        let redefined = std::mem::take(&mut self.redefined);
+        for (channel, needed) in needed.iter().enumerate() {
+            let bound = &self.bound[channel];
+            let next = match needed.len() {
+                0 => match bound {
+                    Bound::Nothing => None,
+                    _ => Some(Bound::Nothing),
+                },
+                1 => {
+                    let id = needed.first().expect("one").as_str();
+                    match bound {
+                        Bound::Direct(bound) if bound == id && !redefined.contains(id) => None,
+                        _ => Some(Bound::Direct(id.to_owned())),
+                    }
+                }
+                _ => {
+                    let current = match bound {
+                        Bound::Pages(pages) => {
+                            needed.is_subset(&pages.packed_for)
+                                && !pages.packed_for.iter().any(|id| redefined.contains(id))
+                        }
+                        _ => false,
+                    };
+                    (!current).then(|| {
+                        self.readout.packs += 1;
+                        let ids = match bound {
+                            Bound::Pages(pages) => kept(gpu, needed, pages, textures),
+                            _ => needed.clone(),
+                        };
+                        match pack(gpu, channel, &ids, textures, &mut self.warned) {
+                            Some(pages) => Bound::Pages(pages),
+                            None => Bound::Nothing,
+                        }
+                    })
+                }
+            };
+            if let Some(next) = next {
+                self.bound[channel] = next;
+                self.rebind = true;
+            }
+        }
+        let mut readout = DecalReadout {
+            packs: self.readout.packs,
+            ..DecalReadout::default()
+        };
+        for bound in &self.bound {
+            match bound {
+                Bound::Nothing => {}
+                Bound::Direct(_) => readout.images += 1,
+                Bound::Pages(pages) => {
+                    readout.images += pages.placed.len() as u32;
+                    readout.pages += pages.layers;
+                    readout.page_size = readout.page_size.max(pages.side);
+                    readout.page_bytes += pages.bytes;
+                    readout.left_out += pages.left_out;
+                }
+            }
+        }
+        (
+            self.readout.images,
+            self.readout.pages,
+            self.readout.page_size,
+            self.readout.page_bytes,
+            self.readout.left_out,
+        ) = (
+            readout.images,
+            readout.pages,
+            readout.page_size,
+            readout.page_bytes,
+            readout.left_out,
+        );
+    }
+
+    /// Where a channel's texture `id` is sampled, if it is.
+    fn placement(
+        &self,
+        channel: usize,
+        id: &str,
+        textures: &HashMap<String, GpuTexture>,
+    ) -> Option<Placement> {
+        match &self.bound[channel] {
+            Bound::Nothing => None,
+            Bound::Direct(bound) => {
+                let texture = textures.get(id).filter(|_| bound == id)?;
+                Some(Placement {
+                    layer: 0,
+                    origin: [0, 0],
+                    size: [texture.size.0, texture.size.1],
+                    filter: filter_of(texture),
+                    paged: false,
+                })
+            }
+            Bound::Pages(pages) => pages.placed.get(id).copied(),
+        }
+    }
+
+    /// The side of the texture a channel binds, which its placements are in.
+    fn side(&self, channel: usize, textures: &HashMap<String, GpuTexture>) -> [u32; 2] {
+        match &self.bound[channel] {
+            Bound::Nothing => [1, 1],
+            Bound::Direct(id) => textures
+                .get(id)
+                .map_or([1, 1], |texture| [texture.size.0, texture.size.1]),
+            Bound::Pages(pages) => [pages.side; 2],
         }
     }
 
@@ -172,25 +500,33 @@ impl Decals {
         if !self.dirty && !self.rebind {
             return;
         }
-        let normals = self
-            .atlas
-            .as_ref()
-            .and_then(|atlas| atlas.normals.as_ref())
-            .and_then(|id| textures.get(id));
-        let emission = self
-            .atlas
-            .as_ref()
-            .and_then(|atlas| atlas.emission.as_ref())
-            .and_then(|id| textures.get(id));
         if self.dirty {
+            self.settle_channels(gpu, textures);
             let started = crate::Instant::now();
-            build(
-                &self.decals,
-                normals.is_some(),
-                emission.is_some(),
-                &mut self.words,
-                &mut self.readout,
-            );
+            let sides = [
+                self.side(COLOR, textures),
+                self.side(NORMALS, textures),
+                self.side(EMISSION, textures),
+            ];
+            let (mut words, mut readout) = (std::mem::take(&mut self.words), self.readout.clone());
+            let scene = self.atlas.as_ref();
+            let resolve = |decal: &DecalDescriptor| {
+                let mut sampled = [None; 3];
+                if let Some(atlas) = atlas_of(decal, scene) {
+                    for (channel, texture) in channels(atlas).into_iter().enumerate() {
+                        sampled[channel] = texture
+                            .and_then(|id| self.placement(channel, id, textures))
+                            .map(|placement| Sampled::of(placement, sides[channel], decal.uv_rect));
+                    }
+                }
+                sampled
+            };
+            let page_sides = self.bound.each_ref().map(|bound| match bound {
+                Bound::Pages(pages) => pages.side,
+                _ => 0,
+            });
+            build(&self.decals, page_sides, resolve, &mut words, &mut readout);
+            (self.words, self.readout) = (words, readout);
             self.readout.build_micros = started.elapsed().as_secs_f64() * 1e6;
             let bytes = (self.words.len() * 4) as u64;
             if self
@@ -214,16 +550,21 @@ impl Decals {
             self.dirty = false;
         }
         if self.rebind {
-            let color = self
-                .atlas
-                .as_ref()
-                .and_then(|atlas| textures.get(&atlas.color))
-                .unwrap_or(white);
+            let views = self.bound.each_ref().map(|bound| match bound {
+                Bound::Nothing => array_view(&white.texture),
+                Bound::Direct(id) => array_view(
+                    textures
+                        .get(id)
+                        .map_or(&white.texture, |texture| &texture.texture),
+                ),
+                Bound::Pages(pages) => pages.view.clone(),
+            });
             self.world = Some(bind_group(
                 gpu,
                 layout,
                 self.buffer.as_ref().expect("uploaded above"),
-                [color, normals.unwrap_or(white), emission.unwrap_or(white)],
+                [&views[0], &views[1], &views[2]],
+                &self.samplers,
             ));
             self.rebind = false;
         }
@@ -243,12 +584,321 @@ impl Decals {
     }
 }
 
+/// A texture's every level as an array of its one layer.
+fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("render-wgpu decal image"),
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+/// A decal's region of one channel's image, as its row holds it: the
+/// rectangle in the bound texture's coordinates, the layer and the filter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sampled {
+    rect: [f32; 4],
+    layer: u32,
+    filter: u32,
+    paged: bool,
+}
+
+impl Sampled {
+    fn of(placement: Placement, side: [u32; 2], region: [f32; 4]) -> Self {
+        let at = |axis: usize, along: f32| {
+            (placement.origin[axis] as f32 + along * placement.size[axis] as f32)
+                / side[axis] as f32
+        };
+        Self {
+            rect: [
+                at(0, region[0]),
+                at(1, region[1]),
+                at(0, region[2]),
+                at(1, region[3]),
+            ],
+            layer: placement.layer,
+            filter: placement.filter,
+            paged: placement.paged,
+        }
+    }
+}
+
+/// The texel at Morton (Z-order) index `index`: its x from the even bits,
+/// its y from the odd.
+fn morton(index: u64) -> [u32; 2] {
+    let compact = |mut bits: u64| {
+        bits &= 0x5555_5555_5555_5555;
+        bits = (bits | (bits >> 1)) & 0x3333_3333_3333_3333;
+        bits = (bits | (bits >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+        bits = (bits | (bits >> 4)) & 0x00ff_00ff_00ff_00ff;
+        bits = (bits | (bits >> 8)) & 0x0000_ffff_0000_ffff;
+        bits = (bits | (bits >> 16)) & 0x0000_0000_ffff_ffff;
+        bits as u32
+    };
+    [compact(index), compact(index >> 1)]
+}
+
+/// Slots for images of these slot sides (powers of two), largest first:
+/// each image's layer and origin, in pages of `side` with at most
+/// `max_layers` layers, None for an image past them. Slots largest first in
+/// Morton order tile a page with no gaps.
+fn place_slots(slots: &[u32], side: u32, max_layers: u32) -> Vec<Option<(u32, [u32; 2])>> {
+    let page = u64::from(side) * u64::from(side);
+    let mut cursor = 0u64;
+    slots
+        .iter()
+        .map(|slot| {
+            let layer = cursor / page;
+            if layer >= u64::from(max_layers) {
+                return None;
+            }
+            let origin = morton(cursor % page);
+            cursor += u64::from(*slot) * u64::from(*slot);
+            Some((layer as u32, origin))
+        })
+        .collect()
+}
+
+/// The page side and layer count for these slots (largest first): the
+/// largest slot, doubled while the layers would pass `max_layers` and the
+/// side may grow.
+fn page_side(slots: &[u32], max_side: u32, max_layers: u32) -> (u32, u32) {
+    let area: u64 = slots.iter().map(|slot| u64::from(*slot).pow(2)).sum();
+    let mut side = slots.first().copied().unwrap_or(1);
+    loop {
+        let layers = area.div_ceil(u64::from(side).pow(2));
+        if layers <= u64::from(max_layers) || side.saturating_mul(2) > max_side {
+            return (side, layers.min(u64::from(max_layers)) as u32);
+        }
+        side *= 2;
+    }
+}
+
+/// The images a repack packs: those the decals name, and the ones `pages`
+/// already holds when keeping them needs no more page texels than `pages`
+/// has, so images the decals cycle through stay packed while they fit and
+/// are dropped once they would need larger pages.
+fn kept(
+    gpu: &Gpu,
+    needed: &BTreeSet<String>,
+    pages: &Pages,
+    textures: &HashMap<String, GpuTexture>,
+) -> BTreeSet<String> {
+    let mut ids = needed.clone();
+    ids.extend(
+        pages
+            .placed
+            .keys()
+            .filter(|id| textures.contains_key(*id))
+            .cloned(),
+    );
+    if ids.len() == needed.len() {
+        return ids;
+    }
+    let limits = gpu.device.limits();
+    let mut slots: Vec<u32> = ids
+        .iter()
+        .filter_map(|id| textures.get(id))
+        .map(|texture| {
+            texture
+                .size
+                .0
+                .max(texture.size.1)
+                .max(1)
+                .next_power_of_two()
+        })
+        .collect();
+    slots.sort_unstable_by(|a, b| b.cmp(a));
+    let (side, layers) = page_side(
+        &slots,
+        limits.max_texture_dimension_2d,
+        limits.max_texture_array_layers.min(256),
+    );
+    let texels = |side: u32, layers: u32| u64::from(side).pow(2) * u64::from(layers);
+    if texels(side, layers) <= texels(pages.side, pages.layers) {
+        ids
+    } else {
+        needed.clone()
+    }
+}
+
+/// Copy a channel's images into pages: each with its whole mip chain, at
+/// its slot. An image the page cannot copy (another format) or hold (larger
+/// than the device's side, or past its layers) is left out with a warning,
+/// and so are all of them if the pages cannot be allocated.
+fn pack(
+    gpu: &Gpu,
+    channel: usize,
+    ids: &BTreeSet<String>,
+    textures: &HashMap<String, GpuTexture>,
+    warned: &mut HashSet<String>,
+) -> Option<Pages> {
+    let format = PAGE_FORMATS[channel];
+    let limits = gpu.device.limits();
+    // A row holds 8 bits of layer a channel.
+    let (max_side, max_layers) = (
+        limits.max_texture_dimension_2d,
+        limits.max_texture_array_layers.min(256),
+    );
+    let mut warn = |id: &str, why: String| {
+        if warned.insert(format!("{channel}/{id}")) {
+            crate::gpu::report(&format!(
+                "render-wgpu: decal {} image `{id}` {why}",
+                CHANNEL_NAMES[channel]
+            ));
+        }
+    };
+    let mut left_out = 0u32;
+    let mut images: Vec<(&str, &GpuTexture, u32)> = Vec::new();
+    for id in ids {
+        // One not yet uploaded is packed when it is (`texture_changed`).
+        let Some(texture) = textures.get(id) else {
+            continue;
+        };
+        let source = texture.texture.format();
+        if source.remove_srgb_suffix() != format.remove_srgb_suffix() {
+            warn(
+                id,
+                format!("is {source:?}, which decal pages ({format:?}) cannot copy; decals draw without it"),
+            );
+            left_out += 1;
+            continue;
+        }
+        if source != format {
+            warn(
+                id,
+                format!("is {source:?}; decal pages read it as {format:?}, so it looks wrong"),
+            );
+        }
+        let slot = texture
+            .size
+            .0
+            .max(texture.size.1)
+            .max(1)
+            .next_power_of_two();
+        if slot > max_side {
+            warn(
+                id,
+                format!("is larger than the device's {max_side} texels; decals draw without it"),
+            );
+            left_out += 1;
+            continue;
+        }
+        images.push((id.as_str(), texture, slot));
+    }
+    if images.is_empty() {
+        return None;
+    }
+    images.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
+    let slots: Vec<u32> = images.iter().map(|image| image.2).collect();
+    let (side, layers) = page_side(&slots, max_side, max_layers);
+    let origins = place_slots(&slots, side, max_layers);
+    let levels = side.ilog2() + 1;
+    let pages = match crate::gpu::allocating(&gpu.device, || {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("render-wgpu decal pages"),
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    }) {
+        Ok(pages) => pages,
+        Err(error) => {
+            if warned.insert(format!("{channel}/pages")) {
+                crate::gpu::report(&format!(
+                    "render-wgpu: decal {} pages ({side}x{side}, {layers} layers) could not be allocated; decals draw without them: {error}",
+                    CHANNEL_NAMES[channel]
+                ));
+            }
+            return None;
+        }
+    };
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("render-wgpu decal pages"),
+        });
+    let mut placed = HashMap::new();
+    for ((id, texture, _), origin) in images.iter().zip(&origins) {
+        let Some((layer, origin)) = *origin else {
+            warn(
+                id,
+                format!("finds no room in {layers} decal pages; decals draw without it"),
+            );
+            left_out += 1;
+            continue;
+        };
+        let (width, height) = texture.size;
+        for level in 0..texture.texture.mip_level_count().min(levels) {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture.texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &pages,
+                    mip_level: level,
+                    origin: wgpu::Origin3d {
+                        x: origin[0] >> level,
+                        y: origin[1] >> level,
+                        z: layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: (width >> level).max(1),
+                    height: (height >> level).max(1),
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        placed.insert(
+            (*id).to_owned(),
+            Placement {
+                layer,
+                origin,
+                size: [width, height],
+                filter: filter_of(texture),
+                paged: true,
+            },
+        );
+    }
+    gpu.queue.submit([encoder.finish()]);
+    let bytes = (0..levels)
+        .map(|level| u64::from((side >> level).max(1)).pow(2) * 4)
+        .sum::<u64>()
+        * u64::from(layers);
+    Some(Pages {
+        view: pages.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("render-wgpu decal pages"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        }),
+        side,
+        layers,
+        bytes,
+        placed,
+        packed_for: ids.clone(),
+        left_out,
+    })
+}
+
 /// `decals`' words: the header, the buckets' first entries, their lists and
 /// the rows.
 fn build(
     decals: &BTreeMap<u64, DecalDescriptor>,
-    normals: bool,
-    emission: bool,
+    page_sides: [u32; 3],
+    resolve: impl Fn(&DecalDescriptor) -> [Option<Sampled>; 3],
     words: &mut Vec<u32>,
     readout: &mut DecalReadout,
 ) {
@@ -258,10 +908,13 @@ fn build(
     let mut placed: Vec<(u32, u32)> = Vec::new();
     let mut buckets: Vec<usize> = Vec::new();
     let mut rows: Vec<u32> = Vec::with_capacity(count * ROW_WORDS);
-    let mut emissive = 0;
+    let (mut emissive, mut normals, mut emission) = (0, false, false);
     for (index, decal) in decals.values().enumerate() {
         emissive += u32::from(decal.emission != [0.0; 3]);
-        let (row, low, high) = row(decal);
+        let sampled = resolve(decal);
+        normals |= sampled[NORMALS].is_some() && decal.normal_strength > 0.0;
+        emission |= sampled[EMISSION].is_some() && decal.emission != [0.0; 3];
+        let (row, low, high) = row(decal, &sampled);
         rows.extend(row.iter().map(|value| value.to_bits()));
         let cells = |low: f32, high: f32| {
             (low / CELL_METRES).floor() as i32..=(high / CELL_METRES).floor() as i32
@@ -306,12 +959,9 @@ fn build(
     let lists_at = HEADER_WORDS + BUCKETS + 1;
     let rows_at = lists_at + lists.len();
     words.clear();
-    words.extend([
-        count as u32,
-        rows_at as u32,
-        lists_at as u32,
-        if normals { NORMAL_ATLAS } else { 0 } | if emission { EMISSION_ATLAS } else { 0 },
-    ]);
+    words.extend([count as u32, rows_at as u32, lists_at as u32, 0]);
+    words.extend(page_sides);
+    words.push(0);
     words.extend(first);
     words.extend(lists);
     words.extend(rows);
@@ -322,8 +972,12 @@ fn build(
     readout.emission = emission;
 }
 
-/// A decal's row (`decals.wgsl`), and its box's world bounds.
-fn row(decal: &DecalDescriptor) -> ([f32; ROW_WORDS], [f32; 3], [f32; 3]) {
+/// A decal's row (`decals.wgsl`), sampling each channel as `sampled` says,
+/// and its box's world bounds.
+fn row(
+    decal: &DecalDescriptor,
+    sampled: &[Option<Sampled>; 3],
+) -> ([f32; ROW_WORDS], [f32; 3], [f32; 3]) {
     let rotation = glam::Quat::from_array(decal.rotation).normalize();
     let center = glam::Vec3::from_array(decal.center);
     let size = glam::Vec3::from_array(decal.size).max(glam::Vec3::splat(1e-6));
@@ -338,9 +992,8 @@ fn row(decal: &DecalDescriptor) -> ([f32; ROW_WORDS], [f32; 3], [f32; 3]) {
         row[axis * 4..axis * 4 + 3].copy_from_slice(&to_box.to_array());
         row[axis * 4 + 3] = -to_box.dot(center);
     }
-    row[12..16].copy_from_slice(&decal.uv_rect);
     row[16..20].copy_from_slice(&decal.color);
-    let flags = if decal.angle_falloff {
+    let mut flags = if decal.angle_falloff {
         ANGLE_FALLOFF
     } else {
         0
@@ -349,6 +1002,19 @@ fn row(decal: &DecalDescriptor) -> ([f32; ROW_WORDS], [f32; 3], [f32; 3]) {
     } else {
         0
     } | if decal.on_animated { ON_ANIMATED } else { 0 };
+    // Each channel's rectangle (colour at word 12, normals 32, emission
+    // 36), its layer in word 31 (8 bits a channel), and its bits in the
+    // flags; layers below 256 and flags below 2^24 are exact as floats.
+    let mut layers = 0u32;
+    for (channel, (sampled, at)) in sampled.iter().zip([12, 32, 36]).enumerate() {
+        let Some(sampled) = sampled else { continue };
+        row[at..at + 4].copy_from_slice(&sampled.rect);
+        layers |= sampled.layer.min(255) << (8 * channel);
+        let paged = if sampled.paged { PAGED } else { 0 };
+        flags |= (SAMPLED | sampled.filter << 1 | paged)
+            << (CHANNEL_SHIFT + CHANNEL_BITS * channel as u32);
+    }
+    row[31] = layers as f32;
     row[20..24].copy_from_slice(&[
         decal.roughness,
         decal.normal_strength,
@@ -374,11 +1040,17 @@ fn bind_group(
     gpu: &Gpu,
     layout: &wgpu::BindGroupLayout,
     buffer: &wgpu::Buffer,
-    [color, normals, emission]: [&GpuTexture; 3],
+    [color, normals, emission]: [&wgpu::TextureView; 3],
+    [linear, crisp, nearest]: &[wgpu::Sampler; 3],
 ) -> wgpu::BindGroup {
-    let (color_view, sampler) = color.material_binding();
-    let (normals_view, _) = normals.material_binding();
-    let (emission_view, _) = emission.material_binding();
+    let view = |binding, view| wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    };
+    let sampler = |binding, sampler| wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::Sampler(sampler),
+    };
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("render-wgpu decals"),
         layout,
@@ -387,22 +1059,12 @@ fn bind_group(
                 binding: 0,
                 resource: buffer.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(color_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(normals_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::TextureView(emission_view),
-            },
+            view(1, color),
+            sampler(2, linear),
+            view(3, normals),
+            view(4, emission),
+            sampler(5, crisp),
+            sampler(6, nearest),
         ],
     })
 }
@@ -426,6 +1088,7 @@ mod tests {
             on_animated: false,
             fade_start: 0.0,
             fade_end: 0.0,
+            atlas: None,
         }
     }
 
@@ -438,7 +1101,7 @@ mod tests {
             (2, decal([3e38, 0.0, -3e38], [1.0, 1.0, 1.0])),
         ]);
         let (mut words, mut readout) = (Vec::new(), DecalReadout::default());
-        build(&decals, false, false, &mut words, &mut readout);
+        build(&decals, [0; 3], |_| [None; 3], &mut words, &mut readout);
         assert_eq!(words[0], 2);
         assert_eq!(readout.entries as usize, BUCKETS + 1);
     }
@@ -452,7 +1115,7 @@ mod tests {
             (3, decal([3.0, 0.0, -1.0], [6.0, 1.0, 1.0])),
         ]);
         let (mut words, mut readout) = (Vec::new(), DecalReadout::default());
-        build(&decals, false, false, &mut words, &mut readout);
+        build(&decals, [0; 3], |_| [None; 3], &mut words, &mut readout);
         let words = &words;
         assert_eq!(words[0], 2);
         let (rows, lists) = (words[1] as usize, words[2] as usize);
@@ -485,5 +1148,94 @@ mod tests {
         assert!(local([0.5, 0.0, 0.5], 0).abs() < 1e-6);
         assert!((local([0.7, 0.0, 0.3], 0) - 0.5).abs() < 1e-5);
         assert!((local([0.7, 0.0, 0.3], 2) + 0.5).abs() < 1e-5);
+    }
+
+    /// Slots largest first fill a page in Morton order with no gaps or
+    /// overlaps, then go on to the next layer; past the layers there is no
+    /// room.
+    #[test]
+    fn slots_tile_pages_largest_first() {
+        let slots = [16, 8, 8, 8, 4, 4, 4];
+        let (side, layers) = page_side(&slots, 8192, 256);
+        assert_eq!((side, layers), (16, 2));
+        let placed = place_slots(&slots, side, layers);
+        let mut covered = vec![0u8; (side * side * layers) as usize];
+        for (slot, place) in slots.iter().zip(&placed) {
+            let (layer, [x, y]) = place.expect("room");
+            assert_eq!((x % slot, y % slot), (0, 0), "aligned to its size");
+            for dy in 0..*slot {
+                for dx in 0..*slot {
+                    covered[((layer * side + y + dy) * side + x + dx) as usize] += 1;
+                }
+            }
+        }
+        assert!(covered[..256].iter().all(|texel| *texel == 1));
+        assert_eq!(
+            covered[256..].iter().filter(|texel| **texel == 1).count(),
+            3 * 64 + 3 * 16
+        );
+        assert_eq!(place_slots(&slots, 16, 1)[1], None);
+        // Past the layers the side doubles, up to the device's.
+        assert_eq!(page_side(&[8; 10], 8192, 2), (32, 1));
+        assert_eq!(page_side(&[8; 10], 16, 2), (16, 2));
+    }
+
+    #[test]
+    fn morton_order_interleaves_x_and_y() {
+        assert_eq!(
+            (0..8).map(morton).collect::<Vec<_>>(),
+            [
+                [0, 0],
+                [1, 0],
+                [0, 1],
+                [1, 1],
+                [2, 0],
+                [3, 0],
+                [2, 1],
+                [3, 1]
+            ]
+        );
+    }
+
+    /// A placement's rectangle is the region of its image in the pages'
+    /// coordinates; each channel's layer and filter ride in the row.
+    #[test]
+    fn rows_carry_each_channels_region_layer_and_filter() {
+        let placement = Placement {
+            layer: 3,
+            origin: [16, 8],
+            size: [8, 4],
+            filter: FILTER_CRISP,
+            paged: true,
+        };
+        let sampled = Sampled::of(placement, [32, 32], [0.5, 0.0, 1.0, 1.0]);
+        assert_eq!(
+            sampled.rect,
+            [20.0 / 32.0, 8.0 / 32.0, 24.0 / 32.0, 12.0 / 32.0]
+        );
+        let (row, _, _) = row(
+            &decal([0.0; 3], [1.0; 3]),
+            &[
+                Some(sampled),
+                None,
+                Some(Sampled {
+                    layer: 7,
+                    ..sampled
+                }),
+            ],
+        );
+        assert_eq!(&row[12..16], &sampled.rect);
+        assert_eq!(&row[36..40], &sampled.rect);
+        assert_eq!(row[31] as u32, 3 | 7 << 16);
+        let flags = row[22] as u32;
+        let channel = |channel: u32| (flags >> (CHANNEL_SHIFT + CHANNEL_BITS * channel)) & 15;
+        assert_eq!(
+            [channel(0), channel(1), channel(2)],
+            [
+                1 | FILTER_CRISP << 1 | PAGED,
+                0,
+                1 | FILTER_CRISP << 1 | PAGED
+            ]
+        );
     }
 }

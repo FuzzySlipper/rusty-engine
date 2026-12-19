@@ -59,6 +59,11 @@ use render_model::{
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
 
 pub(crate) struct GpuTexture {
+    /// The texture itself: decals view it as an array and copy it into
+    /// their pages (`decals.rs`).
+    pub texture: wgpu::Texture,
+    /// Magnified nearest (`TextureFilter::Nearest`, `NearestMipmapped`).
+    pub nearest: bool,
     /// The base level, for sky, sprites, particles and any other sampling
     /// whose coordinates jump (a panorama's seam, atlas frames).
     pub view: wgpu::TextureView,

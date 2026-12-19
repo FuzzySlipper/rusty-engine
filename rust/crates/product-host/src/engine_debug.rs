@@ -250,11 +250,25 @@ pub struct ProductHostDecalStatistics {
     pub upload_bytes: u64,
     /// CPU microseconds the last rebuild of the grid and rows took.
     pub build_micros: f64,
-    /// A normal atlas bends the surfaces.
+    /// Some decal's normal image bends the surfaces.
     pub normals: bool,
-    /// Decals that emit light, and whether an emission atlas gives it.
+    /// Decals that emit light, and whether some decal's emission image
+    /// gives it.
     pub emissive: u32,
     pub emission: bool,
+    /// Distinct images the decals sample over colour, normals and emission.
+    /// One image a channel is bound as itself; several are copied into
+    /// pages: their layers, the largest side and their GPU bytes.
+    pub images: u32,
+    pub pages: u32,
+    pub page_size: u32,
+    #[ts(type = "number")]
+    pub page_bytes: u64,
+    /// Times the pages were packed, and images left out of the last packing
+    /// (a format the pages cannot copy, or no room): their decals draw
+    /// without them.
+    pub packs: u32,
+    pub left_out: u32,
 }
 
 /// How wet the scene's lit surfaces are, as the world pass draws them.

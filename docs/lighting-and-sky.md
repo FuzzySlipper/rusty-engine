@@ -1956,7 +1956,9 @@ opaque surfaces inside it.
 engine.CameraView.SetDecalAtlas(new(marks, Normals: default, Emission: default)); // opened NearestMipmapped
 engine.CameraView.SetDecal(new(Id: 7, Center: foot, Rotation: facing, Size: new(.3f, .6f, .3f),
     Region: new(0, 0, .5f, .5f), Color: new Color(1, 1, 1, .9f), Roughness: 0, NormalStrength: 0,
-    Emission: Vector3.Zero, AngleFalloff: true, OnVegetation: false, OnAnimatedMeshes: false, LifeSeconds: 60, FadeSeconds: 10));
+    Emission: Vector3.Zero, AngleFalloff: true, OnVegetation: false, OnAnimatedMeshes: false, LifeSeconds: 60, FadeSeconds: 10,
+    Atlas: default)); // the camera's atlas
+engine.CameraView.SetDecal(scorch with { Id = 8, Atlas = new(scorchImage, Normals: default, Emission: default) }); // its own
 engine.CameraView.RemoveDecal(new(7));
 DecalReadout decals = engine.CameraView.ReadDecals();
 ```
@@ -1967,6 +1969,12 @@ DecalReadout decals = engine.CameraView.ReadDecals();
   quad would. `Rotation` zero is unturned; `Size` is metres along the box's
   own axes; `Region` is the atlas region its x and z span (zero: the whole
   atlas), v growing toward the box's +z.
+- `Atlas` names the decal's own atlas (colour, normals, emission, as
+  `SetDecalAtlas` takes them); `default` draws the camera's. Decals in one
+  view may each name a different image: a product whose decal images are
+  separate content images (one per module, say) names each on its decals
+  and packs nothing itself. See [decal images](#decal-images) for what that
+  costs.
 - The atlas texel times `Color` blends over the surface's colour by the
   texel's alpha times `Color`'s alpha, before the surface is lit, so a decal
   takes the scene's light and shadow. Without an atlas a decal is its colour.
@@ -1999,11 +2007,12 @@ DecalReadout decals = engine.CameraView.ReadDecals();
   in the shader, with no further calls, and the Engine removes it. 0 keeps it
   until it is removed or replaced; a product may also fade one by replacing
   it with a lower opacity.
-- The atlas, its normals and its emission are sampled with the colour
-  atlas's filter, with mip levels chosen from the projection's screen
-  gradients: open it `NearestMipmapped` for crisp texels up close
-  (CraftSurvive's crunch rule), `Linear` for smooth ones. `SetDecalAtlas(default)` removes the atlas; it may not be released
-  while decals sample it.
+- Each image is sampled with its own texture's filter, with mip levels
+  chosen from the projection's screen gradients: open it `NearestMipmapped`
+  for crisp texels up close (CraftSurvive's crunch rule), `Linear` for
+  smooth ones. `SetDecalAtlas(default)` removes the
+  camera's atlas. An image released while a decal samples it is warned of
+  (`CSHARP_RENDER_RESOURCE_IN_USE`), and the decal goes on without it.
 - A scene holds at most 4,096 decals (`ReadDecals` gives the count and the
   budget); one more is refused as `CSHARP_DECAL_BUDGET`. They are retained
   scene state like the fog volumes, in a world-space grid of 2 m cells the
@@ -2018,6 +2027,45 @@ DecalReadout decals = engine.CameraView.ReadDecals();
   product cooling its coals every update pays that rebuild each update.
 - The world pass with them binds 15 sampled textures per shader stage,
   within the 16 WebGPU guarantees, so every device lays them.
+
+### Decal images
+
+The world pass binds one texture array per channel (colour, normals,
+emission), whatever the number of images:
+
+- Where every decal samples one image for a channel (the camera's atlas
+  alone, as before, or one image of their own), that image is bound as
+  itself: nothing is copied and it costs what one atlas did.
+- Where decals sample several, the renderer copies each with its mip chain
+  into decal pages: a square power-of-two slot per image (the power of two
+  holding its larger side), packed largest first into layers the size of
+  the largest slot. A copy is exact, not resampled, and is made once: the
+  pages are packed again only when a decal names an image they lack or an
+  image is defined again. A repack keeps the images already packed while
+  they fit in pages no larger than the ones it replaces, and drops images
+  no decal names any more once keeping them would need larger pages.
+  Removing decals never repacks, so transient decals cycling over a few
+  images stop repacking once those images share the pages.
+- Each decal's row carries its region, layer and filter per channel; its
+  shading samples the same textures as one atlas did. A packed image's
+  samples stay inside the decal's region, so the images beside it in a page
+  never bleed in, even at a grazing distance; that costs a few instructions
+  per decal over a fragment, which an image bound as itself skips.
+- Pages are colour and emission sRGB, normals linear. An image declared in
+  the other colour space is copied as stored, so it looks wrong (a warning
+  says so): open normal images `Linear`. An image the pages cannot copy
+  (not 8 bits a channel), larger than the device's texture side or past its
+  layers is left out with a warning, and so are all of a channel's images
+  when its pages cannot be allocated; their decals draw without them.
+- Packed images take GPU memory again in the pages: the layers times the
+  page side squared, 4 bytes a texel and a third more for mips, per channel
+  used. At most 256 layers a channel; the page side doubles past that, up
+  to the device's texture side. An image whose sides are not powers of two
+  may shift by up to a texel at distance, where its mip levels round down.
+- `gpu.decals` reports the images, the pages' layers, side and bytes, how
+  many times they were packed and the images left out. Software adapters
+  and the browser's WebGPU take the same path: texture arrays and texture
+  copies are core WebGPU.
 
 ## Precipitation
 

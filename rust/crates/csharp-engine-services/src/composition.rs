@@ -1009,8 +1009,9 @@ impl EngineServiceSet {
         // time it publishes; those whose fade has ended go.
         scene.extend(crate::camera_view::decal_operations(
             &mut calls.camera_view,
+            &mut calls.appearance,
             calls.presentation_world.elapsed_seconds() + self.call_elapsed_seconds,
-        ));
+        )?);
         if !scene.is_empty() {
             match &mut sky_frame {
                 Some(frame) => frame.ops.extend(scene),
@@ -2572,6 +2573,89 @@ mod tests {
             [VIEW_TEXTURE_KINDS.len(); SWAPS],
             "textures the world holds after each swap"
         );
+    }
+
+    /// Decals in one view each name their own atlas: each publishes the
+    /// texture ids it samples, defined with their resources. A texture
+    /// released under a decal goes with a warning, and the decal is
+    /// republished without it, its fade kept (#11971).
+    #[test]
+    fn decals_name_their_own_atlases_and_a_released_one_republishes_them_without_it() {
+        let mut scene = ViewTextureScene::new(2);
+        scene.services.begin_call(binding());
+        let scorch = scene.open("decal-0.png");
+        let sigil = scene.open("decal-1.png");
+        let api = scene.services.api();
+        for (id, texture, life) in [(1, scorch, 5.0), (2, sigil, 0.0)] {
+            let request = NativeDecalRequest {
+                atlas: NativeDecalAtlasRequest {
+                    color: view_texture_reference(texture),
+                    normals: NativeRenderResourceReference::default(),
+                    emission: view_texture_reference(texture),
+                },
+                ..decal_request(id, life, 1.0)
+            };
+            assert_eq!(
+                unsafe {
+                    (api.camera_view.set_decal)(
+                        api.camera_view.context,
+                        &request,
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+        }
+        scene.finish();
+        let defined = scene.defined_textures();
+        assert_eq!(defined.len(), 2, "each decal's own texture");
+        let atlases: Vec<_> = scene
+            .published
+            .iter()
+            .filter_map(|op| match op {
+                render_model::RenderDiff::SetDecal { id, decal } => {
+                    Some((*id, decal.atlas.clone().expect("its own atlas")))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(atlases.len(), 2);
+        assert_ne!(atlases[0].1.color, atlases[1].1.color);
+        assert_eq!(atlases[0].1.emission.as_ref(), Some(&atlases[0].1.color));
+        assert!(defined.contains(&atlases[0].1.color) && defined.contains(&atlases[1].1.color));
+        let faded = |published: &[render_model::RenderDiff]| {
+            published.iter().find_map(|op| match op {
+                render_model::RenderDiff::SetDecal { id: 1, decal } => Some(decal.clone()),
+                _ => None,
+            })
+        };
+        let first = faded(&scene.published).expect("decal 1");
+        assert!(first.fade_end > 0.0);
+
+        scene.published.clear();
+        scene.services.begin_call(binding());
+        release(&mut scene.services, scorch);
+        scene.finish();
+        let warnings = scene
+            .sink
+            .snapshot()
+            .events
+            .iter()
+            .filter(|event| event.code() == "CSHARP_RENDER_RESOURCE_IN_USE")
+            .count();
+        assert_eq!(warnings, 1);
+        let again = faded(&scene.published).expect("decal 1 republished");
+        assert_eq!(again.atlas, None, "its texture went");
+        assert_eq!(
+            (again.fade_start, again.fade_end),
+            (first.fade_start, first.fade_end)
+        );
+        assert!(scene
+            .published
+            .contains(&render_model::RenderDiff::ReleaseTexture {
+                id: atlases[0].1.color.clone()
+            }));
+        assert_eq!(scene.defined_textures(), [atlases[1].1.color.clone()]);
     }
 
     /// An image effect's texture released while the effect samples it goes
@@ -4591,6 +4675,7 @@ mod tests {
             on_animated_meshes: false,
             life_seconds,
             fade_seconds,
+            atlas: NativeDecalAtlasRequest::default(),
         }
     }
 
@@ -4759,7 +4844,7 @@ mod tests {
         let placed = |id: u64| {
             ops.iter().find_map(|op| match op {
                 render_model::RenderDiff::SetDecal { id: placed, decal } if *placed == id => {
-                    Some(*decal)
+                    Some(decal.clone())
                 }
                 _ => None,
             })

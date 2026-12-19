@@ -973,7 +973,11 @@ pub struct NativeSkyBackgroundBlendRequest {
 /// time from this call, then fades it out over `fade_seconds`, after which
 /// the Engine removes it; 0 keeps it until it is removed or replaced. At
 /// most 4096 decals; the texture's own filter samples it
-/// (`NearestMipmapped` keeps texels crisp).
+/// (`NearestMipmapped` keeps texels crisp). `atlas` is the decal's own atlas
+/// (colour, normals, emission), whose `region` it draws; none (a colour of
+/// 0) draws the camera's (`SetDecalAtlas`). Decals in one view may each
+/// name a different atlas: the Engine binds one atlas directly and copies
+/// several into shared texture pages.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeDecalRequest {
@@ -993,6 +997,7 @@ pub struct NativeDecalRequest {
     pub on_animated_meshes: bool,
     pub life_seconds: f32,
     pub fade_seconds: f32,
+    pub atlas: NativeDecalAtlasRequest,
 }
 
 /// Removes decal `id`; one that is not placed is left as it is.
@@ -1003,14 +1008,15 @@ pub struct NativeDecalRemoval {
 }
 
 /// The textures decals sample: `color` the atlas their regions come from
-/// (0 removes it, and each decal draws in its colour), `normals` a
-/// tangent-space normal atlas laid out the same (0: none), its red along the
-/// box's +x and green up the region, and `emission` an atlas laid out the
-/// same whose linear RGB times a decal's `emission` is the light it emits
-/// (0: the colour atlas gives it). All three are sampled with the colour
-/// atlas's filter.
+/// (0 removes it, and each decal without its own draws in its colour),
+/// `normals` a tangent-space normal atlas laid out the same (0: none), its
+/// red along the box's +x and green up the region, and `emission` an atlas
+/// laid out the same whose linear RGB times a decal's `emission` is the
+/// light it emits (0: the colour atlas gives it). Each is sampled with its
+/// own texture's filter. A decal names one as its own (`NativeDecalRequest`
+/// `atlas`) the same way.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct NativeDecalAtlasRequest {
     pub color: NativeRenderResourceReference,
     pub normals: NativeRenderResourceReference,

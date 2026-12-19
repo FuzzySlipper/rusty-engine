@@ -58,7 +58,7 @@ const MATERIAL_UNIFORM_BYTES: usize = 464;
 /// costly there, and llvmpipe on Mesa 26.2 takes the footprint of a
 /// derivative-valued `textureSampleGrad` across a quad whose coordinates
 /// jump, which seams stochastic tiling.
-const MATERIAL_ANISOTROPY: u16 = 16;
+pub(crate) const MATERIAL_ANISOTROPY: u16 = 16;
 /// Payload groups without a voxel material are fully rough.
 const FALLBACK_ROUGHNESS: f32 = 1.0;
 
@@ -291,7 +291,7 @@ impl Renderer {
             RenderDiff::RemoveFogStirrer { id } => {
                 self.tables.fog_stirrers.remove(id);
             }
-            RenderDiff::SetDecal { id, decal } => self.decals.set(*id, *decal),
+            RenderDiff::SetDecal { id, decal } => self.decals.set(*id, decal.clone()),
             RenderDiff::RemoveDecal { id } => self.decals.remove(*id),
             RenderDiff::SetDecalAtlas { atlas } => self.decals.set_atlas(atlas.clone()),
             RenderDiff::SetPrecipitation { precipitation } => {
@@ -3162,7 +3162,8 @@ pub(crate) fn upload_rgba_texture(
                 } else {
                     wgpu::TextureFormat::Rgba8Unorm
                 },
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                // Decals copy several atlases into shared pages (`decals.rs`).
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
@@ -3195,6 +3196,7 @@ pub(crate) fn upload_rgba_texture(
     Ok(GpuTexture {
         size: (width, height),
         repeat,
+        nearest,
         view: texture.create_view(&wgpu::TextureViewDescriptor {
             mip_level_count: Some(1),
             ..Default::default()
@@ -3218,6 +3220,7 @@ pub(crate) fn upload_rgba_texture(
                 ),
             )
         }),
+        texture,
     })
 }
 

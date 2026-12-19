@@ -69,6 +69,11 @@ Live debug commands:
   its id every update as it cools over `seconds` and kindles again (0 lays
   them cold, emitting nothing); a count of 0 removes them and brings the day
   back.
+- `decals.images <count> <size> <0|1>`: scatter decals that each name their
+  own image (`DecalRequest.Atlas`) over the ground where the camera looks:
+  every other one draws `marks.png`, the rest `coals.png`, glowing through
+  its emission atlas or not. Two images in one view are packed into decal pages;
+  `gpu.decals` reports them. 0 removes them.
 - `weather.wetness <wetness> <puddles> <frozen>`: the hills wet after rain,
   puddles gathering, frozen from their edges in (1: ice), as
   `CameraView.ReadWetness` reports it.

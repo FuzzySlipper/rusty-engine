@@ -972,9 +972,13 @@ impl PresentationWorld {
         } else {
             (None, None)
         };
-        if let Some(atlas) = decal_atlas {
+        for atlas in decal_atlas
+            .iter()
+            .chain(decals.values().filter_map(|decal| decal.atlas.as_ref()))
+        {
             textures.insert(atlas.color.as_str());
             textures.extend(atlas.normals.as_deref());
+            textures.extend(atlas.emission.as_deref());
         }
         if let Some(sky) = &sky {
             textures.insert(sky.texture.as_str());
@@ -1208,7 +1212,7 @@ impl PresentationWorld {
         for (id, decal) in &self.retained.decals {
             ops.push(RenderDiff::SetDecal {
                 id: *id,
-                decal: *decal,
+                decal: decal.clone(),
             });
         }
         if self.retained.precipitation.is_some() {
@@ -1908,7 +1912,7 @@ impl PresentationWorld {
                 self.retained.fog_stirrers.remove(id);
             }
             RenderDiff::SetDecal { id, decal } => {
-                self.retained.decals.insert(*id, *decal);
+                self.retained.decals.insert(*id, decal.clone());
             }
             RenderDiff::RemoveDecal { id } => {
                 self.retained.decals.remove(id);

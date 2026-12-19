@@ -62,13 +62,26 @@ bytes: number, uploadBytes: number,
  */
 buildMicros: number, 
 /**
- * A normal atlas bends the surfaces.
+ * Some decal's normal image bends the surfaces.
  */
 normals: boolean, 
 /**
- * Decals that emit light, and whether an emission atlas gives it.
+ * Decals that emit light, and whether some decal's emission image
+ * gives it.
  */
-emissive: number, emission: boolean, };
+emissive: number, emission: boolean, 
+/**
+ * Distinct images the decals sample over colour, normals and emission.
+ * One image a channel is bound as itself; several are copied into
+ * pages: their layers, the largest side and their GPU bytes.
+ */
+images: number, pages: number, pageSize: number, pageBytes: number, 
+/**
+ * Times the pages were packed, and images left out of the last packing
+ * (a format the pages cannot copy, or no room): their decals draw
+ * without them.
+ */
+packs: number, leftOut: number, };
 
 /**
  * `diagnostics/read`: diagnostics after a cursor, or the retained ones.

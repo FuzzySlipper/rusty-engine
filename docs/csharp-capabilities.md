@@ -244,6 +244,44 @@ end of a call checks and defines only the renderer resources it changed, so
 creating or disposing one content mesh per call stays the same cost however
 many are live.
 
+### Decal images
+
+`CameraView.SetDecal` draws a region of an atlas: the camera's
+(`SetDecalAtlas`), or the decal's own (`DecalRequest.Atlas`, the same
+colour, normals and emission record). Decals in one view may each name a
+different content image, so a product whose decal images are separate
+resources names them on its decals and packs nothing. One image a channel
+is bound as itself, as one atlas always was; several are copied by the
+Engine, exactly and with their mip chains, into texture-array pages that
+the world pass binds in place of the atlas, so it still binds 15 sampled
+textures on every adapter, the browser's WebGPU and software ones included.
+Each image keeps its own filter, and normals and emission are per decal.
+Cost and limits:
+
+- **Binding count.** Unchanged: three texture arrays (colour, normals,
+  emission) and three samplers in the decal group.
+- **Per draw.** A decal's row is 160 bytes (4,096 decals: 655 KB), uploaded
+  when the decals change. Each decal over a fragment samples what one atlas
+  did; a packed image adds a few instructions that keep its taps inside its
+  region, so the images beside it in a page never bleed in.
+  On an RTX 3080 at 1920×1080 (Vulkan), the world pass with 500 or 2,000
+  decals on one atlas costs what it did before (0.44 and 0.52 ms), and the
+  same decals spread over two packed images cost within 0.01 ms of that.
+- **Packing.** The pages are packed when a decal names an image they lack
+  or an image is defined again. A repack keeps the images already packed
+  while they fit in pages no larger than before, so decals cycling through
+  a few images stop repacking, and drops the ones no decal names once they
+  would need larger pages; removing decals never repacks. Packed images take GPU memory again (the layers ×
+  side² × 4 bytes, a third more for mips, per channel).
+- **Limits.** Images must be 8 bits a channel (every content texture is);
+  colour and emission pages are sRGB and normal pages linear, so open normal
+  images `Linear`, or they look wrong when packed. At most 256 layers a
+  channel, the side up to the device's. An image the pages cannot take is
+  warned of, and its decals draw without it.
+
+[Projected decals](lighting-and-sky.md#projected-decals) covers decals as a
+whole, and [decal images](lighting-and-sky.md#decal-images) the packing.
+
 ### Ghost-plate presentation
 
 The generated `Presentation` service exposes `CreateGhostPlate`,

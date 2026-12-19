@@ -667,8 +667,9 @@ pub enum FogVolumeShape {
 /// stands at `center`, turned by `rotation` (a unit quaternion x, y, z, w),
 /// `size` metres along its own x, y and z; its x and z span the region
 /// `uv_rect` (u0, v0, u1, v1) of the decal atlas (`SetDecalAtlas`), v
-/// growing toward the box's +z.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// growing toward the box's +z. `atlas` names the decal's own atlas, whose
+/// region it draws; without one it draws the scene's (`SetDecalAtlas`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecalDescriptor {
     pub center: [f32; 3],
@@ -697,6 +698,8 @@ pub struct DecalDescriptor {
     /// after which it is gone; both 0 for a decal that stays.
     pub fade_start: f64,
     pub fade_end: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atlas: Option<DecalAtlasDescriptor>,
 }
 
 impl DecalDescriptor {
@@ -704,9 +707,9 @@ impl DecalDescriptor {
     pub const MAX_DECALS: usize = 4096;
 }
 
-/// The textures decals sample (`CameraView.SetDecalAtlas`): the atlas their
-/// regions come from, by texture id, and a normal atlas and an emission
-/// atlas laid out the same.
+/// The textures decals sample (`CameraView.SetDecalAtlas`, or a decal's
+/// own): the atlas their regions come from, by texture id, and a normal
+/// atlas and an emission atlas laid out the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecalAtlasDescriptor {

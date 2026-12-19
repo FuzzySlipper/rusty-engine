@@ -51,6 +51,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     // and its `coals-emission.png`, at 32 texels a metre, each cooling from Hot to nothing over its own
     // cycle and kindling again, under a night exposure so the light they emit is what shows.
     private const ulong CoalIdBase = 1_000_000;
+    // Decals of their own images (#11971): every other decal draws `marks.png`, the rest `coals.png` glowing
+    // through `coals-emission.png` at this fraction of Hot, all in one view.
+    private const ulong ImageIdBase = 2_000_000;
+    private const float ImageGlow = .1f;
     private static readonly Vector3 Hot = new(24, 9, 2.5f);
     private const float CoalSpiralMetres = 1.1f, NightExposure = .04f, NightBloomThreshold = 1, NightBloomIntensity = .8f;
     private static readonly Color NightSky = new(.002f, .002f, .004f, 1);
@@ -86,6 +90,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private Light? sky;
     private RenderResource? marks;
     private ulong decals;
+    private ulong imageDecals;
     private RenderResource? coalAtlas, coalGlow;
     private DecalRequest[] coals = [];
     private double coalSeconds, coolSeconds;
@@ -428,10 +433,38 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             float cell = id % 4;
             Vector4 region = new(cell % 2 / 2, MathF.Floor(cell / 2) / 2, cell % 2 / 2 + .5f, MathF.Floor(cell / 2) / 2 + .5f);
             engine.CameraView.SetDecal(new(id, new(x, (float)ground.Height, z), Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)turn),
-                new(size, size * DecalDepth, size), region, new Color(1, 1, 1, DecalOpacity), 0, 0, Vector3.Zero, falloff != 0, false, false, 0, 0));
+                new(size, size * DecalDepth, size), region, new Color(1, 1, 1, DecalOpacity), 0, 0, Vector3.Zero, falloff != 0, false, false, 0, 0, default));
         }
         DecalReadout readout = engine.CameraView.ReadDecals();
         return FormattableString.Invariant($"decals={readout.Decals} budget={readout.Budget} center={centerX:F1},{centerZ:F1}");
+    }
+
+    [DebugCommand("decals.images", Description = "Scatters this many decals of this size (metres) on the ground where the camera looks, every other one drawing the marks image and the rest the coals image, glowing (1) or not (0), each naming its own; 0 removes them.")]
+    public string ScatterImages(float count, float size, float glow)
+    {
+        for (ulong id = 0; id < imageDecals; id++) engine.CameraView.RemoveDecal(new(ImageIdBase + id));
+        marks ??= engine.Graphics.OpenResource(new("marks.png", TextureFilter.NearestMipmapped, TextureWrap.Clamp)).Handle;
+        coalAtlas ??= engine.Graphics.OpenResource(new("coals.png", TextureFilter.NearestMipmapped, TextureWrap.Clamp)).Handle;
+        coalGlow ??= engine.Graphics.OpenResource(new("coals-emission.png", TextureFilter.NearestMipmapped, TextureWrap.Clamp)).Handle;
+        DecalAtlasRequest marked = new(marks, default, default), burning = new(coalAtlas, default, coalGlow);
+        double heading = flying ? angle + (Math.PI / 2) : angle;
+        double reach = flightHeight / Math.Tan(LookDown * Math.PI / 180);
+        double centerX = eye.X + Math.Cos(heading) * reach, centerZ = eye.Z + Math.Sin(heading) * reach;
+        imageDecals = (ulong)Math.Max(count, 0);
+        for (ulong id = 0; id < imageDecals; id++)
+        {
+            double turn = (id + 1) * GoldenAngle, radius = DecalSpiralMetres * Math.Sqrt(id + 1);
+            float x = (float)(centerX + Math.Cos(turn) * radius), z = (float)(centerZ + Math.Sin(turn) * radius);
+            HeightfieldPickResult ground = engine.Heightfield.Pick(new(heightfield!, new(x, (float)PickFrom, z), -Vector3.UnitY, 0));
+            float cell = id / 2 % 4;
+            Vector4 region = new(cell % 2 / 2, MathF.Floor(cell / 2) / 2, cell % 2 / 2 + .5f, MathF.Floor(cell / 2) / 2 + .5f);
+            bool coal = id % 2 == 1;
+            engine.CameraView.SetDecal(new(ImageIdBase + id, new(x, (float)ground.Height, z), Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)turn),
+                new(size, size * DecalDepth, size), region, new Color(1, 1, 1, DecalOpacity), 0, 0, coal && glow != 0 ? Hot * ImageGlow : Vector3.Zero, true, false, false, 0, 0,
+                coal ? burning : marked));
+        }
+        DecalReadout readout = engine.CameraView.ReadDecals();
+        return FormattableString.Invariant($"decals={readout.Decals} emissive={readout.Emissive} budget={readout.Budget} center={centerX:F1},{centerZ:F1}");
     }
 
     [DebugCommand("decals.coals", Description = "Night: scatters this many glowing coal decals of this size (metres) on the ground where the camera looks, each cooling over this many seconds and kindling again (0: laid cold, emitting nothing); a count of 0 removes them and brings the day back.")]
@@ -467,7 +500,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             float cell = index % 4;
             Vector4 region = new(cell % 2 / 2, MathF.Floor(cell / 2) / 2, cell % 2 / 2 + .5f, MathF.Floor(cell / 2) / 2 + .5f);
             coals[index] = new(CoalIdBase + (ulong)index, new(x, (float)ground.Height, z), Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)turn),
-                new(size, size * DecalDepth, size), region, new Color(1, 1, 1, 1), 0, 0, seconds > 0 ? Hot : Vector3.Zero, true, false, false, 0, 0);
+                new(size, size * DecalDepth, size), region, new Color(1, 1, 1, 1), 0, 0, seconds > 0 ? Hot : Vector3.Zero, true, false, false, 0, 0, default);
             engine.CameraView.SetDecal(coals[index]);
         }
 
@@ -514,8 +547,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         sky?.Dispose();
         if (marks is not null || coalAtlas is not null)
         {
-            // The atlas may not be released while decals sample it.
+            // The images may not be released while decals sample them.
             engine.CameraView.SetDecalAtlas(default);
+            for (ulong id = 0; id < imageDecals; id++) engine.CameraView.RemoveDecal(new(ImageIdBase + id));
             marks?.Dispose();
             coalAtlas?.Dispose();
             coalGlow?.Dispose();

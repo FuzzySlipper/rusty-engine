@@ -154,11 +154,26 @@ impl RuntimeCameraViewCall {
             }
         }
         if let Some(atlas) = state.decal_atlas {
-            let named = [atlas.color, atlas.normals, atlas.emission]
-                .iter()
-                .any(|texture| names(texture.value));
-            if named && self.decal_atlas.is_none() {
+            if decal_atlas_names(&atlas, names) && self.decal_atlas.is_none() {
                 self.decal_atlas = Some(Some(atlas));
+            }
+        }
+        // A decal naming a released texture goes out again as it was
+        // published, its fade kept; its atlas resolves without the texture.
+        for (id, placed) in &state.decals {
+            let named = placed
+                .atlas
+                .is_some_and(|atlas| decal_atlas_names(&atlas, names));
+            if named && !self.decals.iter().any(|(pending, _)| pending == id) {
+                self.decals.push((
+                    *id,
+                    Some(PendingDecal {
+                        decal: placed.decal.clone(),
+                        atlas: placed.atlas,
+                        life: 0.0,
+                        fade: 0.0,
+                    }),
+                ));
             }
         }
         for (slot, moon) in state.moons.iter().enumerate() {
@@ -571,7 +586,7 @@ impl RuntimeCameraViewBridge {
         Some(composition_camera(String::new(), entry))
     }
 
-    /// Whether the sky, a moon, the star field, the decal atlas or the image
+    /// Whether the sky, a moon, the star field, a decal atlas or the image
     /// effect, as staged in this call or retained, names `resource`, so its
     /// release warns and republishes what named it.
     pub(crate) fn uses_sky_texture(&self, resource: u64) -> bool {
@@ -588,11 +603,17 @@ impl RuntimeCameraViewBridge {
             .iter()
             .flatten()
             .any(|moon| moon.texture.value == resource);
-        let decals = state.decal_atlas.is_some_and(|atlas| {
-            [atlas.color, atlas.normals, atlas.emission]
-                .iter()
-                .any(|texture| texture.value == resource)
-        });
+        let names = |texture: u64| texture == resource;
+        let decals = state
+            .decal_atlas
+            .iter()
+            .chain(
+                state
+                    .decals
+                    .values()
+                    .filter_map(|placed| placed.atlas.as_ref()),
+            )
+            .any(|atlas| decal_atlas_names(atlas, names));
         let effect = state.image_effect.is_some_and(|effect| {
             [effect.shader, effect.texture_a, effect.texture_b]
                 .iter()
@@ -1665,31 +1686,37 @@ impl RuntimeCameraViewBridge {
                 "a scene holds at most 4096 decals; remove one before placing another",
             ));
         }
+        let atlas = (request.atlas.color.value != 0).then_some(request.atlas);
+        let decal = render_model::DecalDescriptor {
+            center,
+            rotation,
+            size,
+            uv_rect,
+            color,
+            roughness: request.roughness.clamp(0.0, 1.0),
+            normal_strength: request.normal_strength.max(0.0),
+            emission,
+            angle_falloff: request.angle_falloff,
+            on_vegetation: request.on_vegetation,
+            on_animated: request.on_animated_meshes,
+            fade_start: 0.0,
+            fade_end: 0.0,
+            atlas: None,
+        };
         staged.state.decals.insert(
             request.id,
             PlacedDecal {
                 end: 0.0,
                 emissive: emission != [0.0; 3],
+                atlas,
+                decal: decal.clone(),
             },
         );
         staged.decals.push((
             request.id,
             Some(PendingDecal {
-                decal: render_model::DecalDescriptor {
-                    center,
-                    rotation,
-                    size,
-                    uv_rect,
-                    color,
-                    roughness: request.roughness.clamp(0.0, 1.0),
-                    normal_strength: request.normal_strength.max(0.0),
-                    emission,
-                    angle_falloff: request.angle_falloff,
-                    on_vegetation: request.on_vegetation,
-                    on_animated: request.on_animated_meshes,
-                    fade_start: 0.0,
-                    fade_end: 0.0,
-                },
+                decal,
+                atlas,
                 life: f64::from(request.life_seconds),
                 fade: f64::from(request.fade_seconds),
             }),
@@ -2280,20 +2307,33 @@ fn composition_warning(error: render_host_contracts::RendererHostContractError) 
 /// None when the call selected none of them.
 /// A placed decal: the presentation seconds it is gone at (0: it stays; a
 /// decal placed this call has 0 until it is published, `decal_operations`),
-/// and whether it emits light (`ReadDecals`).
-#[derive(Debug, Clone, Copy)]
+/// and whether it emits light (`ReadDecals`); its own atlas, whose textures
+/// may not be released while it samples them, and the decal as last
+/// published, so a release republishes it unchanged but for the texture.
+#[derive(Debug, Clone)]
 pub(crate) struct PlacedDecal {
     end: f64,
     emissive: bool,
+    atlas: Option<NativeDecalAtlasRequest>,
+    decal: render_model::DecalDescriptor,
 }
 
 /// A decal as the product placed it: its fade is stamped on the
-/// presentation timeline when the call is published.
-#[derive(Debug, Clone, Copy)]
+/// presentation timeline when the call is published, and its own atlas
+/// resolved to the textures it names.
+#[derive(Debug, Clone)]
 pub(crate) struct PendingDecal {
     decal: render_model::DecalDescriptor,
+    atlas: Option<NativeDecalAtlasRequest>,
     life: f64,
     fade: f64,
+}
+
+/// Whether a decal atlas names a texture `names` picks.
+fn decal_atlas_names(atlas: &NativeDecalAtlasRequest, names: impl Fn(u64) -> bool) -> bool {
+    [atlas.color, atlas.normals, atlas.emission]
+        .iter()
+        .any(|texture| names(texture.value))
 }
 
 /// The shortest fade, presentation seconds: a decal with a life and no fade
@@ -2303,13 +2343,24 @@ const DECAL_SHORTEST_FADE: f64 = 1e-3;
 /// The decals this call placed and removed, stamped at presentation second
 /// `now` (the call's published time): a decal with a life shows until `now`
 /// plus it, then fades out. Then every decal whose fade has ended by `now`
-/// is removed.
-pub(crate) fn decal_operations(call: &mut RuntimeCameraViewCall, now: f64) -> Vec<RenderDiff> {
+/// is removed. A decal's own atlas names its textures by id, each defined
+/// through the projector as the camera's atlas's are.
+pub(crate) fn decal_operations(
+    call: &mut RuntimeCameraViewCall,
+    appearance: &mut RuntimeAppearanceCall,
+    now: f64,
+) -> Result<Vec<RenderDiff>, CsharpEngineServicesError> {
     let mut operations = Vec::new();
-    for (id, change) in call.decals.drain(..) {
+    // Each atlas resolves once a call, however many decals name it.
+    let mut resolved: Vec<(
+        NativeDecalAtlasRequest,
+        Option<render_model::DecalAtlasDescriptor>,
+    )> = Vec::new();
+    for (id, change) in std::mem::take(&mut call.decals) {
         match change {
             Some(PendingDecal {
                 mut decal,
+                atlas,
                 life,
                 fade,
             }) => {
@@ -2318,10 +2369,40 @@ pub(crate) fn decal_operations(call: &mut RuntimeCameraViewCall, now: f64) -> Ve
                     decal.fade_end = decal.fade_start + fade.max(DECAL_SHORTEST_FADE);
                 }
                 // A decal placed and removed in the call is not published.
-                if let Some(placed) = call.state.decals.get_mut(&id) {
-                    placed.end = decal.fade_end;
-                    operations.push(RenderDiff::SetDecal { id, decal });
-                }
+                let Some(placed) = call.state.decals.get_mut(&id) else {
+                    continue;
+                };
+                decal.atlas = match atlas {
+                    Some(request) => {
+                        let same = |known: &NativeDecalAtlasRequest| {
+                            [known.color, known.normals, known.emission]
+                                .map(|texture| texture.value)
+                                == [request.color, request.normals, request.emission]
+                                    .map(|texture| texture.value)
+                        };
+                        match resolved.iter().find(|(known, _)| same(known)) {
+                            Some((_, atlas)) => atlas.clone(),
+                            None => {
+                                let atlas = match appearance.decal_atlas(request)? {
+                                    Some((textures, atlas)) => {
+                                        for texture in textures {
+                                            appearance
+                                                .define_view_texture(texture, &mut operations);
+                                        }
+                                        Some(atlas)
+                                    }
+                                    None => None,
+                                };
+                                resolved.push((request, atlas.clone()));
+                                atlas
+                            }
+                        }
+                    }
+                    None => None,
+                };
+                placed.end = decal.fade_end;
+                placed.decal = decal.clone();
+                operations.push(RenderDiff::SetDecal { id, decal });
             }
             None => operations.push(RenderDiff::RemoveDecal { id }),
         }
@@ -2337,7 +2418,7 @@ pub(crate) fn decal_operations(call: &mut RuntimeCameraViewCall, now: f64) -> Ve
         call.state.decals.remove(&id);
         operations.push(RenderDiff::RemoveDecal { id });
     }
-    operations
+    Ok(operations)
 }
 
 /// The camera view's environment as the call changed it. Each texture and
@@ -3942,6 +4023,7 @@ mod tests {
             on_animated_meshes: false,
             life_seconds: 0.0,
             fade_seconds: -1.0,
+            atlas: NativeDecalAtlasRequest::default(),
         };
 
         // Refused: a non-finite clear colour (the sky's light keeps it), a

@@ -372,10 +372,15 @@ impl Renderer {
         });
         let albedo_id = format!("{key}/colour");
         let normal_id = format!("{key}/normals");
-        for (id, view) in [(&albedo_id, albedo_view), (&normal_id, normal_view)] {
+        for (id, texture, view) in [
+            (&albedo_id, albedo, albedo_view),
+            (&normal_id, normal, normal_view),
+        ] {
             self.tables.textures.insert(
                 id.clone(),
                 GpuTexture {
+                    texture,
+                    nearest: false,
                     view,
                     sampler: sampler.clone(),
                     size: (side, side),
