@@ -1171,6 +1171,25 @@ mod tests {
         }
     }
 
+    /// The shader takes a box's +y, which the angle falloff compares with
+    /// the surface, as its transform's second row normalized: that is the
+    /// box's +y however it is turned and scaled (#11971).
+    #[test]
+    fn a_turned_unevenly_scaled_box_keeps_its_up_in_its_transform() {
+        let rotation = glam::Quat::from_euler(glam::EulerRot::XYZ, 0.7, -1.1, 0.4);
+        let tilted = DecalDescriptor {
+            rotation: rotation.to_array(),
+            ..decal([2.0, -1.0, 5.0], [0.3, 2.5, 7.0])
+        };
+        let (row, _, _) = row(&tilted, &[None; 3]);
+        let up = glam::Vec3::from_slice(&row[4..7]).normalize();
+        assert!(
+            up.abs_diff_eq(rotation * glam::Vec3::Y, 1e-5),
+            "{up} against {}",
+            rotation * glam::Vec3::Y
+        );
+    }
+
     /// A decal wider than i32 cells is listed in every bucket, and one
     /// placed past them in one, without its span overflowing.
     #[test]

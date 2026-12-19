@@ -327,6 +327,32 @@ fn the_angle_falloff_keeps_the_projection_off_a_steps_riser() {
         riser(&bare),
         riser(&kept)
     );
+    // Turned and scaled unevenly, the box still keeps off the riser: the
+    // shader takes the box's +y from its transform (#11971).
+    let turned = DecalDescriptor {
+        rotation: glam::Quat::from_rotation_y(0.6).to_array(),
+        size: [1.6, 1.0, 1.2],
+        ..over_edge.clone()
+    };
+    harness.apply(vec![place(1, turned.clone())]);
+    let turned_kept = render(&mut harness, &view);
+    harness.apply(vec![place(
+        1,
+        DecalDescriptor {
+            angle_falloff: false,
+            ..turned
+        },
+    )]);
+    let turned_smeared = render(&mut harness, &view);
+    assert!(
+        riser(&turned_smeared) > riser(&bare) + 60.0
+            && (riser(&turned_kept) - riser(&bare)).abs() < 2.0,
+        "turned, the riser takes the projection only without the falloff: {:.1}, {:.1} to {:.1}",
+        riser(&bare),
+        riser(&turned_smeared),
+        riser(&turned_kept)
+    );
+    harness.apply(vec![place(1, over_edge.clone())]);
     // The platform's top and the ground before it are marked either way.
     let top = render(&mut harness, &above(-3.0, 3.0, 0.0));
     let (left, right) = (
