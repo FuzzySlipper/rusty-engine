@@ -4,12 +4,12 @@ name: pair-macos
 # attached to its release, so nothing waits on macOS (Patch): not `pair`, its
 # publication, or review. It builds the published revision on GitHub's macOS
 # runner from the SDK package inside the release's Linux pair, checks it with
-# the pair's bundled verifier, and adds the osx-arm64 pair and symbols
-# archives with their .sha256 to the release. pair-release.json is not
+# the pair's bundled verifier, and adds the osx-arm64 pair, desktop pack,
+# Chromium and symbols archives with their .sha256 to the release. pair-release.json is not
 # changed: `rusty` and install-rusty.sh find a target's archive by its name.
 # A failure only leaves the release without osx-arm64;
 # scripts/pair-macos-report.sh on den-agents mails the rusty-engine.lead seat.
-# macOS has no desktop pack yet (#11950), so the pair carries stream output.
+# The macOS desktop pack has Chromium as its only UI engine (#11950).
 # A dispatch names a published pair whose osx-arm64 archives are missing.
 run-name: pair-macos ${{ inputs.version || github.event.workflow_run.head_sha }}
 
@@ -56,13 +56,15 @@ jobs:
             echo "$tag is not published; nothing to build"
             exit 0
           fi
-          # Complete only with all four assets uploaded: a run that stopped
-          # partway through its uploads, which can leave an empty asset in
-          # state "starter", is built and uploaded again.
-          pair="rusty-engine-csharp-pair-$version-osx-arm64.tar.gz"
-          symbols="rusty-engine-symbols-$version-osx-arm64.tar.xz"
-          if jq -e --arg pair "$pair" --arg symbols "$symbols" \
-            '[.assets[] | select(.state == "uploaded") | .name] as $names | all($pair, "\($pair).sha256", $symbols, "\($symbols).sha256"; . as $name | $names | index($name))' \
+          # Complete only with every osx-arm64 asset uploaded: a run that
+          # stopped partway through its uploads, which can leave an empty
+          # asset in state "starter", is built and uploaded again.
+          if jq -e --arg version "$version" \
+            '[.assets[] | select(.state == "uploaded") | .name] as $names |
+              ["csharp-pair-\($version)-osx-arm64.tar.gz", "symbols-\($version)-osx-arm64.tar.xz",
+                "desktop-pack-\($version)-osx-arm64.tar.xz", "chromium-\($version)-osx-arm64.tar.xz"] |
+              map("rusty-engine-\(.)", "rusty-engine-\(.).sha256") |
+              all(. as $name | $names | index($name))' \
             <<<"$release" >/dev/null; then
             echo "$tag already has its osx-arm64 pair"
             exit 0
@@ -141,17 +143,21 @@ jobs:
           tar -xzf "$RUNNER_TEMP/linux/rusty-engine-csharp-pair-$VERSION-linux-x64.tar.gz" -C "$RUNNER_TEMP" \
             --wildcards --strip-components=1 '*/sdk-feed'
 
-      - name: Build the osx-arm64 pair
+      # cef-dll-sys downloads CEF into CEF_PATH; under target/ the Rust cache
+      # would restore it as an empty directory.
+      - name: Build the osx-arm64 pair and desktop pack
+        env:
+          CEF_PATH: ${{ runner.temp }}/cef
         run: ./scripts/build-macos-pair.sh --sdk-feed "$RUNNER_TEMP/sdk-feed" --output "$RUNNER_TEMP/macos"
 
       # The pair archive goes last, so an installer never finds it without
-      # its .sha256; the first job counts the release done only with all
-      # four assets, and a rerun replaces any it has.
+      # its .sha256 or its desktop pack; the first job counts the release
+      # done only with every asset, and a rerun replaces any it has.
       - name: Attach it to the release
         run: |
           # One file at a time (one upload sends its files concurrently), the
           # pair archive last.
-          for file in "$RUNNER_TEMP"/macos/symbols/*.tar.xz "$RUNNER_TEMP"/macos/symbols/*.tar.xz.sha256 \
+          for file in "$RUNNER_TEMP"/macos/symbols/*.tar.xz* "$RUNNER_TEMP"/macos/desktop/*.tar.xz* \
             "$RUNNER_TEMP"/macos/pair/*.tar.gz.sha256 "$RUNNER_TEMP"/macos/pair/*.tar.gz; do
             gh release upload "csharp-sdk-v$VERSION" -R "$GITHUB_REPOSITORY" --clobber "$file"
           done

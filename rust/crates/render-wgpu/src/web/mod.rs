@@ -242,6 +242,56 @@ struct Popup {
     drawn: PopupRect,
 }
 
+/// Chromium's page producer.
+#[cfg(all(feature = "web-overlay", not(target_os = "macos")))]
+fn chromium_producer(
+    cef: &welding::CefRuntime,
+    config: welding::PlatformCefConfig,
+    #[cfg(windows)] host: &HostWgpuContext,
+) -> Result<welding::PlatformCefProducer, String> {
+    welding::PlatformCefProducer::new(
+        cef,
+        config,
+        #[cfg(windows)]
+        host,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Chromium's page producer. On macOS a persistent profile initializes
+/// asynchronously: Chromium reports it ready from its message loop, which
+/// this pumps until then, and only then makes the page.
+#[cfg(all(feature = "web-overlay", target_os = "macos"))]
+fn chromium_producer(
+    cef: &welding::CefRuntime,
+    config: welding::PlatformCefConfig,
+) -> Result<welding::PlatformCefProducer, String> {
+    const PROFILE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+    const PUMP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
+    if config.surface.user_data_dir.is_none() {
+        return welding::PlatformCefProducer::new(cef, config).map_err(|e| e.to_string());
+    }
+    let mut profile =
+        welding::PlatformCefProducer::prepare_profile(cef, &config).map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    loop {
+        if let Some(producer) =
+            welding::PlatformCefProducer::try_new_with_prepared_profile(&config, &mut profile)
+                .map_err(|e| e.to_string())?
+        {
+            return Ok(producer);
+        }
+        if started.elapsed() > PROFILE_WAIT {
+            return Err(format!(
+                "Chromium's page profile did not initialize within {} s",
+                PROFILE_WAIT.as_secs()
+            ));
+        }
+        cef.do_message_loop_work();
+        std::thread::sleep(PUMP_INTERVAL);
+    }
+}
+
 enum Producer {
     #[cfg(feature = "web-overlay")]
     Chromium(Box<welding::PlatformCefProducer>),
@@ -294,7 +344,7 @@ impl WebOverlay {
             #[cfg(feature = "web-overlay")]
             Engine::Chromium(cef) => Producer::Chromium(Box::new({
                 let _ = document_script;
-                welding::PlatformCefProducer::new(
+                chromium_producer(
                     cef,
                     welding::PlatformCefConfig {
                         surface: welding::CefSurfaceConfig {
@@ -312,8 +362,7 @@ impl WebOverlay {
                     // shared with this device.
                     #[cfg(windows)]
                     &host,
-                )
-                .map_err(|e| e.to_string())?
+                )?
             })),
             #[cfg(feature = "servo-overlay")]
             Engine::Servo(servo) => Producer::Servo(servo_page::ServoPage::new(

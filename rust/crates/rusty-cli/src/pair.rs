@@ -691,7 +691,7 @@ fn install_desktop_pack_from(
     let archive = download_archive(&url, &name, &download.path)?.ok_or_else(|| {
         if TARGET.starts_with("osx-") {
             format!(
-                "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no {TARGET} desktop runtime pack: macOS pairs carry stream output only, so window output (RenderOutput=window) does not run or release on macOS yet.",
+                "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no {TARGET} desktop runtime pack: its macOS build, which runs after publication, has not finished or failed, or the pair predates macOS desktop packs. Try again later, or use a pair whose release has {name}.",
                 pair.version
             )
         } else {

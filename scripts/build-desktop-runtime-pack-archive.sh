@@ -4,8 +4,8 @@ set -euo pipefail
 # Build the desktop runtime pack for this exact revision and archive it beside
 # the C# release pair: rusty-engine-desktop-pack-<version>-<target>.tar.xz and
 # its .sha256. It is the pair's runtime pack built with the desktop shell and
-# both UI engines (Chromium and Servo), so its ABI fingerprint equals the
-# pair's; the default pack stays free of either. Servo's build needs Python 3.
+# both UI engines (Chromium and Servo; Chromium alone on macOS), so its ABI
+# fingerprint equals the pair's; the default pack stays free of either. Servo's build needs Python 3.
 # `rusty dev` fetches it on the first window-output run of a pinned product
 # (#8860).
 #
@@ -69,8 +69,11 @@ fi
 revision=$(git rev-parse HEAD)
 version="0.1.0-dev.$(git rev-parse --short=12 HEAD)"
 name="rusty-engine-desktop-pack-$version-$pair_target"
-libcef=libcef.so
-[[ $pair_target != win-x64 ]] || libcef=libcef.dll
+case $pair_target in
+    win-x64) libcef=libcef.dll ;;
+    osx-*) libcef="Chromium Embedded Framework.framework/Chromium Embedded Framework" ;;
+    *) libcef=libcef.so ;;
+esac
 mkdir -p "$(dirname "$output")"
 stage=$(mktemp -d "$(dirname "$output")/.desktop-pack.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT

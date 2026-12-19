@@ -87,3 +87,9 @@ handler. Off-screen there is no browser chrome to Tab into, so when focus
 would leave the page past its last (or first) element (`OnTakeFocus`), the
 browser takes it back (`SetFocus(false)`, then `SetFocus(true)`); otherwise
 `document.hasFocus()` stays false until the next click.
+
+Engine #11950 runs Chromium from a macOS runtime pack, which is no app
+bundle: `src/runtime.rs` `build_settings` names the framework in `cef_path`
+(`framework_dir_path`) and, unless a helper is configured, re-runs the host
+executable for Chromium's subprocesses (`browser_subprocess_path`), as on
+Linux.

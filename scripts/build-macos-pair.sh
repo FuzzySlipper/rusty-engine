@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build this checkout's osx-arm64 C# pair on a GitHub macOS runner, reusing
-# the SDK package the Linux pair built for the same revision: the package is
-# the same on every target. The pair workflow's `pair-macos` job runs it; the
-# `pair` job publishes the result beside the Linux and Windows pairs. macOS
-# has no desktop pack yet (#11950), so its pair carries stream output only.
+# Build this checkout's osx-arm64 C# pair and desktop runtime pack on a
+# GitHub macOS runner, reusing the SDK package the Linux pair built for the
+# same revision: the package is the same on every target. The pair-macos
+# workflow runs it after the pair is published and attaches the result to
+# that release. The macOS desktop pack has Chromium as its only UI engine.
 #
 # usage: scripts/build-macos-pair.sh --sdk-feed <dir> --output <new-dir>
 #
-# Writes <output>/pair/rusty-engine-csharp-pair-<version>-osx-arm64.tar.gz and
+# Writes <output>/pair/rusty-engine-csharp-pair-<version>-osx-arm64.tar.gz,
+# <output>/desktop/rusty-engine-desktop-pack-<version>-osx-arm64.tar.xz,
+# <output>/desktop/rusty-engine-chromium-<version>-osx-arm64.tar.xz and
 # <output>/symbols/rusty-engine-symbols-<version>-osx-arm64.tar.xz, each with
 # its .sha256. The pair scripts expect GNU coreutils, tar, findutils and sed
 # first on PATH, as Git Bash gives them on Windows.
@@ -40,4 +42,5 @@ verify=$(mktemp -d "$output/.verify.XXXXXX")
 tar -xzf "$output/pair/$pair.tar.gz" -C "$verify"
 "$verify/$pair/verify-pair.sh" --directory "$verify/$pair"
 rm -rf -- "$verify"
+scripts/build-desktop-runtime-pack-archive.sh --symbols "$output/debug" --output "$output/desktop"
 scripts/build-symbols-archive.sh --symbols "$output/debug" --output "$output/symbols"

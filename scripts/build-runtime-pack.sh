@@ -87,11 +87,6 @@ case "$OUTPUT" in
   *) OUTPUT="$REPO_ROOT/$OUTPUT" ;;
 esac
 
-if [[ $TARGET == osx-* ]] && ((DESKTOP)); then
-  echo "osx-arm64 has no desktop pack yet: Servo needs a macOS GL target and Chromium its framework bundles (#11950)" >&2
-  exit 2
-fi
-
 if [[ -e "$OUTPUT" ]]; then
   echo "runtime-pack output already exists: $OUTPUT" >&2
   echo "choose a new --output directory; this builder never replaces an artifact" >&2
@@ -112,7 +107,9 @@ HOST_FEATURES=()
 SCENE_FEATURES=()
 if ((DESKTOP)); then
   export CEF_PATH="${CEF_PATH:-$REPO_ROOT/target/cef}"
-  HOST_FEATURES+=(servo)
+  # Servo has no macOS GL target: a macOS desktop pack draws its UI with
+  # Chromium alone.
+  if [[ $TARGET == osx-* ]]; then HOST_FEATURES+=(desktop); else HOST_FEATURES+=(servo); fi
 fi
 if [[ -n $DLSS_SDK_DIR ]]; then
   # dlss_wgpu's build reads both; nothing reads them at run time.
@@ -230,7 +227,11 @@ if ((DESKTOP)); then
   # different CEF API, so the packaged one must be that exact version.
   cef_version=$(jq -r '.packages[] | select(.name == "cef-dll-sys") | .version' <<<"$metadata" | head -n 1 | tr -d '\r')
   cef_version=${cef_version#*+}
-  if [[ $TARGET == win-x64 ]]; then CEF_PLATFORM=cef_windows_x86_64; else CEF_PLATFORM=cef_linux_x86_64; fi
+  case $TARGET in
+    win-x64) CEF_PLATFORM=cef_windows_x86_64 ;;
+    osx-arm64) CEF_PLATFORM=cef_macos_aarch64 ;;
+    *) CEF_PLATFORM=cef_linux_x86_64 ;;
+  esac
   CEF_DIST="$CEF_PATH/$cef_version/$CEF_PLATFORM"
   [[ -d "$CEF_DIST" ]] || CEF_DIST="$CEF_PATH"
   dist_version=$(sed -n 's/^#define CEF_VERSION "\([^+"]*\).*/\1/p' "$CEF_DIST/include/cef_version.h" 2>/dev/null | tr -d '\r')
@@ -250,14 +251,22 @@ if ((DESKTOP)); then
     # with the host's other DLLs.
     install -m 755 "$CEF_DIST/dxcompiler.dll" "$STAGE/bin/dxcompiler.dll"
     install -D -m 644 rust/crates/render-wgpu/third-party/dxc/LICENSE.TXT "$STAGE/share/third-party/dxc/LICENSE.TXT"
+  elif [[ $TARGET == osx-* ]]; then
+    # The framework holds the library, its resources and locales. Its
+    # binaries are signed again ad hoc, as the host is.
+    cp -a "$CEF_DIST/Chromium Embedded Framework.framework" "$STAGE/lib/cef/"
+    codesign --force --deep --sign - "$STAGE/lib/cef/Chromium Embedded Framework.framework"
+    rmdir "$STAGE/lib/cef/locales"
   else
     timed cef-strip strip -o "$STAGE/lib/cef/libcef.so" "$CEF_DIST/libcef.so"
   fi
-  for file in "${CEF_RESOURCES[@]}"; do
-    install -m 644 "$CEF_DIST/$file" "$STAGE/lib/cef/$file"
-  done
-  [[ $TARGET == win-x64 ]] || chmod 755 "$STAGE/lib/cef/"*.so
-  install -m 644 "$CEF_DIST/locales/en-US.pak" "$STAGE/lib/cef/locales/en-US.pak"
+  if [[ $TARGET != osx-* ]]; then
+    for file in "${CEF_RESOURCES[@]}"; do
+      install -m 644 "$CEF_DIST/$file" "$STAGE/lib/cef/$file"
+    done
+    [[ $TARGET == win-x64 ]] || chmod 755 "$STAGE/lib/cef/"*.so
+    install -m 644 "$CEF_DIST/locales/en-US.pak" "$STAGE/lib/cef/locales/en-US.pak"
+  fi
   install -m 644 "$CEF_DIST/CREDITS.html" "$STAGE/share/third-party/cef/CREDITS.html"
   # welding and grafting are MPL-2.0: their source ships with the binary, as
   # fidget-mesh's does.
@@ -269,7 +278,7 @@ if ((DESKTOP)); then
   done
 fi
 
-if ((DESKTOP)); then
+if ((DESKTOP)) && [[ $TARGET != osx-* ]]; then
   # Servo's MPL-2.0 crates ship unmodified, but for servo-base,
   # servo-script, servo-layout and stylo, whose source ships here (each one's
   # rust/vendor/<crate>/RUSTY_PATCH.md); where each other one's source is.

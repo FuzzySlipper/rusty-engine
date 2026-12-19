@@ -187,13 +187,15 @@ same source revision.
 ### macOS
 
 A pair can also carry an osx-arm64 archive,
-`rusty-engine-csharp-pair-<version>-osx-arm64.tar.gz`, and its symbols
-archive, each with its checksum. On an Apple Silicon Mac, `install-rusty.sh`
+`rusty-engine-csharp-pair-<version>-osx-arm64.tar.gz`, its desktop pack and
+Chromium archives and its symbols archive, each with its checksum. On an Apple Silicon Mac, `install-rusty.sh`
 and `rusty install`, `update`, `status`, `dev` and `build --release` use it.
 
-- **Stream output only:** macOS has no desktop pack yet (#11950), so a
-  product with `RenderOutput=window` does not run or release there.
-  Ray-traced lighting settings refuse on Metal.
+- **Window output with Chromium only:** the macOS desktop pack has no
+  Servo, so a product with `RenderOutput=window` runs and releases there
+  with `RustyEngineProductWindowUi=chromium`. A Servo product's host
+  refuses to start there ([desktop shell](desktop-shell.md#platforms)). Ray-traced lighting
+  settings refuse on Metal.
 - **Built after publication:** nothing waits on macOS. When a pair has
   published, the `pair-macos` workflow builds its revision on GitHub's
   `macos-15` runner from the SDK package in the release's Linux pair

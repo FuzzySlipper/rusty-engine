@@ -336,8 +336,8 @@ renderer it draws with).
 ## Shipping a product
 
 `rusty build --release <dir> [--compress] [--aot]` writes a release for the
-platform it runs on: linux-x64, win-x64, or osx-arm64 with stream output (not
-notarized; see [macOS](csharp-distribution.md#macos) for opening one a
+platform it runs on: linux-x64, win-x64, or osx-arm64 (window output with
+Chromium only; not notarized; see [macOS](csharp-distribution.md#macos) for opening one a
 browser downloaded). The release runs where no `rusty`,
 .NET SDK, .NET runtime or checkout is installed:
 
@@ -494,10 +494,16 @@ Installers, updaters and code signing are chosen when a product asks for one.
     for extended keys), which the shell passes as the native key code.
   - `--headless` needs a Chromium-based browser; `--chromium` can name Edge's
     `msedge.exe`.
-- **macOS:** no desktop pack yet (#11950). The host with Chromium compiles
-  there, but CEF needs its framework and helper bundles, and Servo a macOS GL
-  target in `welding` (it has an IOSurface→Metal import). The shell already
-  runs the window on the main thread, as macOS requires.
+- **macOS:** the desktop pack has Chromium only. Servo needs a macOS GL
+  target in `welding`, which has none.
+  - `lib/cef` holds `Chromium Embedded Framework.framework`, signed ad hoc.
+    There are no helper app bundles: Chromium's subprocesses run the host
+    itself, as on Linux.
+  - A persistent page profile initializes asynchronously, so the window's
+    first page waits for it.
+  - Proven only on GitHub's `macos-15` runner (`rusty dev --output window`
+    and a release, with screenshots), never on a Mac in hand. Input, IME,
+    Retina scale and full screen are unchecked.
 
 Chromium, when chosen, runs unsandboxed: it shows the product's own first-party UI, never
 arbitrary pages. Packaging (installers, updater, signing) is outside this

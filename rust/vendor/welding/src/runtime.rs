@@ -395,6 +395,21 @@ mod cef_backed {
             let path_str = subprocess_path.to_string_lossy();
             s.browser_subprocess_path = (&*path_str).into();
         }
+        // Outside an app bundle, CEF on macOS finds neither its framework
+        // (Contents/Frameworks) nor a helper app: name the framework in
+        // cef_path, and re-run this executable for subprocesses as on Linux.
+        #[cfg(target_os = "macos")]
+        {
+            let framework = config
+                .cef_path
+                .join("Chromium Embedded Framework.framework");
+            s.framework_dir_path = (&*framework.to_string_lossy()).into();
+            if let (None, Ok(executable)) =
+                (&config.browser_subprocess_path, std::env::current_exe())
+            {
+                s.browser_subprocess_path = (&*executable.to_string_lossy()).into();
+            }
+        }
         if let Some(ua) = config.user_agent.as_deref() {
             s.user_agent = ua.into();
         }
