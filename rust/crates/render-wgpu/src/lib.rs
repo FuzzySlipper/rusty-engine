@@ -788,6 +788,12 @@ pub struct Renderer {
     /// parts and its `names`, which the entity's next node draws while its
     /// own wait; the call's end removes those no node took.
     replaced: HashMap<u64, (Vec<tables::PartId>, Vec<u32>)>,
+    /// Nodes drawing the parts they kept while their own wait
+    /// (`Renderer::rebuild_node`).
+    holding: std::collections::BTreeSet<render_model::RenderHandle>,
+    /// Releases of meshes and materials those parts draw with, put off
+    /// until none does (`Renderer::put_off_release`).
+    releasing: Vec<apply::Release>,
     /// Material features whose product shader did not compose, and why:
     /// those materials draw with the standard shade stage.
     failed_variants: HashMap<shaders::Features, String>,
@@ -1053,6 +1059,8 @@ impl Renderer {
             #[cfg(test)]
             materials_realized: Default::default(),
             replaced: HashMap::new(),
+            holding: std::collections::BTreeSet::new(),
+            releasing: Vec::new(),
             failed_variants: HashMap::new(),
             animation_time: 0.0,
             presentation_time: 0.0,

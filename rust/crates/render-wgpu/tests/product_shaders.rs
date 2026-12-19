@@ -1251,12 +1251,22 @@ fn a_part_waiting_for_its_variant_draws_with_the_definition_it_drew_with() {
 /// (`ReplaceStaticMesh`), or its material bindings changed
 /// (`UpdateStaticMeshMaterials`), which the projection makes as a node in
 /// place of the one destroyed. The old box draws in every frame until the
-/// new one does; `released`: the old mesh released with it, which the
-/// old box cannot draw without.
+/// new one does: with the old mesh and its material released in the same
+/// call, before or after the new node is made (a replaced appearance's
+/// own, released with it), and with per-slot instance parameters set on
+/// the old node and the new, which the new one draws once in.
 #[test]
 fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
     const ENTITY: u64 = 77;
-    for (replaced, released) in [(true, false), (false, false), (true, true)] {
+    // The red box's colour without instance parameters.
+    let mut plain = None;
+    for (case, replaced, released, factored) in [
+        ("replaced", true, None, false),
+        ("updated", false, None, false),
+        ("released first", true, Some(true), false),
+        ("released after", true, Some(false), false),
+        ("factored", false, None, true),
+    ] {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: true,
             shadows: true,
@@ -1288,15 +1298,31 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
                 },
             }
         };
+        let factors = |handle: u64| RenderDiff::SetMaterialInstanceParameters {
+            handle: RenderHandle::new(handle),
+            slot: 0,
+            parameters: Some(MaterialInstanceParameters {
+                base_color: None,
+                texture_tint: [0.5, 0.5, 0.5, 1.0],
+                emission: None,
+            }),
+        };
         // The box drawn for the entity.
-        harness.apply(vec![
+        let mut ops = vec![
             RenderDiff::Destroy {
                 handle: RenderHandle::new(3),
             },
             instance_of(30, "mesh/right", Vec::new()),
-        ]);
+        ];
+        if factored {
+            ops.push(factors(30));
+        }
+        harness.apply(ops);
         let whole = pixel(&harness.render(&view).1, right.0, right.1);
-        assert!(!red(whole) && whole[0] > 40, "a lit grey box: {whole:?}");
+        assert!(
+            !red(whole) && whole[0] > 30,
+            "{case}: a lit grey box: {whole:?}"
+        );
 
         harness.settle = false;
         let mut red_material = shaded_by("material/red", "shader/dissolve");
@@ -1321,6 +1347,17 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
                 "material/red",
             ));
         }
+        let releases = [
+            RenderDiff::ReleaseStaticMesh {
+                asset: "mesh/right".to_owned(),
+            },
+            RenderDiff::ReleaseMaterial {
+                id: "material/right".to_owned(),
+            },
+        ];
+        if released == Some(true) {
+            ops.extend(releases.clone());
+        }
         ops.push(RenderDiff::Destroy {
             handle: RenderHandle::new(30),
         });
@@ -1335,10 +1372,11 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
                 }],
             ),
         });
-        if released {
-            ops.push(RenderDiff::ReleaseStaticMesh {
-                asset: "mesh/right".to_owned(),
-            });
+        if factored {
+            ops.push(factors(31));
+        }
+        if released == Some(false) {
+            ops.extend(releases);
         }
         harness.apply(ops);
         assert!(harness.renderer.preparation_readout().pending > 0);
@@ -1352,11 +1390,18 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
             assert_eq!(stats.pipelines_created, 0);
             let at = pixel(&frame, right.0, right.1);
             assert!(
-                released || at == whole || red(at),
-                "replaced {replaced}: the old box or the red one: {at:?}"
+                at == whole || red(at),
+                "{case}: the old box or the red one: {at:?}"
             );
             if settled == 3 {
-                assert!(red(at), "replaced {replaced}: red once in: {at:?}");
+                assert!(red(at), "{case}: red once in: {at:?}");
+                match (factored, plain) {
+                    (false, _) => plain = Some(at),
+                    (true, Some(plain)) => {
+                        assert!(at[0] < plain[0], "{case}: tinted: {at:?}, {plain:?}");
+                    }
+                    (true, None) => unreachable!("a plain case first"),
+                }
             }
             assert!(started.elapsed().as_secs() < 30, "the variants are made");
             assert!(harness.renderer.take_prepared().is_empty());
@@ -1368,7 +1413,13 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
             handle: RenderHandle::new(31),
         }]);
         let at = pixel(&harness.render(&view).1, right.0, right.1);
-        assert!(at != whole && !red(at), "no box: {at:?}");
+        assert!(at != whole && !red(at), "{case}: no box: {at:?}");
+        if released.is_some() {
+            // The old mesh released once nothing kept drew it.
+            harness.apply(vec![instance_of(32, "mesh/right", Vec::new())]);
+            let left = pixel(&harness.render(&view).1, right.0, right.1);
+            assert_eq!(left, at, "{case}: the old mesh is released");
+        }
     }
 }
 

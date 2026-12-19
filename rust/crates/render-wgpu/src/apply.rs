@@ -110,6 +110,7 @@ impl Renderer {
         // call: defined at once in place of a deferred one, released, or
         // its shader redefined.
         self.redefine_ready_materials();
+        self.release_unheld();
         issues
     }
 
@@ -125,40 +126,25 @@ impl Renderer {
                     self.effects.forget_texture(id);
                 }
             }
-            RenderDiff::DefineMaterial { material } => self.define_material(material.clone())?,
+            RenderDiff::DefineMaterial { material } => {
+                self.releasing
+                    .retain(|put_off| *put_off != Release::Material(material.id.clone()));
+                self.define_material(material.clone())?
+            }
             RenderDiff::DefineShader { shader } => self.define_shader(shader)?,
             RenderDiff::ReleaseShader { id } => {
                 self.tables.shaders.remove(id);
             }
             RenderDiff::ReleaseMaterial { id } => {
-                // What drew it draws the lit fallback.
-                let mut released = self.forget_impostors(id);
-                released.extend(
-                    self.tables
-                        .names
-                        .get(id)
-                        .filter(|id| self.tables.materials.remove(*id).is_some()),
-                );
-                for id in &released {
-                    self.redefining.remove(id);
-                    self.redefining_waits.remove(id);
-                }
-                self.rebuild_users(&released);
+                self.put_off_release(Release::Material(id.clone()))
             }
-            RenderDiff::DefineStaticMesh { asset } => self.define_static_mesh(asset, resources)?,
+            RenderDiff::DefineStaticMesh { asset } => {
+                self.releasing
+                    .retain(|put_off| *put_off != Release::StaticMesh(asset.asset.clone()));
+                self.define_static_mesh(asset, resources)?
+            }
             RenderDiff::ReleaseStaticMesh { asset } => {
-                self.preparation.forget(asset);
-                let mut released = self.forget_impostors(asset);
-                if let Some(id) = self.tables.names.get(asset) {
-                    self.tables.static_meshes.remove(id);
-                    self.static_pool.forget(&MeshRef::Static(id));
-                    if let Some(place) = self.static_pool_places.get_mut(id as usize) {
-                        *place = None;
-                    }
-                    self.static_pool_released = true;
-                    released.push(id);
-                }
-                self.rebuild_users(&released);
+                self.put_off_release(Release::StaticMesh(asset.clone()))
             }
             RenderDiff::DefineSpriteAtlas { atlas } => {
                 let id = self.tables.names.id(&atlas.id);
@@ -759,7 +745,10 @@ impl Renderer {
                         None => table.remove(slot),
                     };
                 }
-                self.rebuild_parts(*handle);
+                // A node keeping the parts that drew while its own wait
+                // (`insert_node`) keeps them: they draw as before, and the
+                // new ones take the parameters once in.
+                self.rebuild_parts_keeping(*handle);
             }
             RenderDiff::UpdateSprite {
                 handle,
@@ -994,6 +983,7 @@ impl Renderer {
             }
         }
         for handle in removed {
+            self.holding.remove(&handle);
             self.remove_animated_instance(handle);
             if let Some(mesh) = self.tables.payload_meshes.remove(&handle) {
                 if let Some(slot) = mesh.distance_field.and_then(|field| field.slot) {
@@ -1006,6 +996,84 @@ impl Renderer {
             self.tables.dirty_nodes.remove(&handle);
             if self.tables.scatter_runs.remove(&handle).is_some() {
                 self.tables.scatter_runs_changed = true;
+            }
+        }
+    }
+
+    /// A mesh or material released while a node draws with it waits for the
+    /// call's end, when a node made in place of one that drew may keep the
+    /// parts drawing with it (`insert_node`), and then until no node keeps
+    /// them (`release_unheld`).
+    fn put_off_release(&mut self, release: Release) {
+        let name = match &release {
+            Release::StaticMesh(name) | Release::Material(name) => name,
+        };
+        let drawn = self.tables.names.get(name).is_some_and(|id| {
+            self.tables
+                .users
+                .get(&id)
+                .is_some_and(|users| !users.is_empty())
+                || self.replaced.values().any(|(_, names)| names.contains(&id))
+        });
+        match drawn {
+            true => self.releasing.push(release),
+            false => self.release(release),
+        }
+    }
+
+    /// Release what `put_off_release` put off that no node keeping its old
+    /// parts (`holding`) names any more.
+    fn release_unheld(&mut self) {
+        if self.releasing.is_empty() {
+            return;
+        }
+        let held: BTreeSet<u32> = (self.holding.iter())
+            .filter_map(|handle| self.tables.nodes.get(handle))
+            .flat_map(|node| node.names.iter().copied())
+            .collect();
+        let names = &self.tables.names;
+        let (waiting, now): (Vec<_>, Vec<_>) = std::mem::take(&mut self.releasing)
+            .into_iter()
+            .partition(|release| {
+                let (Release::StaticMesh(name) | Release::Material(name)) = release;
+                names.get(name).is_some_and(|id| held.contains(&id))
+            });
+        self.releasing = waiting;
+        for release in now {
+            self.release(release);
+        }
+    }
+
+    fn release(&mut self, release: Release) {
+        match release {
+            Release::Material(id) => {
+                // What drew it draws the lit fallback.
+                let mut released = self.forget_impostors(&id);
+                released.extend(
+                    self.tables
+                        .names
+                        .get(&id)
+                        .filter(|id| self.tables.materials.remove(*id).is_some()),
+                );
+                for id in &released {
+                    self.redefining.remove(id);
+                    self.redefining_waits.remove(id);
+                }
+                self.rebuild_users(&released);
+            }
+            Release::StaticMesh(asset) => {
+                self.preparation.forget(&asset);
+                let mut released = self.forget_impostors(&asset);
+                if let Some(id) = self.tables.names.get(&asset) {
+                    self.tables.static_meshes.remove(id);
+                    self.static_pool.forget(&MeshRef::Static(id));
+                    if let Some(place) = self.static_pool_places.get_mut(id as usize) {
+                        *place = None;
+                    }
+                    self.static_pool_released = true;
+                    released.push(id);
+                }
+                self.rebuild_users(&released);
             }
         }
     }
@@ -1747,6 +1815,10 @@ impl Renderer {
             // Rigid GLB nodes draw at their pose under the instance.
             self.write_animated_parts(handle);
         }
+        match held {
+            true => self.holding.insert(handle),
+            false => self.holding.remove(&handle),
+        };
         held
     }
 
@@ -1969,6 +2041,7 @@ impl Renderer {
             }
             self.preparation.taken_in();
             if !wait || !took || self.preparation.is_idle() {
+                self.release_unheld();
                 return issues;
             }
         }
@@ -3109,6 +3182,14 @@ fn material_waits_on(
         }
     }
     on
+}
+
+/// A release of a mesh or material put off while kept parts draw with it
+/// (`Renderer::put_off_release`).
+#[derive(Debug, PartialEq)]
+pub(crate) enum Release {
+    StaticMesh(String),
+    Material(String),
 }
 
 /// What a material bind group's uniform carries.
