@@ -36,7 +36,13 @@ pub struct ProductHostRendererWidget {
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostRendererStatistics {
+    /// The backend and the adapter drawing: `Vulkan on NVIDIA GeForce RTX
+    /// 3080`, or `DX12 on Microsoft Basic Render Driver (software)`.
     pub adapter: String,
+    /// Why Windows draws with DX12 instead of Vulkan, when it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub backend_fallback: Option<String>,
     pub output: ProductHostRenderOutput,
     /// The recent streamed frames; the desktop window streams nothing.
     #[serde(skip_serializing_if = "Option::is_none")]

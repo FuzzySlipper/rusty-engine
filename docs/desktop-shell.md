@@ -448,18 +448,44 @@ Installers, updaters and code signing are chosen when a product asks for one.
   browser's rate on both.
   Wayland locks the pointer. X11 hides the cursor and recentres it rather than
   grabbing it, because during a grab XInput delivers every raw motion twice.
-- **Windows:** Windows 11, on Vulkan. The shared Windows test box has an
-  RTX 3080: agents playtest on it through crew-services
-  (`environment: "windows-desktop"`), and its access, agent and build setup are
-  in crew-services `docs/playtest-windows.md`.
-  - The Engine builds no DX12 backend. Each Chromium repaint, a D3D11
-    texture, is copied on the GPU Vulkan draws with (matched by its LUID)
-    into a texture with an NT handle. The device imports that texture
-    (`VK_KHR_external_memory_win32`) and takes it from the external queue
-    family, on the render thread.
-  - Without a Vulkan GPU with that extension, or on a software adapter, the
-    window refuses to open and the host's error names the reason. The
-    renderer readout names the adapter and its backend.
+- **Windows:** Windows 11, on Vulkan, with DX12 as the fallback. The shared
+  Windows test box has an RTX 3080: agents playtest on it through
+  crew-services (`environment: "windows-desktop"`), and its access, agent and
+  build setup are in crew-services `docs/playtest-windows.md`.
+  - **Vulkan first.** The device draws with Vulkan whenever Vulkan makes one
+    the window can use. Each UI repaint, a D3D11 texture (Chromium's, copied
+    on the GPU Vulkan draws with, matched by its LUID, or Servo's ANGLE
+    buffer), is imported with `VK_KHR_external_memory_win32` and taken from
+    the external queue family, on the render thread.
+  - **DX12 fallback.** The order is Vulkan on a GPU, then DX12 on a GPU,
+    then a software adapter. Vulkan has no GPU device to give where it has no
+    driver or loader (a VM, a remote session, a machine with no GPU), only a
+    software adapter, or one without that extension. Then a GPU's DX12 draws,
+    and where there is none, a software adapter: a stream output keeps
+    Vulkan's (lavapipe), and a window, which refuses a software Vulkan, takes
+    WARP, Windows' software adapter. D3D12 opens the same D3D11 textures.
+    Nothing selects the backend: it is the order they are tried in. Only
+    when DX12 makes no device either does the host stop, its error naming
+    both reasons. DX12 compiles the shaders with DXC: the desktop pack ships
+    `dxcompiler.dll` beside the host and a release copies it. Windows' own
+    compiler (FXC) refuses some of the standard shaders, so without DXC DX12
+    is not tried: a Windows release of a stream-output product, made from the
+    runtime pack alone, has no DX12 fallback.
+  - **What DX12 does differently.** The ray-traced settings refuse with
+    `NoRayQueries` (the ray scene builds on Vulkan only) and DLSS with
+    `UnsupportedAdapter`; the cascades and TAAU draw in their place
+    ([refusals](lighting-and-sky.md#renderer-settings)). Otherwise it draws
+    what Vulkan draws, at more cost: on the RTX 3080, CraftSurvive's forest
+    at 1080p takes 23 ms of world pass to Vulkan's 15. WARP is a software
+    adapter, so it also refuses what any software adapter refuses
+    (`SoftwareAdapter`): it starts and draws correctly, but its look and
+    cost are no evidence for a GPU.
+  - **Which one drew.** The renderer metrics widget leads with the backend
+    and adapter (`Vulkan on NVIDIA GeForce RTX 3080`, `DX12 on Microsoft
+    Basic Render Driver (software)`) and, after a fallback, why Vulkan was
+    not used. `engine.renderer` reports them as `adapter` and
+    `backendFallback`, a tool capture as `X-Rusty-Frame-Adapter`, the host's
+    standard error when it falls back, and its closing `RUSTY_DESKTOP` line.
   - `libcef.dll` is delay-loaded, so the pack keeps the Linux layout: the host
     points the DLL search at `lib/cef` before Chromium's first use.
   - The browser is created asynchronously; the page takes keyboard focus once

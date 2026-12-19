@@ -27,17 +27,51 @@ impl std::error::Error for GpuError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdapterSummary {
     pub name: String,
+    /// `Vulkan`, `DX12`, `Metal`, `GL` or `WebGPU`.
     pub backend: String,
     pub device_type: String,
     pub driver: String,
+    /// A software rasterizer (llvmpipe, WARP): [`Gpu::is_software`].
+    pub software: bool,
+    /// Why the device draws with DX12 rather than Vulkan, when Windows fell
+    /// back to it ([`Gpu`]).
+    pub fallback: Option<String>,
+}
+
+impl AdapterSummary {
+    /// The backend and the adapter in one line, as every readout shows
+    /// them: `Vulkan on NVIDIA GeForce RTX 3080`, or
+    /// `DX12 on Microsoft Basic Render Driver (software)`.
+    pub fn line(&self) -> String {
+        let software = if self.software { " (software)" } else { "" };
+        format!("{} on {}{software}", self.backend, self.name)
+    }
+}
+
+/// How the readouts name a backend.
+fn backend_name(backend: wgpu::Backend) -> &'static str {
+    match backend {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Dx12 => "DX12",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Gl => "GL",
+        wgpu::Backend::BrowserWebGpu => "WebGPU",
+        wgpu::Backend::Noop => "no backend",
+    }
 }
 
 /// The runtime's wgpu adapter, device and queue.
 ///
 /// `WGPU_BACKEND`, `WGPU_ADAPTER_NAME` and `WGPU_POWER_PREF` select the adapter
 /// as wgpu documents them. CI selects software Vulkan with
-/// `WGPU_BACKEND=vulkan` and the llvmpipe (lvp) ICD. A window with the web
-/// overlay on Windows always draws with Vulkan (`Gpu::window_refusal`).
+/// `WGPU_BACKEND=vulkan` and the llvmpipe (lvp) ICD.
+///
+/// On Windows the device draws with Vulkan on a GPU, else DX12 on a GPU,
+/// else a software adapter, Vulkan's before WARP (`Gpu::in_backend_order`).
+/// Vulkan has no GPU device with no Vulkan driver (a VM, a remote session, a
+/// machine with no GPU) or one a window refuses (`Gpu::window_refusal`). The
+/// device keeps why it is not on Vulkan ([`AdapterSummary::fallback`]), and
+/// the renderer readouts show it.
 ///
 /// Built with `dlss`, a Vulkan instance and an NVIDIA adapter's device also
 /// take NGX's Vulkan extensions (`dlss.rs`); where NGX cannot name them,
@@ -61,6 +95,8 @@ pub struct Gpu {
     /// Why the device was lost, once it has been. wgpu reports a loss only
     /// through its callback; after it every use of the device fails.
     lost: Arc<Mutex<Option<String>>>,
+    /// Why Windows drew with DX12 instead of Vulkan, when it did.
+    fallback: Option<String>,
     /// The frames the renderer holding this handle has begun: each
     /// [`Renderer`](crate::Renderer) takes a handle with a clock of its own
     /// (`for_renderer`), so its pass timers forget frames older than its
@@ -146,8 +182,7 @@ impl Gpu {
 
     /// A device with no presentation surface, for offscreen rendering.
     pub fn headless() -> Result<Self, GpuError> {
-        let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance(instance, None)
+        Self::headless_with(Caps::default(), false)
     }
 
     /// A headless device with ray queries, where the GPU has them, for the
@@ -156,17 +191,13 @@ impl Gpu {
     /// 37 MiB), so a device asks only when a ray-traced setting is selected
     /// as it is made; selected later, the setting is refused.
     pub fn headless_with_ray_queries() -> Result<Self, GpuError> {
-        let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance_with(instance, None, Caps::default(), true)
+        Self::headless_with(Caps::default(), true)
     }
 
     /// A headless device whose storage bindings and buffers hold at most
     /// `bytes`: for tests of what passes a device's binding limit.
     pub fn headless_with_binding_limit(bytes: u64) -> Result<Self, GpuError> {
-        let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance_with(
-            instance,
-            None,
+        Self::headless_with(
             Caps {
                 binding: Some(bytes),
                 ..Caps::default()
@@ -179,10 +210,7 @@ impl Gpu {
     /// shader stage: for tests of what a device at WebGPU's guarantee (16)
     /// refuses.
     pub fn headless_with_sampled_texture_limit(textures: u32) -> Result<Self, GpuError> {
-        let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance_with(
-            instance,
-            None,
+        Self::headless_with(
             Caps {
                 sampled_textures: Some(textures),
                 ..Caps::default()
@@ -194,10 +222,7 @@ impl Gpu {
     /// A headless device whose texture arrays hold at most `layers` layers:
     /// for tests of what a device at its array limit leaves out.
     pub fn headless_with_array_layer_limit(layers: u32) -> Result<Self, GpuError> {
-        let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance_with(
-            instance,
-            None,
+        Self::headless_with(
             Caps {
                 array_layers: Some(layers),
                 ..Caps::default()
@@ -210,10 +235,7 @@ impl Gpu {
     /// attachments: for tests of what a device at WebGPU's guarantee (32)
     /// refuses.
     pub fn headless_with_color_attachment_limit(bytes: u32) -> Result<Self, GpuError> {
-        let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance_with(
-            instance,
-            None,
+        Self::headless_with(
             Caps {
                 color_bytes: Some(bytes),
                 ..Caps::default()
@@ -238,22 +260,21 @@ impl Gpu {
             + Sync
             + 'static,
     {
-        #[allow(unused_mut)]
-        let mut descriptor =
-            wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone()));
-        #[cfg(all(feature = "ui-overlay", windows))]
-        {
-            descriptor.backends = wgpu::Backends::VULKAN;
-        }
-        let instance = instance(descriptor);
-        let surface = instance
-            .create_surface(window)
-            .map_err(|error| GpuError::Surface(error.to_string()))?;
-        let gpu = Self::from_instance(instance, Some(&surface))?;
-        #[cfg(all(feature = "ui-overlay", windows))]
-        gpu.window_refusal()?;
-        let surface = crate::WindowSurface::new(&gpu, surface, width, height)?;
-        Ok((gpu, surface))
+        Self::in_backend_order(|backends| {
+            let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle_from_env(
+                Box::new(window.clone()),
+            );
+            descriptor.backends = backends;
+            let instance = instance(descriptor);
+            let surface = instance
+                .create_surface(window.clone())
+                .map_err(|error| GpuError::Surface(error.to_string()))?;
+            let gpu = Self::from_instance(instance, Some(&surface))?;
+            #[cfg(all(feature = "ui-overlay", windows))]
+            gpu.window_refusal()?;
+            let surface = crate::WindowSurface::new(&gpu, surface, width, height)?;
+            Ok((gpu, surface))
+        })
     }
 
     /// A device and a presentation surface for a browser canvas, in a page
@@ -280,20 +301,74 @@ impl Gpu {
     /// [`Gpu::headless_with_ray_queries`].
     pub fn for_display<D>(display: D, ray_queries: bool) -> Result<Self, GpuError>
     where
-        D: wgpu::rwh::HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
+        D: wgpu::rwh::HasDisplayHandle + std::fmt::Debug + Clone + Send + Sync + 'static,
     {
-        #[allow(unused_mut)]
-        let mut descriptor =
-            wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display));
-        #[cfg(all(feature = "ui-overlay", windows))]
-        {
-            descriptor.backends = wgpu::Backends::VULKAN;
+        Self::in_backend_order(|backends| {
+            let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle_from_env(
+                Box::new(display.clone()),
+            );
+            descriptor.backends = backends;
+            let gpu =
+                Self::from_instance_with(instance(descriptor), None, Caps::default(), ray_queries)?;
+            #[cfg(all(feature = "ui-overlay", windows))]
+            gpu.window_refusal()?;
+            Ok((gpu, ()))
+        })
+        .map(|(gpu, ())| gpu)
+    }
+
+    /// A headless device with `caps` and, when `ray_queries`, ray queries.
+    fn headless_with(caps: Caps, ray_queries: bool) -> Result<Self, GpuError> {
+        Self::in_backend_order(|backends| {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            descriptor.backends = backends;
+            let gpu = Self::from_instance_with(instance(descriptor), None, caps, ray_queries)?;
+            Ok((gpu, ()))
+        })
+        .map(|(gpu, ())| gpu)
+    }
+
+    /// A device `make` makes from the backends it is given: the ones
+    /// `WGPU_BACKEND` names, else every one built. On Windows each backend
+    /// is tried alone: Vulkan on a GPU first, then DX12 on a GPU, then a
+    /// software adapter (Vulkan's, then WARP). Vulkan makes no device where
+    /// it has no driver or adapter, or one the window refuses. A device not
+    /// on Vulkan keeps why, and standard error says it.
+    fn in_backend_order<T>(
+        mut make: impl FnMut(wgpu::Backends) -> Result<(Self, T), GpuError>,
+    ) -> Result<(Self, T), GpuError> {
+        let backends = wgpu::InstanceDescriptor::new_without_display_handle_from_env().backends;
+        #[cfg(windows)]
+        if backends.contains(wgpu::Backends::VULKAN | wgpu::Backends::DX12) {
+            let vulkan = match make(wgpu::Backends::VULKAN) {
+                Ok(made) if !made.0.is_software() => return Ok(made),
+                other => other,
+            };
+            let not_vulkan = match &vulkan {
+                Ok((gpu, _)) => format!(
+                    "Vulkan's adapter, {}, is software",
+                    gpu.adapter_summary().name
+                ),
+                Err(error) => format!("Vulkan made no device: {error}"),
+            };
+            let fell_back = |mut gpu: Self, made: T| {
+                report(&format!(
+                    "render-wgpu: drawing with {}; {not_vulkan}",
+                    gpu.adapter_summary().line()
+                ));
+                gpu.fallback = Some(not_vulkan.clone());
+                (gpu, made)
+            };
+            return match (vulkan, make(wgpu::Backends::DX12)) {
+                (_, Ok((gpu, made))) if !gpu.is_software() => Ok(fell_back(gpu, made)),
+                (Ok(software), _) => Ok(software),
+                (Err(_), Ok((gpu, made))) => Ok(fell_back(gpu, made)),
+                (Err(vulkan), Err(dx12)) => Err(GpuError::NoAdapter(format!(
+                    "neither Vulkan nor DX12 made a device. Vulkan: {vulkan}. DX12: {dx12}"
+                ))),
+            };
         }
-        let gpu =
-            Self::from_instance_with(instance(descriptor), None, Caps::default(), ray_queries)?;
-        #[cfg(all(feature = "ui-overlay", windows))]
-        gpu.window_refusal()?;
-        Ok(gpu)
+        make(backends)
     }
 
     /// A headless device, with ray queries when `ray_queries`: for a
@@ -307,16 +382,22 @@ impl Gpu {
         }
     }
 
-    /// Refuses, naming the reason, a device that cannot draw a window with
-    /// the UI overlay on Windows. The overlay imports the UI page's frames,
-    /// D3D11 textures, into Vulkan with `VK_KHR_external_memory_win32`
-    /// (`welding`); a software adapter is refused too.
+    /// Refuses, naming the reason, a Vulkan device that cannot draw a
+    /// window with the UI overlay on Windows, which then draws with DX12
+    /// ([`Gpu::in_backend_order`]). The overlay imports the UI page's
+    /// frames, D3D11 textures, into Vulkan with
+    /// `VK_KHR_external_memory_win32` (`welding`), which a software Vulkan
+    /// adapter lacks or fails; DX12 opens them on any adapter, WARP
+    /// included.
     #[cfg(all(feature = "ui-overlay", windows))]
     fn window_refusal(&self) -> Result<(), GpuError> {
         let info = self.adapter.get_info();
+        if info.backend != wgpu::Backend::Vulkan {
+            return Ok(());
+        }
         if info.device_type == wgpu::DeviceType::Cpu {
             return Err(GpuError::NoAdapter(format!(
-                "{} is a software adapter; the desktop window needs a Vulkan GPU",
+                "{} is a software Vulkan adapter",
                 info.name
             )));
         }
@@ -357,9 +438,12 @@ impl Gpu {
         caps: Caps,
         ray_queries: bool,
     ) -> Result<Self, GpuError> {
-        let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, surface)
-            .await
-            .map_err(|error| GpuError::NoAdapter(error.to_string()))?;
+        let adapter = match named_adapter(&instance, surface).await {
+            Some(named) => named?,
+            None => wgpu::util::initialize_adapter_from_env_or_default(&instance, surface)
+                .await
+                .map_err(|error| GpuError::NoAdapter(error.to_string()))?,
+        };
         let mut descriptor = wgpu::DeviceDescriptor {
             label: Some("render-wgpu"),
             // Timestamp queries time the renderer's GPU passes
@@ -426,6 +510,7 @@ impl Gpu {
             #[cfg(feature = "dlss")]
             ngx: Default::default(),
             lost,
+            fallback: None,
             frames: FrameClock::default(),
         })
     }
@@ -493,9 +578,11 @@ impl Gpu {
         let info = self.adapter.get_info();
         AdapterSummary {
             name: info.name,
-            backend: format!("{:?}", info.backend),
+            backend: backend_name(info.backend).to_owned(),
             device_type: format!("{:?}", info.device_type),
             driver: info.driver,
+            software: info.device_type == wgpu::DeviceType::Cpu,
+            fallback: self.fallback.clone(),
         }
     }
 
@@ -686,7 +773,37 @@ impl ComputeLimits {
 /// The instance `descriptor` describes. Built with `dlss`, a Vulkan
 /// instance also takes NGX's instance extensions, and is Vulkan alone; if
 /// NGX cannot name them, it is made without them.
-fn instance(descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
+/// The adapter `WGPU_ADAPTER_NAME` names, where it is set: the first whose
+/// name holds it, as wgpu's own lookup chooses, but an error rather than
+/// wgpu's panic when none does, so that the Windows backend order goes on
+/// to DX12 when the name is a DX12 adapter's (WARP's, say).
+async fn named_adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Option<Result<wgpu::Adapter, GpuError>> {
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    let name = std::env::var("WGPU_ADAPTER_NAME").ok()?.to_lowercase();
+    for adapter in instance.enumerate_adapters(wgpu::Backends::all()).await {
+        let usable = surface.is_none_or(|surface| adapter.is_surface_supported(surface));
+        if usable && adapter.get_info().name.to_lowercase().contains(&name) {
+            return Some(Ok(adapter));
+        }
+    }
+    Some(Err(GpuError::NoAdapter(format!(
+        "no adapter named {name:?} (WGPU_ADAPTER_NAME)"
+    ))))
+}
+
+fn instance(#[allow(unused_mut)] mut descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
+    // DX12 compiles the standard shaders with DXC, which the Windows desktop
+    // pack ships beside the host. Windows' own FXC refuses some of them (a
+    // loop it cannot unroll), so without DXC DX12 is not offered at all.
+    #[cfg(windows)]
+    {
+        descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::default_dynamic_dxc();
+    }
     #[cfg(feature = "dlss")]
     if descriptor.backends.contains(wgpu::Backends::VULKAN) {
         let mut support = dlss_wgpu::FeatureSupport::default();

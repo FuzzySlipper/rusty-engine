@@ -113,7 +113,21 @@ function renderSummary(root: HTMLElement, summary: ProductHostRendererStatus): v
     root.textContent = `Renderer metrics\nUnavailable: ${summary.diagnostic ?? 'no renderer'}`;
     return;
   }
-  const lines = ['Renderer metrics', `Adapter: ${renderer.adapter} | ${renderer.output}`];
+  // The backend leads, in bold, so a report or screenshot shows which one
+  // drew; a DX12 fallback says why Vulkan did not.
+  const document = root.ownerDocument;
+  const backend = document.createElement('strong');
+  backend.className = 'rusty-renderer-metrics-backend';
+  backend.textContent = `${renderer.adapter} | ${renderer.output}`;
+  const heading = [document.createTextNode('Renderer metrics\n'), backend];
+  if (renderer.backendFallback !== undefined) {
+    const fallback = document.createElement('span');
+    fallback.className = 'rusty-renderer-metrics-fallback';
+    fallback.style.color = '#ffc966';
+    fallback.textContent = `\nNot Vulkan: ${renderer.backendFallback}`;
+    heading.push(fallback);
+  }
+  const lines: string[] = [];
   const stream = renderer.stream;
   if (stream !== undefined) {
     lines.push(
@@ -144,7 +158,7 @@ function renderSummary(root: HTMLElement, summary: ProductHostRendererStatus): v
   );
   const skipped = Object.entries(renderer.skippedOps).map(([op, count]) => `${op} ×${String(count)}`);
   lines.push(`Skipped ops: ${skipped.length === 0 ? 'none' : skipped.join(', ')}${renderer.lastSkip === null ? '' : ` | last: ${renderer.lastSkip}`}`);
-  root.textContent = lines.join('\n');
+  root.replaceChildren(...heading, document.createTextNode(`\n${lines.join('\n')}`));
 }
 
 function antialiasingText(antialiasing: string): string {

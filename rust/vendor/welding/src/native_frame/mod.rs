@@ -20,6 +20,8 @@ use dpi::PhysicalSize;
 #[non_exhaustive]
 pub enum InteropBackend {
     Vulkan,
+    /// Windows, where Vulkan made no device (`render-wgpu`'s backend order).
+    Dx12,
     Metal,
     Unknown,
 }
@@ -30,6 +32,11 @@ impl InteropBackend {
             #[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
             if device.as_hal::<wgpu::wgc::api::Vulkan>().is_some() {
                 return InteropBackend::Vulkan;
+            }
+
+            #[cfg(windows)]
+            if device.as_hal::<wgpu::wgc::api::Dx12>().is_some() {
+                return InteropBackend::Dx12;
             }
 
             #[cfg(target_vendor = "apple")]
@@ -51,7 +58,8 @@ impl InteropBackend {
 pub enum NativeFrame {
     /// Windows: shared handle to a weld-owned D3D11 texture copied from CEF's
     /// pooled resource inside `OnAcceleratedPaint`.
-    /// Imported into Vulkan (`VK_KHR_external_memory_win32`).
+    /// Imported into Vulkan (`VK_KHR_external_memory_win32`), or opened by
+    /// D3D12 where the host draws with DX12.
     ///
     /// # Handle lifetime
     /// CEF's source `HANDLE` and pooled resource are used only inside
@@ -553,6 +561,8 @@ pub enum ImportError {
     Unsupported(NativeFrameKind),
     #[error("D3D11 open-shared-resource failed: {0}")]
     D3d11OpenShared(String),
+    #[error("D3D12 open-shared-handle failed: {0}")]
+    D3d12OpenShared(String),
     #[error("Metal IOSurface import failed: {0}")]
     MetalImport(String),
     #[error("Vulkan external memory import failed: {0}")]

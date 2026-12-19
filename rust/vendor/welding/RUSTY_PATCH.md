@@ -18,29 +18,34 @@ so the desktop window showed the default arrow for a CSS `cursor: url(...)`.
 `cursor: none` already arrives as `CursorShape::Custom("none")`. Remove this
 vendored copy once a welding release carries custom cursor pixels.
 
-Engine #10261 draws the Windows desktop window with Vulkan and builds no DX12
-backend. 0.15.0 imports Chromium's Windows frames into D3D12 only.
+Engine #10261 draws the Windows desktop window with Vulkan; #11958 falls back
+to DX12 where Vulkan makes no device. 0.15.0 imports Chromium's Windows frames
+into D3D12 only.
 
 - `src/native_frame/d3d11.rs` (was `dx12.rs`): the D3D11 copier finds its
-  adapter by the Vulkan device's LUID and copies into a
+  adapter by the window device's LUID (`device_luid`, Vulkan's or D3D12's)
+  and copies into a
   `MISC_SHARED | MISC_SHARED_NTHANDLE` texture with no keyed mutex; its
   flush-and-wait orders the copy. `import_d3d11` imports the NT handle with
   wgpu-hal's `texture_from_d3d11_shared_handle`, wraps it with
   `create_texture_from_hal`, and acquires it from `VK_QUEUE_FAMILY_EXTERNAL`
-  in a barrier recorded through `CommandEncoder::as_hal_mut`. The D3D12
-  import, its cache-flush wait and `copy_dx12_callback_frame` are gone;
+  in a barrier recorded through `CommandEncoder::as_hal_mut`. On a D3D12
+  device `import_d3d12` opens the same handle (`OpenSharedHandle`) and wraps
+  it with `texture_from_raw`, with no cache-flush wait: the copier's
+  flush-and-wait orders it. `copy_dx12_callback_frame` is gone;
   `copy_dx12_callback_frame_to_owned` is `copy_d3d11_callback_frame_to_owned`.
 - `src/windows_cef/mod.rs`: page and popup frames go through
   `WgpuTextureImporter::import`.
-- `src/native_frame/mod.rs`: `InteropBackend::Dx12` and
-  `ImportError::D3d12OpenShared` are gone.
-- `Cargo.toml`: wgpu 30 without default features (no `dx12`), `cef` without
-  `accelerated_osr` (its wgpu import is unused), `grafting` only off Windows,
-  `ash` and the windows crate's `Win32_Security` on Windows.
+- `src/native_frame/mod.rs`: `InteropBackend::Dx12` is found through
+  `as_hal::<Dx12>` on Windows only.
+- `Cargo.toml`: wgpu 30 without default features, with `dx12` on Windows
+  only, `cef` without `accelerated_osr` (its wgpu import is unused),
+  `grafting` only off Windows, `ash` and the windows crate's `Win32_Security`
+  and `Win32_Graphics_Direct3D12` on Windows.
 
 The frame type keeps its upstream name, `Dx12SharedTexture`. Upstream, this
-fits as an `InteropBackend::Vulkan` arm beside DX12, with the generic import
-in grafting.
+fits as an `InteropBackend::Vulkan` arm beside the DX12 one, with the generic
+import in grafting.
 
 With no keyed mutex, the copier's flush-and-wait is the only thing ordering
 the copy before the import, so it waits for the event query's data to read

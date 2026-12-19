@@ -6,14 +6,15 @@
 
 //! Windows: callback-time D3D11 copy of CEF's pooled shared texture into a
 //! weld-owned NT-handle texture, then its import into the host's Vulkan
-//! device (`VK_KHR_external_memory_win32`, D3D11 texture handles).
+//! device (`VK_KHR_external_memory_win32`, D3D11 texture handles), or into
+//! its D3D12 device (`OpenSharedHandle`) where the host draws with DX12.
 //!
 //! Split out of `native_frame/mod.rs`.
 
 use super::*;
 
 /// Copies callback-scoped CEF D3D11 textures into weld-owned shared textures
-/// on the GPU the host's Vulkan device draws with.
+/// on the GPU the host's device draws with.
 pub struct D3d11CallbackFrameCopier {
     device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
     device1: windows::Win32::Graphics::Direct3D11::ID3D11Device1,
@@ -40,7 +41,7 @@ impl D3d11CallbackFrameCopier {
             core::Interface,
         };
 
-        let luid = vulkan_device_luid(ctx)?;
+        let luid = device_luid(ctx)?;
         let adapter = unsafe {
             let factory = CreateDXGIFactory1::<IDXGIFactory4>()
                 .map_err(|err| ImportError::Hal(format!("CreateDXGIFactory1 failed: {err}")))?;
@@ -217,18 +218,26 @@ impl WgpuTextureImporter {
     }
 }
 
-/// The LUID of the GPU behind the host's Vulkan device, which names the same
-/// adapter to DXGI.
-pub(crate) fn vulkan_device_luid(
+/// The LUID of the GPU behind the host's Vulkan or D3D12 device, which
+/// names the same adapter to DXGI (WARP's included).
+pub(crate) fn device_luid(
     ctx: &HostWgpuContext,
 ) -> Result<windows::Win32::Foundation::LUID, ImportError> {
     use ash::vk;
 
+    let mismatch = ImportError::BackendMismatch {
+        frame: NativeFrameKind::Dx12SharedTexture,
+        wgpu: ctx.backend,
+    };
+    if ctx.backend == InteropBackend::Dx12 {
+        // SAFETY: a plain query on the live device the guard lends.
+        return unsafe {
+            let hal_device = ctx.device.as_hal::<wgpu::wgc::api::Dx12>().ok_or(mismatch)?;
+            Ok(hal_device.raw_device().GetAdapterLuid())
+        };
+    }
     if ctx.backend != InteropBackend::Vulkan {
-        return Err(ImportError::BackendMismatch {
-            frame: NativeFrameKind::Dx12SharedTexture,
-            wgpu: ctx.backend,
-        });
+        return Err(mismatch);
     }
     let mut id = vk::PhysicalDeviceIDProperties::default();
     unsafe {
@@ -259,7 +268,8 @@ pub(crate) fn vulkan_device_luid(
 /// The Windows half of [`WgpuTextureImporter::import`] for
 /// [`NativeFrame::Dx12SharedTexture`] frames: the copier's NT-handle D3D11
 /// texture, imported into the host's Vulkan device and acquired from
-/// `VK_QUEUE_FAMILY_EXTERNAL`, shader-readable.
+/// `VK_QUEUE_FAMILY_EXTERNAL`, shader-readable; or opened by its D3D12
+/// device.
 pub(super) fn import_d3d11(
     frame: Dx12SharedTexture,
     ctx: &HostWgpuContext,
@@ -276,6 +286,9 @@ pub(super) fn import_d3d11(
         frame: NativeFrameKind::Dx12SharedTexture,
         wgpu: ctx.backend,
     };
+    if ctx.backend == InteropBackend::Dx12 {
+        return import_d3d12(frame, ctx);
+    }
     if ctx.backend != InteropBackend::Vulkan {
         return Err(mismatch);
     }
@@ -406,4 +419,84 @@ fn acquire_from_external_queue(
     }
     ctx.queue.submit([encoder.finish()]);
     Ok(())
+}
+
+/// The NT-handle D3D11 texture opened by the host's D3D12 device, as
+/// grafting's D3D12 import opens one. Its writer has finished (the copier's
+/// flush-and-wait, or the GL target's `glFinish`), and a shared texture
+/// crosses APIs in the COMMON state, from which wgpu moves it to
+/// shader-readable at its first use. Each frame is opened again.
+fn import_d3d12(
+    frame: Dx12SharedTexture,
+    ctx: &HostWgpuContext,
+) -> Result<ImportedTexture, ImportError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+
+    let frame_size = frame.size();
+    let format = frame.format();
+    let generation = frame.generation();
+    let handle = frame.into_owned_handle()?;
+    let size = wgpu::Extent3d {
+        width: frame_size.width,
+        height: frame_size.height,
+        depth_or_array_layers: 1,
+    };
+    // SAFETY: `handle` is a live NT handle to a shared texture; the opened
+    // resource holds its own reference, so the handle closes after.
+    let resource = unsafe {
+        let hal_device = ctx.device.as_hal::<wgpu::wgc::api::Dx12>().ok_or(
+            ImportError::BackendMismatch {
+                frame: NativeFrameKind::Dx12SharedTexture,
+                wgpu: ctx.backend,
+            },
+        )?;
+        let mut resource: Option<ID3D12Resource> = None;
+        hal_device
+            .raw_device()
+            .OpenSharedHandle(
+                windows::Win32::Foundation::HANDLE(handle.as_raw_handle()),
+                &mut resource,
+            )
+            .map_err(|err| ImportError::D3d12OpenShared(err.to_string()))?;
+        resource.ok_or_else(|| ImportError::D3d12OpenShared("no resource".into()))?
+    };
+    drop(handle);
+    // SAFETY: the resource is a 2D, single-mip, single-sample texture of
+    // `format` and `size`, as the producer made it.
+    let hal_texture = unsafe {
+        wgpu_hal::dx12::Device::texture_from_raw(
+            resource,
+            format,
+            wgpu::TextureDimension::D2,
+            size,
+            1,
+            1,
+        )
+    };
+    // SAFETY: as above; COMMON is wgpu's `UNINITIALIZED` state on D3D12.
+    let texture = unsafe {
+        ctx.device.create_texture_from_hal::<wgpu::wgc::api::Dx12>(
+            hal_texture,
+            &wgpu::TextureDescriptor {
+                label: Some("weld-cef-d3d12-import"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            },
+            wgpu::TextureUses::UNINITIALIZED,
+        )
+    };
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    Ok(ImportedTexture {
+        texture,
+        view,
+        size,
+        format,
+        generation,
+    })
 }

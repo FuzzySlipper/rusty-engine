@@ -821,6 +821,7 @@ fn a_capture_draws_through_the_runtime_hook_and_is_never_a_viewer() {
         seen.lock().unwrap().push(request.clone());
         Ok(product_host::ProductHostCapture {
             sequence: 3,
+            adapter: "Vulkan on llvmpipe (LLVM 20.1.8, 256 bits) (software)".to_owned(),
             frame: product_host::ProductHostFrame {
                 width: 2,
                 height: 1,
@@ -854,6 +855,9 @@ fn a_capture_draws_through_the_runtime_hook_and_is_never_a_viewer() {
     );
     assert!(captured.starts_with("HTTP/1.1 200 OK\r\n"), "{captured}");
     assert!(captured.contains("Content-Type: application/x-rusty-frame\r\n"));
+    assert!(captured.contains(
+        "X-Rusty-Frame-Adapter: Vulkan on llvmpipe (LLVM 20.1.8, 256 bits) (software)\r\n"
+    ));
     assert!(captured.contains("X-Rusty-Frame-Cameras: [{\"id\":\"main\",\"observer\":false}]\r\n"));
     let body = captured.split_once("\r\n\r\n").unwrap().1.as_bytes();
     assert_eq!(&body[..4], b"RSF1");

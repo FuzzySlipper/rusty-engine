@@ -180,7 +180,9 @@ impl Desktop {
             scene,
         )?;
         println!(
-            "RUSTY_DESKTOP {{\"ui\":{:?},\"framesPresented\":{},\"framesSkipped\":{},\"seconds\":{:.1},\"uiImports\":{},\"uiImportErrors\":{}}}",
+            "RUSTY_DESKTOP {{\"adapter\":{:?},\"backendFallback\":{:?},\"ui\":{:?},\"framesPresented\":{},\"framesSkipped\":{},\"seconds\":{:.1},\"uiImports\":{},\"uiImportErrors\":{}}}",
+            report.adapter,
+            report.backend_fallback.as_deref().unwrap_or(""),
             report.ui_engine.as_deref().unwrap_or(""),
             report.frames_presented,
             report.frames_skipped,

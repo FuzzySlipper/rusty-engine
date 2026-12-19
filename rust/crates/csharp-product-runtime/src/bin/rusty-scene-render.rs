@@ -771,7 +771,7 @@ fn run() -> Result<(), String> {
         "snapshot": snapshot_path.display().to_string(),
         "product": snapshot.metadata.product,
         "writtenOnAdapter": snapshot.metadata.adapter,
-        "adapter": format!("{} ({})", adapter.name, adapter.backend),
+        "adapter": adapter.line(),
         "softwareAdapter": software_adapter,
         "state": snapshot.metadata.state,
         "resources": snapshot.resource_count(),

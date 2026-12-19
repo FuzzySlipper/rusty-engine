@@ -236,7 +236,7 @@ impl FrameStreamer {
         let total_bytes: usize = costs.iter().skip(1).map(|cost| cost.bytes).sum();
         let adapter = self.driver.gpu().adapter_summary();
         StreamStats {
-            adapter: format!("{} ({})", adapter.name, adapter.backend),
+            adapter: adapter.line(),
             frames: costs.len(),
             frames_per_second: if span > 0.0 {
                 (costs.len() - 1) as f64 / span

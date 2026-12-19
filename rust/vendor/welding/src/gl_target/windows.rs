@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Windows: ANGLE's GLES over D3D11 on the adapter of the host's Vulkan
-//! device (by LUID), drawing into D3D11 textures with NT shared handles
+//! Windows: ANGLE's GLES over D3D11 on the adapter of the host's Vulkan or
+//! D3D12 device (by LUID; WARP where the host draws on it), drawing into D3D11 textures with NT shared handles
 //! bound as GL textures (`EGL_ANGLE_image_d3d11_texture`). ANGLE's
 //! `libEGL.dll` and `libGLESv2.dll` load from beside the executable.
 
@@ -80,7 +80,7 @@ impl Target {
         _adapter: &wgpu::AdapterInfo,
         size: PhysicalSize<u32>,
     ) -> Result<Self, GlTargetError> {
-        let luid = crate::native_frame::d3d11::vulkan_device_luid(host)
+        let luid = crate::native_frame::d3d11::device_luid(host)
             .map_err(|e| GlTargetError::new(e.to_string()))?;
         // SAFETY: loading ANGLE's libEGL runs no code beyond its initialisers.
         let egl = unsafe {
@@ -458,7 +458,7 @@ fn open_context(
     if adapter.AdapterLuid.LowPart != luid.LowPart || adapter.AdapterLuid.HighPart != luid.HighPart
     {
         return Err(GlTargetError::new(format!(
-            "ANGLE draws on {}, not the window's Vulkan GPU",
+            "ANGLE draws on {}, not the window's GPU",
             String::from_utf16_lossy(&adapter.Description).trim_end_matches('\0')
         )));
     }

@@ -65,7 +65,7 @@ pub fn assemble(inputs: &Inputs, release: &Path, compress: bool) -> Result<PathB
     }
 
     // The host, and the libraries it loads from beside itself on Windows
-    // (nethost, ANGLE) and with DLSS (NGX's library).
+    // (nethost, ANGLE, DXC for DX12) and with DLSS (NGX's library).
     let pack_bin = inputs.pack.join("bin");
     let bin = release.join("bin");
     fs::create_dir_all(&bin).map_err(|error| io(&bin, error))?;

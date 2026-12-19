@@ -269,6 +269,9 @@ pub struct ProductHostCaptureRequest {
 pub struct ProductHostCapture {
     pub sequence: u64,
     pub frame: ProductHostFrame,
+    /// The backend and the adapter that drew it, as `engine.renderer`'s
+    /// `adapter` names them.
+    pub adapter: String,
     pub cameras: serde_json::Value,
     /// The inspection view drawn, its camera and the presentation time, for
     /// a capture of one.

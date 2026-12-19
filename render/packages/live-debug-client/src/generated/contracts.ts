@@ -394,7 +394,16 @@ refused: Record<string, string>, };
 /**
  * The runtime renderer's adapter and what its recent frames cost.
  */
-export type ProductHostRendererStatistics = { adapter: string, output: ProductHostRenderOutput, 
+export type ProductHostRendererStatistics = { 
+/**
+ * The backend and the adapter drawing: `Vulkan on NVIDIA GeForce RTX
+ * 3080`, or `DX12 on Microsoft Basic Render Driver (software)`.
+ */
+adapter: string, 
+/**
+ * Why Windows draws with DX12 instead of Vulkan, when it does.
+ */
+backendFallback?: string, output: ProductHostRenderOutput, 
 /**
  * The recent streamed frames; the desktop window streams nothing.
  */

@@ -245,6 +245,11 @@ if ((DESKTOP)); then
     for file in libcef.dll chrome_elf.dll d3dcompiler_47.dll dxcompiler.dll dxil.dll; do
       install -m 755 "$CEF_DIST/$file" "$STAGE/lib/cef/$file"
     done
+    # The world renderer's DX12 fallback compiles its shaders with DXC too,
+    # loaded from beside the host (render-wgpu `gpu.rs`); a release copies it
+    # with the host's other DLLs.
+    install -m 755 "$CEF_DIST/dxcompiler.dll" "$STAGE/bin/dxcompiler.dll"
+    install -D -m 644 rust/crates/render-wgpu/third-party/dxc/LICENSE.TXT "$STAGE/share/third-party/dxc/LICENSE.TXT"
   else
     timed cef-strip strip -o "$STAGE/lib/cef/libcef.so" "$CEF_DIST/libcef.so"
   fi

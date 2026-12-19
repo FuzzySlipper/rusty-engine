@@ -774,10 +774,10 @@ fn write_scene_snapshot(
             version: env!("CARGO_PKG_VERSION").to_owned(),
             abi_fingerprint: product_host_runtime_identity().fingerprint_hex(),
         },
-        adapter: outputs.frame_output.as_ref().map(|frames| {
-            let adapter = frames.driver().gpu().adapter_summary();
-            format!("{} ({})", adapter.name, adapter.backend)
-        }),
+        adapter: outputs
+            .frame_output
+            .as_ref()
+            .map(|frames| frames.driver().gpu().adapter_summary().line()),
         written_at_unix_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64),

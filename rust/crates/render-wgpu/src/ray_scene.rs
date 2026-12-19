@@ -386,7 +386,11 @@ const COUNTERS: usize = 3;
 /// llvmpipe advertises ray queries too; the ray-traced settings refuse it,
 /// so its device is made as before.
 pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDescriptor<'_>) {
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    // The scene builds on Vulkan alone ([`refusal`]): elsewhere the device
+    // would pay for ray queries it never uses.
+    let info = adapter.get_info();
+    if info.device_type == wgpu::DeviceType::Cpu
+        || info.backend != wgpu::Backend::Vulkan
         || !adapter.features().contains(FEATURES)
     {
         return;

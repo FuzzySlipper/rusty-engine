@@ -61,6 +61,9 @@ Three captures are available, and they show different things:
   - **The answer.** An `RSF1` frame with a lossless PNG (format `3`, the
     default) or raw RGBA (`2`), with the simulation step and the held and
     video flags. Its sequence counts captures, apart from the stream's.
+  - **Adapter.** `X-Rusty-Frame-Adapter` names the backend and adapter
+    that drew it, as `engine.renderer`'s `adapter` does (`Vulkan on NVIDIA
+    GeForce RTX 3080`, `DX12 on Microsoft Basic Render Driver (software)`).
   - **Cameras.** `X-Rusty-Frame-Cameras` holds the drawn cameras, as
     `engine.renderer.presentation` reports them.
   - **Overlays.** A capture leaves out what inspection shows

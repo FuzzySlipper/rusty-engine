@@ -168,7 +168,10 @@ pub fn run_web_subprocess(cef_dir: &std::path::Path) -> Result<Option<i32>, Stri
 /// What the shell observed, for evidence and diagnostics.
 #[derive(Debug, Clone, Default)]
 pub struct DesktopShellReport {
+    /// The backend and the adapter that drew ([`render_wgpu::AdapterSummary::line`]).
     pub adapter: String,
+    /// Why Windows drew with DX12 instead of Vulkan, when it did.
+    pub backend_fallback: Option<String>,
     /// The web engine that drew the UI page.
     pub ui_engine: Option<String>,
     pub frames_presented: u64,
@@ -422,7 +425,9 @@ impl Shell {
         let size = window.inner_size();
         let surface = WindowSurface::create(&self.gpu, window.clone(), size.width, size.height)
             .map_err(|error| error.to_string())?;
-        self.report.adapter = format!("{:?}", self.gpu.adapter_summary());
+        let adapter = self.gpu.adapter_summary();
+        self.report.adapter = adapter.line();
+        self.report.backend_fallback = adapter.fallback;
         #[cfg(feature = "ui-overlay")]
         let gamepad = self.config.ui_url.as_ref().and_then(|_| {
             let proxy = self.proxy.clone();

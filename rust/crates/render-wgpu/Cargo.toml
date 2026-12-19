@@ -16,7 +16,6 @@ render-host-contracts.workspace = true
 render-presentation.workspace = true
 render-video.workspace = true
 # Only this crate may depend on wgpu (scripts/dependency_boundary_check.py).
-# No DX12: Windows draws with Vulkan (docs/desktop-shell.md).
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "gles", "wgsl", "naga-ir"] }
 # The standard shader family, composed into the modules pipelines take.
 render-shaders.workspace = true
@@ -70,6 +69,9 @@ web-sys = { version = "0.3", features = ["console"] }
 wasm-bindgen-futures = "0.4"
 
 [target.'cfg(windows)'.dependencies]
+# Windows draws with Vulkan, and with DX12 where Vulkan makes no device
+# (docs/desktop-shell.md#platforms); other targets build no DX12.
+wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
 # Servo's GL on Windows is ANGLE over D3D11, built with Servo.
 servo = { version = "=0.7.0", features = ["webcrypto", "gamepad", "no-wgl"], optional = true }
 

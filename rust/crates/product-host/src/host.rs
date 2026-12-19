@@ -2440,6 +2440,7 @@ fn capture_response<R: ProductHostRuntime>(
                 crate::frames::encode_capture(&captured),
             );
             response.capture = Some(Box::new(CaptureHeaders {
+                adapter: captured.adapter,
                 cameras: captured.cameras.to_string(),
                 overlays: captured.overlays.map(|overlays| overlays.to_string()),
                 view: captured.view.map(|view| view.to_string()),
@@ -4219,6 +4220,8 @@ struct HttpResponse {
 
 /// What a tool capture's response headers say, as JSON.
 struct CaptureHeaders {
+    /// The backend and the adapter that drew it.
+    adapter: String,
     /// The drawn cameras.
     cameras: String,
     /// The drawn overlay sets and revisions.
@@ -4369,6 +4372,7 @@ fn write_response(stream: &mut TcpStream, response: HttpResponse) -> io::Result<
         write!(stream, "X-Rusty-Output-Through: {output_through}\r\n")?;
     }
     if let Some(capture) = &response.capture {
+        write!(stream, "X-Rusty-Frame-Adapter: {}\r\n", capture.adapter)?;
         write!(stream, "X-Rusty-Frame-Cameras: {}\r\n", capture.cameras)?;
         if let Some(overlays) = &capture.overlays {
             write!(stream, "X-Rusty-Frame-Overlays: {overlays}\r\n")?;

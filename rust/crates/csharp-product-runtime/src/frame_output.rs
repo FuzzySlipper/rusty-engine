@@ -398,6 +398,7 @@ impl FrameOutput {
                 .unwrap_or_default();
             Ok(product_host::ProductHostCapture {
                 sequence: captured.sequence,
+                adapter: driver.gpu().adapter_summary().line(),
                 frame: product_host::ProductHostFrame {
                     width: captured.width,
                     height: captured.height,
@@ -780,11 +781,12 @@ impl FrameOutput {
     /// The renderer's adapter and what its recent frames cost, for
     /// `engine.renderer.*` and `Diagnostics.ReadRenderer`.
     pub(crate) fn statistics(&self) -> ProductHostRendererStatistics {
+        let adapter = self.driver.gpu().adapter_summary();
         let Some((streamer, route)) = &self.stream else {
             let (skipped_ops, last_skip) = self.driver.skipped_ops();
-            let adapter = self.driver.gpu().adapter_summary();
             return ProductHostRendererStatistics {
-                adapter: format!("{} ({})", adapter.name, adapter.backend),
+                adapter: adapter.line(),
+                backend_fallback: adapter.fallback,
                 output: RenderOutput::Window,
                 stream: None,
                 window: self.window.as_deref().map(WindowTiming::statistics),
@@ -801,7 +803,7 @@ impl FrameOutput {
             };
         };
         let StreamStats {
-            adapter,
+            adapter: _,
             frames,
             frames_per_second,
             render_ms,
@@ -814,7 +816,8 @@ impl FrameOutput {
             last_skip,
         } = streamer.stats();
         ProductHostRendererStatistics {
-            adapter,
+            adapter: adapter.line(),
+            backend_fallback: adapter.fallback,
             output: RenderOutput::Stream,
             stream: Some(ProductHostStreamStatistics {
                 viewer_size: route.wanted_size(),
