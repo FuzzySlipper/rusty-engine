@@ -285,7 +285,7 @@ names the features the module uses instead, so the workload's own
 | `product.rpak` | the staged Product (its manifest, UI and content) in one container, as a release's `product.rpak`; the game worker puts it in the module's file system before the product is named |
 | `product-ui/` | the staged Product's `ui` folder, which the page mounts |
 | `product-content/` | the content subtrees the product opened to its UI (`RustyEngineProductUiContent`, `content.ui` in its manifest), at the paths a desktop host serves them; their files are also in `product.rpak`, so the page carries them twice |
-| `product-bootstrap.json` | the staged manifest as the page reads it, `liveDebug` with `--live-debug`, and what the page was built from: `engine.pair` and `product.commit` (`-dirty` with uncommitted changes), which the page logs when it starts |
+| `product-bootstrap.json` | the staged manifest as the page reads it, `liveDebug` with `--live-debug`, and what the page was built from: `engine.pair` and `product.commit` (`-dirty` with uncommitted changes), which the page logs when it starts; a product's tool may add the page's [`containers`](#content-containers) after the build |
 
 The web pack (`rusty-engine-web-pack-<version>.tar.xz`, one for every
 platform) is published beside the pair, and `rusty` fetches it on the first
@@ -343,15 +343,27 @@ game. There is no live-debug panel.
 
 ### Content containers
 
-A playtest page (one whose bootstrap says `"liveDebug": true`, as for
-[debug commands](#debug-commands)) can give its product content containers
-(`.rpak`) made after the page was built, and the product opens them as on desktop
+A page can give its product content containers (`.rpak`) made after the
+page was built, and the product opens them as on desktop
 ([installed beside the product](../docs/csharp-product-project.md#content-containers-installed-beside-the-product)):
 its relative container paths resolve in `/installed` of the module's file
 system, which `Host.ReadInstalledContentText()` answers.
 
+- **Listed by the site.** Any page installs the containers its bootstrap
+  lists before the product is created: `"containers": ["modules/campaign.rpak", …]`
+  in `product-bootstrap.json`, URLs resolved against the page. `rusty build
+  --web` writes no list, and a rebuild rewrites the bootstrap without one:
+  a product's own tool adds it after the build, beside the containers it
+  copies into the folder, so a static export ships them without a rebuild.
+  This turns on nothing else: a page built without `--live-debug` still has
+  no debug commands, `rustyContent` or `?container=`.
+
+A playtest page (one whose bootstrap says `"liveDebug": true`, as for
+[debug commands](#debug-commands)) can also be handed them:
+
 - **At the start.** A page opened as `index.html?container=<url>` (any
-  number of them) installs each before the product is created.
+  number of them) installs each before the product is created, after those
+  its bootstrap lists.
 - **Later.** `rustyContent.install(url)`, for the page's own script or a
   same-origin page around it, resolves with `{ name, byteLength }` once the
   container is in place. A newer container at the same URL replaces the one
@@ -361,10 +373,12 @@ system, which `Host.ReadInstalledContentText()` answers.
 
 The game worker fetches the URL from the page's site, writes the bytes
 beside their place and renames them into it whole, under the URL's file
-name, between two of the page's calls: the product never sees half a file,
-and the download does not hold the page's other calls. A container that
-cannot be fetched installs nothing; the promise rejects with the reason, and
-a page opened with one says so in place of the game. A URL on another site
+name: the product never sees half a file. The listed containers download
+while the modules load; one handed over later goes in between two of the
+page's calls, and its download does not hold them. A container that cannot
+be fetched installs nothing: a page that lists one or is opened with one
+says why in place of the game, and `rustyContent.install` rejects with the
+reason. A URL on another site
 (another origin) is refused the same way, and so is a URL on the page's
 site that redirects to another (the fetch is `same-origin`), so a link
 cannot hand the product content from elsewhere.
@@ -391,7 +405,7 @@ const { succeeded, message } = await frame.contentWindow.rustyDebug.execute('tal
 A page built without it has no `rustyDebug` or `rustyContent` and ignores
 `?container=`, and its game worker, which reads the same bootstrap, refuses
 a debug command or a container sent to it: nothing outside the game worker
-can reach the product. The module exports `rusty_web_debug` for this
+can reach the product, which has only the containers the site lists. The module exports `rusty_web_debug` for this
 (`_rusty_web_debug` among its project's Emscripten exports, as the project
 `rusty build --web` builds and the fixture's list it).
 

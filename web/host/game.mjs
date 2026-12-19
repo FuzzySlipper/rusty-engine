@@ -24,22 +24,28 @@ const INSTALLED = '/installed';
 const PRODUCT = '/product.rpak';
 
 // Whether the page was built with live debug (`liveDebug` in its
-// bootstrap): only a playtest page runs debug commands and installs
-// containers. The worker reads the page's bootstrap itself, so no message
-// turns them on.
+// bootstrap): only a playtest page runs debug commands and installs the
+// containers it is sent. The worker reads the page's bootstrap itself, so
+// no message turns them on.
 let liveDebug = false;
 
 // Both modules load, and the product module names its product, while the
 // page mounts the product's UI. A rebuilt page's Product is taken: the
-// browser asks the site again rather than its cache.
+// browser asks the site again rather than its cache. The containers the
+// page's bootstrap lists (`containers`, which a product's tool may write
+// after the build) download beside them and are installed before the
+// product is named, on any page.
 const loading = (async () => {
-    const [runtime, product, bootstrap] = await Promise.all([
+    const reading = fetch(new URL('product-bootstrap.json', self.location.href)).then((response) => response.json());
+    const [runtime, product, bootstrap, listed] = await Promise.all([
         dotnet.create(),
         fetch(new URL('product.rpak', self.location.href), { cache: 'no-cache' }),
-        fetch(new URL('product-bootstrap.json', self.location.href)).then((response) => response.json()),
+        reading,
+        reading.then(({ containers = [] }) => Promise.all(containers.map(fetchContainer))),
     ]);
     if (!product.ok) throw new Error(`the page's product.rpak could not be fetched: ${product.status} ${product.statusText}`);
     liveDebug = bootstrap.liveDebug === true;
+    for (const { name, bytes } of listed) install(runtime.Module.FS, INSTALLED, name, bytes);
     runtime.Module.FS.writeFile(PRODUCT, new Uint8Array(await product.arrayBuffer()), { canOwn: true });
     await runtime.runMain(runtime.getConfig().mainAssemblyName, [PRODUCT]);
     const module = await import('./renderer/rusty_web_renderer.js');
@@ -117,20 +123,24 @@ async function startRenderer(canvas) {
     return renderer;
 }
 
-// Fetches a container from the page's site and installs it whole under its
-// file name: before the product starts (a page names its containers when it
-// opens) or while it runs (a newer version, which the product opens when it
-// next opens that name).
-async function installContainer(url) {
-    const loaded = await loading;
-    if (!liveDebug) throw new Error(NOT_PLAYTEST);
+// Fetches a container from the page's site, to be installed whole under
+// its file name.
+async function fetchContainer(url) {
     const location = containerLocation(url, self.location.href);
     // A newer container at the same URL is taken: the browser asks the site.
     // A redirect off the page's site fails the fetch, as that URL would.
     const response = await fetch(location, { cache: 'no-cache', mode: 'same-origin' });
     if (!response.ok) throw new Error(`the container ${location} could not be fetched: ${response.status} ${response.statusText}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const name = decodeURIComponent(location.pathname.split('/').pop());
+    return { name: decodeURIComponent(location.pathname.split('/').pop()), bytes: new Uint8Array(await response.arrayBuffer()) };
+}
+
+// Installs a container a playtest page names: before the product starts
+// (`?container=`) or while it runs (a newer version, which the product
+// opens when it next opens that name).
+async function installContainer(url) {
+    const loaded = await loading;
+    if (!liveDebug) throw new Error(NOT_PLAYTEST);
+    const { name, bytes } = await fetchContainer(url);
     install(loaded.files, INSTALLED, name, bytes);
     return { name, byteLength: bytes.length };
 }
@@ -171,7 +181,7 @@ async function videoOptions(change) {
 
 // Why a driver call answered 0. What it published all the same reaches the
 // page with the next frame.
-const NOT_PLAYTEST = 'this page was built without live debug: it runs no debug commands and installs no containers';
+const NOT_PLAYTEST = 'this page was built without live debug: it runs no debug commands and installs no containers it is sent';
 
 function refusal() {
     return new Error((loop ?? host).take().error ?? 'the driver refused the call');
