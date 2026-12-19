@@ -544,10 +544,16 @@ pub(crate) struct ShadowLayer {
     pub sprite_signature: Vec<u32>,
     /// Splat instances cast into the layer (`Renderer::prepare_splat_casters`),
     /// drawn over its mesh casters as sprites are, and a signature of where
-    /// and how they stand: a change makes the layer stale.
+    /// and how they stand: a change makes the layer stale. 0 for none,
+    /// odd for some, `UNDRAWN_SPLATS` for a layer whose Gaussians did not
+    /// draw.
     pub splat_casters: bool,
     pub splat_signature: u64,
 }
+
+/// A splat signature no listing has (they are 0 or odd): the layer is drawn
+/// again whatever its splat casters are next.
+pub(crate) const UNDRAWN_SPLATS: u64 = 2;
 
 /// The static casters' depth a layer's tile in the static cache holds, by
 /// what it was rendered from. A layer whose static casters (by
