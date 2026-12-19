@@ -40,9 +40,8 @@ if [[ -n $only_run ]]; then
     runs=$(gh api "repos/$repo/actions/runs/$only_run" \
         --jq '[.id, .run_attempt, .conclusion, .display_title, .html_url] | @tsv')
 else
-    runs=$(gh run list -R "$repo" --workflow pair-macos.yml --branch main --status completed --limit "$runs_listed" \
-        --json databaseId,attempt,conclusion,displayTitle,url \
-        --jq '.[] | [.databaseId, .attempt, .conclusion, .displayTitle, .url] | @tsv')
+    runs=$(gh api "repos/$repo/actions/workflows/pair-macos.yml/runs?branch=main&status=completed&per_page=$runs_listed" \
+        --jq '.workflow_runs[] | [.id, .run_attempt, .conclusion, .display_title, .html_url] | @tsv')
 fi
 
 while IFS=$'\t' read -r id attempt conclusion title url; do
