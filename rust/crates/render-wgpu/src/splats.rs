@@ -4152,14 +4152,15 @@ fn fill_clear_from_tile(level: &mut DecodedImage, alpha: &[u8], tile: u32) {
                 .flat_map(|y| (left..(left + tile).min(level.width)).map(move |x| (x, y)))
                 .map(|(x, y)| (y * level.width + x) as usize)
                 .collect();
-            let weighed: u32 = texels.iter().map(|&at| u32::from(alpha[at])).sum();
+            // 64-bit sums: a 512-texel tile's weighted channel passes u32.
+            let weighed: u64 = texels.iter().map(|&at| u64::from(alpha[at])).sum();
             if weighed == 0 || texels.iter().all(|&at| alpha[at] > 0) {
                 continue;
             }
             let colour = [0, 1, 2].map(|channel| {
-                let sum: u32 = texels
+                let sum: u64 = texels
                     .iter()
-                    .map(|&at| u32::from(level.rgba[at * 4 + channel]) * u32::from(alpha[at]))
+                    .map(|&at| u64::from(level.rgba[at * 4 + channel]) * u64::from(alpha[at]))
                     .sum();
                 ((sum + weighed / 2) / weighed) as u8
             });
@@ -4612,6 +4613,26 @@ mod tests {
             assert_eq!(texel(last, 1, y), [220, 30, 30, 0]);
         }
         assert_eq!(texel(&levels[0], 7, 3)[..3], [220, 30, 30]);
+    }
+
+    /// A large tile's fill does not overflow (#11948 review): a 1024 × 1026
+    /// atlas of one 1024-texel tile stops at 512 × 513, and the tile, white
+    /// on its left half and clear on its right, stays white throughout.
+    #[test]
+    fn a_large_tiles_last_level_keeps_its_colour() {
+        let atlas = image(1024, 1026, |x, _| {
+            if x < 512 {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let (levels, _) = card_levels(&atlas, None, 1024);
+        assert_eq!(levels.len(), 1);
+        let last = &levels[0];
+        assert_eq!((last.width, last.height), (512, 513));
+        assert_eq!(texel(last, 0, 0), [255, 255, 255, 255]);
+        assert_eq!(texel(last, 511, 511), [255, 255, 255, 0]);
     }
 
     /// A card is cut to one texel past its tile's alpha on each side, in
