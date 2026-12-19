@@ -949,6 +949,9 @@ impl Renderer {
         }
         let mut stack = vec![(handle, node)];
         let mut removed = vec![handle];
+        // Deformed static mesh instances whose parts, drawing their own
+        // mesh, are held.
+        let mut kept_meshes = Vec::new();
         while let Some((handle, mut node)) = stack.pop() {
             // The frame may make the entity's node again, under a new
             // handle (an appearance that cannot change in place). A static
@@ -957,6 +960,7 @@ impl Renderer {
             if let Some(entity) = node.entity.filter(|_| !node.parts.is_empty()) {
                 let held = match node.kind {
                     NodeKind::StaticMesh { .. } => {
+                        kept_meshes.push(handle);
                         (std::mem::take(&mut node.parts), node.names.clone())
                     }
                     _ => (Vec::new(), Vec::new()),
@@ -985,10 +989,12 @@ impl Renderer {
         for handle in removed {
             self.holding.remove(&handle);
             self.remove_animated_instance(handle);
-            if let Some(mesh) = self.tables.payload_meshes.remove(&handle) {
-                if let Some(slot) = mesh.distance_field.and_then(|field| field.slot) {
-                    self.distance_fields.release(slot);
+            match kept_meshes.contains(&handle) {
+                // Its held parts draw it: released once none does.
+                true if self.tables.payload_meshes.contains_key(&handle) => {
+                    self.releasing.push(Release::Payload(handle))
                 }
+                _ => self.release(Release::Payload(handle)),
             }
             self.tables.lights.remove(&handle);
             self.tables.sprites.remove(&handle);
@@ -1005,8 +1011,8 @@ impl Renderer {
     /// parts drawing with it (`insert_node`), and then until no node keeps
     /// them (`release_unheld`).
     fn put_off_release(&mut self, release: Release) {
-        let name = match &release {
-            Release::StaticMesh(name) | Release::Material(name) => name,
+        let (Release::StaticMesh(name) | Release::Material(name)) = &release else {
+            return self.release(release);
         };
         let drawn = self.tables.names.get(name).is_some_and(|id| {
             self.tables
@@ -1027,16 +1033,38 @@ impl Renderer {
         if self.releasing.is_empty() {
             return;
         }
-        let held: BTreeSet<u32> = (self.holding.iter())
-            .filter_map(|handle| self.tables.nodes.get(handle))
-            .flat_map(|node| node.names.iter().copied())
-            .collect();
+        // The names the holding nodes draw with, and the deformed meshes
+        // of destroyed nodes their parts (or those still held for an
+        // entity) draw.
+        let mut held: BTreeSet<u32> = BTreeSet::new();
+        let mut meshes: BTreeSet<RenderHandle> = BTreeSet::new();
+        let meta = &self.tables.parts.meta;
+        let mut drawn = |parts: &[crate::tables::PartId]| {
+            for part in parts {
+                if let Some(Some(Part {
+                    mesh: MeshRef::Payload(owner),
+                    ..
+                })) = meta.get(*part as usize)
+                {
+                    meshes.insert(*owner);
+                }
+            }
+        };
+        for node in (self.holding.iter()).filter_map(|handle| self.tables.nodes.get(handle)) {
+            held.extend(node.names.iter().copied());
+            drawn(&node.parts);
+        }
+        for (parts, _) in self.replaced.values() {
+            drawn(parts);
+        }
         let names = &self.tables.names;
         let (waiting, now): (Vec<_>, Vec<_>) = std::mem::take(&mut self.releasing)
             .into_iter()
-            .partition(|release| {
-                let (Release::StaticMesh(name) | Release::Material(name)) = release;
-                names.get(name).is_some_and(|id| held.contains(&id))
+            .partition(|release| match release {
+                Release::StaticMesh(name) | Release::Material(name) => {
+                    names.get(name).is_some_and(|id| held.contains(&id))
+                }
+                Release::Payload(owner) => meshes.contains(owner),
             });
         self.releasing = waiting;
         for release in now {
@@ -1046,6 +1074,15 @@ impl Renderer {
 
     fn release(&mut self, release: Release) {
         match release {
+            // Not if a node was made again under its handle meanwhile.
+            Release::Payload(owner) if !self.tables.nodes.contains_key(&owner) => {
+                if let Some(mesh) = self.tables.payload_meshes.remove(&owner) {
+                    if let Some(slot) = mesh.distance_field.and_then(|field| field.slot) {
+                        self.distance_fields.release(slot);
+                    }
+                }
+            }
+            Release::Payload(_) => {}
             Release::Material(id) => {
                 // What drew it draws the lit fallback.
                 let mut released = self.forget_impostors(&id);
@@ -3200,11 +3237,13 @@ fn material_waits_on(
 }
 
 /// A release of a mesh or material put off while kept parts draw with it
-/// (`Renderer::put_off_release`).
+/// (`Renderer::put_off_release`), or of a destroyed deformed static mesh
+/// instance's own mesh (`Renderer::destroy_node`).
 #[derive(Debug, PartialEq)]
 pub(crate) enum Release {
     StaticMesh(String),
     Material(String),
+    Payload(RenderHandle),
 }
 
 /// What a material bind group's uniform carries.
