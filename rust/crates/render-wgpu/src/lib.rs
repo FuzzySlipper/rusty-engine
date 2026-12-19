@@ -780,8 +780,10 @@ pub struct Renderer {
     #[cfg(test)]
     materials_realized: std::cell::Cell<u32>,
     /// The entities whose drawing nodes the frame being applied has
-    /// destroyed (`NodeRow::succeeds_drawn`).
-    replaced: std::collections::HashSet<u64>,
+    /// destroyed (`NodeRow::succeeds_drawn`), with a static mesh instance's
+    /// parts and its `names`, which the entity's next node draws while its
+    /// own wait; the call's end removes those no node took.
+    replaced: HashMap<u64, (Vec<tables::PartId>, Vec<u32>)>,
     /// Material features whose product shader did not compose, and why:
     /// those materials draw with the standard shade stage.
     failed_variants: HashMap<shaders::Features, String>,
@@ -1045,7 +1047,7 @@ impl Renderer {
             kept_waits: None,
             #[cfg(test)]
             materials_realized: Default::default(),
-            replaced: std::collections::HashSet::new(),
+            replaced: HashMap::new(),
             failed_variants: HashMap::new(),
             animation_time: 0.0,
             presentation_time: 0.0,

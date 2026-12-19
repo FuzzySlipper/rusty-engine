@@ -667,7 +667,9 @@ pub(crate) struct NodeRow {
     pub entity: Option<u64>,
     /// Made by the frame that destroyed a node drawing for the same
     /// entity: it stands in for that node, and waits for the standard
-    /// shader no more than one that draws does (`rebuild_parts`).
+    /// shader no more than one that draws does (`rebuild_parts`). A static
+    /// mesh instance in place of one keeps that node's parts while its own
+    /// wait (`Renderer::insert_node`).
     pub succeeds_drawn: bool,
     pub kind: NodeKind,
     pub parts: Vec<PartId>,

@@ -1246,6 +1246,132 @@ fn a_part_waiting_for_its_variant_draws_with_the_definition_it_drew_with() {
     }
 }
 
+/// The box's entity given a new node drawing a product shader material
+/// whose variant is not made yet: its appearance replaced by another mesh
+/// (`ReplaceStaticMesh`), or its material bindings changed
+/// (`UpdateStaticMeshMaterials`), which the projection makes as a node in
+/// place of the one destroyed. The old box draws in every frame until the
+/// new one does; `released`: the old mesh released with it, which the
+/// old box cannot draw without.
+#[test]
+fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
+    const ENTITY: u64 = 77;
+    for (replaced, released) in [(true, false), (false, false), (true, true)] {
+        let mut harness = Harness::new(RendererOptions {
+            default_world_lights: true,
+            shadows: true,
+            ..RendererOptions::default()
+        });
+        let view = camera(VIEW.0, VIEW.1, VIEW.2);
+        let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
+        let red = |[r, g, _, _]: [u8; 4]| u32::from(r) > 2 * u32::from(g.max(10));
+        scene(
+            &mut harness,
+            material("material/right", [0.8, 0.8, 0.8, 1.0], None),
+        );
+        let placed = transform([1.2, 0.0, -3.0], 0.0, [1.0; 3]);
+        let instance_of = |handle: u64, asset: &str, overrides: Vec<MeshMaterialSlot>| {
+            RenderDiff::CreateStaticMeshInstance {
+                handle: RenderHandle::new(handle),
+                parent: None,
+                instance: StaticMeshInstanceDescriptor {
+                    asset: asset.to_owned(),
+                    transform: placed,
+                    visible: true,
+                    material_overrides: overrides,
+                    metadata: RenderMetadata {
+                        source_entity: Some(ENTITY),
+                        ..RenderMetadata::default()
+                    },
+                    layer: RenderLayer::Scene,
+                    shadow_casting: Default::default(),
+                },
+            }
+        };
+        // The box drawn for the entity.
+        harness.apply(vec![
+            RenderDiff::Destroy {
+                handle: RenderHandle::new(3),
+            },
+            instance_of(30, "mesh/right", Vec::new()),
+        ]);
+        let whole = pixel(&harness.render(&view).1, right.0, right.1);
+        assert!(!red(whole) && whole[0] > 40, "a lit grey box: {whole:?}");
+
+        harness.settle = false;
+        let mut red_material = shaded_by("material/red", "shader/dissolve");
+        red_material.color = [0.8, 0.1, 0.1, 1.0];
+        let mut ops = vec![
+            RenderDiff::DefineShader {
+                shader: ShaderDescriptor {
+                    id: "shader/dissolve".to_owned(),
+                    path: "shaders/dissolve.wgsl".to_owned(),
+                    source: DISSOLVE.to_owned(),
+                    keywords: Vec::new(),
+                },
+            },
+            RenderDiff::DefineMaterial {
+                material: red_material,
+            },
+        ];
+        if replaced {
+            ops.push(static_mesh(
+                "mesh/red",
+                box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |_| 0),
+                "material/red",
+            ));
+        }
+        ops.push(RenderDiff::Destroy {
+            handle: RenderHandle::new(30),
+        });
+        ops.push(match replaced {
+            true => instance_of(31, "mesh/red", Vec::new()),
+            false => instance_of(
+                31,
+                "mesh/right",
+                vec![MeshMaterialSlot {
+                    slot: 0,
+                    material: "material/red".to_owned(),
+                }],
+            ),
+        });
+        if released {
+            ops.push(RenderDiff::ReleaseStaticMesh {
+                asset: "mesh/right".to_owned(),
+            });
+        }
+        harness.apply(ops);
+        assert!(harness.renderer.preparation_readout().pending > 0);
+        let started = std::time::Instant::now();
+        let mut settled = 0;
+        while settled < 3 {
+            if harness.renderer.preparation_readout().pending == 0 {
+                settled += 1;
+            }
+            let (stats, frame) = harness.render(&view);
+            assert_eq!(stats.pipelines_created, 0);
+            let at = pixel(&frame, right.0, right.1);
+            assert!(
+                released || at == whole || red(at),
+                "replaced {replaced}: the old box or the red one: {at:?}"
+            );
+            if settled == 3 {
+                assert!(red(at), "replaced {replaced}: red once in: {at:?}");
+            }
+            assert!(started.elapsed().as_secs() < 30, "the variants are made");
+            assert!(harness.renderer.take_prepared().is_empty());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The entity's node destroyed with none in its place: nothing of it
+        // draws.
+        harness.apply(vec![RenderDiff::Destroy {
+            handle: RenderHandle::new(31),
+        }]);
+        let at = pixel(&harness.render(&view).1, right.0, right.1);
+        assert!(at != whole && !red(at), "no box: {at:?}");
+    }
+}
+
 /// As above, with what the box's new parts wait for a texture its other
 /// slot samples, being replaced: the box keeps its parts, and with them
 /// the definition they drew with, until the texture is in.

@@ -100,6 +100,12 @@ impl Renderer {
                 });
             }
         }
+        // Parts held for an entity whose node the call did not make again.
+        for (_, (parts, _)) in self.replaced.drain() {
+            for part in parts {
+                self.tables.parts.remove(part);
+            }
+        }
         // What a waiting material waits on may stop being prepared in the
         // call: defined at once in place of a deferred one, released, or
         // its shader redefined.
@@ -866,6 +872,7 @@ impl Renderer {
             shadow_casting,
             entity,
         } = placement;
+        let mesh_instance = matches!(kind, NodeKind::StaticMesh { .. });
         if self.tables.nodes.contains_key(&handle) {
             self.destroy_node(handle);
         }
@@ -913,7 +920,7 @@ impl Renderer {
                 world_layer,
                 shadow_casting,
                 entity,
-                succeeds_drawn: entity.is_some_and(|entity| self.replaced.contains(&entity)),
+                succeeds_drawn: entity.is_some_and(|entity| self.replaced.contains_key(&entity)),
                 kind,
                 parts: Vec::new(),
                 names: Vec::new(),
@@ -921,7 +928,23 @@ impl Renderer {
             },
         );
         self.tables.dirty_nodes.insert(handle);
-        self.rebuild_parts(handle);
+        // In place of a static mesh instance drawing for the same entity, it
+        // keeps that node's parts while its own wait, as one whose material
+        // changed in place does (`rebuild_node`).
+        let held = entity
+            .filter(|_| mesh_instance)
+            .and_then(|entity| self.replaced.get_mut(&entity))
+            .map(std::mem::take);
+        match held {
+            Some((parts, names)) if !parts.is_empty() => {
+                if let Some(node) = self.tables.nodes.get_mut(&handle) {
+                    node.parts = parts;
+                    node.names = names;
+                }
+                self.rebuild_parts_keeping(handle);
+            }
+            _ => self.rebuild_parts(handle),
+        }
     }
 
     /// Destroy a node and its whole subtree, as `PresentationWorld` does.
@@ -937,11 +960,23 @@ impl Renderer {
         }
         let mut stack = vec![(handle, node)];
         let mut removed = vec![handle];
-        while let Some((handle, node)) = stack.pop() {
+        while let Some((handle, mut node)) = stack.pop() {
             // The frame may make the entity's node again, under a new
-            // handle (an appearance that cannot change in place).
+            // handle (an appearance that cannot change in place). A static
+            // mesh instance's parts are held for that node, which draws
+            // them while its own wait (`insert_node`).
             if let Some(entity) = node.entity.filter(|_| !node.parts.is_empty()) {
-                self.replaced.insert(entity);
+                let held = match node.kind {
+                    NodeKind::StaticMesh { .. } => {
+                        (std::mem::take(&mut node.parts), node.names.clone())
+                    }
+                    _ => (Vec::new(), Vec::new()),
+                };
+                if let Some((parts, _)) = self.replaced.insert(entity, held) {
+                    for part in parts {
+                        self.tables.parts.remove(part);
+                    }
+                }
             }
             for part in node.parts {
                 self.tables.parts.remove(part);
@@ -1666,20 +1701,28 @@ impl Renderer {
                 }
             }
         }
-        // Kept while a material it drew with is defined: one released
-        // rebuilds it.
+        // Kept while the meshes and materials it drew with are defined: one
+        // released rebuilds it.
         let materials = &self.tables.materials;
+        let defined = |part: &Part| {
+            let mesh = match &part.mesh {
+                MeshRef::Static(asset) => self.tables.static_meshes.get(*asset).is_some(),
+                MeshRef::Payload(owner) => self.tables.payload_meshes.contains_key(owner),
+                MeshRef::Builtin(_) => true,
+                MeshRef::AnimatedRigid(..) | MeshRef::AnimatedSkinned(..) => false,
+            };
+            mesh && match part.material {
+                MaterialRef::Retained(id) => materials.get(id).is_some(),
+                _ => true,
+            }
+        };
         let held = (waits || waiting)
             && !kept.is_empty()
-            && kept.iter().all(
-                |&part| match self.tables.parts.meta[part as usize].as_ref() {
-                    Some(Part {
-                        material: MaterialRef::Retained(id),
-                        ..
-                    }) => materials.get(*id).is_some(),
-                    _ => true,
-                },
-            );
+            && kept.iter().all(|&part| {
+                self.tables.parts.meta[part as usize]
+                    .as_ref()
+                    .is_none_or(defined)
+            });
         if !held {
             for part in kept.drain(..) {
                 self.tables.parts.remove(part);

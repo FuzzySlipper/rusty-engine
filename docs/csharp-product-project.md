@@ -836,9 +836,10 @@ appearance changed under it needs a standard pipeline not made yet, that one
 is made in the call, as a long update where the driver's shader cache is
 cold. A product shader's variant is never compiled in a call: an object
 whose material is updated to one not compiled yet goes on drawing as it did
-until it is, then swaps. An appearance replaced by one with another material
-is a new object, and draws nothing until that material's shader is compiled,
-so make the material in an earlier call (#11883).
+until it is, then swaps, and so does a static mesh object whose appearance is
+replaced or whose material bindings are updated onto one: it draws its old
+appearance until the new one is in. An animated mesh's or a field's new
+appearance draws nothing until then, so make its material in an earlier call.
 
 Each product call that opens anything deferred, or brings the renderer
 something new to draw (a new object, or a mesh for one, whether Graphics,
