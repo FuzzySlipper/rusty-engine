@@ -118,8 +118,9 @@ pub struct SoundModule {
     /// ops told the module of them: what the runtime asks of the module's
     /// player ([`AcousticPlayer::acoustic_sources`]) is answered here, so
     /// that a sound is heard through the geometry in the call that starts
-    /// it. Once the module has read a sound's latest op, it is sounding only
-    /// as the module reports: a start that failed, a voice that ended.
+    /// it. Once the module has read the op that last started a sound, it is
+    /// sounding only as the module reports: a start that failed, a voice
+    /// that ended.
     sounds: BTreeMap<AcousticKey, Told>,
 }
 
@@ -132,7 +133,8 @@ struct Told {
     /// It has had no acoustics set since it last started.
     fresh: bool,
     paused: bool,
-    /// The list its latest op travels in.
+    /// The list carrying the latest op on which the module may play it on a
+    /// new track.
     told_in: u32,
 }
 
@@ -149,21 +151,50 @@ impl Told {
         }
     }
 
+    /// Whether the module has it sounding: once the module has read its
+    /// latest start, as the module last reported.
+    fn sounding(&self, key: &AcousticKey, link: &Link) -> bool {
+        match &link.sounding {
+            Some((read, keys)) if self.told_in <= *read => keys.contains(key),
+            _ => true,
+        }
+    }
+
     /// Follows a voice's op, as the module plays it.
-    fn follow(&mut self, op: &AudioProjectionOp) {
-        self.told_in = link().next();
+    fn follow(&mut self, key: &AcousticKey, op: &AudioProjectionOp) {
+        let link = link();
+        // Whether the op may start the voice on a new track in the module,
+        // which then sounds until the module's report says otherwise.
+        let mut started = false;
         match op {
             AudioProjectionOp::Update { patch, .. } => {
+                let ranged = patch
+                    .max_distance
+                    .is_some_and(|value| value != self.max_distance);
+                let heard = patch.acoustics.is_some_and(|value| value != self.acoustics);
+                let rebuilt = patch.emitter.is_some()
+                    || ranged
+                    || heard
+                    || patch.rolloff.is_some_and(|value| value != self.rolloff);
                 // A new emitter, range or kind of acoustics plays on a new
-                // track with none set.
-                if patch.emitter.is_some()
-                    || patch
-                        .max_distance
-                        .is_some_and(|value| value != self.max_distance)
-                    || patch.acoustics.is_some_and(|value| value != self.acoustics)
-                {
+                // track with none set; so does any new track for a paused
+                // voice, whose Resume plays it.
+                if patch.emitter.is_some() || ranged || heard || (rebuilt && self.paused) {
                     self.fresh = true;
                 }
+                // The module replays a playing voice that has a track. One it
+                // did not report for another reason, its acoustics, its kind
+                // of emitter or where its entity was, may have one.
+                let placed_alike = matches!(
+                    (&self.emitter, &patch.emitter),
+                    (_, None)
+                        | (
+                            AudioEmitter::World3d { .. },
+                            Some(AudioEmitter::World3d { .. })
+                        )
+                );
+                started = !self.paused
+                    && (heard || !placed_alike || (rebuilt && self.sounding(key, &link)));
                 if let Some(emitter) = &patch.emitter {
                     self.emitter = emitter.clone();
                 }
@@ -173,13 +204,20 @@ impl Told {
             }
             AudioProjectionOp::VoiceControl { control, .. } => match control {
                 AudioVoiceControl::Pause => self.paused = true,
-                AudioVoiceControl::Resume => self.paused = false,
+                AudioVoiceControl::Resume => {
+                    started = self.paused;
+                    self.paused = false;
+                }
                 AudioVoiceControl::Retrigger => {
+                    started = true;
                     self.paused = false;
                     self.fresh = true;
                 }
             },
             _ => {}
+        }
+        if started {
+            self.told_in = link.next();
         }
     }
 }
@@ -314,14 +352,16 @@ impl AudioPlayer for SoundModule {
                             self.attached.insert(*handle, entity);
                         }
                     }
-                    if let Some(told) = self.sounds.get_mut(&AcousticKey::Voice(*handle)) {
-                        told.follow(op);
+                    let key = AcousticKey::Voice(*handle);
+                    if let Some(told) = self.sounds.get_mut(&key) {
+                        told.follow(&key, op);
                     }
                     continue;
                 }
                 AudioProjectionOp::VoiceControl { handle, .. } => {
-                    if let Some(told) = self.sounds.get_mut(&AcousticKey::Voice(*handle)) {
-                        told.follow(op);
+                    let key = AcousticKey::Voice(*handle);
+                    if let Some(told) = self.sounds.get_mut(&key) {
+                        told.follow(&key, op);
                     }
                     continue;
                 }
@@ -478,17 +518,13 @@ impl AudioPlayer for SoundModule {
 impl AcousticPlayer for SoundModule {
     fn acoustic_sources(&self, entities: &impl AudioEntityPositions) -> Vec<AcousticSource> {
         let link = link();
-        let sounding = |key: &AcousticKey, told: &Told| match &link.sounding {
-            Some((read, keys)) if told.told_in <= *read => keys.contains(key),
-            _ => true,
-        };
         self.sounds
             .iter()
             .filter(|(key, told)| {
                 told.acoustics == AudioAcoustics::World
                     && !told.paused
                     && !matches!(told.emitter, AudioEmitter::Global2d)
-                    && sounding(key, told)
+                    && told.sounding(key, &link)
             })
             .filter_map(|(key, told)| {
                 let position = match &told.emitter {
@@ -1043,7 +1079,13 @@ mod tests {
                         6 => AudioProjectionOp::Update {
                             handle: recent,
                             patch: AudioSourcePatch {
-                                max_distance: Some(5.0 + pick(9) as f32),
+                                max_distance: [None, Some(5.0 + pick(9) as f32)][pick(2) as usize],
+                                rolloff: [
+                                    None,
+                                    Some(AudioRolloff::Linear),
+                                    Some(AudioRolloff::LinearDecibels),
+                                ][pick(3) as usize],
+                                volume: Some(pick(4) as f32 / 4.0),
                                 acoustics: [
                                     None,
                                     Some(AudioAcoustics::World),
@@ -1253,11 +1295,102 @@ mod tests {
         carry_to(&mut both);
         report(&mut both);
         assert_eq!(keys(&both.linked, &world), [], "it never started");
+        let louder = audio(AudioProjectionOp::Update {
+            handle: AudioHandle::new(1),
+            patch: AudioSourcePatch {
+                volume: Some(0.5),
+                ..AudioSourcePatch::default()
+            },
+        });
+        both.linked.apply(&[louder], &clips, &world);
+        assert_eq!(
+            keys(&both.linked, &world),
+            [],
+            "a new volume starts nothing"
+        );
         both.linked.apply(&[create(2)], &clips, &world);
         let started = AcousticKey::Voice(AudioHandle::new(2));
         assert_eq!(keys(&both.linked, &world), [started], "heard as it starts");
         carry_to(&mut both);
         report(&mut both);
         assert_eq!(keys(&both.linked, &world), [started], "and it plays");
+    }
+
+    /// A paused voice given a new rolloff resumes on a new track, with no
+    /// acoustics set: it is heard through the geometry as it resumes.
+    #[test]
+    fn a_voice_resumed_on_a_new_track_is_heard_through_the_geometry_again() {
+        let _alone = ALONE.lock();
+        let ramp: std::sync::Arc<[u8]> = ramp().into();
+        let clips = |_: &str| Some(ramp.clone());
+        let world = World::default();
+        let mut both = Both::new();
+        let key = AcousticKey::Voice(AudioHandle::new(1));
+        let handle = AudioHandle::new(1);
+        let create = audio(AudioProjectionOp::Create {
+            handle,
+            descriptor: acoustic(
+                AudioEmitter::World3d {
+                    position: [2.0, 0.0, 0.0],
+                },
+                true,
+            ),
+        });
+        let control = |control| audio(AudioProjectionOp::VoiceControl { handle, control });
+        let rolloff = audio(AudioProjectionOp::Update {
+            handle,
+            patch: AudioSourcePatch {
+                rolloff: Some(AudioRolloff::LinearDecibels),
+                ..AudioSourcePatch::default()
+            },
+        });
+        let fresh = |player: &dyn Fn() -> Vec<AcousticSource>| -> Vec<(AcousticKey, bool)> {
+            player()
+                .into_iter()
+                .map(|source| (source.key, source.fresh))
+                .collect()
+        };
+        both.linked
+            .apply(std::slice::from_ref(&create), &clips, &world);
+        both.direct.apply(&[create], &clips, &world);
+        both.linked.set_acoustics(key, Some(MUFFLED), &world);
+        both.direct.set_acoustics(key, Some(MUFFLED), &world);
+        let ops = [control(AudioVoiceControl::Pause), rolloff];
+        both.linked.apply(&ops, &clips, &world);
+        both.direct.apply(&ops, &clips, &world);
+        let resume = [control(AudioVoiceControl::Resume)];
+        both.linked.apply(&resume, &clips, &world);
+        both.direct.apply(&resume, &clips, &world);
+        assert_eq!(
+            fresh(&|| both.direct.acoustic_sources(&world)),
+            [(key, true)]
+        );
+        assert_eq!(
+            fresh(&|| both.linked.acoustic_sources(&world)),
+            [(key, true)],
+            "resumed with none set"
+        );
+        both.linked.set_acoustics(key, Some(MUFFLED), &world);
+        both.direct.set_acoustics(key, Some(MUFFLED), &world);
+        both.agree(&world, "muffled as it resumes");
+        // A new rolloff while it plays carries its acoustics over.
+        let rolloff = [audio(AudioProjectionOp::Update {
+            handle,
+            patch: AudioSourcePatch {
+                rolloff: Some(AudioRolloff::Linear),
+                ..AudioSourcePatch::default()
+            },
+        })];
+        both.linked.apply(&rolloff, &clips, &world);
+        both.direct.apply(&rolloff, &clips, &world);
+        assert_eq!(
+            fresh(&|| both.direct.acoustic_sources(&world)),
+            [(key, false)]
+        );
+        assert_eq!(
+            fresh(&|| both.linked.acoustic_sources(&world)),
+            [(key, false)]
+        );
+        both.agree(&world, "still muffled");
     }
 }
