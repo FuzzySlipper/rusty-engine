@@ -177,47 +177,22 @@ enum Bound {
     Pages(Pages),
 }
 
-/// The three samplers: trilinear (anisotropic on a GPU), magnified nearest
-/// with the chain trilinear, and nearest.
-fn samplers(gpu: &Gpu) -> [wgpu::Sampler; 3] {
-    let sampler = |label, mag_filter, min_filter, mipmap_filter, anisotropy_clamp| {
-        gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some(label),
-            mag_filter,
-            min_filter,
-            mipmap_filter,
-            anisotropy_clamp,
-            ..Default::default()
-        })
-    };
-    use wgpu::{FilterMode, MipmapFilterMode};
-    [
-        sampler(
-            "render-wgpu decals linear",
-            FilterMode::Linear,
-            FilterMode::Linear,
-            MipmapFilterMode::Linear,
-            if gpu.is_software() {
-                1
-            } else {
-                crate::apply::MATERIAL_ANISOTROPY
-            },
-        ),
-        sampler(
-            "render-wgpu decals crisp",
-            FilterMode::Nearest,
-            FilterMode::Linear,
-            MipmapFilterMode::Linear,
-            1,
-        ),
-        sampler(
-            "render-wgpu decals nearest",
-            FilterMode::Nearest,
-            FilterMode::Nearest,
-            MipmapFilterMode::Nearest,
-            1,
-        ),
-    ]
+/// The pages' sampler: trilinear, anisotropic on a GPU. `decals.wgsl`
+/// reads a nearest image in pages texel by texel, and its taps never leave
+/// an image's region, so the sampler's wrap is never reached.
+fn page_sampler(gpu: &Gpu) -> wgpu::Sampler {
+    gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("render-wgpu decal pages"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: if gpu.is_software() {
+            1
+        } else {
+            crate::apply::MATERIAL_ANISOTROPY
+        },
+        ..Default::default()
+    })
 }
 
 /// How a texture is sampled (`decals.wgsl` filters).
@@ -242,7 +217,7 @@ pub(crate) struct Decals {
     redefined: HashSet<String>,
     /// Images already warned about, so each is said once.
     warned: HashSet<String>,
-    samplers: [wgpu::Sampler; 3],
+    page_sampler: wgpu::Sampler,
     /// The words the world pass reads, and the buffer holding them.
     words: Vec<u32>,
     buffer: Option<wgpu::Buffer>,
@@ -267,7 +242,7 @@ fn atlas_of<'a>(
 /// An atlas's texture for each channel.
 fn channels(atlas: &DecalAtlasDescriptor) -> [Option<&str>; 3] {
     [
-        Some(atlas.color.as_str()),
+        atlas.color.as_deref(),
         atlas.normals.as_deref(),
         atlas.emission.as_deref(),
     ]
@@ -281,14 +256,14 @@ impl Decals {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let samplers = samplers(gpu);
+        let page_sampler = page_sampler(gpu);
         let white_array = array_view(&white.texture);
         let empty = bind_group(
             gpu,
             layout,
             &buffer,
             [&white_array, &white_array, &white_array],
-            &samplers,
+            [&page_sampler, &page_sampler, &page_sampler],
         );
         Self {
             decals: BTreeMap::new(),
@@ -298,7 +273,7 @@ impl Decals {
             bound: [Bound::Nothing, Bound::Nothing, Bound::Nothing],
             redefined: HashSet::new(),
             warned: HashSet::new(),
-            samplers,
+            page_sampler,
             words: Vec::new(),
             buffer: None,
             world: None,
@@ -356,7 +331,13 @@ impl Decals {
             .atlas
             .as_ref()
             .is_some_and(|atlas| channels(atlas).contains(&Some(id)));
-        if scene || self.named.iter().any(|named| named.contains_key(id)) {
+        // Pages keep images no decal names while they fit (`kept`), and
+        // would draw the old pixels if one came back.
+        let held = self.bound.iter().any(|bound| match bound {
+            Bound::Pages(pages) => pages.packed_for.contains(id),
+            _ => false,
+        });
+        if scene || held || self.named.iter().any(|named| named.contains_key(id)) {
             self.redefined.insert(id.to_owned());
             self.dirty = true;
         }
@@ -550,21 +531,23 @@ impl Decals {
             self.dirty = false;
         }
         if self.rebind {
-            let views = self.bound.each_ref().map(|bound| match bound {
-                Bound::Nothing => array_view(&white.texture),
-                Bound::Direct(id) => array_view(
-                    textures
-                        .get(id)
-                        .map_or(&white.texture, |texture| &texture.texture),
-                ),
-                Bound::Pages(pages) => pages.view.clone(),
+            // An image bound as itself keeps its own sampler, its filter and
+            // wrap, as an atlas always did.
+            let page_sampler = &self.page_sampler;
+            let bound = self.bound.each_ref().map(|bound| match bound {
+                Bound::Nothing => (array_view(&white.texture), page_sampler),
+                Bound::Direct(id) => match textures.get(id) {
+                    Some(texture) => (array_view(&texture.texture), texture.material_binding().1),
+                    None => (array_view(&white.texture), page_sampler),
+                },
+                Bound::Pages(pages) => (pages.view.clone(), page_sampler),
             });
             self.world = Some(bind_group(
                 gpu,
                 layout,
                 self.buffer.as_ref().expect("uploaded above"),
-                [&views[0], &views[1], &views[2]],
-                &self.samplers,
+                [&bound[0].0, &bound[1].0, &bound[2].0],
+                [bound[0].1, bound[1].1, bound[2].1],
             ));
             self.rebind = false;
         }
@@ -838,29 +821,51 @@ fn pack(
         };
         let (width, height) = texture.size;
         for level in 0..texture.texture.mip_level_count().min(levels) {
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture.texture,
-                    mip_level: level,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &pages,
-                    mip_level: level,
-                    origin: wgpu::Origin3d {
-                        x: origin[0] >> level,
-                        y: origin[1] >> level,
-                        z: layer,
+            // A level of an image whose side is no multiple of its texel
+            // covers less than the image does: its last column and row are
+            // copied again into the texel the region still reaches.
+            let (along, up) = ((width >> level).max(1), (height >> level).max(1));
+            let reach = |side: u32| side.div_ceil(1 << level).max(1);
+            let (wide, tall) = (reach(width) > along, reach(height) > up);
+            let mut copy = |from: [u32; 2], to: [u32; 2], extent: [u32; 2]| {
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture.texture,
+                        mip_level: level,
+                        origin: wgpu::Origin3d {
+                            x: from[0],
+                            y: from[1],
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
                     },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: (width >> level).max(1),
-                    height: (height >> level).max(1),
-                    depth_or_array_layers: 1,
-                },
-            );
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &pages,
+                        mip_level: level,
+                        origin: wgpu::Origin3d {
+                            x: (origin[0] >> level) + to[0],
+                            y: (origin[1] >> level) + to[1],
+                            z: layer,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: extent[0],
+                        height: extent[1],
+                        depth_or_array_layers: 1,
+                    },
+                );
+            };
+            copy([0, 0], [0, 0], [along, up]);
+            if wide {
+                copy([along - 1, 0], [along, 0], [1, up]);
+            }
+            if tall {
+                copy([0, up - 1], [0, up], [along, 1]);
+            }
+            if wide && tall {
+                copy([along - 1, up - 1], [along, up], [1, 1]);
+            }
         }
         placed.insert(
             (*id).to_owned(),
@@ -1041,7 +1046,7 @@ fn bind_group(
     layout: &wgpu::BindGroupLayout,
     buffer: &wgpu::Buffer,
     [color, normals, emission]: [&wgpu::TextureView; 3],
-    [linear, crisp, nearest]: &[wgpu::Sampler; 3],
+    [color_sampler, normal_sampler, emission_sampler]: [&wgpu::Sampler; 3],
 ) -> wgpu::BindGroup {
     let view = |binding, view| wgpu::BindGroupEntry {
         binding,
@@ -1060,11 +1065,11 @@ fn bind_group(
                 resource: buffer.as_entire_binding(),
             },
             view(1, color),
-            sampler(2, linear),
+            sampler(2, color_sampler),
             view(3, normals),
             view(4, emission),
-            sampler(5, crisp),
-            sampler(6, nearest),
+            sampler(5, normal_sampler),
+            sampler(6, emission_sampler),
         ],
     })
 }

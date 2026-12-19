@@ -2024,17 +2024,16 @@ impl RuntimeAppearanceCall {
         }
     }
 
-    /// The decal atlas's textures, to define, and the atlas naming them.
+    /// The decal atlas's textures, to define, and the atlas naming them. A
+    /// texture released under the atlas resolves to none, and the atlas goes
+    /// without it.
     pub(crate) fn decal_atlas(
         &self,
         request: csharp_engine_abi::NativeDecalAtlasRequest,
     ) -> Result<
-        Option<(Vec<TextureDescriptor>, render_model::DecalAtlasDescriptor)>,
+        (Vec<TextureDescriptor>, render_model::DecalAtlasDescriptor),
         CsharpEngineServicesError,
     > {
-        // A texture released under the atlas resolves to none: the atlas goes
-        // without its normals or emission, and without its colour the decals
-        // go undrawn.
         let texture = |reference: csharp_engine_abi::NativeRenderResourceReference| match self
             .state
             .render_resources
@@ -2048,23 +2047,18 @@ impl RuntimeAppearanceCall {
                 )
             }),
         };
-        let Some(color) = texture(request.color)? else {
-            return Ok(None);
-        };
+        let color = texture(request.color)?;
         let normals = texture(request.normals)?;
         let emission = texture(request.emission)?;
         let atlas = render_model::DecalAtlasDescriptor {
-            color: color.id.clone(),
+            color: color.as_ref().map(|texture| texture.id.clone()),
             normals: normals.as_ref().map(|texture| texture.id.clone()),
             emission: emission.as_ref().map(|texture| texture.id.clone()),
         };
-        Ok(Some((
-            std::iter::once(color)
-                .chain(normals)
-                .chain(emission)
-                .collect(),
+        Ok((
+            color.into_iter().chain(normals).chain(emission).collect(),
             atlas,
-        )))
+        ))
     }
 
     /// An image effect's shader, its textures and its descriptor, from the

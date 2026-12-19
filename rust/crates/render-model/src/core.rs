@@ -709,11 +709,14 @@ impl DecalDescriptor {
 
 /// The textures decals sample (`CameraView.SetDecalAtlas`, or a decal's
 /// own): the atlas their regions come from, by texture id, and a normal
-/// atlas and an emission atlas laid out the same.
+/// atlas and an emission atlas laid out the same. A decal's own atlas
+/// without a colour texture (its image released) draws the decal's colour,
+/// not the camera's atlas.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecalAtlasDescriptor {
-    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normals: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

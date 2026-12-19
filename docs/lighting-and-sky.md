@@ -2010,9 +2010,12 @@ DecalReadout decals = engine.CameraView.ReadDecals();
 - Each image is sampled with its own texture's filter, with mip levels
   chosen from the projection's screen gradients: open it `NearestMipmapped`
   for crisp texels up close (CraftSurvive's crunch rule), `Linear` for
-  smooth ones. `SetDecalAtlas(default)` removes the
-  camera's atlas. An image released while a decal samples it is warned of
-  (`CSHARP_RENDER_RESOURCE_IN_USE`), and the decal goes on without it.
+  smooth ones. An image bound as itself also keeps its wrap, so a
+  `Repeat` atlas repeats across a `Region` wider than it.
+  `SetDecalAtlas(default)` removes the camera's atlas. An image released
+  while a decal samples it is warned of (`CSHARP_RENDER_RESOURCE_IN_USE`),
+  and the decal goes on without it; a decal whose own colour image goes
+  draws its colour, never the camera's atlas.
 - A scene holds at most 4,096 decals (`ReadDecals` gives the count and the
   budget); one more is refused as `CSHARP_DECAL_BUDGET`. They are retained
   scene state like the fog volumes, in a world-space grid of 2 m cells the
@@ -2035,7 +2038,8 @@ emission), whatever the number of images:
 
 - Where every decal samples one image for a channel (the camera's atlas
   alone, as before, or one image of their own), that image is bound as
-  itself: nothing is copied and it costs what one atlas did.
+  itself with its own sampler, filter and wrap: nothing is copied and it
+  draws and costs what one atlas did.
 - Where decals sample several, the renderer copies each with its mip chain
   into decal pages: a square power-of-two slot per image (the power of two
   holding its larger side), packed largest first into layers the size of
@@ -2046,11 +2050,15 @@ emission), whatever the number of images:
   no decal names any more once keeping them would need larger pages.
   Removing decals never repacks, so transient decals cycling over a few
   images stop repacking once those images share the pages.
-- Each decal's row carries its region, layer and filter per channel; its
-  shading samples the same textures as one atlas did. A packed image's
-  samples stay inside the decal's region, so the images beside it in a page
-  never bleed in, even at a grazing distance; that costs a few instructions
-  per decal over a fragment, which an image bound as itself skips.
+- Each decal's row carries its region, layer and filter per channel. A
+  packed image's samples stay inside the decal's region at every mip level
+  the filter reads, so the images beside it in a page never bleed in, at a
+  distance or a grazing angle: the footprint is held to the largest power
+  of two within the region, and the taps kept half the coarsest level's
+  texel (and half the footprint, for anisotropic taps) inside it. That
+  costs a few instructions per decal over a fragment, which an image bound
+  as itself skips, and it means a packed image clamps at its region's edge:
+  a `Region` wider than the image does not repeat it in pages.
 - Pages are colour and emission sRGB, normals linear. An image declared in
   the other colour space is copied as stored, so it looks wrong (a warning
   says so): open normal images `Linear`. An image the pages cannot copy
@@ -2061,7 +2069,8 @@ emission), whatever the number of images:
   page side squared, 4 bytes a texel and a third more for mips, per channel
   used. At most 256 layers a channel; the page side doubles past that, up
   to the device's texture side. An image whose sides are not powers of two
-  may shift by up to a texel at distance, where its mip levels round down.
+  has the last texels of each mip level copied again to cover it, and may
+  shift by up to a texel at distance, where its levels round down.
 - `gpu.decals` reports the images, the pages' layers, side and bytes, how
   many times they were packed and the images left out. Software adapters
   and the browser's WebGPU take the same path: texture arrays and texture

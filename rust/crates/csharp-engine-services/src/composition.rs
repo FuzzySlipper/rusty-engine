@@ -2581,11 +2581,28 @@ mod tests {
     /// republished without it, its fade kept (#11971).
     #[test]
     fn decals_name_their_own_atlases_and_a_released_one_republishes_them_without_it() {
-        let mut scene = ViewTextureScene::new(2);
+        let mut scene = ViewTextureScene::new(3);
         scene.services.begin_call(binding());
         let scorch = scene.open("decal-0.png");
         let sigil = scene.open("decal-1.png");
+        let camera = scene.open("decal-2.png");
         let api = scene.services.api();
+        // The camera's atlas is another image, which a decal whose own
+        // image goes must not take up.
+        assert_eq!(
+            unsafe {
+                (api.camera_view.set_decal_atlas)(
+                    api.camera_view.context,
+                    &NativeDecalAtlasRequest {
+                        color: view_texture_reference(camera),
+                        normals: NativeRenderResourceReference::default(),
+                        emission: view_texture_reference(camera),
+                    },
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
         for (id, texture, life) in [(1, scorch, 5.0), (2, sigil, 0.0)] {
             let request = NativeDecalRequest {
                 atlas: NativeDecalAtlasRequest {
@@ -2608,7 +2625,11 @@ mod tests {
         }
         scene.finish();
         let defined = scene.defined_textures();
-        assert_eq!(defined.len(), 2, "each decal's own texture");
+        assert_eq!(
+            defined.len(),
+            3,
+            "each decal's own texture and the camera's"
+        );
         let atlases: Vec<_> = scene
             .published
             .iter()
@@ -2621,8 +2642,10 @@ mod tests {
             .collect();
         assert_eq!(atlases.len(), 2);
         assert_ne!(atlases[0].1.color, atlases[1].1.color);
-        assert_eq!(atlases[0].1.emission.as_ref(), Some(&atlases[0].1.color));
-        assert!(defined.contains(&atlases[0].1.color) && defined.contains(&atlases[1].1.color));
+        assert_eq!(atlases[0].1.emission, atlases[0].1.color);
+        assert!(atlases
+            .iter()
+            .all(|(_, atlas)| defined.contains(atlas.color.as_ref().expect("a colour"))));
         let faded = |published: &[render_model::RenderDiff]| {
             published.iter().find_map(|op| match op {
                 render_model::RenderDiff::SetDecal { id: 1, decal } => Some(decal.clone()),
@@ -2645,7 +2668,15 @@ mod tests {
             .count();
         assert_eq!(warnings, 1);
         let again = faded(&scene.published).expect("decal 1 republished");
-        assert_eq!(again.atlas, None, "its texture went");
+        assert_eq!(
+            again.atlas,
+            Some(render_model::DecalAtlasDescriptor {
+                color: None,
+                normals: None,
+                emission: None,
+            }),
+            "its own atlas, without the texture that went, not the camera's"
+        );
         assert_eq!(
             (again.fade_start, again.fade_end),
             (first.fade_start, first.fade_end)
@@ -2653,9 +2684,11 @@ mod tests {
         assert!(scene
             .published
             .contains(&render_model::RenderDiff::ReleaseTexture {
-                id: atlases[0].1.color.clone()
+                id: atlases[0].1.color.clone().expect("a colour")
             }));
-        assert_eq!(scene.defined_textures(), [atlases[1].1.color.clone()]);
+        let defined = scene.defined_textures();
+        assert_eq!(defined.len(), 2, "the sigil's and the camera's");
+        assert!(defined.contains(atlases[1].1.color.as_ref().expect("a colour")));
     }
 
     /// An image effect's texture released while the effect samples it goes

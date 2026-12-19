@@ -2382,19 +2382,16 @@ pub(crate) fn decal_operations(
                         };
                         match resolved.iter().find(|(known, _)| same(known)) {
                             Some((_, atlas)) => atlas.clone(),
+                            // The decal keeps its own atlas when a texture
+                            // in it is released, drawing without it rather
+                            // than the camera's.
                             None => {
-                                let atlas = match appearance.decal_atlas(request)? {
-                                    Some((textures, atlas)) => {
-                                        for texture in textures {
-                                            appearance
-                                                .define_view_texture(texture, &mut operations);
-                                        }
-                                        Some(atlas)
-                                    }
-                                    None => None,
-                                };
-                                resolved.push((request, atlas.clone()));
-                                atlas
+                                let (textures, atlas) = appearance.decal_atlas(request)?;
+                                for texture in textures {
+                                    appearance.define_view_texture(texture, &mut operations);
+                                }
+                                resolved.push((request, Some(atlas.clone())));
+                                Some(atlas)
                             }
                         }
                     }
@@ -2533,15 +2530,17 @@ pub(crate) fn environment_frame(
     }
     if let Some(request) = call.decal_atlas {
         let atlas = match request {
-            Some(request) => match appearance.decal_atlas(request)? {
-                Some((textures, atlas)) => {
+            // Without its colour texture the camera's atlas goes, as it
+            // always did.
+            Some(request) => {
+                let (textures, atlas) = appearance.decal_atlas(request)?;
+                if atlas.color.is_some() {
                     for texture in textures {
                         appearance.define_view_texture(texture, &mut operations);
                     }
-                    Some(atlas)
                 }
-                None => None,
-            },
+                atlas.color.is_some().then_some(atlas)
+            }
             None => None,
         };
         operations.push(RenderDiff::SetDecalAtlas { atlas });

@@ -30,19 +30,21 @@
 //   bits a channel, colour lowest);
 // - 8 and 9: its region of the normal and emission images, as row 3.
 //
-// Each channel binds an array: one image bound as itself, or the pages
-// several were copied into (render-wgpu `decals.rs`).
+// Each channel binds an array and a sampler: one image bound as itself with
+// its own sampler (its filter and wrap), or the pages several were copied
+// into with a trilinear sampler, the filters of the images in them chosen
+// here (render-wgpu `decals.rs`).
 
 #import rusty::types::Surface
 #import rusty::view::frame
 
 @group(3) @binding(0) var<storage, read> decal_words: array<u32>;
 @group(3) @binding(1) var decal_colors: texture_2d_array<f32>;
-@group(3) @binding(2) var decal_sampler: sampler;
+@group(3) @binding(2) var decal_color_sampler: sampler;
 @group(3) @binding(3) var decal_normals: texture_2d_array<f32>;
 @group(3) @binding(4) var decal_emission: texture_2d_array<f32>;
-@group(3) @binding(5) var decal_crisp_sampler: sampler;
-@group(3) @binding(6) var decal_nearest_sampler: sampler;
+@group(3) @binding(5) var decal_normal_sampler: sampler;
+@group(3) @binding(6) var decal_emission_sampler: sampler;
 
 // `decals.rs` BUCKETS, CELL_METRES and ROW_WORDS.
 const DECAL_BUCKETS: u32 = 16384u;
@@ -58,6 +60,7 @@ const DECAL_ON_ANIMATED: u32 = 4u;
 const DECAL_CHANNEL_SHIFT: u32 = 8u;
 const DECAL_CHANNEL_BITS: u32 = 4u;
 const DECAL_PAGED: u32 = 8u;
+const DECAL_FILTER_LINEAR: u32 = 0u;
 const DECAL_FILTER_CRISP: u32 = 1u;
 const DECAL_FILTER_NEAREST: u32 = 2u;
 const DECAL_FILTER_BASE: u32 = 3u;
@@ -90,47 +93,53 @@ fn decal_channel(flags: u32, channel: u32) -> u32 {
 
 // A decal's texel of one channel: `rect` its region in `images`'s
 // coordinates, `local` the box's x and z from 0 to 1, `local_dx` and
-// `local_dy` their screen gradients. In pages (`side` their side in texels;
-// 0 for an image bound as itself, which has no neighbours) the footprint is
-// held to the region, so a grazing look never reads a coarse level where
-// neighbouring images meet, and the taps stay half a texel of the level
-// inside the region.
-fn decal_texel(images: texture_2d_array<f32>, rect: vec4<f32>, layer: u32, sampling: u32, side: f32, local: vec2<f32>, local_dx: vec2<f32>, local_dy: vec2<f32>) -> vec4<f32> {
+// `local_dy` their screen gradients. An image bound as itself (`side` 0) is
+// sampled with its own sampler, as an atlas always was, repeating where it
+// repeats. In pages (`side` their side in texels) the footprint is held to
+// the largest power of two within the region, so every level read is one
+// the image's chain filled, and the taps stay inside the region at the
+// coarsest level read: half its texel, and half the footprint for the
+// anisotropic taps along it. A nearest image is read texel by texel.
+fn decal_texel(images: texture_2d_array<f32>, own: sampler, rect: vec4<f32>, layer: u32, sampling: u32, side: f32, local: vec2<f32>, local_dx: vec2<f32>, local_dy: vec2<f32>) -> vec4<f32> {
     let span = rect.zw - rect.xy;
     var uv = rect.xy + local * span;
     var uv_dx = local_dx * span;
     var uv_dy = local_dy * span;
-    if side > 0.0 {
-        // The texels a pixel spans, squared, and the region's narrower side.
-        let footprint = max(dot(uv_dx, uv_dx), dot(uv_dy, uv_dy)) * side * side;
-        let region = abs(span) * side;
-        let room = max(min(region.x, region.y), 1.0);
-        var reach = sqrt(max(footprint, 1.0));
-        if footprint > room * room {
-            let held = room * inverseSqrt(footprint);
-            uv_dx *= held;
-            uv_dy *= held;
-            reach = room;
-        }
+    if side == 0.0 {
         if sampling == DECAL_FILTER_NEAREST || sampling == DECAL_FILTER_BASE {
-            reach = 1.0;
+            return textureSampleLevel(images, own, uv, layer, 0.0);
         }
-        let inset = vec2<f32>(0.5 * reach / side);
-        let low = min(rect.xy, rect.zw);
-        let high = max(rect.xy, rect.zw);
-        let middle = 0.5 * (low + high);
-        uv = clamp(uv, min(low + inset, middle), max(high - inset, middle));
+        return textureSampleGrad(images, own, uv, layer, uv_dx, uv_dy);
     }
-    if sampling == DECAL_FILTER_CRISP {
-        return textureSampleGrad(images, decal_crisp_sampler, uv, layer, uv_dx, uv_dy);
+    // The texels a pixel spans, squared, and the region's narrower side.
+    let footprint = max(dot(uv_dx, uv_dx), dot(uv_dy, uv_dy)) * side * side;
+    let region = abs(span) * side;
+    let room = exp2(floor(log2(max(min(region.x, region.y), 1.0))));
+    var reach = sqrt(max(footprint, 1.0));
+    if footprint > room * room {
+        let held = room * inverseSqrt(footprint);
+        uv_dx *= held;
+        uv_dy *= held;
+        reach = room;
     }
-    if sampling == DECAL_FILTER_NEAREST {
-        return textureSampleLevel(images, decal_nearest_sampler, uv, layer, 0.0);
+    let level_read = sampling == DECAL_FILTER_LINEAR || (sampling == DECAL_FILTER_CRISP && footprint > 1.0);
+    var inset = 0.5;
+    if level_read && reach > 1.0 {
+        inset = 0.5 * reach + 0.5 * exp2(ceil(log2(reach)));
+    }
+    let low = min(rect.xy, rect.zw);
+    let high = max(rect.xy, rect.zw);
+    let middle = 0.5 * (low + high);
+    let margin = vec2<f32>(inset / side);
+    uv = clamp(uv, min(low + margin, middle), max(high - margin, middle));
+    if level_read {
+        return textureSampleGrad(images, own, uv, layer, uv_dx, uv_dy);
     }
     if sampling == DECAL_FILTER_BASE {
-        return textureSampleLevel(images, decal_sampler, uv, layer, 0.0);
+        return textureSampleLevel(images, own, uv, layer, 0.0);
     }
-    return textureSampleGrad(images, decal_sampler, uv, layer, uv_dx, uv_dy);
+    let texel = clamp(vec2<i32>(floor(uv * side)), vec2<i32>(0), vec2<i32>(i32(side) - 1));
+    return textureLoad(images, texel, layer, 0);
 }
 
 // A channel's page side from the header, or 0 for an image bound as itself.
@@ -198,7 +207,7 @@ fn decaled(surface: Surface, vegetation: bool, animated: bool) -> Surface {
         var texel = vec4<f32>(1.0);
         let color = decal_channel(flags, 0u);
         if (color & 1u) != 0u {
-            texel = decal_texel(decal_colors, decal_vec4(row + 12u), layers & 255u, (color >> 1u) & 3u, decal_side(color, 0u), local_uv, local_dx, local_dy);
+            texel = decal_texel(decal_colors, decal_color_sampler, decal_vec4(row + 12u), layers & 255u, (color >> 1u) & 3u, decal_side(color, 0u), local_uv, local_dx, local_dy);
         }
         let cover = texel.a * opacity;
         result.base = vec4<f32>(mix(result.base.rgb, texel.rgb * tint.rgb, cover), result.base.a);
@@ -209,7 +218,7 @@ fn decaled(surface: Surface, vegetation: bool, animated: bool) -> Surface {
         if (normals & 1u) != 0u && detail.y > 0.0 {
             // The normal image's x along the box's +x, its y up the region
             // (toward the box's -z).
-            let bend = decal_texel(decal_normals, decal_vec4(row + 32u), (layers >> 8u) & 255u, (normals >> 1u) & 3u, decal_side(normals, 1u), local_uv, local_dx, local_dy).xy * 2.0 - 1.0;
+            let bend = decal_texel(decal_normals, decal_normal_sampler, decal_vec4(row + 32u), (layers >> 8u) & 255u, (normals >> 1u) & 3u, decal_side(normals, 1u), local_uv, local_dx, local_dy).xy * 2.0 - 1.0;
             let along = normalize(x.xyz) * bend.x - normalize(z.xyz) * bend.y;
             result.normal = normalize(result.normal + along * detail.y * cover);
         }
@@ -217,7 +226,7 @@ fn decaled(surface: Surface, vegetation: bool, animated: bool) -> Surface {
             var glow = texel.rgb;
             let emitting = decal_channel(flags, 2u);
             if (emitting & 1u) != 0u {
-                glow = decal_texel(decal_emission, decal_vec4(row + 36u), (layers >> 16u) & 255u, (emitting >> 1u) & 3u, decal_side(emitting, 2u), local_uv, local_dx, local_dy).rgb;
+                glow = decal_texel(decal_emission, decal_emission_sampler, decal_vec4(row + 36u), (layers >> 16u) & 255u, (emitting >> 1u) & 3u, decal_side(emitting, 2u), local_uv, local_dx, local_dy).rgb;
             }
             result.emission += glow * emission.xyz * cover;
         }

@@ -525,7 +525,7 @@ fn a_nearest_mipmapped_atlas_stays_crisp() {
             atlas,
             RenderDiff::SetDecalAtlas {
                 atlas: Some(DecalAtlasDescriptor {
-                    color: ATLAS.into(),
+                    color: Some(ATLAS.into()),
                     normals: None,
                     emission: None,
                 }),
@@ -567,7 +567,7 @@ fn a_normal_atlas_bends_the_light() {
         RenderDiff::DefineTexture { texture },
         RenderDiff::SetDecalAtlas {
             atlas: Some(DecalAtlasDescriptor {
-                color: ATLAS.into(),
+                color: Some(ATLAS.into()),
                 normals: Some(NORMALS.into()),
                 emission: None,
             }),
@@ -659,7 +659,7 @@ fn emission_comes_from_the_colour_atlas_or_an_emission_atlas() {
         RenderDiff::DefineTexture { texture },
         RenderDiff::SetDecalAtlas {
             atlas: Some(DecalAtlasDescriptor {
-                color: ATLAS.into(),
+                color: Some(ATLAS.into()),
                 normals: None,
                 emission: None,
             }),
@@ -669,7 +669,7 @@ fn emission_comes_from_the_colour_atlas_or_an_emission_atlas() {
     let checkered = render(&mut harness, &view);
     harness.apply(vec![RenderDiff::SetDecalAtlas {
         atlas: Some(DecalAtlasDescriptor {
-            color: ATLAS.into(),
+            color: Some(ATLAS.into()),
             normals: None,
             emission: Some(EMISSION.into()),
         }),
@@ -699,15 +699,31 @@ fn solid(
     rgba: [u8; 4],
     space: TextureColorSpace,
 ) -> RenderDiff {
-    let png = encode_png(side, side, &rgba.repeat((side * side) as usize)).expect("encode");
-    let mut texture = TextureDescriptor::admit_png_rgba8_resource(
-        id.to_owned(),
-        &png,
-        TextureFilter::Linear,
-        TextureWrap::Clamp,
-        1,
+    let pixels = rgba.repeat((side * side) as usize);
+    image(
+        harness,
+        id,
+        [side, side],
+        &pixels,
+        (TextureFilter::Linear, TextureWrap::Clamp),
+        space,
     )
-    .expect("admit the image");
+}
+
+/// A `size` image of `pixels`, filtered and wrapped by `sampling`, defined
+/// as texture `id` in the colour space `space`.
+fn image(
+    harness: &mut Harness,
+    id: &str,
+    size: [u32; 2],
+    pixels: &[u8],
+    (filter, wrap): (TextureFilter, TextureWrap),
+    space: TextureColorSpace,
+) -> RenderDiff {
+    let png = encode_png(size[0], size[1], pixels).expect("encode");
+    let mut texture =
+        TextureDescriptor::admit_png_rgba8_resource(id.to_owned(), &png, filter, wrap, 1)
+            .expect("admit the image");
     let payload = texture.payload.as_mut().expect("a resource");
     payload.color_space = space;
     if let TexturePayloadSource::Resource { resource } = &payload.source {
@@ -718,7 +734,7 @@ fn solid(
 
 fn own_atlas(color: &str, normals: Option<&str>, emission: Option<&str>) -> DecalAtlasDescriptor {
     DecalAtlasDescriptor {
-        color: color.into(),
+        color: Some(color.into()),
         normals: normals.map(Into::into),
         emission: emission.map(Into::into),
     }
@@ -968,4 +984,215 @@ fn each_decal_bends_and_glows_by_its_own_images() {
     assert!(blue[2] > 150.0 && blue[0] < 40.0, "blue glow: {blue:?}");
     let readout = harness.renderer.gpu_readout().decals;
     assert!(readout.emission && readout.emissive == 2, "{readout:?}");
+}
+
+/// The largest difference of any channel between two renders over the
+/// pixels where `solo` differs from `bare`.
+fn largest_change(bare: &[u8], solo: &[u8], picture: &[u8]) -> u8 {
+    bare.chunks(4)
+        .zip(solo.chunks(4))
+        .zip(picture.chunks(4))
+        .filter(|((a, b), _)| (0..3).map(|c| u32::from(a[c].abs_diff(b[c]))).sum::<u32>() > 40)
+        .flat_map(|((_, b), c)| (0..3).map(move |channel| b[channel].abs_diff(c[channel])))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Packed images that a decal minifies keep to their own texels (#11971):
+/// a white and a black image side by side in one page, seen from high
+/// enough that each pixel spans a few texels, draw as each does alone,
+/// where it is bound as itself and has no neighbour to bleed in.
+#[test]
+fn minified_packed_images_keep_to_their_own_texels() {
+    for filter in [TextureFilter::Linear, TextureFilter::NearestMipmapped] {
+        let mut harness = scene();
+        let srgb = TextureColorSpace::Srgb;
+        let square = |side: u32, rgba: [u8; 4]| rgba.repeat((side * side) as usize);
+        // The 32-texel image takes the first page layer; the two 16-texel
+        // ones share the second, the white at x 0 and the black at x 16.
+        let images = vec![
+            image(
+                &mut harness,
+                "texture/a-white",
+                [16, 16],
+                &square(16, [255; 4]),
+                (filter, TextureWrap::Clamp),
+                srgb,
+            ),
+            image(
+                &mut harness,
+                "texture/b-black",
+                [16, 16],
+                &square(16, [0, 0, 0, 255]),
+                (filter, TextureWrap::Clamp),
+                srgb,
+            ),
+            image(
+                &mut harness,
+                "texture/c-grey",
+                [32, 32],
+                &square(32, [128, 128, 128, 255]),
+                (filter, TextureWrap::Clamp),
+                srgb,
+            ),
+        ];
+        harness.apply(images);
+        let view = above(0.0, 10.0, 2.0);
+        let at = |x: f32, image: &str| DecalDescriptor {
+            color: [1.0; 4],
+            atlas: Some(own_atlas(image, None, None)),
+            ..decal([x, 0.0, 2.0], [0.33, 0.5, 0.33])
+        };
+        let decals = [
+            at(-1.0, "texture/a-white"),
+            at(0.0, "texture/b-black"),
+            at(1.0, "texture/c-grey"),
+        ];
+        let (together, alone, bare) = together_and_alone(&mut harness, &view, &decals);
+        let readout = harness.renderer.gpu_readout().decals;
+        assert_eq!((readout.images, readout.page_size), (3, 32), "{readout:?}");
+        for (solo, image) in alone.iter().zip(["white", "black", "grey"]) {
+            let (pixels, _) = over(&bare, solo, solo);
+            assert!(pixels > 8, "the {image} decal shows: {pixels} pixels");
+            let change = largest_change(&bare, solo, &together);
+            assert!(
+                change <= 3,
+                "{filter:?}: the {image} image packed draws as it does alone, \
+                 its neighbour kept out: {change}"
+            );
+        }
+    }
+}
+
+/// An image no decal names that the pages still hold, defined again, is
+/// drawn anew when a decal names it again (#11971).
+#[test]
+fn an_image_the_pages_keep_is_packed_again_when_it_is_defined_again() {
+    let mut harness = scene();
+    let srgb = TextureColorSpace::Srgb;
+    let images = vec![
+        solid(&mut harness, "texture/a", 8, [220, 30, 30, 255], srgb),
+        solid(&mut harness, "texture/b", 4, [30, 220, 30, 255], srgb),
+        solid(&mut harness, "texture/c", 4, [30, 30, 220, 255], srgb),
+    ];
+    harness.apply(images);
+    let view = above(0.0, 3.0, 2.0);
+    let at = |x: f32, image: &str| DecalDescriptor {
+        color: [1.0; 4],
+        atlas: Some(own_atlas(image, None, None)),
+        ..decal([x, 0.0, 2.0], [1.0, 0.5, 1.0])
+    };
+    let bare = render(&mut harness, &view);
+    harness.apply(vec![
+        place(1, at(-1.0, "texture/a")),
+        place(2, at(1.0, "texture/b")),
+    ]);
+    render(&mut harness, &view);
+    harness.apply(vec![place(2, at(1.0, "texture/c"))]);
+    render(&mut harness, &view);
+    let readout = harness.renderer.gpu_readout().decals;
+    assert_eq!(readout.images, 3, "b kept beside a and c: {readout:?}");
+    let yellow = solid(&mut harness, "texture/b", 4, [220, 220, 30, 255], srgb);
+    harness.apply(vec![yellow]);
+    harness.apply(vec![place(2, at(1.0, "texture/b"))]);
+    let picture = render(&mut harness, &view);
+    harness.apply(vec![RenderDiff::RemoveDecal { id: 1 }]);
+    let solo = render(&mut harness, &view);
+    let (pixels, mean) = over(&bare, &solo, &picture);
+    assert!(pixels > 200, "the decal shows: {pixels} pixels");
+    assert!(
+        mean[0] > 2.0 * mean[2] && mean[1] > 2.0 * mean[2],
+        "b drawn as defined again, yellow: {mean:?}"
+    );
+}
+
+/// The camera's one atlas repeats where its texture repeats, as it always
+/// did: a region two images wide draws the image twice (#11971).
+#[test]
+fn a_repeating_atlas_repeats_across_a_wide_region() {
+    let mut harness = scene();
+    // White then black, a texel each.
+    let pixels = [[255u8; 4], [0, 0, 0, 255]].concat();
+    let atlas = image(
+        &mut harness,
+        ATLAS,
+        [2, 1],
+        &pixels,
+        (TextureFilter::Nearest, TextureWrap::Repeat),
+        TextureColorSpace::Srgb,
+    );
+    let view = above(0.0, 3.0, 2.0);
+    let bare = render(&mut harness, &view);
+    harness.apply(vec![
+        atlas,
+        RenderDiff::SetDecalAtlas {
+            atlas: Some(own_atlas(ATLAS, None, None)),
+        },
+        place(
+            1,
+            DecalDescriptor {
+                color: [1.0; 4],
+                uv_rect: [0.0, 0.0, 2.0, 1.0],
+                ..decal([0.0, 0.0, 2.0], [1.0, 0.5, 1.0])
+            },
+        ),
+    ]);
+    let picture = render(&mut harness, &view);
+    // Along the middle row, the runs of pixels the decal lightens or
+    // darkens: white, black, white, black.
+    let mut runs: Vec<bool> = Vec::new();
+    for x in 0..WIDTH {
+        let ground = rgb(&bare, x, HEIGHT / 2)[0];
+        let shown = rgb(&picture, x, HEIGHT / 2)[0];
+        if (shown - ground).abs() < 20.0 {
+            continue;
+        }
+        let light = shown > ground;
+        if runs.last() != Some(&light) {
+            runs.push(light);
+        }
+    }
+    assert_eq!(runs, [true, false, true, false], "the image twice across");
+}
+
+/// A decal whose own atlas lost its colour image draws its colour, not the
+/// camera's atlas (#11971).
+#[test]
+fn an_own_atlas_without_its_image_draws_the_colour_not_the_cameras() {
+    let mut harness = scene();
+    let green = solid(
+        &mut harness,
+        ATLAS,
+        4,
+        [30, 220, 30, 255],
+        TextureColorSpace::Srgb,
+    );
+    let view = above(0.0, 3.0, 2.0);
+    let bare = render(&mut harness, &view);
+    let lost = DecalAtlasDescriptor {
+        color: None,
+        normals: None,
+        emission: None,
+    };
+    harness.apply(vec![
+        green,
+        RenderDiff::SetDecalAtlas {
+            atlas: Some(own_atlas(ATLAS, None, None)),
+        },
+        place(
+            1,
+            DecalDescriptor {
+                color: [0.9, 0.9, 0.9, 1.0],
+                atlas: Some(lost),
+                ..decal([0.0, 0.0, 2.0], [1.0, 0.5, 1.0])
+            },
+        ),
+    ]);
+    let picture = render(&mut harness, &view);
+    let (pixels, mean) = over(&bare, &picture, &picture);
+    assert!(pixels > 200, "the decal shows: {pixels} pixels");
+    assert!(
+        (mean[0] - mean[1]).abs() < 10.0,
+        "its own light grey, not the camera's green: {mean:?}"
+    );
 }

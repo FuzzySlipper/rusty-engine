@@ -976,7 +976,7 @@ impl PresentationWorld {
             .iter()
             .chain(decals.values().filter_map(|decal| decal.atlas.as_ref()))
         {
-            textures.insert(atlas.color.as_str());
+            textures.extend(atlas.color.as_deref());
             textures.extend(atlas.normals.as_deref());
             textures.extend(atlas.emission.as_deref());
         }
