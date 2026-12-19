@@ -4108,6 +4108,18 @@ pub(crate) fn card_levels(
         colours.push(level);
         albedos.extend(albedo_level);
     }
+    // The coarsest level has no level over it: where a tile is still more
+    // than a texel there (the atlas's size stopped halving first), a clear
+    // texel takes the tile's colour, weighted by alpha.
+    let tile = side >> halvings;
+    if tile > 1 {
+        if let Some(coarsest) = colours.last() {
+            let alpha: Vec<u8> = coarsest.rgba.iter().skip(3).step_by(4).copied().collect();
+            for level in colours.last_mut().into_iter().chain(albedos.last_mut()) {
+                fill_clear_from_tile(level, &alpha, tile);
+            }
+        }
+    }
     // Coarsest first, so a clear texel's colour comes from the nearest
     // level over it with alpha. An albedo level's alpha is its colour
     // level's.
@@ -4129,6 +4141,33 @@ pub(crate) fn card_levels(
         }
     }
     (colours, albedos)
+}
+
+/// Gives each clear texel of `level` (by `alpha`, a texel's alpha in its
+/// colour level) its `tile` × `tile` tile's colour weighted by alpha.
+fn fill_clear_from_tile(level: &mut DecodedImage, alpha: &[u8], tile: u32) {
+    for top in (0..level.height).step_by(tile as usize) {
+        for left in (0..level.width).step_by(tile as usize) {
+            let texels: Vec<usize> = (top..(top + tile).min(level.height))
+                .flat_map(|y| (left..(left + tile).min(level.width)).map(move |x| (x, y)))
+                .map(|(x, y)| (y * level.width + x) as usize)
+                .collect();
+            let weighed: u32 = texels.iter().map(|&at| u32::from(alpha[at])).sum();
+            if weighed == 0 || texels.iter().all(|&at| alpha[at] > 0) {
+                continue;
+            }
+            let colour = [0, 1, 2].map(|channel| {
+                let sum: u32 = texels
+                    .iter()
+                    .map(|&at| u32::from(level.rgba[at * 4 + channel]) * u32::from(alpha[at]))
+                    .sum();
+                ((sum + weighed / 2) / weighed) as u8
+            });
+            for &at in texels.iter().filter(|&&at| alpha[at] == 0) {
+                level.rgba[at * 4..at * 4 + 3].copy_from_slice(&colour);
+            }
+        }
+    }
 }
 
 /// A unit quaternion xyzw as two snorm16 pairs.
@@ -4549,6 +4588,30 @@ mod tests {
         // two of its four texels, one row of two.
         assert_eq!(texel(&levels[0], 3, 2)[3], 128);
         assert_eq!(texel(&levels[0], 2, 2)[3], 0);
+    }
+
+    /// Where the atlas's size stops halving before its tiles reach a texel,
+    /// the last level's clear texels take their tile's colour: a 40 × 16
+    /// atlas of 16-texel tiles stops at 5 × 2 (2 × 2 a tile), and a tile
+    /// red on its left half, clear on its right, is red throughout.
+    #[test]
+    fn a_short_chains_last_level_keeps_its_colour_beside_transparent_texels() {
+        let atlas = image(40, 16, |x, _| {
+            if x < 8 {
+                [220, 30, 30, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let (levels, _) = card_levels(&atlas, None, 16);
+        assert_eq!(levels.len(), 3);
+        let last = &levels[2];
+        assert_eq!((last.width, last.height), (5, 2));
+        for y in 0..2 {
+            assert_eq!(texel(last, 0, y), [220, 30, 30, 255]);
+            assert_eq!(texel(last, 1, y), [220, 30, 30, 0]);
+        }
+        assert_eq!(texel(&levels[0], 7, 3)[..3], [220, 30, 30]);
     }
 
     /// A card is cut to one texel past its tile's alpha on each side, in

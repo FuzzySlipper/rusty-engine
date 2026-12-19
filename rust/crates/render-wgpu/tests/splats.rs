@@ -3677,17 +3677,19 @@ fn card_frame(
     behind: &[Card],
 ) -> Vec<u8> {
     let bias = RendererSettingsDescriptor::DEFAULT.splat_card_level_bias;
-    card_frame_at(atlas, tile, half, distance, turn, behind, bias)
+    let turn = (turn / 2.0).to_radians();
+    let rotation = [0.0, turn.sin(), 0.0, turn.cos()];
+    card_frame_at(atlas, tile, half, distance, rotation, behind, bias)
 }
 
-/// `card_frame` with the `splatCardLevelBias` setting at `bias`, set as a
-/// product sets it.
+/// `card_frame` turned by `rotation` (a quaternion xyzw) with the
+/// `splatCardLevelBias` setting at `bias`, set as a product sets it.
 fn card_frame_at(
     atlas: (u32, u32, &[u8]),
     tile: [u16; 2],
     half: f32,
     distance: f32,
-    turn: f32,
+    rotation: [f32; 4],
     behind: &[Card],
     bias: f32,
 ) -> Vec<u8> {
@@ -3698,9 +3700,8 @@ fn card_frame_at(
             ..harness.renderer.options().settings()
         },
     }]);
-    let turn = (turn / 2.0).to_radians();
     let mut cards = vec![Card {
-        rotation: [0.0, turn.sin(), 0.0, turn.cos()],
+        rotation,
         ..Card::facing([0.0; 3], half, tile)
     }];
     cards.extend_from_slice(behind);
@@ -3988,7 +3989,7 @@ fn a_close_card_reads_its_atlas_as_it_is() {
 /// (#11948): single-texel black and white checks at 1.33 texels a pixel
 /// keep their contrast at the default (level 0), lose some of it at 0
 /// (level 0.4, toward level 1's even grey) and nearly all of it at 1, and a
-/// bias past the range draws clamped to it.
+/// bias past the range draws clamped to it, set or given at the start.
 #[test]
 fn the_card_level_bias_setting_moves_the_level_a_card_reads() {
     const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -4001,7 +4002,7 @@ fn the_card_level_bias_setting_moves_the_level_a_card_reads() {
             [1, 1],
             0.5,
             focal() / 12.0,
-            0.0,
+            [0.0, 0.0, 0.0, 1.0],
             &[],
             bias,
         );
@@ -4030,6 +4031,94 @@ fn the_card_level_bias_setting_moves_the_level_a_card_reads() {
         },
     }]);
     assert_eq!(harness.renderer.options().splat_card_level_bias, 1.0);
+    // And as a renderer is made with it (`splat_capture --card-level-bias`).
+    let made = Harness::new(RendererOptions {
+        splat_card_level_bias: 3.0,
+        ..RendererOptions::default()
+    });
+    assert_eq!(made.renderer.options().splat_card_level_bias, 1.0);
+    assert_eq!(
+        made.renderer.options().settings().splat_card_level_bias,
+        1.0
+    );
+}
+
+/// A card's colour changes continuously as its level of detail rises
+/// past 0 (#11948 review): a tile whose first column is red and the rest
+/// black, 13.6 pixels across (its first pixel centre at texel 0.83 of its
+/// tile, 1.1 texels a pixel), drawn at a bias that holds it at level 0 and
+/// at one that lifts it to 0.05, differs by little more than a twentieth
+/// of a level's difference anywhere, its red edge included.
+#[test]
+fn a_card_entering_its_smaller_levels_changes_smoothly() {
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    let (width, height, rgba) = checkered_atlas(|x, _| if x == 0 { RED } else { BLACK });
+    let frame = |bias: f32| {
+        card_frame_at(
+            (width, height, &rgba),
+            [1, 1],
+            0.5,
+            focal() / 13.6,
+            [0.0, 0.0, 0.0, 1.0],
+            &[],
+            bias,
+        )
+    };
+    let footprint = (15.0f32 / 13.6).log2();
+    let (level_0, lifted) = (frame(-footprint - 0.02), frame(-footprint + 0.05));
+    let most = level_0
+        .iter()
+        .zip(&lifted)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(most <= 16, "{most} levels apart");
+}
+
+/// A card tilted so both its axes run long and nearly parallel on the
+/// screen reads smaller levels though neither axis is short, and draws
+/// its whole tile (#11948 review): a tile red on its left six columns and
+/// clear on the rest, cut to them, turned 45° in its plane and tilted to
+/// 0.3 of its height, draws as the same tile kept whole by a faint texel
+/// at its right edge.
+#[test]
+fn a_card_tilted_diagonally_draws_what_its_levels_reach() {
+    let faint = [229, 40, 40, 1];
+    let tile = |edge: bool| {
+        move |x: u32, y: u32| {
+            if x < 6 {
+                RED
+            } else if edge && (x, y) == (15, 8) {
+                faint
+            } else {
+                CLEAR
+            }
+        }
+    };
+    let (sz, cz) = (22.5f32.to_radians().sin(), 22.5f32.to_radians().cos());
+    let tilt = 0.3f32.acos() / 2.0;
+    let (sx, cx) = (tilt.sin(), tilt.cos());
+    let rotation = [sx * cz, -sx * sz, cx * sz, cx * cz];
+    let frame = |edge: bool| {
+        let (width, height, rgba) = checkered_atlas(tile(edge));
+        card_frame_at(
+            (width, height, &rgba),
+            [1, 1],
+            0.5,
+            focal() / 16.0,
+            rotation,
+            &[],
+            RendererSettingsDescriptor::DEFAULT.splat_card_level_bias,
+        )
+    };
+    let (cut, whole) = (frame(false), frame(true));
+    let most = cut
+        .iter()
+        .zip(&whole)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(most <= 2, "{most} levels apart");
 }
 
 /// Without `_NORMAL` a card's normal is its outward guess, from the centre

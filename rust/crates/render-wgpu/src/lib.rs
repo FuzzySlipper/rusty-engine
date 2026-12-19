@@ -485,14 +485,7 @@ impl RendererOptions {
         self.ray_traced_shadows = settings.ray_traced_shadows;
         self.global_illumination = settings.global_illumination;
         self.specular_antialiasing = settings.specular_antialiasing;
-        let bias = RendererSettingsDescriptor::SPLAT_CARD_LEVEL_BIAS;
-        self.splat_card_level_bias = if settings.splat_card_level_bias.is_finite() {
-            settings
-                .splat_card_level_bias
-                .clamp(*bias.start(), *bias.end())
-        } else {
-            RendererSettingsDescriptor::DEFAULT.splat_card_level_bias
-        };
+        self.splat_card_level_bias = drawn_card_level_bias(settings.splat_card_level_bias);
         self
     }
 
@@ -822,8 +815,24 @@ const INITIAL_PARTS_BYTES: u64 = 64 * 1024;
 const INITIAL_LIGHTS_BYTES: u64 = 4 * 1024;
 const INITIAL_INSTANCES_BYTES: u64 = 16 * 1024;
 
+/// A splat card level bias as the renderer draws it: within
+/// `RendererSettingsDescriptor::SPLAT_CARD_LEVEL_BIAS`, the default for one
+/// not finite.
+fn drawn_card_level_bias(bias: f32) -> f32 {
+    let range = RendererSettingsDescriptor::SPLAT_CARD_LEVEL_BIAS;
+    if bias.is_finite() {
+        bias.clamp(*range.start(), *range.end())
+    } else {
+        RendererSettingsDescriptor::DEFAULT.splat_card_level_bias
+    }
+}
+
 impl Renderer {
     pub fn new(gpu: &Gpu, options: RendererOptions) -> Self {
+        let options = RendererOptions {
+            splat_card_level_bias: drawn_card_level_bias(options.splat_card_level_bias),
+            ..options
+        };
         let gpu = &gpu.for_renderer();
         let device = &gpu.device;
         let mut layouts = Layouts::new(

@@ -114,16 +114,19 @@ which a lit figure draws.
   preparation worker for a deferred set): each texel averages the four
   beneath it weighted by the colour atlas's alpha, the albedo atlas's too,
   so transparent texels never darken a tile's colour, and a texel left
-  with no alpha takes the colour over it on the next level. Tiles stand at
+  with no alpha takes the colour over it on the next level (on the last
+  level, its tile's colour weighted by alpha). Tiles stand at
   multiples of `tilePx`, so the levels halve a tile while `tilePx` and the
   atlas's width and height halve evenly (five levels for 16-texel tiles in
   an atlas a multiple of 16 each way, down to 1 × 1) and never mix two
   tiles. A fragment takes the level of the texels it spans along its longer
-  side, as a hardware sampler would, and reads it in one sample filtered
-  between the two levels about it, at the same point of its tile clamped
-  half the coarser level's texel inside it (at most its middle), so no
-  level reaches a neighbouring tile either. Close up it reads level 0 at
-  its uv, as before.
+  side, as a hardware sampler would, and reads it at the same point of its
+  tile clamped at least half the coarser level's texel inside it (at most
+  its middle), so no level reaches a neighbouring tile either: from level 1
+  on in one sample filtered between the two levels about it, and between
+  levels 0 and 1 as level 0 blended with level 1, so its colour changes
+  smoothly as it enters the smaller levels. Close up it reads level 0 at
+  its uv, as before, kept within its tile's texel centres.
 - **Level bias.** The renderer setting `SplatCardLevelBias` moves that
   level for every card asset: −2 to 1, drawn clamped there
   (`RustyEngineProductSplatCardLevelBias`, `renderer.splatCardLevelBias`,
@@ -136,8 +139,10 @@ which a lit figure draws.
   the tile, rounded outward: past that the filter reads only zero alpha, so
   no fragment cut would have drawn. The cut rides in the spare half of the
   word that holds the tile's side, so it adds no resident bytes. A smaller
-  level's texels reach further, so a card spanning more than a texel a
-  pixel at its centre draws its whole tile. A card whose tile has no alpha is dropped
+  level's texels reach further, so a card whose fragments read smaller
+  levels at its centre draws its whole tile: the texels a pixel step spans
+  are found through the inverse of its half-axes on the screen, so a card
+  tilted with both axes long and nearly parallel counts as minified. A card whose tile has no alpha is dropped
   when projected. Villager 381's cards
   keep 94% of their area: his tiles' alpha is a soft disc.
 - **Skinned**, the blend of a card's joints moves its centre, and the

@@ -15,9 +15,10 @@
 //
 // Minified, a card reads its atlas's smaller levels (`splats.rs`
 // `card_levels`), filtered between the two its footprint, moved by the
-// `SplatCardLevelBias` setting, falls between, at
-// the same point of its tile clamped half the coarser level's texel inside
-// it, so no level reaches a neighbouring tile either (`card_texel`).
+// `SplatCardLevelBias` setting, falls between, at the same point of its
+// tile clamped at least half the coarser level's texel inside it, so no
+// level reaches a neighbouring tile either, and continuously from level 0
+// at its uv (`card_texel`).
 //
 // A card draws only the part of that rectangle its tile can show: the
 // corners t = (c + 1) / 2 in [lo, hi]², `card_rect`, where every texel the
@@ -145,14 +146,23 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
         clip.z = clamp(1.0 - (1.0 - ndc_z) * (depth / d_biased), 0.0, 1.0) * clip.w;
     }
     // Minified, it draws its whole tile: where its fragments read smaller
-    // levels, past 2^−bias texels a pixel at its centre along its narrower
-    // side on the screen, whose texels reach past its cut. Short of that
-    // it draws as it always did.
+    // levels, whose texels reach past its cut. A fragment's footprint is
+    // the texels one pixel step spans (`card_colour`): through the inverse
+    // of its half-axes on the screen, J = [u v], (side − 1) / 2 times the
+    // longer column of J⁻¹, which is past 2^−bias at its centre when
+    // (side − 1) / 2 · |column| > 2^−bias · |det J|. Short of that it draws
+    // as it always did.
     var look = card.frame.w;
     let side = f32(look & 0xffffu);
-    let along = vec2<f32>(length(on_screen(clip, clip_u)), length(on_screen(clip, clip_v)));
+    let pixel_u = on_screen(clip, clip_u);
+    let pixel_v = on_screen(clip, clip_v);
+    let spans = max(
+        length(vec2<f32>(pixel_v.y, pixel_u.y)),
+        length(vec2<f32>(pixel_v.x, pixel_u.x)),
+    );
+    let det = pixel_u.x * pixel_v.y - pixel_u.y * pixel_v.x;
     let level_bias = bitcast<f32>(project.color_set.y);
-    if (side - 1.0) * 0.5 > exp2(-level_bias) * min(along.x, along.y) {
+    if (side - 1.0) * 0.5 * spans > exp2(-level_bias) * abs(det) {
         look = look & 0xffffu;
         rect = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     }
@@ -270,18 +280,32 @@ fn vs_card(
 }
 
 // `image` at the fragment at level of detail `lod`, filtered between the
-// two levels about it. Above level 0 it reads the same point of the tile
-// kept 2^lod texels inside it, half a texel of the coarser level, or at
-// most its middle, so neither level's filter reaches a neighbouring tile;
-// level 0 alone reads at its uv, inside its tile.
+// two levels about it. Level 0 reads at its uv, kept within its tile's
+// texel centres. A smaller
+// level reads the same point of the tile kept 2^max(lod, 1) texels inside
+// it, at least half a texel of the coarser level, or at most its middle,
+// so no level's filter reaches a neighbouring tile: from level 1 on in one
+// sample, and between levels 0 and 1 as level 0 at its uv blended with
+// level 1 so kept, which meets level 0 at lod 0 and the one sample at 1.
 fn card_texel(image: texture_2d<f32>, in: CardVarying, lod: f32) -> vec4<f32> {
-    if lod == 0.0 {
-        return textureSampleLevel(image, atlas_sampler, in.uv, 0.0);
-    }
     let size = vec2<f32>(textureDimensions(image));
-    let inset = min(vec2<f32>(exp2(lod)), (in.tile.zw - in.tile.xy) * 0.5);
-    let inside = clamp(in.uv * size, in.tile.xy + inset, in.tile.zw - inset);
-    return textureSampleLevel(image, atlas_sampler, inside / size, lod);
+    let texel = in.uv * size;
+    // Level 0 within its tile's texel centres, where its uv runs: a pixel
+    // drawn for a sample its centre misses reads past them.
+    let level_0 = clamp(texel, in.tile.xy + 0.5, in.tile.zw - 0.5) / size;
+    if lod == 0.0 {
+        return textureSampleLevel(image, atlas_sampler, level_0, 0.0);
+    }
+    let inset = min(vec2<f32>(exp2(max(lod, 1.0))), (in.tile.zw - in.tile.xy) * 0.5);
+    let inside = clamp(texel, in.tile.xy + inset, in.tile.zw - inset) / size;
+    if lod >= 1.0 {
+        return textureSampleLevel(image, atlas_sampler, inside, lod);
+    }
+    return mix(
+        textureSampleLevel(image, atlas_sampler, level_0, 0.0),
+        textureSampleLevel(image, atlas_sampler, inside, 1.0),
+        lod,
+    );
 }
 
 // The card's premultiplied display colour at the fragment: its texel (from
