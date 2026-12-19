@@ -2,13 +2,15 @@
 set -euo pipefail
 
 # Build one source-independent, matched Engine development runtime for this
-# machine: linux-x64, or win-x64 under Git Bash with the MSVC toolchain.
+# machine: linux-x64, win-x64 under Git Bash with the MSVC toolchain, or
+# osx-arm64 with GNU coreutils and findutils first on PATH.
 # This intentionally packages only Engine-owned host/browser/debug artifacts;
 # product bundle layout and product staging remain outside this script.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "$(uname -s)" in
   MINGW* | MSYS*) TARGET=win-x64 EXE=.exe ;;
+  Darwin) TARGET=osx-arm64 EXE= ;;
   *) TARGET=linux-x64 EXE= ;;
 esac
 OUTPUT="$REPO_ROOT/target/runtime-pack/$TARGET"
@@ -84,6 +86,11 @@ case "$OUTPUT" in
   /*) ;;
   *) OUTPUT="$REPO_ROOT/$OUTPUT" ;;
 esac
+
+if [[ $TARGET == osx-* ]] && ((DESKTOP)); then
+  echo "osx-arm64 has no desktop pack yet: Servo needs a macOS GL target and Chromium its framework bundles (#11950)" >&2
+  exit 2
+fi
 
 if [[ -e "$OUTPUT" ]]; then
   echo "runtime-pack output already exists: $OUTPUT" >&2
@@ -164,6 +171,18 @@ for binary in rusty-product-host rusty-live-debug rusty-scene-render rusty rusty
 done
 if [[ $TARGET == win-x64 ]]; then
   install -D -m 755 "$release/rusty_engine_test_host.dll" "$STAGE/lib/rusty_engine_test_host.dll"
+elif [[ $TARGET == osx-* ]]; then
+  install -D -m 755 "$release/librusty_engine_test_host.dylib" "$STAGE/lib/librusty_engine_test_host.dylib"
+  # The debug information stays in the build's object files until dsymutil
+  # gathers it into a .dSYM beside each binary, where backtraces and lldb
+  # look. Stripping invalidates the linker's ad-hoc signature, which arm64
+  # macOS requires to run a binary, so each one is signed again.
+  for binary in bin/rusty-product-host bin/rusty-live-debug bin/rusty-scene-render bin/rusty bin/rusty-launcher \
+    lib/librusty_engine_test_host.dylib; do
+    xcrun dsymutil "$STAGE/$binary" -o "$STAGE/$binary.dSYM"
+    xcrun strip -S "$STAGE/$binary"
+    codesign --force --sign - "$STAGE/$binary"
+  done
 else
   install -D -m 755 "$release/librusty_engine_test_host.so" "$STAGE/lib/librusty_engine_test_host.so"
   # A release copies these binaries, so they carry no debug information.
@@ -343,8 +362,8 @@ if [[ -n $SYMBOLS ]]; then
   while IFS= read -r path; do
     install -d "$SYMBOLS/$(dirname "$path")"
     mv -- "$STAGE/$path" "$SYMBOLS/$path"
-  done < <(cd "$STAGE" && find bin lib -type f \( -path '*/.debug/*' -o -name '*.pdb' \))
-  find "$STAGE/bin" "$STAGE/lib" -type d -name .debug -empty -delete
+  done < <(cd "$STAGE" && find bin lib -type f \( -path '*/.debug/*' -o -path '*.dSYM/*' -o -name '*.pdb' \))
+  find "$STAGE/bin" "$STAGE/lib" -depth -type d \( -name .debug -o -path '*.dSYM*' \) -empty -delete
 fi
 
 IDENTITY="$("$STAGE/bin/rusty-product-host$EXE" --identity)"

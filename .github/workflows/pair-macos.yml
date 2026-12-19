@@ -1,0 +1,143 @@
+name: pair-macos
+
+# The osx-arm64 C# pair (#11946), built after a pair has published and
+# attached to its release, so nothing waits on macOS (Patch): not `pair`, its
+# publication, or review. It builds the published revision on GitHub's macOS
+# runner from the SDK package inside the release's Linux pair, checks it with
+# the pair's bundled verifier, and adds the osx-arm64 pair and symbols
+# archives with their .sha256 to the release. pair-release.json is not
+# changed: `rusty` and install-rusty.sh find a target's archive by its name.
+# A failure only leaves the release without osx-arm64;
+# scripts/pair-macos-report.sh on den-agents mails the rusty-engine.lead seat.
+# macOS has no desktop pack yet (#11950), so the pair carries stream output.
+# A dispatch names a published pair whose osx-arm64 archives are missing.
+run-name: pair-macos ${{ inputs.version || github.event.workflow_run.head_sha }}
+
+on:
+  workflow_run:
+    workflows: [pair]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published pair version, 0.1.0-dev.<12 hex digits>
+        required: true
+
+concurrency:
+  group: pair-macos-${{ inputs.version || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  osx-arm64-release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      build: ${{ steps.release.outputs.build }}
+      version: ${{ steps.release.outputs.version }}
+      revision: ${{ steps.release.outputs.revision }}
+    steps:
+      # A pair run that published nothing (a failed build, an already
+      # published revision, a refused release) leaves nothing to build.
+      - name: Find the published pair
+        id: release
+        env:
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          version=${VERSION:-0.1.0-dev.${SHA:0:12}}
+          tag="csharp-sdk-v$version"
+          if ! release=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null) ||
+            [[ $(jq .isDraft <<<"$release") != false ]]; then
+            echo "$tag is not published; nothing to build"
+            exit 0
+          fi
+          if jq -e --arg name "rusty-engine-csharp-pair-$version-osx-arm64.tar.gz" \
+            'any(.assets[]; .name == $name)' <<<"$release" >/dev/null; then
+            echo "$tag already has its osx-arm64 pair"
+            exit 0
+          fi
+          revision=$(gh release download "$tag" -R "$GITHUB_REPOSITORY" -p pair-release.json -O - | jq -r .sourceRevision)
+          {
+            echo "build=true"
+            echo "version=$version"
+            echo "revision=$revision"
+          } >> "$GITHUB_OUTPUT"
+
+  osx-arm64-pair:
+    needs: osx-arm64-release
+    if: needs.osx-arm64-release.outputs.build == 'true'
+    # GitHub retired macos-14; macos-15 is Apple Silicon.
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.osx-arm64-release.outputs.version }}
+    steps:
+      - name: Check out the published revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.osx-arm64-release.outputs.revision }}
+
+      - name: Read the Rust toolchain version
+        id: rust
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: engine-pair-macos
+          workspaces: . -> target
+
+      # The pair scripts use GNU tar, coreutils, findutils and sed, as Git
+      # Bash gives them on Windows.
+      - name: Put GNU tools first on PATH
+        run: |
+          brew install bash coreutils gnu-tar findutils gnu-sed jq xz
+          prefix=$(brew --prefix)
+          for tool in coreutils gnu-tar findutils gnu-sed; do
+            echo "$prefix/opt/$tool/libexec/gnubin" >> "$GITHUB_PATH"
+          done
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the SDK feed from the release's Linux pair
+        run: |
+          gh release download "csharp-sdk-v$VERSION" -R "$GITHUB_REPOSITORY" \
+            -p "rusty-engine-csharp-pair-$VERSION-linux-x64.tar.gz" -D "$RUNNER_TEMP/linux"
+          tar -xzf "$RUNNER_TEMP/linux/rusty-engine-csharp-pair-$VERSION-linux-x64.tar.gz" -C "$RUNNER_TEMP" \
+            --wildcards --strip-components=1 '*/sdk-feed'
+
+      - name: Build the osx-arm64 pair
+        run: ./scripts/build-macos-pair.sh --sdk-feed "$RUNNER_TEMP/sdk-feed" --output "$RUNNER_TEMP/macos"
+
+      # The pair archive goes last: the first job takes it as the sign that
+      # this release has its osx-arm64 pair, and a rerun replaces the rest.
+      - name: Attach it to the release
+        run: |
+          gh release upload "csharp-sdk-v$VERSION" -R "$GITHUB_REPOSITORY" --clobber \
+            "$RUNNER_TEMP"/macos/symbols/*.tar.xz "$RUNNER_TEMP"/macos/symbols/*.tar.xz.sha256 \
+            "$RUNNER_TEMP"/macos/pair/*.tar.gz.sha256 "$RUNNER_TEMP"/macos/pair/*.tar.gz

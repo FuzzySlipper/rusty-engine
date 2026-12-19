@@ -50,11 +50,21 @@ while (($#)); do
     esac
 done
 
-[[ "$(uname -sm)" == "Linux x86_64" ]] || {
-    echo "install-rusty: published pairs target Linux x86_64; this machine is $(uname -sm)." >&2
-    exit 1
-}
-for tool in curl tar sha256sum; do
+# macOS runs this with its own bash 3.2 and BSD tools.
+case "$(uname -sm)" in
+    "Linux x86_64") target=linux-x64 ;;
+    "Darwin arm64") target=osx-arm64 ;;
+    *)
+        echo "install-rusty: published pairs target Linux x86_64 and macOS arm64 (Windows: install-rusty.ps1); this machine is $(uname -sm)." >&2
+        exit 1
+        ;;
+esac
+if command -v sha256sum >/dev/null; then
+    sha256() { sha256sum "$1"; }
+else
+    sha256() { shasum -a 256 "$1"; }
+fi
+for tool in curl tar; do
     command -v "$tool" >/dev/null || {
         echo "install-rusty: $tool is required." >&2
         exit 1
@@ -73,17 +83,21 @@ if [[ -z "$version" ]]; then
     }
 fi
 
-name="rusty-engine-csharp-pair-$version-linux-x64"
+name="rusty-engine-csharp-pair-$version-$target"
 archive="$name.tar.gz"
 url="$releases/download/csharp-sdk-v$version/$archive"
 echo "install-rusty: downloading Engine pair $version"
-curl -fsSL --retry 3 -o "$work/$archive.sha256" "$url.sha256"
+curl -fsSL --retry 3 -o "$work/$archive.sha256" "$url.sha256" || {
+    # A pair's macOS archive is built after it publishes.
+    echo "install-rusty: pair $version has no $target archive at $url. A macOS archive is built after its pair publishes: try again later, or name a pair that has one with --version." >&2
+    exit 1
+}
 curl -fsSL --retry 3 -o "$work/$archive" "$url"
 # The archive's one hash: its rusty runs next, and `rusty install --archive`
 # takes this digest instead of hashing the archive again.
-digest=$(sha256sum "$work/$archive" | awk '{print $1}')
-published=$(awk 'NF { print $1; exit }' "$work/$archive.sha256")
-[[ "$digest" == "${published,,}" ]] || {
+digest=$(sha256 "$work/$archive" | awk '{print $1}')
+published=$(awk 'NF { print tolower($1); exit }' "$work/$archive.sha256")
+[[ "$digest" == "$published" ]] || {
     echo "install-rusty: $archive does not match its published SHA-256." >&2
     exit 1
 }

@@ -6,7 +6,7 @@ set -euo pipefail
 # hash must describe the same immutable source revision and ABI before it is
 # consumed. Each payload file is hashed once, against the pair manifest, which
 # carries the runtime manifest's own digests for the runtime pack. It runs
-# where the pair runs: Linux, or Git Bash on Windows.
+# where the pair runs: Linux, Git Bash on Windows, or macOS with GNU coreutils.
 
 case "$(uname -s)" in
     MINGW* | MSYS*)
@@ -14,6 +14,7 @@ case "$(uname -s)" in
         # jq writes CRLF on Windows unless asked for binary output.
         jq() { command jq -b "$@"; }
         ;;
+    Darwin) pair_target=osx-arm64 pair_exe= ;;
     *) pair_target=linux-x64 pair_exe= ;;
 esac
 
@@ -54,7 +55,7 @@ fail() {
 manifest="$pair_root/pair-manifest.json"
 [[ -f "$manifest" ]] || fail LAYOUT "pair-manifest.json is missing"
 jq -e '.artifact == "rusty.engine.csharp-pair" and .schemaVersion == 1 and .target == $target' --arg target "$pair_target" "$manifest" >/dev/null \
-    || fail MANIFEST "pair manifest is not a supported Linux-x64 C# pair"
+    || fail MANIFEST "pair manifest is not a supported $pair_target C# pair"
 
 while IFS=$'\t' read -r path digest bytes; do
     [[ -n "$path" && "$path" != /* && "$path" != *".."* ]] || fail PAYLOAD "pair manifest names an unsafe payload path"
@@ -102,7 +103,7 @@ sdk_version=$(sed -n 's|.*<RustyEngineSdkPackageVersion>\([^<]*\)</RustyEngineSd
 runtime_manifest="$runtime_pack/runtime-manifest.json"
 [[ -f "$runtime_manifest" ]] || fail RUNTIME_METADATA "runtime-manifest.json is missing"
 jq -e '.artifact == "rusty.product.runtime-pack" and .schemaVersion == 1 and .target == $target' --arg target "$pair_target" "$runtime_manifest" >/dev/null \
-    || fail RUNTIME_METADATA "runtime manifest is not a supported Linux-x64 runtime pack"
+    || fail RUNTIME_METADATA "runtime manifest is not a supported $pair_target runtime pack"
 [[ $(jq -r '.sourceRevision' "$runtime_manifest") == "$(jq -r '.sourceRevision' "$manifest")" ]] \
     || fail IDENTITY "runtime source revision does not match pair source revision"
 jq -e --slurpfile pair "$manifest" '

@@ -33,6 +33,10 @@ const RELEASE_METADATA: &str = "pair-release.json";
 /// The platform this `rusty` installs pairs and runtime packs for.
 pub(crate) const TARGET: &str = if cfg!(windows) {
     "win-x64"
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    "osx-arm64"
+} else if cfg!(target_os = "macos") {
+    "osx-x64"
 } else {
     "linux-x64"
 };
@@ -685,10 +689,17 @@ fn install_desktop_pack_from(
         pair.version
     );
     let archive = download_archive(&url, &name, &download.path)?.ok_or_else(|| {
-        format!(
-            "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no desktop runtime pack at {url}. Pairs published before the desktop pack have none; move to a newer pair with `rusty update`.",
-            pair.version
-        )
+        if TARGET.starts_with("osx-") {
+            format!(
+                "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no {TARGET} desktop runtime pack: macOS pairs carry stream output only, so window output (RenderOutput=window) does not run or release on macOS yet.",
+                pair.version
+            )
+        } else {
+            format!(
+                "RUSTY_DESKTOP_NOT_PUBLISHED: pair {} has no desktop runtime pack at {url}. Pairs published before the desktop pack have none; move to a newer pair with `rusty update`.",
+                pair.version
+            )
+        }
     })?;
     let incoming = IncomingDirectory::create(&pair.root, "desktop-extract")?;
     extract_xz(&archive, &incoming.path)
@@ -783,6 +794,14 @@ pub fn install_version(version: &str) -> Result<(InstalledPair, bool), String> {
     let checksum_url = format!("{archive_url}.sha256");
     eprintln!("rusty: downloading Engine pair {version}");
     if !http_get(&checksum_url, &checksum)? || !http_get(&archive_url, &archive)? {
+        // A pair's macOS archive is built after it publishes, so a pair can
+        // be published without one.
+        if TARGET.starts_with("osx-") && matches!(release(version), Ok(Some(_))) {
+            return Err(format!(
+                "RUSTY_INSTALL_NOT_PUBLISHED: pair {version} is published without an {TARGET} archive: its macOS build, which runs after publication, has not finished or failed, or the pair predates macOS pairs. Try again later, or use a pair whose release has {}.",
+                archive_name(version)
+            ));
+        }
         return Err(format!(
             "RUSTY_INSTALL_NOT_PUBLISHED: no published pair {version} at {archive_url}. Check the version, or use `rusty update --check` to see the newest pair."
         ));

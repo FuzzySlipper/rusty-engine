@@ -57,9 +57,10 @@ use crate::tables::{CpuGeometry, MaterialRef, MeshRef, PartId, Topology};
 use crate::{Gpu, Renderer, SettingRefusal};
 
 /// The builds and sizes wgpu-hal answers, on Vulkan. A build for the browser
-/// has no wgpu-hal and its device no ray queries: [`refusal`] refuses every
-/// ray-traced setting there, so nothing reaches a build.
-#[cfg(not(target_arch = "wasm32"))]
+/// has no wgpu-hal and its device no ray queries, and a macOS build has no
+/// Vulkan backend: [`refusal`] refuses every ray-traced setting off Vulkan,
+/// so nothing reaches a build there.
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
 mod vulkan {
     use super::{Built, VERTEX_BYTES};
 
@@ -299,7 +300,7 @@ mod vulkan {
         }
     }
 }
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "macos"))]
 mod vulkan {
     use super::Built;
 

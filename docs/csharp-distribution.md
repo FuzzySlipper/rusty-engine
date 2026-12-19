@@ -184,6 +184,37 @@ same source revision.
   carry only NVIDIA's signed library and its licence text. Linux pairs have
   no DLSS.
 
+### macOS
+
+A pair can also carry an osx-arm64 archive,
+`rusty-engine-csharp-pair-<version>-osx-arm64.tar.gz`, and its symbols
+archive, each with its checksum. On an Apple Silicon Mac, `install-rusty.sh`
+and `rusty install`, `update`, `status`, `dev` and `build --release` use it.
+
+- **Stream output only:** macOS has no desktop pack yet (#11950), so a
+  product with `RenderOutput=window` does not run or release there.
+  Ray-traced lighting settings refuse on Metal.
+- **Built after publication:** nothing waits on macOS. When a pair has
+  published, the `pair-macos` workflow builds its revision on GitHub's
+  `macos-15` runner from the SDK package in the release's Linux pair
+  (`scripts/build-macos-pair.sh`, with GNU coreutils, tar, findutils and sed
+  first on `PATH`), checks it with the pair's bundled verifier, and adds the
+  archives to the release, about 15–25 minutes later. `pair-release.json`
+  does not change: tools find a target's archive by its name.
+- **A pair may lack osx-arm64:** before that build finishes, or when it
+  failed. A failure is mailed to the `rusty-engine.lead` seat
+  ([verification](verification.md#macos-pair)); rerunning the failed
+  jobs, or dispatching `pair-macos` with the version, adds the archives
+  later. On a Mac, `install-rusty.sh`, `rusty install` and `rusty update` to
+  such a pair say so and install nothing.
+- **Signed ad hoc, not notarized:** binaries are stripped, their `.dSYM`s go
+  to the symbols archive, and each is signed ad hoc, as arm64 macOS requires
+  to run it at all. There is no Apple Developer ID, so a release downloaded in
+  a browser is quarantined and Gatekeeper refuses its first launch. To run it
+  anyway, open System Settings → Privacy & Security and choose "Open Anyway",
+  or clear the quarantine: `xattr -dr com.apple.quarantine <release-dir>`.
+  `curl`, `rusty` and CI downloads are not quarantined.
+
 Latest only makes an update available. A product keeps its explicit pin until
 someone runs `rusty update`. To use another copy of this releases layout,
 bootstrap with `install-rusty.sh --releases <url>` (`-Releases` on Windows):

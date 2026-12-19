@@ -336,7 +336,9 @@ renderer it draws with).
 ## Shipping a product
 
 `rusty build --release <dir> [--compress] [--aot]` writes a release for the
-platform it runs on (linux-x64 or win-x64). The release runs where no `rusty`,
+platform it runs on: linux-x64, win-x64, or osx-arm64 with stream output (not
+notarized; see [macOS](csharp-distribution.md#macos) for opening one a
+browser downloaded). The release runs where no `rusty`,
 .NET SDK, .NET runtime or checkout is installed:
 
 ```text
@@ -350,7 +352,7 @@ platform it runs on (linux-x64 or win-x64). The release runs where no `rusty`,
   lib/cef/                 only with renderer.windowUi = chromium
   share/browser/           the host's browser shell
   share/third-party/       the licences
-  dotnet/                  the .NET runtime, for CoreCLR and the tools
+  dotnet/                  the .NET runtime the product and tools target
   tools/<project>/         each tool the product names
   *.rpak                   containers installed beside the product
 ```
@@ -374,9 +376,11 @@ platform it runs on (linux-x64 or win-x64). The release runs where no `rusty`,
   - On Windows it opens no console window. The host's output goes to
     `last-run.log` in that directory.
 - **The .NET runtime.** A CoreCLR product stays framework-dependent. The
-  release carries the runtime of the SDK that built it in `dotnet/`, laid out
-  as a .NET root: `host/fxr/<version>` and
-  `shared/Microsoft.NETCore.App/<version>`. The host loads hostfxr from
+  release carries in `dotnet/`, laid out as a .NET root, the newest hostfxr
+  beside the building SDK (`host/fxr/<version>`) and, for each runtime the
+  product's and tools' runtimeconfigs target, the newest installed runtime of
+  that major version (`shared/Microsoft.NETCore.App/<version>`): a machine
+  whose newest SDK is .NET 11 still releases a .NET 10 product on .NET 10. The host loads hostfxr from
   `dotnet/` when it is there beside `bin/`, and otherwise from the installed
   runtime. Its licences are in `share/third-party/dotnet/`.
 - **Tools.** Each `RustyEngineProductTool` item names a tool project, an
@@ -458,9 +462,10 @@ Installers, updaters and code signing are chosen when a product asks for one.
     for extended keys), which the shell passes as the native key code.
   - `--headless` needs a Chromium-based browser; `--chromium` can name Edge's
     `msedge.exe`.
-- **macOS:** not built and not in scope. `welding` lists an IOSurface→Metal
-  import, and the shell already runs the window on the main thread, as macOS
-  requires.
+- **macOS:** no desktop pack yet (#11950). The host with Chromium compiles
+  there, but CEF needs its framework and helper bundles, and Servo a macOS GL
+  target in `welding` (it has an IOSurface→Metal import). The shell already
+  runs the window on the main thread, as macOS requires.
 
 Chromium, when chosen, runs unsandboxed: it shows the product's own first-party UI, never
 arbitrary pages. Packaging (installers, updater, signing) is outside this

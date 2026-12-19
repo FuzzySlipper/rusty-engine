@@ -70,8 +70,10 @@
     <_RustyEngineTestHostCache Condition="'$(_RustyEngineTestHostCache)' == ''">$(USERPROFILE)/.cache/rusty-engine</_RustyEngineTestHostCache>
     <_RustyEngineTestHostTarget>linux-x64</_RustyEngineTestHostTarget>
     <_RustyEngineTestHostTarget Condition="$([MSBuild]::IsOSPlatform('Windows'))">win-x64</_RustyEngineTestHostTarget>
+    <_RustyEngineTestHostTarget Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx-arm64</_RustyEngineTestHostTarget>
     <_RustyEngineTestHostFile>librusty_engine_test_host.so</_RustyEngineTestHostFile>
     <_RustyEngineTestHostFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">rusty_engine_test_host.dll</_RustyEngineTestHostFile>
+    <_RustyEngineTestHostFile Condition="$([MSBuild]::IsOSPlatform('OSX'))">librusty_engine_test_host.dylib</_RustyEngineTestHostFile>
     <RustyEngineTestHostLibrary Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">$(RustyEngineSourceDevelopmentPath)/target/runtime-pack/$(_RustyEngineTestHostTarget)/lib/$(_RustyEngineTestHostFile)</RustyEngineTestHostLibrary>
     <RustyEngineTestHostLibrary Condition="'$(RustyEngineUseSourceDevelopment)' != 'true'">$(_RustyEngineTestHostCache)/pairs/$(RustyEngineSdkPackageVersion)/runtime-pack/lib/$(_RustyEngineTestHostFile)</RustyEngineTestHostLibrary>
   </PropertyGroup>

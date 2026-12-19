@@ -74,6 +74,17 @@ mail from `system/tales-canary` to the `rusty-engine.lead` and
 `rusty-tales.lead` seats. It never blocks a release.
 Results and logs are in `~/.local/state/rusty-tales-canary/results/<pair>/`.
 
+### macOS pair
+
+The `pair-macos` workflow builds each published pair's osx-arm64 archives
+after publication and adds them to its release
+([macOS](csharp-distribution.md#macos)); it never holds back `pair`. The user
+timer `rusty-pair-macos-report.timer` on den-agents runs
+`scripts/pair-macos-report.sh` every 30 minutes, and each failed run on
+`main` goes once as crew mail from `system/pair-macos` to the
+`rusty-engine.lead` seat, naming the pair and the failing step. Reported runs
+are recorded in `~/.local/state/rusty-pair-macos-report/reported/`.
+
 ## GPU verification
 
 GitHub's runners have no GPU, so CI renders on llvmpipe, a software Vulkan

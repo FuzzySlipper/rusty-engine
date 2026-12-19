@@ -470,6 +470,10 @@ impl Invocation {
 /// The platform this host was built for, as runtime packs name it.
 const RUNTIME_TARGET: &str = if cfg!(windows) {
     "win-x64"
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    "osx-arm64"
+} else if cfg!(target_os = "macos") {
+    "osx-x64"
 } else {
     "linux-x64"
 };
