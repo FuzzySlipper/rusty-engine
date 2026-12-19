@@ -1255,7 +1255,8 @@ fn a_part_waiting_for_its_variant_draws_with_the_definition_it_drew_with() {
 /// call, before or after the new node is made (a replaced appearance's
 /// own, released with it), with per-slot instance parameters set on the
 /// old node and the new, which the new one draws once in, and with the old
-/// node deformed (a soft body's), drawing a mesh of its own.
+/// node deformed (a soft body's), drawing a mesh of its own, which the new
+/// node is given too when only its material bindings change.
 #[test]
 fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
     const ENTITY: u64 = 77;
@@ -1268,6 +1269,7 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
         ("released after", true, Some(false), false, false),
         ("factored", false, None, true, false),
         ("deformed", true, None, false, true),
+        ("deformed updated", false, None, false, true),
     ] {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: true,
@@ -1382,6 +1384,12 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
         });
         if factored {
             ops.push(factors(31));
+        }
+        if deformed && !replaced {
+            ops.push(RenderDiff::ReplaceMeshPayload {
+                handle: RenderHandle::new(31),
+                payload: box_mesh([-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], |_| 0),
+            });
         }
         if released == Some(false) {
             ops.extend(releases);

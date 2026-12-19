@@ -705,7 +705,20 @@ impl Renderer {
                 // its predecessor's previous model, so a deformed mesh that
                 // also moves keeps that motion.
                 let before = self.node_parts(*handle);
-                self.rebuild_parts(*handle);
+                // A node drawing the parts of the node it was made in place
+                // of while its own wait (`insert_node`) keeps them: they
+                // draw that node's mesh, not this one.
+                let meta = &self.tables.parts.meta;
+                let carried = self.holding.contains(handle) && before.iter().all(|part| {
+                    !matches!(
+                        meta.get(*part as usize),
+                        Some(Some(Part { mesh: MeshRef::Payload(owner), .. })) if owner == handle
+                    )
+                });
+                match carried {
+                    true => self.rebuild_parts_keeping(*handle),
+                    false => self.rebuild_parts(*handle),
+                }
                 self.temporal.carry(&before, &self.node_parts(*handle));
             }
             RenderDiff::ReplaceMeshDistanceField { handle, field } => {
