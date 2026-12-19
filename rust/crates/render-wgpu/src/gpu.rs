@@ -64,7 +64,9 @@ fn backend_name(backend: wgpu::Backend) -> &'static str {
 ///
 /// `WGPU_BACKEND`, `WGPU_ADAPTER_NAME` and `WGPU_POWER_PREF` select the adapter
 /// as wgpu documents them. CI selects software Vulkan with
-/// `WGPU_BACKEND=vulkan` and the llvmpipe (lvp) ICD.
+/// `WGPU_BACKEND=vulkan` and the llvmpipe (lvp) ICD. On Windows a name goes
+/// with one backend (`WGPU_BACKEND=dx12` for WARP): wgpu panics on a name
+/// that the backend it is trying has no adapter for.
 ///
 /// On Windows the device draws with Vulkan on a GPU, else DX12 on a GPU,
 /// else a software adapter, Vulkan's before WARP (`Gpu::in_backend_order`).
@@ -438,12 +440,9 @@ impl Gpu {
         caps: Caps,
         ray_queries: bool,
     ) -> Result<Self, GpuError> {
-        let adapter = match named_adapter(&instance, surface).await {
-            Some(named) => named?,
-            None => wgpu::util::initialize_adapter_from_env_or_default(&instance, surface)
-                .await
-                .map_err(|error| GpuError::NoAdapter(error.to_string()))?,
-        };
+        let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, surface)
+            .await
+            .map_err(|error| GpuError::NoAdapter(error.to_string()))?;
         let mut descriptor = wgpu::DeviceDescriptor {
             label: Some("render-wgpu"),
             // Timestamp queries time the renderer's GPU passes
@@ -773,29 +772,6 @@ impl ComputeLimits {
 /// The instance `descriptor` describes. Built with `dlss`, a Vulkan
 /// instance also takes NGX's instance extensions, and is Vulkan alone; if
 /// NGX cannot name them, it is made without them.
-/// The adapter `WGPU_ADAPTER_NAME` names, where it is set: the first whose
-/// name holds it, as wgpu's own lookup chooses, but an error rather than
-/// wgpu's panic when none does, so that the Windows backend order goes on
-/// to DX12 when the name is a DX12 adapter's (WARP's, say).
-async fn named_adapter(
-    instance: &wgpu::Instance,
-    surface: Option<&wgpu::Surface<'_>>,
-) -> Option<Result<wgpu::Adapter, GpuError>> {
-    if cfg!(target_arch = "wasm32") {
-        return None;
-    }
-    let name = std::env::var("WGPU_ADAPTER_NAME").ok()?.to_lowercase();
-    for adapter in instance.enumerate_adapters(wgpu::Backends::all()).await {
-        let usable = surface.is_none_or(|surface| adapter.is_surface_supported(surface));
-        if usable && adapter.get_info().name.to_lowercase().contains(&name) {
-            return Some(Ok(adapter));
-        }
-    }
-    Some(Err(GpuError::NoAdapter(format!(
-        "no adapter named {name:?} (WGPU_ADAPTER_NAME)"
-    ))))
-}
-
 fn instance(#[allow(unused_mut)] mut descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
     // DX12 compiles the standard shaders with DXC, which the Windows desktop
     // pack ships beside the host. Windows' own FXC refuses some of them (a
