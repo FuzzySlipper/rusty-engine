@@ -34,6 +34,14 @@ if [[ "$verify_aot" == true ]]; then
   package_arguments+=(--aot)
 fi
 "$REPO_ROOT/scripts/test-csharp-sdk-package.sh" "${package_arguments[@]}"
+# Building Rusty.Engine above ran the binding generator, which rewrites the
+# checked-in ABI identity. A difference means a commit changed the ABI
+# without it, and a pair built from that commit fails on a dirty checkout.
+abi_identity=rust/crates/csharp-engine-abi/src/generated_abi_identity.rs
+if ! git -C "$REPO_ROOT" diff --exit-code -- "$abi_identity"; then
+  echo "verify-csharp: $abi_identity is stale; run scripts/generate-csharp-native-bindings.sh and commit the regenerated ABI identity" >&2
+  exit 1
+fi
 # The generator's borrowed-result copies and refusals, against a hand-written table.
 "$REPO_ROOT/scripts/test-csharp-binding-generator-results-fixture.sh"
 # The fixtures that reference the Engine's C# projects rather than the package
