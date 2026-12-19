@@ -55,8 +55,10 @@ done
 [[ -z "$symbols" || "$symbols" == /* ]] || symbols="$repo_root/$symbols"
 
 cd "$repo_root"
-if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+dirty=$(git status --porcelain --untracked-files=all)
+if [[ -n "$dirty" ]]; then
     echo "RUSTY_ENGINE_DESKTOP_PACK_DIRTY_CHECKOUT: the desktop pack is published beside a pair and needs a clean checkout" >&2
+    printf '%s\n' "$dirty" >&2
     exit 1
 fi
 if [[ -e "$output" ]]; then

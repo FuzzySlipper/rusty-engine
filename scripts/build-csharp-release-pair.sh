@@ -75,8 +75,10 @@ fi
 [[ -z "$symbols" || "$symbols" == /* ]] || symbols="$repo_root/$symbols"
 
 cd "$repo_root"
-if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+dirty=$(git status --porcelain --untracked-files=all)
+if [[ -n "$dirty" ]]; then
     echo "RUSTY_ENGINE_PAIR_DIRTY_CHECKOUT: exact pair publication requires a clean checkout; commit, stash, or remove every tracked and untracked change first" >&2
+    printf '%s\n' "$dirty" >&2
     exit 1
 fi
 if [[ -e "$output" ]]; then

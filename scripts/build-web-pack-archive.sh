@@ -41,8 +41,10 @@ done
 [[ "$output" == /* ]] || output="$repo_root/$output"
 
 cd "$repo_root"
-if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+dirty=$(git status --porcelain --untracked-files=all)
+if [[ -n "$dirty" ]]; then
     echo "RUSTY_ENGINE_WEB_PACK_DIRTY_CHECKOUT: the web pack is published beside a pair and needs a clean checkout" >&2
+    printf '%s\n' "$dirty" >&2
     exit 1
 fi
 if [[ -e "$output" ]]; then
