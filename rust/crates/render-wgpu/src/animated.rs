@@ -2236,7 +2236,15 @@ impl Renderer {
             })
             .collect();
         let casts = inputs.iter().any(Option::is_some);
-        self.splats.prepare_casters(&self.gpu, &inputs);
+        if !self.splats.prepare_casters(&self.gpu, &inputs) {
+            // Drawn without their Gaussians, these layers are drawn again
+            // when the run is made: their signature no longer matches.
+            for (layer, input) in self.shadows.layers.iter_mut().zip(&inputs) {
+                if input.as_ref().is_some_and(|input| !input.splats.is_empty()) {
+                    layer.splat_signature = 0;
+                }
+            }
+        }
         if refused {
             self.splats.caster_refused();
         }

@@ -3778,6 +3778,19 @@ impl Renderer {
             reconstruct: None,
             render_scale: 1.0,
         });
+        // A budget, or the device's atlas pages where they left a light out,
+        // chooses casting lights near the first world view of each frame,
+        // before its backdrop's shadows draw with them.
+        if world_layer
+            && (self.options.shadow_budget.is_some() || self.shadows_limited)
+            && !self.shadows_chosen
+        {
+            self.shadows_chosen = true;
+            self.shadow_eye = view.camera.eye;
+            if self.choose_shadows(None) {
+                self.cull_casters(&HashSet::new(), false);
+            }
+        }
         // A world view's backdrop draws first, with the background, in
         // submissions of its own.
         let backdrop = if world_layer {
@@ -3791,18 +3804,6 @@ impl Renderer {
         let view_proj = view.camera.view_proj;
         let eye = view.camera.eye;
         if world_layer {
-            // A budget, or the device's atlas pages where they left a light
-            // out, chooses casting lights near the first world view of each
-            // frame.
-            if (self.options.shadow_budget.is_some() || self.shadows_limited)
-                && !self.shadows_chosen
-            {
-                self.shadows_chosen = true;
-                self.shadow_eye = eye;
-                if self.choose_shadows(None) {
-                    self.cull_casters(&HashSet::new(), false);
-                }
-            }
             self.fit_cascades(&view.camera, None);
             // The ray scene's TLAS, from the frame's first world view, and
             // what the traced shadows bind beside it.

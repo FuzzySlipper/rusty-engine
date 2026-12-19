@@ -1351,11 +1351,13 @@ impl Splats {
     /// List what each shadow layer's splat instances cast this frame
     /// (`layers[i]` for layer `i`, `None` for one that takes none): write
     /// the Gaussians' projection parameters and palettes, and each
-    /// ellipsoid's placing.
-    pub fn prepare_casters(&mut self, gpu: &Gpu, layers: &[Option<LayerCasters<'_>>]) {
+    /// ellipsoid's placing. False when the layers' Gaussians had no run to
+    /// project into, its allocation having failed: they cast nothing this
+    /// frame, and may the next.
+    pub fn prepare_casters(&mut self, gpu: &Gpu, layers: &[Option<LayerCasters<'_>>]) -> bool {
         self.casters.layers.clear();
         if self.pipelines.is_none() {
-            return;
+            return true;
         }
         // A layer's Gaussians are one run: those past its room cast nothing,
         // and the run is sized for what the largest layer admits.
@@ -1489,7 +1491,7 @@ impl Splats {
                 .write_buffer(&self.casters.ellipsoids, 0, &row_bytes);
         }
         let (Some(pipelines), Some(run)) = (&self.pipelines, &self.run) else {
-            return;
+            return ready;
         };
         if self
             .casters
@@ -1497,7 +1499,7 @@ impl Splats {
             .as_ref()
             .is_some_and(|(generation, _, _)| *generation == self.run_generation)
         {
-            return;
+            return ready;
         }
         fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource }
@@ -1532,6 +1534,7 @@ impl Splats {
             ],
         });
         self.casters.groups = Some((self.run_generation, project, draw));
+        ready
     }
 
     /// Whether shadow layer `layer` takes splat casters this frame.
