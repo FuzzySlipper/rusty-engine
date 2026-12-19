@@ -31,6 +31,9 @@ struct Link {
     /// list is no longer the product's to hear of.
     reset: u32,
     ended: BTreeMap<Sounding, u32>,
+    /// What the worker last reported sounding through the geometry, after
+    /// how many lists.
+    sounding: Option<(u32, BTreeSet<AcousticKey>)>,
 }
 
 /// A sound the product can end.
@@ -52,6 +55,9 @@ impl Link {
         let at = played.told;
         if at < self.reset {
             return;
+        }
+        if let Some(keys) = played.sounding {
+            self.sounding = Some((at, keys.into_iter().collect()));
         }
         self.ended.retain(|_, list| at < *list);
         self.played.extend(played.facts.into_iter().filter(|fact| {
@@ -75,6 +81,7 @@ static LINK: Mutex<Link> = Mutex::new(Link {
     told: 0,
     reset: 0,
     ended: BTreeMap::new(),
+    sounding: None,
 });
 
 fn link() -> MutexGuard<'static, Link> {
@@ -111,8 +118,8 @@ pub struct SoundModule {
     /// ops told the module of them: what the runtime asks of the module's
     /// player ([`AcousticPlayer::acoustic_sources`]) is answered here, so
     /// that a sound is heard through the geometry in the call that starts
-    /// it. A sound the module has already finished may still be asked of,
-    /// until its report comes back; the module passes it over.
+    /// it. Once the module has read a sound's latest op, it is sounding only
+    /// as the module reports: a start that failed, a voice that ended.
     sounds: BTreeMap<AcousticKey, Told>,
 }
 
@@ -125,8 +132,8 @@ struct Told {
     /// It has had no acoustics set since it last started.
     fresh: bool,
     paused: bool,
-    /// It played to its end.
-    ended: bool,
+    /// The list its latest op travels in.
+    told_in: u32,
 }
 
 impl Told {
@@ -138,12 +145,13 @@ impl Told {
             acoustics: descriptor.acoustics,
             fresh: true,
             paused,
-            ended: false,
+            told_in: link().next(),
         }
     }
 
     /// Follows a voice's op, as the module plays it.
     fn follow(&mut self, op: &AudioProjectionOp) {
+        self.told_in = link().next();
         match op {
             AudioProjectionOp::Update { patch, .. } => {
                 // A new emitter, range or kind of acoustics plays on a new
@@ -168,7 +176,6 @@ impl Told {
                 AudioVoiceControl::Resume => self.paused = false,
                 AudioVoiceControl::Retrigger => {
                     self.paused = false;
-                    self.ended = false;
                     self.fresh = true;
                 }
             },
@@ -186,6 +193,7 @@ impl SoundModule {
         followed: impl IntoIterator<Item = u64>,
         entities: &impl AudioEntityPositions,
     ) {
+        let mut arrived_or_gone = BTreeSet::new();
         let moved: Vec<_> = followed
             .into_iter()
             .map(|entity| (entity, entities.entity_position(entity)))
@@ -194,10 +202,23 @@ impl SoundModule {
                     Some(position) => self.entities.insert(*entity, *position),
                     None => self.entities.remove(entity),
                 };
+                if told.is_some() != position.is_some() {
+                    arrived_or_gone.insert(*entity);
+                }
                 told != *position
             })
             .collect();
         if !moved.is_empty() {
+            // What sounds at an entity that arrived or went is the module's
+            // to say again once it reads this.
+            let list = link().next();
+            for told in self.sounds.values_mut() {
+                if attached_to(&told.emitter)
+                    .is_some_and(|entity| arrived_or_gone.contains(&entity))
+                {
+                    told.told_in = list;
+                }
+            }
             send(Sound::Entities(moved));
         }
     }
@@ -337,8 +358,19 @@ impl AudioPlayer for SoundModule {
         send(Sound::Apply(ops.to_vec()));
     }
 
+    /// Follows the voices' entities, and those of the sounds the world's
+    /// geometry acts on, whose acoustics hear them where they are now.
     fn refresh(&mut self, entities: &impl AudioEntityPositions) {
-        let followed: BTreeSet<u64> = self.attached.values().copied().collect();
+        let followed: BTreeSet<u64> = self
+            .attached
+            .values()
+            .copied()
+            .chain(
+                self.sounds
+                    .values()
+                    .filter_map(|told| attached_to(&told.emitter)),
+            )
+            .collect();
         self.place(followed, entities);
     }
 
@@ -350,6 +382,7 @@ impl AudioPlayer for SoundModule {
             let mut link = link();
             link.played.clear();
             link.ended.clear();
+            link.sounding = None;
             link.reset = link.next();
         }
         send(Sound::Reset);
@@ -424,12 +457,8 @@ impl AudioPlayer for SoundModule {
                 } => {
                     self.sounds.remove(&AcousticKey::OneShot(*signal_handle));
                 }
-                RealizedAudioFact::VoiceCompleted { handle, .. } => {
-                    if let Some(told) = self.sounds.get_mut(&AcousticKey::Voice(*handle)) {
-                        told.ended = true;
-                    }
+                RealizedAudioFact::VoiceCompleted { .. } | RealizedAudioFact::Diagnostic { .. } => {
                 }
-                RealizedAudioFact::Diagnostic { .. } => {}
             }
         }
         facts
@@ -448,13 +477,18 @@ impl AudioPlayer for SoundModule {
 
 impl AcousticPlayer for SoundModule {
     fn acoustic_sources(&self, entities: &impl AudioEntityPositions) -> Vec<AcousticSource> {
+        let link = link();
+        let sounding = |key: &AcousticKey, told: &Told| match &link.sounding {
+            Some((read, keys)) if told.told_in <= *read => keys.contains(key),
+            _ => true,
+        };
         self.sounds
             .iter()
-            .filter(|(_, told)| {
+            .filter(|(key, told)| {
                 told.acoustics == AudioAcoustics::World
                     && !told.paused
-                    && !told.ended
                     && !matches!(told.emitter, AudioEmitter::Global2d)
+                    && sounding(key, told)
             })
             .filter_map(|(key, told)| {
                 let position = match &told.emitter {
@@ -604,6 +638,7 @@ mod tests {
     fn heard(module: &mut SoundModule, told: u32, signal: u64, voice: u64) -> usize {
         link().take_played(wire::Played {
             told,
+            sounding: None,
             facts: vec![
                 RealizedAudioFact::OneShotCompleted {
                     sequence: 1,
@@ -807,6 +842,7 @@ mod tests {
                 link.waiting.clear();
                 link.played.clear();
                 link.ended.clear();
+                link.sounding = None;
                 (link.told, link.reset) = (0, 0);
             }
             let settings = render_audio::OfflineBackendSettings { sample_rate: RATE };
@@ -920,6 +956,7 @@ mod tests {
         };
         let mut reported = 0;
         let mut heard_through = 0;
+        let mut confirmed = 0;
         for product in 0..12 {
             let mut both = Both::new();
             let mut world = World::default();
@@ -1082,6 +1119,19 @@ mod tests {
                 // A page may carry several calls across at once.
                 if pick(3) > 0 {
                     reported += both.agree(&world, &after).len();
+                    // Once the worker has reported on every list, the module
+                    // answers what a direct player would.
+                    if link().sounding.is_some() {
+                        let keys = |sources: Vec<AcousticSource>| -> Vec<AcousticKey> {
+                            sources.into_iter().map(|source| source.key).collect()
+                        };
+                        assert_eq!(
+                            keys(both.linked.acoustic_sources(&world)),
+                            keys(both.direct.acoustic_sources(&world)),
+                            "{after}"
+                        );
+                        confirmed += 1;
+                    }
                 }
             }
         }
@@ -1090,5 +1140,124 @@ mod tests {
             heard_through > 100,
             "{heard_through} sounds heard through geometry"
         );
+        assert!(confirmed > 100, "{confirmed} reports of what sounds");
+    }
+
+    /// The worker's report on what it has sounding, as the page carries it.
+    fn report(both: &mut Both) {
+        let played = both.worker.played();
+        if !played.is_empty() {
+            link().take_played(wire::decode(&played).unwrap());
+        }
+        both.linked.take_facts();
+    }
+
+    /// Carries what the module was told across, as the page does.
+    fn carry_to(both: &mut Both) {
+        let told = std::mem::take(&mut link().waiting);
+        link().told += 1;
+        both.worker.tell(&wire::encode(&told)).unwrap();
+    }
+
+    fn keys(module: &SoundModule, world: &World) -> Vec<AcousticKey> {
+        module
+            .acoustic_sources(world)
+            .into_iter()
+            .map(|source| source.key)
+            .collect()
+    }
+
+    fn acoustic(emitter: AudioEmitter, looping: bool) -> AudioSourceDescriptor {
+        let mut descriptor = voice(emitter);
+        descriptor.acoustics = AudioAcoustics::World;
+        descriptor.looping = looping;
+        descriptor
+    }
+
+    const MUFFLED: VoiceAcoustics = VoiceAcoustics {
+        heard_at: None,
+        transmission: 0.5,
+        low_pass_hz: Some(800.0),
+    };
+
+    /// A voice that ended in the worker and was started again before the
+    /// worker's report of its end came back is heard through the geometry
+    /// as it plays on.
+    #[test]
+    fn a_voice_started_again_across_the_report_of_its_end_keeps_its_acoustics() {
+        let _alone = ALONE.lock();
+        let ramp: std::sync::Arc<[u8]> = ramp().into();
+        let clips = |_: &str| Some(ramp.clone());
+        let world = World::default();
+        let mut both = Both::new();
+        let key = AcousticKey::Voice(AudioHandle::new(1));
+        let create = audio(AudioProjectionOp::Create {
+            handle: AudioHandle::new(1),
+            descriptor: acoustic(
+                AudioEmitter::World3d {
+                    position: [2.0, 0.0, 0.0],
+                },
+                false,
+            ),
+        });
+        both.linked.apply(&[create], &clips, &world);
+        both.linked.set_acoustics(key, Some(MUFFLED), &world);
+        carry_to(&mut both);
+        // The ramp ends in the worker; its report is on its way.
+        both.worker.mix(RATE as usize / 4);
+        let ended = both.worker.played();
+        assert!(!ended.is_empty());
+        let retrigger = audio(AudioProjectionOp::VoiceControl {
+            handle: AudioHandle::new(1),
+            control: AudioVoiceControl::Retrigger,
+        });
+        both.linked.apply(&[retrigger], &clips, &world);
+        carry_to(&mut both);
+        link().take_played(wire::decode(&ended).unwrap());
+        let facts = both.linked.take_facts();
+        assert!(matches!(
+            facts[..],
+            [RealizedAudioFact::VoiceCompleted { .. }]
+        ));
+        assert_eq!(keys(&both.linked, &world), [key], "playing again");
+        // The worker's own report, after it started it again, agrees.
+        both.linked.set_acoustics(key, Some(MUFFLED), &world);
+        carry_to(&mut both);
+        report(&mut both);
+        assert_eq!(keys(&both.linked, &world), [key], "as the worker reports");
+    }
+
+    /// A voice whose entity was nowhere when it was to start never started
+    /// in the worker: it is not heard through the geometry once the entity
+    /// is somewhere, and a sound that does start there is.
+    #[test]
+    fn a_voice_that_failed_to_start_takes_no_part_in_acoustics() {
+        let _alone = ALONE.lock();
+        let ramp: std::sync::Arc<[u8]> = ramp().into();
+        let clips = |_: &str| Some(ramp.clone());
+        let mut world = World::default();
+        let mut both = Both::new();
+        let create = |handle| {
+            audio(AudioProjectionOp::Create {
+                handle: AudioHandle::new(handle),
+                descriptor: acoustic(at(7), true),
+            })
+        };
+        both.linked.apply(&[create(1)], &clips, &world);
+        both.linked.set_space_reverb(None);
+        carry_to(&mut both);
+        report(&mut both);
+        world.0.insert(7, [3.0, 0.0, 0.0]);
+        both.linked.refresh(&world);
+        // Its entity arriving is the worker's to hear of before it says.
+        carry_to(&mut both);
+        report(&mut both);
+        assert_eq!(keys(&both.linked, &world), [], "it never started");
+        both.linked.apply(&[create(2)], &clips, &world);
+        let started = AcousticKey::Voice(AudioHandle::new(2));
+        assert_eq!(keys(&both.linked, &world), [started], "heard as it starts");
+        carry_to(&mut both);
+        report(&mut both);
+        assert_eq!(keys(&both.linked, &world), [started], "and it plays");
     }
 }

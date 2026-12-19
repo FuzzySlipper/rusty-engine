@@ -8,7 +8,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use render_audio::{AudioEntityPositions, AudioRealizer, OfflineBackend, OfflineBackendSettings};
+use render_audio::{
+    AcousticKey, AudioEntityPositions, AudioRealizer, OfflineBackend, OfflineBackendSettings,
+};
 use rusty_web_wire::{self as wire, Sound};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -32,6 +34,11 @@ pub struct Mixer {
     soundtrack: Vec<u8>,
     /// Lists told so far.
     told: u32,
+    /// Whether it has been told any acoustics: from then on each list it
+    /// reads is answered with what it has sounding.
+    acoustic: bool,
+    /// What it last reported sounding, after how many lists.
+    reported: (u32, Vec<AcousticKey>),
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -46,6 +53,8 @@ impl Mixer {
             entities: Entities::default(),
             soundtrack: Vec::new(),
             told: 0,
+            acoustic: false,
+            reported: (0, Vec::new()),
         })
     }
 
@@ -69,12 +78,31 @@ impl Mixer {
     pub fn played(&mut self) -> Vec<u8> {
         self.realizer.refresh(&self.entities);
         let facts = self.realizer.take_facts();
-        if facts.is_empty() {
+        // The product hears through the geometry what it has told of and
+        // this has not yet read, and otherwise what this has sounding.
+        let sounding = self.acoustic.then(|| {
+            let mut keys: Vec<AcousticKey> = self
+                .realizer
+                .acoustic_sources(&self.entities)
+                .into_iter()
+                .map(|source| source.key)
+                .collect();
+            keys.sort();
+            keys
+        });
+        let news = sounding
+            .as_ref()
+            .is_some_and(|keys| self.reported != (self.told, keys.clone()));
+        if facts.is_empty() && !news {
             return Vec::new();
+        }
+        if let Some(keys) = &sounding {
+            self.reported = (self.told, keys.clone());
         }
         wire::encode(&wire::Played {
             told: self.told,
             facts,
+            sounding,
         })
     }
 }
@@ -128,10 +156,17 @@ impl Mixer {
             }
             Sound::StopSoundtrack => self.realizer.stop_soundtrack(),
             Sound::Acoustics { key, acoustics } => {
+                self.acoustic = true;
                 self.realizer.set_acoustics(key, acoustics, &self.entities);
             }
-            Sound::SpaceReverb(space) => self.realizer.set_space_reverb(space),
-            Sound::ClearAcoustics => self.realizer.clear_acoustics(&self.entities),
+            Sound::SpaceReverb(space) => {
+                self.acoustic = true;
+                self.realizer.set_space_reverb(space);
+            }
+            Sound::ClearAcoustics => {
+                self.acoustic = true;
+                self.realizer.clear_acoustics(&self.entities);
+            }
         }
     }
 }

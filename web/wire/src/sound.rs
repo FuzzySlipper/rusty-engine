@@ -56,4 +56,8 @@ pub struct Played {
     /// may have stopped what this reports.
     pub told: u32,
     pub facts: Vec<RealizedAudioFact>,
+    /// The sounds the world's geometry acts on that the player has playing
+    /// (`AcousticPlayer::acoustic_sources`), once it has been told any
+    /// acoustics; none before.
+    pub sounding: Option<Vec<AcousticKey>>,
 }
