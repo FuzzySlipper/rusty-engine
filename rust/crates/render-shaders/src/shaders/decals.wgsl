@@ -25,8 +25,10 @@
 //   colour, normals, emission: 1 sampled, 2 bits its filter, 8 in pages),
 //   w the
 //   presentation seconds its fade starts;
-// - 6: xyz the box's +y in the world (unit), w the seconds its fade ends (0:
-//   it stays);
+// - 6: x and y where its region lies on its image, the part of the box
+//   (its x and z from 0 to 1) a packed image keeps to, as two 16-bit unorm
+//   pairs (low x and z, then high x and z), z unused, w the seconds its
+//   fade ends (0: it stays);
 // - 7: xyz the linear light it emits (0: none), w each channel's layer (8
 //   bits a channel, colour lowest);
 // - 8 and 9: its region of the normal and emission images, as row 3.
@@ -105,7 +107,7 @@ fn decal_channel(flags: u32, channel: u32) -> u32 {
 // the region, and the anisotropic taps' spread along it. A crisp image is
 // minified without anisotropy, as its own sampler does, and a nearest one,
 // or a crisp one magnified, is read texel by texel.
-fn decal_texel(images: texture_2d_array<f32>, own: sampler, rect: vec4<f32>, layer: u32, sampling: u32, side: f32, local: vec2<f32>, local_dx: vec2<f32>, local_dy: vec2<f32>) -> vec4<f32> {
+fn decal_texel(images: texture_2d_array<f32>, own: sampler, row: u32, rect: vec4<f32>, layer: u32, sampling: u32, side: f32, local: vec2<f32>, local_dx: vec2<f32>, local_dy: vec2<f32>) -> vec4<f32> {
     let span = rect.zw - rect.xy;
     var uv = rect.xy + local * span;
     var uv_dx = local_dx * span;
@@ -122,7 +124,14 @@ fn decal_texel(images: texture_2d_array<f32>, own: sampler, rect: vec4<f32>, lay
     let longer = select(down, across, dot(across, across) >= dot(down, down));
     var major = length(longer);
     var minor = min(length(across), length(down));
-    let region = abs(span) * side;
+    // The region where it lies on the image (row word 24 and 25), in the
+    // page's coordinates.
+    let bounds = vec4<f32>(unpack2x16unorm(decal_words[row + 24u]), unpack2x16unorm(decal_words[row + 25u]));
+    let near = rect.xy + bounds.xy * span;
+    let far = rect.xy + bounds.zw * span;
+    let low = min(near, far);
+    let high = max(near, far);
+    let region = (high - low) * side;
     let room = exp2(floor(log2(max(min(region.x, region.y), 1.0))));
     var held = 1.0;
     if major > room {
@@ -150,8 +159,6 @@ fn decal_texel(images: texture_2d_array<f32>, own: sampler, rect: vec4<f32>, lay
             margin += 0.5 * abs(longer) * held * (1.0 - minor / major);
         }
     }
-    let low = min(rect.xy, rect.zw);
-    let high = max(rect.xy, rect.zw);
     let middle = 0.5 * (low + high);
     let inside = margin / side;
     uv = clamp(uv, min(low + inside, middle), max(high - inside, middle));
@@ -211,13 +218,13 @@ fn decaled(surface: Surface, vegetation: bool, animated: bool) -> Surface {
             continue;
         }
         let tint = decal_vec4(row + 16u);
-        let axis = decal_vec4(row + 24u);
+        let fade_end = bitcast<f32>(decal_words[row + 27u]);
         var opacity = tint.a;
-        if axis.w > 0.0 {
-            opacity *= 1.0 - smoothstep(detail.w, axis.w, frame.time.x);
+        if fade_end > 0.0 {
+            opacity *= 1.0 - smoothstep(detail.w, fade_end, frame.time.x);
         }
         if (flags & DECAL_ANGLE_FALLOFF) != 0u {
-            opacity *= smoothstep(DECAL_FACING_NONE, DECAL_FACING_WHOLE, dot(result.normal, axis.xyz));
+            opacity *= smoothstep(DECAL_FACING_NONE, DECAL_FACING_WHOLE, dot(result.normal, normalize(y.xyz)));
         }
         if opacity <= 0.0 {
             continue;
@@ -230,7 +237,7 @@ fn decaled(surface: Surface, vegetation: bool, animated: bool) -> Surface {
         var texel = vec4<f32>(1.0);
         let color = decal_channel(flags, 0u);
         if (color & 1u) != 0u {
-            texel = decal_texel(decal_colors, decal_color_sampler, decal_vec4(row + 12u), layers & 255u, (color >> 1u) & 3u, decal_side(color, 0u), local_uv, local_dx, local_dy);
+            texel = decal_texel(decal_colors, decal_color_sampler, row, decal_vec4(row + 12u), layers & 255u, (color >> 1u) & 3u, decal_side(color, 0u), local_uv, local_dx, local_dy);
         }
         let cover = texel.a * opacity;
         result.base = vec4<f32>(mix(result.base.rgb, texel.rgb * tint.rgb, cover), result.base.a);
@@ -241,7 +248,7 @@ fn decaled(surface: Surface, vegetation: bool, animated: bool) -> Surface {
         if (normals & 1u) != 0u && detail.y > 0.0 {
             // The normal image's x along the box's +x, its y up the region
             // (toward the box's -z).
-            let bend = decal_texel(decal_normals, decal_normal_sampler, decal_vec4(row + 32u), (layers >> 8u) & 255u, (normals >> 1u) & 3u, decal_side(normals, 1u), local_uv, local_dx, local_dy).xy * 2.0 - 1.0;
+            let bend = decal_texel(decal_normals, decal_normal_sampler, row, decal_vec4(row + 32u), (layers >> 8u) & 255u, (normals >> 1u) & 3u, decal_side(normals, 1u), local_uv, local_dx, local_dy).xy * 2.0 - 1.0;
             let along = normalize(x.xyz) * bend.x - normalize(z.xyz) * bend.y;
             result.normal = normalize(result.normal + along * detail.y * cover);
         }
@@ -249,7 +256,7 @@ fn decaled(surface: Surface, vegetation: bool, animated: bool) -> Surface {
             var glow = texel.rgb;
             let emitting = decal_channel(flags, 2u);
             if (emitting & 1u) != 0u {
-                glow = decal_texel(decal_emission, decal_emission_sampler, decal_vec4(row + 36u), (layers >> 16u) & 255u, (emitting >> 1u) & 3u, decal_side(emitting, 2u), local_uv, local_dx, local_dy).rgb;
+                glow = decal_texel(decal_emission, decal_emission_sampler, row, decal_vec4(row + 36u), (layers >> 16u) & 255u, (emitting >> 1u) & 3u, decal_side(emitting, 2u), local_uv, local_dx, local_dy).rgb;
             }
             result.emission += glow * emission.xyz * cover;
         }

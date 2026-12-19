@@ -216,6 +216,10 @@ pub(crate) struct Decals {
     page_sampler: wgpu::Sampler,
     /// The page sampler's anisotropy, which the header gives the shader.
     anisotropy: u16,
+    /// Samplers for normal and emission images bound as themselves whose
+    /// wrap differs from the colour image's: their filter, its wrap, by
+    /// (nearest, repeat, mipped).
+    rewrapped: HashMap<(bool, bool, bool), wgpu::Sampler>,
     /// The words the world pass reads, and the buffer holding them.
     words: Vec<u32>,
     buffer: Option<wgpu::Buffer>,
@@ -278,6 +282,7 @@ impl Decals {
             warned: HashSet::new(),
             page_sampler,
             anisotropy,
+            rewrapped: HashMap::new(),
             words: Vec::new(),
             buffer: None,
             world: None,
@@ -538,12 +543,48 @@ impl Decals {
         }
         if self.rebind {
             // An image bound as itself keeps its own sampler, its filter and
-            // wrap, as an atlas always did.
+            // wrap, as an atlas always did; normal and emission images laid
+            // out as the colour image wrap as it does, as they always did.
+            let direct = |channel: usize| match &self.bound[channel] {
+                Bound::Direct(id) => textures.get(id),
+                _ => None,
+            };
+            let wrap = direct(COLOR).map(|color| color.repeat);
+            let key = |texture: &GpuTexture| {
+                (
+                    texture.nearest,
+                    wrap.unwrap_or(texture.repeat),
+                    texture.mipped.is_some(),
+                )
+            };
+            for channel in [NORMALS, EMISSION] {
+                if let Some(texture) =
+                    direct(channel).filter(|texture| Some(texture.repeat) != wrap && wrap.is_some())
+                {
+                    let (nearest, repeat, mipped) = key(texture);
+                    self.rewrapped.entry(key(texture)).or_insert_with(|| {
+                        crate::apply::texture_sampler(
+                            gpu,
+                            "render-wgpu decal image",
+                            nearest,
+                            repeat,
+                            mipped,
+                        )
+                    });
+                }
+            }
             let page_sampler = &self.page_sampler;
-            let bound = self.bound.each_ref().map(|bound| match bound {
+            let rewrapped = &self.rewrapped;
+            let bound = std::array::from_fn::<_, 3, _>(|channel| match &self.bound[channel] {
                 Bound::Nothing => (array_view(&white.texture), page_sampler),
                 Bound::Direct(id) => match textures.get(id) {
-                    Some(texture) => (array_view(&texture.texture), texture.material_binding().1),
+                    Some(texture) => (
+                        array_view(&texture.texture),
+                        rewrapped
+                            .get(&key(texture))
+                            .filter(|_| channel != COLOR && Some(texture.repeat) != wrap)
+                            .unwrap_or(texture.material_binding().1),
+                    ),
                     None => (array_view(&white.texture), page_sampler),
                 },
                 Bound::Pages(pages) => (pages.view.clone(), page_sampler),
@@ -985,6 +1026,28 @@ fn build(
 
 /// A decal's row (`decals.wgsl`), sampling each channel as `sampled` says,
 /// and its box's world bounds.
+/// The part of a decal's box (its x and z from 0 to 1: low x, low z, high
+/// x, high z) where its region lies on the image, which a packed image's
+/// taps keep to: all of it for a region within the image, part of it for
+/// one wider (a repeat in pages would read the next image).
+fn on_the_image(region: [f32; 4]) -> [f32; 4] {
+    let axis = |from: f32, to: f32| {
+        if from == to {
+            return [0.0, 1.0];
+        }
+        let [a, b] = [(0.0 - from) / (to - from), (1.0 - from) / (to - from)];
+        [a.min(b).clamp(0.0, 1.0), a.max(b).clamp(0.0, 1.0)]
+    };
+    let [x, z] = [axis(region[0], region[2]), axis(region[1], region[3])];
+    [x[0], z[0], x[1], z[1]]
+}
+
+/// Two values from 0 to 1 as WGSL `unpack2x16unorm` reads them.
+fn unorm16x2(first: f32, second: f32) -> u32 {
+    let unorm = |value: f32| (value.clamp(0.0, 1.0) * 65535.0).round() as u32;
+    unorm(first) | unorm(second) << 16
+}
+
 fn row(
     decal: &DecalDescriptor,
     sampled: &[Option<Sampled>; 3],
@@ -1032,7 +1095,12 @@ fn row(
         flags as f32,
         decal.fade_start as f32,
     ]);
-    row[24..27].copy_from_slice(&axes[1].to_array());
+    // The box's +y comes from its transform's second row in the shader;
+    // these words carry where the region lies on its image (16 bits a
+    // value, low x and z, then high x and z).
+    let [low_x, low_z, high_x, high_z] = on_the_image(decal.uv_rect);
+    row[24] = f32::from_bits(unorm16x2(low_x, low_z));
+    row[25] = f32::from_bits(unorm16x2(high_x, high_z));
     row[27] = decal.fade_end as f32;
     row[28..31].copy_from_slice(&decal.emission);
     let reach: glam::Vec3 = axes

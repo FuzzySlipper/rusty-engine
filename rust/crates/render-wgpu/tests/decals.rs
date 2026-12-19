@@ -1227,3 +1227,136 @@ fn an_own_atlas_without_its_image_draws_the_colour_not_the_cameras() {
         "its own light grey, not the camera's green: {mean:?}"
     );
 }
+
+/// The light and dark runs a decal makes along the frame's middle row,
+/// against `bare`.
+fn runs(bare: &[u8], picture: &[u8]) -> Vec<bool> {
+    let mut runs: Vec<bool> = Vec::new();
+    for x in 0..WIDTH {
+        let ground = rgb(bare, x, HEIGHT / 2)[0];
+        let shown = rgb(picture, x, HEIGHT / 2)[0];
+        if (shown - ground).abs() < 20.0 {
+            continue;
+        }
+        let light = shown > ground;
+        if runs.last() != Some(&light) {
+            runs.push(light);
+        }
+    }
+    runs
+}
+
+/// A repeating camera atlas's emission image, laid out as its colour image,
+/// repeats with it, though opened to clamp, as it always did (#11971).
+#[test]
+fn an_emission_image_repeats_with_its_repeating_colour_image() {
+    let mut harness = scene();
+    let black = image(
+        &mut harness,
+        ATLAS,
+        [2, 1],
+        &[[0, 0, 0, 255u8]; 2].concat(),
+        (TextureFilter::Nearest, TextureWrap::Repeat),
+        TextureColorSpace::Srgb,
+    );
+    // Glowing, then not; a texel each.
+    let glow = image(
+        &mut harness,
+        EMISSION,
+        [2, 1],
+        &[[255u8; 4], [0, 0, 0, 255]].concat(),
+        (TextureFilter::Nearest, TextureWrap::Clamp),
+        TextureColorSpace::Srgb,
+    );
+    let view = above(0.0, 3.0, 2.0);
+    let bare = render(&mut harness, &view);
+    harness.apply(vec![
+        black,
+        glow,
+        RenderDiff::SetDecalAtlas {
+            atlas: Some(own_atlas(ATLAS, None, Some(EMISSION))),
+        },
+        place(
+            1,
+            DecalDescriptor {
+                color: [1.0; 4],
+                emission: [4.0; 3],
+                uv_rect: [0.0, 0.0, 2.0, 1.0],
+                ..decal([0.0, 0.0, 2.0], [1.0, 0.5, 1.0])
+            },
+        ),
+    ]);
+    let picture = render(&mut harness, &view);
+    assert_eq!(
+        runs(&bare, &picture),
+        [true, false, true, false],
+        "glowing twice across, with the colour"
+    );
+}
+
+/// A decal whose region is wider than its packed image keeps to the image
+/// (#11971): the camera atlas, packed beside another decal's image, draws
+/// its region's second half as the image's edge, as it does alone, never
+/// the image beside it.
+#[test]
+fn a_wide_region_on_a_packed_image_keeps_to_its_image() {
+    let mut harness = scene();
+    let nearest = (TextureFilter::Nearest, TextureWrap::Clamp);
+    let srgb = TextureColorSpace::Srgb;
+    let square = |side: u32, rgba: [u8; 4]| rgba.repeat((side * side) as usize);
+    // The camera atlas and "texture/decal-b" share the second layer of
+    // 8-texel pages, side by side; the 8-texel image takes the first.
+    let images = vec![
+        image(
+            &mut harness,
+            ATLAS,
+            [4, 4],
+            &square(4, [220, 30, 30, 255]),
+            nearest,
+            srgb,
+        ),
+        image(
+            &mut harness,
+            "texture/decal-b",
+            [4, 4],
+            &square(4, [30, 30, 220, 255]),
+            nearest,
+            srgb,
+        ),
+        image(
+            &mut harness,
+            "texture/decal-c",
+            [8, 8],
+            &square(8, [30, 220, 30, 255]),
+            nearest,
+            srgb,
+        ),
+        RenderDiff::SetDecalAtlas {
+            atlas: Some(own_atlas(ATLAS, None, None)),
+        },
+    ];
+    harness.apply(images);
+    let view = above(0.0, 3.0, 2.0);
+    let at = |x: f32, region: [f32; 4], atlas: Option<DecalAtlasDescriptor>| DecalDescriptor {
+        color: [1.0; 4],
+        uv_rect: region,
+        atlas,
+        ..decal([x, 0.0, 2.0], [1.0, 0.5, 1.0])
+    };
+    let whole = [0.0, 0.0, 1.0, 1.0];
+    let decals = [
+        at(0.0, [0.0, 0.0, 2.0, 1.0], None),
+        at(-1.5, whole, Some(own_atlas("texture/decal-b", None, None))),
+        at(1.5, whole, Some(own_atlas("texture/decal-c", None, None))),
+    ];
+    let (together, alone, bare) = together_and_alone(&mut harness, &view, &decals);
+    let readout = harness.renderer.gpu_readout().decals;
+    assert_eq!((readout.images, readout.page_size), (3, 8), "{readout:?}");
+    let (pixels, _) = over(&bare, &alone[0], &alone[0]);
+    assert!(pixels > 200, "the wide decal shows: {pixels} pixels");
+    let change = largest_change(&bare, &alone[0], &together);
+    assert!(
+        change <= 3,
+        "packed, it draws as alone, red to its edge: {change}"
+    );
+}

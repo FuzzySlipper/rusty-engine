@@ -269,7 +269,7 @@ Cost and limits:
   never bleed in.
   On an RTX 3080 at 1920×1080 (Vulkan), the world pass with 500 or 2,000
   decals on one atlas costs what it did before (0.45 and 0.51 ms), and the
-  same 2,000 decals spread over two packed images within 0.01 ms of that.
+  same 2,000 decals spread over two packed images within 0.02 ms of that.
 - **Packing.** The pages are packed when a decal names an image they lack
   or an image is defined again. A repack keeps the images already packed
   while they fit in pages no larger than before, so decals cycling through
@@ -280,8 +280,8 @@ Cost and limits:
 - **Limits.** Images must be 8 bits a channel (every content texture is);
   colour and emission pages are sRGB and normal pages linear, so open normal
   images `Linear`, or they look wrong when packed. At most 256 layers a
-  channel, the side up to the device's. A packed image clamps at its
-  region's edge, so only an image bound as itself repeats. An image the
+  channel, the side up to the device's. A packed image clamps at its own
+  edge, so only an image bound as itself repeats. An image the
   pages cannot take is warned of, and its decals draw without it.
 
 [Projected decals](lighting-and-sky.md#projected-decals) covers decals as a

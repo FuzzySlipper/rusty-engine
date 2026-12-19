@@ -2011,7 +2011,8 @@ DecalReadout decals = engine.CameraView.ReadDecals();
   chosen from the projection's screen gradients: open it `NearestMipmapped`
   for crisp texels up close (CraftSurvive's crunch rule), `Linear` for
   smooth ones. An image bound as itself also keeps its wrap, so a
-  `Repeat` atlas repeats across a `Region` wider than it.
+  `Repeat` atlas repeats across a `Region` wider than it; its normal and
+  emission images, laid out as it is, wrap as it does.
   `SetDecalAtlas(default)` removes the camera's atlas. An image released
   while a decal samples it is warned of (`CSHARP_RENDER_RESOURCE_IN_USE`),
   and the decal goes on without it; a decal whose own colour image goes
@@ -2059,8 +2060,9 @@ emission), whatever the number of images:
   crisp (`NearestMipmapped`) image is minified without anisotropy there,
   as its own sampler does. That
   costs a few instructions per decal over a fragment, which an image bound
-  as itself skips, and it means a packed image clamps at its region's edge:
-  a `Region` wider than the image does not repeat it in pages.
+  as itself skips, and it means a packed image clamps at its own edge: the
+  part of a `Region` wider than the image draws the image's edge in pages,
+  never the image beside it.
 - Pages are colour and emission sRGB, normals linear. An image declared in
   the other colour space is copied as stored, so it looks wrong (a warning
   says so): open normal images `Linear`. An image the pages cannot copy

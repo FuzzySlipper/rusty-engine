@@ -3171,6 +3171,34 @@ pub(crate) fn upload_rgba_texture(
         )
     })
     .map_err(|error| format!("{label} ({width}x{height}) could not be uploaded: {error}"))?;
+    Ok(GpuTexture {
+        size: (width, height),
+        repeat,
+        nearest,
+        view: texture.create_view(&wgpu::TextureViewDescriptor {
+            mip_level_count: Some(1),
+            ..Default::default()
+        }),
+        sampler: texture_sampler(gpu, label, nearest, repeat, false),
+        mipped: (levels > 1).then(|| {
+            (
+                texture.create_view(&Default::default()),
+                texture_sampler(gpu, label, nearest, repeat, true),
+            )
+        }),
+        texture,
+    })
+}
+
+/// A texture's sampler: its base level (`mipped` false) or its mip chain,
+/// magnified `nearest` or linear, repeating or clamped to its edge.
+pub(crate) fn texture_sampler(
+    gpu: &crate::Gpu,
+    label: &str,
+    nearest: bool,
+    repeat: bool,
+    mipped: bool,
+) -> wgpu::Sampler {
     let filter = if nearest {
         wgpu::FilterMode::Nearest
     } else {
@@ -3181,46 +3209,31 @@ pub(crate) fn upload_rgba_texture(
     } else {
         wgpu::AddressMode::ClampToEdge
     };
-    let sampler = |min_filter, mipmap_filter, anisotropy_clamp| {
-        gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some(label),
-            address_mode_u: address,
-            address_mode_v: address,
-            mag_filter: filter,
-            min_filter,
-            mipmap_filter,
-            anisotropy_clamp,
-            ..Default::default()
-        })
+    // Mipmaps minify trilinearly. Anisotropic filtering keeps grazing
+    // surfaces sharp but needs every filter linear, so a nearest-magnified
+    // texture goes without it, as does every texture on a software adapter.
+    let (min_filter, mipmap_filter, anisotropy_clamp) = if mipped {
+        (
+            wgpu::FilterMode::Linear,
+            wgpu::MipmapFilterMode::Linear,
+            if nearest || gpu.is_software() {
+                1
+            } else {
+                MATERIAL_ANISOTROPY
+            },
+        )
+    } else {
+        (filter, wgpu::MipmapFilterMode::Nearest, 1)
     };
-    Ok(GpuTexture {
-        size: (width, height),
-        repeat,
-        nearest,
-        view: texture.create_view(&wgpu::TextureViewDescriptor {
-            mip_level_count: Some(1),
-            ..Default::default()
-        }),
-        sampler: sampler(filter, wgpu::MipmapFilterMode::Nearest, 1),
-        mipped: (levels > 1).then(|| {
-            (
-                texture.create_view(&Default::default()),
-                // Mipmaps minify trilinearly. Anisotropic filtering keeps
-                // grazing surfaces sharp but needs every filter linear, so a
-                // nearest-magnified texture goes without it, as does every
-                // texture on a software adapter.
-                sampler(
-                    wgpu::FilterMode::Linear,
-                    wgpu::MipmapFilterMode::Linear,
-                    if nearest || gpu.is_software() {
-                        1
-                    } else {
-                        MATERIAL_ANISOTROPY
-                    },
-                ),
-            )
-        }),
-        texture,
+    gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(label),
+        address_mode_u: address,
+        address_mode_v: address,
+        mag_filter: filter,
+        min_filter,
+        mipmap_filter,
+        anisotropy_clamp,
+        ..Default::default()
     })
 }
 
