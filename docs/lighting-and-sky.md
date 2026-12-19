@@ -2051,18 +2051,19 @@ emission), whatever the number of images:
   no decal names any more once keeping them would need larger pages.
   Removing decals never repacks, so transient decals cycling over a few
   images stop repacking once those images share the pages.
-- Each decal's row carries its region, layer and filter per channel. A
-  packed image's samples stay inside the decal's region at every mip level
-  the filter reads, so the images beside it in a page never bleed in, at a
-  distance or a grazing angle: the footprint is held to the largest power
-  of two within the region, and each axis keeps half a texel of the level
-  read, and the anisotropic taps' spread along it, inside the region. A
-  crisp (`NearestMipmapped`) image is minified without anisotropy there,
-  as its own sampler does. That
-  costs a few instructions per decal over a fragment, which an image bound
-  as itself skips, and it means a packed image clamps at its own edge: the
-  part of a `Region` wider than the image draws the image's edge in pages,
-  never the image beside it.
+- Each decal's row carries its region, layer and filter per channel, and
+  a table after the rows each packed image's place in its pages. A packed
+  image's samples stay inside the image at every mip level the filter
+  reads, as its own sampler's clamp keeps them alone, so the images beside
+  it in a page never bleed in, at a distance, at a grazing angle or at a
+  crop of its edge: the footprint is held to the largest power of two
+  within the image, and each axis keeps half a texel of the level read,
+  and the anisotropic taps' spread along it, inside the image. A crisp
+  (`NearestMipmapped`) image is minified without anisotropy there, as its
+  own sampler does. That costs a few instructions per decal over a
+  fragment, which an image bound as itself skips, and it means a packed
+  image clamps at its own edge: the part of a `Region` past the image
+  draws the image's edge in pages, never the image beside it.
 - Pages are colour and emission sRGB, normals linear. An image declared in
   the other colour space is copied as stored, so it looks wrong (a warning
   says so): open normal images `Linear`. An image the pages cannot copy

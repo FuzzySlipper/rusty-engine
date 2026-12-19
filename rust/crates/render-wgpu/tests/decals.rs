@@ -1320,69 +1320,93 @@ fn an_emission_image_repeats_with_its_repeating_colour_image() {
     );
 }
 
-/// A decal whose region is wider than its packed image keeps to the image
+/// A decal whose region reaches past its packed image keeps to the image
 /// (#11971): the camera atlas, packed beside another decal's image, draws
-/// its region's second half as the image's edge, as it does alone, never
-/// the image beside it.
+/// the part of its region past the image as the image's edge, as it does
+/// alone, never the image beside it: a region twice as wide, a crop around
+/// the edge narrower than a texel (linear), and one wholly past it.
 #[test]
-fn a_wide_region_on_a_packed_image_keeps_to_its_image() {
-    let mut harness = scene();
-    let nearest = (TextureFilter::Nearest, TextureWrap::Clamp);
-    let srgb = TextureColorSpace::Srgb;
-    let square = |side: u32, rgba: [u8; 4]| rgba.repeat((side * side) as usize);
-    // The camera atlas and "texture/decal-b" share the second layer of
-    // 8-texel pages, side by side; the 8-texel image takes the first.
-    let images = vec![
-        image(
-            &mut harness,
-            ATLAS,
-            [4, 4],
-            &square(4, [220, 30, 30, 255]),
-            nearest,
-            srgb,
+fn a_region_past_a_packed_image_keeps_to_its_image() {
+    let cases = [
+        (
+            "twice as wide",
+            TextureFilter::Nearest,
+            [0.0, 0.0, 2.0, 1.0],
         ),
-        image(
-            &mut harness,
-            "texture/decal-b",
-            [4, 4],
-            &square(4, [30, 30, 220, 255]),
-            nearest,
-            srgb,
+        (
+            "across the edge",
+            TextureFilter::Linear,
+            [0.875, 0.0, 1.125, 1.0],
         ),
-        image(
-            &mut harness,
-            "texture/decal-c",
-            [8, 8],
-            &square(8, [30, 220, 30, 255]),
-            nearest,
-            srgb,
+        (
+            "past the edge",
+            TextureFilter::Nearest,
+            [1.0, 0.0, 2.0, 1.0],
         ),
-        RenderDiff::SetDecalAtlas {
-            atlas: Some(own_atlas(ATLAS, None, None)),
-        },
     ];
-    harness.apply(images);
-    let view = above(0.0, 3.0, 2.0);
-    let at = |x: f32, region: [f32; 4], atlas: Option<DecalAtlasDescriptor>| DecalDescriptor {
-        color: [1.0; 4],
-        uv_rect: region,
-        atlas,
-        ..decal([x, 0.0, 2.0], [1.0, 0.5, 1.0])
-    };
-    let whole = [0.0, 0.0, 1.0, 1.0];
-    let decals = [
-        at(0.0, [0.0, 0.0, 2.0, 1.0], None),
-        at(-1.5, whole, Some(own_atlas("texture/decal-b", None, None))),
-        at(1.5, whole, Some(own_atlas("texture/decal-c", None, None))),
-    ];
-    let (together, alone, bare) = together_and_alone(&mut harness, &view, &decals);
-    let readout = harness.renderer.gpu_readout().decals;
-    assert_eq!((readout.images, readout.page_size), (3, 8), "{readout:?}");
-    let (pixels, _) = over(&bare, &alone[0], &alone[0]);
-    assert!(pixels > 200, "the wide decal shows: {pixels} pixels");
-    let change = largest_change(&bare, &alone[0], &together);
-    assert!(
-        change <= 3,
-        "packed, it draws as alone, red to its edge: {change}"
-    );
+    for (case, filter, region) in cases {
+        let mut harness = scene();
+        let sampling = (filter, TextureWrap::Clamp);
+        let srgb = TextureColorSpace::Srgb;
+        let square = |side: u32, rgba: [u8; 4]| rgba.repeat((side * side) as usize);
+        // The camera atlas and "texture/decal-b" share the second layer of
+        // 8-texel pages, side by side; the 8-texel image takes the first.
+        let images = vec![
+            image(
+                &mut harness,
+                ATLAS,
+                [4, 4],
+                &square(4, [220, 30, 30, 255]),
+                sampling,
+                srgb,
+            ),
+            image(
+                &mut harness,
+                "texture/decal-b",
+                [4, 4],
+                &square(4, [30, 30, 220, 255]),
+                sampling,
+                srgb,
+            ),
+            image(
+                &mut harness,
+                "texture/decal-c",
+                [8, 8],
+                &square(8, [30, 220, 30, 255]),
+                sampling,
+                srgb,
+            ),
+            RenderDiff::SetDecalAtlas {
+                atlas: Some(own_atlas(ATLAS, None, None)),
+            },
+        ];
+        harness.apply(images);
+        let view = above(0.0, 3.0, 2.0);
+        let at = |x: f32, region: [f32; 4], atlas: Option<DecalAtlasDescriptor>| DecalDescriptor {
+            color: [1.0; 4],
+            uv_rect: region,
+            atlas,
+            ..decal([x, 0.0, 2.0], [1.0, 0.5, 1.0])
+        };
+        let whole = [0.0, 0.0, 1.0, 1.0];
+        let decals = [
+            at(0.0, region, None),
+            at(-1.5, whole, Some(own_atlas("texture/decal-b", None, None))),
+            at(1.5, whole, Some(own_atlas("texture/decal-c", None, None))),
+        ];
+        let (together, alone, bare) = together_and_alone(&mut harness, &view, &decals);
+        let readout = harness.renderer.gpu_readout().decals;
+        assert_eq!(
+            (readout.images, readout.page_size),
+            (3, 8),
+            "{case}: {readout:?}"
+        );
+        let (pixels, _) = over(&bare, &alone[0], &alone[0]);
+        assert!(pixels > 200, "{case}: the decal shows: {pixels} pixels");
+        let change = largest_change(&bare, &alone[0], &together);
+        assert!(
+            change <= 3,
+            "{case}: packed, it draws as alone, red to its edge: {change}"
+        );
+    }
 }

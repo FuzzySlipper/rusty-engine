@@ -628,6 +628,8 @@ fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Sampled {
     rect: [f32; 4],
+    /// Its image's place in the bound texture, in texels: origin, size.
+    image: [u32; 4],
     layer: u32,
     filter: u32,
     paged: bool,
@@ -645,6 +647,12 @@ impl Sampled {
                 at(1, region[1]),
                 at(0, region[2]),
                 at(1, region[3]),
+            ],
+            image: [
+                placement.origin[0],
+                placement.origin[1],
+                placement.size[0],
+                placement.size[1],
             ],
             layer: placement.layer,
             filter: placement.filter,
@@ -961,12 +969,26 @@ fn build(
     let mut buckets: Vec<usize> = Vec::new();
     let mut rows: Vec<u32> = Vec::with_capacity(count * ROW_WORDS);
     let (mut emissive, mut normals, mut emission) = (0, false, false);
+    // Each packed image's place in its pages, once (origin, then size, as
+    // two 16-bit halves a word), which a packed channel's taps keep inside.
+    let mut images: Vec<u32> = Vec::new();
+    let mut image_index: HashMap<[u32; 4], u32> = HashMap::new();
     for (index, decal) in decals.values().enumerate() {
         emissive += u32::from(decal.emission != [0.0; 3]);
         let sampled = resolve(decal);
         normals |= sampled[NORMALS].is_some() && decal.normal_strength > 0.0;
         emission |= sampled[EMISSION].is_some() && decal.emission != [0.0; 3];
-        let (row, low, high) = row(decal, &sampled);
+        let indices = sampled.each_ref().map(|sampled| match sampled {
+            Some(sampled) if sampled.paged => {
+                *image_index.entry(sampled.image).or_insert_with(|| {
+                    let [x, y, width, height] = sampled.image;
+                    images.extend([x | y << 16, width | height << 16]);
+                    (images.len() / 2 - 1) as u32
+                })
+            }
+            _ => 0,
+        });
+        let (row, low, high) = row(decal, &sampled, indices);
         rows.extend(row.iter().map(|value| value.to_bits()));
         let cells = |low: f32, high: f32| {
             (low / CELL_METRES).floor() as i32..=(high / CELL_METRES).floor() as i32
@@ -1010,13 +1032,15 @@ fn build(
     }
     let lists_at = HEADER_WORDS + BUCKETS + 1;
     let rows_at = lists_at + lists.len();
+    let images_at = rows_at + rows.len();
     words.clear();
     words.extend([count as u32, rows_at as u32, lists_at as u32]);
     words.extend(pages);
-    words.push(0);
+    words.push(images_at as u32);
     words.extend(first);
     words.extend(lists);
     words.extend(rows);
+    words.extend(images);
     readout.decals = count as u32;
     readout.entries = placed.len() as u32;
     readout.normals = normals;
@@ -1025,32 +1049,12 @@ fn build(
 }
 
 /// A decal's row (`decals.wgsl`), sampling each channel as `sampled` says,
-/// and its box's world bounds.
-/// The part of a decal's box (its x and z from 0 to 1: low x, low z, high
-/// x, high z) where its region lies on the image, which a packed image's
-/// taps keep to: all of it for a region within the image, part of it for
-/// one wider (a repeat in pages would read the next image).
-fn on_the_image(region: [f32; 4]) -> [f32; 4] {
-    let axis = |from: f32, to: f32| {
-        if from == to {
-            return [0.0, 1.0];
-        }
-        let [a, b] = [(0.0 - from) / (to - from), (1.0 - from) / (to - from)];
-        [a.min(b).clamp(0.0, 1.0), a.max(b).clamp(0.0, 1.0)]
-    };
-    let [x, z] = [axis(region[0], region[2]), axis(region[1], region[3])];
-    [x[0], z[0], x[1], z[1]]
-}
-
-/// Two values from 0 to 1 as WGSL `unpack2x16unorm` reads them.
-fn unorm16x2(first: f32, second: f32) -> u32 {
-    let unorm = |value: f32| (value.clamp(0.0, 1.0) * 65535.0).round() as u32;
-    unorm(first) | unorm(second) << 16
-}
-
+/// its packed images at `images` in the image table, and its box's world
+/// bounds.
 fn row(
     decal: &DecalDescriptor,
     sampled: &[Option<Sampled>; 3],
+    images: [u32; 3],
 ) -> ([f32; ROW_WORDS], [f32; 3], [f32; 3]) {
     let rotation = glam::Quat::from_array(decal.rotation).normalize();
     let center = glam::Vec3::from_array(decal.center);
@@ -1096,11 +1100,10 @@ fn row(
         decal.fade_start as f32,
     ]);
     // The box's +y comes from its transform's second row in the shader;
-    // these words carry where the region lies on its image (16 bits a
-    // value, low x and z, then high x and z).
-    let [low_x, low_z, high_x, high_z] = on_the_image(decal.uv_rect);
-    row[24] = f32::from_bits(unorm16x2(low_x, low_z));
-    row[25] = f32::from_bits(unorm16x2(high_x, high_z));
+    // these words carry each channel's packed image in the image table.
+    for (channel, image) in images.into_iter().enumerate() {
+        row[24 + channel] = f32::from_bits(image);
+    }
     row[27] = decal.fade_end as f32;
     row[28..31].copy_from_slice(&decal.emission);
     let reach: glam::Vec3 = axes
@@ -1181,7 +1184,7 @@ mod tests {
             rotation: rotation.to_array(),
             ..decal([2.0, -1.0, 5.0], [0.3, 2.5, 7.0])
         };
-        let (row, _, _) = row(&tilted, &[None; 3]);
+        let (row, _, _) = row(&tilted, &[None; 3], [0; 3]);
         let up = glam::Vec3::from_slice(&row[4..7]).normalize();
         assert!(
             up.abs_diff_eq(rotation * glam::Vec3::Y, 1e-5),
@@ -1321,6 +1324,13 @@ mod tests {
                     ..sampled
                 }),
             ],
+            [4, 0, 9],
+        );
+        assert_eq!(sampled.image, [16, 8, 8, 4]);
+        assert_eq!(
+            [row[24], row[25], row[26]].map(f32::to_bits),
+            [4, 0, 9],
+            "each channel's packed image in the table"
         );
         assert_eq!(&row[12..16], &sampled.rect);
         assert_eq!(&row[36..40], &sampled.rect);

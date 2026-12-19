@@ -262,14 +262,15 @@ Cost and limits:
 
 - **Binding count.** Unchanged: three texture arrays (colour, normals,
   emission) and three samplers in the decal group.
-- **Per draw.** A decal's row is 160 bytes (4,096 decals: 655 KB), uploaded
-  when the decals change. Each decal over a fragment samples what one atlas
-  did; a packed image adds a few instructions that keep its taps inside its
-  region at every mip level it reads, so the images beside it in a page
-  never bleed in.
+- **Per draw.** A decal's row is 160 bytes (4,096 decals: 655 KB), and a
+  packed image's place 8 bytes, uploaded when the decals change. Each
+  decal over a fragment samples what one atlas did; a packed image adds a
+  few instructions that keep its taps inside the image at every mip level
+  it reads, so the images beside it in a page never bleed in.
   On an RTX 3080 at 1920×1080 (Vulkan), the world pass with 500 or 2,000
-  decals on one atlas costs what it did before (0.45 and 0.51 ms), and the
-  same 2,000 decals spread over two packed images within 0.02 ms of that.
+  decals on one atlas costs within about 0.015 ms of what it did before
+  (0.45 and 0.51 ms), and the same 2,000 decals spread over two packed
+  images within 0.02 ms of that.
 - **Packing.** The pages are packed when a decal names an image they lack
   or an image is defined again. A repack keeps the images already packed
   while they fit in pages no larger than before, so decals cycling through
