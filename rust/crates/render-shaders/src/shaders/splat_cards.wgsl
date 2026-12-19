@@ -13,10 +13,17 @@
 // (tile·side + 0.5 + (c + 1) / 2 · (side − 1)) / atlas size, as the cards
 // were trained: linear filtering never reaches a neighbouring tile.
 //
+// Minified, a card reads its atlas's smaller levels (`splats.rs`
+// `card_levels`), filtered between the two its footprint, moved by the
+// `SplatCardLevelBias` setting, falls between, at
+// the same point of its tile clamped half the coarser level's texel inside
+// it, so no level reaches a neighbouring tile either (`card_texel`).
+//
 // A card draws only the part of that rectangle its tile can show: the
 // corners t = (c + 1) / 2 in [lo, hi]², `card_rect`, where every texel the
 // filter reads outside it has zero alpha, so every fragment cut was one
-// `card_colour` dropped. Its uv follows t as before.
+// `card_colour` dropped. A smaller level's texels reach further, so a
+// minified card draws its whole tile.
 //
 // The atlas holds display-referred colour and straight alpha, as a Gaussian's
 // colour is: the layer blends it as it is and only the composite decodes it.
@@ -40,10 +47,11 @@ struct Card {
 // pixels, zw in a lit run its normal's view-space xy; `multiplier`: rgb its
 // instance's colour multiplier in linear light; `look`: x its tile's
 // top-left texel (as the resource's), y the tile's side and drawn rectangle
-// (as the resource's), z its group's tint
-// (sRGB target rgb and weight, unorm8), w what a lit run draws (`splats.rs`
-// `ProjectSlot::range`): 0 the colour atlas, 1 the albedo atlas, 2 the
-// albedo atlas under `SplatAppearance::material`. A card asset has no
+// (as the resource's, the whole tile when minified), z its group's tint
+// (sRGB target rgb and weight, unorm8), w in its low half what a lit run
+// draws (`splats.rs` `ProjectSlot::range`): 0 the colour atlas, 1 the albedo
+// atlas, 2 the albedo atlas under `SplatAppearance::material`; in its high
+// half the run's level bias (`pack_level_bias`). A card asset has no
 // material of its own, so 2 draws as 1, at occlusion and roughness 1 and
 // metalness 0 (`card_lit_out`).
 struct ProjectedCard {
@@ -60,8 +68,9 @@ struct ProjectedCard {
 
 @group(0) @binding(20) var<storage, read> drawn: array<ProjectedCard>;
 @group(0) @binding(21) var<storage, read> order: array<u32>;
-// The run's atlas: Rgba8Unorm, one level, sampled linearly and clamped; and
-// its albedo atlas, on the same tiles, which a lit run draws its colour from
+// The run's atlas: Rgba8Unorm with its smaller levels, sampled linearly
+// within and between levels and clamped, at an explicit level; and its
+// albedo atlas, on the same tiles, which a lit run draws its colour from
 // (the colour atlas where the asset has none).
 @group(1) @binding(40) var atlas: texture_2d<f32>;
 @group(1) @binding(41) var atlas_sampler: sampler;
@@ -88,7 +97,7 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
         draw_args.vertex_count = 4u;
     }
     let card = cards[index];
-    let rect = card_rect(card.frame.w);
+    var rect = card_rect(card.frame.w);
     if any(rect.xy > rect.zw) {
         cull(slot);
         return;
@@ -134,6 +143,18 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
         let d_biased = max(depth - surface_bias, 1e-4);
         let ndc_z = clip.z / clip.w;
         clip.z = clamp(1.0 - (1.0 - ndc_z) * (depth / d_biased), 0.0, 1.0) * clip.w;
+    }
+    // Minified, it draws its whole tile: where its fragments read smaller
+    // levels, past 2^−bias texels a pixel at its centre along its narrower
+    // side on the screen, whose texels reach past its cut. Short of that
+    // it draws as it always did.
+    var look = card.frame.w;
+    let side = f32(look & 0xffffu);
+    let along = vec2<f32>(length(on_screen(clip, clip_u)), length(on_screen(clip, clip_v)));
+    let level_bias = bitcast<f32>(project.color_set.y);
+    if (side - 1.0) * 0.5 > exp2(-level_bias) * min(along.x, along.y) {
+        look = look & 0xffffu;
+        rect = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     }
     // Dropped when all four corners it draws lie beyond one side of the
     // view, or when, all in front of the eye, they lie behind the opaque
@@ -185,9 +206,29 @@ fn cs_project_card(@builtin(global_invocation_id) id: vec3<u32>) {
         clip_v,
         vec4<f32>(motion, normal),
         vec4<f32>(project.tint.rgb, project.tint.w),
-        vec4<u32>(card.centre_tile.w, card.frame.w, pack4x8unorm(group_tint(index)), project.range.w),
+        vec4<u32>(
+            card.centre_tile.w,
+            look,
+            pack4x8unorm(group_tint(index)),
+            project.range.w | (pack_level_bias(level_bias) << 16u),
+        ),
     );
     keep(slot, depth);
+}
+
+// A level bias within −4 to 4 in 16 bits, to 1/8192 of a level.
+const LEVEL_BIAS_OFFSET: f32 = 4.0;
+const LEVEL_BIAS_SCALE: f32 = 8192.0;
+
+fn pack_level_bias(bias: f32) -> u32 {
+    return u32(round(clamp(bias + LEVEL_BIAS_OFFSET, 0.0, 7.99) * LEVEL_BIAS_SCALE));
+}
+
+// How far, in the target's pixels, the card's centre moves for one step
+// of `axis` (clip space) from `clip`, its centre in clip space.
+fn on_screen(clip: vec4<f32>, axis: vec4<f32>) -> vec2<f32> {
+    let w = clip.w;
+    return (axis.xy * w - clip.xy * axis.w) / (w * w) * project.pixels.zw;
 }
 
 struct CardVarying {
@@ -198,6 +239,10 @@ struct CardVarying {
     @location(3) @interpolate(flat) motion: vec2<f32>,
     @location(4) @interpolate(flat) normal: vec2<f32>,
     @location(5) @interpolate(flat) albedo: u32,
+    // Its tile on level 0: xy its first texel, zw past its last.
+    @location(6) @interpolate(flat) tile: vec4<f32>,
+    // Levels its footprint's level of detail moves by.
+    @location(7) @interpolate(flat) level_bias: f32,
 };
 
 @vertex
@@ -214,22 +259,49 @@ fn vs_card(
     var out: CardVarying;
     out.position = card.centre + corner.x * card.u + corner.y * card.v;
     out.uv = (tile + 0.5 + t * (side - 1.0)) / vec2<f32>(textureDimensions(atlas));
+    out.tile = vec4<f32>(tile, tile + side);
     out.tint = unpack4x8unorm(card.look.z);
     out.multiplier = card.multiplier;
     out.motion = card.motion.xy;
     out.normal = card.motion.zw;
-    out.albedo = card.look.w;
+    out.albedo = card.look.w & 0xffffu;
+    out.level_bias = f32(card.look.w >> 16u) / LEVEL_BIAS_SCALE - LEVEL_BIAS_OFFSET;
     return out;
+}
+
+// `image` at the fragment at level of detail `lod`, filtered between the
+// two levels about it. Above level 0 it reads the same point of the tile
+// kept 2^lod texels inside it, half a texel of the coarser level, or at
+// most its middle, so neither level's filter reaches a neighbouring tile;
+// level 0 alone reads at its uv, inside its tile.
+fn card_texel(image: texture_2d<f32>, in: CardVarying, lod: f32) -> vec4<f32> {
+    if lod == 0.0 {
+        return textureSampleLevel(image, atlas_sampler, in.uv, 0.0);
+    }
+    let size = vec2<f32>(textureDimensions(image));
+    let inset = min(vec2<f32>(exp2(lod)), (in.tile.zw - in.tile.xy) * 0.5);
+    let inside = clamp(in.uv * size, in.tile.xy + inset, in.tile.zw - inset);
+    return textureSampleLevel(image, atlas_sampler, inside / size, lod);
 }
 
 // The card's premultiplied display colour at the fragment: its texel (from
 // the albedo atlas when a lit run draws one), its alpha the colour atlas's,
 // at most 0.99 as the cards were trained, moved toward its group's tint in
 // display space and scaled by the multiplier in linear light. Fragments
-// too faint to show are discarded.
+// too faint to show are discarded. The level of detail is the log2 of the
+// atlas texels the fragment spans along its longer side, as a hardware
+// sampler would choose it, taken before anything is discarded, plus the
+// run's level bias.
 fn card_colour(in: CardVarying) -> vec4<f32> {
-    let texel = textureSample(atlas, atlas_sampler, in.uv);
-    var alpha = min(0.99, texel.a);
+    let texel = in.uv * vec2<f32>(textureDimensions(atlas));
+    let span = max(length(dpdx(texel)), length(dpdy(texel)));
+    let lod = clamp(
+        log2(max(span, 1e-3)) + in.level_bias,
+        0.0,
+        f32(textureNumLevels(atlas) - 1u),
+    );
+    let sampled = card_texel(atlas, in, lod);
+    var alpha = min(0.99, sampled.a);
     let fade = in.multiplier.w;
     if fade < 0.9999 {
         alpha = alpha * max(fade, 0.0);
@@ -237,10 +309,9 @@ fn card_colour(in: CardVarying) -> vec4<f32> {
     if alpha < ALPHA_MIN {
         discard;
     }
-    var colour = texel.rgb;
+    var colour = sampled.rgb;
     if in.albedo >= 1u {
-        // One level: an explicit level samples outside uniform control flow.
-        colour = textureSampleLevel(albedo_atlas, atlas_sampler, in.uv, 0.0).rgb;
+        colour = card_texel(albedo_atlas, in, lod).rgb;
     }
     var rgb = mix(colour, in.tint.rgb, in.tint.a);
     if any(in.multiplier.rgb != vec3<f32>(1.0)) {

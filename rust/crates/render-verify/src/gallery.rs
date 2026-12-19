@@ -743,7 +743,11 @@ mod tests {
             .filter(|option| option.gallery == GalleryExperiment::None)
             .all(|option| matches!(
                 option.id,
-                "vsync" | "windowMode" | "ambientOcclusionStrength" | "ambientOcclusionRadius"
+                "vsync"
+                    | "windowMode"
+                    | "ambientOcclusionStrength"
+                    | "ambientOcclusionRadius"
+                    | "splatCardLevelBias"
             )));
     }
 }

@@ -4848,6 +4848,7 @@ impl Renderer {
                                 .occlusion_culling
                                 .then(|| self.occlusion.pipelines())
                                 .flatten(),
+                            card_level_bias: self.options.splat_card_level_bias,
                         },
                     );
                     self.splats

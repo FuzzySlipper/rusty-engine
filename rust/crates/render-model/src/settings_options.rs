@@ -346,6 +346,21 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         gallery: GalleryExperiment::Try { values: &["none"], alternatives: false, everything: Some("none"), requires: Some("shadows"), setup: None },
     },
     RendererSettingOption {
+        id: "splatCardLevelBias",
+        label: "Far character sharpness",
+        group: "Quality",
+        description: "How sharp splat card characters look in the distance. Lower is sharper and keeps faces and painted detail; 0 is the smoothest and flickers least as they move.",
+        kind: RendererSettingKind::Range {
+            min: -2.0,
+            max: 1.0,
+            step: 0.25,
+            unit: "",
+        },
+        restart: false,
+        cost: "No cost of its own: a minified card reads its atlas's smaller levels at any bias.",
+        gallery: GalleryExperiment::None,
+    },
+    RendererSettingOption {
         id: "ambientOcclusion",
         label: "Ambient occlusion",
         group: "Lighting",
@@ -559,6 +574,8 @@ pub struct RendererSettingsOverrides {
     pub occlusion_culling: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specular_antialiasing: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splat_card_level_bias: Option<f32>,
 }
 
 /// `Option<Option<T>>` as absent / `null` / a value.
@@ -648,6 +665,9 @@ impl RendererSettingsOverrides {
         if let Some(value) = self.specular_antialiasing {
             settings.specular_antialiasing = value;
         }
+        if let Some(value) = self.splat_card_level_bias {
+            settings.splat_card_level_bias = value;
+        }
         settings
     }
 
@@ -673,6 +693,7 @@ impl RendererSettingsOverrides {
             "gpuCulling" => self.gpu_culling.is_some(),
             "occlusionCulling" => self.occlusion_culling.is_some(),
             "specularAntialiasing" => self.specular_antialiasing.is_some(),
+            "splatCardLevelBias" => self.splat_card_level_bias.is_some(),
             _ => false,
         }
     }
@@ -681,7 +702,8 @@ impl RendererSettingsOverrides {
     /// pair does not have, a value of the wrong type (a number an f32 does
     /// not hold among them) or a choice the option does not offer. A number
     /// outside the option's range is chosen as given: the renderer draws
-    /// the render scale clamped to its range.
+    /// the render scale and the splat card level bias clamped to their
+    /// ranges.
     pub fn choose(&mut self, id: &str, value: &Value) -> Result<(), String> {
         let option = RENDERER_SETTING_OPTIONS
             .iter()
@@ -769,6 +791,7 @@ impl RendererSettingsOverrides {
             "gpuCulling" => self.gpu_culling = Some(toggle()?),
             "occlusionCulling" => self.occlusion_culling = Some(toggle()?),
             "specularAntialiasing" => self.specular_antialiasing = Some(toggle()?),
+            "splatCardLevelBias" => self.splat_card_level_bias = Some(number()?),
             _ => return Err(format!("no renderer setting {id}")),
         }
         Ok(())
@@ -796,6 +819,7 @@ impl RendererSettingsOverrides {
             "gpuCulling" => self.gpu_culling = None,
             "occlusionCulling" => self.occlusion_culling = None,
             "specularAntialiasing" => self.specular_antialiasing = None,
+            "splatCardLevelBias" => self.splat_card_level_bias = None,
             _ => return Err(format!("no renderer setting {id}")),
         }
         Ok(())
@@ -881,6 +905,7 @@ impl RendererSettingsOverrides {
             gpu_culling: preset.gpu_culling.or(self.gpu_culling),
             occlusion_culling: preset.occlusion_culling.or(self.occlusion_culling),
             specular_antialiasing: preset.specular_antialiasing.or(self.specular_antialiasing),
+            splat_card_level_bias: preset.splat_card_level_bias.or(self.splat_card_level_bias),
         }
     }
 }
@@ -935,6 +960,7 @@ pub fn renderer_setting_value(settings: &RendererSettingsDescriptor, id: &str) -
         "gpuCulling" => Value::from(settings.gpu_culling),
         "occlusionCulling" => Value::from(settings.occlusion_culling),
         "specularAntialiasing" => Value::from(settings.specular_antialiasing),
+        "splatCardLevelBias" => Value::from(round_to(settings.splat_card_level_bias as f64, 0.01)),
         _ => return None,
     })
 }

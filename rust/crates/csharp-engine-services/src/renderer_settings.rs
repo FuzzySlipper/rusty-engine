@@ -214,13 +214,18 @@ impl RuntimeRendererSettingsBridge {
         let settings = renderer_settings_descriptor(&request);
         // The retained description keeps them.
         let occlusion = settings.ambient_occlusion;
-        if ![occlusion.strength, occlusion.radius, settings.render_scale]
-            .iter()
-            .all(|value| value.is_finite())
+        if ![
+            occlusion.strength,
+            occlusion.radius,
+            settings.render_scale,
+            settings.splat_card_level_bias,
+        ]
+        .iter()
+        .all(|value| value.is_finite())
         {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_RENDERER_SETTINGS",
-                "ambient occlusion strength and radius and the render scale must be finite",
+                "ambient occlusion strength and radius, the render scale and the splat card level bias must be finite",
             ));
         }
         let staged = self.staged.as_mut().ok_or_else(|| {
@@ -300,6 +305,7 @@ pub fn renderer_settings_descriptor(
             NativeGlobalIllumination::RayTraced => GlobalIllumination::RayTraced,
         },
         specular_antialiasing: request.specular_antialiasing,
+        splat_card_level_bias: request.splat_card_level_bias,
     }
 }
 
@@ -357,6 +363,7 @@ pub fn renderer_settings_request(
             GlobalIllumination::RayTraced => NativeGlobalIllumination::RayTraced,
         },
         specular_antialiasing: settings.specular_antialiasing,
+        splat_card_level_bias: settings.splat_card_level_bias,
     }
 }
 

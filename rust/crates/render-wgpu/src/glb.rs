@@ -251,6 +251,11 @@ pub struct GlbTexture {
     /// map: the indirect light's bake reads the map by its mean. Made with
     /// the decode, so on a preparation worker for a deferred asset.
     pub(crate) thumb: Option<crate::probes::Thumb>,
+    /// When cards draw from it as their atlas or albedo atlas, the levels
+    /// after its first their minified cards read
+    /// (`splats::card_levels`). Made with the decode, so on a preparation
+    /// worker for a deferred asset.
+    pub(crate) card_levels: Vec<DecodedImage>,
 }
 
 pub struct GlbModel {
@@ -526,7 +531,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
     let emissive: std::collections::HashSet<usize> = (materials.iter())
         .filter_map(|material| material.emissive_texture.map(|slot| slot.texture))
         .collect();
-    let textures = document
+    let mut textures: Vec<GlbTexture> = document
         .textures()
         .map(|texture| {
             // EXT_texture_webp names its own image, preferred over the core
@@ -565,6 +570,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                 });
             GlbTexture {
                 thumb,
+                card_levels: Vec::new(),
                 image,
                 nearest,
                 repeat: sampler.wrap_s() == gltf::texture::WrappingMode::Repeat,
@@ -575,7 +581,8 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                 },
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    card_atlas_levels(&splats, &mut textures);
 
     // A normal-mapped primitive without TANGENT gets MikkTSpace tangents
     // over the normal map's uv set, the space exporters bake normal maps in.
@@ -602,6 +609,42 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         morph_targets,
         cut_parents,
     })
+}
+
+/// Each card atlas's levels, and its albedo atlas's, for the smallest
+/// power of two its primitives' tiles share (`splats::card_levels`).
+fn card_atlas_levels(splats: &[Vec<GlbSplats>], textures: &mut [GlbTexture]) {
+    let mut atlases: std::collections::BTreeMap<(usize, Option<usize>), u32> = Default::default();
+    for cards in splats
+        .iter()
+        .flatten()
+        .filter_map(|splats| splats.cards.as_ref())
+    {
+        let side = atlases
+            .entry((cards.atlas, cards.albedo))
+            .or_insert(cards.tile_pixels);
+        if *side != cards.tile_pixels {
+            // Tiles of two sides: the largest power of two dividing both.
+            let halvings = |side: u32| side.trailing_zeros().min(16);
+            *side = 1 << halvings(*side).min(halvings(cards.tile_pixels));
+        }
+    }
+    for ((atlas, albedo), side) in atlases {
+        let Some(colour) = textures
+            .get(atlas)
+            .and_then(|texture| texture.image.as_ref())
+        else {
+            continue;
+        };
+        let albedo_image = albedo
+            .and_then(|albedo| textures.get(albedo))
+            .and_then(|texture| texture.image.as_ref());
+        let (levels, albedo_levels) = crate::splats::card_levels(colour, albedo_image, side);
+        textures[atlas].card_levels = levels;
+        if let Some(albedo) = albedo.filter(|_| !albedo_levels.is_empty()) {
+            textures[albedo].card_levels = albedo_levels;
+        }
+    }
 }
 
 /// MikkTSpace tangents over uv set `set`, or None without that set (or for

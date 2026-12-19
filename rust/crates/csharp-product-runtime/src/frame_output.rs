@@ -1006,6 +1006,7 @@ fn settings_statistics(
             }
             .to_owned(),
             specular_antialiasing: settings.specular_antialiasing,
+            splat_card_level_bias: settings.splat_card_level_bias,
         };
     let reason = |refusal: SettingRefusal| match refusal {
         SettingRefusal::NoComputeShaders => "the adapter has no compute shaders",

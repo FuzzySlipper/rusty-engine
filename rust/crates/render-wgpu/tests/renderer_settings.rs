@@ -34,6 +34,7 @@ fn settings() -> RendererSettingsDescriptor {
         ray_traced_shadows: false,
         global_illumination: GlobalIllumination::Off,
         specular_antialiasing: false,
+        splat_card_level_bias: -1.0,
     }
 }
 

@@ -188,6 +188,9 @@ pub struct ManifestRenderer {
     pub vsync: Option<String>,
     #[serde(default)]
     pub render_scale: Option<f32>,
+    /// Drawn clamped to −2 to 1; absent is −0.5.
+    #[serde(default)]
+    pub splat_card_level_bias: Option<f32>,
 }
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct ManifestPresentationAspect {
@@ -462,6 +465,9 @@ impl ProductRendererSettings {
                         ))
                     }
                 },
+                splat_card_level_bias: value
+                    .splat_card_level_bias
+                    .unwrap_or(RendererSettingsDescriptor::DEFAULT.splat_card_level_bias),
             },
             world: ProductDefaultLights::parse(
                 value.lighting.default_lights.world,

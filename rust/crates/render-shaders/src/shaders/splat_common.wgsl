@@ -47,7 +47,9 @@ struct Project {
     // level 0 starts at.
     occlusion: vec4<f32>,
     // x: where the colour set the instance draws starts in `streams`, in
-    // halves of a row (`color_set`); 0 for the set's base colours.
+    // halves of a row (`color_set`); 0 for the set's base colours. y: a
+    // card run's level bias, f32 bits (the `SplatCardLevelBias` setting,
+    // `splat_cards.wgsl` `card_colour`).
     color_set: vec4<u32>,
 };
 

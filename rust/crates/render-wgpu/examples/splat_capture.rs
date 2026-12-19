@@ -10,7 +10,8 @@
 //!     [--size 1920x1080] [--eye-height 0.88] [--distance 2.2] [--occluded]
 //!     [--clip-pack PATH --clip ID [--fit JOINT:K,A] [--at SECONDS] [--track SECONDS]]
 //!     [--arms ABDUCT,FOREARM] [--multiplier R,G,B] [--fog DENSITY]
-//!     [--pixel N [--palette PATH]] [--lit FLOOR] [--floor] [--caster splats|ellipsoids]
+//!     [--pixel N [--palette PATH]] [--lit FLOOR [--material]] [--floor]
+//!     [--caster splats|ellipsoids] [--zoom FROM,TO,FRAMES] [--card-level-bias B]
 //!     [--tint GROUP:RRGGBB:WEIGHT ...] [--color-set N]
 //! ```
 //!
@@ -41,6 +42,13 @@
 //!   default ones: a sun from his front left and above, ambient light and a
 //!   warm point light at his right front. Unlit captures to compare take the
 //!   same lights with `--lit-scene`.
+//! - `--material`: lit, the figure draws its baked material
+//!   (`SplatAppearance::material`).
+//! - `--zoom FROM,TO,FRAMES`: instead of the views, the front view backing
+//!   away from FROM to TO metres in FRAMES steps, each the same ratio
+//!   farther: `zoom-<index>.png`.
+//! - `--card-level-bias B`: the `splatCardLevelBias` setting (−0.5 when
+//!   absent).
 //! - `--floor`: a dark floor under him, and shadows on: the `--lit` sun
 //!   casts through its cascades.
 //! - `--caster`: he casts as his Gaussians or as an ellipsoid per joint.
@@ -90,6 +98,9 @@ struct Arguments {
     palette: Vec<[f32; 3]>,
     lit: Option<f32>,
     lit_scene: bool,
+    material: bool,
+    zoom: Option<[f32; 3]>,
+    card_level_bias: Option<f32>,
     floor: bool,
     caster: SplatShadowCaster,
     pose_out: bool,
@@ -189,6 +200,12 @@ fn arguments() -> Result<Arguments, String> {
                 arguments.lit_scene = true;
             }
             "--lit-scene" => arguments.lit_scene = true,
+            "--material" => arguments.material = true,
+            "--zoom" => arguments.zoom = Some(numbers::<3>(&value()?, "--zoom")?),
+            "--card-level-bias" => {
+                arguments.card_level_bias =
+                    Some(value()?.parse().map_err(|_| "--card-level-bias")?);
+            }
             "--floor" => arguments.floor = true,
             "--caster" => {
                 arguments.caster = match value()?.as_str() {
@@ -304,6 +321,9 @@ fn main() {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: !arguments.lit_scene,
         shadows: arguments.floor,
+        splat_card_level_bias: arguments
+            .card_level_bias
+            .unwrap_or(RendererSettingsDescriptor::DEFAULT.splat_card_level_bias),
         ..RendererOptions::default()
     });
     let (width, height) = arguments.size;
@@ -385,6 +405,7 @@ fn main() {
                         SplatLighting::Unlit
                     },
                     light_floor: arguments.lit.unwrap_or(0.0),
+                    material: arguments.material,
                     shadow_caster: arguments.caster,
                     ..SplatAppearance::default()
                 },
@@ -511,7 +532,7 @@ fn main() {
             RenderDiff::SetRendererSettings {
                 settings: RendererSettingsDescriptor {
                     shadows: true,
-                    ..RendererSettingsDescriptor::DEFAULT
+                    ..harness.renderer.options().settings()
                 },
             },
             RenderDiff::DefineMaterial {
@@ -640,8 +661,22 @@ fn main() {
     let centre = joint_world(&harness, arguments.centre.as_deref().unwrap_or("pelvis"))
         .map_or([0.0, 0.0], |[x, _, z]| [f64::from(x), f64::from(z)]);
 
-    let d = arguments.distance;
     let h = arguments.eye_height;
+    if let Some([from, to, frames]) = arguments.zoom {
+        let frames = (frames as usize).max(2);
+        for index in 0..frames {
+            let step = index as f64 / (frames - 1) as f64;
+            let d = f64::from(from) * (f64::from(to) / f64::from(from)).powf(step);
+            let camera = camera([centre[0], h, centre[1] + d], 0.0, 0.0);
+            harness.render(&camera);
+            let (_, rgba) = harness.render(&camera);
+            let png = render_wgpu::encode_png(width, height, &rgba).expect("encode the capture");
+            std::fs::write(arguments.out.join(format!("zoom-{index}.png")), png)
+                .expect("write the capture");
+        }
+        return;
+    }
+    let d = arguments.distance;
     let diagonal = d * std::f64::consts::FRAC_1_SQRT_2;
     // Engine yaw 0 looks down −z and positive yaw turns toward +x; the
     // figure faces +z.

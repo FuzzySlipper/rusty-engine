@@ -687,7 +687,8 @@ the install in `engine-video-options.json` under the persistence root, read
 at startup; a game run without a persistence root keeps them for the session
 only, and a damaged file, or one holding a choice the options do not name,
 is reported and ignored. A number outside its option's range is chosen as
-given; the renderer draws the render scale clamped to its range.
+given; the renderer draws the render scale and the splat card level bias
+clamped to their ranges.
 
 | Option | Group | Values |
 | --- | --- | --- |
@@ -698,6 +699,7 @@ given; the renderer draws the render scale clamped to its range.
 | `shadows` | Quality | on or off |
 | `backdropShadows` | Quality | on or off |
 | `shadowBudget` | Quality | `4`, `8`, `16`, `32`, `none` |
+| `splatCardLevelBias` | Quality | −2 to 1 in steps of 0.25 |
 | `ambientOcclusion` | Lighting | `disabled`, `screenSpace`, `distanceField` |
 | `ambientOcclusionStrength` | Lighting | 0 to 2 |
 | `ambientOcclusionRadius` | Lighting | 0.25 to 2 m |

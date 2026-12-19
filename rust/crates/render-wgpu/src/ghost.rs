@@ -342,6 +342,7 @@ impl Renderer {
                 ray_traced_shadows: false,
                 global_illumination: render_model::GlobalIllumination::Off,
                 specular_antialiasing: self.options.specular_antialiasing,
+                splat_card_level_bias: self.options.splat_card_level_bias,
                 // Skinned as the scene it was captured from is.
                 cpu_skinning: self.options.cpu_skinning,
             },

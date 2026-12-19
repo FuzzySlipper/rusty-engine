@@ -1424,6 +1424,15 @@ glossy highlights on ripples, beads and curves stop popping between pixels
 ([glossy highlights](lighting-and-sky.md#glossy-highlights-specular-antialiasing)).
 `disabled` shades every surface with its roughness as given.
 
+### Splat card level bias
+
+`RustyEngineProductSplatCardLevelBias` (default `-0.5`,
+`renderer.splatCardLevelBias`) is how many levels sharper (negative) or
+softer than its footprint a minified splat card reads its atlas, for
+every card asset: −2 to 1
+([cards](splat-characters.md)). 0 is the smoothest and shimmers least;
+−0.5 keeps a far figure's eyes and ink.
+
 ### Screen-space ambient occlusion
 
 `RustyEngineProductAmbientOcclusion` turns ambient occlusion on world views

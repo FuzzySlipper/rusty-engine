@@ -137,10 +137,17 @@ pub struct SceneSnapshotOptions {
     /// Snapshots written before specular antialiasing draw without it.
     #[serde(default)]
     pub specular_antialiasing: bool,
+    /// Snapshots written before it read their cards at the setting's default.
+    #[serde(default = "default_splat_card_level_bias")]
+    pub splat_card_level_bias: f32,
 }
 
 fn reflections_off() -> render_model::ScreenReflectionsQuality {
     render_model::ScreenReflectionsQuality::Off
+}
+
+fn default_splat_card_level_bias() -> f32 {
+    render_model::RendererSettingsDescriptor::DEFAULT.splat_card_level_bias
 }
 
 fn default_render_scale() -> f32 {
@@ -261,6 +268,7 @@ impl From<SceneSnapshotOptions> for render_wgpu::RendererOptions {
             ray_traced_shadows: options.ray_traced_shadows,
             global_illumination: options.global_illumination,
             specular_antialiasing: options.specular_antialiasing,
+            splat_card_level_bias: options.splat_card_level_bias,
             // Skinned as the live frame is (`skin.rs`).
             cpu_skinning: false,
         }
@@ -290,6 +298,7 @@ impl From<render_wgpu::RendererOptions> for SceneSnapshotOptions {
             ray_traced_shadows: options.ray_traced_shadows,
             global_illumination: options.global_illumination,
             specular_antialiasing: options.specular_antialiasing,
+            splat_card_level_bias: options.splat_card_level_bias,
         }
     }
 }

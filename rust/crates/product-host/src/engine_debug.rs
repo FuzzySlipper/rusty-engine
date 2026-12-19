@@ -124,6 +124,9 @@ pub struct ProductHostRendererSettingValues {
     pub ray_traced_shadows: bool,
     pub global_illumination: String,
     pub specular_antialiasing: bool,
+    /// Levels sharper (negative) than its footprint a minified splat card
+    /// reads its atlas.
+    pub splat_card_level_bias: f32,
 }
 
 /// The scene's shadow layers and which requesting lights cast.

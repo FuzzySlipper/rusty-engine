@@ -716,10 +716,12 @@ impl Renderer {
                     atlases
                         .entry((cards.atlas, cards.albedo))
                         .or_insert_with(|| {
-                            let image = model.textures.get(cards.atlas)?.image.as_ref()?;
-                            let albedo = cards
-                                .albedo
-                                .and_then(|albedo| model.textures.get(albedo)?.image.as_ref());
+                            let atlas = model.textures.get(cards.atlas)?;
+                            let image = (atlas.image.as_ref()?, atlas.card_levels.as_slice());
+                            let albedo = cards.albedo.and_then(|albedo| {
+                                let albedo = model.textures.get(albedo)?;
+                                Some((albedo.image.as_ref()?, albedo.card_levels.as_slice()))
+                            });
                             self.splats
                                 .card_atlas(
                                     &self.gpu,

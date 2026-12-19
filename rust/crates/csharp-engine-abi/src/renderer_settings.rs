@@ -154,6 +154,11 @@ pub struct NativeRendererSettingsRequest {
     /// fast its shading normal turns across the pixel, so glossy highlights
     /// on ripples and curves do not pop between pixels. On by default.
     pub specular_antialiasing: bool,
+    /// How many levels sharper (negative) or softer (positive) than its
+    /// footprint a minified splat card reads its atlas, for every splat
+    /// card asset: −2 to 1, drawn clamped there. 0 is the smoothest and
+    /// shimmers least; the default, −0.5, keeps a far figure's eyes and ink.
+    pub splat_card_level_bias: f32,
 }
 
 /// Why the device draws a setting differently from the request.

@@ -90,6 +90,7 @@ use glam::{DMat4, Mat4, Vec3};
 
 use crate::glb::GlbSplats;
 use crate::motion::MotionWrite;
+use crate::resources::DecodedImage;
 use crate::tables::Aabb;
 use crate::target::{ColorTarget, DEPTH_FORMAT};
 use crate::timing::PassTimer;
@@ -744,6 +745,9 @@ pub(crate) struct SplatTarget<'a> {
     /// pyramid's pipelines, with which splats hidden behind the view's
     /// opaque depth are dropped before the sort.
     pub occlusion: Option<&'a crate::occlusion::Pipelines>,
+    /// Levels a minified card's level of detail moves by
+    /// (`RendererOptions::splat_card_level_bias`).
+    pub card_level_bias: f32,
 }
 
 /// A view's previous projection (`motion.rs` `MotionPass`), for the motion
@@ -1196,7 +1200,7 @@ impl Splats {
         gpu: &Gpu,
         label: &str,
         splats: &GlbSplats,
-        atlas: Option<(&CardAtlas, &crate::resources::DecodedImage)>,
+        atlas: Option<(&CardAtlas, &DecodedImage)>,
     ) -> Result<Option<SplatSet>, String> {
         let Some(pipelines) = self.pipelines.as_ref() else {
             return Ok(None);
@@ -1275,8 +1279,9 @@ impl Splats {
     }
 
     /// A card asset's atlas: display-referred colour and straight alpha,
-    /// kept as it is (`Rgba8Unorm`, one level), sampled linearly and
-    /// clamped; and its albedo atlas when it has one, which a lit figure
+    /// kept as it is (`Rgba8Unorm`) with the levels after its first its
+    /// minified cards read (`card_levels`), sampled linearly and clamped;
+    /// and its albedo atlas and levels when it has one, which a lit figure
     /// draws its colour from. `None` on a device that draws no splats;
     /// refused when the device cannot make either image, and the asset's
     /// cards then draw nothing.
@@ -1284,8 +1289,8 @@ impl Splats {
         &self,
         gpu: &Gpu,
         label: &str,
-        image: &crate::resources::DecodedImage,
-        albedo: Option<&crate::resources::DecodedImage>,
+        image: (&DecodedImage, &[DecodedImage]),
+        albedo: Option<(&DecodedImage, &[DecodedImage])>,
     ) -> Result<Option<CardAtlas>, String> {
         let Some(pipelines) = self.pipelines.as_ref() else {
             return Ok(None);
@@ -1421,6 +1426,7 @@ impl Splats {
                         surface_bias: 0.0,
                         occlusion: [0.0; 4],
                         color_set: set.color_set(draw.color_set).first,
+                        card_level_bias: 0.0,
                     };
                     out.sets
                         .push((bytes.len() as u32, set.count, set.group.clone()));
@@ -2290,6 +2296,7 @@ impl Splats {
                             _ => [0.0; 4],
                         },
                         color_set: color_set.first,
+                        card_level_bias: target.card_level_bias,
                     };
                     sets.push((run, index, bytes.len() as u32));
                     bytes.extend_from_slice(&slot.bytes());
@@ -3429,6 +3436,7 @@ impl Pipelines {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let composite_layout = layout(
@@ -3724,12 +3732,12 @@ impl Tally {
     }
 }
 
-/// An atlas image as the cards sample it: as it is (`Rgba8Unorm`), one
-/// level. Refused when the device cannot make a texture its size.
+/// An atlas image as the cards sample it: as it is (`Rgba8Unorm`), then
+/// its `levels`. Refused when the device cannot make a texture its size.
 fn atlas_view(
     gpu: &Gpu,
     label: &str,
-    image: &crate::resources::DecodedImage,
+    (image, levels): (&DecodedImage, &[DecodedImage]),
 ) -> Result<wgpu::TextureView, String> {
     let texture = crate::gpu::allocating(&gpu.device, || {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -3739,7 +3747,7 @@ fn atlas_view(
                 height: image.height,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: 1 + levels.len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
@@ -3750,16 +3758,25 @@ fn atlas_view(
     .map_err(|error| {
         format!("{label} could not be uploaded and its cards are left out: {error}")
     })?;
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        &image.rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(image.width * 4),
-            rows_per_image: Some(image.height),
-        },
-        texture.size(),
-    );
+    for (level, image) in std::iter::once(image).chain(levels).enumerate() {
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                mip_level: level as u32,
+                ..texture.as_image_copy()
+            },
+            &image.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(image.width * 4),
+                rows_per_image: Some(image.height),
+            },
+            wgpu::Extent3d {
+                width: image.width,
+                height: image.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
     Ok(texture.create_view(&Default::default()))
 }
 
@@ -3817,6 +3834,8 @@ struct ProjectSlot {
     /// Where its colour set starts in its streams, 0 for the base
     /// (`ColorSet::first`).
     color_set: u32,
+    /// A card run's level bias (`SplatTarget::card_level_bias`).
+    card_level_bias: f32,
 }
 
 impl ProjectSlot {
@@ -3850,6 +3869,7 @@ impl ProjectSlot {
             slot.extend_from_slice(&value.to_le_bytes());
         }
         slot.extend_from_slice(&self.color_set.to_le_bytes());
+        slot.extend_from_slice(&self.card_level_bias.to_le_bytes());
         slot.resize(PARAMS_SLOT as usize, 0);
         slot
     }
@@ -3943,7 +3963,7 @@ pub(crate) fn gaussian_words(splats: &GlbSplats) -> (Vec<u32>, Aabb) {
 fn card_words(
     splats: &GlbSplats,
     cards: &crate::glb::GlbCards,
-    atlas: &crate::resources::DecodedImage,
+    atlas: &DecodedImage,
 ) -> (Vec<u32>, Aabb) {
     let mut words = Vec::with_capacity(splats.centres.len() * 8);
     let mut bounds = Aabb::EMPTY;
@@ -3987,7 +4007,7 @@ const CARD_CUT_STEPS: u32 = 15;
 /// can show only within one texel of a texel with alpha: past that its
 /// alpha is 0 and `fs_card` drops it. A tile with no alpha draws nothing;
 /// one not wholly inside the atlas, which the sampler clamps, is not cut.
-fn card_cuts(atlas: &crate::resources::DecodedImage, origin: [u32; 2], side: u32) -> u32 {
+fn card_cuts(atlas: &DecodedImage, origin: [u32; 2], side: u32) -> u32 {
     let span = side.saturating_sub(1);
     if span == 0 || origin[0] + side > atlas.width || origin[1] + side > atlas.height {
         return 0;
@@ -4011,6 +4031,104 @@ fn card_cuts(atlas: &crate::resources::DecodedImage, origin: [u32; 2], side: u32
     let hi =
         high.map(|texel| CARD_CUT_STEPS - ((texel + 1).min(span) * CARD_CUT_STEPS).div_ceil(span));
     lo[0] | lo[1] << 4 | hi[0] << 8 | hi[1] << 12
+}
+
+/// The levels after its first a card atlas's minified cards read
+/// (`splat_cards.wgsl` `card_texel`), and its albedo atlas's beside them,
+/// for tiles of `side` texels. Each texel averages the four beneath it
+/// weighted by the colour atlas's alpha, so a tile's transparent texels
+/// never darken its colour, and takes their mean alpha; colour and alpha
+/// stay display-referred and straight, as the layer blends them. A texel
+/// left with no alpha takes the colour of the texel over it on the next
+/// level, so filtering beside it does not darken either. Tiles stand at
+/// multiples of `side`, so while a level halves a power of two of it every
+/// block of four lies in one tile: the levels stop where `side` or the
+/// atlas's width or height stops halving evenly, so every level shares
+/// the first's texture coordinates.
+pub(crate) fn card_levels(
+    colour: &DecodedImage,
+    albedo: Option<&DecodedImage>,
+    side: u32,
+) -> (Vec<DecodedImage>, Vec<DecodedImage>) {
+    // Its levels share texture coordinates while its size halves evenly.
+    let halvings = match side {
+        0 => 0,
+        side => [side, colour.width, colour.height]
+            .map(u32::trailing_zeros)
+            .into_iter()
+            .min()
+            .unwrap_or(0),
+    };
+    // An albedo atlas of another size is not on the same tiles.
+    let albedo =
+        albedo.filter(|albedo| (albedo.width, albedo.height) == (colour.width, colour.height));
+    let (mut colours, mut albedos) = (Vec::<DecodedImage>::new(), Vec::<DecodedImage>::new());
+    for _ in 0..halvings {
+        let above = colours.last().unwrap_or(colour);
+        let above_albedo = albedos.last().or(albedo);
+        let (width, height) = (above.width / 2, above.height / 2);
+        let mut level = DecodedImage {
+            width,
+            height,
+            rgba: vec![0; (width * height * 4) as usize],
+        };
+        let mut albedo_level = above_albedo.map(|_| DecodedImage {
+            width,
+            height,
+            rgba: level.rgba.clone(),
+        });
+        for y in 0..height {
+            for x in 0..width {
+                let beneath = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .map(|(dx, dy)| (((2 * y + dy) * above.width + 2 * x + dx) * 4) as usize);
+                let alpha = beneath.map(|at| u32::from(above.rgba[at + 3]));
+                let total: u32 = alpha.iter().sum();
+                // Four clear texels weigh alike.
+                let weights = if total == 0 { [1; 4] } else { alpha };
+                let weighed = weights.iter().sum::<u32>();
+                let at = ((y * width + x) * 4) as usize;
+                let mean = |rgba: &[u8], channel: usize| {
+                    let sum: u32 = (beneath.iter().zip(weights))
+                        .map(|(&at, weight)| u32::from(rgba[at + channel]) * weight)
+                        .sum();
+                    ((sum + weighed / 2) / weighed) as u8
+                };
+                for channel in 0..3 {
+                    level.rgba[at + channel] = mean(&above.rgba, channel);
+                }
+                level.rgba[at + 3] = ((total + 2) / 4) as u8;
+                if let (Some(texels), Some(above)) = (&mut albedo_level, above_albedo) {
+                    for channel in 0..3 {
+                        texels.rgba[at + channel] = mean(&above.rgba, channel);
+                    }
+                    texels.rgba[at + 3] = level.rgba[at + 3];
+                }
+            }
+        }
+        colours.push(level);
+        albedos.extend(albedo_level);
+    }
+    // Coarsest first, so a clear texel's colour comes from the nearest
+    // level over it with alpha. An albedo level's alpha is its colour
+    // level's.
+    for levels in [&mut colours, &mut albedos] {
+        for index in (1..levels.len()).rev() {
+            let (fine, coarse) = levels.split_at_mut(index);
+            let (fine, coarse) = (&mut fine[index - 1], &coarse[0]);
+            for y in 0..fine.height {
+                for x in 0..fine.width {
+                    let at = ((y * fine.width + x) * 4) as usize;
+                    if fine.rgba[at + 3] == 0 {
+                        let over = (x / 2).min(coarse.width - 1)
+                            + (y / 2).min(coarse.height - 1) * coarse.width;
+                        let over = (over * 4) as usize;
+                        fine.rgba[at..at + 3].copy_from_slice(&coarse.rgba[over..over + 3]);
+                    }
+                }
+            }
+        }
+    }
+    (colours, albedos)
 }
 
 /// A unit quaternion xyzw as two snorm16 pairs.
@@ -4332,13 +4450,114 @@ mod tests {
     use super::*;
     use crate::frame::PixelRect;
 
+    fn image(width: u32, height: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> DecodedImage {
+        DecodedImage {
+            width,
+            height,
+            rgba: (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .flat_map(|(x, y)| texel(x, y))
+                .collect(),
+        }
+    }
+
+    fn texel(image: &DecodedImage, x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * image.width + x) * 4) as usize;
+        image.rgba[at..at + 4].try_into().expect("four bytes")
+    }
+
+    /// An atlas of 16-texel tiles, each one colour, opaque or clear,
+    /// halves to 1 × 1 a tile in four levels, every texel of a level its
+    /// tile's colour: no level mixes two tiles. Tiles of 24 texels halve
+    /// three times, to 3 × 3, an odd side not at all, and an atlas only
+    /// while its width and height halve evenly.
+    #[test]
+    fn a_card_atlas_halves_within_each_tile() {
+        let tile = |x: u32, y: u32| match (x / 16 + y / 16) % 3 {
+            0 => [230, 40, 40, 255],
+            1 => [40, 200, 40, 255],
+            _ => [0, 0, 0, 0],
+        };
+        let atlas = image(48, 32, tile);
+        let (levels, albedos) = card_levels(&atlas, None, 16);
+        assert!(albedos.is_empty());
+        assert_eq!(levels.len(), 4);
+        for (index, level) in levels.iter().enumerate() {
+            let texels = 16 >> (index + 1);
+            assert_eq!(
+                (level.width, level.height),
+                (48 >> (index + 1), 32 >> (index + 1))
+            );
+            for y in 0..level.height {
+                for x in 0..level.width {
+                    let expected = tile(x / texels * 16, y / texels * 16);
+                    // A clear tile's colour is no other tile's.
+                    if expected[3] == 0 {
+                        assert_eq!(texel(level, x, y)[3], 0);
+                    } else {
+                        assert_eq!(
+                            texel(level, x, y),
+                            expected,
+                            "level {} at {x}, {y}",
+                            index + 1
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(card_levels(&image(48, 48, tile), None, 24).0.len(), 3);
+        assert!(card_levels(&atlas, None, 15).0.is_empty());
+        // An atlas 40 wide halves evenly three times.
+        assert_eq!(card_levels(&image(40, 32, tile), None, 16).0.len(), 3);
+    }
+
+    /// A tile's opaque block on transparent black keeps its colour on every
+    /// level: its texels weigh by alpha, and texels left with none take the
+    /// tile's colour, so filtering beside them does not darken it. The
+    /// albedo atlas weighs by the colour atlas's alpha, never its own, and
+    /// a clear texel's blue under it does not show.
+    #[test]
+    fn a_card_atlas_level_keeps_its_colour_beside_transparent_texels() {
+        let inside = |x: u32, y: u32| (6..10).contains(&x) && (5..9).contains(&y);
+        let atlas = image(16, 16, |x, y| {
+            if inside(x, y) {
+                [200, 120, 40, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let albedo = image(16, 16, |x, y| {
+            if inside(x, y) {
+                [90, 160, 30, 255]
+            } else {
+                [20, 20, 240, 255]
+            }
+        });
+        let (levels, albedos) = card_levels(&atlas, Some(&albedo), 16);
+        assert_eq!((levels.len(), albedos.len()), (4, 4));
+        for (level, albedo) in levels.iter().zip(&albedos) {
+            for y in 0..level.height {
+                for x in 0..level.width {
+                    assert_eq!(texel(level, x, y)[..3], [200, 120, 40]);
+                    assert_eq!(texel(albedo, x, y)[..3], [90, 160, 30]);
+                }
+            }
+        }
+        // Alpha is the mean: 16 of 256 texels.
+        assert_eq!(texel(&levels[3], 0, 0)[3], 16);
+        // At half size the block spans x 3..5 and y 2..5: (2, 2) holds
+        // two of its four texels, one row of two.
+        assert_eq!(texel(&levels[0], 3, 2)[3], 128);
+        assert_eq!(texel(&levels[0], 2, 2)[3], 0);
+    }
+
     /// A card is cut to one texel past its tile's alpha on each side, in
     /// fifteenths of a 16-texel tile's span (one texel each); a tile with
     /// none draws nothing, and one with alpha at its edges or past the
     /// atlas is not cut.
     #[test]
     fn a_card_is_cut_to_within_a_texel_of_its_tiles_alpha() {
-        let mut atlas = crate::resources::DecodedImage {
+        let mut atlas = DecodedImage {
             width: 48,
             height: 16,
             rgba: vec![0; 48 * 16 * 4],
@@ -4715,6 +4934,7 @@ mod tests {
                 render_scale: 1.0,
                 motion: None,
                 occlusion: None,
+                card_level_bias: 0.0,
             },
         );
         gpu.queue.submit([encoder.finish()]);

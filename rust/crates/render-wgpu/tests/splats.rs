@@ -3648,6 +3648,390 @@ fn a_lit_card_draws_its_albedo_atlas_and_an_unlit_one_its_colour() {
     assert_near(render(true, true), lit, 2);
 }
 
+const CLEAR: [u8; 4] = [0, 0, 0, 0];
+
+/// A 3 × 3 atlas of 16-texel tiles: the middle one `middle`, green tiles to
+/// its left and above, clear ones to its right and below, and the corners
+/// clear.
+fn checkered_atlas(middle: impl Fn(u32, u32) -> [u8; 4]) -> (u32, u32, Vec<u8>) {
+    let rgba = (0..48)
+        .flat_map(|y| (0..48).map(move |x| (x, y)))
+        .flat_map(|(x, y)| match (x / 16, y / 16) {
+            (1, 1) => middle(x % 16, y % 16),
+            (0, 1) | (1, 0) => GREEN,
+            _ => CLEAR,
+        })
+        .collect();
+    (48, 48, rgba)
+}
+
+/// `tile` of `atlas` on a card `half` metres across at `distance` ahead,
+/// turned `turn` degrees about y, before whatever `behind` draws: the
+/// frame.
+fn card_frame(
+    atlas: (u32, u32, &[u8]),
+    tile: [u16; 2],
+    half: f32,
+    distance: f32,
+    turn: f32,
+    behind: &[Card],
+) -> Vec<u8> {
+    let bias = RendererSettingsDescriptor::DEFAULT.splat_card_level_bias;
+    card_frame_at(atlas, tile, half, distance, turn, behind, bias)
+}
+
+/// `card_frame` with the `splatCardLevelBias` setting at `bias`, set as a
+/// product sets it.
+fn card_frame_at(
+    atlas: (u32, u32, &[u8]),
+    tile: [u16; 2],
+    half: f32,
+    distance: f32,
+    turn: f32,
+    behind: &[Card],
+    bias: f32,
+) -> Vec<u8> {
+    let mut harness = Harness::new(RendererOptions::default());
+    harness.apply(vec![RenderDiff::SetRendererSettings {
+        settings: RendererSettingsDescriptor {
+            splat_card_level_bias: bias,
+            ..harness.renderer.options().settings()
+        },
+    }]);
+    let turn = (turn / 2.0).to_radians();
+    let mut cards = vec![Card {
+        rotation: [0.0, turn.sin(), 0.0, turn.cos()],
+        ..Card::facing([0.0; 3], half, tile)
+    }];
+    cards.extend_from_slice(behind);
+    let asset = admit(
+        &mut harness,
+        "card-levels",
+        cards_glb(&cards, 16, atlas, None, [0.0; 3]),
+    );
+    harness.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        },
+        splat_instance(1, &asset, [0.0, 0.0, -distance]),
+    ]);
+    harness.render(&front()).1
+}
+
+/// Minified, a card reads its atlas's smaller levels without reaching the
+/// tiles beside its own (#11948): the middle tile of an atlas, red, with
+/// green and clear tiles round it draws as the same tile does where every
+/// tile is red, its colour and its alpha alike, from 16 pixels across to
+/// 2 and turned 70° and 80° away, down to the 1 × 1 level.
+#[test]
+fn a_minified_card_reads_no_tile_but_its_own() {
+    let (width, height, checkered) = checkered_atlas(|_, _| RED);
+    let red: Vec<u8> = checkered.chunks(4).flat_map(|_| RED).collect();
+    for pixels in [16.0, 8.0, 4.0, 2.0] {
+        for turn in [0.0, 70.0, 80.0] {
+            let frame = |atlas: &[u8]| {
+                card_frame(
+                    (width, height, atlas),
+                    [1, 1],
+                    0.5,
+                    focal() / pixels,
+                    turn,
+                    &[],
+                )
+            };
+            let (checkered, red) = (frame(&checkered), frame(&red));
+            let leaks = (0..HEIGHT)
+                .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                .filter(|&pixel| {
+                    let (a, b) = (at(&checkered, pixel), at(&red, pixel));
+                    a.iter().zip(b).any(|(a, b)| (a - b).abs() > 1)
+                })
+                .count();
+            assert_eq!(leaks, 0, "{pixels} pixels across, turned {turn}°");
+            assert!(
+                (0..HEIGHT)
+                    .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                    .any(|pixel| at(&red, pixel)[0] > at(&red, pixel)[1] + 20),
+                "{pixels} pixels across, turned {turn}°: the card draws"
+            );
+        }
+    }
+}
+
+/// Minified, a card's opaque texels beside transparent black ones do not
+/// darken (#11948): a tile with a block of orange on transparent black,
+/// over a card of the same orange behind it, leaves that card's colour
+/// wherever it draws, wherever it reads only smaller levels.
+#[test]
+fn a_minified_cards_edges_do_not_darken() {
+    const ORANGE: [u8; 4] = [220, 140, 40, 255];
+    let block = |x: u32, y: u32| {
+        if (3..12).contains(&x) && (5..11).contains(&y) {
+            ORANGE
+        } else {
+            CLEAR
+        }
+    };
+    let (width, height, mut rgba) = checkered_atlas(block);
+    // Tile (2, 2) orange throughout, for the card behind.
+    for y in 32..48 {
+        for x in 32..48 {
+            let at = ((y * 48 + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&ORANGE);
+        }
+    }
+    // At the default bias, from 5.3 pixels across (15 texels over them,
+    // 2^1.5 a pixel) down it reads no level-0 texel, whose straight-alpha
+    // filter darkens its edges as the cards were trained.
+    for pixels in [5.0, 4.0, 3.0, 2.0] {
+        let distance = focal() / pixels;
+        let behind = Card::facing([0.0, 0.0, -0.1 * distance], 0.1 * distance, [2, 2]);
+        let frame = card_frame(
+            (width, height, &rgba),
+            [1, 1],
+            0.5,
+            distance,
+            0.0,
+            &[behind],
+        );
+        // The card behind alone, a little to the side.
+        let (x, y) = CENTRE;
+        let orange = at(&frame, (x - 10, y));
+        assert_near(orange, [220, 140, 40], 4);
+        for pixel in (x - 4..x + 4).flat_map(|x| (y - 4..y + 4).map(move |y| (x, y))) {
+            assert_near(at(&frame, pixel), orange, 1);
+        }
+    }
+}
+
+/// A figure a metre square of 12 × 12 overlapping cards facing +z, each
+/// its own 16-texel tile of an atlas of single-texel noise, 4 × 36 tiles
+/// of opaque texels, every fourth texel of a tile's edges clear.
+fn noisy_figure() -> (Vec<Card>, (u32, u32, Vec<u8>)) {
+    const SIDE: u32 = 12;
+    let mut state = 0x2545_f491_u32;
+    let mut noise = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    };
+    let (width, height) = (16 * 4, 16 * 36);
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let clear = [x % 16, y % 16].iter().any(|&t| !(3..13).contains(&t));
+            let value = noise();
+            rgba.extend_from_slice(&if clear {
+                CLEAR
+            } else {
+                [value, noise(), 255 - value, 255]
+            });
+        }
+    }
+    let step = 1.0 / SIDE as f32;
+    let cards = (0..SIDE * SIDE)
+        .map(|index| {
+            let (column, row) = (index % SIDE, index / SIDE);
+            Card::facing(
+                [
+                    (column as f32 + 0.5) * step - 0.5,
+                    (row as f32 + 0.5) * step - 0.5,
+                    0.001 * (index % 7) as f32,
+                ],
+                0.7 * step,
+                [(index % 4) as u16, (index / 4) as u16],
+            )
+        })
+        .collect();
+    (cards, (width, height, rgba))
+}
+
+/// The far shimmer of [`noisy_figure`] backing away from 2 to 7.5 times
+/// its height in 32 frames: over the farther half, the mean of each
+/// frame's second difference in time, |F₊ − 2F + F₋| over its channels,
+/// per pixel the figure covers, out of 255. Unlit, its colour atlas
+/// shimmers; lit under `Material`, its albedo atlas (the colour atlas's
+/// alpha over flat grey).
+fn far_shimmer(material: bool) -> f64 {
+    let options = RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    };
+    let mut harness = Harness::new(options);
+    let (_, empty) = harness.render(&front());
+    let (cards, (width, height, noise)) = noisy_figure();
+    let grey: Vec<u8> = noise
+        .chunks(4)
+        .flat_map(|texel| [128, 128, 128, texel[3]])
+        .collect();
+    let (colour, albedo) = if material {
+        (&grey, Some(noise.as_slice()))
+    } else {
+        (&noise, None)
+    };
+    let asset = admit(
+        &mut harness,
+        "noisy-figure",
+        cards_glb(&cards, 16, (width, height, colour), albedo, [0.0; 3]),
+    );
+    let mut ops = vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        },
+        splat_instance(1, &asset, [0.0, 0.0, -2.0]),
+    ];
+    if material {
+        ops.extend([
+            RenderDiff::CreateLight {
+                handle: RenderHandle::new(20),
+                parent: None,
+                light: LightDescriptor::Directional {
+                    color: [1.0; 3],
+                    intensity: 1.5,
+                    enabled: true,
+                    direction: [0.0, 0.0, -1.0],
+                    range: None,
+                    shadow_intent: LightShadowIntent::Disabled,
+                    shadow: Default::default(),
+                },
+            },
+            RenderDiff::SetSplatAppearance {
+                handle: RenderHandle::new(1),
+                appearance: SplatAppearance {
+                    lighting: SplatLighting::Lit,
+                    material: true,
+                    ..SplatAppearance::default()
+                },
+            },
+        ]);
+    }
+    harness.apply(ops);
+    const FRAMES: usize = 32;
+    let frames: Vec<Vec<u8>> = (0..FRAMES)
+        .map(|frame| {
+            let distance = 2.0 * 3.75f64.powf(frame as f64 / (FRAMES - 1) as f64);
+            harness
+                .render(&camera([0.0, 0.0, distance - 2.0], 0.0, 0.0))
+                .1
+        })
+        .collect();
+    let shimmer: Vec<f64> = (FRAMES / 2..FRAMES - 1)
+        .map(|frame| {
+            let (before, now, after) = (&frames[frame - 1], &frames[frame], &frames[frame + 1]);
+            let mut sum = 0.0;
+            let mut covered = 0;
+            for pixel in 0..(WIDTH * HEIGHT) as usize {
+                let channels = pixel * 4..pixel * 4 + 3;
+                if now[channels.clone()] != empty[channels.clone()] {
+                    covered += 1;
+                }
+                sum += channels
+                    .map(|c| {
+                        (f64::from(after[c]) - 2.0 * f64::from(now[c]) + f64::from(before[c])).abs()
+                    })
+                    .sum::<f64>()
+                    / 3.0;
+            }
+            sum / f64::from(covered.max(1)) / 255.0
+        })
+        .collect();
+    shimmer.iter().sum::<f64>() / shimmer.len() as f64
+}
+
+/// Backing away, a card figure shimmers far less than when its cards read
+/// only their atlas's first level (#11948): unlit, from its colour atlas,
+/// and lit under `Material`, from its albedo atlas, at the default level
+/// bias. Level 0 alone gave 0.43 and 0.043 here, the levels 0.084 and
+/// 0.029 at the default and 0.060 and 0.024 at a bias of 0.
+#[test]
+fn a_card_figure_backing_away_hardly_shimmers() {
+    let unlit = far_shimmer(false);
+    assert!(unlit < 0.2, "unlit far shimmer {unlit:.4}");
+    let material = far_shimmer(true);
+    assert!(material < 0.033, "far shimmer under Material {material:.4}");
+}
+
+/// Close up, a card reads only its atlas's first level, as before
+/// (#11948): a tile of single-texel black and white checks, four pixels a
+/// texel, keeps its checks black and white.
+#[test]
+fn a_close_card_reads_its_atlas_as_it_is() {
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    let (width, height, rgba) =
+        checkered_atlas(|x, y| if (x + y) % 2 == 0 { WHITE } else { BLACK });
+    let frame = card_frame(
+        (width, height, &rgba),
+        [1, 1],
+        0.5,
+        focal() / 64.0,
+        0.0,
+        &[],
+    );
+    let (x, y) = CENTRE;
+    let checks = (x - 28..x + 28).flat_map(|x| (y - 28..y + 28).map(move |y| (x, y)));
+    let (mut white, mut black) = (0, 0);
+    for pixel in checks {
+        let [r, g, b] = at(&frame, pixel);
+        white += usize::from(r.min(g).min(b) > 192);
+        black += usize::from(r.max(g).max(b) < 63);
+    }
+    // Each check is about 4 × 4 pixels, filtered bilinearly: the pixels
+    // nearest its centre are within a quarter of white or black (224 and
+    // 232 here). Half of level 1, an even grey, leaves none.
+    assert!(
+        white > 150 && black > 150,
+        "{white} white, {black} black of 3136"
+    );
+}
+
+/// The `splatCardLevelBias` setting moves the level a minified card reads
+/// (#11948): single-texel black and white checks at 1.33 texels a pixel
+/// keep their contrast at the default (level 0), lose some of it at 0
+/// (level 0.4, toward level 1's even grey) and nearly all of it at 1, and a
+/// bias past the range draws clamped to it.
+#[test]
+fn the_card_level_bias_setting_moves_the_level_a_card_reads() {
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    let (width, height, rgba) =
+        checkered_atlas(|x, y| if (x + y) % 2 == 0 { WHITE } else { BLACK });
+    let contrast = |bias: f32| {
+        let frame = card_frame_at(
+            (width, height, &rgba),
+            [1, 1],
+            0.5,
+            focal() / 12.0,
+            0.0,
+            &[],
+            bias,
+        );
+        let (x, y) = CENTRE;
+        let values: Vec<f64> = (x - 4..x + 4)
+            .flat_map(|x| (y - 4..y + 4).map(move |y| (x, y)))
+            .map(|pixel| f64::from(at(&frame, pixel)[1]))
+            .collect();
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt()
+    };
+    let [sharp, smooth, soft, past] = [-0.5, 0.0, 1.0, 3.0].map(contrast);
+    assert!(
+        sharp > 1.25 * smooth && smooth > 4.0 * soft,
+        "contrast at -0.5 {sharp:.1}, 0 {smooth:.1}, 1 {soft:.1}"
+    );
+    assert!(
+        (past - soft).abs() < 0.5,
+        "a bias of 3 draws as 1: {past:.1} against {soft:.1}"
+    );
+    let mut harness = Harness::new(RendererOptions::default());
+    harness.apply(vec![RenderDiff::SetRendererSettings {
+        settings: RendererSettingsDescriptor {
+            splat_card_level_bias: 3.0,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+    }]);
+    assert_eq!(harness.renderer.options().splat_card_level_bias, 1.0);
+}
+
 /// Without `_NORMAL` a card's normal is its outward guess, from the centre
 /// of its joint's cards to its own, not its own plane: two cards facing
 /// the camera side by side, the sun from the right, light the right card

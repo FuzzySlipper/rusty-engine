@@ -400,6 +400,10 @@ pub struct RendererOptions {
     /// (`rusty::lighting::filtered_roughness`), so glossy highlights do not
     /// pop between pixels. On by default.
     pub specular_antialiasing: bool,
+    /// How many levels sharper (negative) or softer than its footprint a
+    /// minified splat card reads its atlas (`splat_cards.wgsl`
+    /// `card_colour`), within `RendererSettingsDescriptor::SPLAT_CARD_LEVEL_BIAS`.
+    pub splat_card_level_bias: f32,
     /// Skin animated meshes on the CPU, as a device without compute shaders
     /// does, instead of on the GPU (`skin.rs`): for comparing the two. Not
     /// a product setting.
@@ -430,6 +434,7 @@ impl Default for RendererOptions {
             ray_traced_shadows: false,
             global_illumination: render_model::GlobalIllumination::Off,
             specular_antialiasing: true,
+            splat_card_level_bias: RendererSettingsDescriptor::DEFAULT.splat_card_level_bias,
             cpu_skinning: false,
         }
     }
@@ -480,6 +485,14 @@ impl RendererOptions {
         self.ray_traced_shadows = settings.ray_traced_shadows;
         self.global_illumination = settings.global_illumination;
         self.specular_antialiasing = settings.specular_antialiasing;
+        let bias = RendererSettingsDescriptor::SPLAT_CARD_LEVEL_BIAS;
+        self.splat_card_level_bias = if settings.splat_card_level_bias.is_finite() {
+            settings
+                .splat_card_level_bias
+                .clamp(*bias.start(), *bias.end())
+        } else {
+            RendererSettingsDescriptor::DEFAULT.splat_card_level_bias
+        };
         self
     }
 
@@ -520,6 +533,7 @@ impl RendererOptions {
             ray_traced_shadows: self.ray_traced_shadows,
             global_illumination: self.global_illumination,
             specular_antialiasing: self.specular_antialiasing,
+            splat_card_level_bias: self.splat_card_level_bias,
         }
     }
 }

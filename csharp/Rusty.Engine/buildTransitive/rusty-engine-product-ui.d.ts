@@ -798,6 +798,11 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         rayTracedShadows: boolean;
         globalIllumination: string;
         specularAntialiasing: boolean;
+        /**
+         * Levels sharper (negative) than its footprint a minified splat card
+         * reads its atlas.
+         */
+        splatCardLevelBias: number;
     };
     /**
      * The renderer settings (`RendererSettings`): what the product or its

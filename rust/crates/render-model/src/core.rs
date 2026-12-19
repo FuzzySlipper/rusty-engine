@@ -1560,16 +1560,30 @@ pub struct RendererSettingsDescriptor {
     /// default; settings written before it existed have it on.
     #[serde(default = "enabled")]
     pub specular_antialiasing: bool,
+    /// How many levels sharper (negative) or softer (positive) than its
+    /// footprint a minified splat card reads its atlas: −2 to 1, drawn
+    /// clamped there. 0 is the smoothest and shimmers least; the default,
+    /// −0.5, keeps a far figure's eyes and ink. Settings written before it
+    /// existed have the default.
+    #[serde(default = "default_splat_card_level_bias")]
+    pub splat_card_level_bias: f32,
 }
 
 fn enabled() -> bool {
     true
 }
 
+fn default_splat_card_level_bias() -> f32 {
+    RendererSettingsDescriptor::DEFAULT.splat_card_level_bias
+}
+
 impl RendererSettingsDescriptor {
     /// The smallest render scale: the temporal stage's ultra-performance
     /// mode.
     pub const MIN_RENDER_SCALE: f32 = 0.33;
+
+    /// The range `splat_card_level_bias` draws within.
+    pub const SPLAT_CARD_LEVEL_BIAS: std::ops::RangeInclusive<f32> = -2.0..=1.0;
 
     pub const DEFAULT: Self = Self {
         shadows: false,
@@ -1589,6 +1603,7 @@ impl RendererSettingsDescriptor {
         ray_traced_shadows: false,
         global_illumination: GlobalIllumination::Off,
         specular_antialiasing: true,
+        splat_card_level_bias: -0.5,
     };
 
     /// Whether a ray-traced setting is on: a device made for these settings
@@ -1600,11 +1615,13 @@ impl RendererSettingsDescriptor {
             || self.global_illumination != GlobalIllumination::Off
     }
 
-    /// Valid occlusion values and a render scale within range.
+    /// Valid occlusion values, a render scale within range and a finite
+    /// splat card level bias (drawn clamped to its range).
     pub fn valid(&self) -> bool {
         self.ambient_occlusion.valid()
             && self.render_scale.is_finite()
             && (Self::MIN_RENDER_SCALE..=1.0).contains(&self.render_scale)
+            && self.splat_card_level_bias.is_finite()
     }
 }
 

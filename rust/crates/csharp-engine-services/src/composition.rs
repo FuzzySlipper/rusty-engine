@@ -2870,6 +2870,7 @@ mod tests {
             ray_traced_shadows: false,
             global_illumination: csharp_engine_abi::NativeGlobalIllumination::Off,
             specular_antialiasing: false,
+            splat_card_level_bias: -1.25,
         };
         services.begin_call(binding());
         let api = services.api();
@@ -2901,6 +2902,7 @@ mod tests {
                 ray_traced_shadows: false,
                 global_illumination: render_model::GlobalIllumination::Off,
                 specular_antialiasing: false,
+                splat_card_level_bias: -1.25,
             },
         };
         assert_eq!(call.take_output().frames[0].ops, vec![selected.clone()]);

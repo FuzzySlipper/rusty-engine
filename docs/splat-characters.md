@@ -109,12 +109,36 @@ which a lit figure draws.
   perspective-correct across it, sampled linearly, so it never reaches a
   neighbouring tile. A fragment's alpha is the texel's, at most 0.99, and
   under 1/255 it draws nothing. Cards are drawn from both sides.
+- **Minified**, a card reads smaller levels of its atlas, so a far figure
+  does not shimmer. The levels are made with the GLB's decode (on a
+  preparation worker for a deferred set): each texel averages the four
+  beneath it weighted by the colour atlas's alpha, the albedo atlas's too,
+  so transparent texels never darken a tile's colour, and a texel left
+  with no alpha takes the colour over it on the next level. Tiles stand at
+  multiples of `tilePx`, so the levels halve a tile while `tilePx` and the
+  atlas's width and height halve evenly (five levels for 16-texel tiles in
+  an atlas a multiple of 16 each way, down to 1 × 1) and never mix two
+  tiles. A fragment takes the level of the texels it spans along its longer
+  side, as a hardware sampler would, and reads it in one sample filtered
+  between the two levels about it, at the same point of its tile clamped
+  half the coarser level's texel inside it (at most its middle), so no
+  level reaches a neighbouring tile either. Close up it reads level 0 at
+  its uv, as before.
+- **Level bias.** The renderer setting `SplatCardLevelBias` moves that
+  level for every card asset: −2 to 1, drawn clamped there
+  (`RustyEngineProductSplatCardLevelBias`, `renderer.splatCardLevelBias`,
+  `RendererSettings.Set`, and the player's "Far character sharpness").
+  0 is the smoothest and shimmers least; the default, −0.5, reads half a
+  level sharper, keeping a far figure's eyes and ink, for less of the
+  gain (see the costs below).
 - **Cut to its tile.** When a set is uploaded, each card's rectangle is cut
   to within one texel of its tile's texels with any alpha, in fifteenths of
   the tile, rounded outward: past that the filter reads only zero alpha, so
   no fragment cut would have drawn. The cut rides in the spare half of the
-  word that holds the tile's side, so it adds no resident bytes. A card
-  whose tile has no alpha is dropped when projected. Villager 381's cards
+  word that holds the tile's side, so it adds no resident bytes. A smaller
+  level's texels reach further, so a card spanning more than a texel a
+  pixel at its centre draws its whole tile. A card whose tile has no alpha is dropped
+  when projected. Villager 381's cards
   keep 94% of their area: his tiles' alpha is a soft disc.
 - **Skinned**, the blend of a card's joints moves its centre, and the
   rotation nearest the blend turns its half-axes and normal, as a
@@ -193,6 +217,16 @@ there are fewer of them. A card costs about twice a Gaussian to project
 (four corners, and twice the record). One figure filling the frame
 (`examples/splat_capture`'s front view from 2.2 m) takes 0.39 ms as 16k
 Gaussians, 0.48 as 32k and 0.52 as cards.
+
+Reading their atlases' smaller levels when minified costs 32 card figures
+0.14 ms unlit and 0.18 under Material close, and 0.05 unlit and 0.33
+under Material at 42 m, at the default level bias (0.17, 0.28, 0.04 and
+0.25 at 0), over the figures above (RTX 3080, 1080p, median of five
+paired rounds).
+Backing away from 2 to 7.5 times his height, villager 381's far shimmer
+falls 17% unlit and 15% under Material at the default level bias, and
+29% and 25% at 0, which also softens his eyes and ink there. The levels of a 1536 × 1024 atlas and
+its albedo atlas take about 11 ms to make with the decode.
 
 **Against a skinned mesh.** The same crowd with villager 381 as a
 triangle mesh, his scaffold, the mesh his splats were fitted to. Two versions:
