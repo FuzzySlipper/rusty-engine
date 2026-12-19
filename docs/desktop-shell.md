@@ -378,9 +378,11 @@ browser downloaded). The release runs where no `rusty`,
 - **The .NET runtime.** A CoreCLR product stays framework-dependent. The
   release carries in `dotnet/`, laid out as a .NET root, the newest hostfxr
   beside the building SDK (`host/fxr/<version>`) and, for each runtime the
-  product's and tools' runtimeconfigs target, the newest installed runtime of
-  that major version (`shared/Microsoft.NETCore.App/<version>`): a machine
-  whose newest SDK is .NET 11 still releases a .NET 10 product on .NET 10. The host loads hostfxr from
+  product's and tools' runtimeconfigs target, the installed runtime their
+  `rollForward` picks (`shared/Microsoft.NETCore.App/<version>`): that exact
+  version for `Disable`, the newest patch of its minor version for
+  `LatestPatch`, otherwise the newest of its major version. A machine whose
+  newest SDK is .NET 11 still releases a .NET 10 product on .NET 10. The host loads hostfxr from
   `dotnet/` when it is there beside `bin/`, and otherwise from the installed
   runtime. Its licences are in `share/third-party/dotnet/`.
 - **Tools.** Each `RustyEngineProductTool` item names a tool project, an

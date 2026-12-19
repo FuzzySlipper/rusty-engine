@@ -158,12 +158,30 @@ fn tool_names(tools: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// How far the host may move from a runtimeconfig's framework version
+/// (`runtimeOptions.rollForward`), as far as which installed runtime a
+/// release carries: the one the host will pick from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RollForward {
+    /// `Disable`: exactly the version named.
+    Disable,
+    /// `LatestPatch`: the newest patch of its major and minor version.
+    LatestPatch,
+    /// `Minor` (the default), `LatestMinor`, `Major`, `LatestMajor`: the
+    /// newest of its major version.
+    Minor,
+}
+
 /// The `Microsoft.NETCore.App` versions the runtimeconfigs at `configs`
-/// ask for, or the SDK's own when none names one. A product and its tools
-/// run on the runtime they target, which need not be the building SDK's: a
-/// machine whose newest SDK is .NET 11 still builds a .NET 10 product.
-fn targeted_runtimes(configs: &[PathBuf], sdk_runtime: &str) -> Result<Vec<String>, String> {
-    let mut versions = Vec::new();
+/// ask for, each with its roll-forward policy, or the SDK's own when none
+/// names one. A product and its tools run on the runtime they target, which
+/// need not be the building SDK's: a machine whose newest SDK is .NET 11
+/// still builds a .NET 10 product.
+fn targeted_runtimes(
+    configs: &[PathBuf],
+    sdk_runtime: &str,
+) -> Result<Vec<(String, RollForward)>, String> {
+    let mut targeted = Vec::new();
     for path in configs {
         let config: Value = fs::read(path)
             .map_err(|error| error.to_string())
@@ -175,6 +193,15 @@ fn targeted_runtimes(configs: &[PathBuf], sdk_runtime: &str) -> Result<Vec<Strin
                 )
             })?;
         let options = &config["runtimeOptions"];
+        let roll_forward = match options["rollForward"]
+            .as_str()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("disable") => RollForward::Disable,
+            Some("latestpatch") => RollForward::LatestPatch,
+            _ => RollForward::Minor,
+        };
         let frameworks = options["frameworks"]
             .as_array()
             .into_iter()
@@ -183,41 +210,65 @@ fn targeted_runtimes(configs: &[PathBuf], sdk_runtime: &str) -> Result<Vec<Strin
         for framework in frameworks {
             if framework["name"] == "Microsoft.NETCore.App" {
                 if let Some(version) = framework["version"].as_str() {
-                    versions.push(version.to_owned());
+                    targeted.push((version.to_owned(), roll_forward));
                 }
             }
         }
     }
-    if versions.is_empty() {
-        versions.push(sdk_runtime.to_owned());
+    if targeted.is_empty() {
+        targeted.push((sdk_runtime.to_owned(), RollForward::Minor));
     }
-    versions.sort_by_key(|version| version_key(Path::new(version)));
-    versions.dedup();
-    Ok(versions)
+    targeted.sort_by(|a, b| {
+        version_key(Path::new(&a.0))
+            .cmp(&version_key(Path::new(&b.0)))
+            .then(a.1.cmp(&b.1))
+    });
+    targeted.dedup();
+    Ok(targeted)
 }
 
 /// The .NET runtime as a private .NET root: the newest hostfxr, for each
-/// version in `targeted` the newest installed shared framework of its major
-/// version that is not older than it, and their licences. The host and the
+/// targeted version the installed shared framework the host would pick for
+/// it under its roll-forward policy, and their licences. The host and the
 /// tools' apphosts use it from `dotnet/`.
-fn copy_dotnet(root: &Path, targeted: &[String], release: &Path) -> Result<(), String> {
+fn copy_dotnet(
+    root: &Path,
+    targeted: &[(String, RollForward)],
+    release: &Path,
+) -> Result<(), String> {
     let installed_root = root.join("shared/Microsoft.NETCore.App");
     let installed = versions_in(&installed_root)?;
     let mut frameworks = Vec::new();
-    for version in targeted {
+    for (version, roll_forward) in targeted {
         let wanted = version_key(Path::new(version));
+        let line = match roll_forward {
+            RollForward::Disable => wanted.len(),
+            RollForward::LatestPatch => 2,
+            RollForward::Minor => 1,
+        };
         let framework = installed
             .iter()
             .rfind(|path| {
                 let key = version_key(path);
-                key.first() == wanted.first() && key >= wanted
+                match roll_forward {
+                    RollForward::Disable => key == wanted,
+                    _ => key.get(..line) == wanted.get(..line) && key >= wanted,
+                }
             })
             .ok_or_else(|| {
+                let series = wanted
+                    .iter()
+                    .take(line)
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let which = match roll_forward {
+                    RollForward::Disable => format!("{version} exactly (rollForward Disable)"),
+                    _ => format!("a {series}.x runtime at or above {version}"),
+                };
                 format!(
-                    "RUSTY_BUILD_RELEASE: the product targets .NET runtime {version}, but `{}` has no {}.x runtime at or above it; install the .NET {} SDK or runtime there",
+                    "RUSTY_BUILD_RELEASE: the product targets .NET runtime {version}, but `{}` has no {which}; install the .NET SDK or runtime it needs there",
                     installed_root.display(),
-                    wanted.first().copied().unwrap_or_default(),
-                    wanted.first().copied().unwrap_or_default(),
                 )
             })?;
         if !frameworks.contains(framework) {
@@ -476,6 +527,58 @@ mod tests {
         fs::remove_dir_all(dotnet.join("shared/Microsoft.NETCore.App/10.0.12")).unwrap();
         let error = assemble(&inputs, &release, false).unwrap_err();
         assert!(error.contains("targets .NET runtime 10.0.0"), "{error}");
+    }
+
+    #[test]
+    fn a_release_carries_the_runtime_a_roll_forward_policy_picks() {
+        let root = tempfile::tempdir().unwrap();
+        for version in ["10.0.0", "10.0.12", "10.0.14", "10.1.3"] {
+            write(
+                &root.path().join(format!(
+                    "shared/Microsoft.NETCore.App/{version}/System.Runtime.dll"
+                )),
+                version.as_bytes(),
+            );
+        }
+        write(&root.path().join("host/fxr/10.1.3/libhostfxr.so"), b"fxr");
+        write(&root.path().join("LICENSE.txt"), b"MIT");
+        write(&root.path().join("ThirdPartyNotices.txt"), b"notices");
+        let carried = |policy: Option<&str>, version: &str| {
+            let configs = root
+                .path()
+                .join(format!("{}-{version}", policy.unwrap_or("default")));
+            let config = configs.join("App.runtimeconfig.json");
+            let roll_forward = policy
+                .map(|policy| format!(r#""rollForward":"{policy}","#))
+                .unwrap_or_default();
+            write(
+                &config,
+                format!(
+                    r#"{{"runtimeOptions":{{{roll_forward}"framework":{{"name":"Microsoft.NETCore.App","version":"{version}"}}}}}}"#
+                )
+                .as_bytes(),
+            );
+            let release = configs.join("release");
+            copy_dotnet(
+                root.path(),
+                &targeted_runtimes(&[config], "10.1.3").unwrap(),
+                &release,
+            )?;
+            let shared = release.join("dotnet/shared/Microsoft.NETCore.App");
+            Ok::<_, String>(
+                versions_in(&shared)
+                    .unwrap()
+                    .iter()
+                    .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(carried(Some("Disable"), "10.0.12").unwrap(), ["10.0.12"]);
+        assert_eq!(carried(Some("LatestPatch"), "10.0.0").unwrap(), ["10.0.14"]);
+        assert_eq!(carried(None, "10.0.0").unwrap(), ["10.1.3"]);
+        assert_eq!(carried(Some("LatestMajor"), "10.0.0").unwrap(), ["10.1.3"]);
+        let error = carried(Some("Disable"), "10.0.13").unwrap_err();
+        assert!(error.contains("10.0.13 exactly"), "{error}");
     }
 
     #[test]
