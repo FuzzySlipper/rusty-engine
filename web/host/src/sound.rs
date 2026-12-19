@@ -10,8 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 use render_presentation::{
-    AudioClipSource, AudioEmitter, AudioEntityPositions, AudioHandle, AudioPlayer,
-    AudioProjectionOp, AudioSignalHandle, PresentationOp, RealizedAudioFact,
+    AcousticKey, AcousticPlayer, AcousticSource, AudioAcoustics, AudioClipSource, AudioEmitter,
+    AudioEntityPositions, AudioHandle, AudioPlayer, AudioProjectionOp, AudioRolloff,
+    AudioSignalHandle, AudioSourceDescriptor, AudioVoiceControl, AudioVoiceDesiredState,
+    PresentationOp, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
 };
 use rusty_web_wire::{self as wire, Sound};
 
@@ -105,6 +107,74 @@ pub struct SoundModule {
     entities: BTreeMap<u64, [f32; 3]>,
     /// The video clip whose bytes the module keeps.
     soundtrack: Option<String>,
+    /// Every voice, and each one-shot the world's geometry acts on, as the
+    /// ops told the module of them: what the runtime asks of the module's
+    /// player ([`AcousticPlayer::acoustic_sources`]) is answered here, so
+    /// that a sound is heard through the geometry in the call that starts
+    /// it. A sound the module has already finished may still be asked of,
+    /// until its report comes back; the module passes it over.
+    sounds: BTreeMap<AcousticKey, Told>,
+}
+
+/// What the module was told of one sound.
+struct Told {
+    emitter: AudioEmitter,
+    max_distance: f32,
+    rolloff: AudioRolloff,
+    acoustics: AudioAcoustics,
+    /// It has had no acoustics set since it last started.
+    fresh: bool,
+    paused: bool,
+    /// It played to its end.
+    ended: bool,
+}
+
+impl Told {
+    fn new(descriptor: &AudioSourceDescriptor, paused: bool) -> Self {
+        Self {
+            emitter: descriptor.emitter.clone(),
+            max_distance: descriptor.max_distance,
+            rolloff: descriptor.rolloff,
+            acoustics: descriptor.acoustics,
+            fresh: true,
+            paused,
+            ended: false,
+        }
+    }
+
+    /// Follows a voice's op, as the module plays it.
+    fn follow(&mut self, op: &AudioProjectionOp) {
+        match op {
+            AudioProjectionOp::Update { patch, .. } => {
+                // A new emitter, range or kind of acoustics plays on a new
+                // track with none set.
+                if patch.emitter.is_some()
+                    || patch
+                        .max_distance
+                        .is_some_and(|value| value != self.max_distance)
+                    || patch.acoustics.is_some_and(|value| value != self.acoustics)
+                {
+                    self.fresh = true;
+                }
+                if let Some(emitter) = &patch.emitter {
+                    self.emitter = emitter.clone();
+                }
+                self.max_distance = patch.max_distance.unwrap_or(self.max_distance);
+                self.rolloff = patch.rolloff.unwrap_or(self.rolloff);
+                self.acoustics = patch.acoustics.unwrap_or(self.acoustics);
+            }
+            AudioProjectionOp::VoiceControl { control, .. } => match control {
+                AudioVoiceControl::Pause => self.paused = true,
+                AudioVoiceControl::Resume => self.paused = false,
+                AudioVoiceControl::Retrigger => {
+                    self.paused = false;
+                    self.ended = false;
+                    self.fresh = true;
+                }
+            },
+            _ => {}
+        }
+    }
 }
 
 impl SoundModule {
@@ -187,11 +257,35 @@ impl AudioPlayer for SoundModule {
                 continue;
             };
             let (voice, source) = match op {
-                AudioProjectionOp::Emit { descriptor, .. } => (None, descriptor),
-                AudioProjectionOp::Create { handle, descriptor }
-                | AudioProjectionOp::Restore {
-                    handle, descriptor, ..
-                } => (Some(*handle), descriptor),
+                AudioProjectionOp::Emit {
+                    signal_handle,
+                    descriptor,
+                    ..
+                } => {
+                    if descriptor.acoustics == AudioAcoustics::World {
+                        self.sounds.insert(
+                            AcousticKey::OneShot(*signal_handle),
+                            Told::new(descriptor, false),
+                        );
+                    }
+                    (None, descriptor)
+                }
+                AudioProjectionOp::Create { handle, descriptor } => {
+                    self.sounds
+                        .insert(AcousticKey::Voice(*handle), Told::new(descriptor, false));
+                    (Some(*handle), descriptor)
+                }
+                AudioProjectionOp::Restore {
+                    handle,
+                    descriptor,
+                    desired_state,
+                    ..
+                } => {
+                    let paused = *desired_state == AudioVoiceDesiredState::Paused;
+                    self.sounds
+                        .insert(AcousticKey::Voice(*handle), Told::new(descriptor, paused));
+                    (Some(*handle), descriptor)
+                }
                 AudioProjectionOp::Update { handle, patch } => {
                     if let Some(emitter) = &patch.emitter {
                         self.attached.remove(handle);
@@ -199,14 +293,25 @@ impl AudioPlayer for SoundModule {
                             self.attached.insert(*handle, entity);
                         }
                     }
+                    if let Some(told) = self.sounds.get_mut(&AcousticKey::Voice(*handle)) {
+                        told.follow(op);
+                    }
+                    continue;
+                }
+                AudioProjectionOp::VoiceControl { handle, .. } => {
+                    if let Some(told) = self.sounds.get_mut(&AcousticKey::Voice(*handle)) {
+                        told.follow(op);
+                    }
                     continue;
                 }
                 AudioProjectionOp::Destroy { handle } => {
                     self.attached.remove(handle);
+                    self.sounds.remove(&AcousticKey::Voice(*handle));
                     end(Sounding::Voice(*handle));
                     continue;
                 }
                 AudioProjectionOp::Retire { signal_handle } => {
+                    self.sounds.remove(&AcousticKey::OneShot(*signal_handle));
                     end(Sounding::OneShot(*signal_handle));
                     continue;
                 }
@@ -239,6 +344,7 @@ impl AudioPlayer for SoundModule {
 
     fn reset(&mut self) {
         self.attached.clear();
+        self.sounds.clear();
         // What the replaced sounds did is not the next owner's.
         {
             let mut link = link();
@@ -251,6 +357,7 @@ impl AudioPlayer for SoundModule {
 
     fn stop_all(&mut self) {
         self.attached.clear();
+        self.sounds.clear();
         send(Sound::StopAll);
     }
 
@@ -307,7 +414,25 @@ impl AudioPlayer for SoundModule {
     }
 
     fn take_facts(&mut self) -> Vec<RealizedAudioFact> {
-        std::mem::take(&mut link().played)
+        let facts = std::mem::take(&mut link().played);
+        for fact in &facts {
+            match fact {
+                RealizedAudioFact::OneShotCompleted { signal_handle, .. }
+                | RealizedAudioFact::Diagnostic {
+                    signal_handle: Some(signal_handle),
+                    ..
+                } => {
+                    self.sounds.remove(&AcousticKey::OneShot(*signal_handle));
+                }
+                RealizedAudioFact::VoiceCompleted { handle, .. } => {
+                    if let Some(told) = self.sounds.get_mut(&AcousticKey::Voice(*handle)) {
+                        told.ended = true;
+                    }
+                }
+                RealizedAudioFact::Diagnostic { .. } => {}
+            }
+        }
+        facts
     }
 
     fn retain_clips(&mut self, admitted: impl Fn(&str) -> bool) {
@@ -318,6 +443,72 @@ impl AudioPlayer for SoundModule {
             }
             kept
         });
+    }
+}
+
+impl AcousticPlayer for SoundModule {
+    fn acoustic_sources(&self, entities: &impl AudioEntityPositions) -> Vec<AcousticSource> {
+        self.sounds
+            .iter()
+            .filter(|(_, told)| {
+                told.acoustics == AudioAcoustics::World
+                    && !told.paused
+                    && !told.ended
+                    && !matches!(told.emitter, AudioEmitter::Global2d)
+            })
+            .filter_map(|(key, told)| {
+                let position = match &told.emitter {
+                    AudioEmitter::World3d { position } => *position,
+                    AudioEmitter::EntityAttached { entity, offset } => {
+                        let base = entities.entity_position(*entity)?;
+                        [
+                            base[0] + offset[0],
+                            base[1] + offset[1],
+                            base[2] + offset[2],
+                        ]
+                    }
+                    AudioEmitter::Global2d => return None,
+                };
+                Some(AcousticSource {
+                    key: *key,
+                    position,
+                    max_distance: told.max_distance,
+                    rolloff: told.rolloff,
+                    fresh: told.fresh,
+                })
+            })
+            .collect()
+    }
+
+    /// The module hears the sound at its emitter where no path moves it: a
+    /// one-shot's entity, which nothing else follows, is told first.
+    fn set_acoustics(
+        &mut self,
+        key: AcousticKey,
+        acoustics: Option<VoiceAcoustics>,
+        entities: &impl AudioEntityPositions,
+    ) {
+        if let Some(told) = self.sounds.get_mut(&key) {
+            told.fresh = acoustics.is_none();
+            if let Some(entity) = attached_to(&told.emitter) {
+                self.place([entity], entities);
+            }
+        }
+        send(Sound::Acoustics { key, acoustics });
+    }
+
+    fn set_space_reverb(&mut self, space: Option<SpaceReverb>) {
+        send(Sound::SpaceReverb(space));
+    }
+
+    fn clear_acoustics(&mut self, entities: &impl AudioEntityPositions) {
+        let mut followed = BTreeSet::new();
+        for told in self.sounds.values_mut() {
+            told.fresh = true;
+            followed.extend(attached_to(&told.emitter));
+        }
+        self.place(followed, entities);
+        send(Sound::ClearAcoustics);
     }
 }
 
@@ -633,6 +824,12 @@ mod tests {
             let told = std::mem::take(&mut link().waiting);
             link().told += 1;
             self.worker.tell(&wire::encode(&told)).unwrap();
+            // The worker reports after every block it mixes, as its page
+            // asks: what it last reported is refreshed before the next.
+            let before = self.worker.played();
+            if !before.is_empty() {
+                link().take_played(wire::decode(&before).unwrap());
+            }
             let frames = RATE as usize / 100;
             let heard = self.worker.mix(frames);
             let expected = self.direct.backend_mut().render(frames);
@@ -722,6 +919,7 @@ mod tests {
             (state >> 33) % choices
         };
         let mut reported = 0;
+        let mut heard_through = 0;
         for product in 0..12 {
             let mut both = Both::new();
             let mut world = World::default();
@@ -764,6 +962,9 @@ mod tests {
                     };
                     let mut descriptor = voice(emitter.clone());
                     descriptor.looping = pick(2) == 0;
+                    if pick(2) == 0 {
+                        descriptor.acoustics = AudioAcoustics::World;
+                    }
                     // As the Engine does, each sound has a handle of its own.
                     let recent = AudioHandle::new(sounds - pick(4));
                     let op = match pick(10) {
@@ -806,6 +1007,11 @@ mod tests {
                             handle: recent,
                             patch: AudioSourcePatch {
                                 max_distance: Some(5.0 + pick(9) as f32),
+                                acoustics: [
+                                    None,
+                                    Some(AudioAcoustics::World),
+                                    Some(AudioAcoustics::Dry),
+                                ][pick(3) as usize],
                                 ..AudioSourcePatch::default()
                             },
                         },
@@ -831,6 +1037,48 @@ mod tests {
                 both.direct.apply(&ops, &clips, &world);
                 both.linked.refresh(&world);
                 both.direct.refresh(&world);
+                // The runtime hears its sounds through the world's geometry
+                // as it asks each player which there are.
+                match pick(4) {
+                    0 => {
+                        both.linked.clear_acoustics(&world);
+                        both.direct.clear_acoustics(&world);
+                    }
+                    1 | 2 => {
+                        let linked = both.linked.acoustic_sources(&world);
+                        let direct = both.direct.acoustic_sources(&world);
+                        // The module may still be asked of a sound the
+                        // worker finished before its report came back.
+                        for source in &direct {
+                            assert!(linked.contains(source), "{source:?} {after}");
+                        }
+                        let space = (pick(2) == 0).then(|| SpaceReverb {
+                            send: pick(5) as f32 / 5.0,
+                            feedback: 0.5 + pick(4) as f64 / 10.0,
+                        });
+                        both.linked.set_space_reverb(space);
+                        both.direct.set_space_reverb(space);
+                        let heard = |source: &AcousticSource| {
+                            let [x, y, z] = source.position;
+                            let solid = (x + z).rem_euclid(3.0);
+                            VoiceAcoustics {
+                                heard_at: (solid > 2.0).then_some([z, y + 1.0, x]),
+                                transmission: 1.0 - solid / 4.0,
+                                low_pass_hz: (solid > 1.0).then_some(400.0 * solid),
+                            }
+                        };
+                        heard_through += direct.len();
+                        for source in linked {
+                            both.linked
+                                .set_acoustics(source.key, Some(heard(&source)), &world);
+                        }
+                        for source in direct {
+                            both.direct
+                                .set_acoustics(source.key, Some(heard(&source)), &world);
+                        }
+                    }
+                    _ => {}
+                }
                 // A page may carry several calls across at once.
                 if pick(3) > 0 {
                     reported += both.agree(&world, &after).len();
@@ -838,5 +1086,9 @@ mod tests {
             }
         }
         assert!(reported > 100, "{reported} reports: sounds end and fail");
+        assert!(
+            heard_through > 100,
+            "{heard_through} sounds heard through geometry"
+        );
     }
 }

@@ -127,6 +127,11 @@ impl Mixer {
                 drop(self.realizer.play_soundtrack(&self.soundtrack));
             }
             Sound::StopSoundtrack => self.realizer.stop_soundtrack(),
+            Sound::Acoustics { key, acoustics } => {
+                self.realizer.set_acoustics(key, acoustics, &self.entities);
+            }
+            Sound::SpaceReverb(space) => self.realizer.set_space_reverb(space),
+            Sound::ClearAcoustics => self.realizer.clear_acoustics(&self.entities),
         }
     }
 }

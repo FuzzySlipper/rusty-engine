@@ -2,7 +2,9 @@
 //! the runtime makes of its audio player
 //! (`render_presentation::AudioPlayer`) one way, what was played the other.
 
-use render_presentation::{PresentationOp, RealizedAudioFact};
+use render_presentation::{
+    AcousticKey, PresentationOp, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
+};
 use serde::{Deserialize, Serialize};
 
 /// One thing the player is told. They travel as a list, in order.
@@ -36,6 +38,15 @@ pub enum Sound {
     /// the clip it was last given.
     Soundtrack(#[serde(with = "serde_bytes")] Option<Vec<u8>>),
     StopSoundtrack,
+    /// What the world's geometry does to one playing sound
+    /// (`AcousticPlayer::set_acoustics`); a sound the player no longer has
+    /// is passed over.
+    Acoustics {
+        key: AcousticKey,
+        acoustics: Option<VoiceAcoustics>,
+    },
+    SpaceReverb(Option<SpaceReverb>),
+    ClearAcoustics,
 }
 
 /// What was played since the last report.

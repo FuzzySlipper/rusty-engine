@@ -61,7 +61,7 @@ pub enum RealizedAudioFact {
 
 /// What the world's geometry does to one spatial sound on its way to the
 /// listener ([`AcousticPlayer::set_acoustics`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VoiceAcoustics {
     /// Where the sound is heard from when it arrives by an open path round
     /// the solid: the listener's position moved along the way the path
@@ -76,7 +76,7 @@ pub struct VoiceAcoustics {
 
 /// The listener's space: how much of each acoustic sound feeds its bus's
 /// reverb, and how long that reverb rings ([`AcousticPlayer::set_space_reverb`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SpaceReverb {
     /// Send amplitude in 0..=1.
     pub send: f32,
@@ -85,7 +85,7 @@ pub struct SpaceReverb {
 }
 
 /// One playing sound the world's geometry acts on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum AcousticKey {
     Voice(AudioHandle),
     OneShot(AudioSignalHandle),

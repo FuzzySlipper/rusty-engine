@@ -237,9 +237,17 @@ stays so.
 
 What a browser changes:
 
-- **The world's geometry is not heard** (`SetAcousticSpace`): the ways a sound
-  takes round it are found on a thread. A product that names a space is told
-  once on the console, and its sounds play dry.
+- **A sound is not heard round a corner** (`SetAcousticSpace`). It is heard
+  through the solid between it and the listener, quieter and duller, and in
+  the reverb of the listener's space, as on a desktop. The open ways round
+  solid come from the space's air graph, which a thread builds, and none
+  starts here: where a desktop hears a sound through a doorway aside, a page
+  hears it through the wall, muffled. On a 12-step walk past a wall with a
+  doorway aside, a sound in the next room was 13.6 to 31 dB quieter on the
+  page for the six steps nearest the doorway, where a desktop hears it come
+  round; past a closed wall the two mixes were the same at every step. A
+  refresh costs a page about 0.2 ms for 16 sounds in a 96 m mesh cave,
+  every tenth of a second.
 - **A video clip's own sound is heard after its picture**, as every sound is
   heard after the step that started it: the 60 ms kept here plus the device's
   output latency, about 0.1 s in Edge on Windows. It starts from the clip's
@@ -696,9 +704,9 @@ host are not in the browser build:
   there too, and a deferred save is written by the call that makes it. A
   service that needs a worker of its own refuses with that error where its
   product reads a refusal (deferred navigation, static collision and mesh
-  partitions, water fields), or goes without (acoustic routes, the air
-  graph). Of those paths only the heightfield's has been run here; the rest
-  are read from the source. The SDK's own pool work, a product's heightfield
+  partitions, water fields), or goes without (the air graph, so no sound
+  is heard round a corner). Of those paths only the heightfield's has been
+  run here; the rest are read from the source. The SDK's own pool work, a product's heightfield
   and vegetation samplers and its preparation jobs (`EngineWorker`), runs on
   the page's worker between its frames, one job at a time.
 

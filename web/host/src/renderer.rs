@@ -156,7 +156,6 @@ const DESKTOP_DEBUG_COMMANDS: &[&str] = &[
 #[derive(Default)]
 pub struct WebOutputs {
     audio: Option<AudioOutput<SoundModule>>,
-    acoustics_refused: bool,
 }
 
 impl RuntimeOutputs for WebOutputs {
@@ -188,15 +187,10 @@ impl RuntimeOutputs for WebOutputs {
     ) {
         if let Some(audio) = &mut self.audio {
             audio.realize(services, outputs);
-            // The world's geometry is heard through ways a thread finds, and
-            // no thread starts here.
-            if services.audio_acoustic_space().is_some() && !self.acoustics_refused {
-                self.acoustics_refused = true;
-                eprintln!(
-                    "rusty: sound is not heard through the world's geometry here (no thread \
-                     can start to find its ways); it plays without occlusion or reverb"
-                );
-            }
+            // No thread starts here to build the space's air graph, so it
+            // stays empty: sounds are heard through the solid and in the
+            // space's reverb, never round a corner (web/README.md).
+            audio.follow_acoustics(services);
         }
     }
 

@@ -409,3 +409,132 @@ fn a_cave_rings_and_open_ground_does_not() {
         "its reverb adds level"
     );
 }
+
+/// A scripted walk along the near side of the hall's wall, heard as a
+/// desktop hears it (the air graph built on its worker) and as a browser
+/// does, where no thread starts to build it and the graph stays empty: the
+/// mixed level at each of its steps, and whether a way round reached it.
+fn walk_heard(scene: &Arc<Scene>, built: bool) -> Vec<(f32, bool)> {
+    let clip = noise_wav();
+    let clips = move |hash: &str| (hash == NOISE).then(|| Arc::clone(&clip));
+    let mut realizer =
+        AudioRealizer::<OfflineBackend>::with_backend_settings(OfflineBackendSettings {
+            sample_rate: SAMPLE_RATE,
+        })
+        .unwrap();
+    let case = Case {
+        name: "walk",
+        scene: Arc::clone(scene),
+        emitter: [17.0, 2.5, 13.0],
+        listener: [3.0, 2.5, 4.0],
+        range: 40.0,
+        reverb_level: 1.0,
+    };
+    realizer.set_listener_pose(case.listener, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+    realizer.apply(
+        &[audio_op(
+            1,
+            AudioProjectionOp::Create {
+                handle: AudioHandle::new(VOICE),
+                descriptor: descriptor(&case),
+            },
+        )],
+        &clips,
+        &NoEntityPositions,
+    );
+    let keeper = AirKeeper::new(scene);
+    let air = keeper.reader();
+    if !built {
+        // Its worker stops before anything is asked of it: focusing builds
+        // nothing, as where no thread starts.
+        drop(keeper);
+    }
+    let space = Some(AcousticWorld {
+        scene: Arc::clone(scene),
+        air: air.clone(),
+        reverb_level: case.reverb_level,
+    });
+    let mut acoustics = Acoustics::new();
+    let key = AcousticKey::Voice(AudioHandle::new(VOICE));
+    (0..12)
+        .map(|step| {
+            let listener = [3.0 + step as f32 * 0.6, 2.5, 4.0 + step as f32 * 1.6];
+            realizer.set_listener_pose(listener, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+            acoustics.refreshed = None;
+            acoustics.follow(
+                &mut realizer,
+                space.clone(),
+                Some(listener),
+                &NoEntityPositions,
+            );
+            if built {
+                // Heard once the graph is built round the listener and the
+                // routes from it found, as a desktop hears it a moment on.
+                assert!(air.wait_idle(std::time::Duration::from_secs(60)));
+                acoustics.refreshed = None;
+                acoustics.follow(
+                    &mut realizer,
+                    space.clone(),
+                    Some(listener),
+                    &NoEntityPositions,
+                );
+                while acoustics.listener.routing() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                acoustics.refreshed = None;
+                acoustics.follow(
+                    &mut realizer,
+                    space.clone(),
+                    Some(listener),
+                    &NoEntityPositions,
+                );
+            }
+            let around = realizer
+                .acoustics(key)
+                .is_some_and(|applied| applied.heard_at.is_some());
+            let backend = realizer.backend_mut();
+            // Let the glide to the step's acoustics settle, then measure.
+            backend.render(SAMPLE_RATE as usize / 4);
+            let mixed = mono(&backend.render(SAMPLE_RATE as usize / 4));
+            (decibels(rms(&mixed)), around)
+        })
+        .collect()
+}
+
+/// The browser's acoustics hear a walk behind a wall as a desktop does,
+/// through the wall and in the hall's reverb, but never round its end.
+#[test]
+fn a_walk_behind_a_wall_is_heard_alike_without_the_air_graph() {
+    /// How far apart the two mixes' levels may be at a step.
+    const TOLERANCE_DB: f32 = 0.5;
+    for (name, scene) in [
+        ("closed", walled_hall(None)),
+        ("door-aside", walled_hall(Some(20))),
+    ] {
+        let desktop = walk_heard(&scene, true);
+        let browser = walk_heard(&scene, false);
+        for (step, ((desktop_db, around), (browser_db, browser_around))) in
+            desktop.iter().zip(&browser).enumerate()
+        {
+            println!(
+                "sound-world-walk {{\"wall\":\"{name}\",\"step\":{step},\"desktop_db\":{desktop_db:.2},\"desktop_around\":{around},\"browser_db\":{browser_db:.2},\"difference_db\":{:.2}}}",
+                browser_db - desktop_db
+            );
+            assert!(!browser_around, "no way round without the graph");
+            if *around {
+                // A desktop hears it round the end of the wall, louder.
+                assert!(browser_db < desktop_db, "{name} step {step}");
+            } else {
+                assert!(
+                    (browser_db - desktop_db).abs() < TOLERANCE_DB,
+                    "{name} step {step}: {browser_db} against {desktop_db}"
+                );
+            }
+        }
+        if name == "closed" {
+            assert!(desktop.iter().all(|(_, around)| !around));
+        } else {
+            assert!(desktop.iter().any(|(_, around)| *around));
+        }
+    }
+}
