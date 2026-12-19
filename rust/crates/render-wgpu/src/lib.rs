@@ -595,6 +595,9 @@ pub struct Renderer {
     /// The eye a shadow budget last chose from, and whether this frame chose.
     shadow_eye: glam::Vec3,
     shadows_chosen: bool,
+    /// The last choice left a light out (a budget's, or the device's atlas
+    /// pages'), so each frame chooses again from its first world view.
+    shadows_limited: bool,
     /// Shadow layers and casters rendered since the frame began.
     shadows_rendered: (u32, u32),
     /// The frame's shadow-layer passes, first to last, in the frames that
@@ -1021,6 +1024,7 @@ impl Renderer {
             casting: Default::default(),
             shadow_eye: glam::Vec3::ZERO,
             shadows_chosen: false,
+            shadows_limited: false,
             shadows_rendered: (0, 0),
             sky_captured: false,
             shadow_timer,

@@ -873,15 +873,8 @@ impl ShadowMaps {
             }
         }
         let mut page_sizes = std::mem::take(&mut self.page_sizes);
-        let mut placed = place(&mut layers, &mut page_sizes);
-        // Tiles kept where they were can leave pages part used: past the
-        // device's array layers, every layer is placed afresh, in the
-        // pages `choose` kept them within.
         let most = device.limits().max_texture_array_layers;
-        if page_sizes.len() as u32 > most {
-            page_sizes.clear();
-            placed = place(&mut layers, &mut page_sizes);
-        }
+        let placed = place_within(&mut layers, &mut page_sizes, most);
         let pages = page_sizes.len() as u32;
         let needed = layers.len() as u32;
         let grow_pages =
@@ -1038,6 +1031,22 @@ impl ShadowMaps {
             bytemuck::cast_slice(&view_proj.to_cols_array()),
         );
     }
+}
+
+/// [`place`], within `most` pages: where tiles kept where they were leave
+/// pages part used past it, every layer is placed afresh, in the pages
+/// `choose` kept them within.
+fn place_within(layers: &mut [ShadowLayer], page_sizes: &mut Vec<u32>, most: u32) -> bool {
+    let placed = place(layers, page_sizes);
+    if page_sizes.len() as u32 <= most {
+        return placed;
+    }
+    page_sizes.clear();
+    // No layer keeps its old tile, which another may now hold.
+    for layer in layers.iter_mut() {
+        layer.tile = Tile::default();
+    }
+    place(layers, page_sizes)
 }
 
 /// Give every layer without a tile of its size one, keeping the others'
@@ -1275,6 +1284,35 @@ mod tests {
 
     /// More pages than any test lights take.
     const PAGES: u32 = 256;
+
+    /// #11841 review R11841-4: five 1024 layers take a page and a quarter;
+    /// the first grown to 2048 leaves its tile's page part used and needs a
+    /// third page. Within two, every layer is placed afresh: five distinct
+    /// tiles, the 2048 one a page of its own.
+    #[test]
+    fn a_repack_within_the_devices_pages_gives_every_layer_its_own_tile() {
+        let mut layers: Vec<ShadowLayer> = (0..5).map(|_| layer(1024)).collect();
+        let mut pages = Vec::new();
+        place_within(&mut layers, &mut pages, 2);
+        assert_eq!(pages, [1024, 1024]);
+        layers[0] = layer(2048);
+        assert!(place_within(&mut layers, &mut pages, 2));
+        assert_eq!(pages.len(), 2, "{pages:?}");
+        let tiles: HashSet<(u32, u32, u32)> = layers
+            .iter()
+            .map(|layer| (layer.tile.page, layer.tile.x, layer.tile.y))
+            .collect();
+        assert_eq!(
+            tiles.len(),
+            5,
+            "{:?}",
+            layers.iter().map(|l| l.tile).collect::<Vec<_>>()
+        );
+        assert!(layers.iter().all(|layer| {
+            layer.tile.size == layer.source.settings().size
+                && pages[layer.tile.page as usize] == layer.tile.size
+        }));
+    }
 
     /// #11841: the atlas's pages are one texture array's layers. Lights
     /// whose layers fit the device's, packed afresh, all cast; past them,

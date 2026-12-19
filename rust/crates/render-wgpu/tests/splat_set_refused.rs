@@ -17,6 +17,16 @@ const TOO_MANY: usize = 40_000;
 const FITS: usize = 100;
 const RED: [u8; 4] = [200, 40, 40, 255];
 
+/// One device for the binary, its bindings limited: a test that made its
+/// own while others draw would race the Vulkan loader.
+fn limited() -> Gpu {
+    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| {
+        Gpu::headless_with_binding_limit(BINDING_LIMIT).expect("upload tests need a wgpu adapter")
+    })
+    .clone()
+}
+
 fn figure(harness: &mut Harness, name: &str, gaussians: usize) -> AnimatedMeshAsset {
     let bytes = splat_glb(
         &vec![Gaussian::round([0.0; 3], 0.1, RED); gaussians],
@@ -67,8 +77,7 @@ fn instance(handle: u64, asset: &AnimatedMeshAsset, x: f32) -> RenderDiff {
 
 #[test]
 fn a_set_past_the_devices_binding_limit_is_left_out_and_reported() {
-    let gpu =
-        Gpu::headless_with_binding_limit(BINDING_LIMIT).expect("upload tests need a wgpu adapter");
+    let gpu = limited();
     let mut harness = Harness::on(gpu, RendererOptions::default());
     let eye = camera([0.0; 3], 0.0, 0.0);
     let (_, empty) = harness.render(&eye);
@@ -131,8 +140,7 @@ const OVER_THE_RUN: usize = 20_000;
 /// past the device's limit and the uncaptured-error handler panicked.
 #[test]
 fn a_run_past_the_devices_binding_limit_is_left_out_of_views_and_shadows() {
-    let gpu =
-        Gpu::headless_with_binding_limit(BINDING_LIMIT).expect("upload tests need a wgpu adapter");
+    let gpu = limited();
     let mut harness = Harness::on(
         gpu,
         RendererOptions {
@@ -203,4 +211,49 @@ fn a_run_past_the_devices_binding_limit_is_left_out_of_views_and_shadows() {
         assert!(readout.refused_instances > 1, "{readout:?}");
     }
     assert_eq!(harness.gpu.lost(), None);
+}
+
+/// #11841 review R11841-3: a refused instance leaves the run before it as
+/// it was. Back to front, an opaque instance, one past the binding and a
+/// see-through one: the last draws in a run of its own at its own opacity,
+/// not in the first's.
+#[test]
+fn a_refused_instance_leaves_the_runs_around_it_their_own() {
+    let gpu = limited();
+    let mut harness = Harness::on(gpu, RendererOptions::default());
+    let large = figure(&mut harness, "large", OVER_THE_RUN);
+    let small = figure(&mut harness, "small", FITS);
+    let see_through = |handle: u64| RenderDiff::SetSplatAppearance {
+        handle: RenderHandle::new(handle),
+        appearance: SplatAppearance {
+            transparency: 0.5,
+            ..SplatAppearance::default()
+        },
+    };
+    let mut ops = vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: large.clone(),
+        },
+        RenderDiff::DefineAnimatedMesh {
+            asset: small.clone(),
+        },
+    ];
+    for (handle, asset, z) in [(1, &small, -5.0), (2, &large, -4.0), (3, &small, -3.0)] {
+        let mut placed = instance(handle, asset, 0.0);
+        if let RenderDiff::CreateAnimatedMeshInstance { instance, .. } = &mut placed {
+            instance.transform = transform([0.0, 0.0, z], 0.0, [1.0; 3]);
+        }
+        ops.push(placed);
+    }
+    ops.extend([see_through(2), see_through(3)]);
+    harness.apply(ops);
+    let eye = camera([0.0; 3], 0.0, 0.0);
+    harness.render(&eye);
+    harness.render(&eye);
+    let readout = harness.renderer.gpu_readout().splats;
+    assert_eq!(
+        (readout.runs, readout.instances, readout.refused_instances),
+        (2, 2, 1),
+        "{readout:?}"
+    );
 }

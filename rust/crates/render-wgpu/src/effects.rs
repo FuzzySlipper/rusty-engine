@@ -621,7 +621,7 @@ impl Effects {
                 };
                 // Geometry past the device's buffer size (or memory) is a
                 // wgpu error, which panics outside an error scope (`gpu.rs`):
-                // the rig draws nothing.
+                // the rig draws nothing while its pose and asset stay.
                 let made = crate::gpu::allocating(&gpu.device, || {
                     (
                         buffer(
@@ -645,7 +645,29 @@ impl Effects {
                                 "render-wgpu: a parts rig's geometry could not be uploaded and draws nothing: {error}"
                             ));
                         });
-                        self.rigs.remove(&key);
+                        // Kept refused for this pose and asset, in the
+                        // smallest buffers and with no runs: it is not built
+                        // again until either changes.
+                        self.rigs.insert(
+                            key,
+                            RigBuffers {
+                                pose: row_view.pose_revision,
+                                generation: asset.generation,
+                                vertices: buffer(
+                                    "render-wgpu parts rig vertices",
+                                    0,
+                                    wgpu::BufferUsages::VERTEX,
+                                ),
+                                indices: buffer(
+                                    "render-wgpu parts rig indices",
+                                    0,
+                                    wgpu::BufferUsages::INDEX,
+                                ),
+                                runs: Vec::new(),
+                                bounds: [0.0; 4],
+                                detail: false,
+                            },
+                        );
                         return None;
                     }
                 };

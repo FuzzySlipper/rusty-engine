@@ -1,10 +1,11 @@
-//! A particle sprite decoded from its own PNG and a star catalogue the
-//! device has no room for are refused, the op alone, on a device that is
-//! still alive (#11841): the issue names what could not be uploaded, and the
-//! rest draws. Before, each was made past the device's limits and the
-//! uncaptured-error handler panicked. A device whose buffers hold 1 MiB
-//! stands in for one at its limit; a sprite wider than any device's
-//! textures stands in for one past it.
+//! A particle sprite decoded from its own PNG, a star catalogue and a parts
+//! rig's geometry the device has no room for are refused, that alone, on a
+//! device that is still alive (#11841): the sprite and the catalogue as
+//! their op's issue, the rig by drawing nothing, and the rest draws. Before,
+//! each was made past the device's limits and the uncaptured-error handler
+//! panicked. A device whose buffers hold 1 MiB stands in for one at its
+//! limit; a sprite wider than any device's textures stands in for one past
+//! it.
 
 mod support;
 
@@ -22,6 +23,16 @@ const BUFFER_LIMIT: u64 = 1 << 20;
 const TOO_MANY_STARS: usize = 50_000;
 /// Wider than any device's 2D textures.
 const WIDER_THAN_ANY: u32 = 65_536;
+
+/// One device for the binary, its buffers limited: a test that made its
+/// own while others draw would race the Vulkan loader.
+fn limited() -> Gpu {
+    static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| {
+        Gpu::headless_with_binding_limit(BUFFER_LIMIT).expect("upload tests need a wgpu adapter")
+    })
+    .clone()
+}
 
 fn burst(visual: ParticleVisual) -> ParticleProjectionOp {
     ParticleProjectionOp::Emit {
@@ -75,7 +86,7 @@ fn sprite(harness: &mut Harness, name: &str, width: u32) -> ParticleVisual {
 
 #[test]
 fn a_particle_sprite_past_the_devices_texture_size_is_refused_alone() {
-    let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::on(limited(), RendererOptions::default());
     let wide = sprite(&mut harness, "wide", WIDER_THAN_ANY);
     let fits = sprite(&mut harness, "fits", 4);
     let issues = harness.apply_presentation(PresentationFrameDiff::from_ops(
@@ -130,9 +141,7 @@ fn stars(catalogue: &str) -> RenderDiff {
 
 #[test]
 fn a_star_catalogue_past_the_devices_buffer_size_is_refused_and_the_scene_draws() {
-    let gpu =
-        Gpu::headless_with_binding_limit(BUFFER_LIMIT).expect("upload tests need a wgpu adapter");
-    let mut harness = Harness::on(gpu, RendererOptions::default());
+    let mut harness = Harness::on(limited(), RendererOptions::default());
     harness
         .resources
         .insert("stars/large", catalogue(TOO_MANY_STARS));
@@ -159,5 +168,125 @@ fn a_star_catalogue_past_the_devices_buffer_size_is_refused_and_the_scene_draws(
     harness.resources.insert("stars/small", catalogue(10));
     harness.apply(vec![stars("stars/small")]);
     harness.render(&camera([0.0; 3], 0.0, 45.0));
+    assert_eq!(harness.gpu.lost(), None);
+}
+
+/// A rig of one page and one drawable, the page's whole square.
+fn quad_rig() -> Vec<RenderDiff> {
+    vec![RenderDiff::DefinePartsRig {
+        asset: PartsRigAsset {
+            id: "parts-rig/quads".to_owned(),
+            pages: vec![PartsRigPage {
+                texture: "texture/red".to_owned(),
+                premultiplied: false,
+                detail: None,
+            }],
+            drawables: vec![PartsRigDrawable {
+                page: 0,
+                uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+                triangles: vec![0, 1, 2, 2, 3, 0],
+            }]
+            .into(),
+            figure: [0.0; 4],
+        },
+    }]
+}
+
+/// A rig of `pieces` squares tiling rig units -1 to 1 in x and y, three
+/// metres ahead of the eye.
+fn tiled_rig(handle: u64, pieces: u32) -> [RenderDiff; 2] {
+    let columns = (pieces as f32).sqrt().ceil() as u32;
+    let rows = pieces.div_ceil(columns);
+    let (width, height) = (2.0 / columns as f32, 2.0 / rows as f32);
+    let squares: Vec<[[f32; 2]; 4]> = (0..pieces)
+        .map(|index| {
+            let (x, y) = (
+                -1.0 + (index % columns) as f32 * width,
+                -1.0 + (index / columns) as f32 * height,
+            );
+            [
+                [x, y],
+                [x + width, y],
+                [x + width, y + height],
+                [x, y + height],
+            ]
+        })
+        .collect();
+    let handle = RenderHandle::new(handle);
+    [
+        RenderDiff::CreatePartsRig {
+            handle,
+            parent: None,
+            rig: PartsRigInstanceDescriptor {
+                views: vec![PartsRigView {
+                    asset: "parts-rig/quads".to_owned(),
+                    heading: 0.0,
+                    mirror: false,
+                }],
+                scale: 0.5,
+                size_mode: SpriteSizeMode::World,
+                billboard: BillboardMode::None,
+                tint: [1.0; 4],
+                render_order: 0,
+                depth: SpriteDepthPolicy::Default,
+                layer: RenderLayer::Scene,
+                material: SpriteMaterialDescriptor::default(),
+                texel_snap: 0.0,
+                figure_dome: false,
+                pixel_grid: 0,
+                pixel_coverage: 0.5,
+                palette: Vec::new(),
+                pose_rate: 0.0,
+                viewport_placement: None,
+                visible: true,
+                transform: transform([0.0, 0.0, -3.0], 0.0, [1.0; 3]),
+                metadata: RenderMetadata::default(),
+            },
+        },
+        RenderDiff::SetPartsRigPose {
+            handle,
+            view: 0,
+            pose: PartsRigPose {
+                seconds: 0.0,
+                vertices: squares.into_iter().flatten().collect::<Vec<_>>().into(),
+                pieces: (0..pieces)
+                    .map(|_| PartsRigPiece {
+                        drawable: 0,
+                        clipped: None,
+                        blend: PartsRigBlend::Normal,
+                        color: [1.0; 4],
+                        dark: [0.0; 3],
+                    })
+                    .collect(),
+                uvs: Default::default(),
+                triangles: Default::default(),
+            },
+        },
+    ]
+}
+
+#[test]
+fn a_rig_past_the_devices_buffer_size_draws_nothing_and_the_rest_draws() {
+    let mut harness = Harness::on(limited(), RendererOptions::default());
+    let eye = camera([0.0; 3], 0.0, 0.0);
+    let (_, empty) = harness.render(&eye);
+    let red = harness.resources.texture(
+        "texture/red",
+        4,
+        4,
+        &[200, 40, 40, 255].repeat(16),
+        TextureWrap::Clamp,
+    );
+    let mut ops = vec![RenderDiff::DefineTexture { texture: red }];
+    ops.extend(quad_rig());
+    // Over a megabyte of vertices.
+    ops.extend(tiled_rig(10, 20_000));
+    harness.apply(ops);
+    for _ in 0..2 {
+        assert_eq!(harness.render(&eye).1, empty, "the large rig draws nothing");
+    }
+    // The same square in one piece draws.
+    harness.apply(tiled_rig(11, 1).into());
+    assert_ne!(harness.render(&eye).1, empty, "the rig that fits draws");
     assert_eq!(harness.gpu.lost(), None);
 }

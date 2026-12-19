@@ -157,14 +157,22 @@ impl Gpu {
     /// as it is made; selected later, the setting is refused.
     pub fn headless_with_ray_queries() -> Result<Self, GpuError> {
         let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance_with(instance, None, None, None, true, None)
+        Self::from_instance_with(instance, None, Caps::default(), true)
     }
 
     /// A headless device whose storage bindings and buffers hold at most
     /// `bytes`: for tests of what passes a device's binding limit.
     pub fn headless_with_binding_limit(bytes: u64) -> Result<Self, GpuError> {
         let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance_with(instance, None, Some(bytes), None, false, None)
+        Self::from_instance_with(
+            instance,
+            None,
+            Caps {
+                binding: Some(bytes),
+                ..Caps::default()
+            },
+            false,
+        )
     }
 
     /// A headless device that binds at most `textures` sampled textures per
@@ -172,7 +180,30 @@ impl Gpu {
     /// refuses.
     pub fn headless_with_sampled_texture_limit(textures: u32) -> Result<Self, GpuError> {
         let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance_with(instance, None, None, Some(textures), false, None)
+        Self::from_instance_with(
+            instance,
+            None,
+            Caps {
+                sampled_textures: Some(textures),
+                ..Caps::default()
+            },
+            false,
+        )
+    }
+
+    /// A headless device whose texture arrays hold at most `layers` layers:
+    /// for tests of what a device at its array limit leaves out.
+    pub fn headless_with_array_layer_limit(layers: u32) -> Result<Self, GpuError> {
+        let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        Self::from_instance_with(
+            instance,
+            None,
+            Caps {
+                array_layers: Some(layers),
+                ..Caps::default()
+            },
+            false,
+        )
     }
 
     /// A headless device that draws at most `bytes` a sample to its colour
@@ -180,7 +211,15 @@ impl Gpu {
     /// refuses.
     pub fn headless_with_color_attachment_limit(bytes: u32) -> Result<Self, GpuError> {
         let instance = instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::from_instance_with(instance, None, None, None, false, Some(bytes))
+        Self::from_instance_with(
+            instance,
+            None,
+            Caps {
+                color_bytes: Some(bytes),
+                ..Caps::default()
+            },
+            false,
+        )
     }
 
     /// A device and a presentation surface for one window, compatible with
@@ -230,7 +269,7 @@ impl Gpu {
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas))
             .map_err(|error| GpuError::Surface(error.to_string()))?;
-        let gpu = Self::make(instance, Some(&surface), None, None, false, None).await?;
+        let gpu = Self::make(instance, Some(&surface), Caps::default(), false).await?;
         let surface = crate::WindowSurface::new(&gpu, surface, width, height)?;
         Ok((gpu, surface))
     }
@@ -251,7 +290,7 @@ impl Gpu {
             descriptor.backends = wgpu::Backends::VULKAN;
         }
         let gpu =
-            Self::from_instance_with(instance(descriptor), None, None, None, ray_queries, None)?;
+            Self::from_instance_with(instance(descriptor), None, Caps::default(), ray_queries)?;
         #[cfg(all(feature = "ui-overlay", windows))]
         gpu.window_refusal()?;
         Ok(gpu)
@@ -298,25 +337,16 @@ impl Gpu {
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, GpuError> {
-        Self::from_instance_with(instance, surface, None, None, false, None)
+        Self::from_instance_with(instance, surface, Caps::default(), false)
     }
 
     fn from_instance_with(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
-        binding_limit: Option<u64>,
-        texture_limit: Option<u32>,
+        caps: Caps,
         ray_queries: bool,
-        color_bytes_limit: Option<u32>,
     ) -> Result<Self, GpuError> {
-        pollster::block_on(Self::make(
-            instance,
-            surface,
-            binding_limit,
-            texture_limit,
-            ray_queries,
-            color_bytes_limit,
-        ))
+        pollster::block_on(Self::make(instance, surface, caps, ray_queries))
     }
 
     /// The adapter and device, once they answer: at once on a native
@@ -324,10 +354,8 @@ impl Gpu {
     async fn make(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
-        binding_limit: Option<u64>,
-        texture_limit: Option<u32>,
+        caps: Caps,
         ray_queries: bool,
-        color_bytes_limit: Option<u32>,
     ) -> Result<Self, GpuError> {
         let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, surface)
             .await
@@ -346,12 +374,7 @@ impl Gpu {
                 & (wgpu::Features::TIMESTAMP_QUERY
                     | wgpu::Features::INDIRECT_FIRST_INSTANCE
                     | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
-            required_limits: limits(
-                &adapter.limits(),
-                binding_limit,
-                texture_limit,
-                color_bytes_limit,
-            ),
+            required_limits: limits(&adapter.limits(), caps),
             ..Default::default()
         };
         // Ray queries and the binding arrays the ray-traced settings read
@@ -596,13 +619,21 @@ impl Gpu {
 /// them (at most `texture_limit`), and the adapter's colour attachment
 /// bytes a sample, which the guide targets pass (`motion.rs`; at most
 /// `color_bytes_limit`).
-fn limits(
-    adapter: &wgpu::Limits,
-    binding_limit: Option<u64>,
-    texture_limit: Option<u32>,
-    color_bytes_limit: Option<u32>,
-) -> wgpu::Limits {
-    let cap = binding_limit.unwrap_or(u64::MAX);
+/// Limits below the adapter's that a test asks of its device.
+#[derive(Clone, Copy, Default)]
+struct Caps {
+    /// Bytes a storage binding and a buffer hold.
+    binding: Option<u64>,
+    /// Sampled textures a shader stage binds.
+    sampled_textures: Option<u32>,
+    /// Bytes a sample of the colour attachments holds.
+    color_bytes: Option<u32>,
+    /// Layers a texture array holds.
+    array_layers: Option<u32>,
+}
+
+fn limits(adapter: &wgpu::Limits, caps: Caps) -> wgpu::Limits {
+    let cap = caps.binding.unwrap_or(u64::MAX);
     let buffer = cap;
     #[cfg(target_arch = "wasm32")]
     let buffer = buffer.min(MAPPED_MOST);
@@ -613,12 +644,15 @@ fn limits(
         max_color_attachment_bytes_per_sample: adapter
             .max_color_attachment_bytes_per_sample
             .max(defaults.max_color_attachment_bytes_per_sample)
-            .min(color_bytes_limit.unwrap_or(u32::MAX)),
+            .min(caps.color_bytes.unwrap_or(u32::MAX)),
         max_sampled_textures_per_shader_stage: adapter
             .max_sampled_textures_per_shader_stage
             .min(crate::water::REFLECT_SAMPLED_TEXTURES)
             .max(defaults.max_sampled_textures_per_shader_stage)
-            .min(texture_limit.unwrap_or(u32::MAX)),
+            .min(caps.sampled_textures.unwrap_or(u32::MAX)),
+        max_texture_array_layers: adapter
+            .max_texture_array_layers
+            .min(caps.array_layers.unwrap_or(u32::MAX)),
         ..defaults.using_resolution(adapter.clone())
     }
 }

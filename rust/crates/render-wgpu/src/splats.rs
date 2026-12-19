@@ -133,6 +133,18 @@ pub(crate) fn run_room(binding: u64, projected: u64) -> u32 {
     u32::try_from(binding / projected).map_or(MAX_RUN_GAUSSIANS, |room| room.min(MAX_RUN_GAUSSIANS))
 }
 
+/// The splats a run of `room` takes of sets of `counts`, in order: each
+/// set that still fits, the others left out.
+fn admitted(counts: impl IntoIterator<Item = u32>, room: u32) -> u32 {
+    counts.into_iter().fold(0, |total, count| {
+        if u64::from(total) + u64::from(count) <= u64::from(room) {
+            total + count
+        } else {
+            total
+        }
+    })
+}
+
 /// Bytes of one projected record of a run of cards (`cards`) or Gaussians.
 pub(crate) fn projected_bytes(cards: bool) -> u64 {
     if cards {
@@ -1345,15 +1357,15 @@ impl Splats {
         if self.pipelines.is_none() {
             return;
         }
-        // A layer's Gaussians are one run: those past its room cast nothing.
+        // A layer's Gaussians are one run: those past its room cast nothing,
+        // and the run is sized for what the largest layer admits.
         let room = run_room(gpu.storage_binding_bytes(), PROJECTED_BYTES);
         let largest = layers
             .iter()
             .flatten()
-            .map(|layer| layer.splats.iter().map(|(set, _)| set.count).sum::<u32>())
+            .map(|layer| admitted(layer.splats.iter().map(|(set, _)| set.count), room))
             .max()
-            .unwrap_or(0)
-            .min(room);
+            .unwrap_or(0);
         let ready =
             largest == 0 || self.ensure_run(gpu, largest, u64::from(largest) * PROJECTED_BYTES);
         let room = if ready { room } else { 0 };
@@ -1382,6 +1394,7 @@ impl Splats {
                     )
                 };
                 for (set, draw) in &layer.splats {
+                    // As `admitted` takes them.
                     if u64::from(out.total) + u64::from(set.count) > u64::from(room) {
                         self.counts.refused_instances += 1;
                         continue;
@@ -4404,6 +4417,16 @@ mod tests {
     /// their blocks stand a pixel clear of those there and their Gaussians
     /// fit a run; any
     /// other run draws alone, and a grid outside the viewport in none.
+    /// #11841 review R11841-2: a shadow layer's run is sized for the sets
+    /// it takes, not for one it leaves out.
+    #[test]
+    fn a_run_takes_the_sets_that_fit_in_order() {
+        assert_eq!(admitted([20_000, 10], 16_384), 10);
+        assert_eq!(admitted([10, 16_374, 1], 16_384), 16_384);
+        assert_eq!(admitted([10, 16_375, 5], 16_384), 15);
+        assert_eq!(admitted([u32::MAX, 3], u32::MAX), u32::MAX);
+    }
+
     #[test]
     fn gridded_runs_share_pages_where_their_blocks_do_not_overlap() {
         let grid = |x, y, lit, based| Finish::Grid {

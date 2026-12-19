@@ -1372,6 +1372,7 @@ impl Renderer {
             self.shadow_eye,
             &self.casting,
         );
+        self.shadows_limited = chosen.contains(&false);
         let casting: HashSet<RenderHandle> = self
             .shadow_candidates
             .iter()
@@ -2734,10 +2735,6 @@ impl Renderer {
                         && run_light == light
                         && run_cards == cards
                         && run_opacity == opacity;
-                    run_gridded = gridded;
-                    run_light = light;
-                    run_cards = cards;
-                    run_opacity = opacity;
                     let room = room(cards.is_some());
                     if continues && run_gaussians.saturating_add(gaussians) <= room {
                         run_gaussians += gaussians;
@@ -2747,7 +2744,11 @@ impl Renderer {
                         run_gaussians = gaussians;
                         order.push(Blended::Splats(runs.len()));
                         runs.push(vec![splat]);
+                        (run_gridded, run_light, run_cards, run_opacity) =
+                            (gridded, light, cards, opacity);
                     } else {
+                        // Refused: the run it would have joined stays as it
+                        // was for the next instance.
                         refused += 1;
                     }
                     splat += 1;
@@ -3790,9 +3791,12 @@ impl Renderer {
         let view_proj = view.camera.view_proj;
         let eye = view.camera.eye;
         if world_layer {
-            // A budget chooses casting lights near the first world view of
-            // each frame.
-            if self.options.shadow_budget.is_some() && !self.shadows_chosen {
+            // A budget, or the device's atlas pages where they left a light
+            // out, chooses casting lights near the first world view of each
+            // frame.
+            if (self.options.shadow_budget.is_some() || self.shadows_limited)
+                && !self.shadows_chosen
+            {
                 self.shadows_chosen = true;
                 self.shadow_eye = eye;
                 if self.choose_shadows(None) {
