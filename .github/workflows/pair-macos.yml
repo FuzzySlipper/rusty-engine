@@ -51,17 +51,18 @@ jobs:
         run: |
           version=${VERSION:-0.1.0-dev.${SHA:0:12}}
           tag="csharp-sdk-v$version"
-          if ! release=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null) ||
-            [[ $(jq .isDraft <<<"$release") != false ]]; then
+          if ! release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null) ||
+            [[ $(jq .draft <<<"$release") != false ]]; then
             echo "$tag is not published; nothing to build"
             exit 0
           fi
-          # Complete only with all four assets: a run that stopped partway
-          # through its uploads is built and uploaded again.
+          # Complete only with all four assets uploaded: a run that stopped
+          # partway through its uploads, which can leave an empty asset in
+          # state "starter", is built and uploaded again.
           pair="rusty-engine-csharp-pair-$version-osx-arm64.tar.gz"
           symbols="rusty-engine-symbols-$version-osx-arm64.tar.xz"
           if jq -e --arg pair "$pair" --arg symbols "$symbols" \
-            '[.assets[].name] as $names | all($pair, "\($pair).sha256", $symbols, "\($symbols).sha256"; . as $name | $names | index($name))' \
+            '[.assets[] | select(.state == "uploaded") | .name] as $names | all($pair, "\($pair).sha256", $symbols, "\($symbols).sha256"; . as $name | $names | index($name))' \
             <<<"$release" >/dev/null; then
             echo "$tag already has its osx-arm64 pair"
             exit 0

@@ -382,7 +382,10 @@ browser downloaded). The release runs where no `rusty`,
   product's and tools' runtimeconfigs target, the installed runtime their
   `rollForward` picks (`shared/Microsoft.NETCore.App/<version>`): that exact
   version for `Disable`, the newest patch of its minor version for
-  `LatestPatch`, otherwise the newest of its major version. A machine whose
+  `LatestPatch`, the newest of any major for `LatestMajor`, otherwise the
+  newest of its major version (for `Major` without it, the lowest higher
+  major's lowest minor version). A release version rolls forward to release
+  versions only. A machine whose
   newest SDK is .NET 11 still releases a .NET 10 product on .NET 10. The host loads hostfxr from
   `dotnet/` when it is there beside `bin/`, and otherwise from the installed
   runtime. Its licences are in `share/third-party/dotnet/`.

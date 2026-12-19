@@ -167,9 +167,56 @@ enum RollForward {
     Disable,
     /// `LatestPatch`: the newest patch of its major and minor version.
     LatestPatch,
-    /// `Minor` (the default), `LatestMinor`, `Major`, `LatestMajor`: the
-    /// newest of its major version.
+    /// `Minor` (the default), `LatestMinor`: the newest of its major version.
     Minor,
+    /// `Major`: as `Minor`; without its major version, the newest patch of
+    /// the lowest minor of the lowest higher major.
+    Major,
+    /// `LatestMajor`: the newest of any major version.
+    LatestMajor,
+}
+
+impl RollForward {
+    /// The installed runtime (`installed`, oldest first) the host picks for
+    /// `version` under this policy. A release version rolls forward only to
+    /// release versions; `Disable` takes the very version named.
+    fn pick<'a>(self, installed: &'a [PathBuf], version: &str) -> Option<&'a PathBuf> {
+        let name = |path: &PathBuf| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        if self == RollForward::Disable {
+            return installed.iter().find(|path| name(path) == version);
+        }
+        let wanted = version_key(Path::new(version));
+        let release = !version.contains('-');
+        let mut candidates = installed
+            .iter()
+            .filter(|path| version_key(path) >= wanted && (!release || !name(path).contains('-')));
+        let same =
+            |path: &&PathBuf, parts: usize| version_key(path).get(..parts) == wanted.get(..parts);
+        match self {
+            RollForward::Disable => None,
+            RollForward::LatestPatch => candidates.rfind(|path| same(path, 2)),
+            RollForward::Minor => candidates.rfind(|path| same(path, 1)),
+            RollForward::LatestMajor => candidates.next_back(),
+            RollForward::Major => {
+                let candidates: Vec<_> = candidates.collect();
+                candidates
+                    .iter()
+                    .rfind(|path| same(path, 1))
+                    .or_else(|| {
+                        let lowest = version_key(candidates.first()?);
+                        candidates
+                            .iter()
+                            .rfind(|path| version_key(path).get(..2) == lowest.get(..2))
+                    })
+                    .copied()
+            }
+        }
+    }
 }
 
 /// The `Microsoft.NETCore.App` versions the runtimeconfigs at `configs`
@@ -200,6 +247,8 @@ fn targeted_runtimes(
         {
             Some("disable") => RollForward::Disable,
             Some("latestpatch") => RollForward::LatestPatch,
+            Some("major") => RollForward::Major,
+            Some("latestmajor") => RollForward::LatestMajor,
             _ => RollForward::Minor,
         };
         let frameworks = options["frameworks"]
@@ -240,37 +289,12 @@ fn copy_dotnet(
     let installed = versions_in(&installed_root)?;
     let mut frameworks = Vec::new();
     for (version, roll_forward) in targeted {
-        let wanted = version_key(Path::new(version));
-        let line = match roll_forward {
-            RollForward::Disable => wanted.len(),
-            RollForward::LatestPatch => 2,
-            RollForward::Minor => 1,
-        };
-        let framework = installed
-            .iter()
-            .rfind(|path| {
-                let key = version_key(path);
-                match roll_forward {
-                    RollForward::Disable => key == wanted,
-                    _ => key.get(..line) == wanted.get(..line) && key >= wanted,
-                }
-            })
-            .ok_or_else(|| {
-                let series = wanted
-                    .iter()
-                    .take(line)
-                    .map(u64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(".");
-                let which = match roll_forward {
-                    RollForward::Disable => format!("{version} exactly (rollForward Disable)"),
-                    _ => format!("a {series}.x runtime at or above {version}"),
-                };
-                format!(
-                    "RUSTY_BUILD_RELEASE: the product targets .NET runtime {version}, but `{}` has no {which}; install the .NET SDK or runtime it needs there",
-                    installed_root.display(),
-                )
-            })?;
+        let framework = roll_forward.pick(&installed, version).ok_or_else(|| {
+            format!(
+                "RUSTY_BUILD_RELEASE: the product targets .NET runtime {version} (rollForward {roll_forward:?}), but `{}` has no runtime it can run on; install the .NET SDK or runtime it needs there",
+                installed_root.display(),
+            )
+        })?;
         if !frameworks.contains(framework) {
             frameworks.push(framework.clone());
         }
@@ -532,7 +556,16 @@ mod tests {
     #[test]
     fn a_release_carries_the_runtime_a_roll_forward_policy_picks() {
         let root = tempfile::tempdir().unwrap();
-        for version in ["10.0.0", "10.0.12", "10.0.14", "10.1.3"] {
+        for version in [
+            "10.0.0",
+            "10.0.12",
+            "10.0.14",
+            "10.1.3",
+            "11.0.0-rc.1",
+            "11.0.2",
+            "11.2.0",
+            "12.0.1",
+        ] {
             write(
                 &root.path().join(format!(
                     "shared/Microsoft.NETCore.App/{version}/System.Runtime.dll"
@@ -574,11 +607,24 @@ mod tests {
             )
         };
         assert_eq!(carried(Some("Disable"), "10.0.12").unwrap(), ["10.0.12"]);
+        assert_eq!(
+            carried(Some("Disable"), "11.0.0-rc.1").unwrap(),
+            ["11.0.0-rc.1"]
+        );
+        // The same numbers with another prerelease suffix are another runtime.
+        let error = carried(Some("Disable"), "11.0.0").unwrap_err();
+        assert!(error.contains("11.0.0 (rollForward Disable)"), "{error}");
+        assert!(carried(Some("Disable"), "10.0.13").is_err());
         assert_eq!(carried(Some("LatestPatch"), "10.0.0").unwrap(), ["10.0.14"]);
         assert_eq!(carried(None, "10.0.0").unwrap(), ["10.1.3"]);
-        assert_eq!(carried(Some("LatestMajor"), "10.0.0").unwrap(), ["10.1.3"]);
-        let error = carried(Some("Disable"), "10.0.13").unwrap_err();
-        assert!(error.contains("10.0.13 exactly"), "{error}");
+        // A release version rolls forward to release versions only.
+        assert_eq!(carried(None, "11.0.0").unwrap(), ["11.2.0"]);
+        assert_eq!(carried(Some("LatestMajor"), "10.0.0").unwrap(), ["12.0.1"]);
+        assert_eq!(carried(Some("Major"), "11.0.0").unwrap(), ["11.2.0"]);
+        // Without its major version, Major takes the lowest higher major's
+        // lowest minor version.
+        assert_eq!(carried(Some("Major"), "8.0.0").unwrap(), ["10.0.14"]);
+        assert!(carried(None, "8.0.0").is_err());
     }
 
     #[test]
