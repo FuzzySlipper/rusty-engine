@@ -161,7 +161,12 @@ impl Told {
     }
 
     /// Follows a voice's op, as the module plays it.
-    fn follow(&mut self, key: &AcousticKey, op: &AudioProjectionOp) {
+    fn follow(
+        &mut self,
+        key: &AcousticKey,
+        op: &AudioProjectionOp,
+        entities: &BTreeMap<u64, [f32; 3]>,
+    ) {
         let link = link();
         // Whether the op may start the voice on a new track in the module,
         // which then sounds until the module's report says otherwise.
@@ -183,16 +188,17 @@ impl Told {
                     self.fresh = true;
                 }
                 // The module replays a playing voice that has a track. One it
-                // did not report for another reason, its acoustics, its kind
-                // of emitter or where its entity was, may have one.
-                let placed_alike = matches!(
-                    (&self.emitter, &patch.emitter),
-                    (_, None)
-                        | (
-                            AudioEmitter::World3d { .. },
-                            Some(AudioEmitter::World3d { .. })
-                        )
-                );
+                // did not report for another reason, its acoustics or an
+                // emitter that was nowhere, may have one.
+                let somewhere = |emitter: &AudioEmitter| match emitter {
+                    AudioEmitter::World3d { .. } => true,
+                    AudioEmitter::EntityAttached { entity, .. } => entities.contains_key(entity),
+                    AudioEmitter::Global2d => false,
+                };
+                let placed_alike = patch
+                    .emitter
+                    .as_ref()
+                    .is_none_or(|emitter| somewhere(emitter) == somewhere(&self.emitter));
                 started = !self.paused
                     && (heard || !placed_alike || (rebuilt && self.sounding(key, &link)));
                 if let Some(emitter) = &patch.emitter {
@@ -354,14 +360,14 @@ impl AudioPlayer for SoundModule {
                     }
                     let key = AcousticKey::Voice(*handle);
                     if let Some(told) = self.sounds.get_mut(&key) {
-                        told.follow(&key, op);
+                        told.follow(&key, op, &self.entities);
                     }
                     continue;
                 }
                 AudioProjectionOp::VoiceControl { handle, .. } => {
                     let key = AcousticKey::Voice(*handle);
                     if let Some(told) = self.sounds.get_mut(&key) {
-                        told.follow(&key, op);
+                        told.follow(&key, op, &self.entities);
                     }
                     continue;
                 }
@@ -1302,12 +1308,21 @@ mod tests {
                 ..AudioSourcePatch::default()
             },
         });
-        both.linked.apply(&[louder], &clips, &world);
-        assert_eq!(
-            keys(&both.linked, &world),
-            [],
-            "a new volume starts nothing"
-        );
+        let aside = audio(AudioProjectionOp::Update {
+            handle: AudioHandle::new(1),
+            patch: AudioSourcePatch {
+                emitter: Some(AudioEmitter::EntityAttached {
+                    entity: 7,
+                    offset: [1.0, 0.0, 0.0],
+                }),
+                ..AudioSourcePatch::default()
+            },
+        });
+        for update in [louder, aside] {
+            both.linked.apply(&[update], &clips, &world);
+            both.linked.refresh(&world);
+            assert_eq!(keys(&both.linked, &world), [], "an update starts nothing");
+        }
         both.linked.apply(&[create(2)], &clips, &world);
         let started = AcousticKey::Voice(AudioHandle::new(2));
         assert_eq!(keys(&both.linked, &world), [started], "heard as it starts");
