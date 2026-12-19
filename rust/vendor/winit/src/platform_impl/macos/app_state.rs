@@ -315,7 +315,10 @@ impl ApplicationDelegate {
         } else {
             tracing::debug!(?event, "had to queue event since another is currently being handled");
             let this = self.retain();
-            self.ivars().run_loop.queue_closure(move || this.handle_event(event));
+            // Rusty Engine #11950: Chromium's message pump runs the run loop
+            // inside an event handler, which runs this closure while the
+            // handler is still in use; it waits for the next turn instead.
+            self.ivars().run_loop.queue_closure(move || this.maybe_queue_event(event));
         }
     }
 
