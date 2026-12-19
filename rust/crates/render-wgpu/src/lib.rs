@@ -773,8 +773,9 @@ pub struct Renderer {
     /// new definition with their old shader (`Renderer::place_material`).
     /// A take-in defines it again once none of these is still prepared
     /// (`Renderer::redefine_ready_materials`). A user's other material
-    /// placed meanwhile drops the entry, so the call's end looks again at
-    /// what its users wait for now.
+    /// placed meanwhile (not one put back to wait) drops the entry, so
+    /// the call's end, or the pass placing it, looks again at what its
+    /// users wait for now.
     redefining_waits: std::collections::BTreeMap<u32, Vec<String>>,
     /// What the parts of users kept as they were wait for, while a
     /// material's users are rebuilt with it (`Renderer::rebuild_node`).

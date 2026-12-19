@@ -1377,9 +1377,11 @@ fn an_entity_given_a_waiting_appearance_draws_its_old_one_until_it_is_in() {
 /// the definition they drew with, until the texture is in.
 #[test]
 fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_drew_with() {
-    // `rerouted`: the rear face moved to a texture already in while its
-    // old one is made, so nothing the box draws waits any more.
-    for rerouted in [false, true] {
+    // `rerouted`: the rear face moved, while its old texture is made, to a
+    // texture already in ("in"), or to one being made then defined at once
+    // ("made", placed in the pass after the box's own red definition was
+    // passed over), so nothing the box draws waits any more.
+    for rerouted in [None, Some("in"), Some("made")] {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: true,
             shadows: true,
@@ -1424,6 +1426,10 @@ fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_
         harness.apply(vec![
             RenderDiff::DefineTexture { texture: white },
             RenderDiff::DefineTexture { texture: grey },
+            // Named before the rear face's: looked at first.
+            RenderDiff::DefineMaterial {
+                material: material("material/right", GREY, None),
+            },
             RenderDiff::DefineMaterial {
                 material: material("material/back", [1.0; 4], Some("texture/back")),
             },
@@ -1474,16 +1480,40 @@ fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_
             },
         ]);
         assert!(harness.renderer.preparation_readout().pending > 0);
-        if rerouted {
+        if let Some(rerouted) = rerouted {
             // Before any take-in: the rear face samples a texture in, and
             // the red definition no longer waits on the one being made.
-            harness.apply(vec![RenderDiff::DefineMaterial {
-                material: material("material/back", [1.0; 4], Some("texture/grey")),
-            }]);
+            let to = match rerouted {
+                "in" => "texture/grey",
+                _ => "texture/later",
+            };
+            let later = harness.resources.texture(
+                "texture/later",
+                2,
+                2,
+                &[200, 200, 200, 255].repeat(4),
+                TextureWrap::Clamp,
+            );
+            let mut ops = Vec::new();
+            if rerouted == "made" {
+                let mut deferred = later.clone();
+                deferred.deferred = true;
+                ops.push(RenderDiff::DefineTexture { texture: deferred });
+            }
+            ops.push(RenderDiff::DefineMaterial {
+                material: material("material/back", [1.0; 4], Some(to)),
+            });
+            harness.apply(ops);
+            if rerouted == "made" {
+                harness.apply(vec![RenderDiff::DefineTexture { texture: later }]);
+            }
             let (stats, frame) = harness.render(&view);
             assert_eq!(stats.pipelines_created, 0);
             let at = pixel(&frame, right.0, right.1);
-            assert!(red(at), "red while the rear's old texture is made: {at:?}");
+            assert!(
+                red(at),
+                "{rerouted}: red while the rear's old texture is made: {at:?}"
+            );
             assert!(harness.renderer.preparation_readout().pending > 0);
         }
         let started = std::time::Instant::now();

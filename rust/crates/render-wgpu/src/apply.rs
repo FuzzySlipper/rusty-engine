@@ -1982,19 +1982,26 @@ impl Renderer {
         if self.redefining.is_empty() {
             return;
         }
-        let ids: Vec<u32> = self.redefining.keys().copied().collect();
-        for id in ids {
-            let preparation = &mut self.preparation;
-            let waits = self
-                .redefining_waits
-                .get(&id)
-                .is_some_and(|on| on.iter().any(|waited| preparation.join(waited)));
-            if waits {
-                continue;
-            }
-            if let Some(descriptor) = self.redefining.remove(&id) {
-                // Its errors were reported when it was defined.
-                let _ = self.define_material(descriptor);
+        // One placed drops what its users' queued definitions waited on,
+        // those the pass looked at already included: it looks again.
+        let mut placed = true;
+        while placed {
+            placed = false;
+            let ids: Vec<u32> = self.redefining.keys().copied().collect();
+            for id in ids {
+                let preparation = &mut self.preparation;
+                let waits = self
+                    .redefining_waits
+                    .get(&id)
+                    .is_some_and(|on| on.iter().any(|waited| preparation.join(waited)));
+                if waits {
+                    continue;
+                }
+                if let Some(descriptor) = self.redefining.remove(&id) {
+                    // Its errors were reported when it was defined.
+                    let _ = self.define_material(descriptor);
+                    placed |= !self.redefining.contains_key(&id);
+                }
             }
         }
     }
@@ -2258,18 +2265,6 @@ impl Renderer {
                 maps: params.maps.clone(),
             },
         );
-        // What its users wait for may change with it: a definition queued
-        // for a material they share looks again at the end of the call
-        // (`redefine_ready_materials`), not at what it waited on before.
-        if let Some(mine) = self.tables.users.get(&id) {
-            let users = &self.tables.users;
-            self.redefining_waits.retain(|queued, _| {
-                *queued == id
-                    || users
-                        .get(queued)
-                        .is_none_or(|theirs| theirs.is_disjoint(mine))
-            });
-        }
         // Parts bound to this material carry its colour and emission in their
         // rows, parts waiting for it draw the fallback, and impostors baked
         // with it bake again: re-derive the nodes that name it.
@@ -2295,6 +2290,19 @@ impl Renderer {
                 self.redefining_waits.insert(id, kept_waits);
             }
             self.rebuild_users_keeping(&rebuilt);
+            return error.map_or(Ok(()), Err);
+        }
+        // What its users wait for may change with it: a definition queued
+        // for a material they share looks again at the end of the call
+        // (`redefine_ready_materials`), not at what it waited on before.
+        if let Some(mine) = self.tables.users.get(&id) {
+            let users = &self.tables.users;
+            self.redefining_waits.retain(|queued, _| {
+                *queued == id
+                    || users
+                        .get(queued)
+                        .is_none_or(|theirs| theirs.is_disjoint(mine))
+            });
         }
         error.map_or(Ok(()), Err)
     }
@@ -4440,6 +4448,173 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert!(renderer.materials_realized.get() > realized);
         let [r, _, b] = mean(&renderer);
         assert!(b > r, "blue once placed: {:?}", mean(&renderer));
+    }
+
+    /// Two materials of one node defined again while a texture its third
+    /// samples is made both wait for it, the node keeping the parts that
+    /// drew: each put back to wait leaves what the other waits on as it
+    /// was, so take-ins until the texture is in realize neither again.
+    #[test]
+    fn materials_put_back_to_wait_leave_their_neighbours_waits() {
+        use render_model::{
+            MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
+            MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth,
+            MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance,
+            RenderHandle, RenderLayer, RenderMetadata, StaticMeshAsset,
+            StaticMeshInstanceDescriptor, Transform,
+        };
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        let mut pngs = Pngs::default();
+        let red = pngs.texture("texture/red", [255, 0, 0, 255]);
+        let green = pngs.texture("texture/green", [0, 255, 0, 255]);
+        let blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
+        let mut grey = pngs.texture("texture/blue", [128, 128, 128, 255]);
+        grey.deferred = true;
+        let diff = |ops| RenderFrameDiff {
+            publication: None,
+            ops,
+        };
+        // A card of three triangles, one a slot.
+        let attribute = |name, components| MeshAttribute {
+            name,
+            components,
+            kind: MeshAttributeKind::F32,
+        };
+        let payload = MeshPayloadDescriptor {
+            texture_space: None,
+            distance_field: None,
+            layout: MeshBufferLayout {
+                vertex_count: 4,
+                index_count: 9,
+                index_width: MeshIndexWidth::U32,
+                attributes: vec![
+                    attribute(MeshAttributeName::Position, 3),
+                    attribute(MeshAttributeName::Normal, 3),
+                ],
+            },
+            groups: (0..3)
+                .map(|slot| MeshGroupDescriptor {
+                    material_slot: slot,
+                    start: u32::from(slot) * 3,
+                    count: 3,
+                })
+                .collect(),
+            bounds: MeshBoundsDescriptor {
+                min: [-1.0, -1.0, 0.0],
+                max: [1.0, 1.0, 0.0],
+            },
+            source: MeshPayloadSource::Inline {
+                positions: vec![
+                    -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,
+                ]
+                .into(),
+                normals: [0.0, 0.0, 1.0].repeat(4).into(),
+                uvs: None,
+                colors: None,
+                indices: vec![0, 1, 2, 0, 2, 3, 0, 1, 3].into(),
+            },
+            provenance: MeshProvenance::VoxelChunk,
+            layer_weights: None,
+            layer_palette: Vec::new(),
+            billboard: false,
+            vertex_occlusion: false,
+            morph: None,
+            product_data: None,
+            water_bed: None,
+        };
+        assert!(renderer
+            .apply(
+                &diff(vec![
+                    RenderDiff::DefineTexture { texture: red },
+                    RenderDiff::DefineTexture { texture: green },
+                    RenderDiff::DefineTexture { texture: blue },
+                    RenderDiff::DefineMaterial {
+                        material: textured("material/a", "texture/red"),
+                    },
+                    RenderDiff::DefineMaterial {
+                        material: textured("material/b", "texture/green"),
+                    },
+                    RenderDiff::DefineMaterial {
+                        material: textured("material/c", "texture/blue"),
+                    },
+                    RenderDiff::DefineStaticMesh {
+                        asset: StaticMeshAsset {
+                            asset: "mesh/card".to_owned(),
+                            payload,
+                            material_slots: ["material/a", "material/b", "material/c"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(slot, material)| MeshMaterialSlot {
+                                    slot: slot as u16,
+                                    material: material.to_owned(),
+                                })
+                                .collect(),
+                            collision: MeshCollisionPolicy::VisualOnly,
+                            deferred: false,
+                        },
+                    },
+                    RenderDiff::CreateStaticMeshInstance {
+                        handle: RenderHandle::new(1),
+                        parent: None,
+                        instance: StaticMeshInstanceDescriptor {
+                            asset: "mesh/card".to_owned(),
+                            transform: Transform::IDENTITY,
+                            visible: true,
+                            material_overrides: Vec::new(),
+                            metadata: RenderMetadata::default(),
+                            layer: RenderLayer::Scene,
+                            shadow_casting: Default::default(),
+                        },
+                    },
+                ]),
+                &pngs,
+            )
+            .is_empty());
+        assert!(!renderer.tables.nodes[&RenderHandle::new(1)]
+            .parts
+            .is_empty());
+
+        // The third's texture replaced, deferred, and the first two
+        // defined again to textures in: both wait for it.
+        assert!(renderer
+            .apply(
+                &diff(vec![
+                    RenderDiff::DefineTexture { texture: grey },
+                    RenderDiff::DefineMaterial {
+                        material: textured("material/a", "texture/green"),
+                    },
+                    RenderDiff::DefineMaterial {
+                        material: textured("material/b", "texture/red"),
+                    },
+                ]),
+                &pngs,
+            )
+            .is_empty());
+        let [a, b] = ["material/a", "material/b"].map(|name| renderer.tables.names.id(name));
+        assert!(renderer.redefining.contains_key(&a) && renderer.redefining.contains_key(&b));
+        let realized = renderer.materials_realized.get();
+        // Take-ins with the texture still being prepared.
+        for _ in 0..3 {
+            renderer.redefine_ready_materials();
+        }
+        assert!(renderer.preparation_readout().pending > 0);
+        assert_eq!(
+            renderer.materials_realized.get(),
+            realized,
+            "neither realized again while the texture is made"
+        );
+        assert!(renderer.redefining.contains_key(&a) && renderer.redefining.contains_key(&b));
+
+        assert!(renderer.settle_prepared().is_empty());
+        assert!(!renderer.redefining.contains_key(&a) && !renderer.redefining.contains_key(&b));
+        let texture = |id| {
+            (renderer.tables.materials.get(id))
+                .and_then(|row| row.descriptor.texture.clone())
+                .unwrap()
+        };
+        assert_eq!(texture(a), "texture/green");
+        assert_eq!(texture(b), "texture/red");
     }
 
     #[test]
