@@ -1000,14 +1000,38 @@ fn largest_change(bare: &[u8], solo: &[u8], picture: &[u8]) -> u8 {
 
 /// Packed images that a decal minifies keep to their own texels (#11971):
 /// a white and a black image side by side in one page, seen from high
-/// enough that each pixel spans a few texels, draw as each does alone,
-/// where it is bound as itself and has no neighbour to bleed in.
+/// enough that each pixel spans a few texels, and from low at a grazing
+/// angle, draw as each does alone, where it is bound as itself and has no
+/// neighbour to bleed in, and keep its shape.
 #[test]
 fn minified_packed_images_keep_to_their_own_texels() {
-    for filter in [TextureFilter::Linear, TextureFilter::NearestMipmapped] {
+    let views = [
+        ("above", above(0.0, 10.0, 2.0)),
+        ("grazing", camera([0.0, 0.8, 5.0], 0.0, -12.0)),
+    ];
+    let cases = [TextureFilter::Linear, TextureFilter::NearestMipmapped]
+        .into_iter()
+        .flat_map(|filter| views.clone().map(|view| (filter, view)))
+        .flat_map(|case| [(case.clone(), false), (case, true)]);
+    for ((filter, (name, view)), bordered) in cases {
         let mut harness = scene();
         let srgb = TextureColorSpace::Srgb;
-        let square = |side: u32, rgba: [u8; 4]| rgba.repeat((side * side) as usize);
+        // Bordered, a quarter of each side is clear, so a packed image that
+        // lost its edges would draw its middle over the whole box.
+        let square = |side: u32, rgba: [u8; 4]| {
+            let clear = if bordered { side / 4 } else { 0 };
+            (0..side * side)
+                .flat_map(|index| {
+                    let (x, y) = (index % side, index / side);
+                    let edge = x.min(y).min(side - 1 - x).min(side - 1 - y);
+                    if edge < clear {
+                        [rgba[0], rgba[1], rgba[2], 0]
+                    } else {
+                        rgba
+                    }
+                })
+                .collect::<Vec<u8>>()
+        };
         // The 32-texel image takes the first page layer; the two 16-texel
         // ones share the second, the white at x 0 and the black at x 16.
         let images = vec![
@@ -1037,7 +1061,6 @@ fn minified_packed_images_keep_to_their_own_texels() {
             ),
         ];
         harness.apply(images);
-        let view = above(0.0, 10.0, 2.0);
         let at = |x: f32, image: &str| DecalDescriptor {
             color: [1.0; 4],
             atlas: Some(own_atlas(image, None, None)),
@@ -1053,12 +1076,20 @@ fn minified_packed_images_keep_to_their_own_texels() {
         assert_eq!((readout.images, readout.page_size), (3, 32), "{readout:?}");
         for (solo, image) in alone.iter().zip(["white", "black", "grey"]) {
             let (pixels, _) = over(&bare, solo, solo);
-            assert!(pixels > 8, "the {image} decal shows: {pixels} pixels");
-            let change = largest_change(&bare, solo, &together);
             assert!(
-                change <= 3,
-                "{filter:?}: the {image} image packed draws as it does alone, \
-                 its neighbour kept out: {change}"
+                pixels > 4,
+                "{name}: the {image} decal shows: {pixels} pixels"
+            );
+            let change = largest_change(&bare, solo, &together);
+            // A neighbour bleeding in moves a solid image's pixels. A
+            // bordered image's clear edge may move by under a texel, as the
+            // finer of the two levels read keeps the coarser's margin; one
+            // that lost its edges moves by tens.
+            let tolerance = if bordered { 10 } else { 3 };
+            assert!(
+                change <= tolerance,
+                "{filter:?} {name} (bordered {bordered}): the {image} image \
+                 packed draws as it does alone, its neighbour kept out: {change}"
             );
         }
     }

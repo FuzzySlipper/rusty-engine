@@ -268,8 +268,8 @@ Cost and limits:
   region at every mip level it reads, so the images beside it in a page
   never bleed in.
   On an RTX 3080 at 1920×1080 (Vulkan), the world pass with 500 or 2,000
-  decals on one atlas costs what it did before (0.44 and 0.52 ms), and the
-  same decals spread over two packed images cost within 0.01 ms of that.
+  decals on one atlas costs what it did before (0.45 and 0.51 ms), and the
+  same 2,000 decals spread over two packed images within 0.01 ms of that.
 - **Packing.** The pages are packed when a decal names an image they lack
   or an image is defined again. A repack keeps the images already packed
   while they fit in pages no larger than before, so decals cycling through

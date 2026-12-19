@@ -180,17 +180,13 @@ enum Bound {
 /// The pages' sampler: trilinear, anisotropic on a GPU. `decals.wgsl`
 /// reads a nearest image in pages texel by texel, and its taps never leave
 /// an image's region, so the sampler's wrap is never reached.
-fn page_sampler(gpu: &Gpu) -> wgpu::Sampler {
+fn page_sampler(gpu: &Gpu, anisotropy: u16) -> wgpu::Sampler {
     gpu.device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("render-wgpu decal pages"),
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        anisotropy_clamp: if gpu.is_software() {
-            1
-        } else {
-            crate::apply::MATERIAL_ANISOTROPY
-        },
+        anisotropy_clamp: anisotropy,
         ..Default::default()
     })
 }
@@ -218,6 +214,8 @@ pub(crate) struct Decals {
     /// Images already warned about, so each is said once.
     warned: HashSet<String>,
     page_sampler: wgpu::Sampler,
+    /// The page sampler's anisotropy, which the header gives the shader.
+    anisotropy: u16,
     /// The words the world pass reads, and the buffer holding them.
     words: Vec<u32>,
     buffer: Option<wgpu::Buffer>,
@@ -256,7 +254,12 @@ impl Decals {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let page_sampler = page_sampler(gpu);
+        let anisotropy = if gpu.is_software() {
+            1
+        } else {
+            crate::apply::MATERIAL_ANISOTROPY
+        };
+        let page_sampler = page_sampler(gpu, anisotropy);
         let white_array = array_view(&white.texture);
         let empty = bind_group(
             gpu,
@@ -274,6 +277,7 @@ impl Decals {
             redefined: HashSet::new(),
             warned: HashSet::new(),
             page_sampler,
+            anisotropy,
             words: Vec::new(),
             buffer: None,
             world: None,
@@ -506,7 +510,9 @@ impl Decals {
                 Bound::Pages(pages) => pages.side,
                 _ => 0,
             });
-            build(&self.decals, page_sides, resolve, &mut words, &mut readout);
+            let [color, normals, emission] = page_sides;
+            let pages = [u32::from(self.anisotropy), color, normals, emission];
+            build(&self.decals, pages, resolve, &mut words, &mut readout);
             (self.words, self.readout) = (words, readout);
             self.readout.build_micros = started.elapsed().as_secs_f64() * 1e6;
             let bytes = (self.words.len() * 4) as u64;
@@ -902,7 +908,7 @@ fn pack(
 /// the rows.
 fn build(
     decals: &BTreeMap<u64, DecalDescriptor>,
-    page_sides: [u32; 3],
+    pages: [u32; 4],
     resolve: impl Fn(&DecalDescriptor) -> [Option<Sampled>; 3],
     words: &mut Vec<u32>,
     readout: &mut DecalReadout,
@@ -964,8 +970,8 @@ fn build(
     let lists_at = HEADER_WORDS + BUCKETS + 1;
     let rows_at = lists_at + lists.len();
     words.clear();
-    words.extend([count as u32, rows_at as u32, lists_at as u32, 0]);
-    words.extend(page_sides);
+    words.extend([count as u32, rows_at as u32, lists_at as u32]);
+    words.extend(pages);
     words.push(0);
     words.extend(first);
     words.extend(lists);
@@ -1106,7 +1112,7 @@ mod tests {
             (2, decal([3e38, 0.0, -3e38], [1.0, 1.0, 1.0])),
         ]);
         let (mut words, mut readout) = (Vec::new(), DecalReadout::default());
-        build(&decals, [0; 3], |_| [None; 3], &mut words, &mut readout);
+        build(&decals, [0; 4], |_| [None; 3], &mut words, &mut readout);
         assert_eq!(words[0], 2);
         assert_eq!(readout.entries as usize, BUCKETS + 1);
     }
@@ -1120,7 +1126,7 @@ mod tests {
             (3, decal([3.0, 0.0, -1.0], [6.0, 1.0, 1.0])),
         ]);
         let (mut words, mut readout) = (Vec::new(), DecalReadout::default());
-        build(&decals, [0; 3], |_| [None; 3], &mut words, &mut readout);
+        build(&decals, [0; 4], |_| [None; 3], &mut words, &mut readout);
         let words = &words;
         assert_eq!(words[0], 2);
         let (rows, lists) = (words[1] as usize, words[2] as usize);

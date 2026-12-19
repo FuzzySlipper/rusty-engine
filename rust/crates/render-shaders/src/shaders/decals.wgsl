@@ -7,8 +7,9 @@
 // each cell, so a fragment tests only its bucket's.
 //
 // One buffer of words: a header (the decal count, the rows' first word, the
-// lists' first word, a word unused, then the colour, normal and emission
-// pages' sides, 0 for an image bound as itself, and a word unused), the
+// lists' first word, the pages' sampler anisotropy, then the colour, normal
+// and emission pages' sides, 0 for an image bound as itself, and a word
+// unused), the
 // buckets' first list
 // entries (`DECAL_BUCKETS` + 1 words: bucket b's entries are lists[first[b]]
 // up to lists[first[b + 1]]), the lists of decal indices, then each decal's
@@ -51,7 +52,9 @@ const DECAL_BUCKETS: u32 = 16384u;
 const DECAL_CELL_METRES: f32 = 2.0;
 const DECAL_ROW_WORDS: u32 = 40u;
 const DECAL_HEADER_WORDS: u32 = 8u;
-// The header's words of each channel's page side.
+// The header's word of the pages' sampler anisotropy, then of each
+// channel's page side.
+const DECAL_ANISOTROPY: u32 = 3u;
 const DECAL_SIDES: u32 = 4u;
 const DECAL_ANGLE_FALLOFF: u32 = 1u;
 const DECAL_ON_VEGETATION: u32 = 2u;
@@ -95,11 +98,13 @@ fn decal_channel(flags: u32, channel: u32) -> u32 {
 // coordinates, `local` the box's x and z from 0 to 1, `local_dx` and
 // `local_dy` their screen gradients. An image bound as itself (`side` 0) is
 // sampled with its own sampler, as an atlas always was, repeating where it
-// repeats. In pages (`side` their side in texels) the footprint is held to
-// the largest power of two within the region, so every level read is one
-// the image's chain filled, and the taps stay inside the region at the
-// coarsest level read: half its texel, and half the footprint for the
-// anisotropic taps along it. A nearest image is read texel by texel.
+// repeats. In pages (`side` their side in texels) it keeps to its region as
+// clamping to its edge would alone: the footprint is held to the largest
+// power of two within the region, so every level read is one the image's
+// chain filled, and each axis keeps half a texel of the level read inside
+// the region, and the anisotropic taps' spread along it. A crisp image is
+// minified without anisotropy, as its own sampler does, and a nearest one,
+// or a crisp one magnified, is read texel by texel.
 fn decal_texel(images: texture_2d_array<f32>, own: sampler, rect: vec4<f32>, layer: u32, sampling: u32, side: f32, local: vec2<f32>, local_dx: vec2<f32>, local_dy: vec2<f32>) -> vec4<f32> {
     let span = rect.zw - rect.xy;
     var uv = rect.xy + local * span;
@@ -111,27 +116,45 @@ fn decal_texel(images: texture_2d_array<f32>, own: sampler, rect: vec4<f32>, lay
         }
         return textureSampleGrad(images, own, uv, layer, uv_dx, uv_dy);
     }
-    // The texels a pixel spans, squared, and the region's narrower side.
-    let footprint = max(dot(uv_dx, uv_dx), dot(uv_dy, uv_dy)) * side * side;
+    // The footprint in texels: its longer axis and the shorter's length.
+    let across = uv_dx * side;
+    let down = uv_dy * side;
+    let longer = select(down, across, dot(across, across) >= dot(down, down));
+    var major = length(longer);
+    var minor = min(length(across), length(down));
     let region = abs(span) * side;
     let room = exp2(floor(log2(max(min(region.x, region.y), 1.0))));
-    var reach = sqrt(max(footprint, 1.0));
-    if footprint > room * room {
-        let held = room * inverseSqrt(footprint);
+    var held = 1.0;
+    if major > room {
+        held = room / major;
         uv_dx *= held;
         uv_dy *= held;
-        reach = room;
+        major = room;
+        minor *= held;
     }
-    let level_read = sampling == DECAL_FILTER_LINEAR || (sampling == DECAL_FILTER_CRISP && footprint > 1.0);
-    var inset = 0.5;
-    if level_read && reach > 1.0 {
-        inset = 0.5 * reach + 0.5 * exp2(ceil(log2(reach)));
+    let level_read = sampling == DECAL_FILTER_LINEAR || (sampling == DECAL_FILTER_CRISP && major > 1.0);
+    var margin = vec2<f32>(0.5);
+    if level_read {
+        var anisotropy = max(f32(decal_words[DECAL_ANISOTROPY]), 1.0);
+        if sampling == DECAL_FILTER_CRISP {
+            // Its own sampler has no anisotropy: the level of the longer axis.
+            anisotropy = 1.0;
+            uv_dx = vec2<f32>(major / side, 0.0);
+            uv_dy = vec2<f32>(0.0, major / side);
+        }
+        // The sampler reads the shorter axis's level, at most `anisotropy`
+        // levels finer than the longer's, its taps along the longer.
+        let level = ceil(log2(max(max(minor, major / anisotropy), 1.0)));
+        margin = vec2<f32>(0.5 * exp2(level));
+        if anisotropy > 1.0 && major > minor {
+            margin += 0.5 * abs(longer) * held * (1.0 - minor / major);
+        }
     }
     let low = min(rect.xy, rect.zw);
     let high = max(rect.xy, rect.zw);
     let middle = 0.5 * (low + high);
-    let margin = vec2<f32>(inset / side);
-    uv = clamp(uv, min(low + margin, middle), max(high - margin, middle));
+    let inside = margin / side;
+    uv = clamp(uv, min(low + inside, middle), max(high - inside, middle));
     if level_read {
         return textureSampleGrad(images, own, uv, layer, uv_dx, uv_dy);
     }
