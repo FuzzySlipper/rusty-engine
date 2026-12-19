@@ -329,7 +329,8 @@ pub struct RendererOptions {
     pub backdrop_shadows: bool,
     /// `RustyEngineProductShadowBudget`: at most this many shadow layers
     /// at once, the requesting lights chosen by priority then distance from
-    /// the camera (`shadows::choose`); unlimited without one.
+    /// the camera (`shadows::choose`); unlimited without one, but for the
+    /// atlas's pages, which the device's texture array layers bound.
     pub shadow_budget: Option<u32>,
     /// Screen-space ambient occlusion on world views
     /// (`renderer.lighting.ambientOcclusion` in a product's manifest). Off by

@@ -120,3 +120,87 @@ fn a_set_past_the_devices_binding_limit_is_left_out_and_reported() {
     assert_eq!(rgba[left_out..left_out + 3], empty[left_out..left_out + 3]);
     assert_eq!(harness.gpu.lost(), None);
 }
+
+/// 64 bytes of projected records each: 1.28 MiB of them, in a set of
+/// 640 KiB that the device holds.
+const OVER_THE_RUN: usize = 20_000;
+
+/// #11841: a run whose projected records the device cannot bind whole is
+/// refused, the instance alone, in a view and in the sun's shadow layers,
+/// and a set that fits draws beside it. Before, the run buffers were made
+/// past the device's limit and the uncaptured-error handler panicked.
+#[test]
+fn a_run_past_the_devices_binding_limit_is_left_out_of_views_and_shadows() {
+    let gpu =
+        Gpu::headless_with_binding_limit(BINDING_LIMIT).expect("upload tests need a wgpu adapter");
+    let mut harness = Harness::on(
+        gpu,
+        RendererOptions {
+            shadows: true,
+            ..RendererOptions::default()
+        },
+    );
+    let eye = camera([0.0; 3], 0.0, 0.0);
+    let (_, empty) = harness.render(&eye);
+    let large = figure(&mut harness, "large", OVER_THE_RUN);
+    let small = figure(&mut harness, "small", FITS);
+    let casts = |handle: u64| RenderDiff::SetSplatAppearance {
+        handle: RenderHandle::new(handle),
+        appearance: SplatAppearance {
+            shadow_caster: SplatShadowCaster::Splats,
+            ..SplatAppearance::default()
+        },
+    };
+    harness.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: large.clone(),
+        },
+        instance(1, &large, 0.5),
+        casts(1),
+        RenderDiff::DefineAnimatedMesh {
+            asset: small.clone(),
+        },
+        instance(2, &small, -0.5),
+        casts(2),
+        RenderDiff::CreateLight {
+            handle: RenderHandle::new(20),
+            parent: None,
+            light: LightDescriptor::Directional {
+                color: [1.0; 3],
+                intensity: 3.0,
+                enabled: true,
+                direction: [1.0, -1.0, 0.05],
+                range: None,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: Default::default(),
+            },
+        },
+    ]);
+    harness.render(&eye);
+    let (_, rgba) = harness.render(&eye);
+    let focal = (HEIGHT as f32 / 2.0) / 30f32.to_radians().tan();
+    let beside = |x: f32| {
+        let column = (WIDTH as f32 / 2.0 + focal * x / 3.0) as u32;
+        ((HEIGHT / 2 * WIDTH + column) * 4) as usize
+    };
+    let (kept, left_out) = (beside(-0.5), beside(0.5));
+    assert!(
+        rgba[kept..kept + 3]
+            .iter()
+            .zip(RED)
+            .all(|(found, expected)| found.abs_diff(expected) <= 3),
+        "{:?}",
+        &rgba[kept..kept + 3]
+    );
+    assert_eq!(rgba[left_out..left_out + 3], empty[left_out..left_out + 3]);
+    let readout = harness.renderer.gpu_readout().splats;
+    assert_eq!(readout.instances, 1, "{readout:?}");
+    // The view's run refuses it, and where the device casts Gaussians
+    // (not a software adapter), the runs of the cascades it is in do too.
+    if harness.gpu.is_software() {
+        assert_eq!(readout.refused_instances, 1, "{readout:?}");
+    } else {
+        assert!(readout.refused_instances > 1, "{readout:?}");
+    }
+    assert_eq!(harness.gpu.lost(), None);
+}

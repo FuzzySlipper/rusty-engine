@@ -124,6 +124,23 @@ const SORT_SHARED_BYTES: u32 = 2 * TILE * 4 + 3 * DIGITS * 4;
 /// The most Gaussians one run sorts: the digit counts are scanned by groups
 /// of `TILE` whose totals one workgroup scans, so at most `TILE` groups.
 pub(crate) const MAX_RUN_GAUSSIANS: u32 = TILE * TILE * TILE / DIGITS;
+
+/// The most splats one run holds on a device whose storage bindings hold
+/// `binding` bytes, each projected into `projected` bytes: the run's
+/// projected buffer is bound whole, so past the binding it could not be
+/// bound, and the sort's [`MAX_RUN_GAUSSIANS`].
+pub(crate) fn run_room(binding: u64, projected: u64) -> u32 {
+    u32::try_from(binding / projected).map_or(MAX_RUN_GAUSSIANS, |room| room.min(MAX_RUN_GAUSSIANS))
+}
+
+/// Bytes of one projected record of a run of cards (`cards`) or Gaussians.
+pub(crate) fn projected_bytes(cards: bool) -> u64 {
+    if cards {
+        PROJECTED_CARD_BYTES
+    } else {
+        PROJECTED_BYTES
+    }
+}
 /// The sort keys' digit shifts: 16-bit keys, two passes of eight bits.
 const SORT_SHIFTS: [u32; 2] = [0, 8];
 /// How far past a Gaussian's centre its bounds reach, in standard
@@ -236,11 +253,7 @@ impl SplatSet {
 
     /// Bytes of one of its splats' projected records.
     fn projected_bytes(&self) -> u64 {
-        if self.cards.is_some() {
-            PROJECTED_CARD_BYTES
-        } else {
-            PROJECTED_BYTES
-        }
+        projected_bytes(self.cards.is_some())
     }
 }
 
@@ -348,8 +361,10 @@ pub struct SplatReadout {
     /// Of the cards projected, those sorted and drawn, read back as
     /// `surviving_gaussians` is.
     pub surviving_cards: u64,
-    /// Splat instances that had no room in their run
-    /// ([`MAX_RUN_GAUSSIANS`]) and drew nothing.
+    /// Splat instances, in views and shadow layers, that had no room in
+    /// their run ([`run_room`]: the sort's, and the device's storage
+    /// binding's), or whose run the device had no memory for, and drew
+    /// nothing.
     pub refused_instances: u32,
     /// Bytes of the layers the runs drew into: a smooth run's covers the
     /// target, a gridded page's only its runs' blocks.
@@ -634,7 +649,12 @@ fn place_grid(
 /// by a pixel (`place_grid`), and a Gaussian's quad reaches past its
 /// bounds only by the projection's 0.3-pixel² widening, at most
 /// 2√2·√0.3 ≈ 1.55 pixels from its centre (`cs_project`).
-fn pages(finishes: &[Finish], atlases: &[Option<&CardAtlas>], totals: &[u32]) -> Vec<Vec<usize>> {
+fn pages(
+    finishes: &[Finish],
+    atlases: &[Option<&CardAtlas>],
+    totals: &[u32],
+    room: u32,
+) -> Vec<Vec<usize>> {
     let overlap = |a: [u32; 4], b: [u32; 4]| {
         a[0] < b[0] + b[2] + 1
             && b[0] < a[0] + a[2] + 1
@@ -662,8 +682,7 @@ fn pages(finishes: &[Finish], atlases: &[Option<&CardAtlas>], totals: &[u32]) ->
                 let key = Some((lit, based));
                 let page = shared.iter().position(|page| {
                     page.key == key
-                        && u64::from(page.total) + u64::from(totals[run])
-                            <= u64::from(MAX_RUN_GAUSSIANS)
+                        && u64::from(page.total) + u64::from(totals[run]) <= u64::from(room)
                         && page.rects.iter().all(|rect| !overlap(*rect, scissor))
                 });
                 match page {
@@ -1326,15 +1345,18 @@ impl Splats {
         if self.pipelines.is_none() {
             return;
         }
+        // A layer's Gaussians are one run: those past its room cast nothing.
+        let room = run_room(gpu.storage_binding_bytes(), PROJECTED_BYTES);
         let largest = layers
             .iter()
             .flatten()
             .map(|layer| layer.splats.iter().map(|(set, _)| set.count).sum::<u32>())
             .max()
-            .unwrap_or(0);
-        if largest > 0 {
-            self.ensure_run(&gpu.device, largest, u64::from(largest) * PROJECTED_BYTES);
-        }
+            .unwrap_or(0)
+            .min(room);
+        let ready =
+            largest == 0 || self.ensure_run(gpu, largest, u64::from(largest) * PROJECTED_BYTES);
+        let room = if ready { room } else { 0 };
         let (mut bytes, mut palettes, mut rows) = (Vec::new(), Vec::<f32>::new(), Vec::new());
         for layer in layers {
             let mut out = CasterLayer::default();
@@ -1360,6 +1382,10 @@ impl Splats {
                     )
                 };
                 for (set, draw) in &layer.splats {
+                    if u64::from(out.total) + u64::from(set.count) > u64::from(room) {
+                        self.counts.refused_instances += 1;
+                        continue;
+                    }
                     let palette_first = (palettes.len() / 4) as u32;
                     for joint in draw.palette.iter() {
                         palettes.extend_from_slice(joint);
@@ -1936,7 +1962,8 @@ impl Splats {
             .iter()
             .map(|run| run.iter().map(|entry| entry.set.count).sum())
             .collect();
-        let groups = pages(&self.finishes, &atlases, &totals);
+        let room = run_room(gpu.storage_binding_bytes(), PROJECTED_BYTES);
+        let groups = pages(&self.finishes, &atlases, &totals, room);
         self.pages.clear();
         self.pages.resize(runs.len(), None);
         for (index, group) in groups.iter().enumerate() {
@@ -1970,11 +1997,11 @@ impl Splats {
             .sum::<u64>();
         self.ensure_params(&gpu.device, slots);
         self.ensure_palettes(&gpu.device, palettes.len().max(4) as u64 * 4);
-        self.ensure_run(
-            &gpu.device,
-            largest.max(1),
-            largest_bytes.max(PROJECTED_BYTES),
-        );
+        if !self.ensure_run(gpu, largest.max(1), largest_bytes.max(PROJECTED_BYTES)) {
+            self.counts.refused_instances += runs.iter().map(|run| run.len() as u32).sum::<u32>();
+            self.pages.fill(None);
+            return;
+        }
         // A group's runs share its first run's finish but for their blocks.
         let group_finishes: Vec<Finish> =
             groups.iter().map(|group| self.finishes[group[0]]).collect();
@@ -2607,15 +2634,19 @@ impl Splats {
     }
 
     /// Run buffers for `splats` splats whose projected records take
-    /// `projected_bytes`.
-    fn ensure_run(&mut self, device: &wgpu::Device, splats: u32, projected_bytes: u64) {
+    /// `projected_bytes`, which the callers keep within the device's
+    /// storage binding ([`run_room`]). Whether they are ready: they are
+    /// not, and the run there was stays, when the device has no memory for
+    /// them.
+    fn ensure_run(&mut self, gpu: &Gpu, splats: u32, projected_bytes: u64) -> bool {
         if self
             .run
             .as_ref()
             .is_some_and(|run| run.capacity >= splats && run.projected_bytes >= projected_bytes)
         {
-            return;
+            return true;
         }
+        let device = &gpu.device;
         let pipelines = self.pipelines.as_ref().expect("a device that draws splats");
         // Grown together, so neither shrinks the other's room.
         let (splats, projected_bytes) = match &self.run {
@@ -2626,9 +2657,12 @@ impl Splats {
             None => (splats, projected_bytes),
         };
         let capacity = splats.next_power_of_two().max(TILE);
+        // Rounded up within the binding, which holds the records.
         let projected_bytes = projected_bytes
             .next_power_of_two()
-            .max(u64::from(capacity) * PROJECTED_BYTES);
+            .max(u64::from(capacity) * PROJECTED_BYTES)
+            .min(gpu.storage_binding_bytes() & !3)
+            .max(projected_bytes);
         let blocks = capacity.div_ceil(TILE);
         let storage = |label: &str, bytes: u64, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -2641,24 +2675,40 @@ impl Splats {
         let words = u64::from(capacity) * 4;
         // Readable, so a test can compare the sort with the CPU's.
         let readable = wgpu::BufferUsages::COPY_SRC;
-        let projected = storage(
-            "render-wgpu splats projected",
-            projected_bytes,
-            wgpu::BufferUsages::empty(),
-        );
-        let keys = [
-            storage("render-wgpu splat keys", words, readable),
-            storage("render-wgpu splat keys sorted", words, readable),
-        ];
-        let values = [
-            storage("render-wgpu splat values", words, readable),
-            storage("render-wgpu splat values sorted", words, readable),
-        ];
-        let counts = storage(
-            "render-wgpu splat digit counts",
-            u64::from(DIGITS * blocks) * 4,
-            wgpu::BufferUsages::empty(),
-        );
+        // Out of memory is a wgpu error, which panics outside an error
+        // scope (`gpu.rs`): the splats that need the run draw nothing.
+        let made = crate::gpu::allocating(device, || {
+            [
+                storage(
+                    "render-wgpu splats projected",
+                    projected_bytes,
+                    wgpu::BufferUsages::empty(),
+                ),
+                storage("render-wgpu splat keys", words, readable),
+                storage("render-wgpu splat keys sorted", words, readable),
+                storage("render-wgpu splat values", words, readable),
+                storage("render-wgpu splat values sorted", words, readable),
+                storage(
+                    "render-wgpu splat digit counts",
+                    u64::from(DIGITS * blocks) * 4,
+                    wgpu::BufferUsages::empty(),
+                ),
+            ]
+        });
+        let [projected, keys_0, keys_1, values_0, values_1, counts] = match made {
+            Ok(made) => made,
+            Err(error) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    crate::gpu::report(&format!(
+                        "render-wgpu: a splat run of {capacity} could not be made, and its splats draw nothing: {error}"
+                    ));
+                });
+                return false;
+            }
+        };
+        let keys = [keys_0, keys_1];
+        let values = [values_0, values_1];
         let sums = storage(
             "render-wgpu splat digit sums",
             u64::from(TILE) * 4,
@@ -2752,6 +2802,7 @@ impl Splats {
             sort_groups,
             draw_group,
         });
+        true
     }
 
     /// The layer's draw at `samples`, tested against the world's depth or
@@ -4384,7 +4435,7 @@ mod tests {
         let mut totals = [1; 9];
         totals[8] = MAX_RUN_GAUSSIANS - 2;
         assert_eq!(
-            pages(&finishes, &[None; 9], &totals),
+            pages(&finishes, &[None; 9], &totals, MAX_RUN_GAUSSIANS),
             vec![vec![0, 1, 7], vec![2, 8], vec![3], vec![4], vec![5]]
         );
     }

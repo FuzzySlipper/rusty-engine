@@ -136,6 +136,12 @@ impl Atlas {
     }
 }
 
+impl crate::gpu::Allocation for Atlas {
+    fn over(&self, limits: &wgpu::Limits) -> Option<String> {
+        crate::gpu::Allocation::over(&self.texture, limits)
+    }
+}
+
 pub(crate) struct DistanceFields {
     atlas: Atlas,
     /// Counts atlas replacements: a bind group made for an older atlas is
@@ -273,13 +279,30 @@ impl DistanceFields {
     }
 
     /// Take a brick for `data` (`FIELD_CELLS`³ bytes), growing the atlas
-    /// when it is full. `None` for a field of another size.
+    /// when it is full. `None` for a field of another size, or when the
+    /// device has no room for a larger atlas: that field occludes nothing.
     pub fn allocate(&mut self, gpu: &Gpu, data: &[u8]) -> Option<u32> {
         if data.len() != BRICK_BYTES {
             return None;
         }
         if self.atlas.free.is_empty() {
-            let mut grown = Atlas::new(&gpu.device, self.atlas.bricks_per_axis * 2);
+            // Past the device's 3D texture size or memory, the atlas stays.
+            let bricks_per_axis = self.atlas.bricks_per_axis * 2;
+            let mut grown = match crate::gpu::allocating(&gpu.device, || {
+                Atlas::new(&gpu.device, bricks_per_axis)
+            }) {
+                Ok(grown) => grown,
+                Err(error) => {
+                    static SAID: std::sync::Once = std::sync::Once::new();
+                    SAID.call_once(|| {
+                        crate::gpu::report(&format!(
+                            "render-wgpu: the distance field atlas could not grow, and fields past its {} occlude nothing: {error}",
+                            self.atlas.capacity()
+                        ));
+                    });
+                    return None;
+                }
+            };
             let fields = std::mem::take(&mut self.atlas.fields);
             for (slot, field) in &fields {
                 grown.write(&gpu.queue, *slot, field);

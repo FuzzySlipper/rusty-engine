@@ -619,21 +619,43 @@ impl Effects {
                         mapped_at_creation: false,
                     })
                 };
+                // Geometry past the device's buffer size (or memory) is a
+                // wgpu error, which panics outside an error scope (`gpu.rs`):
+                // the rig draws nothing.
+                let made = crate::gpu::allocating(&gpu.device, || {
+                    (
+                        buffer(
+                            "render-wgpu parts rig vertices",
+                            vertices.len(),
+                            wgpu::BufferUsages::VERTEX,
+                        ),
+                        buffer(
+                            "render-wgpu parts rig indices",
+                            indices.len(),
+                            wgpu::BufferUsages::INDEX,
+                        ),
+                    )
+                });
+                let (vertex_buffer, index_buffer) = match made {
+                    Ok(made) => made,
+                    Err(error) => {
+                        static SAID: std::sync::Once = std::sync::Once::new();
+                        SAID.call_once(|| {
+                            crate::gpu::report(&format!(
+                                "render-wgpu: a parts rig's geometry could not be uploaded and draws nothing: {error}"
+                            ));
+                        });
+                        self.rigs.remove(&key);
+                        return None;
+                    }
+                };
                 self.rigs.insert(
                     key,
                     RigBuffers {
                         pose: 0,
                         generation: 0,
-                        vertices: buffer(
-                            "render-wgpu parts rig vertices",
-                            vertices.len(),
-                            wgpu::BufferUsages::VERTEX,
-                        ),
-                        indices: buffer(
-                            "render-wgpu parts rig indices",
-                            indices.len(),
-                            wgpu::BufferUsages::INDEX,
-                        ),
+                        vertices: vertex_buffer,
+                        indices: index_buffer,
                         runs: Vec::new(),
                         bounds: [0.0; 4],
                         detail: false,
@@ -2396,7 +2418,7 @@ impl Renderer {
         let view = match resources.bytes(&identity) {
             Some(bytes) => {
                 let image = resources::decode_png(&bytes)?;
-                self.upload_rgba("render-wgpu particle sprite", &image)
+                self.upload_rgba("render-wgpu particle sprite", &image)?
             }
             None => match self.tables.textures.get(&sprite.asset) {
                 Some(texture) => texture.view.clone(),
@@ -2440,15 +2462,21 @@ impl Renderer {
         Ok(slot)
     }
 
-    fn upload_rgba(&self, label: &str, image: &resources::DecodedImage) -> wgpu::TextureView {
+    /// `image` as a texture, or why the device cannot hold it.
+    fn upload_rgba(
+        &self,
+        label: &str,
+        image: &resources::DecodedImage,
+    ) -> Result<wgpu::TextureView, String> {
         use wgpu::util::DeviceExt;
-        self.gpu
-            .device
-            .create_texture_with_data(
+        let device = &self.gpu.device;
+        let (width, height) = (image.width, image.height);
+        crate::gpu::allocating(device, || {
+            device.create_texture_with_data(
                 &self.gpu.queue,
                 &wgpu::TextureDescriptor {
                     label: Some(label),
-                    size: crate::target::extent(image.width, image.height),
+                    size: crate::target::extent(width, height),
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
@@ -2459,7 +2487,9 @@ impl Renderer {
                 wgpu::util::TextureDataOrder::LayerMajor,
                 &image.rgba,
             )
-            .create_view(&Default::default())
+        })
+        .map(|texture| texture.create_view(&Default::default()))
+        .map_err(|error| format!("{label} ({width}x{height}) could not be uploaded: {error}"))
     }
 
     /// A sprite texture by name id. Only a bind-group cache miss asks, so the

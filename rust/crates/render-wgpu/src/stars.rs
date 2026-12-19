@@ -90,14 +90,23 @@ impl StarField {
                 [x, y, z, star.magnitude, r, g, b]
             })
             .collect();
-        let buffer = crate::gpu::buffer_init(
-            &gpu.device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("render-wgpu star catalogue"),
-                contents: bytemuck::cast_slice(&values),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        );
+        let buffer = crate::gpu::allocating(&gpu.device, || {
+            crate::gpu::buffer_init(
+                &gpu.device,
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("render-wgpu star catalogue"),
+                    contents: bytemuck::cast_slice(&values),
+                    usage: wgpu::BufferUsages::VERTEX,
+                },
+            )
+        })
+        .map_err(|error| {
+            format!(
+                "star catalogue `{}` ({} stars) could not be uploaded: {error}",
+                field.catalogue,
+                stars.len()
+            )
+        })?;
         self.catalogue = Some((field.catalogue.clone(), buffer, stars.len() as u32));
         Ok(())
     }

@@ -500,15 +500,23 @@ What a browser changes is in a few places of that crate:
   because a browser throws for a larger buffer made with its contents
   mapped, at a size it does not state; one over that is made unmapped and
   refused the same way. That covers what a product publishes as a
-  resource through the retained paths: textures, meshes, skinned meshes,
-  splat sets and their card atlases. It does not cover a video's planes,
-  a particle sprite decoded from its own PNG, a star catalogue, the
-  distance-field atlas, or the tables the renderer sizes each frame by
-  what the scene holds (lights, parts, decals, labels, overlays, shadow
-  pages, skinning palettes, splat runs): one of those past a limit is an
-  invalid resource, as before. One the device cannot make for another reason
-  (out of memory) is known too late to refuse: the console names it, the
-  renderer goes on, and what draws with it draws nothing.
+  resource through the retained paths (textures, meshes, skinned meshes,
+  splat sets and their card atlases), a particle sprite decoded from its
+  own PNG and a star catalogue, each the op's issue; a video's planes,
+  whose playback fails; and a parts rig's geometry and the distance-field
+  atlas's growth, which the console names once while the rig draws nothing
+  and the fields past the atlas occlude nothing. A splat run takes the
+  instances its projected records fit in the device's storage binding, in
+  a view or a shadow layer, and the shadow atlas as many pages as the
+  device's texture arrays have layers: the instances and lights past them
+  are left out as past the sort's room and a shadow budget. The other
+  tables the renderer sizes each frame by what the scene holds (lights,
+  parts, decals, labels, overlays, skinning palettes) are not refused: a
+  scene would need hundreds of thousands of rows to reach a binding, and
+  one past a limit is an invalid resource, as before. One the device
+  cannot make for another reason (out of memory) is known too late to
+  refuse: the console names it, the renderer goes on, and what draws with
+  it draws nothing.
 - **No thread starts**, so deferred textures and meshes are prepared on the
   drawing thread.
 - **The indirect light volume bakes in a worker of its own**

@@ -832,6 +832,12 @@ impl<A: Allocation, B: Allocation> Allocation for (A, B) {
     }
 }
 
+impl<A: Allocation, const N: usize> Allocation for [A; N] {
+    fn over(&self, limits: &wgpu::Limits) -> Option<String> {
+        self.iter().find_map(|made| made.over(limits))
+    }
+}
+
 // No browser device has ray queries.
 impl Allocation for wgpu::Blas {
     fn over(&self, _: &wgpu::Limits) -> Option<String> {

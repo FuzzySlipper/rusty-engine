@@ -37,7 +37,8 @@ pub enum VideoFact {
 pub enum VideoFailure {
     /// The clip is not an admitted WebM/VP9 clip, or a frame did not decode.
     DecodeFailed,
-    /// The clip's bytes were not available to the renderer.
+    /// The clip's bytes were not available to the renderer, or its frames
+    /// are larger than the device's textures.
     HostFailure,
 }
 
@@ -248,11 +249,22 @@ impl Renderer {
                 })
             };
             let (chroma_width, chroma_height) = (size.0.div_ceil(2), size.1.div_ceil(2));
-            let textures = [
-                plane(size.0, size.1),
-                plane(chroma_width, chroma_height),
-                plane(chroma_width, chroma_height),
-            ];
+            // A frame past the device's texture size (or memory) is a wgpu
+            // error, which panics outside an error scope (`gpu.rs`): the
+            // playback fails instead.
+            let Ok(textures) = crate::gpu::allocating(device, || {
+                [
+                    plane(size.0, size.1),
+                    plane(chroma_width, chroma_height),
+                    plane(chroma_width, chroma_height),
+                ]
+            }) else {
+                self.video.end(Some(VideoFact::Failed {
+                    handle,
+                    failure: VideoFailure::HostFailure,
+                }));
+                return;
+            };
             let views = textures
                 .each_ref()
                 .map(|texture| texture.create_view(&Default::default()));

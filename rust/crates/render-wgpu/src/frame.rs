@@ -1364,9 +1364,11 @@ impl Renderer {
     /// to the lights buffer, only when the choice changed. Returns whether
     /// a layer changed.
     fn choose_shadows(&mut self, rows: Option<&mut Vec<f32>>) -> bool {
+        // The atlas's pages are one texture array's layers.
         let chosen = shadows::choose(
             &self.shadow_candidates,
             self.options.shadow_budget,
+            self.gpu.device.limits().max_texture_array_layers,
             self.shadow_eye,
             &self.casting,
         );
@@ -2682,6 +2684,11 @@ impl Renderer {
         let mut run_cards: Option<u32> = None;
         let mut run_opacity = 1.0f32;
         let mut refused = 0u32;
+        // A run's room: its sort's, and its projected records' within the
+        // device's storage binding.
+        let binding = self.gpu.storage_binding_bytes();
+        let room =
+            |cards: bool| crate::splats::run_room(binding, crate::splats::projected_bytes(cards));
         let (mut part, mut sprite, mut splat) = (0, 0, 0);
         loop {
             let part_key = parts.get(part).map(|batch| (0, part_depth(batch)));
@@ -2731,13 +2738,11 @@ impl Renderer {
                     run_light = light;
                     run_cards = cards;
                     run_opacity = opacity;
-                    if continues
-                        && run_gaussians.saturating_add(gaussians)
-                            <= crate::splats::MAX_RUN_GAUSSIANS
-                    {
+                    let room = room(cards.is_some());
+                    if continues && run_gaussians.saturating_add(gaussians) <= room {
                         run_gaussians += gaussians;
                         runs.last_mut().expect("a run continues").push(splat);
-                    } else if gaussians <= crate::splats::MAX_RUN_GAUSSIANS {
+                    } else if gaussians <= room {
                         // A new run: none to continue, or no room in it.
                         run_gaussians = gaussians;
                         order.push(Blended::Splats(runs.len()));
