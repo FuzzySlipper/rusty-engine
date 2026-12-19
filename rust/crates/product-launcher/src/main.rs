@@ -71,10 +71,13 @@ fn launch() -> Result<ExitCode, String> {
 }
 
 /// Where the player's data for each product lives: `XDG_DATA_HOME`, else
-/// `~/.local/share`, on Linux; `%LOCALAPPDATA%` on Windows.
+/// `~/.local/share`, on Linux; `%LOCALAPPDATA%` on Windows;
+/// `~/Library/Application Support` on macOS.
 fn data_directory() -> Result<PathBuf, String> {
     let directory = if cfg!(windows) {
         env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        env::var_os("HOME").map(|home| Path::new(&home).join("Library/Application Support"))
     } else {
         env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)

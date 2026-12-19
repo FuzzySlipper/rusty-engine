@@ -372,7 +372,8 @@ browser downloaded). The release runs where no `rusty`,
   built with `--aot`), and passes its own arguments on.
   - Its persistence root is the player's data directory for the product id:
     `$XDG_DATA_HOME/<id>` or `~/.local/share/<id>` on Linux,
-    `%LOCALAPPDATA%\<id>` on Windows.
+    `%LOCALAPPDATA%\<id>` on Windows, `~/Library/Application Support/<id>`
+    on macOS.
   - On Windows it opens no console window. The host's output goes to
     `last-run.log` in that directory.
 - **The .NET runtime.** A CoreCLR product stays framework-dependent. The

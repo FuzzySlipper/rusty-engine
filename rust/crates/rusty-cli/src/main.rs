@@ -1574,15 +1574,16 @@ the rest stay raw.
   <launcher>            RustyEngineProductLauncherName (default: the assembly name), .exe on Windows;
                         what a player starts. It runs bin/rusty-product-host on product.rpak with the
                         product's loader and the player's data directory for the product id
-                        (XDG_DATA_HOME or ~/.local/share, %LOCALAPPDATA% on Windows) as its
-                        persistence root, passing on its own arguments. On Windows it opens no
+                        (XDG_DATA_HOME or ~/.local/share, %LOCALAPPDATA% on Windows,
+                        ~/Library/Application Support on macOS) as its persistence root,
+                        passing on its own arguments. On Windows it opens no
                         console; the host's output goes to last-run.log there.
   product.rpak, coreclr/ or native/   as --pack writes them
   bin/                  the host and the libraries it loads beside itself (nethost, ANGLE, DLSS)
   lib/cef/              Chromium's runtime, only when RustyEngineProductWindowUi is chromium
   share/browser/        the host's browser shell
   share/third-party/    the licences, with the .NET runtime's in dotnet/
-  dotnet/               the .NET runtime of the SDK that built it, for CoreCLR and the tools
+  dotnet/               the .NET runtime the product and its tools target, for CoreCLR and the tools
   tools/<project>/      each RustyEngineProductTool project, published to run on dotnet/
 The host comes from the pinned pair's runtime pack, its desktop pack for window output, or
 --runtime. Rebuilding replaces those entries and keeps anything else, such as content containers a
