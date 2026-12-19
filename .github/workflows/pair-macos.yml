@@ -56,22 +56,28 @@ jobs:
             echo "$tag is not published; nothing to build"
             exit 0
           fi
-          # Complete only with every osx-arm64 asset uploaded: a run that
-          # stopped partway through its uploads, which can leave an empty
-          # asset in state "starter", is built and uploaded again.
-          if jq -e --arg version "$version" \
-            '[.assets[] | select(.state == "uploaded") | .name] as $names |
-              ["csharp-pair-\($version)-osx-arm64.tar.gz", "symbols-\($version)-osx-arm64.tar.xz",
-                "desktop-pack-\($version)-osx-arm64.tar.xz", "chromium-\($version)-osx-arm64.tar.xz"] |
-              map("rusty-engine-\(.)", "rusty-engine-\(.).sha256") |
-              all(. as $name | $names | index($name))' \
-            <<<"$release" >/dev/null; then
-            echo "$tag already has its osx-arm64 pair"
+          revision=$(gh release download "$tag" -R "$GITHUB_REPOSITORY" -p pair-release.json -O - | jq -r .sourceRevision)
+          if ! builder=$(gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/build-macos-pair.sh?ref=$revision" 2>/dev/null); then
+            echo "$tag predates macOS pairs; nothing to build"
             exit 0
           fi
-          revision=$(gh release download "$tag" -R "$GITHUB_REPOSITORY" -p pair-release.json -O - | jq -r .sourceRevision)
-          if ! gh api "repos/$GITHUB_REPOSITORY/contents/scripts/build-macos-pair.sh?ref=$revision" --silent 2>/dev/null; then
-            echo "$tag predates macOS pairs; nothing to build"
+          # The archives the revision's builder writes: a revision before
+          # macOS desktop packs builds the pair and symbols only.
+          archives='["csharp-pair-\($version)-osx-arm64.tar.gz", "symbols-\($version)-osx-arm64.tar.xz"'
+          if grep -q build-desktop-runtime-pack-archive.sh <<<"$builder"; then
+            archives+=', "desktop-pack-\($version)-osx-arm64.tar.xz", "chromium-\($version)-osx-arm64.tar.xz"'
+          fi
+          archives+=']'
+          # Complete only with each of them uploaded: a run that stopped
+          # partway through its uploads, which can leave an empty asset in
+          # state "starter", is built and uploaded again.
+          if jq -e --arg version "$version" \
+            "[.assets[] | select(.state == \"uploaded\") | .name] as \$names |
+              $archives | map(\"rusty-engine-\\(.)\", \"rusty-engine-\\(.).sha256\") |
+              all(. as \$name | \$names | index(\$name))" \
+            <<<"$release" >/dev/null; then
+            echo "$tag already has its osx-arm64 pair"
             exit 0
           fi
           {
@@ -152,11 +158,14 @@ jobs:
 
       # The pair archive goes last, so an installer never finds it without
       # its .sha256 or its desktop pack; the first job counts the release
-      # done only with every asset, and a rerun replaces any it has.
+      # done only with every asset the revision builds, and a rerun replaces
+      # any it has.
       - name: Attach it to the release
         run: |
           # One file at a time (one upload sends its files concurrently), the
-          # pair archive last.
+          # pair archive last. A revision before macOS desktop packs writes
+          # no desktop/.
+          shopt -s nullglob
           for file in "$RUNNER_TEMP"/macos/symbols/*.tar.xz* "$RUNNER_TEMP"/macos/desktop/*.tar.xz* \
             "$RUNNER_TEMP"/macos/pair/*.tar.gz.sha256 "$RUNNER_TEMP"/macos/pair/*.tar.gz; do
             gh release upload "csharp-sdk-v$VERSION" -R "$GITHUB_REPOSITORY" --clobber "$file"
