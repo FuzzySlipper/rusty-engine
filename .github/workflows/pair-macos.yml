@@ -62,6 +62,10 @@ jobs:
             exit 0
           fi
           revision=$(gh release download "$tag" -R "$GITHUB_REPOSITORY" -p pair-release.json -O - | jq -r .sourceRevision)
+          if ! gh api "repos/$GITHUB_REPOSITORY/contents/scripts/build-macos-pair.sh?ref=$revision" --silent 2>/dev/null; then
+            echo "$tag predates macOS pairs; nothing to build"
+            exit 0
+          fi
           {
             echo "build=true"
             echo "version=$version"
