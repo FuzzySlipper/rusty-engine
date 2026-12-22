@@ -145,7 +145,7 @@ use sprites::{
     native_vec2, sprite_instance_descriptor, sprite_texture_descriptor, RuntimeSpriteAtlas,
 };
 #[cfg(test)]
-use test_counts::CHARACTER_BODY_BUILDS;
+use test_counts::{CHARACTER_BODY_BUILDS, GARMENTS_DYED};
 
 /// What a request's checks perceived and went on past, each with the code
 /// its one warning carries.

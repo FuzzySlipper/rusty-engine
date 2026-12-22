@@ -347,7 +347,7 @@ struct BundleTextures {
     /// By `iris_texture_key`.
     irises: KeptTextures<u64>,
     /// Dyed garments and wardrobe pieces, by image and swatch.
-    dyed: KeptTextures<(DyedImage, [u8; 3])>,
+    dyed: KeptTextures<DyeKey>,
 }
 
 /// Textures by what they show, oldest first.
@@ -369,6 +369,9 @@ enum DyedImage {
     /// An entry of the garments index.
     Garment(usize),
 }
+
+/// A dyed texture, by image and swatch.
+type DyeKey = (DyedImage, [u8; 3]);
 
 /// What a body is built from, beside its bundle: equal keys build equal
 /// bodies.
@@ -421,8 +424,10 @@ struct BuiltBody {
     /// The bundle the body came from, kept so a deferred body finishing after
     /// `CloseBundle` can still bind its piece materials.
     bundle: Arc<ParahumanBundle>,
-    /// That bundle's textures, where the build left the dyed ones.
-    textures: Arc<BundleTextures>,
+    /// The dyed textures its slots and soft garments draw with, or why an
+    /// image could not be dyed. The body holds them itself: the bundle's
+    /// cache may have dropped them by the time it is bound.
+    dyed: Arc<[(DyeKey, Result<KeptTexture, String>)]>,
     /// Optional composited raw RGBA8 skin texture for slot 0 (keyed by
     /// `skin_texture_key`, `nearest`).
     skin: Option<(u64, KeptTexture, bool)>,
@@ -466,56 +471,71 @@ fn kept_texture<K: PartialEq>(
     Ok(texture)
 }
 
-/// The dyed texture a material slot draws with, by Asset Studio's
-/// shadow-preserving `dye_tint_rgba`; `None` when it draws undyed.
-fn dyed_texture(
-    bundle: &ParahumanBundle,
-    textures: &BundleTextures,
-    kind: &GlbMaterialKind,
-) -> Option<parahuman_core::Result<KeptTexture>> {
-    let (image, name, png, rgb) = match kind {
-        GlbMaterialKind::WardrobePiece {
-            piece: index,
-            tint_srgb,
-        } => {
-            let piece = &bundle.wardrobe_pieces[*index];
-            let image = piece.material.texture.as_ref()?;
-            if detect_texture_encoding(&image.mime_type).0 != TextureEncoding::PngRgba8 {
-                return None;
-            }
-            (
-                DyedImage::Piece(*index),
-                format!("{}/{}", piece.slot, piece.id),
-                image.bytes.as_slice(),
-                dye(*tint_srgb)?,
-            )
+impl BuiltBody {
+    /// The dyed texture `kind` draws with; `None` when it draws undyed.
+    fn dyed(&self, kind: &GlbMaterialKind) -> Option<Result<KeptTexture, String>> {
+        let key = dye_key(&self.bundle, kind)?;
+        let (_, dyed) = self.dyed.iter().find(|(kept, _)| *kept == key)?;
+        Some(dyed.clone())
+    }
+}
+
+/// The image a material slot dyes, and with what; `None` when it draws undyed.
+fn dye_key(bundle: &ParahumanBundle, kind: &GlbMaterialKind) -> Option<DyeKey> {
+    match kind {
+        GlbMaterialKind::WardrobePiece { piece, tint_srgb } => {
+            let image = bundle.wardrobe_pieces[*piece].material.texture.as_ref()?;
+            let png = detect_texture_encoding(&image.mime_type).0 == TextureEncoding::PngRgba8;
+            Some((DyedImage::Piece(*piece), dye(*tint_srgb).filter(|_| png)?))
         }
         GlbMaterialKind::Garment {
             texture_file,
             tint_srgb,
             ..
         } => {
-            let file = texture_file.as_deref()?;
-            let index = garment_index(bundle, file)?;
-            (
-                DyedImage::Garment(index),
-                file.to_owned(),
-                bundle.garment_texture_bytes(file).unwrap_or_default(),
-                dye(*tint_srgb)?,
-            )
+            let index = garment_index(bundle, texture_file.as_deref()?)?;
+            Some((DyedImage::Garment(index), dye(*tint_srgb)?))
         }
-        _ => return None,
-    };
-    Some(kept_texture(&textures.dyed, (image, rgb), || {
-        let (width, height, mut rgba) = parahuman_core::face_compose::decode_png_rgba(&name, png)?;
+        _ => None,
+    }
+}
+
+/// The texture of `key`, by Asset Studio's shadow-preserving `dye_tint_rgba`.
+/// Dyeing one garment takes tens of milliseconds, so only the build of a body
+/// does it.
+fn dyed_texture(
+    bundle: &ParahumanBundle,
+    textures: &BundleTextures,
+    key: DyeKey,
+) -> parahuman_core::Result<KeptTexture> {
+    kept_texture(&textures.dyed, key, || {
+        let (image, rgb) = key;
+        let (name, png) = match image {
+            DyedImage::Piece(index) => {
+                let piece = &bundle.wardrobe_pieces[index];
+                let image = piece.material.texture.as_ref();
+                (
+                    format!("{}/{}", piece.slot, piece.id),
+                    image.map(|image| image.bytes.as_slice()),
+                )
+            }
+            DyedImage::Garment(index) => {
+                let file = &bundle.garments.textures[index].file;
+                (file.clone(), bundle.garment_texture_bytes(file))
+            }
+        };
+        let (width, height, mut rgba) =
+            parahuman_core::face_compose::decode_png_rgba(&name, png.unwrap_or_default())?;
         parahuman_core::dye_tint_rgba(&mut rgba, rgb);
+        #[cfg(test)]
+        GARMENTS_DYED.set(GARMENTS_DYED.get() + 1);
         Ok(RgbaTexture {
             width,
             height,
             rgba,
             nearest: false,
         })
-    }))
+    })
 }
 
 /// The swatch `tint` dyes with: white leaves an image as it is.
@@ -743,11 +763,16 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
                 .collect(),
         })
         .collect();
-    // Dyeing one garment takes tens of milliseconds. `bind_body` finds these
-    // made, and is the one to report an image that does not decode.
+    let mut dyed = Vec::<(DyeKey, Result<KeptTexture, String>)>::new();
     let worn = built_glb.materials.iter().map(|slot| &slot.kind);
     for kind in worn.chain(soft.iter().map(|garment| &garment.look)) {
-        let _ = dyed_texture(&order.bundle, &order.textures, kind);
+        let Some(key) = dye_key(&order.bundle, kind) else {
+            continue;
+        };
+        if !dyed.iter().any(|(made, _)| *made == key) {
+            let texture = dyed_texture(&order.bundle, &order.textures, key);
+            dyed.push((key, texture.map_err(|error| error.to_string())));
+        }
     }
     let resource = CsharpRenderResource::admit_engine_animated_mesh_direct(
         format!("content/{path}"),
@@ -763,7 +788,7 @@ fn build_body(order: &BodyOrder) -> Result<BuiltBody, CsharpEngineServicesError>
     Ok(BuiltBody {
         resource,
         bundle: Arc::clone(&order.bundle),
-        textures: Arc::clone(&order.textures),
+        dyed: dyed.into(),
         skin,
         iris,
         eyes,
@@ -1233,17 +1258,16 @@ impl RuntimeAppearanceBridge {
                     } else {
                         NativeTextureFilter::Linear
                     };
-                    let dyed = dyed_texture(&body.bundle, &body.textures, kind)
-                        .and_then(|dyed| match dyed {
-                            Ok(dyed) => Some(dyed),
-                            Err(error) => {
-                                self.report_character_warning(format!(
-                                    "wardrobe piece `{}/{}` PNG decode for dye tint failed: {error}",
-                                    piece.slot, piece.id
-                                ));
-                                None
-                            }
-                        });
+                    let dyed = body.dyed(kind).and_then(|dyed| match dyed {
+                        Ok(dyed) => Some(dyed),
+                        Err(error) => {
+                            self.report_character_warning(format!(
+                                "wardrobe piece `{}/{}` PNG decode for dye tint failed: {error}",
+                                piece.slot, piece.id
+                            ));
+                            None
+                        }
+                    });
                     let resource = if let Some(dyed) = dyed {
                         baked_dye_in_texture = true;
                         let rgb = dye_rgb.expect("a dyed texture has its swatch");
@@ -1498,7 +1522,7 @@ impl RuntimeAppearanceBridge {
         } else {
             NativeTextureFilter::Linear
         };
-        let dyed = dyed_texture(&body.bundle, &body.textures, kind).and_then(|dyed| match dyed {
+        let dyed = body.dyed(kind).and_then(|dyed| match dyed {
             Ok(dyed) => Some(dyed),
             Err(error) => {
                 self.report_character_warning(format!(
@@ -3279,8 +3303,8 @@ pub(super) mod tests {
         assert_eq!(raw_rgba8, 3, "skin, dye-tinted beard and iris use RawRgba8");
     }
 
-    #[test]
-    fn garment_dye_tinting_caches_raw_rgba8_textures_per_swatch() {
+    /// [`bridge`] whose first garment texture takes a dye.
+    fn dyeing_bridge() -> RuntimeAppearanceBridge {
         let mut files = content("");
         let index_key = "people/parahuman/garments/index.json".to_owned();
         let mut doc: serde_json::Value =
@@ -3290,10 +3314,47 @@ pub(super) mod tests {
             index_key,
             crate::ContentBytes::from(serde_json::to_vec(&doc).unwrap()),
         );
-
         let mut bridge =
             RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), files);
         bridge.begin_call();
+        bridge
+    }
+
+    /// More bodies than the bundle keeps dyed textures for, all built before
+    /// any is taken in: each binds with the texture its build made.
+    #[test]
+    fn a_deferred_batch_with_more_swatches_than_are_kept_dyes_nothing_as_it_is_taken_in() {
+        let mut bridge = dyeing_bridge();
+        let bundle = open(&mut bridge);
+        let pack = pack(&mut bridge);
+        let plain = CharacterRecipe::from_bytes(&recipe(&mut bridge, bundle)).unwrap();
+        let bodies = KEPT_TEXTURES + 1;
+        for swatch in 0..bodies {
+            let mut recipe = plain.clone();
+            recipe
+                .garment_tints
+                .insert("top".to_owned(), format!("#4f7c{swatch:02x}"));
+            let recipe = serde_json::to_vec(&recipe).unwrap();
+            let created = bridge.create_character_body(NativeCharacterBodyRequest {
+                deferred: true,
+                ..body(bundle, &recipe, pack)
+            });
+            assert!(!created.unwrap().ready);
+        }
+        bridge.characters.pool.as_ref().unwrap().wait_until_idle();
+        let dyed_here = GARMENTS_DYED.get();
+        take_in_built(&mut bridge);
+        assert_eq!(GARMENTS_DYED.get(), dyed_here);
+        assert_eq!(
+            bridge.call.state.character_garment_textures.len(),
+            bodies,
+            "each swatch is a texture of its own"
+        );
+    }
+
+    #[test]
+    fn garment_dye_tinting_caches_raw_rgba8_textures_per_swatch() {
+        let mut bridge = dyeing_bridge();
         let bundle = open(&mut bridge);
         let pack = pack(&mut bridge);
 
