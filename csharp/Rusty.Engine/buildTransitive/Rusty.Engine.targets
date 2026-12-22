@@ -71,6 +71,9 @@
     <_RustyEngineRuntimePack Condition="'$(RustyEngineUseSourceDevelopment)' != 'true'">$(_RustyEngineCache)/pairs/$(RustyEngineSdkPackageVersion)/runtime-pack</_RustyEngineRuntimePack>
     <_RustyEngineCli>$(_RustyEngineRuntimePack)/bin/rusty</_RustyEngineCli>
     <_RustyEngineCli Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_RustyEngineCli).exe</_RustyEngineCli>
+    <!-- A source override that has not built its runtime pack: the `rusty`
+         that runs the build. -->
+    <_RustyEngineCli Condition="'$(RustyEngineInvokingCli)' != '' and !Exists('$(_RustyEngineCli)')">$(RustyEngineInvokingCli)</_RustyEngineCli>
   </PropertyGroup>
 
   <!-- A test project (IsTestProject) or a tool executable (RustyEngineToolHost)
@@ -403,8 +406,10 @@
                       Lines="$(_RustyEngineProductManifest)" />
     <!-- Only the Engine knows its settings' names and values, so the pair's
          own `rusty` reads the manifest's as the product's host will and names
-         the property it cannot. Without the pair's runtime pack there is no
-         `rusty` to ask and none of its hosts to run the product. -->
+         the property it cannot. MSBuild run by itself without the pair's
+         runtime pack has no `rusty` to ask, and says so. -->
+    <Message Condition="!Exists('$(_RustyEngineCli)')" Importance="high"
+             Text="The renderer settings in $(RustyEngineStagedProductDirectory)/product.json are not checked: there is no `rusty` at $(_RustyEngineCli)." />
     <Exec Condition="Exists('$(_RustyEngineCli)')"
           Command="&quot;$(_RustyEngineCli)&quot; check-product &quot;$(RustyEngineStagedProductDirectory)/product.json&quot;"
           ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low"

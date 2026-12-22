@@ -1336,7 +1336,9 @@ holds each property a project sets, as its text; one left out has the
 Engine's default. Staging has the pair's own `rusty check-product` read
 them, so a value the renderer does not know fails `rusty dev`, `rusty build`
 and `dotnet msbuild -t:StageRustyEngineCoreClrProduct` with a message naming
-the property. Plain `dotnet build` stages nothing and checks nothing.
+the property. With `--engine-source` the checkout's own `rusty` reads them,
+or the one that was called while the checkout has no runtime pack. Plain
+`dotnet build` stages nothing and checks nothing.
 
 `RustyEngineProductAntialiasing` sets how the streamed frame or the window
 smooths its edges: `off`, `2x` or `4x` (the default) samples per pixel, or

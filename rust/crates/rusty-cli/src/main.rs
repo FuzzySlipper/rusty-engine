@@ -1613,10 +1613,16 @@ fn source_properties(engine_source: Option<&Path>) -> Result<Vec<String>, String
     let engine_source = engine_source
         .to_str()
         .ok_or("RUSTY_DEV_ENGINE_SOURCE: Engine source path must be UTF-8")?;
-    Ok(vec![
+    let mut properties = vec![
         "-p:RustyEngineUseSourceDevelopment=true".to_owned(),
         format!("-p:RustyEngineSourceDevelopmentPath={engine_source}"),
-    ])
+    ];
+    // Staging checks the manifest with the source's own `rusty`, or with
+    // this one while the source has no runtime pack.
+    if let Some(cli) = env::current_exe().ok().as_deref().and_then(Path::to_str) {
+        properties.push(format!("-p:RustyEngineInvokingCli={cli}"));
+    }
+    Ok(properties)
 }
 
 fn stage_properties(options: &DevOptions) -> Result<Vec<String>, String> {
@@ -1971,6 +1977,8 @@ mod tests {
         assert!(
             properties.contains(&"-p:RustyEngineSourceDevelopmentPath=/engine-source".to_owned())
         );
+        let this = env::current_exe().expect("this executable");
+        assert!(properties.contains(&format!("-p:RustyEngineInvokingCli={}", this.display())));
     }
 
     #[test]
