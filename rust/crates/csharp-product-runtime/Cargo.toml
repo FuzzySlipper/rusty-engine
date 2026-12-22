@@ -20,6 +20,7 @@ csharp-engine-abi.workspace = true
 csharp-engine-services.workspace = true
 csharp-product-core.workspace = true
 product-host.workspace = true
+product-host-contracts.workspace = true
 render-audio.workspace = true
 render-stream.workspace = true
 # The runtime's renderer (SceneDriver), and RenderOutput image capture and

@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use product_host::ProductHostLog;
+use product_host_contracts::ProductHostLog;
 
 use crate::{
     browser_url, headless_browser, install_termination_signal_hook,
@@ -855,7 +855,8 @@ mod tests {
             let termination = Arc::clone(&termination);
             thread::spawn(move || {
                 let diagnostics =
-                    ProductHostLog::new(product_host::ProductHostLogConfig::default()).unwrap();
+                    ProductHostLog::new(product_host_contracts::ProductHostLogConfig::default())
+                        .unwrap();
                 let _ = done.send(supervise(
                     launch,
                     &listener,

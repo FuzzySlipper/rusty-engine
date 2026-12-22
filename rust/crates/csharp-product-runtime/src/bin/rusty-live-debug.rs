@@ -418,7 +418,7 @@ struct DiagnosticsUpdateAttributionWire {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(dead_code)]
 struct DiagnosticsUpdateAttributionSampleWire {
-    runtime: Option<product_host::ProductHostRuntimeBinding>,
+    runtime: Option<product_host_contracts::ProductHostRuntimeBinding>,
     simulation_step: String,
     admitted_step_count: String,
     post_callback_duration_us: String,

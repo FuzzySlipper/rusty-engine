@@ -36,15 +36,15 @@ use csharp_engine_services::{
     AnimationRealizationFact, EngineServiceSet, GhostPlateRealizationFact, HeldRendererResources,
     VideoRealizationFact,
 };
-use product_host::{
+use product_host::ProductHostFrameStream;
+use product_host_contracts::{
     ProductHostAmbientOcclusionPath, ProductHostAmbientOcclusionStatistics,
     ProductHostComputeLimits, ProductHostDecalStatistics, ProductHostDistanceFieldStatistics,
-    ProductHostDrawingMode, ProductHostDrawnFrame, ProductHostFrameStream,
-    ProductHostGpuCullingStatistics, ProductHostGpuPass, ProductHostGpuStatistics,
-    ProductHostImpostorStatistics, ProductHostIndirectLightStatistics,
-    ProductHostLightClusterStatistics, ProductHostOcclusionStatistics,
-    ProductHostPartsRigGridStatistics, ProductHostPresentedFrame, ProductHostRendererInspection,
-    ProductHostRendererSettings, ProductHostRendererStatistics,
+    ProductHostDrawingMode, ProductHostDrawnFrame, ProductHostGpuCullingStatistics,
+    ProductHostGpuPass, ProductHostGpuStatistics, ProductHostImpostorStatistics,
+    ProductHostIndirectLightStatistics, ProductHostLightClusterStatistics,
+    ProductHostOcclusionStatistics, ProductHostPartsRigGridStatistics, ProductHostPresentedFrame,
+    ProductHostRendererInspection, ProductHostRendererSettings, ProductHostRendererStatistics,
     ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
     ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
     ProductHostStreamStatistics, ProductHostTimedStep, ProductHostUiRepaints,

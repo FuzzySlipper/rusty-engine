@@ -13,7 +13,7 @@
  * focus reports again, so it owns the presentation as it owns the frame
  * size (`frame-view.ts`).
  *
- * Wire format: `rust/crates/product-host/src/presentation.rs`.
+ * Wire format: `rust/crates/product-host-contracts/src/presentation.rs`.
  */
 import {
   PRESENTATION_PATH,

@@ -22,8 +22,8 @@ use csharp_engine_services::{
     CsharpEngineServicesError, EngineServiceSet,
 };
 pub use product_container::ProductSource;
-use product_host::RuntimePublication;
-use product_host::{
+use product_host_contracts::RuntimePublication;
+use product_host_contracts::{
     runtime_fault_disposition, CanonicalU64, ProductHostControlOperation, ProductHostDebugResult,
     ProductHostFaultDisposition, ProductHostInputBatch, ProductHostInputResult,
     ProductHostLifecycleOperation, ProductHostLog, ProductHostLogDisposition, ProductHostLogEvent,
@@ -598,7 +598,7 @@ pub struct CsharpProductRuntime<O: RuntimeOutputs = ()> {
     outputs: O,
     /// How the page presents the product: its surface, UI scale and
     /// anchored rects. The renderer follows the anchors as they arrive.
-    presentation: Arc<product_host::ProductHostPresentation>,
+    presentation: Arc<product_host_contracts::ProductHostPresentation>,
     /// A harness holding input (`control/claim`), until it releases or its
     /// lease passes without input.
     input_claim: Option<InputClaim>,
@@ -660,7 +660,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         config: CsharpProductRuntimeConfig,
         start_outputs: impl FnOnce(
             Option<&Path>,
-            &Arc<product_host::ProductHostPresentation>,
+            &Arc<product_host_contracts::ProductHostPresentation>,
         ) -> Result<O, CsharpProductRuntimeError>,
         load_api: impl FnOnce() -> Result<LoadedProductApi, CsharpProductRuntimeError>,
     ) -> Result<Self, CsharpProductRuntimeError> {
@@ -672,7 +672,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         )
         .map_err(input_error)?;
         let persistence_root = prepare_persistence_root(config.persistence_root.as_deref())?;
-        let presentation = product_host::ProductHostPresentation::new();
+        let presentation = product_host_contracts::ProductHostPresentation::new();
         let mut outputs = start_outputs(persistence_root.as_deref(), &presentation)?;
         let lifecycle = RuntimeLifecycle::new(config.runtime_instance_id, config.lifecycle);
         let initial_binding = input_binding(&lifecycle);
@@ -2328,13 +2328,13 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     }
 
     /// The images and fonts the product granted its UI, which the host serves to the page.
-    pub fn ui_files(&self) -> product_host::ProductHostUiFiles {
+    pub fn ui_files(&self) -> product_host_contracts::ProductHostUiFiles {
         let files = self.services.ui_files();
         Arc::new(move |id| files.get(id).map(|file| (file.content_type, file.bytes)))
     }
 
     /// Where the page reports how it presents the product.
-    pub fn presentation(&self) -> Arc<product_host::ProductHostPresentation> {
+    pub fn presentation(&self) -> Arc<product_host_contracts::ProductHostPresentation> {
         Arc::clone(&self.presentation)
     }
 
@@ -3089,7 +3089,7 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
     fn describe_debug(
         &mut self,
     ) -> Result<
-        ProductHostRuntimeReceipt<product_host::ProductHostDebugCatalog>,
+        ProductHostRuntimeReceipt<product_host_contracts::ProductHostDebugCatalog>,
         ProductHostRuntimeError,
     > {
         let result = call_describe_debug(
@@ -3098,14 +3098,15 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
             self.handle,
         )
         .map_err(|error| self.runtime_error(error))?;
-        let catalog =
-            product_host::ProductHostDebugCatalog::decode_json(result.message().as_bytes())
-                .map_err(|error| {
-                    self.runtime_error(CsharpProductRuntimeError::new(
-                        error.code(),
-                        error.detail().to_owned(),
-                    ))
-                })?;
+        let catalog = product_host_contracts::ProductHostDebugCatalog::decode_json(
+            result.message().as_bytes(),
+        )
+        .map_err(|error| {
+            self.runtime_error(CsharpProductRuntimeError::new(
+                error.code(),
+                error.detail().to_owned(),
+            ))
+        })?;
         let catalog = catalog
             .with_renderer_diagnostics()
             .with_content_source()
@@ -8684,15 +8685,15 @@ mod tests {
         let old_binding = runtime.binding();
         runtime
             .control(
-                product_host::ProductHostControlOperation::Replace,
+                product_host_contracts::ProductHostControlOperation::Replace,
                 old_binding,
             )
             .unwrap();
         let binding = runtime.binding();
-        let owner = product_host::ProductHostOperationOwner::new(runtime);
+        let owner = product_host_contracts::ProductHostOperationOwner::new(runtime);
         let queued = std::cell::Cell::new(2);
         let stale_control = owner.control_with_input_fence(
-            product_host::ProductHostControlOperation::Replace,
+            product_host_contracts::ProductHostControlOperation::Replace,
             old_binding,
             || queued.set(0),
         );
@@ -8707,7 +8708,7 @@ mod tests {
         assert_eq!(queued.get(), 2);
         owner
             .control_with_input_fence(
-                product_host::ProductHostControlOperation::Replace,
+                product_host_contracts::ProductHostControlOperation::Replace,
                 binding,
                 || queued.set(0),
             )

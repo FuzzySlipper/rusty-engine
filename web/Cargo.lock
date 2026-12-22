@@ -875,7 +875,7 @@ dependencies = [
  "csharp-engine-abi",
  "csharp-engine-services",
  "product-container",
- "product-host",
+ "product-host-contracts",
  "render-host-contracts",
  "render-model",
  "render-presentation",
@@ -3829,7 +3829,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "product-host"
+name = "product-host-contracts"
 version = "0.1.0"
 dependencies = [
  "render-host-contracts",
@@ -3842,7 +3842,6 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4409,7 +4408,7 @@ dependencies = [
  "csharp-engine-services",
  "csharp-product-core",
  "product-container",
- "product-host",
+ "product-host-contracts",
  "render-audio",
  "render-host-contracts",
  "render-model",

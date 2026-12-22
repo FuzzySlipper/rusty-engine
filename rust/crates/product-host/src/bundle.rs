@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ProductHostError, ProductHostRenderOutput};
+use product_host_contracts::{ProductHostError, ProductHostRenderOutput};
 
 /// The generated Product Bundle entry point served at the local origin root.
 pub const PRODUCT_HOST_INDEX_PATH: &str = "index.html";

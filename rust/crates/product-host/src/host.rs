@@ -15,23 +15,25 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::{
+    ProductHostBundle, MAX_CONNECTIONS, MAX_REQUEST_BODY_BYTES, MAX_REQUEST_HEADER_BYTES,
+    MAX_SSE_SUBSCRIBERS, MAX_SUBSCRIBER_QUEUE_EVENTS,
+};
+use product_host_contracts::{
     CanonicalU64, ProductHostBrowserConnectionState, ProductHostBrowserDiagnosticsReport,
-    ProductHostBrowserDiagnosticsResult, ProductHostBrowserHostState, ProductHostBundle,
-    ProductHostControlOperation, ProductHostError, ProductHostInputBatch, ProductHostInputResult,
-    ProductHostLifecycleOperation, ProductHostLog, ProductHostLogDisposition, ProductHostLogEvent,
-    ProductHostLogSeverity, ProductHostObservation, ProductHostOperationKind,
-    ProductHostOperationResult, ProductHostQueuedInput, ProductHostRuntime,
-    ProductHostRuntimeError, ProductHostRuntimeOutput, ProductHostRuntimeReceipt,
-    ProductHostTelemetrySnapshot, ProductHostUpdateAttribution,
-    ProductHostUpdateAttributionSnapshot, MAX_CONNECTIONS, MAX_REQUEST_BODY_BYTES,
-    MAX_REQUEST_HEADER_BYTES, MAX_SSE_SUBSCRIBERS, MAX_SUBSCRIBER_QUEUE_EVENTS,
+    ProductHostBrowserDiagnosticsResult, ProductHostBrowserHostState, ProductHostControlOperation,
+    ProductHostError, ProductHostInputBatch, ProductHostInputResult, ProductHostLifecycleOperation,
+    ProductHostLog, ProductHostLogDisposition, ProductHostLogEvent, ProductHostLogSeverity,
+    ProductHostObservation, ProductHostOperationKind, ProductHostOperationResult,
+    ProductHostQueuedInput, ProductHostRuntime, ProductHostRuntimeError, ProductHostRuntimeOutput,
+    ProductHostRuntimeReceipt, ProductHostTelemetrySnapshot, ProductHostUiFiles,
+    ProductHostUpdateAttribution, ProductHostUpdateAttributionSnapshot,
 };
 
 use crate::audio::ProductHostAudioStream;
 use crate::frames::ProductHostFrameStream;
-use crate::presentation::{ProductHostPresentation, ProductHostPresentationReport};
-use crate::session::ProductHostOperationOwner;
 use crate::video_options::{ProductHostVideoOptions, ProductHostVideoOptionsRequest};
+use product_host_contracts::ProductHostOperationOwner;
+use product_host_contracts::{ProductHostPresentation, ProductHostPresentationReport};
 
 const SOCKET_TIMEOUT: Duration = Duration::from_millis(750);
 const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -68,10 +70,10 @@ pub struct ProductHostConfig {
     window_page: Option<Arc<dyn crate::ProductHostWindowPage>>,
 }
 
-/// The content type and bytes of the image or font the runtime granted its
-/// product UI under an ID, if any.
-pub type ProductHostUiFiles = Arc<dyn Fn(u64) -> Option<(&'static str, Arc<[u8]>)> + Send + Sync>;
-
+/// The runtime routes' prefix, which product-browser-host reads.
+pub const PRODUCT_HOST_RUNTIME_BASE_PATH: &str = "/__rusty/product/runtime/";
+/// Where the page reports how it presents the product.
+pub const PRODUCT_HOST_PRESENTATION_PATH: &str = "/__rusty/product/runtime/presentation";
 const UI_IMAGES_PATH: &str = "/__rusty/product/runtime/ui-images/";
 const UI_FONTS_PATH: &str = "/__rusty/product/runtime/ui-fonts/";
 
@@ -483,7 +485,7 @@ struct HostState<R> {
     subscribers: AtomicUsize,
     /// The last readout put on the output stream. Readouts are published
     /// only when they change what a browser shows, not every tick.
-    published_readout: Mutex<Option<crate::ProductHostRuntimeReadout>>,
+    published_readout: Mutex<Option<product_host_contracts::ProductHostRuntimeReadout>>,
     frames: Option<Arc<ProductHostFrameStream>>,
     audio: Option<Arc<ProductHostAudioStream>>,
     audio_listeners: AtomicUsize,
@@ -506,7 +508,7 @@ impl<R> HostState<R> {
 /// Routes a person or an agent drives. A page's own cadence (presentation,
 /// diagnostics, frames) is not activity.
 fn is_activity_route(path: &str) -> bool {
-    path.strip_prefix(crate::PRODUCT_HOST_RUNTIME_BASE_PATH)
+    path.strip_prefix(PRODUCT_HOST_RUNTIME_BASE_PATH)
         .is_some_and(|route| {
             matches!(route, "input" | "debug/execute")
                 || route.starts_with("lifecycle/")
@@ -925,7 +927,7 @@ fn scheduler_loop<R: ProductHostRuntime>(state: Arc<HostState<R>>, wake: Arc<Sch
         if state.shutdown.load(Ordering::Acquire) {
             break;
         }
-        let observation = crate::observe_and_publish(
+        let observation = product_host_contracts::observe_and_publish(
             &state.runtime,
             || (Instant::now() >= next_tick).then(|| observed_time(clock)),
             || state.input_mailbox.drain(),
@@ -1033,16 +1035,22 @@ fn warn_of_runtime_errors<R: ProductHostRuntime>(
 }
 
 fn disposition_for_runtime_error(error: &ProductHostRuntimeError) -> ProductHostLogDisposition {
-    match crate::runtime_fault_disposition(error) {
-        crate::ProductHostFaultDisposition::Accepted => ProductHostLogDisposition::Accepted,
-        crate::ProductHostFaultDisposition::RejectedRecoverable => {
+    match product_host_contracts::runtime_fault_disposition(error) {
+        product_host_contracts::ProductHostFaultDisposition::Accepted => {
+            ProductHostLogDisposition::Accepted
+        }
+        product_host_contracts::ProductHostFaultDisposition::RejectedRecoverable => {
             ProductHostLogDisposition::RejectedRecoverable
         }
-        crate::ProductHostFaultDisposition::Degraded => ProductHostLogDisposition::Degraded,
-        crate::ProductHostFaultDisposition::ResyncRequired => {
+        product_host_contracts::ProductHostFaultDisposition::Degraded => {
+            ProductHostLogDisposition::Degraded
+        }
+        product_host_contracts::ProductHostFaultDisposition::ResyncRequired => {
             ProductHostLogDisposition::ResyncRequired
         }
-        crate::ProductHostFaultDisposition::Terminal => ProductHostLogDisposition::Terminal,
+        product_host_contracts::ProductHostFaultDisposition::Terminal => {
+            ProductHostLogDisposition::Terminal
+        }
     }
 }
 
@@ -1067,14 +1075,14 @@ fn finish_observation_telemetry<R: ProductHostRuntime>(state: &HostState<R>) {
 
 fn publish_scheduled_input_receipt<R: ProductHostRuntime>(
     state: &HostState<R>,
-    receipt: crate::ProductHostRuntimeReceipt<ProductHostInputResult>,
+    receipt: product_host_contracts::ProductHostRuntimeReceipt<ProductHostInputResult>,
 ) {
     // Input is admitted by the Rust-host scheduler rather than by the HTTP
     // request thread. Carry the complete typed result through the same
     // ordered SSE output family so accepted/consumed cursors and recoverable
     // stale drops remain observable without delaying POST acknowledgement.
     let (result, published) = receipt.into_parts();
-    let outputs = crate::input_page_outputs(result, published);
+    let outputs = product_host_contracts::input_page_outputs(result, published);
     if let Err(error) = push_host_outputs(state, outputs) {
         publish_host_diagnostic(
             &state.diagnostics,
@@ -1090,19 +1098,19 @@ fn publish_scheduled_input_receipt<R: ProductHostRuntime>(
 /// What every attached page is shown of an operation or a debug command.
 fn page_outputs<R: ProductHostRuntime>(
     state: &HostState<R>,
-    readout: Option<&crate::ProductHostRuntimeReadout>,
-    published: Vec<crate::RuntimePublication>,
+    readout: Option<&product_host_contracts::ProductHostRuntimeReadout>,
+    published: Vec<product_host_contracts::RuntimePublication>,
 ) -> Vec<ProductHostRuntimeOutput> {
     let mut shown = state
         .published_readout
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    crate::operation_page_outputs(readout, published, &mut shown)
+    product_host_contracts::operation_page_outputs(readout, published, &mut shown)
 }
 
 fn publish_scheduled_receipt<R: ProductHostRuntime>(
     state: &HostState<R>,
-    receipt: crate::ProductHostRuntimeReceipt<ProductHostOperationResult>,
+    receipt: product_host_contracts::ProductHostRuntimeReceipt<ProductHostOperationResult>,
 ) {
     let progress_ns = state.diagnostics.now_monotonic_nanoseconds();
     if let Some(progress_ns) = progress_ns {
@@ -1496,9 +1504,7 @@ fn dispatch_request<R: ProductHostRuntime>(
         "/__rusty/product/runtime/browser-diagnostics" => {
             invoke_browser_diagnostics(state, &request.body)
         }
-        crate::presentation::PRODUCT_HOST_PRESENTATION_PATH => {
-            invoke_presentation(state, &request.body)
-        }
+        PRODUCT_HOST_PRESENTATION_PATH => invoke_presentation(state, &request.body),
         crate::video_options::PRODUCT_HOST_VIDEO_OPTIONS_PATH => {
             match serde_json::from_slice::<serde_json::Value>(&request.body) {
                 Ok(change) => {
@@ -1551,7 +1557,7 @@ fn invoke_debug_catalog<R: ProductHostRuntime>(state: &HostState<R>) -> HttpResp
             },
             || finish_telemetry(state, ProductHostOperationKind::ExecuteDebug),
         )
-        .map_err(|_| crate::session::runtime_poisoned())
+        .map_err(|_| product_host_contracts::runtime_poisoned())
         .and_then(|response| response)
     {
         Ok(response) => response,
@@ -1577,7 +1583,7 @@ fn invoke_debug_execute<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8]
         .with_locked_timed(
             || begin_telemetry(state, ProductHostOperationKind::ExecuteDebug),
             |runtime| {
-                let (errors, result) = crate::scheduler::execute_debug_after_input(
+                let (errors, result) = product_host_contracts::execute_debug_after_input(
                     runtime,
                     state.input_mailbox.drain(),
                     command,
@@ -1613,7 +1619,7 @@ fn invoke_debug_execute<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8]
             },
             || finish_telemetry(state, ProductHostOperationKind::ExecuteDebug),
         )
-        .map_err(|_| crate::session::runtime_poisoned())
+        .map_err(|_| product_host_contracts::runtime_poisoned())
         .and_then(|response| response)
     {
         Ok(response) => response,
@@ -2014,10 +2020,14 @@ fn browser_connection_state(state: ProductHostBrowserConnectionState) -> &'stati
     }
 }
 
-fn browser_page_diagnostic_kind(kind: crate::ProductHostBrowserPageDiagnosticKind) -> &'static str {
+fn browser_page_diagnostic_kind(
+    kind: product_host_contracts::ProductHostBrowserPageDiagnosticKind,
+) -> &'static str {
     match kind {
-        crate::ProductHostBrowserPageDiagnosticKind::Error => "error",
-        crate::ProductHostBrowserPageDiagnosticKind::UnhandledRejection => "unhandled-rejection",
+        product_host_contracts::ProductHostBrowserPageDiagnosticKind::Error => "error",
+        product_host_contracts::ProductHostBrowserPageDiagnosticKind::UnhandledRejection => {
+            "unhandled-rejection"
+        }
     }
 }
 
@@ -2066,18 +2076,18 @@ fn record_update_attribution<R: ProductHostRuntime>(
 /// published to every attached page: a lifecycle change made by one client
 /// must reach the others.
 trait RouteResultReadout {
-    fn route_readout(&self) -> Option<&crate::ProductHostRuntimeReadout> {
+    fn route_readout(&self) -> Option<&product_host_contracts::ProductHostRuntimeReadout> {
         None
     }
 }
 
 impl RouteResultReadout for ProductHostOperationResult {
-    fn route_readout(&self) -> Option<&crate::ProductHostRuntimeReadout> {
+    fn route_readout(&self) -> Option<&product_host_contracts::ProductHostRuntimeReadout> {
         self.readout()
     }
 }
 
-impl RouteResultReadout for crate::ProductHostInputResult {}
+impl RouteResultReadout for product_host_contracts::ProductHostInputResult {}
 
 fn call_runtime<R, T, F, E>(
     state: &HostState<R>,
@@ -2088,7 +2098,12 @@ fn call_runtime<R, T, F, E>(
 where
     R: ProductHostRuntime,
     T: Serialize + RouteResultReadout,
-    F: FnOnce(&mut R) -> Result<crate::ProductHostRuntimeReceipt<T>, ProductHostRuntimeError>,
+    F: FnOnce(
+        &mut R,
+    ) -> Result<
+        product_host_contracts::ProductHostRuntimeReceipt<T>,
+        ProductHostRuntimeError,
+    >,
     E: FnOnce(ProductHostRuntimeError) -> T,
 {
     let response = state
@@ -2107,8 +2122,8 @@ where
                     error.diagnostic()
                 };
                 let _ = state.diagnostics.publish(
-                    crate::ProductHostLogEvent::new(
-                        crate::ProductHostLogSeverity::Error,
+                    product_host_contracts::ProductHostLogEvent::new(
+                        product_host_contracts::ProductHostLogSeverity::Error,
                         disposition_for_runtime_error(&error),
                         "runtime",
                         error.code(),
@@ -2148,7 +2163,7 @@ where
         },
         || finish_telemetry(state, operation),
     )
-    .map_err(|_| crate::session::runtime_poisoned())
+    .map_err(|_| product_host_contracts::runtime_poisoned())
     .and_then(|response| response);
     match response {
         Ok((response, attribution)) => {
@@ -2332,7 +2347,11 @@ fn handle_sse<R: ProductHostRuntime>(
                 let (result, published) = receipt.into_parts();
                 // This page alone is sent the baseline, and has been sent no
                 // readout before.
-                let outputs = crate::operation_page_outputs(result.readout(), published, &mut None);
+                let outputs = product_host_contracts::operation_page_outputs(
+                    result.readout(),
+                    published,
+                    &mut None,
+                );
                 let (baseline, binding) = match encode_output_batches(None, outputs) {
                     Ok(encoded) => encoded,
                     Err(error) => {
@@ -2360,7 +2379,7 @@ fn handle_sse<R: ProductHostRuntime>(
             },
             || finish_telemetry(&state, ProductHostOperationKind::Connect),
         )
-        .map_err(|_| crate::session::runtime_poisoned())
+        .map_err(|_| product_host_contracts::runtime_poisoned())
         .and_then(|response| response);
     let (baseline, result, output_through, queue) = match connection {
         Ok(Ok(connection)) => {
@@ -2452,7 +2471,7 @@ struct OutputBus {
     /// Sequence of the last published event, sent as its SSE id so a caller
     /// can wait until an operation's outputs have been observed.
     next_id: u64,
-    active_binding: Option<crate::ProductHostRuntimeBinding>,
+    active_binding: Option<product_host_contracts::ProductHostRuntimeBinding>,
     subscribers: Vec<Weak<SubscriberQueue>>,
 }
 
@@ -2593,13 +2612,19 @@ fn push_host_outputs<R: ProductHostRuntime>(
 /// connection starts from its own complete baseline. Returns the batches and
 /// the binding that is active afterwards.
 fn encode_output_batches(
-    mut active_binding: Option<crate::ProductHostRuntimeBinding>,
+    mut active_binding: Option<product_host_contracts::ProductHostRuntimeBinding>,
     outputs: Vec<ProductHostRuntimeOutput>,
-) -> Result<(Vec<String>, Option<crate::ProductHostRuntimeBinding>), ProductHostError> {
+) -> Result<
+    (
+        Vec<String>,
+        Option<product_host_contracts::ProductHostRuntimeBinding>,
+    ),
+    ProductHostError,
+> {
     let mut batches = Vec::new();
     let mut incremental = Vec::new();
     let mut baseline: Option<(
-        crate::ProductHostRuntimeBinding,
+        product_host_contracts::ProductHostRuntimeBinding,
         Vec<ProductHostRuntimeOutput>,
     )> = None;
     for output in outputs {
@@ -2726,6 +2751,18 @@ mod tests {
     /// Answered only with `--live-debug`.
     const LIVE_DEBUG_ROUTES: &[&str] = &["debug/catalog", "debug/execute", "diagnostics/read"];
 
+    /// A UI projection carrying `value`, to vary byte volume and ordering.
+    fn ui_value(value: serde_json::Value) -> ProductHostRuntimeOutput {
+        let binding = runtime_ui::RuntimeUiRuntimeBinding::new(
+            runtime_lifecycle::RuntimeInstanceId::new(1),
+            runtime_lifecycle::RuntimeGeneration::new(1),
+            runtime_lifecycle::RuntimeControlRevision::new(1),
+        );
+        ProductHostRuntimeOutput::ui_projection(&runtime_ui::RuntimeUiProjectionEnvelope::new(
+            binding, 1, "test", "test", value,
+        ))
+    }
+
     #[test]
     fn every_runtime_route_is_listed_as_shipped_or_live_debug() {
         let mut found = std::collections::BTreeSet::new();
@@ -2733,12 +2770,11 @@ mod tests {
             include_str!("host.rs"),
             include_str!("frames.rs"),
             include_str!("audio.rs"),
-            include_str!("presentation.rs"),
         ] {
             let tests = source.find("#[cfg(test)]\nmod tests {");
             let code = &source[..tests.unwrap_or(source.len())];
             for literal in code.split('"').skip(1).step_by(2) {
-                if let Some(route) = literal.strip_prefix(crate::PRODUCT_HOST_RUNTIME_BASE_PATH) {
+                if let Some(route) = literal.strip_prefix(PRODUCT_HOST_RUNTIME_BASE_PATH) {
                     if !route.is_empty() {
                         found.insert(route.to_owned());
                     }
@@ -2857,13 +2893,18 @@ mod tests {
 
     struct BlockingRealtimeRuntime;
 
-    fn blocking_runtime_error() -> crate::ProductHostRuntimeError {
-        crate::ProductHostRuntimeError::new("TEST_RUNTIME", "test runtime operation")
+    fn blocking_runtime_error() -> product_host_contracts::ProductHostRuntimeError {
+        product_host_contracts::ProductHostRuntimeError::new(
+            "TEST_RUNTIME",
+            "test runtime operation",
+        )
     }
 
-    impl crate::ProductHostRuntime for BlockingRealtimeRuntime {
-        fn realtime_schedule_state(&self) -> crate::ProductHostRuntimeScheduleState {
-            crate::ProductHostRuntimeScheduleState::Running
+    impl product_host_contracts::ProductHostRuntime for BlockingRealtimeRuntime {
+        fn realtime_schedule_state(
+            &self,
+        ) -> product_host_contracts::ProductHostRuntimeScheduleState {
+            product_host_contracts::ProductHostRuntimeScheduleState::Running
         }
 
         fn realtime_schedule_interval(&self) -> Duration {
@@ -2872,20 +2913,24 @@ mod tests {
 
         fn lifecycle(
             &mut self,
-            _operation: crate::ProductHostLifecycleOperation,
+            _operation: product_host_contracts::ProductHostLifecycleOperation,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostOperationResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostOperationResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             Err(blocking_runtime_error())
         }
 
         fn input(
             &mut self,
-            _batch: crate::ProductHostInputBatch,
+            _batch: product_host_contracts::ProductHostInputBatch,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostInputResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostInputResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             Err(blocking_runtime_error())
         }
@@ -2894,15 +2939,17 @@ mod tests {
             &mut self,
             _observed_time_ns: CanonicalU64,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostOperationResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostOperationResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             Err(blocking_runtime_error())
         }
     }
 
-    fn binding() -> crate::ProductHostRuntimeBinding {
-        crate::ProductHostRuntimeBinding {
+    fn binding() -> product_host_contracts::ProductHostRuntimeBinding {
+        product_host_contracts::ProductHostRuntimeBinding {
             instance_id: CanonicalU64::new(7),
             generation: CanonicalU64::new(1),
             control_revision: CanonicalU64::new(2),
@@ -3018,7 +3065,7 @@ mod tests {
     #[test]
     fn in_place_rebind_group_publishes_as_one_batch() {
         let (bus, queue) = subscribed_bus();
-        let paused = crate::ProductHostRuntimeBinding {
+        let paused = product_host_contracts::ProductHostRuntimeBinding {
             control_revision: CanonicalU64::new(3),
             ..binding()
         };
@@ -3028,7 +3075,7 @@ mod tests {
             &bus,
             vec![
                 ProductHostRuntimeOutput::binding(paused, CanonicalU64::new(5)),
-                ProductHostRuntimeOutput::test_value(serde_json::json!({})),
+                ui_value(serde_json::json!({})),
                 ProductHostRuntimeOutput::complete_baseline(paused),
             ],
         )
@@ -3049,11 +3096,13 @@ mod tests {
         let output_through = push_outputs(
             &bus,
             vec![
-                ProductHostRuntimeOutput::runtime_readout(crate::ProductHostRuntimeReadout::new(
-                    binding(),
-                    crate::ProductHostRuntimeState::Running,
-                )),
-                ProductHostRuntimeOutput::test_value(serde_json::json!({})),
+                ProductHostRuntimeOutput::runtime_readout(
+                    product_host_contracts::ProductHostRuntimeReadout::new(
+                        binding(),
+                        product_host_contracts::ProductHostRuntimeState::Running,
+                    ),
+                ),
+                ui_value(serde_json::json!({})),
             ],
         )
         .expect("receipt batch publishes");
@@ -3093,22 +3142,10 @@ mod tests {
     #[test]
     fn subscribers_share_one_encoding_and_see_only_later_publications() {
         let (bus, early) = subscribed_bus();
-        push_outputs(
-            &bus,
-            vec![ProductHostRuntimeOutput::test_value(
-                serde_json::json!({"n": 1}),
-            )],
-        )
-        .unwrap();
+        push_outputs(&bus, vec![ui_value(serde_json::json!({"n": 1}))]).unwrap();
         let late = Arc::new(SubscriberQueue::default());
         bus.lock().unwrap().subscribers.push(Arc::downgrade(&late));
-        push_outputs(
-            &bus,
-            vec![ProductHostRuntimeOutput::test_value(
-                serde_json::json!({"n": 2}),
-            )],
-        )
-        .unwrap();
+        push_outputs(&bus, vec![ui_value(serde_json::json!({"n": 2}))]).unwrap();
         let early = early.take().unwrap();
         let late = late.take().unwrap();
         assert_eq!(early.len(), 2);
@@ -3139,9 +3176,7 @@ mod tests {
         let payload = "x".repeat(4 * 1024 * 1024);
         push_outputs(
             &bus,
-            vec![ProductHostRuntimeOutput::test_value(
-                serde_json::json!({ "payload": payload }),
-            )],
+            vec![ui_value(serde_json::json!({ "payload": payload }))],
         )
         .unwrap();
         let events = queue.take().unwrap();
@@ -3155,27 +3190,24 @@ mod tests {
     #[test]
     fn a_rejected_publication_sends_nothing_and_fences_the_binding() {
         let (bus, queue) = subscribed_bus();
-        let replacement = crate::ProductHostRuntimeBinding {
+        let replacement = product_host_contracts::ProductHostRuntimeBinding {
             generation: CanonicalU64::new(binding().generation.get() + 1),
             ..binding()
         };
         let error = push_outputs(
             &bus,
             vec![
-                ProductHostRuntimeOutput::test_value(serde_json::json!({})),
+                ui_value(serde_json::json!({})),
                 ProductHostRuntimeOutput::binding(replacement, CanonicalU64::new(0)),
-                ProductHostRuntimeOutput::test_value(serde_json::json!({})),
+                ui_value(serde_json::json!({})),
             ],
         )
         .expect_err("a baseline must complete within its publication");
         assert_eq!(error.code(), "PRODUCT_HOST_OUTPUT_BASELINE");
         assert!(queue.take().unwrap().is_empty());
         assert_eq!(bus.lock().unwrap().active_binding, None);
-        push_outputs(
-            &bus,
-            vec![ProductHostRuntimeOutput::test_value(serde_json::json!({}))],
-        )
-        .expect("incrementals after a fence are dropped, not rejected");
+        push_outputs(&bus, vec![ui_value(serde_json::json!({}))])
+            .expect("incrementals after a fence are dropped, not rejected");
         assert!(queue.take().unwrap().is_empty());
         assert_eq!(bus.lock().unwrap().active_binding, None);
     }
@@ -3261,9 +3293,9 @@ mod tests {
             Some(CanonicalU64::new(4)),
             Some(CanonicalU64::new(4)),
             CanonicalU64::new(5),
-            crate::ProductHostRuntimeReadout::new(
+            product_host_contracts::ProductHostRuntimeReadout::new(
                 binding(),
-                crate::ProductHostRuntimeState::Running,
+                product_host_contracts::ProductHostRuntimeState::Running,
             ),
         );
         let accepted_wire =
@@ -3281,9 +3313,9 @@ mod tests {
             Some(CanonicalU64::new(6)),
             Some(CanonicalU64::new(7)),
             CanonicalU64::new(8),
-            crate::ProductHostRuntimeReadout::new(
+            product_host_contracts::ProductHostRuntimeReadout::new(
                 binding(),
-                crate::ProductHostRuntimeState::Running,
+                product_host_contracts::ProductHostRuntimeState::Running,
             ),
         );
         let stale_wire =
@@ -3305,11 +3337,13 @@ mod tests {
     /// the order of its calls.
     struct HeldRealtimeRuntime(
         Arc<Mutex<Vec<String>>>,
-        crate::ProductHostRuntimeScheduleState,
+        product_host_contracts::ProductHostRuntimeScheduleState,
     );
 
-    impl crate::ProductHostRuntime for HeldRealtimeRuntime {
-        fn realtime_schedule_state(&self) -> crate::ProductHostRuntimeScheduleState {
+    impl product_host_contracts::ProductHostRuntime for HeldRealtimeRuntime {
+        fn realtime_schedule_state(
+            &self,
+        ) -> product_host_contracts::ProductHostRuntimeScheduleState {
             self.1
         }
 
@@ -3319,17 +3353,19 @@ mod tests {
 
         fn lifecycle(
             &mut self,
-            _operation: crate::ProductHostLifecycleOperation,
+            _operation: product_host_contracts::ProductHostLifecycleOperation,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostOperationResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostOperationResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
-            let paused = crate::ProductHostRuntimeReadout::new(
+            let paused = product_host_contracts::ProductHostRuntimeReadout::new(
                 binding(),
-                crate::ProductHostRuntimeState::Paused,
+                product_host_contracts::ProductHostRuntimeState::Paused,
             );
-            Ok(crate::ProductHostRuntimeReceipt::new(
-                crate::ProductHostOperationResult::accepted(
+            Ok(product_host_contracts::ProductHostRuntimeReceipt::new(
+                product_host_contracts::ProductHostOperationResult::accepted(
                     ProductHostOperationKind::Pause,
                     CanonicalU64::new(1),
                     paused,
@@ -3340,10 +3376,12 @@ mod tests {
 
         fn input(
             &mut self,
-            batch: crate::ProductHostInputBatch,
+            batch: product_host_contracts::ProductHostInputBatch,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostInputResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostInputResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             self.0
                 .lock()
@@ -3356,12 +3394,14 @@ mod tests {
             &mut self,
             command: &str,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostDebugResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostDebugResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             self.0.lock().unwrap().push(command.to_owned());
-            Ok(crate::ProductHostRuntimeReceipt::new(
-                crate::ProductHostDebugResult::new(true, String::new()),
+            Ok(product_host_contracts::ProductHostRuntimeReceipt::new(
+                product_host_contracts::ProductHostDebugResult::new(true, String::new()),
                 Vec::new(),
             ))
         }
@@ -3370,8 +3410,10 @@ mod tests {
             &mut self,
             _observed_time_ns: CanonicalU64,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostOperationResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostOperationResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             Err(blocking_runtime_error())
         }
@@ -3384,9 +3426,11 @@ mod tests {
         presenting: bool,
     }
 
-    impl crate::ProductHostRuntime for PresentingRuntime {
-        fn realtime_schedule_state(&self) -> crate::ProductHostRuntimeScheduleState {
-            crate::ProductHostRuntimeScheduleState::Running
+    impl product_host_contracts::ProductHostRuntime for PresentingRuntime {
+        fn realtime_schedule_state(
+            &self,
+        ) -> product_host_contracts::ProductHostRuntimeScheduleState {
+            product_host_contracts::ProductHostRuntimeScheduleState::Running
         }
 
         fn realtime_schedule_interval(&self) -> Duration {
@@ -3401,8 +3445,12 @@ mod tests {
             &mut self,
             _observed_time_ns: CanonicalU64,
         ) -> Result<
-            Option<crate::ProductHostRuntimeReceipt<crate::ProductHostOperationResult>>,
-            crate::ProductHostRuntimeError,
+            Option<
+                product_host_contracts::ProductHostRuntimeReceipt<
+                    product_host_contracts::ProductHostOperationResult,
+                >,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             self.calls.lock().unwrap().push("present");
             Ok(None)
@@ -3410,20 +3458,24 @@ mod tests {
 
         fn lifecycle(
             &mut self,
-            _operation: crate::ProductHostLifecycleOperation,
+            _operation: product_host_contracts::ProductHostLifecycleOperation,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostOperationResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostOperationResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             Err(blocking_runtime_error())
         }
 
         fn input(
             &mut self,
-            _batch: crate::ProductHostInputBatch,
+            _batch: product_host_contracts::ProductHostInputBatch,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostInputResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostInputResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             Err(blocking_runtime_error())
         }
@@ -3432,8 +3484,10 @@ mod tests {
             &mut self,
             _observed_time_ns: CanonicalU64,
         ) -> Result<
-            crate::ProductHostRuntimeReceipt<crate::ProductHostOperationResult>,
-            crate::ProductHostRuntimeError,
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostOperationResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
         > {
             self.calls.lock().unwrap().push("observe");
             Err(blocking_runtime_error())
@@ -3495,7 +3549,7 @@ mod tests {
             )),
             runtime: Arc::new(ProductHostOperationOwner::new(HeldRealtimeRuntime(
                 Arc::clone(&calls),
-                crate::ProductHostRuntimeScheduleState::Held,
+                product_host_contracts::ProductHostRuntimeScheduleState::Held,
             ))),
             input_mailbox: Arc::new(HostInputMailbox::default()),
             telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
@@ -3536,12 +3590,14 @@ mod tests {
 
     fn held_realtime_state(
         calls: &Arc<Mutex<Vec<String>>>,
-        schedule: crate::ProductHostRuntimeScheduleState,
+        schedule: product_host_contracts::ProductHostRuntimeScheduleState,
     ) -> Arc<HostState<HeldRealtimeRuntime>> {
         test_host_state(HeldRealtimeRuntime(Arc::clone(calls), schedule))
     }
 
-    fn test_host_state<R: crate::ProductHostRuntime>(runtime: R) -> Arc<HostState<R>> {
+    fn test_host_state<R: product_host_contracts::ProductHostRuntime>(
+        runtime: R,
+    ) -> Arc<HostState<R>> {
         Arc::new(HostState {
             bundle: Arc::new(RwLock::new(
                 ProductHostBundle::new(vec![crate::ProductHostBundleEntry::new(
@@ -3581,8 +3637,14 @@ mod tests {
     #[test]
     fn a_paused_runtime_takes_queued_input_and_held_time_keeps_it() {
         for (schedule, expected) in [
-            (crate::ProductHostRuntimeScheduleState::Paused, 0),
-            (crate::ProductHostRuntimeScheduleState::Held, 1),
+            (
+                product_host_contracts::ProductHostRuntimeScheduleState::Paused,
+                0,
+            ),
+            (
+                product_host_contracts::ProductHostRuntimeScheduleState::Held,
+                1,
+            ),
         ] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let state = held_realtime_state(&calls, schedule);
@@ -3624,7 +3686,7 @@ mod tests {
         // A watching page's own cadence keeps nothing alive.
         for path in [
             "/__rusty/product/runtime/browser-diagnostics",
-            crate::presentation::PRODUCT_HOST_PRESENTATION_PATH,
+            PRODUCT_HOST_PRESENTATION_PATH,
             "/__rusty/product/runtime/frames",
         ] {
             assert!(!is_activity_route(path), "{path}");
@@ -3645,7 +3707,7 @@ mod tests {
             )),
             runtime: Arc::new(ProductHostOperationOwner::new(HeldRealtimeRuntime(
                 Arc::new(Mutex::new(Vec::new())),
-                crate::ProductHostRuntimeScheduleState::Held,
+                product_host_contracts::ProductHostRuntimeScheduleState::Held,
             ))),
             input_mailbox: Arc::new(HostInputMailbox::default()),
             telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
@@ -3673,7 +3735,7 @@ mod tests {
         let response = invoke_lifecycle(
             &state,
             br#"{"runtime":{"instanceId":"7","generation":"1","controlRevision":"2"}}"#,
-            crate::ProductHostLifecycleOperation::Pause,
+            product_host_contracts::ProductHostLifecycleOperation::Pause,
         );
         assert_eq!(response.status, 200);
         assert!(
@@ -3733,7 +3795,7 @@ mod tests {
                         .recv_timeout(Duration::from_secs(1))
                         .expect("owner lock release");
                 })
-                .map_err(|_| crate::session::runtime_poisoned())
+                .map_err(|_| product_host_contracts::runtime_poisoned())
                 .expect("owner lock fixture");
         });
         held_ready
@@ -3781,12 +3843,12 @@ mod tests {
             serde_json::json!({"tick": tick}),
         );
         vec![
-            ProductHostRuntimeOutput::test_value(serde_json::json!({"tick": tick})),
+            ui_value(serde_json::json!({"tick": tick})),
             ProductHostRuntimeOutput::ui_projection(&ui_projection),
             ProductHostRuntimeOutput::runtime_readout(
-                crate::ProductHostRuntimeReadout::new(
+                product_host_contracts::ProductHostRuntimeReadout::new(
                     runtime,
-                    crate::ProductHostRuntimeState::Running,
+                    product_host_contracts::ProductHostRuntimeState::Running,
                 )
                 .with_counters(tick + 1, 0, 0)
                 .with_clock(0, Some(tick + 1)),
@@ -4082,9 +4144,12 @@ impl HttpResponse {
     }
 
     /// Only a failure rejected before mutation is known not to have applied.
-    fn with_runtime_error(mut self, disposition: crate::ProductHostFaultDisposition) -> Self {
+    fn with_runtime_error(
+        mut self,
+        disposition: product_host_contracts::ProductHostFaultDisposition,
+    ) -> Self {
         self.commit_disposition = Some(match disposition {
-            crate::ProductHostFaultDisposition::RejectedRecoverable => {
+            product_host_contracts::ProductHostFaultDisposition::RejectedRecoverable => {
                 CommitDisposition::NotApplied
             }
             _ => CommitDisposition::Unknown,
@@ -4228,7 +4293,7 @@ pub(crate) struct ProductHostDiagnosticsReadRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProductHostDiagnosticsReadResponse {
     #[serde(flatten)]
-    batch: crate::ProductHostLogBatch,
+    batch: product_host_contracts::ProductHostLogBatch,
     telemetry: ProductHostTelemetrySnapshot,
 }
 
@@ -4239,14 +4304,14 @@ pub(crate) struct ProductHostDiagnosticsReadResponse {
 pub(crate) struct ProductHostLifecycleRequest {
     #[serde(default)]
     #[ts(optional)]
-    runtime: Option<crate::ProductHostRuntimeBinding>,
+    runtime: Option<product_host_contracts::ProductHostRuntimeBinding>,
 }
 
 /// `control/replace`: advance the input control fence of `runtime`.
 #[derive(Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ProductHostControlRequest {
-    runtime: crate::ProductHostRuntimeBinding,
+    runtime: product_host_contracts::ProductHostRuntimeBinding,
 }
 
 /// `control/claim`: a harness takes input from `runtime`'s owner under a
@@ -4255,7 +4320,7 @@ pub(crate) struct ProductHostControlRequest {
 #[derive(Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ProductHostControlClaimRequest {
-    runtime: crate::ProductHostRuntimeBinding,
+    runtime: product_host_contracts::ProductHostRuntimeBinding,
     label: String,
     lease_ms: CanonicalU64,
 }

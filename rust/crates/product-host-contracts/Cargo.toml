@@ -1,0 +1,19 @@
+[package]
+name = "product-host-contracts"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+render-model.workspace = true
+render-host-contracts.workspace = true
+render-presentation.workspace = true
+runtime-lifecycle.workspace = true
+runtime-input.workspace = true
+runtime-diagnostics.workspace = true
+runtime-ui.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+ts-rs.workspace = true
+
+[lints]
+workspace = true

@@ -7,6 +7,7 @@ members = [
     "rust/crates/rusty-cli",
     "rust/crates/render-host-contracts",
     "rust/crates/product-host",
+    "rust/crates/product-host-contracts",
     "rust/crates/runtime-diagnostics",
     "rust/crates/csharp-engine-abi",
     "rust/crates/csharp-engine-services",
@@ -60,6 +61,7 @@ edition = "2021"
 [workspace.dependencies]
 render-verify = { path = "rust/crates/render-verify" }
 product-host = { path = "rust/crates/product-host" }
+product-host-contracts = { path = "rust/crates/product-host-contracts" }
 runtime-diagnostics = { path = "rust/crates/runtime-diagnostics" }
 csharp-engine-abi = { path = "rust/crates/csharp-engine-abi" }
 csharp-engine-services = { path = "rust/crates/csharp-engine-services" }

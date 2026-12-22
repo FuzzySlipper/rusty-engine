@@ -12,22 +12,24 @@ use std::{
 
 use ts_rs::{TypeVisitor, TS};
 
-use crate::engine_debug::{
-    ProductHostRendererInspection, ProductHostRendererStatus, ProductHostTimeAnswer,
-};
 use crate::frames::{header, FLAG_HELD, FLAG_VIDEO, FRAME_MAGIC};
 use crate::host::{
     ProductHostConnectionBaseline, ProductHostControlClaimRequest, ProductHostControlRequest,
     ProductHostDiagnosticsReadRequest, ProductHostDiagnosticsReadResponse,
     ProductHostErrorResponse, ProductHostInputRequest, ProductHostLifecycleRequest,
 };
-use crate::model::ProductHostRuntimeOutputWire;
 use crate::{
-    ProductHostBrowserBootstrap, ProductHostBrowserDiagnosticsReport,
-    ProductHostBrowserDiagnosticsResult, ProductHostCursorMode, ProductHostDebugCatalog,
-    ProductHostFrameFormat, ProductHostInputResult, ProductHostOperationResult,
-    ProductHostRenderOutput, PRODUCT_HOST_BOOTSTRAP_PATH, PRODUCT_HOST_FRAMES_PATH,
-    PRODUCT_HOST_RUNTIME_BASE_PATH,
+    ProductHostBrowserBootstrap, ProductHostCursorMode, ProductHostFrameFormat,
+    PRODUCT_HOST_BOOTSTRAP_PATH, PRODUCT_HOST_FRAMES_PATH, PRODUCT_HOST_RUNTIME_BASE_PATH,
+};
+use product_host_contracts::ProductHostRuntimeOutputWire;
+use product_host_contracts::{
+    ProductHostBrowserDiagnosticsReport, ProductHostBrowserDiagnosticsResult,
+    ProductHostDebugCatalog, ProductHostInputResult, ProductHostOperationResult,
+    ProductHostRenderOutput,
+};
+use product_host_contracts::{
+    ProductHostRendererInspection, ProductHostRendererStatus, ProductHostTimeAnswer,
 };
 
 const HEADER: &str = "\
@@ -134,7 +136,7 @@ fn packages() -> Vec<(&'static str, String)> {
                     "/** Where the page reports how it presents the product. */\nexport const PRESENTATION_PATH = {:?};",
                     crate::PRODUCT_HOST_PRESENTATION_PATH
                 ))
-                .with::<crate::ProductHostPresentationReport>()
+                .with::<product_host_contracts::ProductHostPresentationReport>()
                 .with::<runtime_input::RuntimeInputWireEvent>()
                 .with::<runtime_ui::RuntimeUiProjectionWire>()
                 .with::<ProductHostRenderOutput>()

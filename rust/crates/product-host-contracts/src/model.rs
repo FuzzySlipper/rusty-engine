@@ -2,19 +2,10 @@ use crate::publication::RuntimePublication;
 pub use runtime_diagnostics::CanonicalU64;
 use runtime_diagnostics::{RuntimeDiagnosticRuntimeBinding, RuntimeUpdateAttribution};
 use runtime_input::{RuntimeInputBinding, RuntimeInputEvent, RuntimeInputFact};
-#[cfg(test)]
-use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use serde_json::Value;
 use ts_rs::TS;
 
 use crate::{ProductHostError, ProductHostRuntimeError};
-
-/// Fixed Engine-owned local-runtime route prefix consumed by product-browser-host.
-pub const PRODUCT_HOST_RUNTIME_BASE_PATH: &str = "/__rusty/product/runtime/";
-/// Identity for this local product host, not a product release/schema number.
-pub const PRODUCT_HOST_ARTIFACT: &str = "rusty.product.host";
 
 /// Exact runtime generation binding used by browser input, operations, and outputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1195,7 +1186,7 @@ pub struct ProductHostRuntimeOutput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[ts(rename = "ProductHostRuntimeOutput")]
-pub(crate) enum ProductHostRuntimeOutputWire {
+pub enum ProductHostRuntimeOutputWire {
     Binding {
         runtime: ProductHostRuntimeBinding,
         #[serde(rename = "nextInputSequence")]
@@ -1285,20 +1276,6 @@ impl ProductHostRuntimeOutput {
         Some(Self { wire })
     }
 
-    /// A UI projection carrying `value`, for transport tests that vary byte
-    /// volume and ordering.
-    #[cfg(test)]
-    pub(crate) fn test_value(value: Value) -> Self {
-        use runtime_ui::{RuntimeUiProjectionEnvelope, RuntimeUiRuntimeBinding};
-        let binding = RuntimeUiRuntimeBinding::new(
-            RuntimeInstanceId::new(1),
-            RuntimeGeneration::new(1),
-            RuntimeControlRevision::new(1),
-        );
-        let envelope = RuntimeUiProjectionEnvelope::new(binding, 1, "test", "test", value);
-        Self::ui_projection(&envelope)
-    }
-
     pub fn binding(runtime: ProductHostRuntimeBinding, next_input_sequence: CanonicalU64) -> Self {
         Self {
             wire: ProductHostRuntimeOutputWire::Binding {
@@ -1318,7 +1295,7 @@ impl ProductHostRuntimeOutput {
         }
     }
 
-    pub(crate) fn runtime_readout(readout: ProductHostRuntimeReadout) -> Self {
+    pub fn runtime_readout(readout: ProductHostRuntimeReadout) -> Self {
         Self {
             wire: ProductHostRuntimeOutputWire::RuntimeReadout { readout },
         }
@@ -1327,7 +1304,7 @@ impl ProductHostRuntimeOutput {
     /// Publishes one scheduled input admission result through the ordered
     /// runtime output stream. The HTTP input route only acknowledges mailbox
     /// admission; this is the later runtime-owned receipt.
-    pub(crate) fn runtime_input_result(result: ProductHostInputResult) -> Self {
+    pub fn runtime_input_result(result: ProductHostInputResult) -> Self {
         Self {
             wire: ProductHostRuntimeOutputWire::RuntimeInputResult { result },
         }
@@ -1342,14 +1319,14 @@ impl ProductHostRuntimeOutput {
         }
     }
 
-    pub(crate) const fn binding_marker(&self) -> Option<ProductHostRuntimeBinding> {
+    pub const fn binding_marker(&self) -> Option<ProductHostRuntimeBinding> {
         match &self.wire {
             ProductHostRuntimeOutputWire::Binding { runtime, .. } => Some(*runtime),
             _ => None,
         }
     }
 
-    pub(crate) const fn complete_baseline_marker(&self) -> Option<ProductHostRuntimeBinding> {
+    pub const fn complete_baseline_marker(&self) -> Option<ProductHostRuntimeBinding> {
         match &self.wire {
             ProductHostRuntimeOutputWire::CompleteBaseline { runtime } => Some(*runtime),
             _ => None,
@@ -1596,7 +1573,21 @@ pub trait ProductHostRuntime: Send + 'static {
 
 #[cfg(test)]
 mod tests {
+    use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
+    use serde_json::Value;
+
     use super::*;
+
+    fn ui_value(value: Value) -> ProductHostRuntimeOutput {
+        let binding = runtime_ui::RuntimeUiRuntimeBinding::new(
+            RuntimeInstanceId::new(1),
+            RuntimeGeneration::new(1),
+            RuntimeControlRevision::new(1),
+        );
+        ProductHostRuntimeOutput::ui_projection(&runtime_ui::RuntimeUiProjectionEnvelope::new(
+            binding, 1, "test", "test", value,
+        ))
+    }
 
     #[test]
     fn browser_attachment_report_uses_typed_baseline_facts() {
@@ -1666,7 +1657,7 @@ mod tests {
 
     #[test]
     fn runtime_output_wire_round_trips_without_a_wrapper() {
-        let output = ProductHostRuntimeOutput::test_value(serde_json::json!({
+        let output = ui_value(serde_json::json!({
             "sequence": "7",
             "changed": true,
         }));

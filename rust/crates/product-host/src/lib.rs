@@ -1,4 +1,4 @@
-//! The runtime's HTTP host, for both outputs: it serves the product's UI page
+//! The runtime's HTTP host on the desktop, for both outputs: it serves the product's UI page
 //! (the browser shell streaming frames, or the desktop window's Chromium
 //! page), the page's input and lifecycle requests, the SSE output bus, and
 //! the realtime scheduler with its input mailbox. A shipped window-mode
@@ -22,7 +22,8 @@
 //! expose the same closed same-origin route vocabulary to a LAN. The native
 //! product remains the concrete runtime owner: every operation is a direct,
 //! serialized trait call and returns its own bounded output batch. The host
-//! stores neither gameplay callbacks nor product state.
+//! stores neither gameplay callbacks nor product state. What the two say to
+//! each other is `product-host-contracts`, which every host shares.
 //!
 //! The implementation uses `std::net` instead of a general HTTP framework so
 //! its trust boundary is auditable in one module. It supports only HTTP/1.1
@@ -38,16 +39,8 @@
 mod activity;
 mod audio;
 mod bundle;
-mod engine_debug;
-mod error;
 mod frames;
 mod host;
-mod log;
-mod model;
-mod presentation;
-mod publication;
-mod scheduler;
-mod session;
 #[cfg(test)]
 mod typescript;
 mod video_options;
@@ -65,61 +58,15 @@ pub use bundle::{
     ProductHostPresentationAspect, PRODUCT_HOST_BOOTSTRAP_PATH, PRODUCT_HOST_INDEX_PATH,
     PRODUCT_UI_PREFIX,
 };
-pub use engine_debug::{
-    ProductHostAmbientOcclusionPath, ProductHostAmbientOcclusionStatistics, ProductHostCameraPose,
-    ProductHostComputeLimits, ProductHostDecalStatistics, ProductHostDistanceFieldStatistics,
-    ProductHostDrawingMode, ProductHostDrawnFrame, ProductHostGpuCullingStatistics,
-    ProductHostGpuPass, ProductHostGpuStatistics, ProductHostImpostorStatistics,
-    ProductHostIndirectLightStatistics, ProductHostLightClusterStatistics,
-    ProductHostOcclusionStatistics, ProductHostPartsRigGridStatistics, ProductHostPresentedFrame,
-    ProductHostRenderOutput, ProductHostRendererInspection, ProductHostRendererSettings,
-    ProductHostRendererStatistics, ProductHostRendererStatus, ProductHostRendererWidget,
-    ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
-    ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
-    ProductHostStreamStatistics, ProductHostTimeAnswer, ProductHostTimeMode, ProductHostTimedStep,
-    ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostWetnessStatistics,
-    ProductHostWindowMedians, ProductHostWindowStatistics,
-};
-pub use error::{ProductHostError, ProductHostRuntimeError};
 pub use frames::{
     ProductHostCapture, ProductHostCaptureRequest, ProductHostFrame, ProductHostFrameCapture,
     ProductHostFrameFormat, ProductHostFrameStream, FRAME_REQUEST_WAIT, PRODUCT_HOST_FRAMES_PATH,
     PRODUCT_HOST_FRAME_CAPTURE_PATH,
 };
 pub use host::{
-    ProductHost, ProductHostAssetReload, ProductHostConfig, ProductHostUiFiles,
-    ProductHostWindowInput, RunningProductHost,
+    ProductHost, ProductHostAssetReload, ProductHostConfig, ProductHostWindowInput,
+    RunningProductHost, PRODUCT_HOST_PRESENTATION_PATH, PRODUCT_HOST_RUNTIME_BASE_PATH,
 };
-pub use log::{
-    ProductHostLog, ProductHostLogBatch, ProductHostLogConfig, ProductHostLogDisposition,
-    ProductHostLogEvent, ProductHostLogSeverity, ProductHostLogSnapshot, ProductHostLogWriterState,
-};
-pub use model::{
-    runtime_fault_disposition, CanonicalU64, ProductHostBrowserAttachment,
-    ProductHostBrowserAttachmentBaseline, ProductHostBrowserConnectionState,
-    ProductHostBrowserDiagnosticsReport, ProductHostBrowserDiagnosticsResult,
-    ProductHostBrowserHostState, ProductHostBrowserPageDiagnostic,
-    ProductHostBrowserPageDiagnosticKind, ProductHostBrowserTerminalDiagnostic,
-    ProductHostControlOperation, ProductHostDebugCatalog, ProductHostDebugCommandDescriptor,
-    ProductHostDebugCommandParameterDescriptor, ProductHostDebugResult,
-    ProductHostFaultDisposition, ProductHostInputBatch, ProductHostInputResult,
-    ProductHostLifecycleOperation, ProductHostOperationKind, ProductHostOperationResult,
-    ProductHostQueuedInput, ProductHostRuntime, ProductHostRuntimeBinding, ProductHostRuntimeFault,
-    ProductHostRuntimeOutput, ProductHostRuntimeReadout, ProductHostRuntimeReceipt,
-    ProductHostRuntimeScheduleState, ProductHostRuntimeState, ProductHostTelemetrySnapshot,
-    ProductHostUpdateAttribution, ProductHostUpdateAttributionSnapshot, PRODUCT_HOST_ARTIFACT,
-    PRODUCT_HOST_RUNTIME_BASE_PATH,
-};
-pub use presentation::{
-    ProductHostPresentation, ProductHostPresentationLayout, ProductHostPresentationReport,
-    ProductHostViewportAnchorReport, PRODUCT_HOST_PRESENTATION_PATH,
-};
-pub use publication::{RuntimePublication, RuntimeReceipt};
-pub use scheduler::{
-    execute_debug_with_input_and_publish, input_page_outputs, observe_and_publish,
-    operation_page_outputs, ProductHostDebugAfterInput, ProductHostObservation,
-};
-pub use session::{ProductHostOperationOwner, RuntimeSession};
 pub use video_options::{
     ProductHostVideoOptions, ProductHostVideoOptionsRequest, PRODUCT_HOST_VIDEO_OPTIONS_PATH,
 };

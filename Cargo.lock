@@ -2027,7 +2027,7 @@ dependencies = [
  "csharp-engine-abi",
  "csharp-engine-services",
  "product-container",
- "product-host",
+ "product-host-contracts",
  "render-audio",
  "render-host-contracts",
  "render-model",
@@ -2054,6 +2054,7 @@ dependencies = [
  "nethost-sys",
  "product-container",
  "product-host",
+ "product-host-contracts",
  "render-audio",
  "render-export",
  "render-host-contracts",
@@ -8063,6 +8064,20 @@ dependencies = [
 name = "product-host"
 version = "0.1.0"
 dependencies = [
+ "product-host-contracts",
+ "runtime-input",
+ "runtime-lifecycle",
+ "runtime-ui",
+ "serde",
+ "serde_json",
+ "ts-rs",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "product-host-contracts"
+version = "0.1.0"
+dependencies = [
  "render-host-contracts",
  "render-model",
  "render-presentation",
@@ -8073,7 +8088,6 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9033,6 +9047,7 @@ dependencies = [
  "asset-import",
  "product-container",
  "product-host",
+ "product-host-contracts",
  "render-model",
  "serde",
  "serde_json",

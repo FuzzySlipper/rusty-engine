@@ -1,8 +1,8 @@
 //! Forward-only inspection time, admitted by the ordinary lifecycle owner.
 use super::*;
 
-use product_host::ProductHostTimeAnswer;
-pub(super) use product_host::ProductHostTimeMode as TimeMode;
+use product_host_contracts::ProductHostTimeAnswer;
+pub(super) use product_host_contracts::ProductHostTimeMode as TimeMode;
 
 impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     pub(super) fn execute_time_debug(

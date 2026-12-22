@@ -17,7 +17,8 @@
 use std::sync::Arc;
 
 use csharp_product_core::audio::AudioOutput as PlayedAudio;
-use product_host::{ProductHostAudioStream, RuntimePublication, PRODUCT_HOST_AUDIO_SAMPLE_RATE};
+use product_host::{ProductHostAudioStream, PRODUCT_HOST_AUDIO_SAMPLE_RATE};
+use product_host_contracts::RuntimePublication;
 use render_audio::{AudioRealizer, StreamBackend};
 
 use crate::{AudioOutputSelection, CsharpProductRuntimeError, EngineServiceSet, WorldTime};
@@ -190,7 +191,7 @@ mod tests {
                 .into(),
             ),
             None,
-            product_host::ProductHostLog::new(Default::default())
+            product_host_contracts::ProductHostLog::new(Default::default())
                 .unwrap()
                 .handle(),
         )

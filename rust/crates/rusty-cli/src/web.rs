@@ -13,9 +13,10 @@ use std::{
 };
 
 use product_host::{
-    ProductHostBootstrapEngine, ProductHostBrowserBootstrap, ProductHostRenderOutput,
-    PRODUCT_HOST_BOOTSTRAP_PATH, PRODUCT_UI_PREFIX,
+    ProductHostBootstrapEngine, ProductHostBrowserBootstrap, PRODUCT_HOST_BOOTSTRAP_PATH,
+    PRODUCT_UI_PREFIX,
 };
+use product_host_contracts::ProductHostRenderOutput;
 use serde_json::Value;
 
 use crate::files::{copy_file, copy_tree, io};

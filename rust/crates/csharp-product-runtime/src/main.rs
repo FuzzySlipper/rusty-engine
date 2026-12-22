@@ -15,11 +15,12 @@ use csharp_product_runtime::{
     product_host_runtime_identity, CsharpProductContent, CsharpProductRuntime,
     CsharpProductRuntimeConfig,
 };
-use product_host::ProductHostRuntime;
 use product_host::{
     ProductHost, ProductHostAssetReload, ProductHostBundle, ProductHostBundleEntry,
-    ProductHostConfig, ProductHostLog, ProductHostLogConfig, RunningProductHost,
+    ProductHostConfig, RunningProductHost,
 };
+use product_host_contracts::ProductHostRuntime;
+use product_host_contracts::{ProductHostLog, ProductHostLogConfig};
 use runtime_input::{
     DirectInputIntentDescriptor, InputEdge, IntentValueKind, KeyboardControl, RuntimeInputMapping,
     RuntimeInputTrigger,
@@ -590,9 +591,9 @@ pub(crate) fn publish_host_diagnostic(
     message: &str,
 ) {
     eprintln!("RUSTY_HOST {code}: {message}");
-    let _ = diagnostics.publish(product_host::ProductHostLogEvent::new(
-        product_host::ProductHostLogSeverity::Error,
-        product_host::ProductHostLogDisposition::Degraded,
+    let _ = diagnostics.publish(product_host_contracts::ProductHostLogEvent::new(
+        product_host_contracts::ProductHostLogSeverity::Error,
+        product_host_contracts::ProductHostLogDisposition::Degraded,
         source,
         code,
         message,

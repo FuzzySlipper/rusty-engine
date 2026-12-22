@@ -22,7 +22,7 @@ use csharp_product_core::{
     native_settings_readout, CsharpProductRuntime, CsharpProductRuntimeError, Display,
     RuntimeOutputs, Simulation, WorldTime,
 };
-use product_host::{
+use product_host_contracts::{
     ProductHostDebugResult, ProductHostRuntimeError, ProductHostRuntimeReceipt, RuntimePublication,
 };
 use render_model::{RendererSettingsOverrides, RendererSettingsReadout};

@@ -183,7 +183,7 @@ where
 /// the caller's runtime owner scope: held playtest time advances only through
 /// debug commands (`engine.time.advance`), so that input must reach the steps
 /// the command runs.
-pub(crate) fn execute_debug_after_input<R, I, P>(
+pub fn execute_debug_after_input<R, I, P>(
     runtime: &mut R,
     queued: (Vec<ProductHostQueuedInput>, bool),
     command: &str,

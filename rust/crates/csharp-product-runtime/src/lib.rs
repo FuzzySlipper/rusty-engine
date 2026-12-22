@@ -14,7 +14,7 @@ use std::{
 use csharp_engine_services::{EngineServiceSet, RenderOutputWork};
 use libloading::Library;
 use netcorehost::{nethost, pdcstring::PdCString};
-use product_host::{
+use product_host_contracts::{
     ProductHostDebugResult, ProductHostRendererStatistics, ProductHostRuntimeError,
     ProductHostRuntimeReceipt, RuntimePublication,
 };
@@ -25,7 +25,7 @@ mod frame_output;
 mod render_output;
 pub mod scene_snapshot;
 
-pub use product_host::ProductHostRenderOutput as RenderOutput;
+pub use product_host_contracts::ProductHostRenderOutput as RenderOutput;
 
 pub use frame_output::{WindowFrame, WindowTiming};
 pub use render_wgpu::{Gpu, Renderer, SceneDriver};
@@ -421,7 +421,7 @@ impl NativeOutputs {
     fn start(
         config: OutputConfig,
         persistence_root: Option<&Path>,
-        presentation: &Arc<product_host::ProductHostPresentation>,
+        presentation: &Arc<product_host_contracts::ProductHostPresentation>,
     ) -> Result<Self, CsharpProductRuntimeError> {
         // A stream's device asks for ray queries only when the settings it
         // starts with trace rays; the window's was made so (`main.rs`).
@@ -859,7 +859,7 @@ fn start_gallery(runtime: &CsharpProductRuntime, arguments: &str) -> Result<Stri
 mod tests {
     use std::ffi::c_void;
 
-    use product_host::ProductHostRuntime as _;
+    use product_host_contracts::ProductHostRuntime as _;
     use render_presentation::SceneChange;
     use runtime_lifecycle::RuntimeInstanceId;
 

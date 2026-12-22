@@ -84,7 +84,7 @@ impl<R> ProductHostOperationOwner<R> {
 
     /// Exposes the host-neutral serialized scope for host-owned work that must
     /// remain ordered with a direct product operation.
-    pub(crate) fn session(&self) -> &RuntimeSession<R> {
+    pub fn session(&self) -> &RuntimeSession<R> {
         &self.session
     }
 }
@@ -255,7 +255,7 @@ impl<R: ProductHostRuntime> ProductHostOperationOwner<R> {
     }
 }
 
-pub(crate) fn runtime_poisoned() -> ProductHostRuntimeError {
+pub fn runtime_poisoned() -> ProductHostRuntimeError {
     ProductHostRuntimeError::new(
         "PRODUCT_HOST_RUNTIME_POISONED",
         "runtime serialization lock is poisoned",

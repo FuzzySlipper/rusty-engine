@@ -17,8 +17,6 @@ use render_host_contracts::{RendererViewport, RendererViewportAnchors};
 use serde::Deserialize;
 use ts_rs::TS;
 
-pub const PRODUCT_HOST_PRESENTATION_PATH: &str = "/__rusty/product/runtime/presentation";
-
 /// What the page reports about its presentation.
 #[derive(Debug, Clone, PartialEq, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

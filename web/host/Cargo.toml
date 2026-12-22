@@ -10,7 +10,7 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 csharp-engine-services = { path = "../../rust/crates/csharp-engine-services" }
 csharp-product-core = { path = "../../rust/crates/csharp-product-core" }
-product-host = { path = "../../rust/crates/product-host" }
+product-host-contracts = { path = "../../rust/crates/product-host-contracts" }
 runtime-lifecycle = { path = "../../rust/crates/runtime-lifecycle" }
 render-model = { path = "../../rust/crates/render-model" }
 render-presentation = { path = "../../rust/crates/render-presentation" }

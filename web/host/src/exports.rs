@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use csharp_product_core::NativeProductBindV1;
-use product_host::{
+use product_host_contracts::{
     input_page_outputs, operation_page_outputs, ProductHostInputBatch,
     ProductHostLifecycleOperation, ProductHostRuntimeOutput, ProductHostRuntimeReadout,
     RuntimePublication,

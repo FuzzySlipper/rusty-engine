@@ -209,7 +209,7 @@ class DependencyBoundaryTests(unittest.TestCase):
             dependency_boundary_check.find_violations(metadata),
             [
                 "render-host-contracts depends on ts-rs, which only product-host, "
-                "runtime-diagnostics, runtime-input, runtime-ui may depend on"
+                "product-host-contracts, runtime-diagnostics, runtime-input, runtime-ui may depend on"
             ],
         )
 
@@ -262,6 +262,7 @@ ENVIRONMENT_CHECKED_CRATES = (
     "csharp-product-runtime",
     "desktop-shell",
     "product-host",
+    "product-host-contracts",
     "render-audio",
     "render-export",
     "render-stream",

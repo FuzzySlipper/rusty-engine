@@ -10,7 +10,7 @@ pub struct ProductHostError {
 }
 
 impl ProductHostError {
-    pub(crate) fn new(code: &'static str, detail: impl Into<String>) -> Self {
+    pub fn new(code: &'static str, detail: impl Into<String>) -> Self {
         Self {
             code,
             detail: detail.into(),
@@ -25,7 +25,7 @@ impl ProductHostError {
         &self.detail
     }
 
-    pub(crate) fn io(code: &'static str, error: io::Error) -> Self {
+    pub fn io(code: &'static str, error: io::Error) -> Self {
         Self::new(code, error.to_string())
     }
 }

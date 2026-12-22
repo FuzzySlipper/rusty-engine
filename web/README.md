@@ -12,8 +12,8 @@ a Wasm toolchain; in CI only `pair-web`, which builds the web pack, has one.
   page has (the product's bound table, a clock, input) to
   [`csharp-product-core`](../rust/crates/csharp-product-core) through the same
   observation the desktop host's loop makes
-  (`product_host::observe_and_publish`), and hands back what those calls
-  publish, in the order `product-host` gives a page on every host. It decides
+  (`product_host_contracts::observe_and_publish`), and hands back what those calls
+  publish, in the order `product-host-contracts` gives a page on every host. It decides
   nothing about when a product updates, settles, rebaselines or publishes. Its
   renderer output (`host/src/renderer.rs`) is the renderer module.
   [`host/driver.mjs`](host/driver.mjs) is the same exports as a worker's
@@ -78,7 +78,7 @@ calls:
 | `rusty_web_renderer_options(&bytes, &len)` | What the product's renderer starts from: the manifest's renderer settings and default light rigs, with the player's video options over them, for `Scene.start`. |
 | `rusty_web_start()` | Creates the product and attaches the page. |
 | `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
-| `rusty_web_observe(ms)` | One observation of the page's clock, as the desktop host's loop takes one (`product_host::observe_and_publish`): a running product is handed its queued input and realtime advances; a paused one admits no step and is handed the input its UI queued; any other is left alone. Answers 2 for a product that faulted or was shut down: nothing changes until the page calls again. |
+| `rusty_web_observe(ms)` | One observation of the page's clock, as the desktop host's loop takes one (`product_host_contracts::observe_and_publish`): a running product is handed its queued input and realtime advances; a paused one admits no step and is handed the input its UI queued; any other is left alone. Answers 2 for a product that faulted or was shut down: nothing changes until the page calls again. |
 | `rusty_web_lifecycle(op)` | Pause (0), resume (1), shut down (2). |
 | `rusty_web_debug(command, len)` | Runs one debug command, the text the desktop host's `debug/execute` route takes, after the queued input ([below](#debug-commands)). Its answer is the last `debug` receipt of the next take. |
 | `rusty_web_presentation(json, len)` | How the page presents the product: the report the desktop host's presentation route takes (size, pixel ratio, UI scale, anchored rects). The renderer follows the anchors at once; the product reads the rest (`CameraView.ReadSurface`). |
@@ -424,7 +424,7 @@ can reach the product, which has only the containers the site lists. The module 
 `rusty build --web` builds and the fixture's list it).
 
 The command runs as on the desktop route, through the same code
-(`product_host::execute_debug_with_input_and_publish`): the input the page
+(`product_host_contracts::execute_debug_with_input_and_publish`): the input the page
 queued reaches the product first, a paused product answers, and the Engine's
 own commands (`engine.time.*`, the content, scene and renderer widget
 commands) are answered by the shared core before the product's catalogue.

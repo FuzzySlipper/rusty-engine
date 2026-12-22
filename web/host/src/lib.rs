@@ -3,9 +3,9 @@
 //! A page supplies three things: the product's bound table, the host clock
 //! and its input. This driver hands them to the call library the desktop host
 //! runs (`csharp-product-core`), through the observation the desktop host's
-//! loop makes (`product_host::observe_and_publish`), and gives back what those
+//! loop makes (`product_host_contracts::observe_and_publish`), and gives back what those
 //! calls publish, in the order the desktop host does
-//! (`product_host::input_page_outputs`, `operation_page_outputs`). It decides
+//! (`product_host_contracts::input_page_outputs`, `operation_page_outputs`). It decides
 //! nothing about when a product updates, settles, rebaselines or publishes.
 //!
 //! The product's renderer output is the renderer module beside this one
@@ -23,7 +23,7 @@ use csharp_product_core::{
     product_from_bind, CsharpProductContent, CsharpProductRuntime, LoadedProductApi,
     LoadedProductHost, NativeProductBindV1, ProductSource,
 };
-use product_host::{
+use product_host_contracts::{
     execute_debug_with_input_and_publish, observe_and_publish, CanonicalU64,
     ProductHostDebugResult, ProductHostInputBatch, ProductHostInputResult,
     ProductHostLifecycleOperation, ProductHostObservation, ProductHostOperationOwner,

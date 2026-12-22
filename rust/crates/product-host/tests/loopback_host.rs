@@ -9,14 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use product_host::RuntimePublication;
-use product_host::{
-    CanonicalU64, ProductHost, ProductHostBundle, ProductHostBundleEntry, ProductHostConfig,
-    ProductHostDebugCatalog, ProductHostDebugResult, ProductHostInputBatch, ProductHostInputResult,
-    ProductHostLifecycleOperation, ProductHostLog, ProductHostOperationKind,
-    ProductHostOperationResult, ProductHostRuntime, ProductHostRuntimeBinding,
-    ProductHostRuntimeReadout, ProductHostRuntimeReceipt, ProductHostRuntimeScheduleState,
-    ProductHostRuntimeState,
+use product_host::{ProductHost, ProductHostBundle, ProductHostBundleEntry, ProductHostConfig};
+use product_host_contracts::RuntimePublication;
+use product_host_contracts::{
+    CanonicalU64, ProductHostDebugCatalog, ProductHostDebugResult, ProductHostInputBatch,
+    ProductHostInputResult, ProductHostLifecycleOperation, ProductHostLog,
+    ProductHostOperationKind, ProductHostOperationResult, ProductHostRuntime,
+    ProductHostRuntimeBinding, ProductHostRuntimeReadout, ProductHostRuntimeReceipt,
+    ProductHostRuntimeScheduleState, ProductHostRuntimeState,
 };
 use runtime_input::RuntimeInputBinding;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
@@ -136,10 +136,10 @@ impl ProductHostRuntime for ReconnectRuntime {
         &mut self,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         if self.fail_connect {
-            return Err(product_host::ProductHostRuntimeError::new(
+            return Err(product_host_contracts::ProductHostRuntimeError::new(
                 "FIXTURE_CONNECT_TAINTED",
                 "fixture start callback escaped after entry",
             ));
@@ -160,7 +160,7 @@ impl ProductHostRuntime for ReconnectRuntime {
         operation: ProductHostLifecycleOperation,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(self.operation(operation.operation_kind(), true))
     }
@@ -170,7 +170,7 @@ impl ProductHostRuntime for ReconnectRuntime {
         batch: ProductHostInputBatch,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostInputResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(ProductHostRuntimeReceipt::new(
             ProductHostInputResult::accepted(batch.events().len(), FixtureRuntime::readout()),
@@ -183,7 +183,7 @@ impl ProductHostRuntime for ReconnectRuntime {
         _observed_time_ns: CanonicalU64,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         self.advances.fetch_add(1, Ordering::SeqCst);
         Ok(self.operation(ProductHostOperationKind::AdvanceRealtime, false))
@@ -205,10 +205,10 @@ impl ProductHostRuntime for FixtureRuntime {
         operation: ProductHostLifecycleOperation,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         if self.fail_lifecycle {
-            return Err(product_host::ProductHostRuntimeError::new(
+            return Err(product_host_contracts::ProductHostRuntimeError::new(
                 "FIXTURE_CALLBACK_UNKNOWN",
                 "callback effects are unknown",
             ));
@@ -221,7 +221,7 @@ impl ProductHostRuntime for FixtureRuntime {
         batch: ProductHostInputBatch,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostInputResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(ProductHostRuntimeReceipt::new(
             ProductHostInputResult::accepted(batch.events().len(), Self::readout()),
@@ -233,7 +233,7 @@ impl ProductHostRuntime for FixtureRuntime {
         &mut self,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         self.recovery_calls.fetch_add(1, Ordering::SeqCst);
         Ok(Self::operation(ProductHostOperationKind::ReplaceControl))
@@ -243,7 +243,7 @@ impl ProductHostRuntime for FixtureRuntime {
         &mut self,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostDebugCatalog>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         let catalog = ProductHostDebugCatalog::decode_json(
             br#"{"available":true,"commands":[{"name":"fixture.echo","description":"Echoes a fixture value.","parameters":[{"name":"value","type":"string"}]}]}"#,
@@ -257,14 +257,14 @@ impl ProductHostRuntime for FixtureRuntime {
         command: &str,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostDebugResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         let result = match command {
             "fixture.fail" => {
                 ProductHostDebugResult::new(false, "fixture semantic failure".to_owned())
             }
             "fixture.runtime" => {
-                return Err(product_host::ProductHostRuntimeError::new(
+                return Err(product_host_contracts::ProductHostRuntimeError::new(
                     "FIXTURE_DEBUG_RUNTIME",
                     "fixture runtime failure",
                 ))
@@ -285,7 +285,7 @@ impl ProductHostRuntime for FixtureRuntime {
         _observed_time_ns: CanonicalU64,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(Self::operation(ProductHostOperationKind::AdvanceRealtime))
     }
@@ -305,7 +305,7 @@ impl ProductHostRuntime for OutputFailureRuntime {
         &mut self,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(FixtureRuntime::operation(ProductHostOperationKind::Connect))
     }
@@ -315,7 +315,7 @@ impl ProductHostRuntime for OutputFailureRuntime {
         operation: ProductHostLifecycleOperation,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         let call = self.starts.fetch_add(1, Ordering::SeqCst);
         if call > 0 {
@@ -342,7 +342,7 @@ impl ProductHostRuntime for OutputFailureRuntime {
         batch: ProductHostInputBatch,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostInputResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(ProductHostRuntimeReceipt::new(
             ProductHostInputResult::accepted(batch.events().len(), FixtureRuntime::readout()),
@@ -355,7 +355,7 @@ impl ProductHostRuntime for OutputFailureRuntime {
         _observed_time_ns: CanonicalU64,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(FixtureRuntime::operation(
             ProductHostOperationKind::AdvanceRealtime,
@@ -377,7 +377,7 @@ impl ProductHostRuntime for GatedLifecycleRuntime {
         &mut self,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(FixtureRuntime::operation(ProductHostOperationKind::Connect))
     }
@@ -387,7 +387,7 @@ impl ProductHostRuntime for GatedLifecycleRuntime {
         operation: ProductHostLifecycleOperation,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         self.lifecycle_calls.fetch_add(1, Ordering::SeqCst);
         self.entered
@@ -404,7 +404,7 @@ impl ProductHostRuntime for GatedLifecycleRuntime {
         batch: ProductHostInputBatch,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostInputResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(ProductHostRuntimeReceipt::new(
             ProductHostInputResult::accepted(batch.events().len(), FixtureRuntime::readout()),
@@ -417,7 +417,7 @@ impl ProductHostRuntime for GatedLifecycleRuntime {
         _observed_time_ns: CanonicalU64,
     ) -> Result<
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
-        product_host::ProductHostRuntimeError,
+        product_host_contracts::ProductHostRuntimeError,
     > {
         Ok(FixtureRuntime::operation(
             ProductHostOperationKind::AdvanceRealtime,

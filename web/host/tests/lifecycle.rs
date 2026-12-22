@@ -15,7 +15,7 @@ use csharp_product_core::{
     NativeProductCallError, NativeProductCreateArgs, NativeProductDebugResult,
     NativeProductRuntimeFacts, NativeProductUpdateArgs, NativeProductUpdateResult, NativeUtf8Slice,
 };
-use product_host::{ProductHostInputBatch, ProductHostLifecycleOperation};
+use product_host_contracts::{ProductHostInputBatch, ProductHostLifecycleOperation};
 use rusty_web_host::{StagedProduct, WebHost};
 
 /// One fixture product at a time: its calls are counted in statics.
@@ -258,7 +258,7 @@ impl Page {
     fn read(&mut self) {
         for receipt in self.host.take_receipts() {
             for published in &receipt.published {
-                if let product_host::RuntimePublication::Binding {
+                if let product_host_contracts::RuntimePublication::Binding {
                     runtime,
                     next_input_sequence,
                     ..

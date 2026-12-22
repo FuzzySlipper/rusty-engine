@@ -6,7 +6,7 @@
 //! no outputs (`()`) publishes the calls and nothing else.
 
 use csharp_engine_services::{EngineServiceSet, RenderOutputWork};
-use product_host::{
+use product_host_contracts::{
     ProductHostDebugResult, ProductHostRendererStatistics, ProductHostRuntimeError,
     ProductHostRuntimeReceipt, RuntimePublication,
 };

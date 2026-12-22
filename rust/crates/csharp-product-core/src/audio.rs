@@ -14,7 +14,7 @@ use std::time::Instant;
 use csharp_engine_abi::NativeAudioDiagnosticCode;
 use csharp_engine_services::acoustics::{ListenerAcoustics, Sounding};
 use csharp_engine_services::{AudioRealizationFact, EngineServiceSet};
-use product_host::RuntimePublication;
+use product_host_contracts::RuntimePublication;
 use render_host_contracts::{RendererViewComposition, RendererViewTarget};
 use render_presentation::{
     AcousticPlayer, AcousticSource, AudioEntityPositions, AudioPlayer, PresentationFrameDiff,
