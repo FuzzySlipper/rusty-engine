@@ -9,14 +9,13 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use animation_pose::{AnimatedScene, ClipSample, Completion, JointReading, PoseModel};
+use animation_pose::{
+    AnimatedScene, ClipSample, Completion, ControllerPlayback, JointReading, PoseModel,
+};
 use asset_import::{import_trusted_glb, ParsedGlb};
 use render_model::*;
 use render_presentation::{
-    AnimationControllerClipPhase, AnimationControllerProjectionState,
-    AnimationProjectionDescriptor, AnimationProjectionHandle, AnimationProjectionOp,
-    AnimationTransitionState, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
-    PresentationWorld, ResolvedAnimationMotion,
+    AnimationControllerState, AnimationTransitionState, PresentationWorld, ResolvedAnimationMotion,
 };
 
 const BODY: u64 = 1;
@@ -77,29 +76,27 @@ impl Scene {
     /// One call's changes, taking effect at the time it starts, then the
     /// poses it changed, evaluated where it ends.
     fn call(&mut self, ops: Vec<RenderDiff>, advance: f64) {
+        self.change(ops);
+        self.settle(advance);
+    }
+
+    fn change(&mut self, ops: Vec<RenderDiff>) {
         let frame = RenderFrameDiff::from_ops(ops);
-        self.poses
-            .observe_frame(&frame, self.world.elapsed_seconds());
+        self.poses.observe_frame(&frame);
         self.world.apply(frame).expect("the world admits the call");
-        self.settle(advance);
     }
 
-    fn presentation(&mut self, op: AnimationProjectionOp, advance: f64) {
-        let frame = PresentationFrameDiff {
-            ops: vec![PresentationOp::Animation {
-                meta: PresentationOpMeta::new(0),
-                op,
-            }],
-            ..PresentationFrameDiff::default()
-        };
-        self.poses
-            .observe_presentation(&frame, self.world.elapsed_seconds());
-        self.world
-            .apply_presentation(frame)
-            .expect("the world admits the call");
-        self.settle(advance);
+    /// A playback command of the open call, in effect where it starts.
+    fn play(&mut self, handle: u64, command: AnimatedMeshPlaybackCommand) {
+        let now = self.world.elapsed_seconds();
+        self.poses.play(RenderHandle::new(handle), &command, now);
     }
 
+    fn controls(&mut self, handle: u64, pose: AnimatedMeshPose) {
+        self.poses.set_controls(RenderHandle::new(handle), pose);
+    }
+
+    /// Ends the open call `advance` seconds on.
     fn settle(&mut self, advance: f64) {
         self.world.advance_elapsed(advance);
         let resources = &self.resources;
@@ -144,12 +141,7 @@ fn decoded(
         .map(Arc::new)
 }
 
-fn animated(
-    handle: u64,
-    parent: Option<u64>,
-    asset: &AnimatedMeshAsset,
-    playback: Option<AnimatedMeshPlaybackCommand>,
-) -> RenderDiff {
+fn animated(handle: u64, parent: Option<u64>, asset: &AnimatedMeshAsset) -> RenderDiff {
     RenderDiff::CreateAnimatedMeshInstance {
         handle: RenderHandle::new(handle),
         parent: parent.map(RenderHandle::new),
@@ -158,13 +150,11 @@ fn animated(
             splat_groups: Vec::new(),
             splat_color_set: 0,
             instance_parameter: [0.0; 4],
-            playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
             asset: asset.asset.clone(),
             transform: Transform::IDENTITY,
             visible: true,
             material_overrides: Vec::new(),
-            playback,
             metadata: RenderMetadata {
                 source_entity: Some(handle),
                 ..RenderMetadata::default()
@@ -203,20 +193,6 @@ fn started(
         start_offset_seconds: offset,
         start_normalized_time: 0.0,
         start_paused: paused,
-    }
-}
-
-fn playback(handle: u64, command: AnimatedMeshPlaybackCommand) -> RenderDiff {
-    RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(handle),
-        playback: command,
-    }
-}
-
-fn controls(handle: u64, pose: AnimatedMeshPose) -> RenderDiff {
-    RenderDiff::SetAnimatedMeshPose {
-        handle: RenderHandle::new(handle),
-        pose,
     }
 }
 
@@ -287,20 +263,15 @@ fn the_evaluated_pose_is_the_pose_sampled_at_simulation_time() {
             RenderDiff::DefineAnimatedMesh {
                 asset: body.clone(),
             },
-            animated(BODY, None, &body, None),
+            animated(BODY, None, &body),
         ],
         0.0,
     );
     let model = scene.model(&body);
     for (x, time) in [(2.0, 0.5), (-1.0, 0.8)] {
-        scene.call(
-            vec![
-                move_to(BODY, x),
-                playback(BODY, sample("run", time)),
-                controls(BODY, pose.clone()),
-            ],
-            0.0,
-        );
+        scene.play(BODY, sample("run", time));
+        scene.controls(BODY, pose.clone());
+        scene.call(vec![move_to(BODY, x)], 0.0);
         let evaluated = scene.joints(BODY);
         assert_eq!(evaluated.latest.world.translation[0], x);
         let sampled = model
@@ -327,16 +298,15 @@ fn the_evaluated_pose_is_the_pose_sampled_at_simulation_time() {
 fn current_playback_is_what_the_scene_evaluates() {
     let mut scene = Scene::new();
     let body = scene.admit(BODY_GLB);
-    scene.call(
-        vec![
-            RenderDiff::DefineAnimatedMesh {
-                asset: body.clone(),
-            },
-            animated(BODY, None, &body, Some(sample("run", 0.5))),
-            move_to(BODY, 1.0),
-        ],
-        1.0,
-    );
+    scene.change(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        },
+        animated(BODY, None, &body),
+        move_to(BODY, 1.0),
+    ]);
+    scene.play(BODY, sample("run", 0.5));
+    scene.settle(1.0);
     let model = scene.model(&body);
     let check = |scene: &Scene, case: &str| {
         let now = scene.world.elapsed_seconds();
@@ -353,23 +323,13 @@ fn current_playback_is_what_the_scene_evaluates() {
     };
 
     // Direct playback, from 1.0 to 1.4.
-    scene.call(
-        vec![playback(
-            BODY,
-            play("idle", AnimationLoopMode::Repeat, None),
-        )],
-        0.4,
-    );
+    scene.play(BODY, play("idle", AnimationLoopMode::Repeat, None));
+    scene.settle(0.4);
     assert_eq!(check(&scene, "playing"), 1);
 
     // A cross-fade to another clip, from 1.4, evaluated partway.
-    scene.call(
-        vec![playback(
-            BODY,
-            play("run", AnimationLoopMode::Repeat, Some(0.5)),
-        )],
-        0.2,
-    );
+    scene.play(BODY, play("run", AnimationLoopMode::Repeat, Some(0.5)));
+    scene.settle(0.2);
     assert_eq!(
         check(&scene, "cross-fading"),
         2,
@@ -384,48 +344,32 @@ fn current_playback_is_what_the_scene_evaluates() {
         blend_weight_milli: 0,
         speed_milli: 1250,
     };
-    scene.presentation(
-        AnimationProjectionOp::Create {
-            handle: AnimationProjectionHandle::new(1),
-            descriptor: AnimationProjectionDescriptor {
-                received_seconds: None,
-                target: RenderHandle::new(BODY),
-                asset: "graph/character".to_owned(),
-                identity: "sha256:controller-fixture".to_owned(),
-                tick_duration_millis: 16,
-                controller: AnimationControllerProjectionState {
-                    entity: BODY,
-                    graph_id: "graph/character".to_owned(),
-                    graph_version: 1,
-                    state_id: "run".to_owned(),
-                    revision: 1,
-                    controller_tick: 1,
-                    phase_seconds: 0.0,
-                    clip_phases: vec![
-                        AnimationControllerClipPhase {
-                            clip: "jump".to_owned(),
-                            time_seconds: 0.2,
-                        },
-                        AnimationControllerClipPhase {
-                            clip: "idle".to_owned(),
-                            time_seconds: 0.1,
-                        },
-                    ],
-                    motion: motion("jump"),
-                    transition: Some(AnimationTransitionState {
-                        transition_id: "to-idle".to_owned(),
-                        from_state_id: "jump".to_owned(),
-                        to_state_id: "idle".to_owned(),
-                        elapsed_ticks: 3,
-                        duration_ticks: 10,
-                        target_motion: motion("idle"),
-                    }),
-                    transition_fact: None,
-                },
-            },
-        },
-        0.15,
+    let state = AnimationControllerState {
+        entity: BODY,
+        graph_id: "graph/character".to_owned(),
+        graph_version: 1,
+        asset_id: body.asset.clone(),
+        current_state_id: "jump".to_owned(),
+        revision: 1,
+        controller_tick: 1,
+        parameters: Default::default(),
+        motion: motion("jump"),
+        transition: Some(AnimationTransitionState {
+            transition_id: "to-idle".to_owned(),
+            from_state_id: "jump".to_owned(),
+            to_state_id: "idle".to_owned(),
+            elapsed_ticks: 3,
+            duration_ticks: 10,
+            target_motion: motion("idle"),
+        }),
+        transition_fact: None,
+    };
+    let now = scene.world.elapsed_seconds();
+    scene.poses.drive(
+        RenderHandle::new(BODY),
+        Some(ControllerPlayback::of(&state, 16, None, now)),
     );
+    scene.settle(0.15);
     assert_eq!(
         check(&scene, "controlled"),
         3,
@@ -497,16 +441,15 @@ fn clip_layers_from_a_skeleton_only_pack_evaluate_as_sampled() {
         ],
         ..AnimatedMeshPose::default()
     };
-    scene.call(
-        vec![
-            RenderDiff::DefineAnimatedMesh {
-                asset: body.clone(),
-            },
-            animated(BODY, None, &body, Some(sample("run", 0.5))),
-            controls(BODY, pose.clone()),
-        ],
-        0.0,
-    );
+    scene.change(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        },
+        animated(BODY, None, &body),
+    ]);
+    scene.play(BODY, sample("run", 0.5));
+    scene.controls(BODY, pose.clone());
+    scene.settle(0.0);
     let evaluated = scene.joints(BODY);
     let model = scene.model(&body);
     let run = [ClipSample {
@@ -549,15 +492,13 @@ fn a_once_clip_completes_once_then_holds() {
             RenderDiff::DefineAnimatedMesh {
                 asset: body.clone(),
             },
-            animated(BODY, None, &body, None),
+            animated(BODY, None, &body),
         ],
         1.0,
     );
     // `run` lasts 0.667 s.
-    scene.call(
-        vec![playback(BODY, play("run", AnimationLoopMode::Once, None))],
-        0.3,
-    );
+    scene.play(BODY, play("run", AnimationLoopMode::Once, None));
+    scene.settle(0.3);
     assert!(scene.completions.is_empty());
     scene.call(Vec::new(), 0.4);
     assert_eq!(
@@ -573,28 +514,22 @@ fn a_once_clip_completes_once_then_holds() {
     assert!(scene.completions.is_empty());
     assert_eq!(scene.sent.len(), sent, "a finished clip holds its pose");
 
-    scene.call(
-        vec![playback(
-            BODY,
-            started("run", AnimationLoopMode::Once, None, Some(2.0), false),
-        )],
-        0.1,
+    scene.play(
+        BODY,
+        started("run", AnimationLoopMode::Once, None, Some(2.0), false),
     );
+    scene.settle(0.1);
     scene.call(Vec::new(), 1.0);
     assert!(scene.completions.is_empty(), "started past its end");
 
-    scene.call(
-        vec![playback(
-            BODY,
-            started("run", AnimationLoopMode::Once, None, None, true),
-        )],
-        0.5,
+    scene.play(
+        BODY,
+        started("run", AnimationLoopMode::Once, None, None, true),
     );
+    scene.settle(0.5);
     assert!(scene.completions.is_empty(), "paused");
-    scene.call(
-        vec![playback(BODY, AnimatedMeshPlaybackCommand::Resume)],
-        1.0,
-    );
+    scene.play(BODY, AnimatedMeshPlaybackCommand::Resume);
+    scene.settle(1.0);
     assert_eq!(scene.completions.len(), 1, "resumed to its end");
 }
 
@@ -605,20 +540,19 @@ fn a_once_clip_completes_once_then_holds() {
 fn a_held_pose_is_sent_once_and_a_moved_instance_reads_where_it_is() {
     let mut scene = Scene::new();
     let body = scene.admit(BODY_GLB);
-    scene.call(
-        vec![
-            RenderDiff::DefineAnimatedMesh {
-                asset: body.clone(),
-            },
-            RenderDiff::Create {
-                handle: RenderHandle::new(10),
-                parent: None,
-                node: RenderNode::new(Geometry::Group),
-            },
-            animated(BODY, Some(10), &body, Some(sample("run", 0.5))),
-        ],
-        0.25,
-    );
+    scene.change(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        },
+        RenderDiff::Create {
+            handle: RenderHandle::new(10),
+            parent: None,
+            node: RenderNode::new(Geometry::Group),
+        },
+        animated(BODY, Some(10), &body),
+    ]);
+    scene.play(BODY, sample("run", 0.5));
+    scene.settle(0.25);
     assert_eq!(scene.sent.len(), 1, "created, so evaluated");
     let first = scene.joints(BODY);
     assert!(first.previous.is_none());
@@ -652,10 +586,8 @@ fn a_held_pose_is_sent_once_and_a_moved_instance_reads_where_it_is() {
     }
 
     // A repeating clip is evaluated as each call reaches a new time.
-    scene.call(
-        vec![playback(BODY, play("run", AnimationLoopMode::Repeat, None))],
-        0.1,
-    );
+    scene.play(BODY, play("run", AnimationLoopMode::Repeat, None));
+    scene.settle(0.1);
     scene.call(Vec::new(), 0.1);
     assert_eq!(scene.sent.len(), 3);
     let (seconds, poses): (Vec<f64>, Vec<&EvaluatedPose>) = scene.sent[1..]
@@ -679,7 +611,7 @@ fn a_pose_rate_poses_the_clip_at_whole_steps() {
             RenderDiff::DefineAnimatedMesh {
                 asset: body.clone(),
             },
-            animated(BODY, None, &body, None),
+            animated(BODY, None, &body),
             RenderDiff::SetSplatAppearance {
                 handle: RenderHandle::new(BODY),
                 appearance: SplatAppearance {
@@ -690,10 +622,8 @@ fn a_pose_rate_poses_the_clip_at_whole_steps() {
         ],
         0.0,
     );
-    scene.call(
-        vec![playback(BODY, play("run", AnimationLoopMode::Repeat, None))],
-        0.1,
-    );
+    scene.play(BODY, play("run", AnimationLoopMode::Repeat, None));
+    scene.settle(0.1);
     let started = scene.sent.len();
     let first = scene.sent.last().expect("posed at the start").1.clone();
     // 0.1 s, then 0.2: the clip holds at its start until the step at 0.25.
@@ -745,15 +675,14 @@ fn joint_speed(reading: &JointReading) -> f32 {
 fn a_character_held_still_after_moving_reads_no_motion() {
     let mut scene = Scene::new();
     let body = scene.admit(BODY_GLB);
-    scene.call(
-        vec![
-            RenderDiff::DefineAnimatedMesh {
-                asset: body.clone(),
-            },
-            animated(BODY, None, &body, Some(sample("run", 0.5))),
-        ],
-        0.25,
-    );
+    scene.change(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        },
+        animated(BODY, None, &body),
+    ]);
+    scene.play(BODY, sample("run", 0.5));
+    scene.settle(0.25);
     scene.call(vec![move_to(BODY, 3.0)], 0.25);
     let moving = joint_speed(&scene.joints(BODY));
     assert!((moving - 12.0).abs() < 1e-3, "3 m in 0.25 s: {moving}");
@@ -771,20 +700,14 @@ fn a_character_held_still_after_moving_reads_no_motion() {
 fn a_finished_once_clip_reads_no_motion_while_it_holds() {
     let mut scene = Scene::new();
     let body = scene.admit(BODY_GLB);
-    scene.call(
-        vec![
-            RenderDiff::DefineAnimatedMesh {
-                asset: body.clone(),
-            },
-            animated(
-                BODY,
-                None,
-                &body,
-                Some(play("run", AnimationLoopMode::Once, None)),
-            ),
-        ],
-        0.25,
-    );
+    scene.change(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        },
+        animated(BODY, None, &body),
+    ]);
+    scene.play(BODY, play("run", AnimationLoopMode::Once, None));
+    scene.settle(0.25);
     scene.call(Vec::new(), 0.25);
     assert!(joint_speed(&scene.joints(BODY)) > 0.0, "running");
     // `run` lasts 0.667 s: it ends in this call.
@@ -806,29 +729,23 @@ fn a_child_on_a_joint_hangs_from_its_parents_evaluated_joint() {
     let body = scene.admit(BODY_GLB);
     let weapon = scene.admit("csharp-joint-attachments/content/weapon.glb");
     let hand = rig_joint(&body, "RightHand") as usize;
-    scene.call(
-        vec![
-            RenderDiff::DefineAnimatedMesh {
-                asset: body.clone(),
-            },
-            RenderDiff::DefineAnimatedMesh {
-                asset: weapon.clone(),
-            },
-            animated(
-                BODY,
-                None,
-                &body,
-                Some(play("run", AnimationLoopMode::Repeat, None)),
-            ),
-            animated(WEAPON, Some(BODY), &weapon, None),
-            RenderDiff::SetParentJoint {
-                handle: RenderHandle::new(WEAPON),
-                joint: Some("RightHand".to_owned()),
-            },
-            move_to(BODY, 2.0),
-        ],
-        0.0,
-    );
+    scene.change(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        },
+        RenderDiff::DefineAnimatedMesh {
+            asset: weapon.clone(),
+        },
+        animated(BODY, None, &body),
+        animated(WEAPON, Some(BODY), &weapon),
+        RenderDiff::SetParentJoint {
+            handle: RenderHandle::new(WEAPON),
+            joint: Some("RightHand".to_owned()),
+        },
+        move_to(BODY, 2.0),
+    ]);
+    scene.play(BODY, play("run", AnimationLoopMode::Repeat, None));
+    scene.settle(0.0);
     for advance in [0.2, 0.3] {
         scene.call(Vec::new(), advance);
         let hand = scene.joints(BODY).latest.joints[hand].world;
@@ -848,23 +765,22 @@ fn a_cut_piece_carries_its_nodes_and_the_children_on_them() {
     let body = scene.admit(BODY_GLB);
     let weapon = scene.admit("csharp-joint-attachments/content/weapon.glb");
     let (arm, hand) = (rig_joint(&body, "RightArm"), rig_joint(&body, "RightHand"));
-    scene.call(
-        vec![
-            RenderDiff::DefineAnimatedMesh {
-                asset: body.clone(),
-            },
-            RenderDiff::DefineAnimatedMesh {
-                asset: weapon.clone(),
-            },
-            animated(BODY, None, &body, Some(sample("run", 0.5))),
-            animated(WEAPON, Some(BODY), &weapon, None),
-            RenderDiff::SetParentJoint {
-                handle: RenderHandle::new(WEAPON),
-                joint: Some("RightHand".to_owned()),
-            },
-        ],
-        0.0,
-    );
+    scene.change(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        },
+        RenderDiff::DefineAnimatedMesh {
+            asset: weapon.clone(),
+        },
+        animated(BODY, None, &body),
+        animated(WEAPON, Some(BODY), &weapon),
+        RenderDiff::SetParentJoint {
+            handle: RenderHandle::new(WEAPON),
+            joint: Some("RightHand".to_owned()),
+        },
+    ]);
+    scene.play(BODY, sample("run", 0.5));
+    scene.settle(0.0);
     let whole = scene.joints(BODY).latest.joints;
     let held = scene.joints(WEAPON).latest.world;
     let cut = |offset: [f32; 3]| {
@@ -872,19 +788,17 @@ fn a_cut_piece_carries_its_nodes_and_the_children_on_them() {
         for (axis, delta) in offset.iter().enumerate() {
             placement.translation[axis] += delta;
         }
-        controls(
-            BODY,
-            AnimatedMeshPose {
-                cuts: vec![JointCut {
-                    joint: arm,
-                    pose: whole.iter().map(|joint| joint.model).collect(),
-                    placement,
-                }],
-                ..AnimatedMeshPose::default()
-            },
-        )
+        AnimatedMeshPose {
+            cuts: vec![JointCut {
+                joint: arm,
+                pose: whole.iter().map(|joint| joint.model).collect(),
+                placement,
+            }],
+            ..AnimatedMeshPose::default()
+        }
     };
-    scene.call(vec![cut([0.0; 3])], 0.0);
+    scene.controls(BODY, cut([0.0; 3]));
+    scene.settle(0.0);
     let (_, posed) = scene.sent.last().expect("the cut is sent");
     assert_eq!(posed.pieces.len(), 1);
     let piece = &posed.pieces[0];
@@ -899,7 +813,8 @@ fn a_cut_piece_carries_its_nodes_and_the_children_on_them() {
     );
 
     // Moved, the weapon goes with the piece.
-    scene.call(vec![cut([0.0, 0.0, 1.0])], 0.0);
+    scene.controls(BODY, cut([0.0, 0.0, 1.0]));
+    scene.settle(0.0);
     let moved = scene.joints(WEAPON).latest.world;
     assert!(
         distance(moved.translation, held.translation) > 0.99,

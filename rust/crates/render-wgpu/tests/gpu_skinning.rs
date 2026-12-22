@@ -63,7 +63,6 @@ fn animated(
     parent: Option<u64>,
     asset: &AnimatedMeshAsset,
     transform: Transform,
-    playback: Option<AnimatedMeshPlaybackCommand>,
 ) -> RenderDiff {
     RenderDiff::CreateAnimatedMeshInstance {
         handle: RenderHandle::new(handle),
@@ -73,13 +72,11 @@ fn animated(
             splat_groups: Vec::new(),
             splat_color_set: 0,
             instance_parameter: [0.0; 4],
-            playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
             asset: asset.asset.clone(),
             transform,
             visible: true,
             material_overrides: Vec::new(),
-            playback,
             metadata: RenderMetadata {
                 source_entity: Some(handle),
                 ..RenderMetadata::default()
@@ -113,7 +110,7 @@ fn scene(harness: &mut Harness) {
         RenderDiff::DefineAnimatedMesh {
             asset: weapon.clone(),
         },
-        animated(BODY, None, &body, Transform::IDENTITY, Some(sample(0.5))),
+        animated(BODY, None, &body, Transform::IDENTITY),
         // A second runner, whose vertices lie further into the arena than
         // the first's: drawn, traced and copied from where they lie.
         animated(
@@ -121,7 +118,6 @@ fn scene(harness: &mut Harness) {
             None,
             &body,
             transform([-1.6, 0.0, -0.8], 30.0, [1.0; 3]),
-            Some(sample(0.2)),
         ),
         animated(
             WEAPON,
@@ -132,7 +128,6 @@ fn scene(harness: &mut Harness) {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 scale: [0.01; 3],
             },
-            None,
         ),
         RenderDiff::SetParentJoint {
             handle: RenderHandle::new(WEAPON),
@@ -174,6 +169,8 @@ fn scene(harness: &mut Harness) {
             },
         },
     ]);
+    harness.play(BODY, sample(0.5));
+    harness.play(RUNNER, sample(0.2));
 }
 
 /// From the front, and from above where the shadows fall.
@@ -201,10 +198,7 @@ fn pair(gpu: &Gpu, options: RendererOptions) -> [Harness; 2] {
 
 fn pose(harnesses: &mut [Harness; 2], normalized_time: f32) {
     for harness in harnesses {
-        harness.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-            handle: RenderHandle::new(BODY),
-            playback: sample(normalized_time),
-        }]);
+        harness.play(BODY, sample(normalized_time));
     }
 }
 

@@ -17,7 +17,7 @@ use std::{
     },
 };
 
-use animation_pose::{AnimatedScene, Completion, PoseModel};
+use animation_pose::{AnimatedScene, Completion, ControllerPlayback, PoseModel};
 use asset_import::{import_trusted_glb, ParsedGlb};
 
 use render_host_contracts::{
@@ -160,8 +160,7 @@ impl Harness {
     /// Returns the delta the renderer received.
     pub fn apply(&mut self, ops: Vec<RenderDiff>) -> RenderFrameDiff {
         let frame = RenderFrameDiff { ops };
-        self.poses
-            .observe_frame(&frame, self.world.elapsed_seconds());
+        self.poses.observe_frame(&frame);
         let delta = self
             .world
             .apply(frame)
@@ -180,8 +179,6 @@ impl Harness {
 
     /// Apply a presentation frame through the retained model, as `apply`.
     pub fn apply_presentation(&mut self, frame: PresentationFrameDiff) -> Vec<ApplyIssue> {
-        self.poses
-            .observe_presentation(&frame, self.world.elapsed_seconds());
         let delta = self
             .world
             .apply_presentation(frame)
@@ -192,8 +189,29 @@ impl Harness {
         if self.settle {
             issues.extend(self.renderer.settle_prepared());
         }
-        self.settle_poses();
         issues
+    }
+
+    /// Gives node `handle` a playback command, as the services do.
+    pub fn play(&mut self, handle: u64, command: AnimatedMeshPlaybackCommand) {
+        self.animate(|poses, now| poses.play(RenderHandle::new(handle), &command, now));
+    }
+
+    /// Replaces node `handle`'s pose controls.
+    pub fn controls(&mut self, handle: u64, controls: AnimatedMeshPose) {
+        self.animate(|poses, _| poses.set_controls(RenderHandle::new(handle), controls));
+    }
+
+    /// Drives node `handle` by a controller, or lets it go.
+    pub fn drive(&mut self, handle: u64, controller: Option<ControllerPlayback>) {
+        self.animate(|poses, _| poses.drive(RenderHandle::new(handle), controller));
+    }
+
+    /// Tells the scene's instances what they play, given the Engine time it
+    /// takes effect at, and evaluates the poses that changes.
+    pub fn animate(&mut self, tell: impl FnOnce(&mut AnimatedScene, f64)) {
+        tell(&mut self.poses, self.world.elapsed_seconds());
+        self.settle_poses();
     }
 
     /// Engine time reaches `seconds`, as a committed call that admitted it:

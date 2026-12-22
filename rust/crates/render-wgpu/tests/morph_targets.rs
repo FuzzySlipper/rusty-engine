@@ -154,13 +154,11 @@ fn harness(cpu_skinning: bool) -> Harness {
                 splat_groups: Vec::new(),
                 splat_color_set: 0,
                 instance_parameter: [0.0; 4],
-                playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: asset.asset.clone(),
                 transform: Transform::IDENTITY,
                 visible: true,
                 material_overrides: Vec::new(),
-                playback: None,
                 metadata: RenderMetadata {
                     source_entity: Some(CARD),
                     ..RenderMetadata::default()
@@ -176,9 +174,9 @@ fn harness(cpu_skinning: bool) -> Harness {
 /// The card's controls: its root turned `degrees` about +z, and `weights`.
 fn controls(harness: &mut Harness, degrees: f32, weights: &[f32]) {
     let half = degrees.to_radians() / 2.0;
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPose {
-        handle: RenderHandle::new(CARD),
-        pose: AnimatedMeshPose {
+    harness.controls(
+        CARD,
+        AnimatedMeshPose {
             overrides: vec![JointOverride {
                 joint: 0,
                 space: PoseSpace::Local,
@@ -191,7 +189,7 @@ fn controls(harness: &mut Harness, degrees: f32, weights: &[f32]) {
             morph_weights: weights.to_vec(),
             ..AnimatedMeshPose::default()
         },
-    }]);
+    );
 }
 
 /// Pixels that differ between two pictures.

@@ -28,6 +28,13 @@ fn admit(harness: &mut Harness, bytes: Vec<u8>) -> AnimatedMeshAsset {
     imported
 }
 
+fn sample(clip: &str, normalized_time: f32) -> AnimatedMeshPlaybackCommand {
+    AnimatedMeshPlaybackCommand::Sample {
+        clip: clip.to_owned(),
+        normalized_time,
+    }
+}
+
 fn splat_instance(handle: u64, asset: &AnimatedMeshAsset, translation: [f32; 3]) -> RenderDiff {
     RenderDiff::CreateAnimatedMeshInstance {
         handle: RenderHandle::new(handle),
@@ -37,7 +44,6 @@ fn splat_instance(handle: u64, asset: &AnimatedMeshAsset, translation: [f32; 3])
             splat_groups: Vec::new(),
             splat_color_set: 0,
             instance_parameter: [0.0; 4],
-            playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
             asset: asset.asset.clone(),
             transform: Transform {
@@ -46,7 +52,6 @@ fn splat_instance(handle: u64, asset: &AnimatedMeshAsset, translation: [f32; 3])
             },
             visible: true,
             material_overrides: Vec::new(),
-            playback: None,
             metadata: RenderMetadata {
                 source_entity: Some(handle),
                 ..RenderMetadata::default()
@@ -336,28 +341,12 @@ fn a_skinned_splat_figure_takes_its_pose_from_a_clip_pack_bound_by_joint_names()
             offset: [0.0, 0.25, 0.0],
         }],
     });
-    let instance = match splat_instance(1, &body, [0.0; 3]) {
-        RenderDiff::CreateAnimatedMeshInstance {
-            handle,
-            parent,
-            mut instance,
-        } => {
-            instance.playback = Some(AnimatedMeshPlaybackCommand::Sample {
-                clip: "raise".to_owned(),
-                normalized_time: 0.0,
-            });
-            RenderDiff::CreateAnimatedMeshInstance {
-                handle,
-                parent,
-                instance,
-            }
-        }
-        _ => unreachable!(),
-    };
+    let instance = splat_instance(1, &body, [0.0; 3]);
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh { asset: body },
         instance,
     ]);
+    harness.play(1, sample("raise", 0.0));
     let camera = camera([0.0, 1.0, 6.0], 0.0, 0.0);
     let (_, rgba) = harness.render(&camera);
     // The root fitted up to y = 0.25: its Gaussian at (0, 0.75).
@@ -388,7 +377,7 @@ fn oblique_bend() -> [f32; 4] {
 
 /// `body`, skinned on the arm fixtures' rig, as instance 1 posed by a clip
 /// pack holding its arm turned by `turn` (xyzw).
-fn bent(harness: &mut Harness, mut body: AnimatedMeshAsset, turn: [f32; 4]) -> Vec<RenderDiff> {
+fn bent(harness: &mut Harness, mut body: AnimatedMeshAsset, turn: [f32; 4]) {
     use support::splat_glb::arm_clip_pack_glb;
     let (document, mut bin) = parts(&arm_clip_pack_glb());
     let keys: Vec<u8> = turn
@@ -414,26 +403,13 @@ fn bent(harness: &mut Harness, mut body: AnimatedMeshAsset, turn: [f32; 4]) -> V
         binding: AnimationClipPackBinding::JointNames,
         translation_fits: Vec::new(),
     });
-    let RenderDiff::CreateAnimatedMeshInstance {
-        handle,
-        parent,
-        mut instance,
-    } = splat_instance(1, &body, [0.0; 3])
-    else {
-        unreachable!()
-    };
-    instance.playback = Some(AnimatedMeshPlaybackCommand::Sample {
-        clip: "raise".to_owned(),
-        normalized_time: 0.0,
-    });
-    vec![
-        RenderDiff::DefineAnimatedMesh { asset: body },
-        RenderDiff::CreateAnimatedMeshInstance {
-            handle,
-            parent,
-            instance,
+    harness.apply(vec![
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
         },
-    ]
+        splat_instance(1, &body, [0.0; 3]),
+    ]);
+    harness.play(1, sample("raise", 0.0));
 }
 
 /// The ratio of the screen axes of a round Gaussian at the arm fixtures'
@@ -452,8 +428,7 @@ fn axes_between_joints(weights: [u8; 2], turn: [f32; 4]) -> f64 {
     overwrite(&document, &mut bin, 4, &[0, 1, 0, 0]);
     overwrite(&document, &mut bin, 5, &[weights[0], weights[1], 0, 0]);
     let body = admit(&mut harness, glb(&document, &bin));
-    let ops = bent(&mut harness, body, turn);
-    harness.apply(ops);
+    bent(&mut harness, body, turn);
     let (_, rgba) = harness.render(&camera);
     let (cx, cy) = on_plane(0.0, 1.0);
     let (mut total, mut xx, mut yy, mut xy) = (0.0, 0.0, 0.0, 0.0);
@@ -519,8 +494,7 @@ fn a_card_between_bent_joints_keeps_its_size() {
                 &[weights],
             ),
         );
-        let ops = bent(&mut harness, body, oblique_bend());
-        harness.apply(ops);
+        bent(&mut harness, body, oblique_bend());
         let (_, drawn) = harness.render(&camera);
         drawn
             .chunks(4)
@@ -568,28 +542,12 @@ fn a_wrapped_clip_pack_binds_to_a_hips_rooted_figure() {
         binding: AnimationClipPackBinding::JointNames,
         translation_fits: Vec::new(),
     });
-    let instance = match splat_instance(1, &body, [0.0; 3]) {
-        RenderDiff::CreateAnimatedMeshInstance {
-            handle,
-            parent,
-            mut instance,
-        } => {
-            instance.playback = Some(AnimatedMeshPlaybackCommand::Sample {
-                clip: "turn".to_owned(),
-                normalized_time: 0.0,
-            });
-            RenderDiff::CreateAnimatedMeshInstance {
-                handle,
-                parent,
-                instance,
-            }
-        }
-        _ => unreachable!(),
-    };
+    let instance = splat_instance(1, &body, [0.0; 3]);
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh { asset: body },
         instance,
     ]);
+    harness.play(1, sample("turn", 0.0));
     let (_, rgba) = harness.render(&camera([0.0, 1.0, 6.0], 0.0, 0.0));
     // Hips where the clip puts it in the Y-up world, at y = 1 (the arm's
     // Gaussian a few pixels off tints it slightly).
@@ -2010,21 +1968,18 @@ fn a_moved_splat_instance_moves_once_and_then_holds() {
 fn a_posed_splat_figure_moves_by_its_previous_palette() {
     let mut harness = Harness::new(RendererOptions::default());
     motion_shown(&mut harness);
-    let (body, instance) = skinned_arm_figure(&mut harness, 0.0);
+    let body = skinned_arm_figure(&mut harness);
     harness.apply(vec![
-        RenderDiff::DefineAnimatedMesh { asset: body },
-        instance,
+        RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        },
+        splat_instance(1, &body, [0.0; 3]),
     ]);
+    harness.play(1, sample("raise", 0.0));
     let view = camera([0.0, 1.0, 6.0], 0.0, 0.0);
     harness.render(&view);
     harness.render(&view);
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(1),
-        playback: AnimatedMeshPlaybackCommand::Sample {
-            clip: "raise".to_owned(),
-            normalized_time: 1.0,
-        },
-    }]);
+    harness.play(1, sample("raise", 1.0));
     let (_, moved) = harness.render(&view);
     // Half a metre up at six metres; y down.
     let climb = [0.0, -focal() * 0.5 / 6.0];
@@ -2082,28 +2037,12 @@ fn a_skinned_splat_past_the_edge_of_the_view_shows_its_reach() {
     // The view reaches 16/9 m either side of its axis; the Gaussian's
     // centre stands 0.2 m past its right edge.
     let half_width = WIDTH as f32 / HEIGHT as f32;
-    let instance = match splat_instance(1, &body, [half_width + 0.2, 0.0, -3.0]) {
-        RenderDiff::CreateAnimatedMeshInstance {
-            handle,
-            parent,
-            mut instance,
-        } => {
-            instance.playback = Some(AnimatedMeshPlaybackCommand::Sample {
-                clip: "raise".to_owned(),
-                normalized_time: 0.0,
-            });
-            RenderDiff::CreateAnimatedMeshInstance {
-                handle,
-                parent,
-                instance,
-            }
-        }
-        _ => unreachable!(),
-    };
+    let instance = splat_instance(1, &body, [half_width + 0.2, 0.0, -3.0]);
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh { asset: body },
         instance,
     ]);
+    harness.play(1, sample("raise", 0.0));
     let mut view = front();
     view.projection = render_host_contracts::RendererCameraProjection::Orthographic {
         vertical_size: 2.0,
@@ -2135,24 +2074,13 @@ fn a_fresh_renderer_draws_a_snapshots_splats_as_the_running_one() {
         ],
         [0.0, 0.0, -3.0],
     );
-    let (body, instance) = skinned_arm_figure(&mut harness, 0.5);
-    ops.push(RenderDiff::DefineAnimatedMesh { asset: body });
-    ops.push(match instance {
-        RenderDiff::CreateAnimatedMeshInstance {
-            parent,
-            mut instance,
-            ..
-        } => {
-            instance.transform.translation = [1.0, -1.0, -5.0];
-            RenderDiff::CreateAnimatedMeshInstance {
-                handle: RenderHandle::new(2),
-                parent,
-                instance,
-            }
-        }
-        _ => unreachable!(),
+    let body = skinned_arm_figure(&mut harness);
+    ops.push(RenderDiff::DefineAnimatedMesh {
+        asset: body.clone(),
     });
+    ops.push(splat_instance(2, &body, [1.0, -1.0, -5.0]));
     harness.apply(ops);
+    harness.play(2, sample("raise", 0.5));
     harness.render(&front());
     let (_, running) = harness.render(&front());
     let (_, fresh) = harness.render_fresh(&front());
@@ -2168,12 +2096,8 @@ fn a_fresh_renderer_draws_a_snapshots_splats_as_the_running_one() {
 }
 
 /// The skinned arm figure (`skinned_splat_glb`) with the arm pack bound by
-/// joint names, its root fitted, sampling `raise` at `normalized_time`, as
-/// instance 1 at the origin.
-fn skinned_arm_figure(
-    harness: &mut Harness,
-    normalized_time: f32,
-) -> (AnimatedMeshAsset, RenderDiff) {
+/// joint names, its root fitted, to play `raise`.
+fn skinned_arm_figure(harness: &mut Harness) -> AnimatedMeshAsset {
     use support::splat_glb::{arm_clip_pack_glb, skinned_splat_glb};
     let mut body = admit(
         harness,
@@ -2207,25 +2131,7 @@ fn skinned_arm_figure(
             offset: [0.0, 0.25, 0.0],
         }],
     });
-    let instance = match splat_instance(1, &body, [0.0; 3]) {
-        RenderDiff::CreateAnimatedMeshInstance {
-            handle,
-            parent,
-            mut instance,
-        } => {
-            instance.playback = Some(AnimatedMeshPlaybackCommand::Sample {
-                clip: "raise".to_owned(),
-                normalized_time,
-            });
-            RenderDiff::CreateAnimatedMeshInstance {
-                handle,
-                parent,
-                instance,
-            }
-        }
-        _ => unreachable!(),
-    };
-    (body, instance)
+    body
 }
 
 /// The committed splat fixtures (`fixtures/render/assets/splats`) and the

@@ -1463,12 +1463,6 @@ pub struct AnimatedMeshInstanceDescriptor {
     pub transform: Transform,
     pub visible: bool,
     pub material_overrides: Vec<MeshMaterialSlot>,
-    pub playback: Option<AnimatedMeshPlaybackCommand>,
-    /// A prior playback still fading out under `playback`, carried to a
-    /// renderer built from the retained world so it draws what the renderer
-    /// it replaces drew.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub playback_fade: Option<crate::PlaybackFade>,
     pub metadata: RenderMetadata,
     /// The layer a root instance draws in; children take their root's.
     #[serde(default, skip_serializing_if = "crate::RenderLayer::is_scene")]
@@ -1770,11 +1764,6 @@ impl AnimatedMeshInstanceDescriptor {
             .map_err(AnimatedMeshInstanceError::Asset)?;
         validate_slots(&self.material_overrides)
             .map_err(AnimatedMeshInstanceError::MaterialSlot)?;
-        if let Some(playback) = &self.playback {
-            playback
-                .validate()
-                .map_err(AnimatedMeshInstanceError::Playback)?;
-        }
         Ok(())
     }
 }
@@ -1783,16 +1772,11 @@ impl AnimatedMeshInstanceDescriptor {
 pub enum AnimatedMeshInstanceError {
     Asset(RenderAssetError),
     MaterialSlot(MeshMaterialSlotError),
-    Playback(AnimatedMeshPlaybackError),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
+/// What a product tells an animated instance to play. The Engine's pose
+/// evaluation follows it; realizers get only the poses it comes to.
+#[derive(Debug, Clone, PartialEq)]
 pub enum AnimatedMeshPlaybackCommand {
     Play {
         clip: String,
@@ -1801,21 +1785,15 @@ pub enum AnimatedMeshPlaybackCommand {
         weight: f32,
         restart: bool,
         fade_seconds: Option<f32>,
-        /// An Engine-captured offset used when a retained playback is
-        /// reconstructed on a fresh renderer. Product calls leave this as
-        /// `None`; the canonical presentation timeline materializes it only
-        /// for a baseline.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How far in the clip starts, in seconds, for playback the Engine
+        /// carries on from ([`AnimatedMeshPlaybackTimeline::snapshot_command`]).
+        /// Product calls leave this as `None`.
         start_offset_seconds: Option<f64>,
         /// Where the clip starts, as a fraction of its length (0 or more),
         /// ahead of `start_offset_seconds`; a looping clip wraps. A `Play` of
         /// the clip already playing, without `restart`, continues it instead.
-        #[serde(default, skip_serializing_if = "is_zero_f32")]
         start_normalized_time: f32,
-        /// Start the reconstructed action at its retained offset but leave it
-        /// paused. This avoids replaying a prior pause command during a
-        /// baseline installation.
-        #[serde(default)]
+        /// Hold the clip where it starts.
         start_paused: bool,
     },
     Stop {
@@ -1827,37 +1805,22 @@ pub enum AnimatedMeshPlaybackCommand {
         clip: String,
         normalized_time: f32,
     },
-    /// Hold a blended set of clips at exact Engine-derived sample times. This
-    /// is a retained frozen pose for captures and baselines, not a controller
-    /// or a browser-side animation policy.
-    SamplePose {
-        clips: Vec<AnimatedMeshClipPose>,
-    },
     Pause,
     Resume,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AnimatedMeshClipPose {
-    pub clip: String,
-    pub time_seconds: f64,
-    pub weight: f32,
-}
-
 impl AnimatedMeshPlaybackCommand {
     /// Refuses a value that is not finite: a speed, weight, start time, fade
-    /// or held sample time. It would stay in the retained timeline and its
-    /// snapshot baseline (a later `Play` of the same clip without a restart
-    /// carries a speed or start time on after the product has fixed it),
+    /// or held sample time. It would stay in the instance's timeline (a later
+    /// `Play` of the same clip without a restart carries a speed or start
+    /// time on after the product has fixed it),
     /// and a NaN weight makes the sampled joints NaN, which a ragdoll's
     /// drive carries into the physics state. Returns what it perceived
     /// beyond that, which plays as given: a speed at or below 0 (held or
     /// backwards), a weight outside 0 to 1, a negative start time
     /// (wrapped), a negative fade (no fade), and a held sample outside 0 to
     /// 1 (clamped to the clip's end keys). A clip name is looked up where
-    /// the command is applied. `SamplePose` and the start offset are the
-    /// Engine's own.
+    /// the command is applied. The start offset is the Engine's own.
     pub fn validate(&self) -> Result<Option<AnimatedMeshPlaybackError>, AnimatedMeshPlaybackError> {
         let fade = |fade: &Option<f32>| match fade {
             Some(value) if !value.is_finite() => Err(AnimatedMeshPlaybackError::InvalidFade),
@@ -1902,7 +1865,7 @@ impl AnimatedMeshPlaybackCommand {
                 Ok((!(0.0..=1.0).contains(normalized_time))
                     .then_some(AnimatedMeshPlaybackError::InvalidNormalizedTime))
             }
-            Self::SamplePose { .. } | Self::Pause | Self::Resume => Ok(None),
+            Self::Pause | Self::Resume => Ok(None),
         }
     }
 }
@@ -1916,15 +1879,13 @@ pub enum AnimatedMeshPlaybackError {
     InvalidNormalizedTime,
 }
 
-/// Canonical retained state for direct animated-mesh playback. It turns
-/// commands into a reconstructible position on an Engine-owned timeline;
-/// renderers receive one current command and do not replay history.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+/// Where an instance's direct playback is on the Engine's presentation
+/// timeline: the state its playback commands come to.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
+    rename_all_fields = "camelCase"
 )]
 pub enum AnimatedMeshPlaybackTimeline {
     #[default]
@@ -1938,7 +1899,7 @@ pub enum AnimatedMeshPlaybackTimeline {
         anchor_seconds: f64,
         /// The start point as a fraction of the clip's length, added to the
         /// offset where the clip's length is known.
-        #[serde(default, skip_serializing_if = "is_zero_f32")]
+        #[serde(skip_serializing_if = "is_zero_f32")]
         start_normalized_time: f32,
     },
     Paused {
@@ -1947,7 +1908,7 @@ pub enum AnimatedMeshPlaybackTimeline {
         speed: f32,
         weight: f32,
         offset_seconds: f64,
-        #[serde(default, skip_serializing_if = "is_zero_f32")]
+        #[serde(skip_serializing_if = "is_zero_f32")]
         start_normalized_time: f32,
     },
     Sampled {
@@ -2085,19 +2046,13 @@ impl AnimatedMeshPlaybackTimeline {
                     normalized_time: *normalized_time,
                 };
             }
-            AnimatedMeshPlaybackCommand::SamplePose { .. } => {
-                // A frozen pose is already a complete retained realization;
-                // it has no resumable direct-playback continuation.
-                *self = Self::Unset;
-            }
             AnimatedMeshPlaybackCommand::Stop { .. } => *self = Self::Stopped,
         }
         Ok(())
     }
 
-    /// Materializes the retained current state for a new renderer. Fade
-    /// history deliberately does not cross this boundary: a new realization
-    /// starts from the settled current position.
+    /// The current state as one command, for an instance that plays nothing
+    /// yet to play on from here. It carries no fade.
     pub fn snapshot_command(
         &self,
         now_seconds: f64,

@@ -270,8 +270,6 @@ mod tests {
     use crate::composition::ABI_OK;
     use std::collections::BTreeMap;
 
-    use render_model::RenderDiff;
-
     use super::*;
     use crate::appearance::{
         character_for_test, cuts_for_test, end_call_posed, place_character_for_test,
@@ -388,21 +386,13 @@ mod tests {
         let arm = dynamics.create_severed_part(request("LeftArm")).unwrap();
         assert_eq!(cuts_for_test(&appearance, instance).unwrap().len(), 2);
 
-        // A step moves the piece; the call sends the cuts as the pose.
+        // A step moves the piece; the call gives the cuts to the node.
         step(&mut dynamics, world, 10);
         let read = dynamics.read_severed_part(head).unwrap();
         assert!(read.placement.translation.x > 0.3, "{read:?}");
         assert!(!read.resting);
         let call = appearance.take_staged_call();
-        let sent = call
-            .render_ops()
-            .into_iter()
-            .find_map(|op| match op {
-                RenderDiff::SetAnimatedMeshPose { pose, .. } => Some(pose),
-                _ => None,
-            })
-            .expect("the cuts are sent");
-        assert_eq!(sent.cuts.len(), 2);
+        assert_eq!(crate::appearance::controls_for_test(&call).cuts.len(), 2);
         appearance.commit(call);
 
         // Disposing a part gives its joint back and removes its body.

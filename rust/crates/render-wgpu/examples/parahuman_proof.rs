@@ -456,7 +456,6 @@ fn main() {
                 handle: RenderHandle::new(rest_handle),
                 parent: None,
                 instance: AnimatedMeshInstanceDescriptor {
-                    playback_fade: None,
                     inspection: AnimatedMeshInspection::default(),
                     splat: SplatAppearance::default(),
                     splat_groups: Vec::new(),
@@ -466,7 +465,6 @@ fn main() {
                     transform: Transform::IDENTITY,
                     visible: true,
                     material_overrides: Vec::new(),
-                    playback: None,
                     metadata: RenderMetadata {
                         source_entity: Some(rest_handle),
                         ..RenderMetadata::default()
@@ -500,7 +498,6 @@ fn main() {
                 handle: RenderHandle::new(walk_handle),
                 parent: None,
                 instance: AnimatedMeshInstanceDescriptor {
-                    playback_fade: None,
                     inspection: AnimatedMeshInspection::default(),
                     splat: SplatAppearance::default(),
                     splat_groups: Vec::new(),
@@ -510,17 +507,6 @@ fn main() {
                     transform: Transform::IDENTITY,
                     visible: true,
                     material_overrides: Vec::new(),
-                    playback: Some(AnimatedMeshPlaybackCommand::Play {
-                        clip: clip_name.clone(),
-                        r#loop: AnimationLoopMode::Repeat,
-                        speed: 1.0,
-                        weight: 1.0,
-                        restart: true,
-                        fade_seconds: None,
-                        start_offset_seconds: Some(a.walk_time),
-                        start_normalized_time: 0.0,
-                        start_paused: true,
-                    }),
                     metadata: RenderMetadata {
                         source_entity: Some(walk_handle),
                         ..RenderMetadata::default()
@@ -530,6 +516,20 @@ fn main() {
                 },
             },
         ]);
+        harness.play(
+            walk_handle,
+            AnimatedMeshPlaybackCommand::Play {
+                clip: clip_name.clone(),
+                r#loop: AnimationLoopMode::Repeat,
+                speed: 1.0,
+                weight: 1.0,
+                restart: true,
+                fade_seconds: None,
+                start_offset_seconds: Some(a.walk_time),
+                start_normalized_time: 0.0,
+                start_paused: true,
+            },
+        );
         clock += 0.01;
         harness.at(clock);
         let walk_pelvis = pelvis_of(&harness, walk_handle, &asset);

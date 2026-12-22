@@ -1,9 +1,9 @@
 //! The committed scene as Engine live-debug commands (`engine.scene.*`):
-//! readings of the services' presentation world and camera composition,
-//! never of the renderer's own tables.
+//! readings of the services' presentation world, animated scene and camera
+//! composition, never of the renderer's own tables.
 use super::*;
 
-use render_model::{RenderHandle, RenderLayer};
+use render_model::{AnimatedMeshPlaybackTimeline, AnimatedMeshPose, RenderHandle, RenderLayer};
 use render_presentation::{SceneObject, SceneObjectDetail, SceneResource};
 
 pub(super) const OBJECTS_COMMAND: &str = "engine.scene.objects";
@@ -50,6 +50,12 @@ struct ObjectAnswer<'a> {
     revision: u64,
     #[serde(flatten)]
     object: SceneObjectDetail<'a>,
+    /// Where an animated mesh's direct playback is on the Engine's timeline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    playback: Option<&'a AnimatedMeshPlaybackTimeline>,
+    /// The pose controls in force on an animated mesh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pose: Option<&'a AnimatedMeshPose>,
 }
 
 #[derive(serde::Serialize)]
@@ -147,7 +153,18 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
                     let object = world
                         .scene_object_detail(RenderHandle::new(handle))
                         .ok_or_else(|| format!("no committed object {handle}"))?;
-                    json(&ObjectAnswer { revision, object })
+                    let animated = self.services.animated_scene();
+                    let handle = RenderHandle::new(handle);
+                    json(&ObjectAnswer {
+                        revision,
+                        object,
+                        playback: animated
+                            .playback(handle)
+                            .filter(|playback| **playback != Default::default()),
+                        pose: animated
+                            .controls(handle)
+                            .filter(|pose| **pose != Default::default()),
+                    })
                 }),
             COMPOSITION_COMMAND => json(&self.services.view_composition()),
             RESOURCES_COMMAND => json(&ResourcesAnswer {

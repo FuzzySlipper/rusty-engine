@@ -162,10 +162,6 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
         deferred: false,
         splat_color_sets: 0,
     };
-    let playback = AnimatedMeshPlaybackCommand::Sample {
-        clip: "idle".to_string(),
-        normalized_time: 0.5,
-    };
     let sprite = SpriteInstanceDescriptor {
         asset: atlas.id.clone(),
         frame: 0,
@@ -295,21 +291,15 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
                 splat_groups: Vec::new(),
                 splat_color_set: 0,
                 instance_parameter: [0.0; 4],
-                playback_fade: None,
                 inspection: Default::default(),
                 asset: animated_mesh.asset.clone(),
                 transform: Transform::IDENTITY,
                 visible: true,
                 material_overrides: Vec::new(),
-                playback: Some(playback.clone()),
                 metadata: metadata(4, "animated"),
                 layer: RenderLayer::Scene,
                 shadow_casting: Default::default(),
             },
-        },
-        RenderDiff::SetAnimatedMeshPlayback {
-            handle: RenderHandle::new(4),
-            playback,
         },
         RenderDiff::SetEvaluatedPose {
             handle: RenderHandle::new(4),
@@ -350,7 +340,7 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
 #[test]
 fn every_retained_operation_round_trips_in_one_frame() {
     let frame = every_retained_operation_frame();
-    assert_eq!(frame.len(), 19);
+    assert_eq!(frame.len(), 18);
     let json = serde_json::to_string(&frame).unwrap();
     assert_eq!(
         serde_json::from_str::<RenderFrameDiff>(&json).unwrap(),

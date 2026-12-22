@@ -191,7 +191,7 @@ A weight of 0 is at rest and 1 the target's whole delta. Any finite weight
 is taken as given, negative or past 1 as glTF allows; a NaN or infinite
 weight is refused with `CSHARP_ANIMATION_POSE`, since a snapshot could not
 carry it. A target past the end of the list stays at rest. The weights replace the instance's previous ones
-and are retained: like `SetPose`, they are sent only when they change, they
+and are retained: like `SetPose`, they pose again only when they change, they
 are part of the pose the Engine evaluates, so snapshots and captures draw
 them, and a replaced instance starts at rest. The targets move each vertex
 before it is skinned, on the GPU skinning pass or the CPU fallback, and
@@ -205,8 +205,8 @@ clip's weight channels are not played.
 ## Writing and reading
 
 `SetPose` replaces the instance's whole set of controls. Write it every update
-while it changes, as with any other appearance fact; an unchanged set is not
-sent again. Empty lists clear it, and disposing the instance clears what it
+while it changes, as with any other appearance fact; an unchanged set poses
+nothing again. Empty lists clear it, and disposing the instance clears what it
 left on its object. An IK joint index outside the rig, and any value that is
 not finite (a weight, layer time, IK target or pole, twist share, or override
 rotation, translation or scale), are refused with `CSHARP_ANIMATION_POSE`,
@@ -279,12 +279,13 @@ it binds clips and clip-pack channels by the identities `asset-import`
 defined, and playback timing and completion come from its decoded keyframes;
 nothing else reads the declared durations.
 
-Its `AnimatedScene`, kept with the services' appearance state beside
-`PresentationWorld`, follows what each instance plays (playback, fades,
-controllers, product pose controls, ragdoll layers and cuts) and evaluates
-each pose once as a call settles, at the time the call reached. The changed
-poses go to every realizer as retained `SetEvaluatedPose` changes, so a
-rebuilt renderer, a snapshot, an offline render and a ghost plate draw them
-too. `ReadJointPose`, ragdolls, severed parts, `once` completions and
+Its `AnimatedScene`, kept with the services' appearance state, holds what
+each instance plays (playback, fades, controllers, product pose controls,
+ragdoll layers and cuts), which the services tell it directly, and evaluates
+each pose once as a call settles, at the time the call reached, with the
+instance placed as `PresentationWorld` has it. The changed poses go to every
+realizer as retained `SetEvaluatedPose` changes, so a rebuilt renderer, a
+snapshot, an offline render and a ghost plate draw them too; what an instance
+plays stays in the services. `ReadJointPose`, ragdolls, severed parts, `once` completions and
 `SampleJointPose` of the current playback read the same evaluation, with no
 renderer.

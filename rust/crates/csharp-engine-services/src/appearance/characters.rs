@@ -3845,12 +3845,9 @@ pub(super) mod tests {
         );
     }
 
-    /// The morph weights each call sends for `instance`, if any.
-    fn sent_weights(call: &RuntimeAppearanceCall) -> Option<Vec<f32>> {
-        call.render_ops().into_iter().find_map(|op| match op {
-            render_model::RenderDiff::SetAnimatedMeshPose { pose, .. } => Some(pose.morph_weights),
-            _ => None,
-        })
+    /// The morph weights `call` leaves object 7's node.
+    fn weights(call: &RuntimeAppearanceCall) -> Vec<f32> {
+        super::super::controls_for_test(call).morph_weights
     }
 
     #[test]
@@ -3902,7 +3899,7 @@ pub(super) mod tests {
             assert_eq!(error.code(), "CSHARP_ANIMATION_POSE");
         }
         let call = bridge.take_staged_call();
-        assert_eq!(sent_weights(&call), Some(own.to_vec()));
+        assert_eq!(weights(&call), own);
         super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
         let portrait = |speech_level| NativeCharacterPortraitRequest {
@@ -3934,12 +3931,11 @@ pub(super) mod tests {
         let mut time = 0.0;
         loop {
             let call = bridge.take_staged_call();
-            if let Some(weights) = sent_weights(&call) {
-                assert_eq!(weights.len(), 8);
-                assert_eq!((weights[smile], weights[furrow]), (0.85, 0.25));
-                blinked |= weights[blink] > 0.9;
-                mouth.push(weights[open]);
-            }
+            let weights = weights(&call);
+            assert_eq!(weights.len(), 8);
+            assert_eq!((weights[smile], weights[furrow]), (0.85, 0.25));
+            blinked |= weights[blink] > 0.9;
+            mouth.push(weights[open]);
             super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
             if time > 2.0 {
                 break;
@@ -3948,7 +3944,6 @@ pub(super) mod tests {
             host(&mut bridge);
         }
         assert!(blinked, "it blinks within two seconds");
-        assert!(mouth.len() > 30, "sent {} times", mouth.len());
         let (low, high) = mouth
             .iter()
             .fold((1.0f32, 0.0f32), |(l, h), &m| (l.min(m), h.max(m)));
@@ -3957,7 +3952,7 @@ pub(super) mod tests {
             "its mouth moves as it talks: {low}..{high}"
         );
 
-        // Silent and without blinks, it holds its mood and is not sent again.
+        // Silent and without blinks, it holds its mood and stays still.
         bridge.begin_call();
         bridge
             .set_character_portrait(&NativeCharacterPortraitRequest {
@@ -3966,20 +3961,19 @@ pub(super) mod tests {
             })
             .unwrap();
         let call = bridge.take_staged_call();
-        let held = sent_weights(&call).unwrap();
+        let held = weights(&call);
         assert_eq!((held[blink], held[open]), (0.0, 0.0));
         super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
         host(&mut bridge);
         let call = bridge.take_staged_call();
-        // A call that changes nothing sends nothing.
-        assert_eq!(sent_weights(&call), None);
+        assert_eq!(weights(&call), held);
         super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
         // Cleared, the instance's own weights return.
         bridge.begin_call();
         bridge.clear_character_portrait(instance).unwrap();
         let call = bridge.take_staged_call();
-        assert_eq!(sent_weights(&call), Some(own.to_vec()));
+        assert_eq!(weights(&call), own);
         super::super::animation_pose::settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
         // A Low body has no face for a portrait.
@@ -4006,12 +4000,9 @@ pub(super) mod tests {
         assert_eq!(refused.code(), "CSHARP_CHARACTERS_PORTRAIT");
     }
 
-    /// The joint overrides the last call sent with its pose.
-    fn sent_overrides(call: &RuntimeAppearanceCall) -> Option<Vec<JointOverride>> {
-        call.render_ops().into_iter().find_map(|op| match op {
-            render_model::RenderDiff::SetAnimatedMeshPose { pose, .. } => Some(pose.overrides),
-            _ => None,
-        })
+    /// The joint overrides `call` leaves object 7's node.
+    fn overrides(call: &RuntimeAppearanceCall) -> Vec<JointOverride> {
+        super::super::controls_for_test(call).overrides
     }
 
     #[test]
@@ -4133,12 +4124,12 @@ pub(super) mod tests {
         let mut look = |bridge: &mut RuntimeAppearanceBridge, yaw_deg: f32| {
             bridge.set_character_gaze(&gaze(yaw_deg, 0.0)).unwrap();
             let call = bridge.take_staged_call();
-            let overrides = sent_overrides(&call);
+            let overrides = overrides(&call);
             super::super::animation_pose::settle_call_posed(bridge, call, &mut world, 0.0);
             bridge.begin_call();
             overrides
         };
-        let turned = look(&mut bridge, 20.0).expect("the gaze is sent");
+        let turned = look(&mut bridge, 20.0);
         let eyes: Vec<&str> = turned
             .iter()
             .map(|turn| ids[turn.joint as usize].as_str())
@@ -4147,21 +4138,18 @@ pub(super) mod tests {
         assert!(turned
             .iter()
             .all(|turn| turn.space == PoseSpace::Local && turn.additive && turn.weight == 1.0));
-        let limit = look(&mut bridge, 26.0).unwrap();
+        let limit = look(&mut bridge, 26.0);
         assert_ne!(turned, limit);
-        assert_eq!(
-            look(&mut bridge, 90.0),
-            None,
-            "held at the limit: unchanged"
-        );
-        assert_eq!(look(&mut bridge, 0.0), Some(Vec::new()), "ahead: no turn");
+        assert_eq!(look(&mut bridge, 90.0), limit, "held at the limit");
+        assert_eq!(look(&mut bridge, 0.0), [], "ahead: no turn");
         let refused = bridge.set_character_gaze(&gaze(f32::NAN, 0.0)).unwrap_err();
         assert_eq!(refused.code(), "CSHARP_CHARACTERS_GAZE");
 
         // Released while its object shows it, the body keeps its gaze.
-        assert!(look(&mut bridge, 20.0).is_some());
+        let turned = look(&mut bridge, 20.0);
+        assert!(!turned.is_empty());
         bridge.destroy_appearance(shown).unwrap();
-        assert_eq!(sent_overrides(&bridge.take_staged_call()), None);
+        assert_eq!(overrides(&bridge.take_staged_call()), turned);
     }
 
     #[test]

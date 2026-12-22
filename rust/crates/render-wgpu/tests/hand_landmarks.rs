@@ -180,16 +180,11 @@ fn hand_scene(harness: &mut Harness, joints: &Joints) -> impl Fn(&str) -> u32 {
                 splat_groups: Vec::new(),
                 splat_color_set: 0,
                 instance_parameter: [0.0; 4],
-                playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: asset.asset.clone(),
                 transform: Transform::IDENTITY,
                 visible: true,
                 material_overrides: Vec::new(),
-                playback: Some(AnimatedMeshPlaybackCommand::Sample {
-                    clip: "rest".to_owned(),
-                    normalized_time: 0.0,
-                }),
                 metadata: RenderMetadata {
                     source_entity: Some(HAND),
                     ..RenderMetadata::default()
@@ -199,6 +194,13 @@ fn hand_scene(harness: &mut Harness, joints: &Joints) -> impl Fn(&str) -> u32 {
             },
         },
     ]);
+    harness.play(
+        HAND,
+        AnimatedMeshPlaybackCommand::Sample {
+            clip: "rest".to_owned(),
+            normalized_time: 0.0,
+        },
+    );
     move |name| {
         rig.iter()
             .position(|id| id == name)

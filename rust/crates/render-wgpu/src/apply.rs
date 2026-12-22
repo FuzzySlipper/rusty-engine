@@ -795,10 +795,6 @@ impl Renderer {
                     }
                 }
             }
-            // What an instance plays and its pose controls are the Engine's
-            // to evaluate; the renderer draws the pose it evaluated.
-            RenderDiff::SetAnimatedMeshPlayback { .. } | RenderDiff::SetAnimatedMeshPose { .. } => {
-            }
             RenderDiff::SetEvaluatedPose { handle, pose } => {
                 self.set_evaluated_pose(*handle, pose)?
             }
@@ -4071,8 +4067,6 @@ fn op_name(op: &RenderDiff) -> &'static str {
         RenderDiff::SetSplatGroupTints { .. } => "setSplatGroupTints",
         RenderDiff::SetSplatColorSet { .. } => "setSplatColorSet",
         RenderDiff::SetAnimatedMeshInstanceParameter { .. } => "setAnimatedMeshInstanceParameter",
-        RenderDiff::SetAnimatedMeshPlayback { .. } => "setAnimatedMeshPlayback",
-        RenderDiff::SetAnimatedMeshPose { .. } => "setAnimatedMeshPose",
         RenderDiff::SetEvaluatedPose { .. } => "setEvaluatedPose",
         RenderDiff::CreateSprite { .. } => "createSprite",
         RenderDiff::UpdateSprite { .. } => "updateSprite",

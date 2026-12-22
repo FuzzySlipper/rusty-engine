@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnimationProjectionOp, AudioProjectionOp, BillboardProjectionOp, GhostPlateProjectionOp,
-    ParticleProjectionOp, VideoProjectionOp,
+    AudioProjectionOp, BillboardProjectionOp, GhostPlateProjectionOp, ParticleProjectionOp,
+    VideoProjectionOp,
 };
 
 pub const PRESENTATION_FRAME_SCHEMA_VERSION: u32 = 1;
@@ -34,10 +34,6 @@ pub enum PresentationOp {
         meta: PresentationOpMeta,
         op: ParticleProjectionOp,
     },
-    Animation {
-        meta: PresentationOpMeta,
-        op: AnimationProjectionOp,
-    },
     GhostPlate {
         meta: PresentationOpMeta,
         op: GhostPlateProjectionOp,
@@ -54,7 +50,6 @@ impl PresentationOp {
             Self::Audio { meta, .. }
             | Self::Billboard { meta, .. }
             | Self::Particle { meta, .. }
-            | Self::Animation { meta, .. }
             | Self::GhostPlate { meta, .. }
             | Self::Video { meta, .. } => *meta,
         }

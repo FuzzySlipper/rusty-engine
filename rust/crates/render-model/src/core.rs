@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnimatedMeshAsset, AnimatedMeshPlaybackCommand, LightDescriptor, MaterialInstanceParameters,
-    MeshPayloadDescriptor, RenderMaterialDescriptor, ShaderDescriptor, SpriteAtlasDescriptor,
-    SpriteInstanceDescriptor, StaticMeshAsset, StaticMeshInstanceDescriptor, TextureDescriptor,
+    AnimatedMeshAsset, LightDescriptor, MaterialInstanceParameters, MeshPayloadDescriptor,
+    RenderMaterialDescriptor, ShaderDescriptor, SpriteAtlasDescriptor, SpriteInstanceDescriptor,
+    StaticMeshAsset, StaticMeshInstanceDescriptor, TextureDescriptor,
 };
 
 /// Authored camera-relative sky presentation.
@@ -1954,16 +1954,6 @@ pub enum RenderDiff {
         handle: RenderHandle,
         set: u32,
     },
-    SetAnimatedMeshPlayback {
-        handle: RenderHandle,
-        playback: AnimatedMeshPlaybackCommand,
-    },
-    /// Replaces the instance's pose controls (`AnimatedMeshPose`); the
-    /// default value clears them.
-    SetAnimatedMeshPose {
-        handle: RenderHandle,
-        pose: crate::AnimatedMeshPose,
-    },
     /// The pose the Engine evaluated for the instance, replacing the last
     /// one: what realizers draw it in.
     SetEvaluatedPose {
@@ -2067,8 +2057,6 @@ impl RenderFrameDiff {
                 | RenderDiff::SetSplatGroupTints { .. }
                 | RenderDiff::SetSplatColorSet { .. }
                 | RenderDiff::SetAnimatedMeshInstanceParameter { .. }
-                | RenderDiff::SetAnimatedMeshPlayback { .. }
-                | RenderDiff::SetAnimatedMeshPose { .. }
                 | RenderDiff::SetEvaluatedPose { .. }
                 | RenderDiff::CreateSprite { .. }
                 | RenderDiff::CreateSpriteBatch { .. }

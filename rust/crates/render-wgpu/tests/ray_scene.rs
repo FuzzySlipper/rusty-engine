@@ -41,7 +41,7 @@ fn admit(harness: &mut Harness, path: &str) -> AnimatedMeshAsset {
     asset
 }
 
-fn character(asset: &AnimatedMeshAsset, normalized_time: f32) -> RenderDiff {
+fn character(asset: &AnimatedMeshAsset) -> RenderDiff {
     RenderDiff::CreateAnimatedMeshInstance {
         handle: RenderHandle::new(BODY),
         parent: None,
@@ -50,13 +50,11 @@ fn character(asset: &AnimatedMeshAsset, normalized_time: f32) -> RenderDiff {
             splat_groups: Vec::new(),
             splat_color_set: 0,
             instance_parameter: [0.0; 4],
-            playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
             asset: asset.asset.clone(),
             transform: transform([-3.0, 0.0, -5.0], 0.0, [1.0; 3]),
             visible: true,
             material_overrides: Vec::new(),
-            playback: Some(pose(normalized_time)),
             metadata: RenderMetadata {
                 source_entity: Some(BODY),
                 ..RenderMetadata::default()
@@ -111,8 +109,9 @@ fn scene(harness: &mut Harness) {
         RenderDiff::DefineAnimatedMesh {
             asset: body.clone(),
         },
-        character(&body, 0.0),
+        character(&body),
     ]);
+    harness.play(BODY, pose(0.0));
 }
 
 fn frame(harness: &mut Harness) {
@@ -246,10 +245,7 @@ fn the_ray_scene_holds_the_drawn_parts_and_follows_new_payloads_and_poses() {
     );
 
     // A new pose rebuilds the character's BLAS, and the rays see it.
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(BODY),
-        playback: pose(0.5),
-    }]);
+    harness.play(BODY, pose(0.5));
     frame(&mut harness);
     let reposed = across_character(&mut harness.renderer);
     assert!(

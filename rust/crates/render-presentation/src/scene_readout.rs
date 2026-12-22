@@ -68,9 +68,6 @@ pub struct SceneObjectDetail<'a> {
     pub material_parameters: &'a std::collections::BTreeMap<u16, MaterialInstanceParameters>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub morph_focus: Option<[f64; 2]>,
-    /// The pose controls in force on an animated mesh.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pose: Option<&'a AnimatedMeshPose>,
     /// A mesh's material slots as committed: the asset's, with the
     /// instance's overrides over them, each resolved to its retained
     /// material, its shader features and any product shader.
@@ -217,9 +214,6 @@ impl PresentationWorld {
             material_parameters: &node.material_parameters,
             morph_focus: node.morph_focus,
             materials: self.material_bindings(node),
-            pose: matches!(node.kind, NodeKind::AnimatedMesh(_))
-                .then_some(&node.pose)
-                .filter(|pose| **pose != AnimatedMeshPose::default()),
             child_handles: self.scene_children(handle).map(RenderHandle::raw).collect(),
         })
     }

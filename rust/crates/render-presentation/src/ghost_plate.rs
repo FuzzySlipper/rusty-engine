@@ -1,13 +1,23 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use render_model::{RenderHandle, Transform};
 use serde::{Deserialize, Serialize};
 
-use crate::{PresentationOp, PresentationOpMeta, RenderTargetLookup};
+use crate::{PresentationOp, PresentationOpMeta};
 
 pub const GHOST_PLATE_MIN_CAPTURE_RESOLUTION: u16 = 8;
 pub const GHOST_PLATE_MAX_CAPTURE_RESOLUTION: u16 = 4096;
 const MAX_GHOST_PLATE_DIAGNOSTICS: usize = 128;
+
+pub trait RenderTargetLookup {
+    fn contains_render_target(&self, handle: RenderHandle) -> bool;
+}
+
+impl RenderTargetLookup for BTreeSet<RenderHandle> {
+    fn contains_render_target(&self, handle: RenderHandle) -> bool {
+        self.contains(&handle)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

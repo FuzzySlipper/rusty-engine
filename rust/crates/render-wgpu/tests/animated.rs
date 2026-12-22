@@ -9,7 +9,11 @@ mod support;
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::path::PathBuf;
 
+use animation_pose::ControllerPlayback;
 use render_model::*;
+use render_presentation::{
+    AnimationControllerState, AnimationTransitionState, ResolvedAnimationMotion,
+};
 use render_wgpu::{AnimationFact, RendererOptions};
 use support::*;
 
@@ -42,7 +46,6 @@ fn animated(
     parent: Option<u64>,
     asset: &AnimatedMeshAsset,
     transform: Transform,
-    playback: Option<AnimatedMeshPlaybackCommand>,
 ) -> RenderDiff {
     RenderDiff::CreateAnimatedMeshInstance {
         handle: RenderHandle::new(handle),
@@ -52,13 +55,11 @@ fn animated(
             splat_groups: Vec::new(),
             splat_color_set: 0,
             instance_parameter: [0.0; 4],
-            playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
             asset: asset.asset.clone(),
             transform,
             visible: true,
             material_overrides: Vec::new(),
-            playback,
             metadata: RenderMetadata {
                 source_entity: Some(handle),
                 ..RenderMetadata::default()
@@ -106,13 +107,7 @@ fn character_scene(harness: &mut Harness) -> AnimatedMeshAsset {
         RenderDiff::DefineAnimatedMesh {
             asset: weapon.clone(),
         },
-        animated(
-            BODY,
-            None,
-            &body,
-            Transform::IDENTITY,
-            Some(sample("run", 0.5)),
-        ),
+        animated(BODY, None, &body, Transform::IDENTITY),
         animated(
             WEAPON,
             Some(BODY),
@@ -122,13 +117,13 @@ fn character_scene(harness: &mut Harness) -> AnimatedMeshAsset {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 scale: [0.01; 3],
             },
-            None,
         ),
         RenderDiff::SetParentJoint {
             handle: RenderHandle::new(WEAPON),
             joint: Some("RightHand".to_owned()),
         },
     ]);
+    harness.play(BODY, sample("run", 0.5));
     body
 }
 
@@ -151,10 +146,7 @@ fn a_skinned_character_samples_its_clip_and_carries_a_weapon_on_its_hand() {
 fn repeating_playback_advances_on_the_engine_timeline_and_the_weapon_follows() {
     let mut harness = Harness::new(RendererOptions::default());
     character_scene(&mut harness);
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(BODY),
-        playback: play("run", AnimationLoopMode::Repeat),
-    }]);
+    harness.play(BODY, play("run", AnimationLoopMode::Repeat));
     let (_, start) = harness.render(&character_view());
     // Display time alone does not move it: the same Engine time renders the
     // same pose.
@@ -239,10 +231,7 @@ fn an_advancing_pose_redraws_a_cached_composition_target_and_a_held_pose_reuses_
     assert_eq!(held.offscreen_views, 0, "a held pose reuses the target");
     assert_eq!(same, start);
 
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(BODY),
-        playback: play("run", AnimationLoopMode::Repeat),
-    }]);
+    harness.play(BODY, play("run", AnimationLoopMode::Repeat));
     let (_, playing) = compose(&mut harness, 2.0);
     // Repeating playback moves the pose on Engine time alone: no delta and no
     // republished composition, yet the target redraws the new pose.
@@ -263,10 +252,7 @@ fn a_once_clip_reports_its_natural_completion_then_holds_and_reports_bounds() {
     let view = character_view();
     harness.render(&view);
     harness.at(1.0);
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(BODY),
-        playback: play("run", AnimationLoopMode::Once),
-    }]);
+    harness.play(BODY, play("run", AnimationLoopMode::Once));
     harness.at(1.3);
     harness.render(&view);
     assert!(harness.completions.is_empty());
@@ -369,68 +355,47 @@ fn an_output_capture_draws_the_pose_its_job_carries() {
     );
 }
 
-#[test]
-fn a_controller_drives_its_target_on_the_engine_timeline_and_blends_a_transition() {
-    use render_presentation::{
-        AnimationControllerClipPhase, AnimationControllerProjectionState,
-        AnimationProjectionDescriptor, AnimationProjectionHandle, AnimationProjectionOp,
-        AnimationTransitionState, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
-        ResolvedAnimationMotion,
-    };
-    let motion = |clip: &str| ResolvedAnimationMotion {
+fn motion(clip: &str) -> ResolvedAnimationMotion {
+    ResolvedAnimationMotion {
         clip_a: clip.to_owned(),
         clip_b: None,
         blend_weight_milli: 0,
         speed_milli: 1000,
+    }
+}
+
+/// What an animation controller of the character in its `run` state plays
+/// from `now`, at `tick`, going on from `prior`.
+fn controller(
+    tick: u64,
+    transition: Option<AnimationTransitionState>,
+    prior: Option<&ControllerPlayback>,
+    now: f64,
+) -> ControllerPlayback {
+    let state = AnimationControllerState {
+        entity: BODY,
+        graph_id: "graph/character".to_owned(),
+        graph_version: 1,
+        asset_id: "mesh-animation/character".to_owned(),
+        current_state_id: "run".to_owned(),
+        revision: tick,
+        controller_tick: tick,
+        parameters: Default::default(),
+        motion: motion("run"),
+        transition,
+        transition_fact: None,
     };
-    let state = |tick: u64, transition: Option<AnimationTransitionState>| {
-        AnimationControllerProjectionState {
-            entity: BODY,
-            graph_id: "graph/character".to_owned(),
-            graph_version: 1,
-            state_id: "run".to_owned(),
-            revision: tick,
-            controller_tick: tick,
-            phase_seconds: 0.0,
-            clip_phases: vec![
-                AnimationControllerClipPhase {
-                    clip: "run".to_owned(),
-                    time_seconds: 0.1,
-                },
-                AnimationControllerClipPhase {
-                    clip: "idle".to_owned(),
-                    time_seconds: 0.0,
-                },
-            ],
-            motion: motion("run"),
-            transition,
-            transition_fact: None,
-        }
-    };
-    let frame = |op| PresentationFrameDiff {
-        ops: vec![PresentationOp::Animation {
-            meta: PresentationOpMeta::new(0),
-            op,
-        }],
-        ..PresentationFrameDiff::default()
-    };
+    ControllerPlayback::of(&state, 16, prior, now)
+}
+
+#[test]
+fn a_controller_drives_its_target_on_the_engine_timeline_and_blends_a_transition() {
     let mut harness = Harness::new(RendererOptions::default());
     character_scene(&mut harness);
     let view = character_view();
     let (_, sampled) = harness.render(&view);
-    let handle = AnimationProjectionHandle::new(1);
-    let issues = harness.apply_presentation(frame(AnimationProjectionOp::Create {
-        handle,
-        descriptor: AnimationProjectionDescriptor {
-            received_seconds: None,
-            target: RenderHandle::new(BODY),
-            asset: "graph/character".to_owned(),
-            identity: "sha256:controller-fixture".to_owned(),
-            tick_duration_millis: 16,
-            controller: state(1, None),
-        },
-    }));
-    assert!(issues.is_empty(), "{issues:?}");
+    let attached = controller(1, None, None, 0.0);
+    harness.drive(BODY, Some(attached.clone()));
     let (_, run) = harness.render(&view);
     assert_ne!(run, sampled, "the controller replaced the sampled pose");
     let (still, again) = harness.render(&view);
@@ -444,26 +409,24 @@ fn a_controller_drives_its_target_on_the_engine_timeline_and_blends_a_transition
     assert_ne!(later, run, "the clip advanced with Engine time");
 
     // Halfway through a transition to idle, both clips contribute.
-    harness.apply_presentation(frame(AnimationProjectionOp::Update {
-        handle,
-        controller: state(
-            2,
-            Some(AnimationTransitionState {
-                transition_id: "to-idle".to_owned(),
-                from_state_id: "run".to_owned(),
-                to_state_id: "idle".to_owned(),
-                elapsed_ticks: 5,
-                duration_ticks: 10,
-                target_motion: motion("idle"),
-            }),
-        ),
-    }));
+    let to_idle = AnimationTransitionState {
+        transition_id: "to-idle".to_owned(),
+        from_state_id: "run".to_owned(),
+        to_state_id: "idle".to_owned(),
+        elapsed_ticks: 5,
+        duration_ticks: 10,
+        target_motion: motion("idle"),
+    };
+    harness.drive(
+        BODY,
+        Some(controller(2, Some(to_idle), Some(&attached), 0.25)),
+    );
     let (blended, mid) = harness.render(&view);
     assert!(blended.parts_uploaded > 0);
     assert_ne!(mid, later);
 
-    // Destroying the controller leaves the instance's own playback.
-    harness.apply_presentation(frame(AnimationProjectionOp::Destroy { handle }));
+    // Without the controller the instance's own playback is left.
+    harness.drive(BODY, None);
     let (_, released) = harness.render(&view);
     assert_eq!(released, sampled, "back to the sampled direct playback");
 }
@@ -497,10 +460,7 @@ fn redefining_a_live_animated_asset_keeps_its_resources_and_image() {
 fn clip_and_joint_indices_are_resolved_again_when_the_asset_changes() {
     let mut harness = Harness::new(RendererOptions::default());
     character_scene(&mut harness);
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(BODY),
-        playback: play("run", AnimationLoopMode::Repeat),
-    }]);
+    harness.play(BODY, play("run", AnimationLoopMode::Repeat));
     harness.at(0.3);
     let view = character_view();
     let (_, playing) = harness.render(&view);
@@ -759,13 +719,8 @@ fn a_skinned_character_and_its_held_weapon_cast_shadows_that_follow_the_pose() {
 
     // Another pose re-renders the maps, and the shadow takes the new pose.
     for harness in [&mut shadowed, &mut plain] {
-        harness.apply(vec![
-            weapon_shown(true),
-            RenderDiff::SetAnimatedMeshPlayback {
-                handle: RenderHandle::new(BODY),
-                playback: sample("run", 0.0),
-            },
-        ]);
+        harness.apply(vec![weapon_shown(true)]);
+        harness.play(BODY, sample("run", 0.0));
     }
     let (posed, pixels) = shadowed.render(&view);
     assert!(posed.shadow_draws > 0, "{posed:?}");
@@ -856,14 +811,9 @@ fn a_skinned_mesh_without_clips_plays_a_clip_pack_as_its_own_clips() {
             RenderDiff::DefineAnimatedMesh {
                 asset: body.clone(),
             },
-            animated(
-                BODY,
-                None,
-                &body,
-                Transform::IDENTITY,
-                Some(sample("run", normalized_time)),
-            ),
+            animated(BODY, None, &body, Transform::IDENTITY),
         ]);
+        harness.play(BODY, sample("run", normalized_time));
         harness.render(&character_view()).1
     };
     for normalized_time in [0.2, 0.6] {
@@ -941,36 +891,33 @@ fn pose_controls_reach_a_world_target_and_read_as_drawn() {
     harness.apply(vec![move_body(2.0)]);
     let view = character_view();
     let (_, before) = harness.render(&view);
-    let reach = |target: [f32; 3], curl: f32| RenderDiff::SetAnimatedMeshPose {
-        handle: RenderHandle::new(BODY),
-        pose: AnimatedMeshPose {
-            twists: Vec::new(),
-            clip_layers: Vec::new(),
-            two_bone_ik: vec![TwoBoneIkConstraint {
-                root: arm,
-                mid: forearm,
-                end: hand,
-                space: PoseSpace::World,
-                target,
-                pole: [2.0, 1.0, -3.0],
-                weight: 1.0,
-            }],
-            overrides: vec![JointOverride {
-                joint: finger,
-                space: PoseSpace::Local,
-                additive: true,
-                rotation: Some([0.0, 0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2]),
-                translation: None,
-                scale: None,
-                weight: curl,
-            }],
-            layers: Vec::new(),
-            cuts: Vec::new(),
-            morph_weights: Default::default(),
-        },
+    let reach = |target: [f32; 3], curl: f32| AnimatedMeshPose {
+        twists: Vec::new(),
+        clip_layers: Vec::new(),
+        two_bone_ik: vec![TwoBoneIkConstraint {
+            root: arm,
+            mid: forearm,
+            end: hand,
+            space: PoseSpace::World,
+            target,
+            pole: [2.0, 1.0, -3.0],
+            weight: 1.0,
+        }],
+        overrides: vec![JointOverride {
+            joint: finger,
+            space: PoseSpace::Local,
+            additive: true,
+            rotation: Some([0.0, 0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2]),
+            translation: None,
+            scale: None,
+            weight: curl,
+        }],
+        layers: Vec::new(),
+        cuts: Vec::new(),
+        morph_weights: Default::default(),
     };
 
-    harness.apply(vec![reach([1.6, 1.4, 0.5], 0.0)]);
+    harness.controls(BODY, reach([1.6, 1.4, 0.5], 0.0));
     let (_, reached) = harness.render(&view);
     assert_ne!(before, reached, "the arm moved");
     let reading = drawn(&harness);
@@ -991,7 +938,7 @@ fn pose_controls_reach_a_world_target_and_read_as_drawn() {
 
     // A moving target: each posing reads at its own time.
     harness.at(0.5);
-    harness.apply(vec![reach([1.5, 1.6, 0.6], 1.0)]);
+    harness.controls(BODY, reach([1.5, 1.6, 0.6], 1.0));
     harness.render(&view);
     let reading = drawn(&harness);
     let (seconds, joints) = (reading.latest.seconds, &reading.latest.joints);
@@ -1007,10 +954,7 @@ fn pose_controls_reach_a_world_target_and_read_as_drawn() {
     );
 
     // Clearing the controls restores the clip pose exactly.
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPose {
-        handle: RenderHandle::new(BODY),
-        pose: AnimatedMeshPose::default(),
-    }]);
+    harness.controls(BODY, AnimatedMeshPose::default());
     let (_, cleared) = harness.render(&view);
     assert_eq!(cleared, before);
 }
@@ -1029,25 +973,22 @@ fn an_evaluated_pose_carries_each_ik_chains_target_and_shortfall() {
         rig_joint(&body, "RightHand"),
     );
     harness.apply(vec![move_body(2.0)]);
-    let reach = |target: [f32; 3]| RenderDiff::SetAnimatedMeshPose {
-        handle: RenderHandle::new(BODY),
-        pose: AnimatedMeshPose {
-            twists: Vec::new(),
-            clip_layers: Vec::new(),
-            two_bone_ik: vec![TwoBoneIkConstraint {
-                root: arm,
-                mid: forearm,
-                end: hand,
-                space: PoseSpace::World,
-                target,
-                pole: [2.0, 1.0, -3.0],
-                weight: 1.0,
-            }],
-            overrides: Vec::new(),
-            layers: Vec::new(),
-            cuts: Vec::new(),
-            morph_weights: Default::default(),
-        },
+    let reach = |target: [f32; 3]| AnimatedMeshPose {
+        twists: Vec::new(),
+        clip_layers: Vec::new(),
+        two_bone_ik: vec![TwoBoneIkConstraint {
+            root: arm,
+            mid: forearm,
+            end: hand,
+            space: PoseSpace::World,
+            target,
+            pole: [2.0, 1.0, -3.0],
+            weight: 1.0,
+        }],
+        overrides: Vec::new(),
+        layers: Vec::new(),
+        cuts: Vec::new(),
+        morph_weights: Default::default(),
     };
     let chains = |harness: &mut Harness| {
         let reading = drawn(harness);
@@ -1055,7 +996,7 @@ fn an_evaluated_pose_carries_each_ik_chains_target_and_shortfall() {
     };
     let view = character_view();
 
-    harness.apply(vec![reach([1.6, 1.4, 0.5])]);
+    harness.controls(BODY, reach([1.6, 1.4, 0.5]));
     harness.render(&view);
     let (_, reached) = chains(&mut harness);
     assert_eq!(reached.len(), 1);
@@ -1064,7 +1005,7 @@ fn an_evaluated_pose_carries_each_ik_chains_target_and_shortfall() {
     assert!(distance(reached[0].target_world, [1.6, 1.4, 0.5]) < 1e-4);
 
     let far = [6.0, 1.4, 0.5];
-    harness.apply(vec![reach(far)]);
+    harness.controls(BODY, reach(far));
     harness.render(&view);
     let (joints, beyond) = chains(&mut harness);
     let chain = beyond[0];
@@ -1089,29 +1030,27 @@ fn inspection_draws_the_joint_chain_and_ik_reach_of_an_instance() {
     character_scene(&mut harness);
     let body = admit(&mut harness, "csharp-joint-attachments/content/body.glb");
     let joint = |name| rig_joint(&body, name);
-    harness.apply(vec![
-        move_body(2.0),
-        RenderDiff::SetAnimatedMeshPose {
-            handle: RenderHandle::new(BODY),
-            pose: AnimatedMeshPose {
-                twists: Vec::new(),
-                clip_layers: Vec::new(),
-                two_bone_ik: vec![TwoBoneIkConstraint {
-                    root: joint("RightArm"),
-                    mid: joint("RightForeArm"),
-                    end: joint("RightHand"),
-                    space: PoseSpace::World,
-                    target: [6.0, 1.4, 0.5],
-                    pole: [2.0, 1.0, -3.0],
-                    weight: 1.0,
-                }],
-                overrides: Vec::new(),
-                layers: Vec::new(),
-                cuts: Vec::new(),
-                morph_weights: Default::default(),
-            },
+    harness.apply(vec![move_body(2.0)]);
+    harness.controls(
+        BODY,
+        AnimatedMeshPose {
+            twists: Vec::new(),
+            clip_layers: Vec::new(),
+            two_bone_ik: vec![TwoBoneIkConstraint {
+                root: joint("RightArm"),
+                mid: joint("RightForeArm"),
+                end: joint("RightHand"),
+                space: PoseSpace::World,
+                target: [6.0, 1.4, 0.5],
+                pole: [2.0, 1.0, -3.0],
+                weight: 1.0,
+            }],
+            overrides: Vec::new(),
+            layers: Vec::new(),
+            cuts: Vec::new(),
+            morph_weights: Default::default(),
         },
-    ]);
+    );
     let view = character_view();
     harness.renderer.set_view_composition(
         &RendererViewComposition {
@@ -1161,85 +1100,6 @@ fn inspection_draws_the_joint_chain_and_ik_reach_of_an_instance() {
 }
 
 #[test]
-fn a_controller_created_again_for_another_target_drives_only_that_one() {
-    use render_presentation::{
-        AnimationControllerClipPhase, AnimationControllerProjectionState,
-        AnimationProjectionDescriptor, AnimationProjectionHandle, AnimationProjectionOp,
-        PresentationFrameDiff, PresentationOp, PresentationOpMeta, ResolvedAnimationMotion,
-    };
-    const SECOND: u64 = 3;
-    let handle = AnimationProjectionHandle::new(1);
-    let create = |target: u64| PresentationFrameDiff {
-        ops: vec![PresentationOp::Animation {
-            meta: PresentationOpMeta::new(0),
-            op: AnimationProjectionOp::Create {
-                handle,
-                descriptor: AnimationProjectionDescriptor {
-                    received_seconds: None,
-                    target: RenderHandle::new(target),
-                    asset: "graph/character".to_owned(),
-                    identity: "sha256:controller-fixture".to_owned(),
-                    tick_duration_millis: 16,
-                    controller: AnimationControllerProjectionState {
-                        entity: BODY,
-                        graph_id: "graph/character".to_owned(),
-                        graph_version: 1,
-                        state_id: "run".to_owned(),
-                        revision: 1,
-                        controller_tick: 1,
-                        phase_seconds: 0.0,
-                        clip_phases: vec![AnimationControllerClipPhase {
-                            clip: "run".to_owned(),
-                            time_seconds: 0.1,
-                        }],
-                        motion: ResolvedAnimationMotion {
-                            clip_a: "run".to_owned(),
-                            clip_b: None,
-                            blend_weight_milli: 0,
-                            speed_milli: 1000,
-                        },
-                        transition: None,
-                        transition_fact: None,
-                    },
-                },
-            },
-        }],
-        ..PresentationFrameDiff::default()
-    };
-    // Two characters side by side, each sampling its own clip.
-    let scene = |harness: &mut Harness| {
-        character_scene(harness);
-        let body = admit(harness, "csharp-joint-attachments/content/body.glb");
-        harness.apply(vec![animated(
-            SECOND,
-            None,
-            &body,
-            transform([-2.0, 0.0, 0.0], 0.0, [1.0; 3]),
-            Some(sample("run", 0.5)),
-        )]);
-    };
-    let view = character_view();
-    let mut harness = Harness::new(RendererOptions::default());
-    scene(&mut harness);
-    let (_, sampled) = harness.render(&view);
-    let issues = harness.apply_presentation(create(BODY));
-    assert!(issues.is_empty(), "{issues:?}");
-    let (_, first) = harness.render(&view);
-    assert_ne!(first, sampled, "the controller drives the first character");
-
-    // The same controller created for the second character: the first
-    // returns to its own playback.
-    harness.apply_presentation(create(SECOND));
-    let (_, moved) = harness.render(&view);
-    let mut expected = Harness::new(RendererOptions::default());
-    scene(&mut expected);
-    expected.apply_presentation(create(SECOND));
-    let (_, only_second) = expected.render(&view);
-    assert_ne!(moved, first);
-    assert_eq!(moved, only_second, "only the second character is driven");
-}
-
-#[test]
 fn a_redefined_asset_keeps_its_instances_drawing() {
     let mut harness = Harness::new(RendererOptions::default());
     character_scene(&mut harness);
@@ -1254,32 +1114,24 @@ fn a_redefined_asset_keeps_its_instances_drawing() {
 }
 
 /// A renderer built from the retained world partway through a cross-fade,
-/// a fade-out or a controller's update draws what the live renderer draws:
+/// a fade-out or a controller's state draws what the live renderer draws:
 /// the poses it was given are retained with the world, so a rebuilt
 /// renderer, a snapshot and an offline render draw them too.
 #[test]
 fn a_renderer_rebuilt_from_the_retained_world_draws_the_live_poses() {
-    use render_presentation::{
-        AnimationControllerClipPhase, AnimationControllerProjectionState,
-        AnimationProjectionDescriptor, AnimationProjectionHandle, AnimationProjectionOp,
-        PresentationFrameDiff, PresentationOp, PresentationOpMeta, ResolvedAnimationMotion,
-    };
     let mut harness = Harness::new(RendererOptions::default());
     character_scene(&mut harness);
     let view = character_view();
-    let play = |clip: &str, fade: Option<f32>| RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(BODY),
-        playback: AnimatedMeshPlaybackCommand::Play {
-            clip: clip.to_owned(),
-            r#loop: AnimationLoopMode::Repeat,
-            speed: 1.0,
-            weight: 1.0,
-            restart: true,
-            fade_seconds: fade,
-            start_offset_seconds: None,
-            start_normalized_time: 0.0,
-            start_paused: false,
-        },
+    let play = |clip: &str, fade: Option<f32>| AnimatedMeshPlaybackCommand::Play {
+        clip: clip.to_owned(),
+        r#loop: AnimationLoopMode::Repeat,
+        speed: 1.0,
+        weight: 1.0,
+        restart: true,
+        fade_seconds: fade,
+        start_offset_seconds: None,
+        start_normalized_time: 0.0,
+        start_paused: false,
     };
     let compare = |harness: &mut Harness, case: &str| {
         let (_, live) = harness.render(&view);
@@ -1292,94 +1144,45 @@ fn a_renderer_rebuilt_from_the_retained_world_draws_the_live_poses() {
     };
 
     harness.at(1.0);
-    harness.apply(vec![play("idle", None)]);
+    harness.play(BODY, play("idle", None));
     harness.at(1.4);
-    harness.apply(vec![play("run", Some(1.0))]);
+    harness.play(BODY, play("run", Some(1.0)));
     harness.at(1.9);
     compare(&mut harness, "halfway through a cross-fade");
 
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(BODY),
-        playback: AnimatedMeshPlaybackCommand::Stop {
-            fade_seconds: Some(0.8),
-        },
-    }]);
+    let stop = AnimatedMeshPlaybackCommand::Stop {
+        fade_seconds: Some(0.8),
+    };
+    harness.play(BODY, stop);
     harness.at(2.2);
     compare(&mut harness, "partway through a fade-out");
 
-    harness.apply(vec![play("jump", None)]);
-    let state = AnimationControllerProjectionState {
-        entity: BODY,
-        graph_id: "graph/character".to_owned(),
-        graph_version: 1,
-        state_id: "run".to_owned(),
-        revision: 1,
-        controller_tick: 1,
-        phase_seconds: 0.0,
-        clip_phases: vec![AnimationControllerClipPhase {
-            clip: "run".to_owned(),
-            time_seconds: 0.1,
-        }],
-        motion: ResolvedAnimationMotion {
-            clip_a: "run".to_owned(),
-            clip_b: None,
-            blend_weight_milli: 0,
-            speed_milli: 1000,
-        },
-        transition: None,
-        transition_fact: None,
-    };
-    let issues = harness.apply_presentation(PresentationFrameDiff {
-        ops: vec![PresentationOp::Animation {
-            meta: PresentationOpMeta::new(0),
-            op: AnimationProjectionOp::Create {
-                handle: AnimationProjectionHandle::new(1),
-                descriptor: AnimationProjectionDescriptor {
-                    target: RenderHandle::new(BODY),
-                    asset: "graph/character".to_owned(),
-                    identity: "sha256:controller-fixture".to_owned(),
-                    tick_duration_millis: 16,
-                    controller: state,
-                    received_seconds: None,
-                },
-            },
-        }],
-        ..PresentationFrameDiff::default()
-    });
-    assert!(issues.is_empty(), "{issues:?}");
+    harness.play(BODY, play("jump", None));
+    harness.drive(BODY, Some(controller(1, None, None, 2.2)));
     harness.at(2.7);
-    compare(&mut harness, "a controller updated before the rebuild");
+    compare(&mut harness, "partway through a controller's state");
 }
 
 /// The renderer draws the poses it is given and evaluates none: given the
-/// scene without what it plays, it draws the meshes at rest; given the
+/// scene without its poses, it draws the meshes at rest; given the
 /// Engine's evaluated poses as well, it draws what a scene that played the
 /// clip draws.
 #[test]
 fn a_renderer_draws_the_poses_it_is_given() {
     let mut playing = Harness::new(RendererOptions::default());
     character_scene(&mut playing);
-    playing.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(BODY),
-        playback: play("run", AnimationLoopMode::Repeat),
-    }]);
+    playing.play(BODY, play("run", AnimationLoopMode::Repeat));
     playing.at(0.3);
     let view = character_view();
     let (_, expected) = playing.render(&view);
 
-    let (poses, mut scene): (Vec<RenderDiff>, Vec<RenderDiff>) = playing
+    let (poses, scene): (Vec<RenderDiff>, Vec<RenderDiff>) = playing
         .world
         .snapshot()
         .frame
         .ops
         .into_iter()
-        .filter(|op| !matches!(op, RenderDiff::SetAnimatedMeshPlayback { .. }))
         .partition(|op| matches!(op, RenderDiff::SetEvaluatedPose { .. }));
-    for op in &mut scene {
-        if let RenderDiff::CreateAnimatedMeshInstance { instance, .. } = op {
-            instance.playback = None;
-        }
-    }
     let mut given = Harness::new(RendererOptions::default());
     given.resources = std::mem::take(&mut playing.resources);
     let issues = given
@@ -1426,12 +1229,9 @@ fn adjacent_pieces_move_apart_without_stretching_each_other() {
     let body = admit(&mut harness, "csharp-joint-attachments/content/body.glb");
     let (forearm, arm) = (rig_joint(&body, "LeftForeArm"), rig_joint(&body, "LeftArm"));
     let view = character_view();
-    let cutting = |cuts: Vec<JointCut>| RenderDiff::SetAnimatedMeshPose {
-        handle: RenderHandle::new(BODY),
-        pose: AnimatedMeshPose {
-            cuts,
-            ..AnimatedMeshPose::default()
-        },
+    let cutting = |cuts: Vec<JointCut>| AnimatedMeshPose {
+        cuts,
+        ..AnimatedMeshPose::default()
     };
     harness.render(&view);
     let joints = drawn(&harness).latest.joints;
@@ -1449,9 +1249,9 @@ fn adjacent_pieces_move_apart_without_stretching_each_other() {
     };
     // Far behind the camera: the forearm's piece leaves the view.
     const GONE: [f32; 3] = [0.0, 0.0, 50.0];
-    harness.apply(vec![cutting(vec![cut(forearm, GONE)])]);
+    harness.controls(BODY, cutting(vec![cut(forearm, GONE)]));
     let (_, forearm_only) = harness.render(&view);
-    harness.apply(vec![cutting(vec![cut(forearm, GONE), cut(arm, [0.0; 3])])]);
+    harness.controls(BODY, cutting(vec![cut(forearm, GONE), cut(arm, [0.0; 3])]));
     let (_, both) = harness.render(&view);
     let changed = differing_pixels(&forearm_only, &both);
     assert!(
@@ -1467,12 +1267,9 @@ fn a_cut_joint_draws_its_subtree_as_a_piece_where_it_is_placed() {
     let body = admit(&mut harness, "csharp-joint-attachments/content/body.glb");
     let (head, arm) = (rig_joint(&body, "Head"), rig_joint(&body, "RightArm"));
     let view = character_view();
-    let cutting = |cuts: Vec<JointCut>| RenderDiff::SetAnimatedMeshPose {
-        handle: RenderHandle::new(BODY),
-        pose: AnimatedMeshPose {
-            cuts,
-            ..AnimatedMeshPose::default()
-        },
+    let cutting = |cuts: Vec<JointCut>| AnimatedMeshPose {
+        cuts,
+        ..AnimatedMeshPose::default()
     };
     let (_, whole) = harness.render(&view);
     let joints = drawn(&harness).latest.joints;
@@ -1507,7 +1304,7 @@ fn a_cut_joint_draws_its_subtree_as_a_piece_where_it_is_placed() {
     let (body_whole, weapon_whole) = (bounds_of(&facts, BODY), bounds_of(&facts, WEAPON));
 
     // Cut where they are, the pieces draw the character as it was.
-    harness.apply(vec![cutting(vec![cut(head, [0.0; 3]), cut(arm, [0.0; 3])])]);
+    harness.controls(BODY, cutting(vec![cut(head, [0.0; 3]), cut(arm, [0.0; 3])]));
     let (_, in_place) = harness.render(&view);
     let seam = differing_pixels(&whole, &in_place);
     assert!(
@@ -1522,11 +1319,11 @@ fn a_cut_joint_draws_its_subtree_as_a_piece_where_it_is_placed() {
 
     // Moved away, the head leaves its place and the weapon goes with the arm.
     const AWAY: [f32; 3] = [1.5, -0.5, 0.0];
-    harness.apply(vec![
+    harness.controls(
+        BODY,
         cutting(vec![cut(head, AWAY), cut(arm, [0.0, 0.0, 1.0])]),
-        inspect(BODY, 2),
-        inspect(WEAPON, 2),
-    ]);
+    );
+    harness.apply(vec![inspect(BODY, 2), inspect(WEAPON, 2)]);
     let (_, moved) = harness.render(&view);
     assert!(
         differing_pixels(&whole, &moved) > 50 * seam.max(1),
@@ -1549,7 +1346,7 @@ fn a_cut_joint_draws_its_subtree_as_a_piece_where_it_is_placed() {
     assert_eq!(fresh, moved, "a fresh renderer draws the same pieces");
 
     // Without cuts the character is whole again.
-    harness.apply(vec![cutting(Vec::new())]);
+    harness.controls(BODY, cutting(Vec::new()));
     let (_, restored) = harness.render(&view);
     assert_eq!(restored, whole);
 }
@@ -1565,32 +1362,26 @@ fn a_joint_scaled_to_zero_collapses_its_vertices_into_it() {
     let body = admit(&mut harness, "csharp-joint-attachments/content/body.glb");
     let (neck, head) = (rig_joint(&body, "Neck"), rig_joint(&body, "Head"));
     let view = character_view();
-    let posing = |pose: AnimatedMeshPose| RenderDiff::SetAnimatedMeshPose {
-        handle: RenderHandle::new(BODY),
-        pose,
-    };
-    let scaling = |scale: f32| {
-        posing(AnimatedMeshPose {
-            overrides: vec![JointOverride {
-                joint: head,
-                space: PoseSpace::Local,
-                additive: false,
-                rotation: None,
-                translation: None,
-                scale: Some(scale),
-                weight: 1.0,
-            }],
-            ..AnimatedMeshPose::default()
-        })
+    let scaling = |scale: f32| AnimatedMeshPose {
+        overrides: vec![JointOverride {
+            joint: head,
+            space: PoseSpace::Local,
+            additive: false,
+            rotation: None,
+            translation: None,
+            scale: Some(scale),
+            weight: 1.0,
+        }],
+        ..AnimatedMeshPose::default()
     };
     let (_, whole) = harness.render(&view);
     let joints = drawn(&harness).latest.joints;
 
-    harness.apply(vec![scaling(1.0)]);
+    harness.controls(BODY, scaling(1.0));
     let (_, unscaled) = harness.render(&view);
     assert_eq!(unscaled, whole, "scale 1 draws the body unchanged");
 
-    harness.apply(vec![scaling(0.0)]);
+    harness.controls(BODY, scaling(0.0));
     let (_, collapsed) = harness.render(&view);
     let reported = drawn(&harness).latest.joints;
     assert_eq!(reported[head as usize].model.scale, [0.0; 3]);
@@ -1604,14 +1395,17 @@ fn a_joint_scaled_to_zero_collapses_its_vertices_into_it() {
     let pose: Vec<Transform> = joints.iter().map(|joint| joint.model).collect();
     let mut placement = joints[head as usize].world;
     placement.translation[2] += 50.0;
-    harness.apply(vec![posing(AnimatedMeshPose {
-        cuts: vec![JointCut {
-            joint: head,
-            pose,
-            placement,
-        }],
-        ..AnimatedMeshPose::default()
-    })]);
+    harness.controls(
+        BODY,
+        AnimatedMeshPose {
+            cuts: vec![JointCut {
+                joint: head,
+                pose,
+                placement,
+            }],
+            ..AnimatedMeshPose::default()
+        },
+    );
     let (_, headless) = harness.render(&view);
     let head_pixels = differing_pixels(&whole, &headless);
     let seam = differing_pixels(&collapsed, &headless);
@@ -1998,22 +1792,19 @@ fn a_moved_severed_piece_moves_by_its_placement() {
     let cutting = |x: f32| {
         let mut placement = joints[head as usize].world;
         placement.translation[0] += x;
-        RenderDiff::SetAnimatedMeshPose {
-            handle: RenderHandle::new(BODY),
-            pose: AnimatedMeshPose {
-                cuts: vec![JointCut {
-                    joint: head,
-                    pose: pose.clone(),
-                    placement,
-                }],
-                ..AnimatedMeshPose::default()
-            },
+        AnimatedMeshPose {
+            cuts: vec![JointCut {
+                joint: head,
+                pose: pose.clone(),
+                placement,
+            }],
+            ..AnimatedMeshPose::default()
         }
     };
-    harness.apply(vec![cutting(0.0)]);
+    harness.controls(BODY, cutting(0.0));
     harness.render(&view);
     harness.render(&view);
-    harness.apply(vec![cutting(0.1)]);
+    harness.controls(BODY, cutting(0.1));
     let (_, moved) = harness.render(&view);
     let moved = motions(&moved);
     let pieces = moved.iter().filter(|motion| moving(motion)).count();
@@ -2053,7 +1844,7 @@ fn a_deferred_animated_mesh_draws_once_its_decode_is_taken_in() {
         RenderDiff::DefineAnimatedMesh {
             asset: body.clone(),
         },
-        animated(BODY, None, &body, Transform::IDENTITY, None),
+        animated(BODY, None, &body, Transform::IDENTITY),
     ]);
     let (_, drawn) = immediate.render(&view);
 
@@ -2070,7 +1861,7 @@ fn a_deferred_animated_mesh_draws_once_its_decode_is_taken_in() {
                 ..body.clone()
             },
         },
-        animated(BODY, None, &body, Transform::IDENTITY, None),
+        animated(BODY, None, &body, Transform::IDENTITY),
     ]);
     let readout = deferred.renderer.preparation_readout();
     assert_eq!((readout.pending, readout.completed_batch), (1, 0));

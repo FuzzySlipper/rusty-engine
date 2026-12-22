@@ -371,7 +371,6 @@ fn main() {
             handle: RenderHandle::new(FIGURE),
             parent: None,
             instance: AnimatedMeshInstanceDescriptor {
-                playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 splat: SplatAppearance {
                     multiplier: arguments.multiplier.unwrap_or([1.0; 3]),
@@ -394,7 +393,6 @@ fn main() {
                 transform: Transform::IDENTITY,
                 visible: true,
                 material_overrides: Vec::new(),
-                playback,
                 metadata: RenderMetadata {
                     source_entity: Some(FIGURE),
                     ..RenderMetadata::default()
@@ -404,6 +402,7 @@ fn main() {
             },
         },
     ];
+    let mut controls = AnimatedMeshPose::default();
     if let Some((abduct, forearm)) = arguments.arms {
         // The figure faces +z: turning about +z lifts its left arm (toward
         // +x) and lowers its right one, so the right turns the other way.
@@ -425,13 +424,7 @@ fn main() {
                 });
             }
         }
-        ops.push(RenderDiff::SetAnimatedMeshPose {
-            handle: RenderHandle::new(FIGURE),
-            pose: AnimatedMeshPose {
-                overrides,
-                ..AnimatedMeshPose::default()
-            },
-        });
+        controls.overrides = overrides;
     }
     if arguments.occluded {
         // Unlit, so their colours read back as written.
@@ -533,6 +526,13 @@ fn main() {
         }));
     }
     harness.apply(ops);
+    harness.animate(|poses, now| {
+        let figure = RenderHandle::new(FIGURE);
+        if let Some(playback) = &playback {
+            poses.play(figure, playback, now);
+        }
+        poses.set_controls(figure, controls);
+    });
 
     let joint_world = |harness: &Harness, name: &str| -> Option<[f32; 3]> {
         let index = rig_index(name)? as usize;

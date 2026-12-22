@@ -193,7 +193,6 @@ fn chain(handle: u64, asset: &AnimatedMeshAsset, x: f32, material: &str) -> Rend
             splat_groups: Vec::new(),
             splat_color_set: 0,
             instance_parameter: [0.0; 4],
-            playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
             asset: asset.asset.clone(),
             transform: transform([x, 0.0, 0.0], 0.0, [1.0; 3]),
@@ -202,14 +201,17 @@ fn chain(handle: u64, asset: &AnimatedMeshAsset, x: f32, material: &str) -> Rend
                 slot: 0,
                 material: material.to_owned(),
             }],
-            playback: Some(AnimatedMeshPlaybackCommand::Sample {
-                clip: "reach".to_owned(),
-                normalized_time: 0.0,
-            }),
             metadata: RenderMetadata::default(),
             layer: RenderLayer::Scene,
             shadow_casting: Default::default(),
         },
+    }
+}
+
+fn reach() -> AnimatedMeshPlaybackCommand {
+    AnimatedMeshPlaybackCommand::Sample {
+        clip: "reach".to_owned(),
+        normalized_time: 0.0,
     }
 }
 
@@ -290,6 +292,8 @@ fn a_skinned_product_shader_draws_in_its_first_frame_with_each_instance_value() 
         parameter(LEFT, 1.0, 0.0),
         parameter(RIGHT, 0.0, 1.0),
     ]);
+    harness.play(LEFT, reach());
+    harness.play(RIGHT, reach());
     // Nothing more was asked for: the skinned parts draw at once.
     assert_eq!(harness.renderer.preparation_readout().pending, 0);
     let (_, first) = harness.render(&view());
@@ -340,6 +344,7 @@ fn without_the_flag_a_skinned_instance_waits_for_its_variant() {
         chain(LEFT, &asset, -0.6, "material/chain"),
         parameter(LEFT, 1.0, 0.0),
     ]);
+    harness.play(LEFT, reach());
     assert!(harness.renderer.preparation_readout().pending > 0);
     let (_, first) = harness.render(&view());
     assert!(drawn(&first, [255, 0, 255]).is_empty(), "it waits");

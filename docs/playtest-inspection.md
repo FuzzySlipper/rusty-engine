@@ -182,9 +182,9 @@ carries the world `revision` it read.
   `changedRevision`, the world revision that last created or changed it.
   `total` and `pages` say how many matched.
 - `engine.scene.object HANDLE` adds the committed description (the node's
-  descriptor as published), material override and instance parameters, the
-  pose controls in force on an animated mesh, and the child handles. A mesh's
-  `materials` lists each slot as committed (the asset's
+  descriptor as published), material override and instance parameters, an
+  animated mesh's direct `playback` and the pose controls in force on it, and
+  the child handles. A mesh's `materials` lists each slot as committed (the asset's
   material, or the instance's override over it), and a primitive drawing a
   replaced payload lists its groups' `voxel-material/N` slots with the
   payload's `layerPalette`. Each has its retained material, the standard

@@ -16,7 +16,7 @@ pub(crate) use animation_pose::evaluate_poses;
 pub(crate) use animation_pose::RagdollSource;
 #[cfg(test)]
 pub(crate) use animation_pose::{
-    character_for_test, cuts_for_test, end_call_posed, place_character_for_test,
+    character_for_test, controls_for_test, cuts_for_test, end_call_posed, place_character_for_test,
     ragdoll_layer_for_test, release_appearance_for_test,
 };
 #[cfg(test)]
@@ -28,13 +28,13 @@ use crate::render_resources::{
     CsharpRenderResource, CsharpRenderResourceKind, GeneratedMeshes, RenderResourceImports,
     RenderResourceRegistry,
 };
+use ::animation_pose::ControllerPlayback;
 use csharp_engine_abi::*;
 use render_model::*;
 use render_presentation::{
     validate_animation_catalog, AnimationCatalog, AnimationClipAsset, AnimationCondition,
     AnimationControllerService, AnimationGraphDefinition, AnimationMotionDefinition,
     AnimationParameterDefinition, AnimationParameterKind, AnimationParameterValue,
-    AnimationProjectionDescriptor, AnimationProjectionTarget, AnimationProjector,
     AnimationStateDefinition, AnimationTransitionDefinition, AnimationTransitionFactMoment,
     BillboardAlignment, BillboardAnchor, BillboardContent, BillboardDescriptor,
     BillboardEdgeBehavior, BillboardFontRef, BillboardHandle, BillboardIndicator, BillboardLayer,
@@ -1626,10 +1626,6 @@ pub(crate) struct RuntimeAppearanceData {
     animation_graphs: BTreeMap<u64, AnimationGraphBuilder>,
     animation_transitions: BTreeMap<u64, AnimationTransitionRef>,
     animation_controllers: BTreeMap<u64, AnimationController>,
-    /// Every controller's projection, keyed by its instance's object, so
-    /// projection handles are unique across controllers as the renderer and
-    /// the presentation world key them.
-    animation_projector: AnimationProjector,
     next_animation_instance: u64,
     next_animation_graph: u64,
     next_animation_transition: u64,
@@ -1809,11 +1805,6 @@ impl<T: Clone + Default + PartialEq> SentValue<T> {
         self.0 = Some((shown, value.clone()));
         Some(value)
     }
-
-    /// Whether node `shown` has a value of the instance's to lose.
-    fn is_on(&self, shown: RenderHandle) -> bool {
-        matches!(&self.0, Some((node, sent)) if *node == shown && *sent != T::default())
-    }
 }
 
 #[derive(Clone)]
@@ -1826,7 +1817,6 @@ struct AnimationInstance {
     resource: u64,
     object_id: u64,
     asset: String,
-    identity: String,
     /// What it plays, as a node that plays nothing yet is told it.
     direct_playback: Option<AnimatedMeshPlaybackCommand>,
     /// Where `direct_playback` is on the node that plays it.
@@ -1842,8 +1832,6 @@ struct AnimationInstance {
     ragdoll: Option<PlacedPoseLayer>,
     /// The joints Dynamics severed parts cut off, by part handle.
     cuts: BTreeMap<u64, JointCut>,
-    /// The product's controls, then the ragdoll's layer.
-    pose_sent: SentValue<AnimatedMeshPose>,
     /// Its splats' Gaussian group tints (`SetSplatGroupTint`), each a
     /// different group, in the order first set.
     splat_groups: Vec<render_model::SplatGroupTint>,
@@ -1891,11 +1879,30 @@ impl AnimationInstance {
 
     /// Starts what it plays at `now`, on a node that plays nothing yet, and
     /// returns what that node is told.
-    fn begin_playback(&mut self, now: f64) -> Option<AnimatedMeshPlaybackCommand> {
+    fn begin_playback(&mut self, now: f64) -> Option<&AnimatedMeshPlaybackCommand> {
         self.playback_timeline = AnimatedMeshPlaybackTimeline::default();
-        let playback = self.direct_playback.clone()?;
-        let _ = self.playback_timeline.apply_command(&playback, now);
+        let playback = self.direct_playback.as_ref()?;
+        let _ = self.playback_timeline.apply_command(playback, now);
         Some(playback)
+    }
+
+    /// Starts what it plays on `node`, which shows its appearance, unless
+    /// the node plays it already.
+    fn play_on(
+        &mut self,
+        node: RenderHandle,
+        now: f64,
+        poses: &mut ::animation_pose::AnimatedScene,
+    ) {
+        if self.last_playback_target == Some(node) {
+            return;
+        }
+        let Some(playback) = self.begin_playback(now) else {
+            return;
+        };
+        poses.play(node, playback, now);
+        self.pending_playback = false;
+        self.last_playback_target = Some(node);
     }
 }
 
@@ -1922,13 +1929,12 @@ struct AnimationController {
     instance: u64,
     tick_duration_millis: u32,
     service: AnimationControllerService,
-    projected: bool,
-    last_target: Option<RenderHandle>,
-    last_revision: Option<u64>,
-    /// The projection detached because its target left the scene or was
-    /// recreated; the next flush that finds the target recreates it there
-    /// with the same clip phases.
-    detached: Option<AnimationProjectionDescriptor>,
+    /// The node it drives.
+    target: Option<RenderHandle>,
+    /// What it last drove a node with, and the state revision that was. It
+    /// is kept while no node shows its instance, and the next one that does
+    /// goes on from the same clip times.
+    playback: Option<(u64, ControllerPlayback)>,
 }
 
 #[cfg(test)]
@@ -2288,7 +2294,6 @@ impl RuntimeAppearanceBridge {
             animation_graphs: BTreeMap::new(),
             animation_transitions: BTreeMap::new(),
             animation_controllers: BTreeMap::new(),
-            animation_projector: AnimationProjector::new(),
             next_animation_instance: 1,
             next_animation_graph: 1,
             next_animation_transition: 1,
@@ -2549,9 +2554,7 @@ impl RuntimeAppearanceBridge {
         if let Err(error) = crate::tween::settle(staged) {
             staged.release_error.get_or_insert(error);
         }
-        if let Err(error) = animation_pose::settle_poses(staged) {
-            staged.release_error.get_or_insert(error);
-        }
+        animation_pose::settle_poses(staged);
         self.staged
             .take()
             .expect("every product call begins an appearance call")
@@ -2639,15 +2642,6 @@ impl RuntimeAppearanceBridge {
             ops.push(PresentationOp::GhostPlate {
                 meta: PresentationOpMeta::new(ops.len() as u32),
                 op: GhostPlateProjectionOp::Create {
-                    handle,
-                    descriptor: descriptor.clone(),
-                },
-            });
-        }
-        for (handle, descriptor) in state.animation_projector.active_projections() {
-            ops.push(PresentationOp::Animation {
-                meta: PresentationOpMeta::new(ops.len() as u32),
-                op: render_presentation::AnimationProjectionOp::Create {
                     handle,
                     descriptor: descriptor.clone(),
                 },
@@ -7144,7 +7138,6 @@ impl RuntimeAppearanceBridge {
                     material: material.clone(),
                 })
                 .collect(),
-            playback: None,
             material_parameters: BTreeMap::new(),
         })?;
         let state = &mut self.staged_mut()?.state;
@@ -7165,7 +7158,7 @@ impl RuntimeAppearanceBridge {
         &mut self,
         request: NativeAnimationInstanceRequest,
     ) -> Result<NativeAnimationInstanceHandle, CsharpEngineServicesError> {
-        let (resource, asset, identity) = self.animation_instance_mesh(request, None)?;
+        let (resource, asset) = self.animation_instance_mesh(request, None)?;
         let state = &mut *self.staged_mut()?.state;
         let handle = state.next_animation_instance;
         state.next_animation_instance = handle + 1;
@@ -7183,7 +7176,6 @@ impl RuntimeAppearanceBridge {
                 resource,
                 object_id: request.object_id,
                 asset,
-                identity,
                 direct_playback: None,
                 playback_timeline: AnimatedMeshPlaybackTimeline::default(),
                 pending_playback: false,
@@ -7193,7 +7185,6 @@ impl RuntimeAppearanceBridge {
                 clip_layers: Vec::new(),
                 ragdoll: None,
                 cuts: BTreeMap::new(),
-                pose_sent: SentValue::default(),
                 splat_groups: Vec::new(),
                 splat_groups_sent: SentValue::default(),
                 splat_color_set: 0,
@@ -7214,7 +7205,7 @@ impl RuntimeAppearanceBridge {
         &self,
         request: NativeAnimationInstanceRequest,
         replacing: Option<u64>,
-    ) -> Result<(u64, String, String), CsharpEngineServicesError> {
+    ) -> Result<(u64, String), CsharpEngineServicesError> {
         let state = &self.staged_ref()?.state;
         let resource = state
             .animated_appearances
@@ -7246,11 +7237,7 @@ impl RuntimeAppearanceBridge {
                     "animated appearance resource is unavailable",
                 )
             })?;
-        Ok((
-            resource,
-            mesh.asset.clone(),
-            mesh.identity.clone().unwrap_or_default(),
-        ))
+        Ok((resource, mesh.asset.clone()))
     }
 
     fn destroy_animation_instance(
@@ -7267,11 +7254,11 @@ impl RuntimeAppearanceBridge {
         handle: NativeAnimationInstanceHandle,
     ) -> Result<u64, CsharpEngineServicesError> {
         let staged = self.staged_mut()?;
-        let instance = staged
-            .state
+        let now = staged.clock.0;
+        let state = &mut *staged.state;
+        let instance = state
             .animation_instances
-            .get(&handle.value)
-            .cloned()
+            .get_mut(&handle.value)
             .ok_or_else(|| {
                 CsharpEngineServicesError::new(
                     "CSHARP_ANIMATION_INSTANCE",
@@ -7289,50 +7276,21 @@ impl RuntimeAppearanceBridge {
         }
         // Leave a node that outlives the instance without what it held. A
         // node a prior snapshot removed or replaced has lost it already.
-        if let Some(target) = staged.state.projector.object_handle(instance.object_id) {
-            let mut ops = Vec::new();
-            if instance.last_playback_target == Some(target) {
-                ops.push(render_model::RenderDiff::SetAnimatedMeshPlayback {
-                    handle: target,
-                    playback: AnimatedMeshPlaybackCommand::Stop { fade_seconds: None },
-                });
-            }
-            if instance.pose_sent.is_on(target) {
-                ops.push(render_model::RenderDiff::SetAnimatedMeshPose {
-                    handle: target,
-                    pose: AnimatedMeshPose::default(),
-                });
-            }
-            if instance.instance_parameter_sent.is_on(target) {
-                ops.push(render_model::RenderDiff::SetAnimatedMeshInstanceParameter {
-                    handle: target,
-                    parameter: [0.0; 4],
-                });
-            }
-            if instance.splat_groups_sent.is_on(target) {
-                ops.push(render_model::RenderDiff::SetSplatGroupTints {
-                    handle: target,
-                    tints: Vec::new(),
-                });
-            }
-            if instance.splat_color_set_sent.is_on(target) {
-                ops.push(render_model::RenderDiff::SetSplatColorSet {
-                    handle: target,
-                    set: 0,
-                });
-            }
+        let (object_id, appearance) = (instance.object_id, instance.appearance);
+        if let Some(node) = state.projector.object_handle(object_id) {
+            let ops = animation_pose::tell_node(instance, node, None, now, &mut state.poses);
             if !ops.is_empty() {
                 push_extra_frame(staged, render_model::RenderFrameDiff::from_ops(ops));
             }
         }
         staged.state.animation_instances.remove(&handle.value);
-        staged.state.animation_objects.remove(&instance.object_id);
+        staged.state.animation_objects.remove(&object_id);
         count_user(
             &mut staged.state.appearance_animation_instances,
-            instance.appearance,
+            appearance,
             false,
         );
-        Ok(instance.object_id)
+        Ok(object_id)
     }
 
     fn replace_animation_instance(
@@ -7797,10 +7755,8 @@ impl RuntimeAppearanceBridge {
                 instance: request.instance.value,
                 tick_duration_millis: request.tick_duration_millis,
                 service,
-                projected: false,
-                last_target: None,
-                last_revision: None,
-                detached: None,
+                target: None,
+                playback: None,
             },
         );
         if let Some(held) = held {
@@ -7821,51 +7777,17 @@ impl RuntimeAppearanceBridge {
         &mut self,
         handle: NativeAnimationControllerHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let Some(controller) = staged.state.animation_controllers.get(&handle.value) else {
+        let state = &mut *self.staged_mut()?.state;
+        let Some(controller) = state.animation_controllers.remove(&handle.value) else {
             return Ok(());
         };
-        let instance_handle = controller.instance;
-        // Release the projection before the controller so a refusal leaves
-        // the controller and its instance binding intact.
-        let frame = if controller.projected {
-            let sequence = staged.presentation_frames;
-            let object_id = staged
-                .state
-                .animation_instances
-                .get(&instance_handle)
-                .ok_or_else(|| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_ANIMATION_INSTANCE",
-                        "animation controller instance is not live",
-                    )
-                })?
-                .object_id;
-            let op = staged
-                .state
-                .animation_projector
-                .destroy_entity(object_id, PresentationOpMeta::new(sequence))
-                .map_err(|diagnostic| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_ANIMATION_PROJECTION",
-                        diagnostic.message,
-                    )
-                })?;
-            let mut frame = PresentationFrameDiff::new();
-            frame.ops.push(op);
-            Some(frame)
-        } else {
-            None
-        };
-        if let Some(controller) = staged.state.animation_controllers.remove(&handle.value) {
-            if let Some(graph) = staged.state.animation_graphs.get_mut(&controller.graph) {
-                graph.controllers -= 1;
-            }
+        if let Some(target) = controller.target {
+            state.poses.drive(target, None);
         }
-        if let Some(frame) = frame {
-            push_presentation_frame(staged, frame);
+        if let Some(graph) = state.animation_graphs.get_mut(&controller.graph) {
+            graph.controllers -= 1;
         }
-        if let Some(instance) = staged.state.animation_instances.get_mut(&instance_handle) {
+        if let Some(instance) = state.animation_instances.get_mut(&controller.instance) {
             instance.controller = None;
         }
         Ok(())
@@ -8112,10 +8034,19 @@ impl RuntimeAppearanceBridge {
             ));
         }
         let node = state.projector.object_handle(instance.object_id);
-        let plays = node.is_some() && instance.last_playback_target == node;
-        instance.command_playback(&command, now, plays);
-        instance.pending_playback = true;
-        self.flush_direct_playback(request.instance.value, Some(command))?;
+        // A node that has shown another appearance since the last call
+        // settled plays this instance's playback still, and is stopped as
+        // this one settles if it shows the other then.
+        let playing = node.filter(|node| instance.last_playback_target == Some(*node));
+        instance.command_playback(&command, now, playing.is_some());
+        if let Some(node) = playing {
+            state.poses.play(node, &command, now);
+        } else {
+            instance.pending_playback = true;
+            if let Some(node) = instance_target(&state.projector, instance) {
+                instance.play_on(node, now, &mut state.poses);
+            }
+        }
         if let Some(perceived) = perceived {
             self.request_warnings.warn("CSHARP_ANIMATION_PLAYBACK", || {
                 format!("the playback command plays as given: {perceived:?}")
@@ -8124,56 +8055,15 @@ impl RuntimeAppearanceBridge {
         Ok(())
     }
 
-    /// Tells an instance's node what it plays: `command` itself when the
-    /// node plays the instance's playback already, or else all of it, which
-    /// waits for the object to show the instance's appearance. A node that
-    /// has shown another since the last call settled plays it still, and is
-    /// stopped as this one settles if it shows the other then.
-    fn flush_direct_playback(
-        &mut self,
-        instance_handle: u64,
-        command: Option<AnimatedMeshPlaybackCommand>,
-    ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let now = staged.clock.0;
-        let state = &mut *staged.state;
-        let instance = state
-            .animation_instances
-            .get_mut(&instance_handle)
-            .ok_or_else(|| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_ANIMATION_INSTANCE",
-                    "animation instance is not live",
-                )
-            })?;
-        let Some(handle) = state.projector.object_handle(instance.object_id) else {
-            return Ok(());
-        };
-        let playback = if instance.last_playback_target == Some(handle) {
-            command
-        } else if instance_target(&state.projector, instance).is_some() {
-            instance.begin_playback(now)
-        } else {
-            None
-        };
-        let Some(playback) = playback else {
-            return Ok(());
-        };
-        instance.pending_playback = false;
-        instance.last_playback_target = Some(handle);
-        let frame = render_model::RenderFrameDiff::from_ops(vec![
-            render_model::RenderDiff::SetAnimatedMeshPlayback { handle, playback },
-        ]);
-        push_extra_frame(staged, frame);
-        Ok(())
-    }
-
+    /// Gives an animation controller's node the clips its state plays, from
+    /// now, when the state or the node is not the last one's. A node that
+    /// no longer shows the controller's instance is let go.
     fn flush_animation_controller(
         &mut self,
         controller_handle: u64,
     ) -> Result<(), CsharpEngineServicesError> {
         let staged = self.staged_mut()?;
-        let sequence = staged.presentation_frames;
+        let now = staged.clock.0;
         let data: &mut RuntimeAppearanceData = &mut staged.state;
         let controller = data
             .animation_controllers
@@ -8193,9 +8083,14 @@ impl RuntimeAppearanceBridge {
                     "animation controller instance is not live",
                 )
             })?;
-        let Some(target) = instance_target(&data.projector, instance) else {
-            // A controller detaches when its target leaves, so this one is
-            // not projected.
+        let target = instance_target(&data.projector, instance);
+        let moved = controller.target != target;
+        if moved {
+            if let Some(left) = controller.target.take() {
+                data.poses.drive(left, None);
+            }
+        }
+        let Some(target) = target else {
             return Ok(());
         };
         let state = controller
@@ -8204,97 +8099,50 @@ impl RuntimeAppearanceBridge {
             .map_err(|error| {
                 CsharpEngineServicesError::new("CSHARP_ANIMATION_CONTROLLER", error.to_string())
             })?;
-        if controller.projected
-            && controller.last_target == Some(target)
-            && controller.last_revision == Some(state.revision)
-        {
+        let current = controller
+            .playback
+            .as_ref()
+            .is_some_and(|(revision, _)| *revision == state.revision);
+        if current && !moved {
             return Ok(());
         }
-        // The instance's appearance holds its animated mesh, so the asset it
-        // names is live.
-        let asset = InstanceAsset(&instance.asset);
-        let targets = BTreeSet::from([target]);
-        let meta = PresentationOpMeta::new(sequence);
-        if let Some(mut descriptor) = controller.detached.take() {
-            // Its target was recreated: create the same projection on the new
-            // target, then update it below if the state has since moved on.
-            let revision = descriptor.controller.revision;
-            descriptor.target = target;
-            let op = data
-                .animation_projector
-                .create_from_descriptor(&asset, &targets, descriptor, meta)
-                .map_err(|diagnostic| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_ANIMATION_PROJECTION",
-                        diagnostic.message,
-                    )
-                })?;
-            controller.projected = true;
-            controller.last_target = Some(target);
-            controller.last_revision = Some(revision);
-            let mut frame = PresentationFrameDiff::new();
-            frame.ops.push(op);
-            push_presentation_frame(staged, frame);
-            return self.flush_animation_controller(controller_handle);
-        }
-        let op = if controller.projected {
-            data.animation_projector
-                .update_for_state(&asset, &targets, &state, meta)
-        } else {
-            data.animation_projector.create_for_state(
-                &asset,
-                &targets,
-                AnimationProjectionTarget {
-                    target,
-                    identity: instance.identity.clone(),
-                    tick_duration_millis: controller.tick_duration_millis,
-                },
-                &state,
-                meta,
-            )
-        }
-        .map_err(|diagnostic| {
-            CsharpEngineServicesError::new("CSHARP_ANIMATION_PROJECTION", diagnostic.message)
-        })?;
-        controller.projected = true;
-        controller.last_target = Some(target);
-        controller.last_revision = Some(state.revision);
-        let mut frame = PresentationFrameDiff::new();
-        frame.ops.push(op);
-        push_presentation_frame(staged, frame);
+        let playback = ControllerPlayback::of(
+            &state,
+            controller.tick_duration_millis,
+            controller.playback.as_ref().map(|(_, playback)| playback),
+            now,
+        );
+        data.poses.drive(target, Some(playback.clone()));
+        controller.target = Some(target);
+        controller.playback = Some((state.revision, playback));
         Ok(())
     }
 
     fn flush_all_animations(&mut self) -> Result<(), CsharpEngineServicesError> {
-        let (direct, controllers) = {
-            let staged = self.staged.as_mut().ok_or_else(|| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_ANIMATION_CALL",
-                    "animation service was called outside a product call",
-                )
-            })?;
-            let state = &mut *staged.state;
-            // Direct playback goes out again only to a new renderer object:
-            // one created since the last flush. A command waiting for its
-            // object is sent once that object is created.
-            let created = state.projector.take_created_objects();
-            (
-                created
-                    .iter()
-                    .filter_map(|object| state.animation_objects.get(object))
-                    .copied()
-                    .filter(|handle| state.animation_instances[handle].direct_playback.is_some())
-                    .collect::<Vec<_>>(),
-                state
-                    .animation_controllers
-                    .keys()
-                    .copied()
-                    .collect::<Vec<_>>(),
+        let staged = self.staged.as_mut().ok_or_else(|| {
+            CsharpEngineServicesError::new(
+                "CSHARP_ANIMATION_CALL",
+                "animation service was called outside a product call",
             )
-        };
-        for instance in direct {
-            self.flush_direct_playback(instance, None)?;
+        })?;
+        let now = staged.clock.0;
+        let state = &mut *staged.state;
+        // Direct playback starts again only on a new renderer object: one
+        // created since the last flush. A command waiting for its object
+        // starts once that object is created.
+        for object in state.projector.take_created_objects() {
+            let Some(instance) = state
+                .animation_objects
+                .get(&object)
+                .and_then(|handle| state.animation_instances.get_mut(handle))
+            else {
+                continue;
+            };
+            if let Some(node) = instance_target(&state.projector, instance) {
+                instance.play_on(node, now, &mut state.poses);
+            }
         }
+        let controllers: Vec<u64> = state.animation_controllers.keys().copied().collect();
         for controller in controllers {
             self.flush_animation_controller(controller)?;
         }
@@ -8615,7 +8463,6 @@ impl RuntimeAppearanceBridge {
             release_unowned_internal_resources(state);
             staged.reconcile_resources = true;
         }
-        detach_retargeted_controllers(staged)?;
         push_extra_frame(staged, frame);
         self.flush_all_animations()?;
         Ok(())
@@ -8628,14 +8475,12 @@ impl RuntimeAppearanceBridge {
         let frame = staged.state.projector.reconcile().map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_RESOURCE_RELEASE", format!("{error:?}"))
         })?;
-        detach_retargeted_controllers(staged)?;
         push_extra_frame(staged, frame);
         self.flush_all_animations()
     }
 }
 
-/// The one animated asset an animation projection names, resolved from its
-/// instance.
+/// The one animated asset an instance's animation catalog names.
 struct InstanceAsset<'a>(&'a str);
 
 impl render_presentation::PresentationAssetLookup for InstanceAsset<'_> {
@@ -8872,7 +8717,6 @@ fn command_clip(command: &AnimatedMeshPlaybackCommand) -> Option<&str> {
         AnimatedMeshPlaybackCommand::Play { clip, .. }
         | AnimatedMeshPlaybackCommand::Sample { clip, .. } => Some(clip),
         AnimatedMeshPlaybackCommand::Stop { .. }
-        | AnimatedMeshPlaybackCommand::SamplePose { .. }
         | AnimatedMeshPlaybackCommand::Pause
         | AnimatedMeshPlaybackCommand::Resume => None,
     }
@@ -9004,46 +8848,6 @@ fn set_light(
     Ok(())
 }
 
-/// Detaches every projected animation controller whose target the projector
-/// has just removed, recreated or given another appearance. Its Destroy goes
-/// out before the graphics frame that removes the old target, and it keeps
-/// its descriptor: the next flush that finds the target recreates it there.
-fn detach_retargeted_controllers(
-    staged: &mut RuntimeAppearanceCall,
-) -> Result<(), CsharpEngineServicesError> {
-    let data: &mut RuntimeAppearanceData = &mut staged.state;
-    let mut frame = PresentationFrameDiff::new();
-    for controller in data.animation_controllers.values_mut() {
-        if !controller.projected {
-            continue;
-        }
-        let Some(instance) = data.animation_instances.get(&controller.instance) else {
-            continue;
-        };
-        if instance_target(&data.projector, instance) == controller.last_target {
-            continue;
-        }
-        let (op, descriptor) = data
-            .animation_projector
-            .detach_entity(
-                instance.object_id,
-                PresentationOpMeta::new(staged.presentation_frames),
-            )
-            .map_err(|diagnostic| {
-                CsharpEngineServicesError::new("CSHARP_ANIMATION_PROJECTION", diagnostic.message)
-            })?;
-        frame.ops.push(op);
-        controller.projected = false;
-        controller.last_target = None;
-        controller.last_revision = None;
-        controller.detached = Some(descriptor);
-    }
-    if !frame.ops.is_empty() {
-        push_presentation_frame(staged, frame);
-    }
-    Ok(())
-}
-
 /// The renderer node an animation instance animates: its object, while the
 /// object shows the instance's appearance, released or not.
 fn instance_target(
@@ -9075,8 +8879,7 @@ pub(crate) fn push_extra_frame(
     staged: &mut RuntimeAppearanceCall,
     frame: render_model::RenderFrameDiff,
 ) {
-    let now = staged.clock.0;
-    staged.state.poses.observe_frame(&frame, now);
+    staged.state.poses.observe_frame(&frame);
     staged.state.parts_rigs.observe_frame(&frame);
     // Joined here, as the product's call stages it, so the batch reads
     // back within the call; the frames other services stage join as the
@@ -9090,8 +8893,6 @@ pub(crate) fn push_extra_frame(
 }
 
 fn push_presentation_frame(staged: &mut RuntimeAppearanceCall, frame: PresentationFrameDiff) {
-    let now = staged.clock.0;
-    staged.state.poses.observe_presentation(&frame, now);
     staged.presentation_frames = staged.presentation_frames.saturating_add(1);
     staged
         .outputs
@@ -17669,8 +17470,20 @@ fn shade(surface: Surface) -> vec4<f32> {
         }
     }
 
+    /// When the direct playback of `object`'s node started, if it plays.
+    fn started(bridge: &RuntimeAppearanceBridge, object: u64) -> Option<f64> {
+        let state = &bridge.staged_ref().unwrap().state;
+        match state
+            .poses
+            .playback(state.projector.object_handle(object)?)?
+        {
+            AnimatedMeshPlaybackTimeline::Playing { anchor_seconds, .. } => Some(*anchor_seconds),
+            _ => None,
+        }
+    }
+
     #[test]
-    fn animated_direct_playback_is_emitted_once_per_command() {
+    fn direct_playback_starts_once_per_command() {
         const CHARACTER_GLB: &[u8] = include_bytes!(
             "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
         );
@@ -17684,6 +17497,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             content_resources,
         );
         let resource_path = b"character.glb";
+        let clip = b"idle";
 
         bridge.begin_call();
         let resource = bridge
@@ -17707,43 +17521,33 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .set_animation_playback(&NativeAnimationPlaybackRequest {
                 instance,
-                kind: NativeAnimationPlaybackKind::Stop,
+                kind: NativeAnimationPlaybackKind::Play,
                 clip: NativeUtf8Slice {
-                    bytes: std::ptr::null(),
-                    len: 0,
+                    bytes: clip.as_ptr(),
+                    len: clip.len(),
                 },
-                loop_mode: NativeAnimationLoopMode::Once,
-                speed: 0.0,
-                weight: 0.0,
-                restart: false,
+                loop_mode: NativeAnimationLoopMode::Repeat,
+                speed: 1.0,
+                weight: 1.0,
+                restart: true,
                 fade_seconds: 0.0,
                 has_fade: false,
                 normalized_time: 0.0,
             })
             .expect("one-shot stop command");
-        let playback_ops = |bridge: &RuntimeAppearanceBridge| {
-            bridge
-                .staged
-                .as_ref()
-                .expect("staged call")
-                .render_ops()
-                .iter()
-                .filter(|op| matches!(op, RenderDiff::SetAnimatedMeshPlayback { .. }))
-                .count()
-        };
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.expect("appearance snapshot");
-        assert_eq!(playback_ops(&bridge), 1);
-        let first_call = bridge.take_staged_call();
-        bridge.commit(first_call);
+        assert_eq!(started(&bridge, 7), Some(0.0));
+        bridge.end_call();
 
+        bridge.set_presentation_clock(1.0, 0.0);
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(&fact, 1) }.expect("unchanged appearance snapshot");
-        assert_eq!(playback_ops(&bridge), 0);
+        assert_eq!(started(&bridge, 7), Some(0.0), "it plays on");
         bridge
             .destroy_animation_instance(instance)
-            .expect("teardown after an unchanged snapshot keeps output order");
-        assert_eq!(playback_ops(&bridge), 1);
+            .expect("teardown after an unchanged snapshot");
+        assert_eq!(started(&bridge, 7), None);
         let completed = bridge.take_staged_call();
         bridge.commit(completed);
         bridge.begin_call();
@@ -17755,18 +17559,12 @@ fn shade(surface: Surface) -> vec4<f32> {
             .unwrap();
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.unwrap();
-        let frames_before = bridge.staged.as_ref().unwrap().render_frames().len();
         bridge
             .destroy_animation_instance(replacement)
             .expect("teardown after removal snapshot");
-        assert_eq!(
-            bridge.staged.as_ref().unwrap().render_frames().len(),
-            frames_before,
-            "do not send Stop to a renderer target already removed by the snapshot"
-        );
     }
 
-    /// Direct playback goes out again to every new renderer object of its
+    /// Direct playback starts again on every new renderer object of its
     /// instance, including one recreated because an ancestor was, and to
     /// nothing else.
     #[test]
@@ -17784,6 +17582,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             content_resources,
         );
         let resource_path = b"character.glb";
+        let clip = b"idle";
         bridge.begin_call();
         let resource = bridge
             .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
@@ -17807,15 +17606,15 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge
             .set_animation_playback(&NativeAnimationPlaybackRequest {
                 instance,
-                kind: NativeAnimationPlaybackKind::Stop,
+                kind: NativeAnimationPlaybackKind::Play,
                 clip: NativeUtf8Slice {
-                    bytes: std::ptr::null(),
-                    len: 0,
+                    bytes: clip.as_ptr(),
+                    len: clip.len(),
                 },
-                loop_mode: NativeAnimationLoopMode::Once,
-                speed: 0.0,
-                weight: 0.0,
-                restart: false,
+                loop_mode: NativeAnimationLoopMode::Repeat,
+                speed: 1.0,
+                weight: 1.0,
+                restart: true,
                 fade_seconds: 0.0,
                 has_fade: false,
                 normalized_time: 0.0,
@@ -17835,27 +17634,25 @@ fn shade(surface: Surface) -> vec4<f32> {
             ..appearance_fact(primitive)
         };
         let none = BTreeMap::new();
-        let sent = |bridge: &mut RuntimeAppearanceBridge, facts: &[NativeAppearanceFact]| {
-            bridge.stage_changes(facts, Some(&[]), &none).unwrap();
-            let call = bridge.take_staged_call();
-            let count = call
-                .render_ops()
-                .iter()
-                .filter(|op| matches!(op, RenderDiff::SetAnimatedMeshPlayback { .. }))
-                .count();
-            bridge.commit(call);
-            bridge.begin_call();
-            count
-        };
-        assert_eq!(sent(&mut bridge, &[parent, child]), 1);
-        assert_eq!(sent(&mut bridge, &[unrelated]), 0);
+        // When the child's playback started, after a call at `now`.
+        let after =
+            |bridge: &mut RuntimeAppearanceBridge, facts: &[NativeAppearanceFact], now: f64| {
+                bridge.stage_changes(facts, Some(&[]), &none).unwrap();
+                let started = started(bridge, 7);
+                bridge.end_call();
+                bridge.set_presentation_clock(now + 1.0, 0.0);
+                bridge.begin_call();
+                started
+            };
+        assert_eq!(after(&mut bridge, &[parent, child], 0.0), Some(0.0));
+        assert_eq!(after(&mut bridge, &[unrelated], 1.0), Some(0.0));
         // The parent stops casting shadows: it and its child are recreated.
         let recast = NativeAppearanceFact {
             shadow_casting: NativeShadowCasting::None,
             ..parent
         };
-        assert_eq!(sent(&mut bridge, &[recast]), 1);
-        assert_eq!(sent(&mut bridge, &[recast]), 0);
+        assert_eq!(after(&mut bridge, &[recast], 2.0), Some(2.0));
+        assert_eq!(after(&mut bridge, &[recast], 3.0), Some(2.0));
     }
 
     #[test]
@@ -18943,20 +18740,11 @@ fn shade(surface: Surface) -> vec4<f32> {
             })
             .unwrap();
 
-        // The controller projects once, then stays unchanged across snapshots.
+        // The controller's target, published again unchanged.
         let fact = appearance_fact(appearance);
         for _ in 0..3 {
             unsafe { bridge.stage_snapshot(&fact, 1) }.expect("snapshot");
         }
-        let creates = bridge
-            .staged
-            .as_ref()
-            .unwrap()
-            .outputs
-            .iter()
-            .flat_map(animation_ops)
-            .count();
-        assert_eq!(creates, 1, "an unchanged controller projects nothing more");
         bridge.read_animation_controller(controller).unwrap();
         bridge.read_animation().unwrap();
 
@@ -19055,43 +18843,32 @@ fn shade(surface: Surface) -> vec4<f32> {
         bridge.create_light(point_light_request(5, None)).unwrap();
     }
 
-    fn animation_ops(output: &RuntimeAppearanceCallOutput) -> Vec<&'static str> {
-        let RuntimeAppearanceCallOutput::Presentation(frame) = output else {
+    /// The clips `object`'s node plays as the open call starts, each with its
+    /// time and weight. `appearance` names the mesh it plays them on.
+    fn playing(
+        bridge: &RuntimeAppearanceBridge,
+        appearance: NativeAppearanceHandle,
+        object: u64,
+    ) -> Vec<ClipAction> {
+        let call = bridge.staged_ref().unwrap();
+        let mesh = call.state.animated_appearances[&appearance.value];
+        let model = bridge.pose_model(mesh).expect("the mesh decodes");
+        let Some(node) = call.state.projector.object_handle(object) else {
             return Vec::new();
         };
-        frame
-            .ops
-            .iter()
-            .filter_map(|op| match op {
-                PresentationOp::Animation { op, .. } => Some(match op {
-                    render_presentation::AnimationProjectionOp::Create { .. } => "create",
-                    render_presentation::AnimationProjectionOp::Update { .. } => "update",
-                    render_presentation::AnimationProjectionOp::Destroy { .. } => "destroy",
-                }),
-                _ => None,
-            })
-            .collect()
+        call.state.poses.actions(node, &model, call.clock.0)
     }
 
-    /// The controller's projected target after the open call.
-    fn controller_target(bridge: &RuntimeAppearanceBridge) -> Option<RenderHandle> {
-        bridge.staged.as_ref().and_then(|call| {
-            call.outputs.iter().rev().find_map(|output| match output {
-                RuntimeAppearanceCallOutput::Presentation(frame) => {
-                    frame.ops.iter().rev().find_map(|op| match op {
-                        PresentationOp::Animation {
-                            op:
-                                render_presentation::AnimationProjectionOp::Create {
-                                    descriptor, ..
-                                },
-                            ..
-                        } => Some(descriptor.target),
-                        _ => None,
-                    })
-                }
-                _ => None,
-            })
-        })
+    /// How far into its one clip the controller of `object` is.
+    fn clip_time(
+        bridge: &RuntimeAppearanceBridge,
+        appearance: NativeAppearanceHandle,
+        object: u64,
+    ) -> f32 {
+        match playing(bridge, appearance, object)[..] {
+            [(_, time, 1.0)] => time,
+            ref other => panic!("not one clip: {other:?}"),
+        }
     }
 
     #[test]
@@ -19124,13 +18901,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             .projector
             .object_handle(7);
         assert_ne!(new, old);
-        // The old projection goes before the frame that removes its target;
-        // the new one follows the frame that creates the new target.
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["destroy"], vec!["frame"], vec!["create"]]
-        );
-        assert_eq!(controller_target(&bridge), new);
+        assert_eq!(clip_time(&bridge, appearance, 7), 0.0);
         bridge.end_call();
 
         // Recreating the parent recreates the animated child too.
@@ -19171,44 +18942,12 @@ fn shade(surface: Surface) -> vec4<f32> {
             .projector
             .object_handle(7);
         assert_ne!(after, before);
-        assert_eq!(controller_target(&bridge), after);
+        assert_eq!(clip_time(&bridge, appearance, 7), 0.0);
         bridge.end_call();
     }
 
-    /// The open call's outputs in order: "frame" for a graphics frame, the
-    /// animation ops of each presentation frame.
-    fn animation_order(bridge: &RuntimeAppearanceBridge) -> Vec<Vec<&'static str>> {
-        bridge
-            .staged_ref()
-            .unwrap()
-            .outputs
-            .iter()
-            .map(|output| match output {
-                RuntimeAppearanceCallOutput::Frame(_) => vec!["frame"],
-                other => animation_ops(other),
-            })
-            .filter(|ops| !ops.is_empty())
-            .collect()
-    }
-
-    /// The clip phases of the controller's live projection, if it has one.
-    fn projected_phases(
-        bridge: &RuntimeAppearanceBridge,
-        controller: NativeAnimationControllerHandle,
-    ) -> Option<Vec<render_presentation::AnimationControllerClipPhase>> {
-        let state = &bridge.staged_ref().unwrap().state;
-        let object = state.animation_instances
-            [&state.animation_controllers[&controller.value].instance]
-            .object_id;
-        let handle = state.animation_projector.handle(object)?;
-        state
-            .animation_projector
-            .descriptor(handle)
-            .map(|descriptor| descriptor.controller.clip_phases.clone())
-    }
-
     #[test]
-    fn a_controller_detaches_while_its_target_is_away_and_resumes_its_clip_phases() {
+    fn a_controller_goes_on_from_its_clip_times_when_its_target_returns() {
         let (mut bridge, appearance, controller) = animated_controller_setup();
         let fact = appearance_fact(appearance);
         unsafe { bridge.stage_snapshot(&fact, 1) }.expect("controller target");
@@ -19217,71 +18956,36 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .tick_animation(NativeAnimationTickRequest { controller, tick })
                 .expect("tick");
         }
-        let before = projected_phases(&bridge, controller).expect("projected");
-        assert!(before[0].time_seconds > 0.0);
+        let near = |time: f32, expected: f32| (time - expected).abs() < 1e-5;
+        let before = clip_time(&bridge, appearance, 7);
+        assert!(near(before, 0.048), "three ticks in: {before}");
         bridge.end_call();
 
-        // A snapshot without the target detaches the controller: its Destroy
-        // goes before the frame that removes the target, and it keeps its
-        // descriptor.
+        // It ticks while its target is away, and drives nothing.
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.expect("the target may leave");
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["destroy"], vec!["frame"]]
-        );
-        assert_eq!(projected_phases(&bridge, controller), None);
-        let state = &bridge.staged_ref().unwrap().state;
-        let kept = state.animation_controllers[&controller.value]
-            .detached
-            .as_ref()
-            .expect("the detached controller keeps its descriptor");
-        assert_eq!(kept.controller.clip_phases, before);
-        // It still ticks while its target is away, and projects nothing.
         bridge
             .tick_animation(NativeAnimationTickRequest {
                 controller,
                 tick: 4,
             })
-            .expect("a detached controller ticks");
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["destroy"], vec!["frame"]]
-        );
+            .expect("a controller without a target ticks");
+        assert_eq!(playing(&bridge, appearance, 7), []);
         bridge.end_call();
 
-        // Publishing the target again creates the kept projection on the new
-        // node, then the tick it missed moves its clip phases on.
+        // The new node goes on from the old one's clip times, by the tick
+        // between.
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(&fact, 1) }.expect("the target returns");
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["frame"], vec!["create"], vec!["update"]]
-        );
-        let target = bridge
-            .staged_ref()
-            .unwrap()
-            .state
-            .projector
-            .object_handle(7);
-        assert_eq!(controller_target(&bridge), target);
-        let created = bridge
-            .staged_ref()
-            .unwrap()
-            .presentation()
-            .into_iter()
-            .flat_map(|frame| &frame.ops)
-            .find_map(|op| match op {
-                PresentationOp::Animation {
-                    op: render_presentation::AnimationProjectionOp::Create { descriptor, .. },
-                    ..
-                } => Some(descriptor.controller.clip_phases.clone()),
-                _ => None,
-            })
-            .expect("create");
-        assert_eq!(created, before, "the clip phases continue");
-        let after = projected_phases(&bridge, controller).expect("projected again");
-        assert!(after[0].time_seconds > before[0].time_seconds);
+        let after = clip_time(&bridge, appearance, 7);
+        assert!(near(after, 0.064), "four ticks in: {after}");
+        bridge.end_call();
+
+        // A target that is away and back without a tick loses no time.
+        bridge.begin_call();
+        unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.expect("the target leaves");
+        unsafe { bridge.stage_snapshot(&fact, 1) }.expect("and returns");
+        assert_eq!(clip_time(&bridge, appearance, 7), after);
         bridge.end_call();
     }
 
@@ -19300,29 +19004,20 @@ fn shade(surface: Surface) -> vec4<f32> {
             ..fact
         };
         unsafe { bridge.stage_snapshot(&cube_fact, 1) }.expect("the target may change");
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["destroy"], vec!["frame"]]
-        );
+        assert_eq!(playing(&bridge, appearance, 7), []);
         bridge
             .tick_animation(NativeAnimationTickRequest {
                 controller,
                 tick: 1,
             })
             .expect("tick");
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["destroy"], vec!["frame"]]
-        );
+        assert_eq!(playing(&bridge, appearance, 7), []);
         bridge.end_call();
 
         // Back to the instance's appearance, the controller drives it again.
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(&fact, 1) }.expect("the target returns");
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["frame"], vec!["create"], vec!["update"]]
-        );
+        assert!(clip_time(&bridge, appearance, 7) > 0.0);
         bridge.end_call();
 
         // Another appearance of the same mesh keeps the node, but it is not
@@ -19354,49 +19049,38 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .object_handle(7),
             node
         );
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["destroy"], vec!["frame"]]
-        );
+        assert_eq!(playing(&bridge, appearance, 7), []);
         bridge.end_call();
     }
 
     #[test]
     fn a_controller_may_be_destroyed_after_a_snapshot_in_the_same_call() {
-        let projected = || {
+        let driving = || {
             let (mut bridge, appearance, controller) = animated_controller_setup();
             let fact = appearance_fact(appearance);
             unsafe { bridge.stage_snapshot(&fact, 1) }.expect("controller target");
             bridge.end_call();
-            (bridge, fact, controller)
+            (bridge, appearance, fact, controller)
         };
 
-        // The snapshot keeps the target: destroying releases the projection.
-        let (mut bridge, fact, controller) = projected();
+        // The snapshot keeps the target: destroying lets it go.
+        let (mut bridge, appearance, fact, controller) = driving();
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(&fact, 1) }.expect("snapshot");
         bridge
             .destroy_animation_controller(controller)
             .expect("destroy after a snapshot");
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["frame"], vec!["destroy"]]
-        );
+        assert_eq!(playing(&bridge, appearance, 7), []);
         bridge.end_call();
 
-        let (mut bridge, _, controller) = projected();
+        let (mut bridge, _, _, controller) = driving();
 
-        // The snapshot removes the target: the controller already released
-        // its projection, so destroying it releases nothing more.
+        // The snapshot removes the target the controller drove.
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }.expect("removal");
         bridge
             .destroy_animation_controller(controller)
             .expect("destroy after the removal snapshot");
-        assert_eq!(
-            animation_order(&bridge),
-            vec![vec!["destroy"], vec!["frame"]]
-        );
         assert!(bridge
             .staged_ref()
             .unwrap()
@@ -19404,42 +19088,6 @@ fn shade(surface: Surface) -> vec4<f32> {
             .animation_controllers
             .is_empty());
         bridge.end_call();
-    }
-
-    /// Folds the open call's presentation frames into `world` the way the
-    /// presentation world and the renderer retain controller projections: by
-    /// projection handle.
-    fn retain_controllers(
-        bridge: &RuntimeAppearanceBridge,
-        world: &mut BTreeMap<
-            render_presentation::AnimationProjectionHandle,
-            AnimationProjectionDescriptor,
-        >,
-    ) {
-        for op in bridge
-            .staged_ref()
-            .unwrap()
-            .presentation()
-            .into_iter()
-            .flat_map(|frame| &frame.ops)
-        {
-            let PresentationOp::Animation { op, .. } = op else {
-                continue;
-            };
-            match op {
-                render_presentation::AnimationProjectionOp::Create { handle, descriptor } => {
-                    world.insert(*handle, descriptor.clone());
-                }
-                render_presentation::AnimationProjectionOp::Update { handle, controller } => {
-                    if let Some(descriptor) = world.get_mut(handle) {
-                        descriptor.controller = controller.clone();
-                    }
-                }
-                render_presentation::AnimationProjectionOp::Destroy { handle } => {
-                    world.remove(handle);
-                }
-            }
-        }
     }
 
     #[test]
@@ -19468,31 +19116,17 @@ fn shade(surface: Surface) -> vec4<f32> {
                 ..appearance_fact(appearance)
             },
         ];
-        let mut world = BTreeMap::new();
         unsafe { bridge.stage_snapshot(facts.as_ptr(), 2) }.expect("both targets");
-        retain_controllers(&bridge, &mut world);
-        let target = |bridge: &RuntimeAppearanceBridge, object| {
-            bridge
-                .staged_ref()
-                .unwrap()
-                .state
-                .projector
-                .object_handle(object)
-                .expect("target")
+        let times = |bridge: &RuntimeAppearanceBridge| {
+            [7, 8].map(|object| {
+                playing(bridge, appearance, object)
+                    .iter()
+                    .map(|(_, time, _)| *time)
+                    .collect::<Vec<_>>()
+            })
         };
-        let (first_target, second_target) = (target(&bridge, 7), target(&bridge, 8));
+        assert_eq!(times(&bridge), [vec![0.0], vec![0.0]]);
         bridge.end_call();
-        // The projections of the target's controller, in the world.
-        let driving = |world: &BTreeMap<_, AnimationProjectionDescriptor>, target| {
-            world
-                .values()
-                .filter(|descriptor| descriptor.target == target)
-                .map(|descriptor| descriptor.controller.clip_phases[0].time_seconds)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(world.len(), 2, "each controller has its own projection");
-        assert_eq!(driving(&world, first_target), vec![0.0]);
-        assert_eq!(driving(&world, second_target), vec![0.0]);
 
         // The first controller's updates reach only its target.
         bridge.begin_call();
@@ -19504,37 +19138,21 @@ fn shade(surface: Surface) -> vec4<f32> {
                 })
                 .expect("tick");
         }
-        retain_controllers(&bridge, &mut world);
+        let [moved, still] = times(&bridge);
         bridge.end_call();
-        let moved = driving(&world, first_target);
         assert!(moved.len() == 1 && moved[0] > 0.0);
-        assert_eq!(driving(&world, second_target), vec![0.0]);
+        assert_eq!(still, [0.0]);
 
-        // The first target leaves and returns: its controller detaches and is
-        // recreated beside the second, which keeps its projection.
-        let second_handle = |bridge: &RuntimeAppearanceBridge| {
-            bridge
-                .staged_ref()
-                .unwrap()
-                .state
-                .animation_projector
-                .handle(8)
-        };
+        // The first target leaves and returns beside the second, which its
+        // own controller drives throughout.
         bridge.begin_call();
-        let kept = second_handle(&bridge);
         unsafe { bridge.stage_snapshot(&facts[1], 1) }.expect("first target leaves");
-        retain_controllers(&bridge, &mut world);
-        assert_eq!(world.len(), 1);
+        assert_eq!(times(&bridge), [vec![], vec![0.0]]);
         bridge.end_call();
         bridge.begin_call();
         unsafe { bridge.stage_snapshot(facts.as_ptr(), 2) }.expect("first target returns");
-        retain_controllers(&bridge, &mut world);
-        let first_target = target(&bridge, 7);
-        assert_eq!(second_handle(&bridge), kept);
+        assert_eq!(times(&bridge), [moved, vec![0.0]]);
         bridge.end_call();
-        assert_eq!(world.len(), 2);
-        assert_eq!(driving(&world, first_target), moved);
-        assert_eq!(driving(&world, second_target), vec![0.0]);
 
         // Destroying the first leaves the second playing.
         bridge.begin_call();
@@ -19545,43 +19163,46 @@ fn shade(surface: Surface) -> vec4<f32> {
                 tick: 1,
             })
             .expect("the second still ticks");
-        retain_controllers(&bridge, &mut world);
+        let [gone, playing] = times(&bridge);
         bridge.end_call();
-        assert_eq!(world.len(), 1);
-        assert!(driving(&world, first_target).is_empty());
-        let playing = driving(&world, second_target);
+        assert!(gone.is_empty());
         assert!(playing.len() == 1 && playing[0] > 0.0);
     }
 
     /// One clip pack serves two primary meshes on its rig, each posed by its
-    /// own controller; a snapshot's presentation baseline, replayed into a
-    /// fresh world as `rusty-scene-render` does, still poses both.
+    /// own controller, and the world's snapshot carries both poses.
     #[test]
     fn one_clip_pack_poses_two_meshes_and_a_snapshot_keeps_both() {
         const CHARACTER_GLB: &[u8] = include_bytes!(
             "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
         );
-        // Byte-distinct copies of one rigged GLB: two primaries and a pack.
-        let variant = |generator: &[u8]| -> Arc<[u8]> {
-            let from = b"FBX2glTF";
-            assert_eq!(generator.len(), from.len());
+        // Copies of one rigged GLB, some of its text written over: a second
+        // primary, and a pack with clips of its own names.
+        let variant = |changes: &[(&str, &str)]| -> Arc<[u8]> {
             let mut bytes = CHARACTER_GLB.to_vec();
-            let at = bytes
-                .windows(from.len())
-                .position(|window| window == from)
-                .expect("the fixture names its generator");
-            bytes[at..at + from.len()].copy_from_slice(generator);
+            for (from, to) in changes {
+                assert_eq!(from.len(), to.len());
+                let at = bytes
+                    .windows(from.len())
+                    .position(|window| window == from.as_bytes())
+                    .expect("the fixture has the text");
+                bytes[at..at + from.len()].copy_from_slice(to.as_bytes());
+            }
             Arc::from(bytes)
         };
         let mut content_resources = BTreeMap::new();
         content_resources.insert("a.glb".to_owned(), crate::ContentBytes::from(CHARACTER_GLB));
         content_resources.insert(
             "b.glb".to_owned(),
-            crate::ContentBytes::from(variant(b"FBX2GLTF")),
+            crate::ContentBytes::from(variant(&[("FBX2glTF", "FBX2GLTF")])),
         );
         content_resources.insert(
             "pack.glb".to_owned(),
-            crate::ContentBytes::from(variant(b"fbx2gltf")),
+            crate::ContentBytes::from(variant(&[
+                ("\"idle\"", "\"rest\""),
+                ("\"run\"", "\"jog\""),
+                ("\"jump\"", "\"leap\""),
+            ])),
         );
         let mut bridge = RuntimeAppearanceBridge::over_content(
             RuntimeAppearanceCatalog::default(),
@@ -19602,21 +19223,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 path: slice(b"pack.glb"),
             })
             .expect("clip pack");
-        // The fixture's clips share the primaries' ids; the pack's are
-        // renamed in memory, as the clip-pack admission test does.
-        bridge
-            .staged
-            .as_mut()
-            .unwrap()
-            .state
-            .render_resources
-            .animated_mesh_mut(pack.value)
-            .unwrap()
-            .clips
-            .iter_mut()
-            .enumerate()
-            .for_each(|(index, clip)| clip.id = format!("pack-clip-{index}"));
-        let clip = b"pack-clip-1";
+        let clip = b"jog";
         let mut characters = Vec::new();
         for (path, object_id) in [(&b"a.glb"[..], 7), (&b"b.glb"[..], 8)] {
             let resource = bridge
@@ -19700,183 +19307,30 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .object_handle(object)
                 .expect("target")
         });
-        let call = bridge.take_staged_call();
-        let frames = call
-            .outputs
-            .iter()
-            .filter_map(|output| match output {
-                RuntimeAppearanceCallOutput::Frame(frame) => Some(frame.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        bridge.commit(call);
-
-        // The snapshot's scene: the render frames, then the presentation
-        // baseline in place of the live animation updates.
         let mut world = render_presentation::PresentationWorld::default();
-        for frame in frames {
-            world.apply(frame).expect("render frame");
-        }
-        for frame in RuntimeAppearanceBridge::snapshot_presentation_state(&bridge.state) {
-            world
-                .apply_presentation(frame)
-                .expect("presentation baseline");
-        }
+        animation_pose::end_call_posed(&mut bridge, &mut world, 0.0);
+
+        let snapshot = world.snapshot().frame;
         let poses = targets.map(|target| {
-            let captured = world.capture_output_scene(target, false).expect("capture");
-            let poses = captured
+            snapshot
                 .ops
                 .iter()
-                .filter_map(|op| match op {
-                    RenderDiff::SetAnimatedMeshPlayback {
-                        handle,
-                        playback: AnimatedMeshPlaybackCommand::SamplePose { clips },
-                    } if *handle == target => Some(clips.clone()),
+                .find_map(|op| match op {
+                    RenderDiff::SetEvaluatedPose { handle, pose } if *handle == target => {
+                        Some(pose.nodes.clone())
+                    }
                     _ => None,
                 })
-                .collect::<Vec<_>>();
-            assert_eq!(poses.len(), 1, "{target:?} is posed by one controller");
-            let [pose] = poses[0].as_slice() else {
-                panic!("one clip poses {target:?}: {poses:?}");
-            };
-            assert_eq!(pose.clip, "pack-clip-1");
-            pose.time_seconds
+                .expect("the snapshot carries its pose")
         });
-        assert!(poses[0] > 0.0, "{poses:?}");
-        assert!(
-            poses[1] > poses[0],
-            "each controller keeps its own time: {poses:?}"
-        );
-    }
-
-    #[test]
-    fn animated_controller_disposal_emits_owner_destroy_before_target_removal() {
-        const CHARACTER_GLB: &[u8] = include_bytes!(
-            "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
-        );
-        let mut content_resources = BTreeMap::new();
-        content_resources.insert(
-            "character.glb".to_owned(),
-            crate::ContentBytes::from(CHARACTER_GLB),
-        );
-        let mut bridge = RuntimeAppearanceBridge::over_content(
-            RuntimeAppearanceCatalog::default(),
-            content_resources,
-        );
-        let path = b"character.glb";
-        let graph_id = b"controller";
-        let idle = b"idle";
-
-        bridge.begin_call();
-        let resource = bridge
-            .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
-                path: NativeUtf8Slice {
-                    bytes: path.as_ptr(),
-                    len: path.len(),
-                },
-                deferred: false,
-            })
-            .expect("admitted animated GLB");
-        let appearance = bridge
-            .create_animated_mesh_appearance(NativeAnimatedMeshAppearanceRequest { resource })
-            .expect("animated appearance");
-        let instance = bridge
-            .create_animation_instance(NativeAnimationInstanceRequest {
-                appearance,
-                object_id: 7,
-            })
-            .expect("retained animation instance");
-        let graph = bridge
-            .create_animation_graph(&NativeAnimationGraphCreateRequest {
-                resource,
-                graph_id: NativeUtf8Slice {
-                    bytes: graph_id.as_ptr(),
-                    len: graph_id.len(),
-                },
-                version: 1,
-                initial_state_id: NativeUtf8Slice {
-                    bytes: idle.as_ptr(),
-                    len: idle.len(),
-                },
-            })
-            .expect("animation graph");
-        bridge
-            .define_animation_state(&NativeAnimationStateDefinitionRequest {
-                graph,
-                state_id: NativeUtf8Slice {
-                    bytes: idle.as_ptr(),
-                    len: idle.len(),
-                },
-                motion_kind: NativeAnimationMotionKind::Clip,
-                clip_a: NativeUtf8Slice {
-                    bytes: idle.as_ptr(),
-                    len: idle.len(),
-                },
-                clip_b: NativeUtf8Slice {
-                    bytes: std::ptr::null(),
-                    len: 0,
-                },
-                parameter_id: NativeUtf8Slice {
-                    bytes: std::ptr::null(),
-                    len: 0,
-                },
-                minimum_milli: 0,
-                maximum_milli: 0,
-                speed_milli: 1000,
-            })
-            .expect("idle graph state");
-        let controller = bridge
-            .create_animation_controller(NativeAnimationControllerCreateRequest {
-                graph,
-                instance,
-                tick_duration_millis: 16,
-            })
-            .expect("animation controller");
-        let fact = appearance_fact(appearance);
-        unsafe { bridge.stage_snapshot(&fact, 1) }.expect("controller target snapshot");
-        assert_eq!(
-            bridge
-                .staged
-                .as_ref()
-                .expect("controller setup")
-                .presentation()
-                .len(),
-            1
-        );
-        let setup = bridge.take_staged_call();
-        bridge.commit(setup);
-
-        bridge.begin_call();
-        bridge
-            .destroy_animation_controller(controller)
-            .expect("controller teardown");
-        bridge
-            .destroy_animation_instance(instance)
-            .expect("instance teardown after its controller");
-        unsafe { bridge.stage_snapshot(std::ptr::null(), 0) }
-            .expect("teardown before target-removal snapshot is ordered");
-        assert_eq!(
-            bridge
-                .staged
-                .as_ref()
-                .expect("controller teardown call")
-                .presentation()
-                .len(),
-            1
-        );
-        let outputs = &bridge
-            .staged
-            .as_ref()
-            .expect("ordered teardown call")
-            .outputs;
-        assert!(matches!(
-            outputs.first(),
-            Some(RuntimeAppearanceCallOutput::Presentation(_))
-        ));
-        assert!(matches!(
-            outputs.last(),
-            Some(RuntimeAppearanceCallOutput::Frame(_))
-        ));
+        assert_ne!(poses[0], poses[1], "each controller keeps its own time");
+        for (target, object) in targets.into_iter().zip([7, 8]) {
+            let reading = bridge.state.poses.joints(target).expect("posed");
+            assert_ne!(
+                reading.latest.joints, reading.rest,
+                "the pack's clip poses object {object}"
+            );
+        }
     }
 
     #[test]

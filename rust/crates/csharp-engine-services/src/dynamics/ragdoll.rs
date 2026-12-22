@@ -921,18 +921,11 @@ mod tests {
             assert_eq!(dynamics.read_ragdoll(ragdoll).unwrap().blend, clamped);
         }
 
-        // The call sends them as the instance's pose.
+        // The call gives them to the instance's node.
         let call = appearance.take_staged_call();
-        let sent = call
-            .render_ops()
-            .into_iter()
-            .find_map(|op| match op {
-                render_model::RenderDiff::SetAnimatedMeshPose { pose, .. } => Some(pose),
-                _ => None,
-            })
-            .expect("the ragdoll's bones are sent");
-        assert_eq!((sent.overrides.len(), sent.layers.len()), (0, 1));
-        assert_eq!(sent.layers[0].joints.len(), 3);
+        let controls = crate::appearance::controls_for_test(&call);
+        assert_eq!((controls.overrides.len(), controls.layers.len()), (0, 1));
+        assert_eq!(controls.layers[0].joints.len(), 3);
         appearance.commit(call);
 
         // Disposing the ragdoll removes its bodies and releases the bones.

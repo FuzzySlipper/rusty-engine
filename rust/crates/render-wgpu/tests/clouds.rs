@@ -551,9 +551,9 @@ fn a_cloud_region_under_a_clear_twilight_layer_catches_the_sunset_as_under_a_bro
                 clouds: Some(CloudsDescriptor {
                     coverage,
                     ..match twilight_clouds(8.0) {
-                        EnvironmentOp::SetClouds {
+                        RenderDiff::Environment(EnvironmentOp::SetClouds {
                             clouds: Some(clouds),
-                        } => clouds,
+                        }) => clouds,
                         _ => unreachable!(),
                     }
                 }),

@@ -180,10 +180,9 @@ plays on the runtime's output device. A machine with no device then runs
 silent after one warning, with no completions reported, unless the device is
 required.
 Continuous emitters restart their cosmetic simulation from their retained
-descriptor. Animation baselines carry playback cursors and per-clip controller
-phases, suppressing historical completion callbacks, and each animated
-instance's evaluated pose. A ghost plate
-retains its capture-time graphics subtree, resource definitions, lights, and
+descriptor. What an animated instance plays, its controller and its pose
+controls stay with the services; the world and its baselines carry its
+evaluated pose. A ghost plate retains its capture-time graphics subtree, resource definitions, lights, and
 evaluated animation pose (the poses the capturing call evaluated, so a source
 published in that call is captured as it draws after it); the renderer
 rebuilds its capture bank from that

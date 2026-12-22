@@ -3,9 +3,8 @@
 //! (`ReadJointPose`), and joints sampled at simulation time
 //! (`SampleJointPose`).
 //!
-//! A pose is retained on its instance and reaches the scene when the call
-//! settles, as one `SetAnimatedMeshPose` per changed instance or target.
-//! The scene's poses are evaluated once as each call settles
+//! A pose is retained on its instance, and its node is told it when the call
+//! settles ([`tell_node`]). The scene's poses are evaluated once as each call settles
 //! ([`::animation_pose::AnimatedScene`], kept with the appearance state, and
 //! the parts rigs' [`super::parts_rigs::PartsRigScene`]),
 //! for realizers to draw and for joint reads, ragdolls and severed parts to
@@ -839,16 +838,59 @@ fn instance_pose(
     pose
 }
 
-/// Tell each instance's node what the instance holds for it and it does not
-/// have yet: its playback, pose, splat group tints and colour set, and its
-/// product shader value. They are for the instance's own appearance, so a
-/// node that shows another is told to go without, and has them again when the
-/// appearance returns. Runs as the call settles, after every other write of
-/// the call. Portraits play on by the call's host seconds, so they keep
-/// moving while gameplay time is held.
-pub(super) fn settle_poses(
-    staged: &mut RuntimeAppearanceCall,
-) -> Result<(), CsharpEngineServicesError> {
+/// Tells `node`, the node of `instance`'s object, what the instance holds for
+/// it: its playback and `controls` go to `poses`, and what a realizer draws
+/// from (its splat group tints and colour set, and its product shader value)
+/// is returned as renderer changes, each only when the node does not have it
+/// yet. A node that does not show the instance's appearance, or is losing the
+/// instance, takes `None` for `controls` and goes without all of it.
+pub(super) fn tell_node(
+    instance: &mut AnimationInstance,
+    node: RenderHandle,
+    controls: Option<AnimatedMeshPose>,
+    now: f64,
+    poses: &mut ::animation_pose::AnimatedScene,
+) -> Vec<RenderDiff> {
+    let own = controls.is_some();
+    // A playback command is told as it is given; this is for a node the
+    // appearance left or came back to.
+    if own {
+        instance.play_on(node, now, poses);
+    } else if instance.last_playback_target == Some(node) {
+        let stop = AnimatedMeshPlaybackCommand::Stop { fade_seconds: None };
+        poses.play(node, &stop, now);
+        instance.last_playback_target = None;
+    }
+    poses.set_controls(node, controls.unwrap_or_default());
+    let mut ops = Vec::new();
+    let tints = own.then_some(Cow::Borrowed(&instance.splat_groups));
+    if let Some(tints) = instance.splat_groups_sent.change(node, tints) {
+        ops.push(RenderDiff::SetSplatGroupTints {
+            handle: node,
+            tints,
+        });
+    }
+    let set = own.then_some(Cow::Borrowed(&instance.splat_color_set));
+    if let Some(set) = instance.splat_color_set_sent.change(node, set) {
+        ops.push(RenderDiff::SetSplatColorSet { handle: node, set });
+    }
+    let parameter = own.then_some(Cow::Borrowed(&instance.instance_parameter));
+    if let Some(parameter) = instance.instance_parameter_sent.change(node, parameter) {
+        ops.push(RenderDiff::SetAnimatedMeshInstanceParameter {
+            handle: node,
+            parameter,
+        });
+    }
+    ops
+}
+
+/// Tells each instance's node what the instance holds for it
+/// ([`tell_node`]). It is for the instance's own appearance, so a node that
+/// shows another goes without, and has it again when the appearance returns.
+/// Runs as the call settles, after every other write of the call. Portraits
+/// play on by the call's host seconds, so they keep moving while gameplay
+/// time is held.
+pub(super) fn settle_poses(staged: &mut RuntimeAppearanceCall) {
     let mut ops = Vec::new();
     let host_seconds = staged.host_seconds;
     let now = staged.clock.0;
@@ -856,70 +898,23 @@ pub(super) fn settle_poses(
         animation_instances,
         projector,
         character_bodies,
+        poses,
         ..
     } = &mut *staged.state;
     for instance in animation_instances.values_mut() {
         if let Some(portrait) = &mut instance.portrait {
             portrait.play(host_seconds);
         }
-        let Some(target) = projector.object_handle(instance.object_id) else {
+        let Some(node) = projector.object_handle(instance.object_id) else {
             continue;
         };
-        let own = instance_target(projector, instance).is_some();
-        // A playback command goes out as it is given; this is for a node
-        // the appearance left or came back to.
-        let plays = instance.last_playback_target == Some(target);
-        if own && !plays {
-            if let Some(playback) = instance.begin_playback(now) {
-                ops.push(RenderDiff::SetAnimatedMeshPlayback {
-                    handle: target,
-                    playback,
-                });
-                instance.pending_playback = false;
-                instance.last_playback_target = Some(target);
-            }
-        } else if plays && !own {
-            ops.push(RenderDiff::SetAnimatedMeshPlayback {
-                handle: target,
-                playback: AnimatedMeshPlaybackCommand::Stop { fade_seconds: None },
-            });
-            instance.last_playback_target = None;
-        }
-        let tints = own.then_some(Cow::Borrowed(&instance.splat_groups));
-        if let Some(tints) = instance.splat_groups_sent.change(target, tints) {
-            ops.push(RenderDiff::SetSplatGroupTints {
-                handle: target,
-                tints,
-            });
-        }
-        let set = own.then_some(Cow::Borrowed(&instance.splat_color_set));
-        if let Some(set) = instance.splat_color_set_sent.change(target, set) {
-            ops.push(RenderDiff::SetSplatColorSet {
-                handle: target,
-                set,
-            });
-        }
-        let parameter = own.then_some(Cow::Borrowed(&instance.instance_parameter));
-        if let Some(parameter) = instance.instance_parameter_sent.change(target, parameter) {
-            ops.push(RenderDiff::SetAnimatedMeshInstanceParameter {
-                handle: target,
-                parameter,
-            });
-        }
-        let pose = own.then(|| Cow::Owned(instance_pose(instance, character_bodies)));
-        if let Some(pose) = instance.pose_sent.change(target, pose) {
-            ops.push(RenderDiff::SetAnimatedMeshPose {
-                handle: target,
-                pose,
-            });
-        }
+        let controls =
+            instance_target(projector, instance).map(|_| instance_pose(instance, character_bodies));
+        ops.extend(tell_node(instance, node, controls, now, poses));
     }
-    if ops.is_empty() {
-        return Ok(());
+    if !ops.is_empty() {
+        push_extra_frame(staged, RenderFrameDiff::from_ops(ops));
     }
-    let frame = RenderFrameDiff::from_ops(ops);
-    push_extra_frame(staged, frame);
-    Ok(())
 }
 
 pub(crate) unsafe extern "C" fn set_animation_pose(
@@ -1156,6 +1151,14 @@ pub(crate) fn ragdoll_layer_for_test(
         .clone()
 }
 
+/// The pose controls the node of object 7 has in `call`.
+#[cfg(test)]
+pub(crate) fn controls_for_test(call: &RuntimeAppearanceCall) -> AnimatedMeshPose {
+    let node = call.state.projector.object_handle(7).expect("object 7");
+    let controls = call.state.poses.controls(node);
+    controls.expect("an animated node").clone()
+}
+
 /// The joints the open call cuts off `instance`, by part.
 #[cfg(test)]
 pub(crate) fn cuts_for_test(
@@ -1193,20 +1196,6 @@ mod tests {
             .map(|(index, joint)| {
                 let id = unsafe { std::slice::from_raw_parts(joint.id.bytes, joint.id.len) };
                 (String::from_utf8(id.to_vec()).unwrap(), index as u32)
-            })
-            .collect()
-    }
-
-    fn pose_ops(bridge: &RuntimeAppearanceBridge) -> Vec<AnimatedMeshPose> {
-        bridge
-            .staged
-            .as_ref()
-            .expect("staged call")
-            .render_ops()
-            .into_iter()
-            .filter_map(|op| match op {
-                RenderDiff::SetAnimatedMeshPose { pose, .. } => Some(pose),
-                _ => None,
             })
             .collect()
     }
@@ -1823,14 +1812,10 @@ mod tests {
             rotation(&base, leg),
             "the run's legs"
         );
-        // The layers reach the renderer with the instance's pose as the
+        // The node has the layers with the instance's other controls as the
         // call settles.
         let call = bridge.take_staged_call();
-        let sent = call.render_ops().into_iter().rev().find_map(|op| match op {
-            RenderDiff::SetAnimatedMeshPose { pose, .. } => Some(pose),
-            _ => None,
-        });
-        assert_eq!(sent.map(|pose| pose.clip_layers.len()), Some(2));
+        assert_eq!(controls_for_test(&call).clip_layers.len(), 2);
         bridge.commit(call);
 
         bridge.set_presentation_clock(0.25, 0.25);
@@ -2126,26 +2111,22 @@ mod tests {
         bridge
             .set_animation_pose(&request(&chain))
             .expect("written again");
-        assert!(pose_ops(&bridge).is_empty(), "sent when the call settles");
+        assert_eq!(
+            controls_for_test(bridge.staged_ref().unwrap()),
+            AnimatedMeshPose::default(),
+            "told when the call settles"
+        );
         let unposed = bridge.read_animation_joint_pose(instance).unwrap();
         assert!(!unposed.reported, "no settle has posed it yet");
         let call = bridge.take_staged_call();
-        let sent: Vec<_> = call
-            .render_ops()
-            .into_iter()
-            .filter(|op| matches!(op, RenderDiff::SetAnimatedMeshPose { .. }))
-            .collect();
-        assert_eq!(sent.len(), 1);
+        assert_eq!(controls_for_test(&call).two_bone_ik.len(), 1);
         settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
-        // Rewritten unchanged each update, it is not sent again.
+        // Rewritten unchanged each update, it poses nothing again.
         bridge.begin_call();
         bridge.set_animation_pose(&request(&chain)).unwrap();
-        let call = bridge.take_staged_call();
-        assert!(!call
-            .render_ops()
-            .iter()
-            .any(|op| matches!(op, RenderDiff::SetAnimatedMeshPose { .. })));
+        let mut call = bridge.take_staged_call();
+        assert_eq!(evaluate_poses(&mut call, &world).poses.ops, []);
         settle_call_posed(&mut bridge, call, &mut world, 0.0);
 
         // The pose the first settle evaluated reads back in later calls, with
@@ -2176,7 +2157,10 @@ mod tests {
         // Destroying the instance clears the controls it left on the target;
         // its pose goes with it.
         bridge.destroy_animation_instance(instance).unwrap();
-        assert_eq!(pose_ops(&bridge), [AnimatedMeshPose::default()]);
+        assert_eq!(
+            controls_for_test(bridge.staged_ref().unwrap()),
+            AnimatedMeshPose::default()
+        );
         assert!(bridge.read_animation_joint_pose(instance).is_err());
         end_call_posed(&mut bridge, &mut world, 0.25);
     }
@@ -2404,19 +2388,36 @@ mod tests {
         state.animation_instances.get_mut(&instance.value).unwrap()
     }
 
+    /// A value an instance holds for its node, as the node is told it.
+    #[derive(Debug, Clone, PartialEq)]
+    enum NodeValue {
+        /// A renderer change, on no node.
+        Drawn(Box<RenderDiff>),
+        Controls(AnimatedMeshPose),
+        /// What it plays from the call's start on.
+        Playback(AnimatedMeshPlaybackCommand),
+    }
+
     /// An instance on object 7 that holds one value for its node.
     struct HeldValue {
         bridge: RuntimeAppearanceBridge,
         world: render_presentation::PresentationWorld,
         instance: NativeAnimationInstanceHandle,
         own: NativeAppearanceHandle,
-        kind: std::mem::Discriminant<RenderDiff>,
+        /// The value of a node without it, which says which value it is.
+        cleared: NodeValue,
         /// What its node is told when it takes the value.
-        value: RenderDiff,
+        value: NodeValue,
+        /// The node with the controls and the playback it last had.
+        last: (
+            Option<RenderHandle>,
+            AnimatedMeshPose,
+            AnimatedMeshPlaybackTimeline,
+        ),
     }
 
     impl HeldValue {
-        fn new(figure: Figure, set: SetValue, cleared: &RenderDiff) -> Self {
+        fn new(figure: Figure, set: SetValue, cleared: &NodeValue) -> Self {
             let (mut bridge, instance) = figure();
             set(&mut bridge, instance);
             let own = NativeAppearanceHandle {
@@ -2427,8 +2428,9 @@ mod tests {
                 world: Default::default(),
                 instance,
                 own,
-                kind: std::mem::discriminant(cleared),
+                cleared: cleared.clone(),
                 value: cleared.clone(),
+                last: Default::default(),
             };
             let sent = this.settle();
             assert_eq!(sent.len(), 1);
@@ -2444,29 +2446,63 @@ mod tests {
         }
 
         /// Ends the call in the world, which refuses an operation its node
-        /// cannot take; returns what was sent of the value, on no node.
-        fn settle(&mut self) -> Vec<RenderDiff> {
+        /// cannot take; returns what the node was told of the value.
+        fn settle(&mut self) -> Vec<NodeValue> {
             let call = self.bridge.take_staged_call();
-            let sent = call
-                .render_ops()
-                .into_iter()
-                .filter(|op| std::mem::discriminant(op) == self.kind)
-                .map(|mut op| {
-                    match &mut op {
-                        RenderDiff::SetSplatGroupTints { handle, .. }
-                        | RenderDiff::SetSplatColorSet { handle, .. }
-                        | RenderDiff::SetAnimatedMeshInstanceParameter { handle, .. }
-                        | RenderDiff::SetAnimatedMeshPose { handle, .. }
-                        | RenderDiff::SetAnimatedMeshPlayback { handle, .. } => {
-                            *handle = RenderHandle::new(0);
+            let told = match &self.cleared {
+                NodeValue::Drawn(cleared) => call
+                    .render_ops()
+                    .into_iter()
+                    .filter(|op| {
+                        std::mem::discriminant(op) == std::mem::discriminant(cleared.as_ref())
+                    })
+                    .map(|mut op| {
+                        match &mut op {
+                            RenderDiff::SetSplatGroupTints { handle, .. }
+                            | RenderDiff::SetSplatColorSet { handle, .. }
+                            | RenderDiff::SetAnimatedMeshInstanceParameter { handle, .. } => {
+                                *handle = RenderHandle::new(0);
+                            }
+                            _ => unreachable!("not an instance's value"),
                         }
-                        _ => unreachable!("not an instance's value"),
-                    }
-                    op
-                })
-                .collect();
+                        NodeValue::Drawn(Box::new(op))
+                    })
+                    .collect(),
+                NodeValue::Controls(_) => self.told_scene(&call).0.into_iter().collect(),
+                NodeValue::Playback(_) => self.told_scene(&call).1.into_iter().collect(),
+            };
             settle_call_posed(&mut self.bridge, call, &mut self.world, 0.1);
-            sent
+            told
+        }
+
+        /// The controls and the playback the call gave the object's node, a
+        /// new one having neither.
+        fn told_scene(
+            &mut self,
+            call: &RuntimeAppearanceCall,
+        ) -> (Option<NodeValue>, Option<NodeValue>) {
+            let node = call.state.projector.object_handle(7);
+            let poses = &call.state.poses;
+            let controls = node.and_then(|node| poses.controls(node)).cloned();
+            let playback = node.and_then(|node| poses.playback(node)).cloned();
+            let now = (
+                node,
+                controls.unwrap_or_default(),
+                playback.unwrap_or_default(),
+            );
+            let before = std::mem::replace(&mut self.last, now.clone());
+            let before = if before.0 == node {
+                before
+            } else {
+                Default::default()
+            };
+            let playback = now.2.snapshot_command(call.clock.0).unwrap();
+            (
+                (now.1 != before.1).then_some(NodeValue::Controls(now.1)),
+                playback
+                    .filter(|_| now.2 != before.2)
+                    .map(NodeValue::Playback),
+            )
         }
 
         /// Its joints as the last call drew them, read in a call of its own.
@@ -2503,7 +2539,7 @@ mod tests {
     /// What an instance holds for its node is its appearance's: it does not
     /// follow the object onto a cube, leaves a node another appearance of the
     /// same mesh keeps, and is sent again when the appearance returns.
-    fn leaves_with_its_appearance(figure: Figure, set: SetValue, cleared: RenderDiff) {
+    fn leaves_with_its_appearance(figure: Figure, set: SetValue, cleared: NodeValue) {
         let mut held = HeldValue::new(figure, set, &cleared);
         held.begin();
         let (cube, other, own) = (held.cube(), held.other(), held.own);
@@ -2548,7 +2584,7 @@ mod tests {
 
     /// An object keeps exactly what it showed of an appearance released while
     /// it shows it, what its instance holds included.
-    fn stays_on_a_released_appearance(figure: Figure, set: SetValue, cleared: RenderDiff) {
+    fn stays_on_a_released_appearance(figure: Figure, set: SetValue, cleared: NodeValue) {
         let mut held = HeldValue::new(figure, set, &cleared);
         held.begin();
         let (other, own) = (held.other(), held.own);
@@ -2587,18 +2623,16 @@ mod tests {
         };
     }
 
-    fn at_rest() -> RenderDiff {
-        RenderDiff::SetAnimatedMeshPose {
-            handle: RenderHandle::new(0),
-            pose: AnimatedMeshPose::default(),
-        }
+    fn drawn(op: RenderDiff) -> NodeValue {
+        NodeValue::Drawn(Box::new(op))
     }
 
-    fn stopped() -> RenderDiff {
-        RenderDiff::SetAnimatedMeshPlayback {
-            handle: RenderHandle::new(0),
-            playback: AnimatedMeshPlaybackCommand::Stop { fade_seconds: None },
-        }
+    fn at_rest() -> NodeValue {
+        NodeValue::Controls(AnimatedMeshPose::default())
+    }
+
+    fn stopped() -> NodeValue {
+        NodeValue::Playback(AnimatedMeshPlaybackCommand::Stop { fade_seconds: None })
     }
 
     /// Plays `idle`, or holds or continues it.
@@ -2630,18 +2664,14 @@ mod tests {
     fn a_paused_or_resumed_clip_returns_with_its_appearance() {
         use NativeAnimationPlaybackKind::{Pause, Play, Resume};
         // What the node is told to play: how far in, and whether it is held.
-        let returned = |sent: &[RenderDiff]| match sent {
-            [RenderDiff::SetAnimatedMeshPlayback {
-                playback:
-                    AnimatedMeshPlaybackCommand::Play {
-                        clip,
-                        start_offset_seconds,
-                        start_paused,
-                        ..
-                    },
+        let returned = |told: &[NodeValue]| match told {
+            [NodeValue::Playback(AnimatedMeshPlaybackCommand::Play {
+                clip,
+                start_offset_seconds,
+                start_paused,
                 ..
-            }] if clip == "idle" => (start_offset_seconds.unwrap_or(0.0), *start_paused),
-            _ => panic!("not one play of the clip: {sent:?}"),
+            })] if clip == "idle" => (start_offset_seconds.unwrap_or(0.0), *start_paused),
+            _ => panic!("not one play of the clip: {told:?}"),
         };
         for cubed in [true, false] {
             for (after, away, offset, paused) in [
@@ -2702,18 +2732,8 @@ mod tests {
                     held.instance,
                     if paused { Resume } else { Pause },
                 );
-                let sent = held.settle();
-                assert!(
-                    matches!(
-                        &sent[..],
-                        [RenderDiff::SetAnimatedMeshPlayback {
-                            playback: AnimatedMeshPlaybackCommand::Pause
-                                | AnimatedMeshPlaybackCommand::Resume,
-                            ..
-                        }]
-                    ),
-                    "{case}: {sent:?}"
-                );
+                let (_, now_paused) = returned(&held.settle());
+                assert_eq!(now_paused, !paused, "{case}");
             }
         }
     }
@@ -2836,16 +2856,19 @@ mod tests {
                 target: [1.0, 0.0, 0.0],
                 weight: 0.5,
             }];
-        }, RenderDiff::SetSplatGroupTints { handle: RenderHandle::new(0), tints: Vec::new() };
+        }, drawn(RenderDiff::SetSplatGroupTints {
+            handle: RenderHandle::new(0),
+            tints: Vec::new(),
+        });
         color_set on rigged: |bridge, instance| {
             held(bridge, instance).splat_color_set = 1;
-        }, RenderDiff::SetSplatColorSet { handle: RenderHandle::new(0), set: 0 };
+        }, drawn(RenderDiff::SetSplatColorSet { handle: RenderHandle::new(0), set: 0 });
         instance_parameter on rigged: |bridge, instance| {
             held(bridge, instance).instance_parameter = [1.0, 2.0, 3.0, 4.0];
-        }, RenderDiff::SetAnimatedMeshInstanceParameter {
+        }, drawn(RenderDiff::SetAnimatedMeshInstanceParameter {
             handle: RenderHandle::new(0),
             parameter: [0.0; 4],
-        };
+        });
         pose_controls on rigged: |bridge, instance| {
             held(bridge, instance).pose.overrides = vec![JointOverride {
                 joint: 1,

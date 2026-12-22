@@ -2,10 +2,11 @@
 //!
 //! `world` owns the canonical retained graphics graph: projectors apply typed
 //! render changes to it and the renderer reads its deltas. The effect
-//! projectors (animation, audio, billboard, particle, ghost plate and video)
-//! validate typed presentation intent, retain only the state realization
-//! needs, and emit `PresentationFrameDiff` (`frame`); `asset_view` resolves
-//! the assets they name. The crate owns no renderer objects, gameplay
+//! projectors (audio, billboard, particle, ghost plate and video) validate
+//! typed presentation intent, retain only the state realization needs, and
+//! emit `PresentationFrameDiff` (`frame`); `asset_view` resolves the assets
+//! they name. `animation` is the controller state machine that decides which
+//! clips a graph plays. The crate owns no renderer objects, gameplay
 //! authority, project catalog, filesystem access, or persistence.
 
 #![forbid(unsafe_code)]

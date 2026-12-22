@@ -336,9 +336,9 @@ fn a_sun_below_the_horizon_lights_the_side_of_a_tower_facing_it() {
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
                     ..match layer(0.0) {
-                        EnvironmentOp::SetClouds {
+                        RenderDiff::Environment(EnvironmentOp::SetClouds {
                             clouds: Some(clouds),
-                        } => clouds,
+                        }) => clouds,
                         _ => unreachable!(),
                     }
                 }),

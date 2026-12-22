@@ -69,8 +69,6 @@ struct PresentationNode {
     mesh_payload: Option<MeshPayloadDescriptor>,
     material_override: Option<Material>,
     material_parameters: BTreeMap<u16, MaterialInstanceParameters>,
-    playback: render_model::PlaybackState,
-    pose: render_model::AnimatedMeshPose,
     /// The pose the Engine last evaluated for an animated node.
     evaluated: Option<render_model::EvaluatedPose>,
     /// The pose the Engine last evaluated for each view of a parts rig.
@@ -134,7 +132,6 @@ struct RetainedGraphics {
     environment: SceneEnvironment,
     /// The named overlay sets (`SetOverlaySet`), none of them empty.
     overlays: BTreeMap<String, Arc<OverlaySetDescriptor>>,
-    controllers: BTreeMap<crate::AnimationProjectionHandle, crate::AnimationProjectionDescriptor>,
 }
 
 impl RetainedGraphics {
@@ -372,8 +369,6 @@ fn group_node(node: &PresentationNode) -> PresentationNode {
         mesh_payload: None,
         material_override: None,
         material_parameters: BTreeMap::new(),
-        playback: node.playback.clone(),
-        pose: Default::default(),
         evaluated: None,
         rig_poses: Vec::new(),
         changed: node.changed,
@@ -405,11 +400,12 @@ impl std::ops::DerefMut for SharedGraphics {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PresentationWorldError {
     RevisionExhausted,
-    InvalidPlayback,
     UnknownNode(RenderHandle),
     WrongNodeKind(RenderHandle),
     /// A pose for a view the parts rig does not have.
     UnknownPartsRigView(RenderHandle),
+    /// A recapture of a ghost plate the world does not hold.
+    UnknownGhostPlate(crate::GhostPlateHandle),
     UndefinedStaticMesh(String),
     UndefinedResource(String),
     ReferencedResource(String),
@@ -424,8 +420,8 @@ impl std::fmt::Display for PresentationWorldError {
 impl std::error::Error for PresentationWorldError {}
 
 impl PresentationWorld {
-    /// The Engine presentation timeline: retained animated playback is
-    /// positioned on it, and a renderer poses animated meshes on it.
+    /// The Engine presentation timeline: the Engine evaluates animated poses
+    /// on it.
     pub fn elapsed_seconds(&self) -> f64 {
         self.elapsed_seconds
     }
@@ -547,10 +543,8 @@ impl PresentationWorld {
 
     /// Complete a baseline that named mechanisms built from their current
     /// retained state (never historical signals) with the scene each retained
-    /// ghost plate captured, and with the time each animation controller's
-    /// state took effect, so a renderer built from it advances each state
-    /// from where the renderer it replaces does. Baselines are assembled only
-    /// when a fresh attachment needs them, not at every settlement.
+    /// ghost plate captured. Baselines are assembled only when a fresh
+    /// attachment needs them, not at every settlement.
     pub fn with_retained_captures(
         &self,
         mut frames: Vec<PresentationFrameDiff>,
@@ -563,15 +557,6 @@ impl PresentationWorld {
                 } = op
                 {
                     descriptor.captured_scene = self.retained.ghost_captures.get(handle).cloned();
-                }
-                if let crate::PresentationOp::Animation {
-                    op: crate::AnimationProjectionOp::Create { handle, descriptor },
-                    ..
-                } = op
-                {
-                    if let Some(retained) = self.retained.controllers.get(handle) {
-                        descriptor.received_seconds = retained.received_seconds;
-                    }
                 }
             }
         }
@@ -591,24 +576,6 @@ impl PresentationWorld {
             .ok_or(PresentationWorldError::RevisionExhausted)?;
         let mut output = frame;
         for operation in &mut output.ops {
-            if let crate::PresentationOp::Animation { op, .. } = operation {
-                match op {
-                    crate::AnimationProjectionOp::Create { handle, descriptor } => {
-                        let mut retained = descriptor.clone();
-                        retained.received_seconds = Some(self.elapsed_seconds);
-                        self.retained.controllers.insert(*handle, retained);
-                    }
-                    crate::AnimationProjectionOp::Update { handle, controller } => {
-                        if let Some(descriptor) = self.retained.controllers.get_mut(handle) {
-                            descriptor.controller = controller.clone();
-                            descriptor.received_seconds = Some(self.elapsed_seconds);
-                        }
-                    }
-                    crate::AnimationProjectionOp::Destroy { handle } => {
-                        self.retained.controllers.remove(handle);
-                    }
-                }
-            }
             if let crate::PresentationOp::GhostPlate { op, .. } = operation {
                 match op {
                     crate::GhostPlateProjectionOp::Create { handle, descriptor } => {
@@ -628,7 +595,7 @@ impl PresentationWorld {
                             .retained
                             .ghost_sources
                             .get(handle)
-                            .ok_or(PresentationWorldError::InvalidPlayback)?;
+                            .ok_or(PresentationWorldError::UnknownGhostPlate(*handle))?;
                         let capture = Arc::new(self.capture_scene(source)?);
                         *captured_scene = Some(capture.clone());
                         self.retain_capture(*handle, capture);
@@ -769,7 +736,6 @@ impl PresentationWorld {
             environment,
             // Overlays are inspection drawing, not part of a captured scene.
             overlays: _,
-            controllers,
         } = &*self.retained;
         if !live_nodes.contains_key(&source) {
             return Err(PresentationWorldError::UnknownNode(source));
@@ -893,16 +859,7 @@ impl PresentationWorld {
                 ..RetainedGraphics::default()
             })),
         };
-        let mut frame = captured.snapshot().frame;
-        for controller in controllers
-            .values()
-            .filter(|controller| renderable.contains(&controller.target))
-        {
-            frame
-                .ops
-                .push(controller.frozen_pose_operation(controller.controller.phase_seconds));
-        }
-        Ok(frame)
+        Ok(captured.snapshot().frame)
     }
 
     /// Resource definitions precede uses; parents precede children. Handles
@@ -1011,23 +968,7 @@ impl PresentationWorld {
             NodeKind::AnimatedMesh(instance) => RenderDiff::CreateAnimatedMeshInstance {
                 handle,
                 parent,
-                instance: {
-                    let mut instance = instance.clone();
-                    instance.playback = node
-                        .playback
-                        .playback
-                        .timeline
-                        .snapshot_command(self.elapsed_seconds)
-                        .expect("admitted playback timeline");
-                    // A fade still under way crosses to the new renderer
-                    // with its own start, so it draws what the live one does.
-                    instance.playback_fade = node
-                        .playback
-                        .fade
-                        .clone()
-                        .filter(|fade| self.elapsed_seconds < fade.start + fade.duration);
-                    instance
-                },
+                instance: instance.clone(),
             },
             NodeKind::Sprite(sprite) => RenderDiff::CreateSprite {
                 handle,
@@ -1089,12 +1030,6 @@ impl PresentationWorld {
                 parameters: Some(*parameters),
             });
         }
-        if node.pose != render_model::AnimatedMeshPose::default() {
-            ops.push(RenderDiff::SetAnimatedMeshPose {
-                handle,
-                pose: node.pose.clone(),
-            });
-        }
         if let Some(pose) = &node.evaluated {
             ops.push(RenderDiff::SetEvaluatedPose {
                 handle,
@@ -1127,17 +1062,6 @@ impl PresentationWorld {
                 return Err(PresentationWorldError::UnknownNode(parent));
             }
         }
-        let mut playback = render_model::PlaybackState::default();
-        if let NodeKind::AnimatedMesh(instance) = &kind {
-            if let Some(command) = &instance.playback {
-                playback
-                    .apply(command, self.elapsed_seconds)
-                    .map_err(|_| PresentationWorldError::InvalidPlayback)?;
-            }
-            if let Some(fade) = &instance.playback_fade {
-                playback.fade = Some(fade.clone());
-            }
-        }
         let retained = &mut *self.retained;
         retained.index_entity(handle, kind.source_entity());
         if matches!(kind, NodeKind::Light(_)) {
@@ -1152,13 +1076,11 @@ impl PresentationWorld {
             Arc::new(PresentationNode {
                 parent_joint: None,
                 morph_focus: None,
-                playback,
                 parent,
                 kind,
                 mesh_payload: None,
                 material_override: None,
                 material_parameters: BTreeMap::new(),
-                pose: Default::default(),
                 evaluated: None,
                 rig_poses: Vec::new(),
                 changed: self.revision.saturating_add(1),
@@ -1360,24 +1282,6 @@ impl PresentationWorld {
                     NodeKind::AnimatedMesh(value) => value.instance_parameter = *parameter,
                     _ => return Err(PresentationWorldError::WrongNodeKind(*handle)),
                 }
-            }
-            RenderDiff::SetAnimatedMeshPlayback { handle, playback } => {
-                let now = self.elapsed_seconds;
-                let node = self.node_mut(*handle)?;
-                node.playback
-                    .apply(playback, now)
-                    .map_err(|_| PresentationWorldError::InvalidPlayback)?;
-                match &mut node.kind {
-                    NodeKind::AnimatedMesh(value) => value.playback = Some(playback.clone()),
-                    _ => return Err(PresentationWorldError::WrongNodeKind(*handle)),
-                }
-            }
-            RenderDiff::SetAnimatedMeshPose { handle, pose } => {
-                let node = self.node_mut(*handle)?;
-                if !matches!(node.kind, NodeKind::AnimatedMesh(_)) {
-                    return Err(PresentationWorldError::WrongNodeKind(*handle));
-                }
-                node.pose = pose.clone();
             }
             RenderDiff::SetEvaluatedPose { handle, pose } => {
                 let node = self.node_mut(*handle)?;
@@ -2819,11 +2723,9 @@ mod joint_attachment_tests {
                     splat_groups: Vec::new(),
                     splat_color_set: 0,
                     instance_parameter: [0.0; 4],
-                    playback_fade: None,
                     asset: asset.asset.clone(),
                     transform: Transform::IDENTITY,
                     material_overrides: vec![],
-                    playback: None,
                     visible: true,
                     metadata: RenderMetadata::default(),
                     inspection: AnimatedMeshInspection::default(),

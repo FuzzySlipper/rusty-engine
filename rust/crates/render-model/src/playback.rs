@@ -1,64 +1,29 @@
 //! What an animated instance plays at a time through direct playback: the
 //! current playback and a prior one fading out under it, as weighted clip
-//! times. The Engine's pose evaluation (`animation-pose`) poses from this,
-//! the retained presentation world keeps it, and the Engine services sample
-//! an instance's current playback from it.
+//! times. The Engine's pose evaluation (`animation-pose`) keeps it for each
+//! instance and poses from it.
 //!
 //! Clips are named by descriptor id; [`DirectPlayback::resolve`] binds them
 //! to a clip table's indices, which [`PlaybackState::actions`] reads.
 
-use serde::{Deserialize, Serialize};
-
-use crate::{
-    AnimatedMeshClipPose, AnimatedMeshPlaybackCommand, AnimatedMeshPlaybackTimeline,
-    AnimationLoopMode,
-};
+use crate::{AnimatedMeshPlaybackCommand, AnimatedMeshPlaybackTimeline, AnimationLoopMode};
 
 /// One clip at a time with a weight: `(clip index, seconds, weight)`.
 pub type ClipAction = (usize, f32, f32);
 
 /// One direct-playback state, kept as it fades out.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Default)]
 pub struct DirectPlayback {
     pub timeline: AnimatedMeshPlaybackTimeline,
-    /// A frozen `SamplePose`: clips with their times and weights.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pose: Option<Vec<AnimatedMeshClipPose>>,
-    /// The timeline's clip and the pose's clips as clip indices, resolved
-    /// when the playback or the clip table changes ([`Self::resolve`]).
-    #[serde(skip)]
+    /// The timeline's clip as a clip index, resolved when the playback or
+    /// the clip table changes ([`Self::resolve`]).
     timeline_clip: Option<usize>,
-    #[serde(skip)]
-    pose_clips: Vec<Option<usize>>,
-}
-
-/// Resolved clip indices are a reader's cache, not part of the playback.
-impl PartialEq for DirectPlayback {
-    fn eq(&self, other: &Self) -> bool {
-        self.timeline == other.timeline && self.pose == other.pose
-    }
 }
 
 impl DirectPlayback {
-    pub fn unset() -> Self {
-        Self {
-            timeline: AnimatedMeshPlaybackTimeline::Unset,
-            pose: None,
-            timeline_clip: None,
-            pose_clips: Vec::new(),
-        }
-    }
-
-    /// Binds the playback's clips to `index`'s clip table.
+    /// Binds the playback's clip to `index`'s clip table.
     pub fn resolve(&mut self, index: &dyn Fn(&str) -> Option<usize>) {
         self.timeline_clip = self.current_clip().and_then(|clip| index(&clip));
-        self.pose_clips = self
-            .pose
-            .iter()
-            .flatten()
-            .map(|clip| index(&clip.clip))
-            .collect();
     }
 
     pub fn current_clip(&self) -> Option<String> {
@@ -70,21 +35,10 @@ impl DirectPlayback {
         }
     }
 
-    /// Clip times at `now`, each wrapped by its loop mode, and whether a
+    /// The clip's time at `now`, wrapped by its loop mode, and whether a
     /// `once` clip has reached its end. An unresolved clip draws nothing.
     pub fn actions(&self, now: f64, duration: &dyn Fn(usize) -> f32) -> (Vec<ClipAction>, bool) {
         let length = |clip: Option<usize>| clip.map_or(0.0, duration);
-        if let Some(pose) = &self.pose {
-            let actions = pose
-                .iter()
-                .zip(&self.pose_clips)
-                .filter_map(|(clip, index)| {
-                    let time = wrap(clip.time_seconds, length(*index), AnimationLoopMode::Repeat);
-                    index.map(|index| (index, time, clip.weight))
-                })
-                .collect();
-            return (actions, false);
-        }
         let clip = self.timeline_clip;
         let action = |time: f32, weight: f32| clip.map(|index| (index, time, weight));
         match &self.timeline {
@@ -142,8 +96,7 @@ impl DirectPlayback {
 
 /// A prior playback fading out from `start` over `duration`, Engine
 /// presentation seconds.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct PlaybackFade {
     pub prior: DirectPlayback,
     pub start: f64,
@@ -153,19 +106,10 @@ pub struct PlaybackFade {
 }
 
 /// An instance's direct playback and the prior one fading out under it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct PlaybackState {
     pub playback: DirectPlayback,
     pub fade: Option<PlaybackFade>,
-}
-
-impl Default for PlaybackState {
-    fn default() -> Self {
-        Self {
-            playback: DirectPlayback::unset(),
-            fade: None,
-        }
-    }
 }
 
 impl PlaybackState {
@@ -179,10 +123,6 @@ impl PlaybackState {
             .timeline
             .apply_command(command, now)
             .map_err(|error| format!("{error:?}"))?;
-        self.playback.pose = match command {
-            AnimatedMeshPlaybackCommand::SamplePose { clips } => Some(clips.clone()),
-            _ => None,
-        };
         self.fade = match command {
             AnimatedMeshPlaybackCommand::Play {
                 clip, fade_seconds, ..

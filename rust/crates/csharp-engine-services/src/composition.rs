@@ -1112,6 +1112,11 @@ impl EngineServiceSet {
         &self.presentation_world
     }
 
+    /// What each committed animated instance plays, for readings of the scene.
+    pub fn animated_scene(&self) -> &::animation_pose::AnimatedScene {
+        &self.appearance.state.poses
+    }
+
     /// World-space origin of the committed graphics node published for an
     /// entity, for entity-attached audio emitters.
     pub fn entity_world_position(&self, entity: u64) -> Option<[f32; 3]> {
@@ -1856,28 +1861,26 @@ mod tests {
         assert_eq!(sent[0].seconds, 0.1);
         let retained = evaluated(&services.presentation_world().snapshot().frame.ops);
         assert_eq!(retained, sent, "the world retains the pose");
-        let offset = services
+        let node = services
             .presentation_world()
             .snapshot()
             .frame
             .ops
             .iter()
             .find_map(|op| match op {
-                render_model::RenderDiff::CreateAnimatedMeshInstance { instance, .. } => {
-                    match &instance.playback {
-                        Some(render_model::AnimatedMeshPlaybackCommand::Play {
-                            start_offset_seconds,
-                            ..
-                        }) => *start_offset_seconds,
-                        _ => None,
-                    }
-                }
+                render_model::RenderDiff::SetEvaluatedPose { handle, .. } => Some(*handle),
                 _ => None,
             })
-            .expect("the retained instance plays");
+            .expect("the retained instance is posed");
         assert!(
-            (offset - 0.1).abs() < 1e-9,
-            "idle started at the call's start, so it is 0.1 s in: {offset}"
+            matches!(
+                services.animated_scene().playback(node),
+                Some(render_model::AnimatedMeshPlaybackTimeline::Playing {
+                    anchor_seconds: 0.0,
+                    ..
+                })
+            ),
+            "idle started at the call's start, so it is 0.1 s in"
         );
     }
 

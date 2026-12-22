@@ -226,13 +226,11 @@ fn character(resources: &mut Resources) -> (Vec<RenderDiff>, AnimatedMeshAsset) 
                 splat_groups: Vec::new(),
                 splat_color_set: 0,
                 instance_parameter: [0.0; 4],
-                playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: asset.asset.clone(),
                 transform: transform([0.0; 3], 0.0, [scale; 3]),
                 visible: true,
                 material_overrides: Vec::new(),
-                playback: None,
                 metadata: RenderMetadata::default(),
                 layer: RenderLayer::Scene,
                 shadow_casting: Default::default(),
@@ -343,13 +341,11 @@ fn a_joint_attachment_follows_the_skin_joint_when_another_node_shares_its_name()
                 splat_groups: Vec::new(),
                 splat_color_set: 0,
                 instance_parameter: [0.0; 4],
-                playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: body.asset.clone(),
                 transform: Transform::IDENTITY,
                 visible: true,
                 material_overrides: Vec::new(),
-                playback: None,
                 metadata: RenderMetadata::default(),
                 layer: RenderLayer::Scene,
                 shadow_casting: Default::default(),
@@ -389,10 +385,7 @@ fn a_reopened_character_renders_the_sampled_pose_as_the_original_did() {
         normalized_time: 0.5,
     };
     harness.apply(ops);
-    harness.apply(vec![RenderDiff::SetAnimatedMeshPlayback {
-        handle: RenderHandle::new(BODY),
-        playback: pose.clone(),
-    }]);
+    harness.play(BODY, pose.clone());
     let view = camera([4.0, 3.0, 6.0], -33.690_067, -11.750_674);
     let (_, original) = harness.render(&view);
     let background = &original[..4];
@@ -425,19 +418,18 @@ fn a_reopened_character_renders_the_sampled_pose_as_the_original_did() {
                 splat_groups: Vec::new(),
                 splat_color_set: 0,
                 instance_parameter: [0.0; 4],
-                playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: reopened.asset.clone(),
                 transform: Transform::IDENTITY,
                 visible: true,
                 material_overrides: Vec::new(),
-                playback: Some(pose),
                 metadata: RenderMetadata::default(),
                 layer: RenderLayer::Scene,
                 shadow_casting: Default::default(),
             },
         },
     ]);
+    harness.play(10, pose);
     let (_, again) = harness.render(&view);
     // The weapon is a node of the export: the whole pose matches within
     // the screenshot tolerance on all but 2% of the character's pixels.

@@ -1442,7 +1442,6 @@ mod tests {
                         inspection: Default::default(),
                         asset: "mesh-animation/character".to_owned(),
                         material_overrides: Vec::new(),
-                        playback: None,
                         material_parameters: BTreeMap::new(),
                     },
                 ),

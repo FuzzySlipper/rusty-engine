@@ -444,7 +444,6 @@ fn animated_meshes_are_passed_by_unless_the_decal_asks() {
                 splat_groups: Vec::new(),
                 splat_color_set: 0,
                 instance_parameter: [0.0; 4],
-                playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 asset: imported.asset.clone(),
                 transform: Transform::IDENTITY,
@@ -453,16 +452,19 @@ fn animated_meshes_are_passed_by_unless_the_decal_asks() {
                     slot: 0,
                     material: "material/skin".into(),
                 }],
-                playback: Some(AnimatedMeshPlaybackCommand::Sample {
-                    clip: "run".into(),
-                    normalized_time: 0.5,
-                }),
                 metadata: RenderMetadata::default(),
                 layer: RenderLayer::Scene,
                 shadow_casting: Default::default(),
             },
         },
     ]);
+    harness.play(
+        1,
+        AnimatedMeshPlaybackCommand::Sample {
+            clip: "run".into(),
+            normalized_time: 0.5,
+        },
+    );
     let view = camera([4.0, 3.0, 6.0], -33.690_067, -11.750_674);
     let bare = render(&mut harness, &view);
     let mut over_body = decal([0.0, 1.0, 0.0], [3.0, 3.0, 3.0]);

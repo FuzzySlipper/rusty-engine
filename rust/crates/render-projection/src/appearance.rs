@@ -7,12 +7,12 @@ use std::{
 };
 
 use render_model::{
-    AnimatedMeshAsset, AnimatedMeshInstanceDescriptor, AnimatedMeshPlaybackCommand, Geometry,
-    LightDescriptor, Material, MaterialInstanceParameters, MeshMaterialSlot, MeshPayloadDescriptor,
-    PartsRigAsset, PartsRigInstanceDescriptor, RenderDiff, RenderHandle, RenderLayer,
-    RenderMaterialDescriptor, RenderMetadata, RenderNode, ShaderDescriptor, ShadowCasting,
-    SpriteAtlasDescriptor, SpriteBatchDescriptor, SpriteInstanceDescriptor, StaticMeshAsset,
-    StaticMeshInstanceDescriptor, TextureDescriptor, Transform,
+    AnimatedMeshAsset, AnimatedMeshInstanceDescriptor, Geometry, LightDescriptor, Material,
+    MaterialInstanceParameters, MeshMaterialSlot, MeshPayloadDescriptor, PartsRigAsset,
+    PartsRigInstanceDescriptor, RenderDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor,
+    RenderMetadata, RenderNode, ShaderDescriptor, ShadowCasting, SpriteAtlasDescriptor,
+    SpriteBatchDescriptor, SpriteInstanceDescriptor, StaticMeshAsset, StaticMeshInstanceDescriptor,
+    TextureDescriptor, Transform,
 };
 
 use crate::resource_list::ResourceChanges;
@@ -57,7 +57,6 @@ pub enum Appearance {
         splat: render_model::SplatAppearance,
         asset: String,
         material_overrides: Vec<MeshMaterialSlot>,
-        playback: Option<AnimatedMeshPlaybackCommand>,
         /// Per embedded material slot values over the slot's material. A
         /// change updates the instance in place.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -768,7 +767,6 @@ pub(crate) fn create_node(
         Appearance::AnimatedMesh {
             asset,
             material_overrides,
-            playback,
             inspection,
             splat,
             ..
@@ -780,13 +778,11 @@ pub(crate) fn create_node(
                 splat_groups: Vec::new(),
                 splat_color_set: 0,
                 instance_parameter: [0.0; 4],
-                playback_fade: None,
                 inspection: inspection.clone(),
                 asset: asset.clone(),
                 transform: node.transform,
                 visible: node.visible,
                 material_overrides: material_overrides.clone(),
-                playback: playback.clone(),
                 metadata,
                 layer: node.layer,
                 shadow_casting: node.shadow_casting,
@@ -911,7 +907,6 @@ pub(crate) fn append_node_updates(
         (
             Appearance::AnimatedMesh {
                 material_overrides: old_slots,
-                playback: old_playback,
                 inspection: old_inspection,
                 material_parameters: old_parameters,
                 splat: old_splat,
@@ -919,7 +914,6 @@ pub(crate) fn append_node_updates(
             },
             Appearance::AnimatedMesh {
                 material_overrides: new_slots,
-                playback: new_playback,
                 inspection: new_inspection,
                 material_parameters: new_parameters,
                 splat: new_splat,
@@ -952,14 +946,6 @@ pub(crate) fn append_node_updates(
                 });
             }
             append_material_parameters(operations, handle, old_parameters, new_parameters);
-            if old_playback != new_playback {
-                operations.push(RenderDiff::SetAnimatedMeshPlayback {
-                    handle,
-                    playback: new_playback
-                        .clone()
-                        .unwrap_or(AnimatedMeshPlaybackCommand::Stop { fade_seconds: None }),
-                });
-            }
         }
         (
             Appearance::StaticMesh {
@@ -1213,7 +1199,6 @@ mod tests {
                 splat: Default::default(),
                 asset: "animated/held".to_owned(),
                 material_overrides: Vec::new(),
-                playback: None,
                 inspection: Default::default(),
                 material_parameters: BTreeMap::new(),
             },

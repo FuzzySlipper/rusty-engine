@@ -412,7 +412,6 @@ fn main() {
             handle: RenderHandle::new(FIGURE),
             parent: None,
             instance: AnimatedMeshInstanceDescriptor {
-                playback_fade: None,
                 inspection: AnimatedMeshInspection::default(),
                 splat: SplatAppearance {
                     pixel_grid: a.pixel,
@@ -438,7 +437,6 @@ fn main() {
                 transform: Transform::IDENTITY,
                 visible: true,
                 material_overrides: Vec::new(),
-                playback,
                 metadata: RenderMetadata {
                     source_entity: Some(FIGURE),
                     ..RenderMetadata::default()
@@ -452,6 +450,9 @@ fn main() {
             },
         },
     ]);
+    if let Some(playback) = playback {
+        harness.play(FIGURE, playback);
+    }
 
     let pelvis = |harness: &Harness| -> [f64; 3] {
         let index = rig_index("pelvis")

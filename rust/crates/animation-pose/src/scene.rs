@@ -1,12 +1,14 @@
 //! The animated instances of the committed scene and the one evaluation of
 //! each one's pose.
 //!
-//! [`AnimatedScene`] observes the renderer changes that say what an animated
-//! instance plays (its creation, playback commands, pose controls, the
-//! animation controllers projected onto it), each at the Engine time it
-//! takes effect. When a call settles, [`AnimatedScene::settle`] evaluates
-//! every pose that can have changed at the call's Engine time and returns
-//! the changed ones as [`RenderDiff::SetEvaluatedPose`]: realizers draw
+//! [`AnimatedScene`] observes the renderer changes that make and remove
+//! animated instances, and the Engine services tell it what each plays: its
+//! playback commands ([`AnimatedScene::play`]), its pose controls
+//! ([`AnimatedScene::set_controls`]) and its animation controller's state
+//! ([`AnimatedScene::drive`]). Nothing else holds that; the retained world
+//! and every realizer have only the poses. When a call settles,
+//! [`AnimatedScene::settle`] evaluates every pose that can have changed at
+//! the call's Engine time and returns the changed ones as [`RenderDiff::SetEvaluatedPose`]: realizers draw
 //! those and never evaluate a pose themselves. The Engine services read the
 //! same evaluation for joint reads, ragdolls and severed parts.
 //!
@@ -20,18 +22,16 @@
 //! pose is not sent again; a held one is only observed again at each call's
 //! time and placement, so joint reads and spawns see the last call's motion.
 //!
-//! **Controllers** (`PresentationOp::Animation`) publish the controller's
-//! state with per-clip phases each update; a controlled instance samples
-//! `frozen_pose` of that state, each clip advanced by its speed over the
-//! Engine time since the update. A controller replaces direct playback on
-//! its target until destroyed (the first by handle, if several target it).
+//! **Controllers.** An instance a controller drives plays the clips of its
+//! state ([`ControllerPlayback`]), each advanced by its speed over the Engine
+//! time since that state took effect, in place of direct playback.
 //!
 //! **Placement.** An instance's placement is composed through the retained
 //! world ([`PresentationWorld::node_link`]); a node that hangs from an
 //! animated parent's joint is placed at that joint as this evaluation left
 //! it, so parents are evaluated before their children.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
@@ -40,9 +40,7 @@ use render_model::{
     AnimationLoopMode, ClipAction, EvaluatedIkChain, EvaluatedPiece, EvaluatedPose, IkChainReach,
     JointCut, PlaybackState, PosedJoint, RenderDiff, RenderFrameDiff, RenderHandle, Transform,
 };
-use render_presentation::{
-    AnimationProjectionOp, PresentationFrameDiff, PresentationOp, PresentationWorld,
-};
+use render_presentation::PresentationWorld;
 
 use crate::{
     posed_joints, transform_matrix, transform_of, ControllerPlayback, Hierarchy, PoseModel,
@@ -53,11 +51,6 @@ use crate::{
 #[derive(Clone, Default)]
 pub struct AnimatedScene {
     instances: BTreeMap<RenderHandle, Instance>,
-    /// Each animation controller's target and projected state, by
-    /// projection handle.
-    controllers: BTreeMap<u64, (RenderHandle, ControllerPlayback)>,
-    /// The controllers driving each target; the first poses it.
-    driven: BTreeMap<RenderHandle, BTreeSet<u64>>,
     /// The animated mesh assets defined, by id.
     assets: BTreeMap<String, Arc<AnimatedMeshAsset>>,
     /// Each source entity's realization generation: counts the instances
@@ -79,6 +72,8 @@ struct Instance {
     /// The decoded mesh, once [`AnimatedScene::settle`] resolved it.
     model: Option<Arc<PoseModel>>,
     playback: PlaybackState,
+    /// What the animation controller driving it plays.
+    controller: Option<ControllerPlayback>,
     /// The `once` clip whose end is reported, until any new command.
     completion: Option<Completing>,
     /// The product's pose controls, clip layers, ragdoll layers and cuts.
@@ -170,8 +165,8 @@ pub struct JointReading {
 }
 
 impl AnimatedScene {
-    /// Observes a renderer frame's changes, which take effect at `now`.
-    pub fn observe_frame(&mut self, frame: &RenderFrameDiff, now: f64) {
+    /// Observes a renderer frame's changes to the animated instances.
+    pub fn observe_frame(&mut self, frame: &RenderFrameDiff) {
         for op in &frame.ops {
             match op {
                 RenderDiff::DefineAnimatedMesh { asset } => {
@@ -195,13 +190,14 @@ impl AnimatedScene {
                         *next += 1;
                         *next
                     });
-                    let mut created = Instance {
+                    let created = Instance {
                         asset: instance.asset.clone(),
                         parent: parent.filter(|parent| self.instances.contains_key(parent)),
                         object_id,
                         generation,
                         model: None,
                         playback: PlaybackState::default(),
+                        controller: None,
                         completion: None,
                         controls: AnimatedMeshPose::default(),
                         dirty: true,
@@ -213,19 +209,7 @@ impl AnimatedScene {
                         latest: None,
                         previous: None,
                     };
-                    if let Some(playback) = &instance.playback {
-                        created.command(playback, now);
-                    }
-                    // A fade a retained baseline carries keeps its own start.
-                    if let Some(fade) = &instance.playback_fade {
-                        created.playback.fade = Some(fade.clone());
-                    }
                     self.instances.insert(*handle, created);
-                }
-                RenderDiff::SetAnimatedMeshPlayback { handle, playback } => {
-                    if let Some(instance) = self.instances.get_mut(handle) {
-                        instance.command(playback, now);
-                    }
                 }
                 RenderDiff::SetSplatAppearance { handle, appearance } => {
                     if let Some(instance) = self.instances.get_mut(handle) {
@@ -236,66 +220,52 @@ impl AnimatedScene {
                         }
                     }
                 }
-                RenderDiff::SetAnimatedMeshPose { handle, pose } => {
-                    if let Some(instance) = self.instances.get_mut(handle) {
-                        if &instance.controls != pose {
-                            instance.controls = pose.clone();
-                            instance.dirty = true;
-                        }
-                    }
-                }
                 RenderDiff::Destroy { handle } => self.forget(*handle),
                 _ => {}
             }
         }
     }
 
-    /// Observes a presentation frame's animation controllers, which take
-    /// effect at `now`.
-    pub fn observe_presentation(&mut self, frame: &PresentationFrameDiff, now: f64) {
-        for op in &frame.ops {
-            let PresentationOp::Animation { op, .. } = op else {
-                continue;
-            };
-            let target = match op {
-                AnimationProjectionOp::Create { handle, descriptor } => {
-                    // A baseline's state took effect when it was received; a
-                    // live one takes effect now.
-                    let playback = ControllerPlayback::new(
-                        descriptor.controller.clone(),
-                        descriptor.received_seconds.unwrap_or(now),
-                    );
-                    // A replaced controller's former target poses without it.
-                    if let Some((replaced, _)) = self
-                        .controllers
-                        .insert(handle.raw(), (descriptor.target, playback))
-                    {
-                        self.undrive(replaced, handle.raw());
-                        self.touch(replaced);
-                    }
-                    self.driven
-                        .entry(descriptor.target)
-                        .or_default()
-                        .insert(handle.raw());
-                    descriptor.target
-                }
-                AnimationProjectionOp::Update { handle, controller } => {
-                    let Some((target, playback)) = self.controllers.get_mut(&handle.raw()) else {
-                        continue;
-                    };
-                    *playback = ControllerPlayback::new(controller.clone(), now);
-                    *target
-                }
-                AnimationProjectionOp::Destroy { handle } => {
-                    let Some((target, _)) = self.controllers.remove(&handle.raw()) else {
-                        continue;
-                    };
-                    self.undrive(target, handle.raw());
-                    target
-                }
-            };
-            self.touch(target);
+    /// Gives instance `handle` a playback command that takes effect at `now`.
+    /// A node that is no animated instance plays nothing.
+    pub fn play(&mut self, handle: RenderHandle, command: &AnimatedMeshPlaybackCommand, now: f64) {
+        if let Some(instance) = self.instances.get_mut(&handle) {
+            instance.command(command, now);
         }
+    }
+
+    /// Replaces instance `handle`'s pose controls, clip layers, placed
+    /// layers, cuts and morph weights; the default value clears them.
+    pub fn set_controls(&mut self, handle: RenderHandle, controls: AnimatedMeshPose) {
+        if let Some(instance) = self.instances.get_mut(&handle) {
+            if instance.controls != controls {
+                instance.controls = controls;
+                instance.dirty = true;
+            }
+        }
+    }
+
+    /// Drives instance `handle` by an animation controller's state in place
+    /// of its direct playback; `None` ends that.
+    pub fn drive(&mut self, handle: RenderHandle, controller: Option<ControllerPlayback>) {
+        if let Some(instance) = self.instances.get_mut(&handle) {
+            instance.controller = controller;
+            instance.dirty = true;
+        }
+    }
+
+    /// Where instance `handle`'s direct playback is on the Engine's timeline.
+    pub fn playback(&self, handle: RenderHandle) -> Option<&AnimatedMeshPlaybackTimeline> {
+        self.instances
+            .get(&handle)
+            .map(|instance| &instance.playback.playback.timeline)
+    }
+
+    /// Instance `handle`'s pose controls.
+    pub fn controls(&self, handle: RenderHandle) -> Option<&AnimatedMeshPose> {
+        self.instances
+            .get(&handle)
+            .map(|instance| &instance.controls)
     }
 
     /// Evaluates every pose that can have changed at `now`, the Engine time
@@ -328,11 +298,7 @@ impl AnimatedScene {
         for (_, handle) in order {
             let placement = self.placement(world, handle).unwrap_or(Mat4::IDENTITY);
             let Self {
-                instances,
-                controllers,
-                driven,
-                assets,
-                ..
+                instances, assets, ..
             } = self;
             let Some(instance) = instances.get_mut(&handle) else {
                 continue;
@@ -340,25 +306,7 @@ impl AnimatedScene {
             if instance.model.is_none() {
                 instance.model = assets.get(&instance.asset).and_then(|asset| model(asset));
             }
-            let Some(decoded) = instance.model.as_deref() else {
-                continue;
-            };
-            let driving = driven.get(&handle).into_iter().flatten();
-            // A controller's clips bind to its target's mesh when either
-            // changes, which leaves the target dirty.
-            if instance.dirty {
-                for key in driving.clone() {
-                    if let Some((_, playback)) = controllers.get_mut(key) {
-                        playback.resolve(&|clip| decoded.clip_index(clip));
-                    }
-                }
-            }
-            let controller = driving
-                .clone()
-                .next()
-                .and_then(|key| controllers.get(key))
-                .map(|(_, playback)| playback);
-            if let Some(pose) = instance.evaluate(now, placement, controller, &mut settled) {
+            if let Some(pose) = instance.evaluate(now, placement, &mut settled) {
                 ops.push(RenderDiff::SetEvaluatedPose { handle, pose });
             }
         }
@@ -367,19 +315,18 @@ impl AnimatedScene {
     }
 
     /// The clip actions `handle` plays at `now`, resolved against `model`:
-    /// the first controller driving it, or its direct playback, under any
-    /// fade. A node that is not animated plays nothing.
+    /// its controller's, or its direct playback's, under any fade. A node that
+    /// is not animated plays nothing.
     pub fn actions(&self, handle: RenderHandle, model: &PoseModel, now: f64) -> Vec<ClipAction> {
         let index = |clip: &str| model.clip_index(clip);
         let duration = |clip: usize| model.clip_duration(clip);
-        let controller = self.controller_of(handle).map(|playback| {
-            let mut playback = playback.clone();
+        let Some(instance) = self.instances.get(&handle) else {
+            return Vec::new();
+        };
+        let controller = instance.controller.clone().map(|mut playback| {
             playback.resolve(&index);
             playback.actions(now, &duration)
         });
-        let Some(instance) = self.instances.get(&handle) else {
-            return controller.unwrap_or_default();
-        };
         let mut state = instance.playback.clone();
         state.resolve(&index);
         state.actions(now, &duration, controller).0
@@ -500,27 +447,6 @@ impl AnimatedScene {
         }
     }
 
-    fn touch(&mut self, handle: RenderHandle) {
-        if let Some(instance) = self.instances.get_mut(&handle) {
-            instance.dirty = true;
-        }
-    }
-
-    /// The first of the controllers driving `handle`, if any.
-    fn controller_of(&self, handle: RenderHandle) -> Option<&ControllerPlayback> {
-        let key = self.driven.get(&handle)?.first()?;
-        self.controllers.get(key).map(|(_, playback)| playback)
-    }
-
-    fn undrive(&mut self, target: RenderHandle, controller: u64) {
-        if let Some(controllers) = self.driven.get_mut(&target) {
-            controllers.remove(&controller);
-            if controllers.is_empty() {
-                self.driven.remove(&target);
-            }
-        }
-    }
-
     /// `handle`'s placement in the scene, composed through its parents, at
     /// the joint of any animated parent it hangs from.
     fn placement(&self, world: &PresentationWorld, handle: RenderHandle) -> Option<Mat4> {
@@ -609,7 +535,7 @@ impl Instance {
 
     /// Whether the pose moves with time.
     fn varies(&self) -> bool {
-        if self.playback.fade.is_some() {
+        if self.controller.is_some() || self.playback.fade.is_some() {
             return true;
         }
         match &self.playback.playback.timeline {
@@ -623,18 +549,17 @@ impl Instance {
 
     /// Evaluates the pose at `now` when it can have changed, and records the
     /// placement when the instance moved. Returns a pose that changed.
-    fn evaluate(
-        &mut self,
-        now: f64,
-        world: Mat4,
-        controller: Option<&ControllerPlayback>,
-        settled: &mut Settled,
-    ) -> Option<EvaluatedPose> {
+    fn evaluate(&mut self, now: f64, world: Mat4, settled: &mut Settled) -> Option<EvaluatedPose> {
         let model = Arc::clone(self.model.as_ref()?);
         let index = |clip: &str| model.clip_index(clip);
         let duration = |clip: usize| model.clip_duration(clip);
+        // The clips bind to the mesh when what plays or the mesh changes,
+        // which leaves the instance dirty.
         if self.dirty {
             self.playback.resolve(&index);
+            if let Some(controller) = &mut self.controller {
+                controller.resolve(&index);
+            }
             // A `once` clip started at or past its end reports nothing.
             if let Some(completing) = &self.completion {
                 let ended = model.clip_index(&completing.clip).is_some_and(|clip| {
@@ -656,7 +581,7 @@ impl Instance {
         let moved = world != self.posed_world;
         let needed = self.dirty
             || (moved && self.controls.reads_world())
-            || ((controller.is_some() || self.varies()) && self.posed_at != posed);
+            || (self.varies() && self.posed_at != posed);
         if !needed {
             // A held pose is observed again at this call's time and where the
             // instance now is, with the same pose: its joints read in the
@@ -682,7 +607,9 @@ impl Instance {
         let (actions, finished) = self.playback.actions(
             posed,
             &duration,
-            controller.map(|controller| controller.actions(posed, &duration)),
+            self.controller
+                .as_ref()
+                .map(|controller| controller.actions(posed, &duration)),
         );
         let (nodes, pieces, ik, unlayered) = evaluated(&model, &actions, &self.controls, world);
         self.owners = if self.controls.cuts.is_empty() {

@@ -433,12 +433,10 @@ fn main() {
             let (row, column) = (index / columns, index % columns);
             let x = (column as f64 - (columns - 1) as f64 / 2.0) * arguments.spacing;
             let z = -(row as f64) * arguments.spacing;
-            let phase = (index as f64 * PHASE_STEP) % PHASE_WRAP;
             ops.push(RenderDiff::CreateAnimatedMeshInstance {
                 handle: RenderHandle::new(100 + index as u64),
                 parent: None,
                 instance: AnimatedMeshInstanceDescriptor {
-                    playback_fade: None,
                     inspection: AnimatedMeshInspection::default(),
                     splat: SplatAppearance {
                         lighting: if arguments.lit.is_some() {
@@ -469,17 +467,6 @@ fn main() {
                     },
                     visible: true,
                     material_overrides: Vec::new(),
-                    playback: Some(AnimatedMeshPlaybackCommand::Play {
-                        clip: arguments.clip.clone(),
-                        r#loop: AnimationLoopMode::Repeat,
-                        speed: 1.0,
-                        weight: 1.0,
-                        restart: true,
-                        fade_seconds: None,
-                        start_offset_seconds: Some(phase),
-                        start_normalized_time: 0.0,
-                        start_paused: false,
-                    }),
                     metadata: RenderMetadata {
                         source_entity: Some(100 + index as u64),
                         ..RenderMetadata::default()
@@ -501,6 +488,23 @@ fn main() {
             ops.extend(lights());
         }
         harness.apply(ops);
+        harness.animate(|poses, now| {
+            for index in 0..count {
+                let phase = (index as f64 * PHASE_STEP) % PHASE_WRAP;
+                let play = AnimatedMeshPlaybackCommand::Play {
+                    clip: arguments.clip.clone(),
+                    r#loop: AnimationLoopMode::Repeat,
+                    speed: 1.0,
+                    weight: 1.0,
+                    restart: true,
+                    fade_seconds: None,
+                    start_offset_seconds: Some(phase),
+                    start_normalized_time: 0.0,
+                    start_paused: false,
+                };
+                poses.play(RenderHandle::new(100 + index as u64), &play, now);
+            }
+        });
         // In front of the group (the figures face +z), far enough back to
         // fit its columns across and its rows behind.
         let aspect = f64::from(width) / f64::from(height);
@@ -555,24 +559,21 @@ fn main() {
         };
         // Every figure's morph weights at `frame`: each target a sine of
         // its own phase.
-        let morph = |frame: usize| -> Vec<RenderDiff> {
-            if targets == 0 {
-                return Vec::new();
-            }
+        let morph = |harness: &mut Harness, frame: usize| {
             let seconds = frame as f32 / FRAME_RATE as f32;
-            (0..count)
-                .map(|index| RenderDiff::SetAnimatedMeshPose {
-                    handle: RenderHandle::new(100 + index as u64),
-                    pose: AnimatedMeshPose {
+            harness.animate(|poses, _| {
+                for index in 0..count {
+                    let controls = AnimatedMeshPose {
                         morph_weights: (0..targets)
                             .map(|target| {
                                 0.5 + 0.5 * (seconds * 3.0 + (target + index) as f32).sin()
                             })
                             .collect(),
                         ..AnimatedMeshPose::default()
-                    },
-                })
-                .collect()
+                    };
+                    poses.set_controls(RenderHandle::new(100 + index as u64), controls);
+                }
+            });
         };
         let warm = (arguments.warm * FRAME_RATE).round() as usize;
         let mut frame = 0usize;
@@ -583,7 +584,7 @@ fn main() {
                 harness.apply(blink(frame));
             }
             if targets > 0 {
-                harness.apply(morph(frame));
+                morph(&mut harness, frame);
             }
             harness.at(frame as f64 / FRAME_RATE);
             harness.renderer.render_offscreen(&view, &harness.target);
@@ -598,7 +599,7 @@ fn main() {
                 harness.apply(blink(frame));
             }
             if targets > 0 {
-                harness.apply(morph(frame));
+                morph(&mut harness, frame);
             }
             harness.at(frame as f64 / FRAME_RATE);
             harness.renderer.render_offscreen(&view, &harness.target);

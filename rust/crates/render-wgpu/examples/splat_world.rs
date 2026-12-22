@@ -253,7 +253,6 @@ fn with_pack(
 fn figure(
     handle: u64,
     asset: &AnimatedMeshAsset,
-    playback: AnimatedMeshPlaybackCommand,
     translation: [f32; 3],
     yaw_degrees: f32,
 ) -> RenderDiff {
@@ -261,7 +260,6 @@ fn figure(
         handle: RenderHandle::new(handle),
         parent: None,
         instance: AnimatedMeshInstanceDescriptor {
-            playback_fade: None,
             inspection: AnimatedMeshInspection::default(),
             splat: SplatAppearance::default(),
             splat_groups: Vec::new(),
@@ -271,7 +269,6 @@ fn figure(
             transform: transform(translation, yaw_degrees, [1.0; 3]),
             visible: true,
             material_overrides: Vec::new(),
-            playback: Some(playback),
             metadata: RenderMetadata {
                 source_entity: Some(handle),
                 ..RenderMetadata::default()
@@ -502,8 +499,8 @@ fn main() {
             asset: bystander.clone(),
         },
         // The figures face +z: a yaw of 90° turns the walker toward +x.
-        figure(WALKER, &walker, walking, START, 90.0),
-        figure(BYSTANDER, &bystander, idling, BYSTANDER_AT, 20.0),
+        figure(WALKER, &walker, START, 90.0),
+        figure(BYSTANDER, &bystander, BYSTANDER_AT, 20.0),
     ]);
     if arguments.lights {
         ops.extend(lights());
@@ -540,6 +537,8 @@ fn main() {
         EnvironmentOp::SetRendererSettings { settings },
     ));
     harness.apply(ops);
+    harness.play(WALKER, walking);
+    harness.play(BYSTANDER, idling);
     if arguments.motion_view {
         harness.renderer.set_overlay_shown(OverlayShown {
             motion: true,
