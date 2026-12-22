@@ -7,15 +7,27 @@ use render_host_contracts::RendererViewComposition;
 use render_model::RenderFrameDiff;
 use render_presentation::PresentationFrameDiff;
 use render_wgpu::{SceneChange, SceneState};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// A value that may be null and is always written. Without this serde reads
+/// a missing `Option` as `None`.
+fn written<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
 
 /// Where a snapshot came from and the state its baseline reaches.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneSnapshotMetadata {
+    #[serde(deserialize_with = "written")]
     pub product: Option<SceneSnapshotProduct>,
     pub host: SceneSnapshotHost,
     /// The adapter the live renderer drew with, when there was one.
+    #[serde(deserialize_with = "written")]
     pub adapter: Option<String>,
     pub written_at_unix_ms: u64,
     pub state: SceneSnapshotState,
@@ -100,6 +112,7 @@ pub struct SceneSnapshotOptions {
     pub default_viewmodel_lights: bool,
     pub shadows: bool,
     pub backdrop_shadows: bool,
+    #[serde(deserialize_with = "written")]
     pub shadow_budget: Option<u32>,
     pub ambient_occlusion: SceneSnapshotAmbientOcclusion,
     pub clustered_lighting: bool,

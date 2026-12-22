@@ -419,10 +419,36 @@ mod tests {
             options: render_wgpu::RendererOptions::default().into(),
             player_settings: Default::default(),
         };
-        let mut json = serde_json::to_value(&metadata).unwrap();
-        json["options"].as_object_mut().unwrap().remove("vsync");
-        let refusal = SceneSnapshotMetadata::read(&serde_json::to_vec(&json).unwrap()).unwrap_err();
-        assert!(refusal.contains("missing field `vsync`"), "{refusal}");
-        assert!(refusal.contains("ABI older-abi"), "{refusal}");
+        let written = serde_json::to_value(&metadata).unwrap();
+        let read = |json: &serde_json::Value| {
+            SceneSnapshotMetadata::read(&serde_json::to_vec(json).unwrap())
+        };
+        // The nulls this Engine writes read back.
+        assert!(written["options"]["shadowBudget"].is_null());
+        read(&written).unwrap();
+
+        let refuses = |without: serde_json::Value, key: &str| {
+            let refusal = read(&without).unwrap_err();
+            assert!(
+                refusal.contains(&format!("missing field `{key}`")),
+                "{refusal}"
+            );
+            assert!(refusal.contains("ABI older-abi"), "{refusal}");
+        };
+        for key in written.as_object().unwrap().keys() {
+            // Without its host a snapshot has no writer to name.
+            if key != "host" {
+                let mut json = written.clone();
+                json.as_object_mut().unwrap().remove(key);
+                refuses(json, key);
+            }
+        }
+        for section in ["state", "options"] {
+            for key in written[section].as_object().unwrap().keys() {
+                let mut json = written.clone();
+                json[section].as_object_mut().unwrap().remove(key);
+                refuses(json, key);
+            }
+        }
     }
 }
