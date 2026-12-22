@@ -54,9 +54,13 @@ fn an_animated_glb_is_described_by_its_clips_rig_and_materials() {
     assert!(mesh.material_slots.is_empty());
     let rig = mesh.rig.as_ref().expect("a named skin rig");
     assert_eq!(rig.joints.len(), 45);
-    assert!(rig.structural_root_ids.len() > 1);
-    assert!(rig.designated_motion_root_ids.is_empty());
-    assert!(!rig.authored_pose_translation_joint_ids.is_empty());
+    assert!(
+        rig.joints
+            .iter()
+            .filter(|joint| joint.parent.is_none())
+            .count()
+            > 1
+    );
     // A tool's check reads the same descriptor, under no identity.
     let checked = import(ANIMATED_GLB).mesh.unwrap();
     assert_eq!(checked.identity, None);
@@ -586,7 +590,6 @@ fn a_skinned_mesh_without_clips_admits_with_the_rig_its_skin_names() {
     assert!(descriptor.clips.is_empty());
     assert_eq!(descriptor.default_clip, None);
     let rig = descriptor.rig.as_ref().expect("its skin names a rig");
-    assert!(rig.designated_motion_root_ids.is_empty(), "held in place");
 
     // The same skin with its clips names the same joints, in the same
     // hierarchy: a clip pack made from it binds by joint names.

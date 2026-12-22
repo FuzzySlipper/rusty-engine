@@ -549,7 +549,8 @@ fn a_wrapped_clip_pack_binds_to_a_hips_rooted_figure() {
         .rig
         .as_ref()
         .expect("a skinned splat GLB names its rig");
-    assert_eq!(rig.structural_root_ids, ["Hips"]);
+    let hips = rig.joints.iter().find(|joint| joint.id == "Hips");
+    assert_eq!(hips.expect("a Hips joint").parent, None);
     let pack = admit_pack(&mut harness, wrapped_hips_pack_glb());
     let hash = pack.identity.clone().expect("identity");
     body.clip_packs.push(AnimationClipPack {

@@ -1154,12 +1154,11 @@ mod tests {
     use std::sync::Arc;
 
     use render_model::{
-        AnimatedMeshAsset, AnimatedMeshRuntimeFormat, AnimationBindRestConvention,
-        AnimationClipDescriptor, AnimationRigJoint, AnimationRigSignature, AnimationRootConvention,
-        Geometry, LightShadowIntent, Material, MaterialInstanceParameters, MaterialUvStrategy,
-        MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
-        MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth,
-        MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance,
+        AnimatedMeshAsset, AnimatedMeshRuntimeFormat, AnimationClipDescriptor, AnimationRigJoint,
+        AnimationRigSignature, Geometry, LightShadowIntent, Material, MaterialInstanceParameters,
+        MaterialUvStrategy, MeshAttribute, MeshAttributeKind, MeshAttributeName,
+        MeshBoundsDescriptor, MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor,
+        MeshIndexWidth, MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance,
         RenderMaterialDescriptor, StaticMeshAsset,
     };
 
@@ -1391,12 +1390,6 @@ mod tests {
                     },
                 ],
                 bind_rest: Vec::new(),
-                bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
-                root_convention: AnimationRootConvention::InPlace,
-                root_joint_id: "Root".to_owned(),
-                structural_root_ids: vec!["Root".to_owned()],
-                designated_motion_root_ids: Vec::new(),
-                authored_pose_translation_joint_ids: Vec::new(),
             }),
             clip_packs: vec![],
             default_clip: Some("idle".to_string()),

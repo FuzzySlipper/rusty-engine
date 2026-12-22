@@ -323,12 +323,9 @@ volumetric source hash (the voxel scene's maintained solid-voxel identity) so
 callers can identify the facts used without treating a surface projection hash
 as authoritative.
 
-Animation rig admission keeps structural roots, explicitly designated motion
-roots, and authored pose-translation channels as separate typed facts. The
-importer selects a motion root only when the source is unambiguous; multi-root
-translation remains valid pose data instead of being guessed from joint names
-or rejected. Primary meshes and clip packs must agree on the structural rig
-and motion policy, while clip-specific pose channels may differ.
+An animated GLB's rig is the named joints of its skins and their rest pose. A
+clip pack bound by rig warns when its joints or rest differ from the mesh's;
+what its clips move does not matter.
 
 ## Managed helpers in the default assembly
 

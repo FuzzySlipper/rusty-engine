@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gltf::animation::{util::ReadOutputs, Interpolation, Property};
 
-use crate::glb_mesh::{all_finite, check_name, embedded_blob, fault, unit_quaternion, SceneNode};
+use crate::glb_mesh::{check_name, embedded_blob, fault, unit_quaternion, SceneNode};
 use crate::import_mode::ImportMode;
 use crate::{glb_document::ParsedGltf, ImportCode, ImportDiagnostic};
 
@@ -29,8 +29,6 @@ pub(crate) struct Clip {
     pub(crate) duration_seconds: f32,
     pub(crate) channels: usize,
     pub(crate) keyframes: usize,
-    /// Each translation channel's target node and its values.
-    pub(crate) translations: Vec<(usize, Vec<[f64; 3]>)>,
 }
 
 /// Reads the clips, whose channels target `nodes`. `required` perceives a
@@ -80,7 +78,6 @@ pub(crate) fn read_clips(
             duration_seconds: 0.0,
             channels: 0,
             keyframes: 0,
-            translations: Vec::new(),
         };
         let mut duration = 0u64;
         let mut targets = BTreeSet::new();
@@ -184,8 +181,7 @@ pub(crate) fn read_clips(
                 times.last().map(ticks)
             };
             duration = duration.max(end.unwrap_or(0));
-            // Only translations are kept; the rest are read to check them.
-            if mode.checks_each_value() || property == Property::Translation {
+            if mode.checks_each_value() {
                 let values = reader.read_outputs().ok_or_else(|| {
                     fault(
                         ImportCode::MalformedSource,
@@ -193,9 +189,7 @@ pub(crate) fn read_clips(
                         "animation output accessor could not be read",
                     )
                 })?;
-                if let Some(translations) = read_values(values, cubic, &path, mode)? {
-                    clip.translations.push((target, translations));
-                }
+                check_values(values, cubic, &path)?;
             }
             clip.channels += 1;
             clip.keyframes += keys;
@@ -248,42 +242,28 @@ fn check_times(
     Ok(last)
 }
 
-/// A channel's values when they are translations, all checked by a tool.
-fn read_values(
-    outputs: ReadOutputs<'_>,
-    cubic: bool,
-    path: &str,
-    mode: &ImportMode,
-) -> Result<Option<Vec<[f64; 3]>>, ImportDiagnostic> {
-    let checked = mode.checks_each_value();
-    let (finite, translations) = match outputs {
-        ReadOutputs::Translations(values) => {
-            let values: Vec<_> = values.map(|value| value.map(f64::from)).collect();
-            (!checked || all_finite(&values), Some(values))
+/// Refuses a channel whose values are not finite, or whose rotations have no
+/// length.
+fn check_values(outputs: ReadOutputs<'_>, cubic: bool, path: &str) -> Result<(), ImportDiagnostic> {
+    let finite = match outputs {
+        ReadOutputs::Translations(values) | ReadOutputs::Scales(values) => {
+            values.flatten().all(|component| component.is_finite())
         }
-        ReadOutputs::Scales(values) => (
-            values.flatten().all(|component| component.is_finite()),
-            None,
-        ),
-        ReadOutputs::Rotations(values) => (
-            // A cubic spline's tangents are not rotations.
-            values.into_f32().enumerate().all(|(index, value)| {
-                value.iter().all(|component| component.is_finite())
-                    && ((cubic && index % 3 != 1)
-                        || unit_quaternion(value.map(f64::from)).is_some())
-            }),
-            None,
-        ),
+        // A cubic spline's tangents are not rotations.
+        ReadOutputs::Rotations(values) => values.into_f32().enumerate().all(|(index, value)| {
+            value.iter().all(|component| component.is_finite())
+                && ((cubic && index % 3 != 1) || unit_quaternion(value.map(f64::from)).is_some())
+        }),
         ReadOutputs::MorphTargetWeights(values) => {
-            (values.into_f32().all(|weight| weight.is_finite()), None)
+            values.into_f32().all(|weight| weight.is_finite())
         }
     };
-    if !finite {
-        return Err(fault(
-            ImportCode::InvalidAnimation,
-            format!("{path}.sampler.output"),
-            "animation output must contain finite values, and rotations with a length",
-        ));
+    if finite {
+        return Ok(());
     }
-    Ok(translations)
+    Err(fault(
+        ImportCode::InvalidAnimation,
+        format!("{path}.sampler.output"),
+        "animation output must contain finite values, and rotations with a length",
+    ))
 }

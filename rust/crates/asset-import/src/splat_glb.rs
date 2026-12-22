@@ -2494,7 +2494,7 @@ mod tests {
         );
     }
 
-    /// A skinned splat GLB without clips names its rig, held in place, so
+    /// A skinned splat GLB without clips names its rig, so
     /// clip packs can bind to it and its joints can be read.
     #[test]
     fn a_skinned_splat_glb_names_its_rig() {
@@ -2506,11 +2506,8 @@ mod tests {
         let rig = mesh.rig.expect("a skinned splat GLB names its rig");
         let ids: Vec<&str> = rig.joints.iter().map(|joint| joint.id.as_str()).collect();
         assert_eq!(ids, ["arm", "root"]);
-        assert_eq!(rig.structural_root_ids, ["root"]);
-        assert_eq!(
-            rig.root_convention,
-            render_model::AnimationRootConvention::InPlace
-        );
+        assert_eq!(rig.joints[0].parent.as_deref(), Some("root"));
+        assert_eq!(rig.joints[1].parent, None);
         assert!(mesh.clips.is_empty());
     }
 

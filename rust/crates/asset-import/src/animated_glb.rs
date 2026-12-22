@@ -4,9 +4,8 @@ use gltf::buffer::Source as BufferSource;
 use gltf::image::Source as ImageSource;
 use render_model::{
     animation_rig_bind_rest, AnimatedMeshAsset, AnimatedMeshEmbeddedMaterialSlot,
-    AnimatedMeshRuntimeFormat, AnimationBindRestConvention, AnimationClipDescriptor,
-    AnimationRigJoint, AnimationRigRestJoint, AnimationRigSignature, AnimationRootConvention,
-    MeshBoundsDescriptor,
+    AnimatedMeshRuntimeFormat, AnimationClipDescriptor, AnimationRigJoint, AnimationRigRestJoint,
+    AnimationRigSignature, MeshBoundsDescriptor,
 };
 
 use crate::{
@@ -89,18 +88,14 @@ fn import_glb(source: &ParsedGlb<'_>, trusted_identity: Option<&str>) -> GlbImpo
     let mut diagnostics = Vec::new();
     let parsed = &source.gltf;
     let trusted = trusted_identity.is_some();
-    let preflight = if trusted {
-        glb_json_document(source.bytes())
-    } else {
-        preflight(source.bytes(), parsed)
-    };
-    let json_document = match preflight {
-        Ok(json) => json,
-        Err(refusal) => return GlbImport::refused(diagnostics, refusal),
-    };
+    if !trusted {
+        if let Err(refusal) = preflight(source.bytes(), parsed) {
+            return GlbImport::refused(diagnostics, refusal);
+        }
+    }
     // What the import does with a fault it perceives.
     let mut mode = ImportMode::new(trusted);
-    let measured = measure(&json_document, parsed, &mut mode, &mut diagnostics).and_then(|it| {
+    let measured = measure(parsed, &mut mode, &mut diagnostics).and_then(|it| {
         let bounds = render_bounds(it.bounds)?;
         let slots = embedded_material_slots(it.material_slots)?;
         Ok((bounds, slots, it.clips, it.rig))
@@ -171,7 +166,6 @@ struct Measured {
 }
 
 fn measure(
-    json_document: &serde_json::Value,
     parsed: &ParsedGltf<'_>,
     mode: &mut ImportMode,
     diagnostics: &mut Vec<ImportDiagnostic>,
@@ -182,7 +176,7 @@ fn measure(
         // Gaussian splats: no triangles to measure, no materials. A skinned
         // one names its rig, for clip packs and joint reads.
         let bounds = bounds?;
-        let rig = match derive_rig_signature(json_document, parsed, &[], mode) {
+        let rig = match derive_rig_signature(parsed, mode) {
             Ok(rig) => rig,
             Err(message) => {
                 diagnostics.push(ImportDiagnostic::warning(
@@ -230,7 +224,7 @@ fn measure(
         (mesh.bounds(), mesh.material_slots)
     };
     let rig = if animated {
-        match derive_rig_signature(json_document, parsed, &clips, mode) {
+        match derive_rig_signature(parsed, mode) {
             Ok(None) if clip_pack => {
                 // A trusted clip pack without a rig is admitted with none, as
                 // a primary is; associating it with a primary needs one.
@@ -248,7 +242,7 @@ fn measure(
                     ImportCode::InvalidAnimation,
                     "source",
                     message,
-                    "export one named skin joint forest with a supported designated root-motion policy",
+                    "export one named skin joint forest",
                 ))?;
                 None
             }
@@ -261,7 +255,7 @@ fn measure(
                     ImportCode::InvalidAnimation,
                     "source",
                     message,
-                    "export one named skin joint forest with a supported designated root-motion policy before using this GLB as a clip-pack endpoint",
+                    "export one named skin joint forest before using this GLB as a clip-pack endpoint",
                 ));
                 None
             }
@@ -282,9 +276,7 @@ fn measure(
 /// every skin when no node uses one. Container ancestry stays out of the
 /// skeleton and is never promoted into a joint. `None` without a skin.
 fn derive_rig_signature(
-    root: &serde_json::Value,
     parsed: &ParsedGltf<'_>,
-    clips: &[Clip],
     mode: &mut ImportMode,
 ) -> Result<Option<AnimationRigSignature>, String> {
     let document = &parsed.document;
@@ -297,10 +289,6 @@ fn derive_rig_signature(
     if document.skins().next().is_none() {
         return Ok(None);
     }
-    let raw_nodes = root
-        .get("nodes")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "GLB has no node table for its rig signature".to_owned())?;
     let mut inverse_binds = BTreeMap::<usize, [f64; 16]>::new();
     for skin in document.skins() {
         if !used.is_empty() && !used.contains(&skin.index()) {
@@ -350,7 +338,7 @@ fn derive_rig_signature(
     for (node, id) in &ids {
         rest_joints.push(AnimationRigRestJoint {
             id: id.clone(),
-            local_rest_matrix: three_local_rest_matrix(&raw_nodes[*node])?,
+            local_rest_matrix: local_rest_matrix(nodes[*node].transform()),
             inverse_bind_matrix: inverse_binds[node],
         });
         joints.push(AnimationRigJoint {
@@ -359,63 +347,12 @@ fn derive_rig_signature(
         });
     }
     joints.sort_by(|left, right| left.id.cmp(&right.id));
-    let roots: Vec<String> = joints
-        .iter()
-        .filter(|joint| joint.parent.is_none())
-        .map(|joint| joint.id.clone())
-        .collect();
-    let default_root = roots
-        .first()
-        .cloned()
-        .ok_or_else(|| "the named skin joint forest has no structural root".to_owned())?;
-
-    // Root motion is a product meaning, not something an importer can infer
-    // from a node name or from the fact that a node happens to be a root. A
-    // single root that changes in every clip keeps the authored-motion
-    // convention. As soon as more than one root changes (or clips disagree),
-    // every joint translation is authored pose.
-    let mut moving_roots = BTreeSet::new();
-    let mut translated = BTreeSet::new();
-    let mut every_clip_moves_a_root = true;
-    for clip in clips {
-        let mut moves_a_root = false;
-        for (node, values) in &clip.translations {
-            // A channel outside the joints, or without values, says nothing
-            // of root motion.
-            let (Some(id), Some(origin)) = (ids.get(node), values.first()) else {
-                continue;
-            };
-            translated.insert(id.clone());
-            if roots.contains(id)
-                && values.iter().any(|value| {
-                    (value[0] - origin[0]).abs() > 1e-6 || (value[2] - origin[2]).abs() > 1e-6
-                })
-            {
-                moves_a_root = true;
-                moving_roots.insert(id.clone());
-            }
-        }
-        every_clip_moves_a_root &= moves_a_root;
-    }
-    if moving_roots.len() != 1 || !every_clip_moves_a_root {
-        moving_roots.clear();
+    if joints.is_empty() {
+        return Err("the skin has no named joint".to_owned());
     }
     let signature = AnimationRigSignature {
         joints,
         bind_rest: animation_rig_bind_rest(&rest_joints),
-        bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
-        root_convention: if moving_roots.is_empty() {
-            AnimationRootConvention::InPlace
-        } else {
-            AnimationRootConvention::AuthoredRootTranslation
-        },
-        root_joint_id: moving_roots.first().cloned().unwrap_or(default_root),
-        structural_root_ids: roots,
-        authored_pose_translation_joint_ids: translated
-            .difference(&moving_roots)
-            .cloned()
-            .collect(),
-        designated_motion_root_ids: moving_roots.into_iter().collect(),
     };
     // A trusted GLB's derived signature is not checked.
     if !mode.is_trusted() {
@@ -437,66 +374,29 @@ fn rig_fault(message: String) -> ImportDiagnostic {
 }
 
 /// A joint node's local rest matrix, in the form the rig signature
-/// quantizes. Authored TRS is composed from the raw JSON components in f64.
-/// An authored matrix is decomposed to TRS and composed again, so both forms
-/// go through the same compose. The glTF reader's eager f32 matrix is not
-/// used: rounding it directly can cross a six-decimal boundary even for the
-/// same GLB. The rig signature's `bind_rest` compares this derivation,
-/// including the order of floating-point operations, between assets.
-fn three_local_rest_matrix(node: &serde_json::Value) -> Result<[f64; 16], String> {
-    let node = node
-        .as_object()
-        .ok_or_else(|| "GLB node transform is not an object".to_owned())?;
-    if let Some(matrix) = node.get("matrix") {
-        let matrix = json_number_array::<16>(matrix, "matrix")?;
-        let (translation, rotation, scale) = three_decompose_matrix(matrix);
-        return Ok(render_model::compose_rig_local_matrix(
+/// quantizes. An authored matrix is decomposed to TRS and composed again, so
+/// both forms go through the same compose, in f64: `bind_rest` compares this
+/// derivation, including the order of its operations, between assets.
+fn local_rest_matrix(transform: gltf::scene::Transform) -> [f64; 16] {
+    let (translation, rotation, scale) = match transform {
+        gltf::scene::Transform::Matrix { matrix } => {
+            let mut values = [0.0; 16];
+            for (value, authored) in values.iter_mut().zip(matrix.iter().flatten()) {
+                *value = f64::from(*authored);
+            }
+            three_decompose_matrix(values)
+        }
+        gltf::scene::Transform::Decomposed {
             translation,
             rotation,
             scale,
-        ));
-    }
-    let translation = match node.get("translation") {
-        Some(value) => json_number_array::<3>(value, "translation")?,
-        None => [0.0, 0.0, 0.0],
+        } => (
+            translation.map(f64::from),
+            rotation.map(f64::from),
+            scale.map(f64::from),
+        ),
     };
-    let rotation = match node.get("rotation") {
-        Some(value) => json_number_array::<4>(value, "rotation")?,
-        None => [0.0, 0.0, 0.0, 1.0],
-    };
-    let scale = match node.get("scale") {
-        Some(value) => json_number_array::<3>(value, "scale")?,
-        None => [1.0, 1.0, 1.0],
-    };
-    Ok(render_model::compose_rig_local_matrix(
-        translation,
-        rotation,
-        scale,
-    ))
-}
-
-fn json_number_array<const N: usize>(
-    value: &serde_json::Value,
-    field: &str,
-) -> Result<[f64; N], String> {
-    let values = value
-        .as_array()
-        .ok_or_else(|| format!("GLB node {field} is not an array"))?;
-    if values.len() != N {
-        return Err(format!("GLB node {field} must contain {N} numeric values"));
-    }
-    let parsed = values
-        .iter()
-        .map(|value| {
-            value
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| format!("GLB node {field} contains a non-finite number"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    parsed
-        .try_into()
-        .map_err(|_| format!("GLB node {field} must contain {N} numeric values"))
+    render_model::compose_rig_local_matrix(translation, rotation, scale)
 }
 
 /// Decompose a column-major affine matrix to TRS: translation from the last
@@ -629,18 +529,9 @@ fn embedded_material_slots(
         .collect()
 }
 
-/// Decodes `source` after the checks on its raw JSON, so an unadmitted
-/// required extension is reported as such rather than as a decoding failure,
-/// and returns the raw JSON with the document.
-/// The animated import's checks on an already decoded `source`, returning
-/// its raw JSON.
-fn preflight(
-    source: &[u8],
-    parsed: &ParsedGltf<'_>,
-) -> Result<serde_json::Value, ImportDiagnostic> {
-    let json_document = preflight_json(source)?;
-    preflight_document(&json_document, parsed)?;
-    Ok(json_document)
+/// A tool's checks on the raw JSON of an already decoded `source`.
+fn preflight(source: &[u8], parsed: &ParsedGltf<'_>) -> Result<(), ImportDiagnostic> {
+    preflight_document(&preflight_json(source)?, parsed)
 }
 
 fn preflight_json(source: &[u8]) -> Result<serde_json::Value, ImportDiagnostic> {
@@ -989,10 +880,6 @@ fn invalid_texture_transform(path: &str, message: &str) -> ImportDiagnostic {
     )
 }
 
-/// The import's asset id, display name and resource file name. A tool's
-/// source must be a named `.glb` file; runtime content is a GLB because the
-/// API that opened it says so, so a `trusted` import takes its name from the
-/// file name with any `.glb` suffix removed.
 fn render_bounds(bounds: MeshBounds) -> Result<MeshBoundsDescriptor, ImportDiagnostic> {
     let min = bounds.min.map(|value| value as f32);
     let max = bounds.max.map(|value| value as f32);
@@ -1036,16 +923,9 @@ mod tests {
     fn matrix_form_rig_rest_uses_the_singular_decompose_fallback() {
         // A singular authored matrix (det == 0) decomposes to identity scale
         // and rotation, and composing that keeps only its translation.
-        let node = serde_json::json!({
-            "matrix": [
-                0.0, 0.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 0.0,
-                3.0, -2.0, 7.0, 1.0
-            ]
-        });
+        let matrix = [[0.0; 4], [0.0; 4], [0.0; 4], [3.0, -2.0, 7.0, 1.0]];
         assert_eq!(
-            three_local_rest_matrix(&node).unwrap(),
+            local_rest_matrix(gltf::scene::Transform::Matrix { matrix }),
             [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 3.0, -2.0, 7.0, 1.0,],
         );
     }

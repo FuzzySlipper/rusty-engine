@@ -776,12 +776,6 @@ mod tests {
             rig: render_model::AnimationRigSignature {
                 joints: Vec::new(),
                 bind_rest: Vec::new(),
-                bind_rest_convention: render_model::AnimationBindRestConvention::LocalMatrixV1,
-                root_convention: render_model::AnimationRootConvention::InPlace,
-                root_joint_id: String::new(),
-                structural_root_ids: Vec::new(),
-                designated_motion_root_ids: Vec::new(),
-                authored_pose_translation_joint_ids: Vec::new(),
             },
             clips: Vec::new(),
             provenance: render_model::AnimationClipPackProvenance {
