@@ -30,6 +30,16 @@ pub enum ParticleAnchor {
     EntityAttached { entity: u64, offset: [f32; 3] },
 }
 
+impl ParticleAnchor {
+    /// The entity the anchor follows, if it follows one.
+    pub fn entity(&self) -> Option<u64> {
+        match self {
+            Self::World { .. } => None,
+            Self::EntityAttached { entity, .. } => Some(*entity),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ParticleSpriteRef {
@@ -506,6 +516,13 @@ impl ParticleProjector {
 
     pub fn descriptor(&self, handle: ParticleEmitterHandle) -> Option<&ParticleEmitterDescriptor> {
         self.active.get(&handle)
+    }
+
+    /// The entities retained emitters are attached to.
+    pub fn followed_entities(&self) -> impl Iterator<Item = u64> + '_ {
+        self.active
+            .values()
+            .filter_map(|descriptor| descriptor.anchor.entity())
     }
 
     /// Iterates retained emitters in stable handle order for a baseline.

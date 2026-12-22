@@ -129,6 +129,25 @@ impl PresentationFrameDiff {
         Self { ops, ..Self::new() }
     }
 
+    /// The entities this frame's labels and emitters are attached to, a
+    /// one-shot burst's among them.
+    pub fn followed_entities(&self) -> impl Iterator<Item = u64> + '_ {
+        self.ops.iter().filter_map(|op| match op {
+            PresentationOp::Billboard { op, .. } => match op {
+                BillboardProjectionOp::Create { descriptor, .. } => descriptor.anchor.entity(),
+                BillboardProjectionOp::Update { patch, .. } => patch.anchor.as_ref()?.entity(),
+                BillboardProjectionOp::Destroy { .. } => None,
+            },
+            PresentationOp::Particle { op, .. } => match op {
+                ParticleProjectionOp::Emit { descriptor, .. }
+                | ParticleProjectionOp::Create { descriptor, .. } => descriptor.anchor.entity(),
+                ParticleProjectionOp::Update { patch, .. } => patch.anchor.as_ref()?.entity(),
+                ParticleProjectionOp::Destroy { .. } => None,
+            },
+            _ => None,
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
     }

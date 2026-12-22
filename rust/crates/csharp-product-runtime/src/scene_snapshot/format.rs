@@ -279,3 +279,24 @@ impl SceneSnapshotChange {
         }
     }
 }
+
+/// Where the entities are that a snapshot's labels and emitters follow, as
+/// the Engine's own world places them live.
+pub fn followed_entity_positions(
+    changes: &[SceneSnapshotChange],
+) -> Result<std::collections::HashMap<u64, [f32; 3]>, String> {
+    let mut world = render_presentation::PresentationWorld::default();
+    let mut followed = Vec::new();
+    for change in changes {
+        match change {
+            SceneSnapshotChange::Frame(frame) => {
+                world
+                    .apply(frame.clone())
+                    .map_err(|error| format!("world frame: {error:?}"))?;
+            }
+            SceneSnapshotChange::Presentation(frame) => followed.extend(frame.followed_entities()),
+            SceneSnapshotChange::ViewComposition(_) => {}
+        }
+    }
+    Ok(world.entity_world_positions(followed))
+}

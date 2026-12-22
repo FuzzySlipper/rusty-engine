@@ -318,6 +318,11 @@ fn committed_call(
     simulation: Simulation,
 ) -> wire::Call {
     let resources = services.held_renderer_resources();
+    let entities =
+        services.followed_entity_positions(changes.iter().filter_map(|change| match change {
+            Change::Presentation(frame) => Some(frame),
+            _ => None,
+        }));
     let mut link = link();
     for change in &changes {
         match change {
@@ -333,7 +338,7 @@ fn committed_call(
     wire::Call {
         resources: held,
         changes,
-        entities: services.entity_world_positions().into_iter().collect(),
+        entities: entities.into_iter().collect(),
         state: wire::State {
             elapsed_seconds: services.presentation_elapsed_seconds(),
             world_revision: services.presentation_world_revision(),

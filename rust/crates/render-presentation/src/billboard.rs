@@ -32,6 +32,16 @@ pub enum BillboardAnchor {
     EntityAttached { entity: u64, offset: [f32; 3] },
 }
 
+impl BillboardAnchor {
+    /// The entity the anchor follows, if it follows one.
+    pub fn entity(&self) -> Option<u64> {
+        match self {
+            Self::World { .. } => None,
+            Self::EntityAttached { entity, .. } => Some(*entity),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BillboardTemplateArgument {
@@ -379,6 +389,13 @@ impl BillboardProjector {
 
     pub fn descriptor(&self, handle: BillboardHandle) -> Option<&BillboardDescriptor> {
         self.active.get(&handle)
+    }
+
+    /// The entities retained labels are attached to.
+    pub fn followed_entities(&self) -> impl Iterator<Item = u64> + '_ {
+        self.active
+            .values()
+            .filter_map(|descriptor| descriptor.anchor.entity())
     }
 
     /// Iterates retained billboards in stable handle order for a baseline.

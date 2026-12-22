@@ -138,6 +138,13 @@ impl RuntimeAppearanceData {
 }
 
 impl RuntimeAppearanceState {
+    /// The entities retained labels and emitters are attached to.
+    pub(crate) fn followed_entities(&self) -> impl Iterator<Item = u64> + '_ {
+        self.billboard_projector
+            .followed_entities()
+            .chain(self.particle_projector.followed_entities())
+    }
+
     pub(crate) fn output_object_handle(
         &self,
         id: u64,

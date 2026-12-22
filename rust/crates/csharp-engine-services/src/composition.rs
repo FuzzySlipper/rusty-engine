@@ -1245,10 +1245,19 @@ impl EngineServiceSet {
         )
     }
 
-    /// Where every entity with a retained node is, as
-    /// [`Self::entity_world_position`] answers for each.
-    pub fn entity_world_positions(&self) -> std::collections::HashMap<u64, [f32; 3]> {
-        self.presentation_world.entity_world_positions()
+    /// Where the entities are that a label or emitter is attached to: a
+    /// retained one, or one `changes` name (a burst, or one gone again).
+    pub fn followed_entity_positions<'a>(
+        &self,
+        changes: impl IntoIterator<Item = &'a render_presentation::PresentationFrameDiff>,
+    ) -> std::collections::HashMap<u64, [f32; 3]> {
+        self.presentation_world.entity_world_positions(
+            self.appearance.state.followed_entities().chain(
+                changes
+                    .into_iter()
+                    .flat_map(render_presentation::PresentationFrameDiff::followed_entities),
+            ),
+        )
     }
 
     /// Every resource a renderer of the committed scene may ask for.

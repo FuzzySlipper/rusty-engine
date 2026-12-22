@@ -50,8 +50,9 @@ pub struct CommittedCall {
     pub changes: Vec<SceneChange>,
     /// Every resource the changes may read, held as the call left them.
     pub resources: Box<dyn ResourceSource + Send>,
-    /// Where each entity was when the call ended, for the effects and
-    /// labels that follow one.
+    /// Where the entities a label or emitter follows were when the call
+    /// ended: those of [`PresentationFrameDiff::followed_entities`] and of
+    /// what the scene retains.
     pub entities: HashMap<u64, [f32; 3]>,
     /// What the call brought the Engine to.
     pub state: SceneState,

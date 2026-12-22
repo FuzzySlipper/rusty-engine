@@ -33,12 +33,13 @@
 
 use std::{path::PathBuf, time::Instant};
 
-use csharp_product_runtime::scene_snapshot::{SceneSnapshot, SceneSnapshotChange, SharedSnapshot};
+use csharp_product_runtime::scene_snapshot::{
+    followed_entity_positions, SceneSnapshot, SceneSnapshotChange, SharedSnapshot,
+};
 use render_host_contracts::RendererCameraPose;
 use render_model::{
     IndirectLightDescriptor, RendererSettingsDescriptor, RendererSettingsOverrides,
 };
-use render_presentation::PresentationWorld;
 use render_wgpu::{
     encode_png, AmbientOcclusion, AmbientOcclusionPath, Gpu, OffscreenTarget, RendererOptions,
     SceneDriver,
@@ -413,16 +414,7 @@ fn run() -> Result<(), String> {
     let opened = Instant::now();
     let snapshot = std::sync::Arc::new(SceneSnapshot::open(&snapshot_path)?);
     let open_ms = ms(opened);
-    // Attached presentation (billboards, audio emitters) follows entities
-    // through the retained world, as the Engine's positions do live.
-    let mut world = PresentationWorld::default();
-    for change in &snapshot.changes {
-        if let SceneSnapshotChange::Frame(frame) = change {
-            world
-                .apply(frame.clone())
-                .map_err(|error| format!("world frame: {error:?}"))?;
-        }
-    }
+    let entities = followed_entity_positions(&snapshot.changes)?;
 
     // A device for ray tracing when asked for, or when the snapshot's
     // settings or the choices trace rays.
@@ -502,7 +494,7 @@ fn run() -> Result<(), String> {
     driver.rebaseline(render_wgpu::CommittedCall {
         changes: snapshot.scene_changes(),
         resources: Box::new(SharedSnapshot(snapshot.clone())),
-        entities: world.entity_world_positions(),
+        entities,
         state: snapshot.metadata.state.into(),
     });
     // The fog regions start from the cells the live renderer had evolved.

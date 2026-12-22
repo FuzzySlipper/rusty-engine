@@ -7,7 +7,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use render_presentation::PresentationWorld;
 use render_wgpu::{
     AnimationFact, CommittedCall, Gpu, RendererOptions, RendererSettingsReadout, ResourceSource,
     SceneChange, SceneDriver, SceneState, WindowSurface,
@@ -17,7 +16,7 @@ use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
 use crate::finished::Finished;
-use crate::snapshot::{Resources, SceneSnapshotChange, Snapshot};
+use crate::snapshot::{followed_entity_positions, Resources, Snapshot};
 
 #[wasm_bindgen]
 extern "C" {
@@ -285,16 +284,8 @@ impl Scene {
         let (width, height) = (canvas.width(), canvas.height());
         let started = now_ms();
         let snapshot = Arc::new(Snapshot::open(snapshot).map_err(|error| JsError::new(&error))?);
-        // Attached presentation follows entities through the retained
-        // world, as the Engine's positions do live.
-        let mut world = PresentationWorld::default();
-        for change in &snapshot.changes {
-            if let SceneSnapshotChange::Frame(frame) = change {
-                world
-                    .apply(frame.clone())
-                    .map_err(|error| JsError::new(&format!("world frame: {error:?}")))?;
-            }
-        }
+        let entities =
+            followed_entity_positions(&snapshot.changes).map_err(|error| JsError::new(&error))?;
         let parsed = now_ms();
         let (gpu, surface) = Gpu::for_canvas(canvas, width, height)
             .await
@@ -317,7 +308,7 @@ impl Scene {
         driver.rebaseline(CommittedCall {
             changes: snapshot.scene_changes(),
             resources: Box::new(Resources(snapshot.clone())),
-            entities: world.entity_world_positions(),
+            entities,
             state: snapshot.metadata.state.into(),
         });
         driver.seed_fog_field(snapshot.fog_field());

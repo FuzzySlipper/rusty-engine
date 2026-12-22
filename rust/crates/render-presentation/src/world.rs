@@ -470,13 +470,15 @@ impl PresentationWorld {
         self.revision
     }
 
-    /// Where every entity with a retained node is, each as
+    /// Where each of `entities` with a retained node is, as
     /// [`Self::entity_world_position`] answers.
-    pub fn entity_world_positions(&self) -> std::collections::HashMap<u64, [f32; 3]> {
-        self.retained
-            .entity_nodes
-            .keys()
-            .filter_map(|entity| Some((*entity, self.entity_world_position(*entity)?)))
+    pub fn entity_world_positions(
+        &self,
+        entities: impl IntoIterator<Item = u64>,
+    ) -> std::collections::HashMap<u64, [f32; 3]> {
+        entities
+            .into_iter()
+            .filter_map(|entity| Some((entity, self.entity_world_position(entity)?)))
             .collect()
     }
 

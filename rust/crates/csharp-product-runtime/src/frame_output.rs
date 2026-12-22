@@ -896,10 +896,15 @@ fn committed_call(
     changes: Vec<SceneChange>,
     simulation: Simulation,
 ) -> CommittedCall {
+    let entities =
+        services.followed_entity_positions(changes.iter().filter_map(|change| match change {
+            SceneChange::Presentation(frame) => Some(frame),
+            _ => None,
+        }));
     CommittedCall {
         changes,
         resources: Box::new(EngineResources(services.held_renderer_resources())),
-        entities: services.entity_world_positions(),
+        entities,
         state: scene_state(services, simulation),
     }
 }

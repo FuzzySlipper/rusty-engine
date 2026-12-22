@@ -1178,3 +1178,51 @@ fn particle_reservation_total_follows_create_replace_update_and_destroy() {
     projector.reset();
     assert_eq!(projector.readout().reserved_particles, 0);
 }
+
+#[test]
+fn an_attached_label_or_burst_names_the_entity_it_follows() {
+    let assets = assets();
+    let mut labels = BillboardProjector::default();
+    let handle = BillboardHandle::new(1);
+    let created = labels
+        .project(
+            &assets,
+            PresentationOpMeta::new(0),
+            BillboardProjectionOp::Create {
+                handle,
+                descriptor: billboard_descriptor(),
+            },
+        )
+        .unwrap();
+    let mut burst = particle_descriptor();
+    burst.anchor = ParticleAnchor::EntityAttached {
+        entity: 7,
+        offset: [0.0; 3],
+    };
+    let emitted = PresentationOp::Particle {
+        meta: PresentationOpMeta::new(1),
+        op: ParticleProjectionOp::Emit {
+            signal_id: "hit".into(),
+            descriptor: burst,
+        },
+    };
+    let frame = PresentationFrameDiff::from_ops(vec![created, emitted]);
+    assert_eq!(frame.followed_entities().collect::<Vec<_>>(), [42, 7]);
+    // The burst is over with its call; the label goes on following, until it
+    // is anchored in the world.
+    assert_eq!(labels.followed_entities().collect::<Vec<_>>(), [42]);
+    labels
+        .project(
+            &assets,
+            PresentationOpMeta::new(2),
+            BillboardProjectionOp::Update {
+                handle,
+                patch: BillboardPatch {
+                    anchor: Some(BillboardAnchor::World { position: [0.0; 3] }),
+                    ..BillboardPatch::default()
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(labels.followed_entities().count(), 0);
+}
