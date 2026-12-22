@@ -8,7 +8,6 @@
 
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{encode_png, RendererOptions};
 use serde_json::{json, Value};
@@ -175,15 +174,8 @@ fn render(glb: Vec<u8>, lights: Vec<RenderDiff>) -> Vec<u8> {
 /// The ops that place the plane admitted from `glb` at `transform`, its
 /// bytes given to `harness`.
 fn admitted(harness: &mut Harness, glb: Vec<u8>, transform: Transform) -> Vec<RenderDiff> {
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("plane.glb".to_owned()),
-        &glb,
-        &ImportContext::default(),
-    );
-    let imported = imported
-        .assets
-        .unwrap_or_else(|| panic!("the fixture plane is admitted: {:?}", imported.diagnostics));
-    let asset = imported.animated_mesh;
+    let imported = open_glb(&glb);
+    let asset = imported;
     let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
@@ -621,15 +613,8 @@ fn render_pair(
         default_world_lights: false,
         ..RendererOptions::default()
     });
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("plane.glb".to_owned()),
-        &glb,
-        &ImportContext::default(),
-    );
-    let imported = imported
-        .assets
-        .unwrap_or_else(|| panic!("the fixture plane is admitted: {:?}", imported.diagnostics));
-    let asset = imported.animated_mesh;
+    let imported = open_glb(&glb);
+    let asset = imported;
     assert_eq!(asset.embedded_material_slots[0].slot, 0);
     let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(

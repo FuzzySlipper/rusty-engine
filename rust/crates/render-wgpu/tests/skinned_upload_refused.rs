@@ -7,7 +7,6 @@
 
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{Gpu, RendererOptions};
 use serde_json::json;
@@ -122,15 +121,7 @@ fn skinned_strip() -> Vec<u8> {
 /// Admit the strip and hold its runtime resource.
 fn strip(harness: &mut Harness) -> AnimatedMeshAsset {
     let bytes = skinned_strip();
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("strip.glb".to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let asset = imported
-        .assets
-        .unwrap_or_else(|| panic!("the strip is admitted: {:?}", imported.diagnostics))
-        .animated_mesh;
+    let asset = open_glb(&bytes);
     let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(

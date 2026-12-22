@@ -1,8 +1,8 @@
 use asset_catalog::{
-    AdmittedAssetCatalog, AssetCatalog, AtlasInset, AtlasPadding, AtlasRegionDefinition,
-    CatalogEntry, MaterialAuthority, MaterialDefinition, MaterialStyle, Rgba, StructuralClass,
-    TextureDefinition, TextureFilter, TextureWrap, UvStrategy, VoxelAlphaMode,
-    VoxelAtlasDefinition, VoxelSurfaceBinding, VoxelSurfaceMapping,
+    AssetCatalog, AtlasInset, AtlasPadding, AtlasRegionDefinition, CatalogEntry, MaterialAuthority,
+    MaterialDefinition, MaterialStyle, Rgba, StructuralClass, TextureDefinition, TextureFilter,
+    TextureWrap, UvStrategy, VoxelAlphaMode, VoxelAtlasDefinition, VoxelSurfaceBinding,
+    VoxelSurfaceMapping,
 };
 use core_assets::{AssetHash, AssetId, AssetReference, AssetVersionReq};
 use render_model::{MaterialUvStrategy, VoxelSurfaceMappingDescriptor};
@@ -83,7 +83,7 @@ fn catalog_with_hashes(texture_hash: &str, atlas_hash: &str) -> AssetCatalog {
 
 #[test]
 fn canonical_surface_projects_exact_renderer_provenance_without_voxel_authority() {
-    let admitted = AdmittedAssetCatalog::admit(catalog()).unwrap();
+    let admitted = catalog();
     let descriptor = project_catalog_material(&admitted, &id("material/stone")).unwrap();
     assert_eq!(descriptor.id, "material/stone");
     assert_eq!(descriptor.texture.as_deref(), Some("texture/voxel-atlas"));
@@ -112,7 +112,7 @@ fn canonical_surface_projects_exact_renderer_provenance_without_voxel_authority(
 
 #[test]
 fn algorithm_ambiguous_surface_hash_never_reaches_the_renderer_contract() {
-    let candidate = AdmittedAssetCatalog::admit(catalog_with_hashes("aa02", "bb03")).unwrap();
+    let candidate = catalog_with_hashes("aa02", "bb03");
     assert!(matches!(
         project_catalog_material(&candidate, &id("material/stone")),
         Err(CatalogMaterialProjectionError::InvalidSha256ContentHash)
@@ -121,8 +121,8 @@ fn algorithm_ambiguous_surface_hash_never_reaches_the_renderer_contract() {
 
 #[test]
 fn unpinned_unpadded_surface_projects_the_resolved_content_hashes() {
-    let mut source = catalog();
-    for entry in &mut source.entries {
+    let mut entries: Vec<_> = catalog().iter().cloned().collect();
+    for entry in &mut entries {
         entry.dependencies.clear();
         if let Some(material) = &mut entry.material {
             material.style.texture = None;
@@ -139,7 +139,7 @@ fn unpinned_unpadded_surface_projects_the_resolved_content_hashes() {
             atlas.regions[0].padding = AtlasPadding::ZERO;
         }
     }
-    let admitted = AdmittedAssetCatalog::admit(source).unwrap();
+    let admitted = AssetCatalog::from_entries(entries);
     let descriptor = project_catalog_material(&admitted, &id("material/stone")).unwrap();
     assert_eq!(descriptor.validate(), Ok(None));
     match descriptor.voxel_surface.unwrap().mapping {

@@ -6,7 +6,6 @@
 
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{LandmarkDrawn, RendererOptions};
 use support::*;
@@ -152,15 +151,7 @@ fn hand_glb(joints: &Joints) -> Vec<u8> {
 /// indices as landmarks name them (the rig's order, which the import sets).
 fn hand_scene(harness: &mut Harness, joints: &Joints) -> impl Fn(&str) -> u32 {
     let bytes = hand_glb(joints);
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("hand.glb".to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let asset = imported
-        .assets
-        .unwrap_or_else(|| panic!("the hand is admitted: {:?}", imported.diagnostics))
-        .animated_mesh;
+    let asset = open_glb(&bytes);
     let rig: Vec<String> = asset
         .rig
         .as_ref()

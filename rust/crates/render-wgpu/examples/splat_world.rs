@@ -38,7 +38,6 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_wgpu::{OffscreenTarget, OverlayShown, RendererOptions};
@@ -185,20 +184,6 @@ fn read(path: &std::path::Path) -> Vec<u8> {
     })
 }
 
-fn admit(path: &std::path::Path, bytes: &[u8]) -> AnimatedMeshAsset {
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(path.file_name().map_or("splat.glb".into(), |name| {
-            name.to_string_lossy().into_owned()
-        })),
-        bytes,
-        &ImportContext::default(),
-    );
-    imported
-        .assets
-        .unwrap_or_else(|| panic!("{} is admitted: {:?}", path.display(), imported.diagnostics))
-        .animated_mesh
-}
-
 fn hex(hash: &str) -> &str {
     hash.trim_start_matches("sha256:")
 }
@@ -213,7 +198,7 @@ fn with_pack(
     fit: Option<&(String, f32, f32)>,
 ) -> (AnimatedMeshAsset, AnimatedMeshPlaybackCommand) {
     let bytes = read(path);
-    let pack = admit(path, &bytes);
+    let pack = open_glb(&bytes);
     let hash = pack.identity.clone().expect("identity");
     harness
         .resources
@@ -488,7 +473,7 @@ fn main() {
         ..RendererOptions::default()
     });
     let bytes = read(&arguments.glb);
-    let body = admit(&arguments.glb, &bytes);
+    let body = open_glb(&bytes);
     let hash = body.identity.clone().expect("identity");
     harness
         .resources

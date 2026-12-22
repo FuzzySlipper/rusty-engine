@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use animation_pose::{AnimatedScene, ClipSample, Completion, JointReading, PoseModel};
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
+use asset_import::{import_trusted_glb, ParsedGlb};
 use render_model::*;
 use render_presentation::{
     AnimationControllerClipPhase, AnimationControllerProjectionState,
@@ -22,6 +22,15 @@ use render_presentation::{
 const BODY: u64 = 1;
 const WEAPON: u64 = 2;
 const BODY_GLB: &str = "csharp-joint-attachments/content/body.glb";
+
+/// A GLB opened as the runtime opens product content, named for its path.
+fn open_glb(path: &str, bytes: &[u8]) -> AnimatedMeshAsset {
+    let identity = path.replace(['/', '.', '_'], "-");
+    let opened = import_trusted_glb(&ParsedGlb::decode(bytes).expect("a GLB"), &identity);
+    opened
+        .mesh
+        .unwrap_or_else(|| panic!("{path} opens: {:?}", opened.diagnostics))
+}
 
 fn fixture(path: &str) -> Vec<u8> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
@@ -53,15 +62,8 @@ impl Scene {
     /// Admit a GLB and hold its runtime resource.
     fn admit(&mut self, path: &str) -> AnimatedMeshAsset {
         let bytes = fixture(path);
-        let imported = import_animated_glb_asset(
-            &SourceUri::RelativePath(path.to_owned()),
-            &bytes,
-            &ImportContext::default(),
-        );
-        let imported = imported
-            .assets
-            .unwrap_or_else(|| panic!("{path} is admitted: {:?}", imported.diagnostics));
-        let hash = imported.animated_mesh.identity.clone().unwrap();
+        let imported = open_glb(path, &bytes);
+        let hash = imported.identity.clone().unwrap();
         self.resources.insert(
             format!(
                 "animated-mesh-resource/{}",
@@ -69,7 +71,7 @@ impl Scene {
             ),
             bytes,
         );
-        imported.animated_mesh
+        imported
     }
 
     /// One call's changes, taking effect at the time it starts, then the
@@ -441,14 +443,7 @@ fn clip_layers_from_a_skeleton_only_pack_evaluate_as_sampled() {
     let mut body = scene.admit(BODY_GLB);
     let pack_path = "csharp-joint-attachments/content/body.clips.glb";
     let pack_bytes = fixture(pack_path);
-    let pack = import_animated_glb_asset(
-        &SourceUri::RelativePath(pack_path.to_owned()),
-        &pack_bytes,
-        &ImportContext::default(),
-    )
-    .assets
-    .expect("a skeleton-only pack is admitted")
-    .animated_mesh;
+    let pack = open_glb(pack_path, &pack_bytes);
     let hash = pack.identity.clone().expect("identity");
     scene.resources.insert(
         format!("clip-pack-resource/{}", hash.trim_start_matches("sha256:")),

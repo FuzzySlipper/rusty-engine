@@ -1,5 +1,5 @@
 use asset_catalog::{
-    AdmittedAssetCatalog, ResolvedVoxelSurface, ResolvedVoxelSurfaceMapping,
+    AssetCatalog, ResolvedVoxelSurface, ResolvedVoxelSurfaceMapping,
     TextureFilter as CatalogTextureFilter, TextureWrap as CatalogTextureWrap, VoxelAlphaMode,
 };
 use core_assets::AssetId;
@@ -17,14 +17,12 @@ pub enum CatalogMaterialProjectionError {
     InvalidSha256ContentHash,
 }
 
-/// One material of an admitted catalog, as the renderer draws it. The
-/// catalog was validated when it was admitted; projecting one material
-/// reads only that material and what it resolves to.
+/// One material of a catalog, as the renderer draws it. It reads only that
+/// material and what it resolves to.
 pub fn project_catalog_material(
-    catalog: &AdmittedAssetCatalog,
+    catalog: &AssetCatalog,
     material_id: &AssetId,
 ) -> Result<RenderMaterialDescriptor, CatalogMaterialProjectionError> {
-    let catalog = catalog.catalog();
     let entry = catalog
         .get(material_id)
         .and_then(|entry| entry.material.as_ref().map(|material| (entry, material)))

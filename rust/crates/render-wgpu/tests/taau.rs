@@ -14,7 +14,6 @@ mod support;
 
 use std::path::PathBuf;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_wgpu::{
@@ -299,14 +298,8 @@ fn admit_body(harness: &mut Harness) -> AnimatedMeshAsset {
     let path = "csharp-joint-attachments/content/body.glb";
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
     let bytes = std::fs::read(root.join(path)).expect("the fixture body");
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(path.to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    )
-    .assets
-    .expect("the body is admitted");
-    let hash = imported.animated_mesh.identity.clone().expect("hash");
+    let imported = open_glb(&bytes);
+    let hash = imported.identity.clone().expect("hash");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",
@@ -314,7 +307,7 @@ fn admit_body(harness: &mut Harness) -> AnimatedMeshAsset {
         ),
         bytes,
     );
-    imported.animated_mesh
+    imported
 }
 
 /// The body running along x at `speed` metres a second, at Engine time
@@ -468,14 +461,8 @@ fn splat_figure(harness: &mut Harness) -> AnimatedMeshAsset {
         }
     }
     let bytes = splat_glb(&gaussians, [0.0; 3]);
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("splat-figure.glb".to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    )
-    .assets
-    .expect("the splat figure is admitted");
-    let hash = imported.animated_mesh.identity.clone().expect("hash");
+    let imported = open_glb(&bytes);
+    let hash = imported.identity.clone().expect("hash");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",
@@ -483,7 +470,7 @@ fn splat_figure(harness: &mut Harness) -> AnimatedMeshAsset {
         ),
         bytes,
     );
-    imported.animated_mesh
+    imported
 }
 
 /// A splat figure walking across the view at 1.5 m/s for 48 frames at

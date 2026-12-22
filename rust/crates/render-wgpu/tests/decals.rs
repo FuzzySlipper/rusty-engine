@@ -11,7 +11,6 @@ mod support;
 
 use std::path::PathBuf;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_wgpu::{encode_png, RendererOptions};
@@ -418,14 +417,7 @@ fn animated_meshes_are_passed_by_unless_the_decal_asks() {
             .join(path),
     )
     .expect("the body fixture");
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(path.to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    )
-    .assets
-    .expect("the body is admitted")
-    .animated_mesh;
+    let imported = open_glb(&bytes);
     let hash = imported.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(

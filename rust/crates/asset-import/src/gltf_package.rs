@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use gltf::{buffer::Source as BufferSource, image::Source as ImageSource};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 use crate::glb_document::{decode_glb_document, parse_gltf_document, ParsedGltf};
 use crate::{ImportCode, ImportDiagnostic};
@@ -14,12 +13,6 @@ pub struct GltfResource<'a> {
     /// Canonical project-relative URI, without a scheme, query, or fragment.
     pub uri: String,
     pub bytes: Cow<'a, [u8]>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GltfSourceClosure {
-    pub root_json: Vec<u8>,
-    pub resources: Vec<GltfResource<'static>>,
 }
 
 /// A binary GLB and its relative resources, borrowed from their owner.
@@ -33,7 +26,7 @@ pub struct GlbSourceClosure<'r, 'a> {
 /// How a closure's resource URIs are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceUris {
-    /// The tool importer's rules: a URI must be a canonical relative path
+    /// A tool's rules: a URI must be a canonical relative path
     /// inside the project, and the closure must hold every resource.
     Canonical,
     /// A running product's trusted content. A URI is taken as written,
@@ -124,22 +117,6 @@ impl<'a> ParsedGlb<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackedGltfSource {
-    pub glb_bytes: Vec<u8>,
-    /// SHA-256 over the root bytes and sorted canonical external resources.
-    pub source_hash: String,
-    pub source_byte_count: u64,
-    pub external_resource_uris: Vec<String>,
-}
-
-/// Returns the canonical relative resources a filesystem-owning adapter must load.
-/// Data URIs stay inside the root document and are deliberately omitted.
-pub fn gltf_relative_resource_uris(root_json: &[u8]) -> Result<Vec<String>, ImportDiagnostic> {
-    let parsed = parse_root(root_json)?;
-    relative_resource_uris(&parsed, ResourceUris::Canonical)
-}
-
 fn relative_resource_uris(
     parsed: &ParsedGltf<'_>,
     uris: ResourceUris,
@@ -164,131 +141,6 @@ fn relative_resource_uris(
         }
     }
     Ok(authored_by_canonical.into_keys().collect())
-}
-
-/// Validates a complete immutable glTF source closure and deterministically packs
-/// it into the Engine's existing self-contained GLB runtime contract.
-pub fn admit_gltf_source(source: &GltfSourceClosure) -> Result<PackedGltfSource, ImportDiagnostic> {
-    let parsed = parse_root(&source.root_json)?;
-    let expected_uris = relative_resource_uris(&parsed, ResourceUris::Canonical)?;
-    let resources = validate_resources(&source.resources, ResourceUris::Canonical)?;
-    let supplied_uris = resources.keys().cloned().collect::<Vec<_>>();
-    if expected_uris != supplied_uris {
-        let missing = expected_uris
-            .iter()
-            .find(|uri| !resources.contains_key(*uri));
-        let extra = supplied_uris
-            .iter()
-            .find(|uri| !expected_uris.contains(uri));
-        let (path, message) = if let Some(uri) = missing {
-            (
-                "source.resources",
-                format!("referenced resource `{uri}` is missing"),
-            )
-        } else {
-            (
-                "source.resources",
-                format!(
-                    "resource `{}` is not referenced by the glTF document",
-                    extra.expect("unequal sets have a difference")
-                ),
-            )
-        };
-        return Err(error(
-            ImportCode::ExternalResource,
-            path,
-            message,
-            "provide exactly the complete resource closure referenced by the root document",
-        ));
-    }
-
-    let mut root: Value = serde_json::from_slice(&source.root_json).map_err(|failure| {
-        error(
-            ImportCode::InvalidContainer,
-            "source",
-            format!("invalid glTF JSON: {failure}"),
-            "export a valid glTF 2.0 JSON document",
-        )
-    })?;
-    let root_object = root.as_object_mut().ok_or_else(|| {
-        error(
-            ImportCode::InvalidContainer,
-            "source",
-            "glTF root must be a JSON object",
-            "export a valid glTF 2.0 JSON document",
-        )
-    })?;
-
-    let mut packed_bin = Vec::new();
-    let mut buffer_offsets = Vec::new();
-    for buffer in parsed.document.buffers() {
-        align_four(&mut packed_bin);
-        let bytes = match buffer.source() {
-            BufferSource::Bin => {
-                return Err(error(
-                    ImportCode::InvalidContainer,
-                    format!("source.buffers[{}]", buffer.index()),
-                    "JSON glTF cannot refer to an embedded GLB BIN chunk",
-                    "use a relative or data URI for each JSON glTF buffer",
-                ));
-            }
-            BufferSource::Uri(uri) => resolve_uri_bytes(
-                uri,
-                &format!("source.buffers[{}].uri", buffer.index()),
-                &resources,
-                DataKind::Buffer,
-                ResourceUris::Canonical,
-            )?,
-        };
-        if bytes.len() != buffer.length() {
-            return Err(error(
-                ImportCode::InvalidContainer,
-                format!("source.buffers[{}].byteLength", buffer.index()),
-                format!(
-                    "declared byteLength {} does not match resolved byte count {}",
-                    buffer.length(),
-                    bytes.len()
-                ),
-                "repair the buffer byteLength or referenced resource bytes",
-            ));
-        }
-        buffer_offsets.push(packed_bin.len());
-        packed_bin.extend_from_slice(&bytes);
-    }
-
-    rewrite_buffer_views(root_object, &buffer_offsets)?;
-    embed_uri_images(
-        root_object,
-        &parsed,
-        &resources,
-        &mut packed_bin,
-        ResourceUris::Canonical,
-    )?;
-    let packed_length = packed_bin.len();
-    root_object.insert(
-        "buffers".to_owned(),
-        Value::Array(vec![Value::Object(Map::from_iter([(
-            "byteLength".to_owned(),
-            Value::from(packed_length as u64),
-        )]))]),
-    );
-
-    let json = serde_json::to_vec(&root).map_err(|failure| {
-        error(
-            ImportCode::InvalidContainer,
-            "source",
-            format!("canonical glTF JSON could not be encoded: {failure}"),
-            "repair the source document",
-        )
-    })?;
-    let glb_bytes = encode_glb(json, packed_bin)?;
-    let total = closure_byte_count(source)?;
-    Ok(PackedGltfSource {
-        glb_bytes,
-        source_hash: closure_hash(&source.root_json, &resources),
-        source_byte_count: total,
-        external_resource_uris: expected_uris,
-    })
 }
 
 /// Validates a complete immutable binary GLB closure and packs its embedded
@@ -320,7 +172,7 @@ pub fn admit_glb_source<'a>(
         return Ok((Cow::Borrowed(source.root.bytes), Vec::new()));
     }
 
-    let mut root = glb_json_document(source.root.bytes, "source")?;
+    let mut root = glb_json_document(source.root.bytes)?;
     let root_object = root.as_object_mut().ok_or_else(|| {
         error(
             ImportCode::InvalidContainer,
@@ -459,27 +311,6 @@ fn require_exact_resources(
     ))
 }
 
-fn parse_root(root_json: &[u8]) -> Result<ParsedGltf<'_>, ImportDiagnostic> {
-    let parsed = parse_gltf_document(root_json).map_err(|failure| {
-        error(
-            ImportCode::InvalidContainer,
-            "source",
-            format!("invalid glTF 2.0 JSON source: {failure}"),
-            "export a valid glTF 2.0 JSON document",
-        )
-    })?;
-    if parsed.blob.is_some() {
-        return Err(error(
-            ImportCode::InvalidContainer,
-            "source",
-            "glTF source closure root must be JSON rather than a GLB container",
-            "send .glb sources through the existing binary import path",
-        ));
-    }
-    validate_required_extensions(&parsed)?;
-    Ok(parsed)
-}
-
 fn parse_glb_root(root_glb: &[u8]) -> Result<ParsedGltf<'_>, ImportDiagnostic> {
     if root_glb.len() >= 12 && &root_glb[..4] == b"glTF" {
         let declared_length =
@@ -507,7 +338,7 @@ fn parse_glb_root(root_glb: &[u8]) -> Result<ParsedGltf<'_>, ImportDiagnostic> {
             ImportCode::InvalidContainer,
             "source",
             "binary GLB closure root must contain an embedded BIN chunk",
-            "send JSON glTF sources through the existing JSON closure path",
+            "export a binary GLB with its buffer embedded",
         ));
     }
     validate_required_extensions(&parsed)?;
@@ -875,40 +706,10 @@ fn encode_glb(mut json: Vec<u8>, mut bin: Vec<u8>) -> Result<Vec<u8>, ImportDiag
     Ok(output)
 }
 
-fn closure_hash(root: &[u8], resources: &BTreeMap<String, &[u8]>) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"rusty-engine.gltf-source-closure.v1\0");
-    hash_field(&mut hasher, b"root", root);
-    for (uri, bytes) in resources {
-        hash_field(&mut hasher, uri.as_bytes(), bytes);
-    }
-    format!("{:x}", hasher.finalize())
-}
-
-fn hash_field(hasher: &mut Sha256, name: &[u8], bytes: &[u8]) {
-    hasher.update((name.len() as u64).to_le_bytes());
-    hasher.update(name);
-    hasher.update((bytes.len() as u64).to_le_bytes());
-    hasher.update(bytes);
-}
-
-fn closure_byte_count(source: &GltfSourceClosure) -> Result<u64, ImportDiagnostic> {
-    source
-        .resources
-        .iter()
-        .try_fold(source.root_json.len() as u64, |total, resource| {
-            total
-                .checked_add(resource.bytes.len() as u64)
-                .ok_or_else(|| {
-                    resource_limit("source.resources", "source closure byte count overflowed")
-                })
-        })
-}
-
 /// The raw JSON chunk of a GLB its caller has already decoded (the `gltf`
 /// crate checked its header, version and chunks), so only the chunk's
 /// bounds are read here, to slice it.
-pub(crate) fn glb_json_document(source: &[u8], locus: &str) -> Result<Value, ImportDiagnostic> {
+pub(crate) fn glb_json_document(source: &[u8]) -> Result<Value, ImportDiagnostic> {
     const JSON_CHUNK_START: usize = 20;
     let json_end = source
         .get(12..16)
@@ -918,7 +719,7 @@ pub(crate) fn glb_json_document(source: &[u8], locus: &str) -> Result<Value, Imp
         .ok_or_else(|| {
             error(
                 ImportCode::InvalidContainer,
-                locus,
+                "source",
                 "GLB JSON chunk lies outside the source",
                 "export a valid binary glTF 2.0 file",
             )
@@ -926,7 +727,7 @@ pub(crate) fn glb_json_document(source: &[u8], locus: &str) -> Result<Value, Imp
     serde_json::from_slice(&source[JSON_CHUNK_START..json_end]).map_err(|failure| {
         error(
             ImportCode::InvalidContainer,
-            locus,
+            "source",
             format!("GLB JSON chunk is invalid: {failure}"),
             "repair the embedded glTF JSON document",
         )

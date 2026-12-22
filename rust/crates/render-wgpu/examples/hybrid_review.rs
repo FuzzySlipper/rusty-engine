@@ -23,7 +23,6 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
@@ -210,21 +209,6 @@ fn arguments() -> Result<Arguments, String> {
     Ok(a)
 }
 
-fn admit(path: &std::path::Path, bytes: &[u8]) -> AnimatedMeshAsset {
-    let name = path
-        .file_name()
-        .map_or("asset.glb".into(), |n| n.to_string_lossy().into_owned());
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(name.clone()),
-        bytes,
-        &ImportContext::default(),
-    );
-    imported
-        .assets
-        .unwrap_or_else(|| panic!("{name} is not admitted: {:?}", imported.diagnostics))
-        .animated_mesh
-}
-
 fn hex(hash: &str) -> &str {
     hash.trim_start_matches("sha256:")
 }
@@ -358,14 +342,14 @@ fn main() {
     });
     let (width, height) = a.size;
     harness.target = OffscreenTarget::new(&harness.gpu, width, height, 1);
-    let mut asset = admit(&a.glb, &bytes);
+    let mut asset = open_glb(&bytes);
     let hash = asset.identity.clone().expect("identity");
     harness
         .resources
         .insert(&format!("animated-mesh-resource/{}", hex(&hash)), bytes);
     let playback = a.clip_pack.as_ref().map(|path| {
         let pack_bytes = std::fs::read(path).expect("read the clip pack");
-        let pack = admit(path, &pack_bytes);
+        let pack = open_glb(&pack_bytes);
         let pack_hash = pack.identity.clone().expect("identity");
         harness.resources.insert(
             &format!("clip-pack-resource/{}", hex(&pack_hash)),

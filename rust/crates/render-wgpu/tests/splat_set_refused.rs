@@ -5,7 +5,6 @@
 
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{Gpu, RendererOptions};
 use support::splat_glb::{splat_glb, Gaussian};
@@ -27,20 +26,12 @@ fn limited() -> Gpu {
     .clone()
 }
 
-fn figure(harness: &mut Harness, name: &str, gaussians: usize) -> AnimatedMeshAsset {
+fn figure(harness: &mut Harness, gaussians: usize) -> AnimatedMeshAsset {
     let bytes = splat_glb(
         &vec![Gaussian::round([0.0; 3], 0.1, RED); gaussians],
         [0.0; 3],
     );
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(format!("{name}.glb")),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let asset = imported
-        .assets
-        .unwrap_or_else(|| panic!("{name} is admitted: {:?}", imported.diagnostics))
-        .animated_mesh;
+    let asset = open_glb(&bytes);
     let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
@@ -81,8 +72,8 @@ fn a_set_past_the_devices_binding_limit_is_left_out_and_reported() {
     let mut harness = Harness::on(gpu, RendererOptions::default());
     let eye = camera([0.0; 3], 0.0, 0.0);
     let (_, empty) = harness.render(&eye);
-    let large = figure(&mut harness, "large", TOO_MANY);
-    let small = figure(&mut harness, "small", FITS);
+    let large = figure(&mut harness, TOO_MANY);
+    let small = figure(&mut harness, FITS);
     let delta = harness
         .world
         .apply(RenderFrameDiff {
@@ -150,8 +141,8 @@ fn a_run_past_the_devices_binding_limit_is_left_out_of_views_and_shadows() {
     );
     let eye = camera([0.0; 3], 0.0, 0.0);
     let (_, empty) = harness.render(&eye);
-    let large = figure(&mut harness, "large", OVER_THE_RUN);
-    let small = figure(&mut harness, "small", FITS);
+    let large = figure(&mut harness, OVER_THE_RUN);
+    let small = figure(&mut harness, FITS);
     let casts = |handle: u64| RenderDiff::SetSplatAppearance {
         handle: RenderHandle::new(handle),
         appearance: SplatAppearance {
@@ -221,8 +212,8 @@ fn a_run_past_the_devices_binding_limit_is_left_out_of_views_and_shadows() {
 fn a_refused_instance_leaves_the_runs_around_it_their_own() {
     let gpu = limited();
     let mut harness = Harness::on(gpu, RendererOptions::default());
-    let large = figure(&mut harness, "large", OVER_THE_RUN);
-    let small = figure(&mut harness, "small", FITS);
+    let large = figure(&mut harness, OVER_THE_RUN);
+    let small = figure(&mut harness, FITS);
     let see_through = |handle: u64| RenderDiff::SetSplatAppearance {
         handle: RenderHandle::new(handle),
         appearance: SplatAppearance {

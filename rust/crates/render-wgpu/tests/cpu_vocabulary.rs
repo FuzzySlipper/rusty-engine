@@ -5,9 +5,8 @@
 
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_wgpu::cpu::{decode_animated_asset, GlbModel, GlbSkin, Trs};
-use support::Resources;
+use support::{open_glb, Resources};
 
 type Rest = ([f32; 3], [f32; 4], [f32; 3]);
 
@@ -25,13 +24,8 @@ fn character() -> GlbModel {
         "/../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
     );
     let bytes = std::fs::read(path).expect("read the character fixture");
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("character.glb".to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let imported = imported.assets.expect("the character is admitted");
-    let asset = imported.animated_mesh;
+    let imported = open_glb(&bytes);
+    let asset = imported;
     let mut resources = Resources::default();
     let hash = asset.identity.as_deref().expect("identity");
     resources.insert(

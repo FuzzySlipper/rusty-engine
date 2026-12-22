@@ -6,7 +6,6 @@
 
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{Gpu, RendererOptions};
 use support::splat_glb::{splat_glb, with_color_sets, ColorSet, Gaussian};
@@ -30,15 +29,7 @@ fn colour_sets_past_the_devices_binding_limit_are_left_out_and_reported() {
         })
         .collect();
     let bytes = with_color_sets(&splat_glb(&figure, [0.0; 3]), &sets);
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("painted.glb".to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let asset = imported
-        .assets
-        .unwrap_or_else(|| panic!("the figure is admitted: {:?}", imported.diagnostics))
-        .animated_mesh;
+    let asset = open_glb(&bytes);
     let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(

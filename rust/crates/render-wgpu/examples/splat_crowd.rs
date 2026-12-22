@@ -77,7 +77,6 @@ mod support;
 
 use std::time::Instant;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
@@ -281,27 +280,6 @@ fn read(path: &std::path::Path) -> Vec<u8> {
     })
 }
 
-fn admit(path: &std::path::Path, bytes: &[u8]) -> AnimatedMeshAsset {
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(path.file_name().map_or("asset.glb".into(), |name| {
-            name.to_string_lossy().into_owned()
-        })),
-        bytes,
-        &ImportContext::default(),
-    );
-    imported
-        .assets
-        .unwrap_or_else(|| {
-            eprintln!(
-                "splat_crowd: {} is not admitted: {:?}",
-                path.display(),
-                imported.diagnostics
-            );
-            std::process::exit(1);
-        })
-        .animated_mesh
-}
-
 fn hex(hash: &str) -> &str {
     hash.trim_start_matches("sha256:")
 }
@@ -314,10 +292,10 @@ fn percentile(sorted: &[f64], share: f64) -> f64 {
 /// walk in place, and the pack's bytes.
 fn figure(arguments: &Arguments) -> (AnimatedMeshAsset, Vec<u8>, String, Vec<u8>) {
     let bytes = read(&arguments.glb);
-    let mut asset = admit(&arguments.glb, &bytes);
+    let mut asset = open_glb(&bytes);
     let hash = asset.identity.clone().expect("identity");
     let pack_bytes = read(&arguments.clip_pack);
-    let pack = admit(&arguments.clip_pack, &pack_bytes);
+    let pack = open_glb(&pack_bytes);
     let pack_hash = pack.identity.clone().expect("identity");
     let (joint, k, a) = arguments.fit.clone();
     asset.clip_packs.push(AnimationClipPack {

@@ -1,10 +1,5 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use asset_catalog::{AssetCatalog, CatalogEntry};
-use core_assets::{AssetHash, AssetId, AssetKind};
 use gltf::buffer::Source as BufferSource;
 use gltf::image::Source as ImageSource;
 use render_model::{
@@ -13,77 +8,36 @@ use render_model::{
     AnimationRigJoint, AnimationRigRestJoint, AnimationRigSignature, AnimationRootConvention,
     MeshBoundsDescriptor,
 };
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     glb_clips::{read_clips, Clip},
-    glb_document::{decode_glb_document, parse_gltf_document, ParsedGltf},
+    glb_document::{decode_glb_document, ParsedGltf},
     glb_mesh::{flatten, inverse_bind_matrices, read_scene, Degenerate, MeshBounds},
     gltf_package::glb_json_document,
     import_mode::ImportMode,
-    ImportCode, ImportContext, ImportDiagnostic, ImportSeverity, ParsedGlb, SourceUri,
+    ImportCode, ImportDiagnostic, ImportSeverity, ParsedGlb,
 };
 
-pub const SUPPORTED_ANIMATED_GLB_VERSION: u32 = 2;
 /// Texture transforms may select TEXCOORD_0 through TEXCOORD_3. render-wgpu
 /// reads TEXCOORD_0 and TEXCOORD_1; a later set reads TEXCOORD_0.
 pub const MAX_ANIMATED_GLB_TEXTURE_COORD_SET: u64 = 3;
-/// The admitted GLB's embedded animation classification. Both variants retain
-/// the existing GLB mesh resource and `AnimatedMeshAsset` wire lifecycle; this
-/// readout avoids describing a zero-clip resource as animated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum GlbAnimationKind {
-    Static,
-    Animated,
-}
-
-impl GlbAnimationKind {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Static => "staticGlb",
-            Self::Animated => "animatedGlb",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AnimatedGlbImportReceipt {
-    /// `Static` means the admitted GLB has zero embedded clips.
-    pub animation_kind: GlbAnimationKind,
-    pub source_hash: String,
-    pub source_byte_count: u64,
-    pub node_count: u32,
-    pub mesh_count: u32,
-    pub primitive_count: u32,
-    pub material_count: u32,
-    pub texture_count: u32,
-    pub image_count: u32,
-    pub skin_count: u32,
-    pub joint_count: u32,
-    pub clip_count: u32,
-    pub channel_count: u32,
-    pub keyframe_count: u64,
-}
-
+/// What an import made of a GLB: the descriptor the renderer opens it by, or
+/// `None` with the reason among the diagnostics.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ImportedAnimatedGlb {
-    pub animated_mesh: AnimatedMeshAsset,
-    pub catalog: AssetCatalog,
-    /// Where the runtime resource is published: the imported source bytes,
-    /// unchanged.
-    pub runtime_resource_path: String,
-    pub receipt: AnimatedGlbImportReceipt,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AnimatedGlbImportOutcome {
-    pub assets: Option<ImportedAnimatedGlb>,
+pub struct GlbImport {
+    pub mesh: Option<AnimatedMeshAsset>,
     pub diagnostics: Vec<ImportDiagnostic>,
 }
 
-impl AnimatedGlbImportOutcome {
+impl GlbImport {
+    fn refused(mut diagnostics: Vec<ImportDiagnostic>, refusal: ImportDiagnostic) -> Self {
+        diagnostics.push(refusal);
+        Self {
+            mesh: None,
+            diagnostics,
+        }
+    }
+
     pub fn has_errors(&self) -> bool {
         self.diagnostics.iter().any(ImportDiagnostic::is_error)
     }
@@ -118,159 +72,44 @@ pub fn glb_model_triangles(source: &[u8]) -> Result<GlbModelTriangles, String> {
     .unwrap_or_else(|_| Err("the GLB document could not be decoded".to_owned()))
 }
 
-pub fn import_animated_glb_asset(
-    source_uri: &SourceUri,
-    source: &[u8],
-    context: &ImportContext,
-) -> AnimatedGlbImportOutcome {
-    import_glb(source_uri, source, None, context, Admission::Checked)
-}
-
-/// [`import_animated_glb_asset`] of a GLB the caller already parsed, such as
-/// a self-contained root that closure admission returned as it is.
-pub fn import_parsed_animated_glb_asset(
-    source_uri: &SourceUri,
-    source: &ParsedGlb<'_>,
-    context: &ImportContext,
-) -> AnimatedGlbImportOutcome {
-    import_glb(
-        source_uri,
-        source.bytes(),
-        Some(&source.gltf),
-        context,
-        Admission::Checked,
-    )
+/// Every check a GLB can fail, for a tool to run before a product ships it.
+pub fn check_glb(source: &ParsedGlb<'_>) -> GlbImport {
+    import_glb(source, None)
 }
 
 /// Imports a running product's GLB, decoded with [`ParsedGlb::decode`].
-/// Runtime content is trusted: `identity`, 64 lowercase hexadecimal digits
-/// (the content's SHA-256, which the Engine already knows), stands for its
-/// content digest, so its bytes are not hashed, and neither it nor the
-/// descriptor made from it is checked. It is measured as
-/// [`import_animated_glb_asset`] measures it.
-pub fn import_trusted_animated_glb(
-    source_uri: &SourceUri,
-    source: &ParsedGlb<'_>,
-    identity: &str,
-) -> AnimatedGlbImportOutcome {
-    import_glb(
-        source_uri,
-        source.bytes(),
-        Some(&source.gltf),
-        &ImportContext::default(),
-        Admission::Trusted(identity),
-    )
+/// Runtime content is trusted, so neither it nor the descriptor made from it
+/// is checked. `identity` is the name the Engine already knows it by, lowercase
+/// letters, digits and single hyphens; its bytes are not hashed.
+pub fn import_trusted_glb(source: &ParsedGlb<'_>, identity: &str) -> GlbImport {
+    import_glb(source, Some(identity))
 }
 
-/// How far an import trusts its GLB.
-#[derive(Clone, Copy)]
-enum Admission<'i> {
-    /// A source the import tools admit: hashed and checked.
-    Checked,
-    /// Runtime content named by its known identity: only decoded.
-    Trusted(&'i str),
-}
-
-/// `parsed`, when given, is `source` decoded.
-fn import_glb(
-    source_uri: &SourceUri,
-    source: &[u8],
-    parsed: Option<&ParsedGltf<'_>>,
-    context: &ImportContext,
-    admission: Admission<'_>,
-) -> AnimatedGlbImportOutcome {
+fn import_glb(source: &ParsedGlb<'_>, trusted_identity: Option<&str>) -> GlbImport {
     let mut diagnostics = Vec::new();
-    // Animated mesh IDs are content identities, not filename-derived labels.
-    // Hashing before source-name inspection means a source can retain its
-    // authored spelling (including spaces or uppercase characters) without
-    // weakening the canonical AssetId grammar.
-    let (source_hash_hex, trusted) = match admission {
-        Admission::Checked => (sha256_hex(source), false),
-        Admission::Trusted(identity) => (identity.to_owned(), true),
+    let parsed = &source.gltf;
+    let trusted = trusted_identity.is_some();
+    let preflight = if trusted {
+        glb_json_document(source.bytes())
+    } else {
+        preflight(source.bytes(), parsed)
     };
-    let Some((asset_id, name, runtime_resource_path)) =
-        source_identity(source_uri, &source_hash_hex, trusted, &mut diagnostics)
-    else {
-        return failed(diagnostics);
+    let json_document = match preflight {
+        Ok(json) => json,
+        Err(refusal) => return GlbImport::refused(diagnostics, refusal),
     };
-    if context.settings.scale != 1.0
-        || context.settings.generate_collision
-        || context.settings.material_namespace.is_some()
-    {
-        diagnostics.push(ImportDiagnostic::error(
-            ImportCode::InvalidImportSettings,
-            asset_id.as_str(),
-            "animated GLB import retains exact source bytes and requires scale=1, collision disabled, and no material namespace",
-            "apply scale on authored instances and keep GLB-owned materials/collision policy outside the import",
-        ));
-        return failed(diagnostics);
-    }
-    let owned;
-    let preflight = match parsed {
-        Some(parsed) if trusted => {
-            glb_json_document(source, source_uri.value()).map(|json| (json, parsed))
-        }
-        Some(parsed) => preflight(source, parsed, source_uri.value()).map(|json| (json, parsed)),
-        None => match parse_and_preflight(source, source_uri.value()) {
-            Ok((json, parsed)) => {
-                owned = parsed;
-                Ok((json, &owned))
-            }
-            Err(diagnostic) => Err(diagnostic),
-        },
-    };
-    let (json_document, parsed) = match preflight {
-        Ok(preflight) => preflight,
-        Err(diagnostic) => {
-            diagnostics.push(diagnostic);
-            return failed(diagnostics);
-        }
-    };
-    let source_hash = format!("sha256:{source_hash_hex}");
     // What the import does with a fault it perceives.
     let mut mode = ImportMode::new(trusted);
-    let measured = match measure(
-        &json_document,
-        parsed,
-        &asset_id,
-        &mut mode,
-        &mut diagnostics,
-    ) {
+    let measured = measure(&json_document, parsed, &mut mode, &mut diagnostics).and_then(|it| {
+        let bounds = render_bounds(it.bounds)?;
+        let slots = embedded_material_slots(it.material_slots)?;
+        Ok((bounds, slots, it.clips, it.rig))
+    });
+    let (bounds, embedded_material_slots, clips, rig) = match measured {
         Ok(measured) => measured,
-        Err(diagnostic) => {
-            diagnostics.push(diagnostic);
-            return failed(diagnostics);
-        }
+        Err(refusal) => return GlbImport::refused(diagnostics, refusal),
     };
-    let bounds = match render_bounds(measured.bounds) {
-        Ok(bounds) => bounds,
-        Err(diagnostic) => {
-            diagnostics.push(diagnostic);
-            return failed(diagnostics);
-        }
-    };
-    let embedded_material_slots = match embedded_material_slots(measured.material_slots) {
-        Ok(slots) => slots,
-        Err(diagnostic) => {
-            diagnostics.push(diagnostic);
-            return failed(diagnostics);
-        }
-    };
-    // `Static` is a GLB without clips of its own.
-    let animation_kind = if parsed.document.animations().next().is_none() || measured.splats {
-        GlbAnimationKind::Static
-    } else {
-        GlbAnimationKind::Animated
-    };
-    let clip_count = measured.clips.len();
-    let channel_count = measured.clips.iter().map(|clip| clip.channels).sum();
-    let keyframe_count = measured
-        .clips
-        .iter()
-        .map(|clip| clip.keyframes as u64)
-        .sum();
-    let clips: Vec<_> = measured
-        .clips
+    let clips: Vec<_> = clips
         .into_iter()
         .map(|clip| AnimationClipDescriptor {
             id: clip.name.clone(),
@@ -283,12 +122,12 @@ fn import_glb(
         .find(|clip| clip.id == "idle")
         .or_else(|| clips.first())
         .map(|clip| clip.id.clone());
-    let animated_mesh = AnimatedMeshAsset {
-        asset: asset_id.as_str().to_owned(),
+    let mesh = AnimatedMeshAsset {
+        asset: format!("mesh-animation/{}", trusted_identity.unwrap_or("checked")),
         runtime_format: AnimatedMeshRuntimeFormat::Glb,
-        identity: Some(source_hash.clone()),
+        identity: trusted_identity.map(|identity| format!("sha256:{identity}")),
         clips,
-        rig: measured.rig,
+        rig,
         clip_packs: Vec::new(),
         default_clip,
         embedded_material_slots,
@@ -297,40 +136,17 @@ fn import_glb(
         deferred: false,
         splat_color_sets: crate::splat_glb::color_sets(&parsed.document),
     };
-    // A trusted GLB's descriptor is not checked.
-    let checked = if trusted {
-        Ok(())
-    } else {
-        animated_mesh.validate()
-    };
-    if let Err(error) = checked {
-        diagnostics.push(ImportDiagnostic::error(
-            ImportCode::InvalidDescriptor,
-            asset_id.as_str(),
-            format!("generated animated mesh descriptor is invalid: {error:?}"),
-            "repair source clip names, durations, transforms, or bounds",
-        ));
-        return failed(diagnostics);
+    if !trusted {
+        if let Err(error) = mesh.validate() {
+            let refusal = ImportDiagnostic::error(
+                ImportCode::InvalidDescriptor,
+                "source",
+                format!("generated animated mesh descriptor is invalid: {error:?}"),
+                "repair source clip names, durations, transforms, or bounds",
+            );
+            return GlbImport::refused(diagnostics, refusal);
+        }
     }
-    // The identity is taken as written: a catalog hash is recorded only when it
-    // is one.
-    let mut entry = CatalogEntry::new(asset_id, 1)
-        .with_source(runtime_resource_path.clone())
-        .with_label(name);
-    if let Ok(asset_hash) = AssetHash::parse(&source_hash_hex) {
-        entry = entry.with_hash(asset_hash);
-    }
-    let catalog = AssetCatalog::from_entries(vec![entry]);
-    let primitive_count = parsed
-        .document
-        .meshes()
-        .map(|mesh| mesh.primitives().count())
-        .sum::<usize>();
-    let joint_count = parsed
-        .document
-        .skins()
-        .map(|skin| skin.joints().count())
-        .sum::<usize>();
     // What a trusted import perceived and went on past.
     diagnostics.extend(
         mode.into_warnings()
@@ -340,28 +156,8 @@ fn import_glb(
                 ..diagnostic
             }),
     );
-    AnimatedGlbImportOutcome {
-        assets: Some(ImportedAnimatedGlb {
-            animated_mesh,
-            catalog: catalog.canonical(),
-            runtime_resource_path,
-            receipt: AnimatedGlbImportReceipt {
-                animation_kind,
-                source_hash,
-                source_byte_count: source.len() as u64,
-                node_count: count_u32(parsed.document.nodes().count()),
-                mesh_count: count_u32(parsed.document.meshes().count()),
-                primitive_count: count_u32(primitive_count),
-                material_count: count_u32(parsed.document.materials().count()),
-                texture_count: count_u32(parsed.document.textures().count()),
-                image_count: count_u32(parsed.document.images().count()),
-                skin_count: count_u32(parsed.document.skins().count()),
-                joint_count: count_u32(joint_count),
-                clip_count: count_u32(clip_count),
-                channel_count: count_u32(channel_count),
-                keyframe_count,
-            },
-        }),
+    GlbImport {
+        mesh: Some(mesh),
         diagnostics,
     }
 }
@@ -372,13 +168,11 @@ struct Measured {
     material_slots: BTreeSet<usize>,
     clips: Vec<Clip>,
     rig: Option<AnimationRigSignature>,
-    splats: bool,
 }
 
 fn measure(
     json_document: &serde_json::Value,
     parsed: &ParsedGltf<'_>,
-    asset_id: &AssetId,
     mode: &mut ImportMode,
     diagnostics: &mut Vec<ImportDiagnostic>,
 ) -> Result<Measured, ImportDiagnostic> {
@@ -393,7 +187,7 @@ fn measure(
             Err(message) => {
                 diagnostics.push(ImportDiagnostic::warning(
                     ImportCode::InvalidAnimation,
-                    asset_id.as_str(),
+                    "source",
                     message,
                     "export one named skin joint forest before associating clip packs",
                 ));
@@ -405,7 +199,6 @@ fn measure(
             material_slots: BTreeSet::new(),
             clips: Vec::new(),
             rig,
-            splats: true,
         });
     }
     // A skinned mesh without clips of its own is measured as an animated one
@@ -443,7 +236,7 @@ fn measure(
                 // a primary is; associating it with a primary needs one.
                 mode.perceived(ImportDiagnostic::error(
                     ImportCode::InvalidAnimation,
-                    asset_id.as_str(),
+                    "source",
                     "a GLB without meshes is an animation clip pack and needs one named skin",
                     "export the skeleton as one named skin joint forest with the clips",
                 ))?;
@@ -453,7 +246,7 @@ fn measure(
             Err(message) if clip_pack => {
                 mode.perceived(ImportDiagnostic::error(
                     ImportCode::InvalidAnimation,
-                    asset_id.as_str(),
+                    "source",
                     message,
                     "export one named skin joint forest with a supported designated root-motion policy",
                 ))?;
@@ -466,7 +259,7 @@ fn measure(
                 // its own decoded animations.
                 diagnostics.push(ImportDiagnostic::warning(
                     ImportCode::InvalidAnimation,
-                    asset_id.as_str(),
+                    "source",
                     message,
                     "export one named skin joint forest with a supported designated root-motion policy before using this GLB as a clip-pack endpoint",
                 ));
@@ -481,7 +274,6 @@ fn measure(
         material_slots,
         clips,
         rig,
-        splats: false,
     })
 }
 
@@ -840,37 +632,19 @@ fn embedded_material_slots(
 /// Decodes `source` after the checks on its raw JSON, so an unadmitted
 /// required extension is reported as such rather than as a decoding failure,
 /// and returns the raw JSON with the document.
-fn parse_and_preflight<'a>(
-    source: &'a [u8],
-    locus: &str,
-) -> Result<(serde_json::Value, ParsedGltf<'a>), ImportDiagnostic> {
-    let json_document = preflight_json(source, locus)?;
-    let parsed = parse_gltf_document(source).map_err(|error| {
-        ImportDiagnostic::error(
-            ImportCode::InvalidContainer,
-            locus,
-            format!("invalid GLB 2.0 source: {error}"),
-            "export a valid binary glTF 2.0 file",
-        )
-    })?;
-    preflight_document(&json_document, &parsed, locus)?;
-    Ok((json_document, parsed))
-}
-
 /// The animated import's checks on an already decoded `source`, returning
 /// its raw JSON.
 fn preflight(
     source: &[u8],
     parsed: &ParsedGltf<'_>,
-    locus: &str,
 ) -> Result<serde_json::Value, ImportDiagnostic> {
-    let json_document = preflight_json(source, locus)?;
-    preflight_document(&json_document, parsed, locus)?;
+    let json_document = preflight_json(source)?;
+    preflight_document(&json_document, parsed)?;
     Ok(json_document)
 }
 
-fn preflight_json(source: &[u8], locus: &str) -> Result<serde_json::Value, ImportDiagnostic> {
-    let json_document = glb_json_document(source, locus)?;
+fn preflight_json(source: &[u8]) -> Result<serde_json::Value, ImportDiagnostic> {
+    let json_document = glb_json_document(source)?;
     for extension in extension_names(&json_document, "extensionsRequired")? {
         if !is_admitted_extension(&extension) {
             return Err(ImportDiagnostic::error(
@@ -888,12 +662,11 @@ fn preflight_json(source: &[u8], locus: &str) -> Result<serde_json::Value, Impor
 fn preflight_document(
     json_document: &serde_json::Value,
     parsed: &ParsedGltf<'_>,
-    locus: &str,
 ) -> Result<(), ImportDiagnostic> {
     if parsed.blob.is_none() {
         return Err(ImportDiagnostic::error(
             ImportCode::InvalidContainer,
-            locus,
+            "source",
             "animated import requires a GLB with one embedded BIN chunk",
             "embed all buffers and select binary glTF export",
         ));
@@ -1220,58 +993,6 @@ fn invalid_texture_transform(path: &str, message: &str) -> ImportDiagnostic {
 /// source must be a named `.glb` file; runtime content is a GLB because the
 /// API that opened it says so, so a `trusted` import takes its name from the
 /// file name with any `.glb` suffix removed.
-fn source_identity(
-    source_uri: &SourceUri,
-    source_hash_hex: &str,
-    trusted: bool,
-    diagnostics: &mut Vec<ImportDiagnostic>,
-) -> Option<(AssetId, String, String)> {
-    let value = source_uri.value();
-    let path = value.strip_prefix("file://").unwrap_or(value);
-    let Some(file_name) = Path::new(path).file_name().and_then(|value| value.to_str()) else {
-        diagnostics.push(ImportDiagnostic::error(
-            ImportCode::MalformedSource,
-            value,
-            "animated GLB source URI has no UTF-8 filename",
-            "select a named binary GLB source",
-        ));
-        return None;
-    };
-    let name = file_name
-        .strip_suffix(".glb")
-        .or_else(|| file_name.strip_suffix(".GLB"))
-        .or(trusted.then_some(file_name));
-    let Some(name) = name.filter(|name| !name.is_empty()) else {
-        diagnostics.push(ImportDiagnostic::error(
-            ImportCode::UnsupportedFeature,
-            value,
-            "animated import accepts binary .glb source files only",
-            "select a named binary GLB source",
-        ));
-        return None;
-    };
-    // AssetId intentionally remains strict while source filenames are
-    // ordinary provenance/display metadata. The source hash is deterministic
-    // for the exact copied bytes, survives a project move or filename rename,
-    // and prevents collisions that a lossy filename normalization would hide.
-    let asset_text = format!("mesh-animation/{source_hash_hex}");
-    match AssetId::parse(&asset_text) {
-        Ok(asset_id) if asset_id.kind() == AssetKind::AnimatedMesh => {
-            Some((asset_id, name.to_owned(), format!("{name}.glb")))
-        }
-        Ok(_) => unreachable!("mesh-animation prefix always selects animated mesh kind"),
-        Err(error) => {
-            diagnostics.push(ImportDiagnostic::error(
-                ImportCode::MalformedSource,
-                value,
-                format!("Engine-derived animated mesh identity is invalid: {error}"),
-                "repair the Engine-derived source identity",
-            ));
-            None
-        }
-    }
-}
-
 fn render_bounds(bounds: MeshBounds) -> Result<MeshBoundsDescriptor, ImportDiagnostic> {
     let min = bounds.min.map(|value| value as f32);
     let max = bounds.max.map(|value| value as f32);
@@ -1293,21 +1014,6 @@ fn resource_limit(path: &str, message: &str) -> ImportDiagnostic {
         message,
         "reduce the authored resource below the documented animated GLB limit",
     )
-}
-
-fn count_u32(value: usize) -> u32 {
-    u32::try_from(value).expect("admission limits keep counts within u32")
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-fn failed(diagnostics: Vec<ImportDiagnostic>) -> AnimatedGlbImportOutcome {
-    AnimatedGlbImportOutcome {
-        assets: None,
-        diagnostics,
-    }
 }
 
 #[cfg(test)]
@@ -1380,43 +1086,5 @@ mod tests {
             assert_eq!(diagnostic.code, ImportCode::UnsupportedFeature);
             *document.pointer_mut(pointer).unwrap() = original;
         }
-    }
-}
-
-#[cfg(test)]
-mod image_capacity_tests {
-    use super::parse_and_preflight;
-
-    #[test]
-    fn shared_image_views_exceed_old_byte_and_count_quotas() {
-        // All images refer to one body: summing reference lengths is not memory use.
-        let body_length = 16 * 1024 * 1024 + 4;
-        let images = vec![serde_json::json!({"bufferView":0,"mimeType":"image/png"}); 257];
-        let textures = (0..257)
-            .map(|source| serde_json::json!({"source":source}))
-            .collect::<Vec<_>>();
-        let mut json = serde_json::to_vec(&serde_json::json!({
-            "asset":{"version":"2.0"},"buffers":[{"byteLength":body_length}],
-            "bufferViews":[{"buffer":0,"byteLength":body_length}],
-            "images":images,"textures":textures
-        }))
-        .unwrap();
-        while !json.len().is_multiple_of(4) {
-            json.push(b' ');
-        }
-        let length = 12 + 8 + json.len() + 8 + body_length;
-        let mut glb = Vec::with_capacity(length);
-        glb.extend_from_slice(b"glTF");
-        glb.extend_from_slice(&2u32.to_le_bytes());
-        glb.extend_from_slice(&(length as u32).to_le_bytes());
-        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        glb.extend_from_slice(b"JSON");
-        glb.extend_from_slice(&json);
-        glb.extend_from_slice(&(body_length as u32).to_le_bytes());
-        glb.extend_from_slice(b"BIN\0");
-        glb.resize(length, 0);
-        let (_, parsed) = parse_and_preflight(&glb, "fixture").unwrap();
-        assert_eq!(parsed.document.images().count(), 257);
-        assert_eq!(parsed.document.textures().count(), 257);
     }
 }

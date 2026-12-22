@@ -8,7 +8,6 @@ mod support;
 
 use std::path::PathBuf;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{
     Gpu, ProbeHit, ProbeRay, RaySceneReadout, Renderer, RendererOptions, SettingRefusal,
@@ -30,15 +29,7 @@ fn fixture(path: &str) -> Vec<u8> {
 /// Admit a GLB as the runtime does and hold its resource.
 fn admit(harness: &mut Harness, path: &str) -> AnimatedMeshAsset {
     let bytes = fixture(path);
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(path.to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let asset = imported
-        .assets
-        .unwrap_or_else(|| panic!("{path} is admitted: {:?}", imported.diagnostics))
-        .animated_mesh;
+    let asset = open_glb(&bytes);
     let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(

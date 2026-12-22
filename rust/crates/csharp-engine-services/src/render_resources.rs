@@ -9,8 +9,8 @@ use crate::content::{ContentBytes, RetainedContent};
 use crate::diagnostics::{warn_on_admission, AdmissionWarning};
 use crate::operation_diagnostics::serve;
 use asset_import::{
-    admit_glb_source, import_trusted_animated_glb, AnimatedGlbImportOutcome, GlbSourceClosure,
-    GltfResource, ParsedGlb, ResourceUris, SourceUri,
+    admit_glb_source, import_trusted_glb, GlbImport, GlbSourceClosure, GltfResource, ParsedGlb,
+    ResourceUris,
 };
 use csharp_engine_abi::{
     NativeMeshMaterialBinding, NativeMeshPartitionHandle, NativeMeshPartitionPartRequest,
@@ -400,12 +400,12 @@ impl CsharpRenderResource {
         identity: &str,
         diagnostics: Option<&RuntimeDiagnosticsSink>,
     ) -> Result<Self, CsharpEngineServicesError> {
-        let relative_path = path
-            .strip_prefix("content/")
-            .expect("renderer path retains content prefix");
-        let uri = SourceUri::RelativePath(relative_path.to_owned());
-        let outcome = import_trusted_animated_glb(&uri, parsed, identity);
-        Self::from_animated_import(path, bytes, outcome, diagnostics)
+        Self::from_animated_import(
+            path,
+            bytes,
+            import_trusted_glb(parsed, identity),
+            diagnostics,
+        )
     }
 
     /// An animated GLB admitted as product content is.
@@ -466,10 +466,10 @@ impl CsharpRenderResource {
     fn from_animated_import(
         path: String,
         bytes: ContentBytes,
-        outcome: AnimatedGlbImportOutcome,
+        outcome: GlbImport,
         diagnostics: Option<&RuntimeDiagnosticsSink>,
     ) -> Result<Self, CsharpEngineServicesError> {
-        if outcome.assets.is_some() {
+        if outcome.mesh.is_some() {
             // A trusted import warns of what it perceives and goes on: each
             // warning is published once, when the source is imported.
             for warning in &outcome.diagnostics {
@@ -483,7 +483,7 @@ impl CsharpRenderResource {
                 );
             }
         }
-        let imported = outcome.assets.ok_or_else(|| {
+        let mesh = outcome.mesh.ok_or_else(|| {
             let detail = outcome
                 .diagnostics
                 .iter()
@@ -499,8 +499,7 @@ impl CsharpRenderResource {
                 },
             )
         })?;
-        let identity = imported
-            .animated_mesh
+        let identity = mesh
             .identity
             .clone()
             .expect("animated import assigns the identity");
@@ -515,7 +514,7 @@ impl CsharpRenderResource {
             path,
             bytes,
             texture: None,
-            animated_mesh: Some(imported.animated_mesh),
+            animated_mesh: Some(mesh),
             optional_joints: Vec::new(),
             model_surface: ModelSurfaceCell::default(),
             pose_model: PoseModelCell::default(),

@@ -1689,11 +1689,7 @@ fn asset_check(path: &Path) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(2));
         }
     };
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("source.glb");
-    let (admitted, diagnostics) = asset::check_glb(file_name, bytes);
+    let (admitted, diagnostics) = asset::check_glb(&bytes);
     println!("{}", asset::report(path, admitted, &diagnostics));
     Ok(if admitted {
         ExitCode::SUCCESS

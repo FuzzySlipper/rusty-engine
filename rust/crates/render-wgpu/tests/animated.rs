@@ -9,7 +9,6 @@ mod support;
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::path::PathBuf;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{AnimationFact, RendererOptions};
 use support::*;
@@ -25,16 +24,9 @@ fn fixture(path: &str) -> Vec<u8> {
 /// Admit a GLB and hold its runtime resource; returns the define op.
 fn admit(harness: &mut Harness, path: &str) -> AnimatedMeshAsset {
     let bytes = fixture(path);
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(path.to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let imported = imported
-        .assets
-        .unwrap_or_else(|| panic!("{path} is admitted: {:?}", imported.diagnostics));
+    let imported = open_glb(&bytes);
     // The runtime serves the admitted bytes under their content identity.
-    let hash = imported.animated_mesh.identity.clone().expect("identity");
+    let hash = imported.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",
@@ -42,7 +34,7 @@ fn admit(harness: &mut Harness, path: &str) -> AnimatedMeshAsset {
         ),
         bytes,
     );
-    imported.animated_mesh
+    imported
 }
 
 fn animated(
@@ -822,15 +814,7 @@ fn a_skinned_mesh_without_clips_plays_a_clip_pack_as_its_own_clips() {
         if clipless {
             let pack = body.clone();
             let bytes = without_clips(&fixture(PATH));
-            let imported = import_animated_glb_asset(
-                &SourceUri::RelativePath("body-clipless.glb".to_owned()),
-                &bytes,
-                &ImportContext::default(),
-            );
-            body = imported
-                .assets
-                .unwrap_or_else(|| panic!("admitted: {:?}", imported.diagnostics))
-                .animated_mesh;
+            body = open_glb(&bytes);
             assert!(body.clips.is_empty());
             let hash = body.identity.clone().expect("identity");
             harness.resources.insert(

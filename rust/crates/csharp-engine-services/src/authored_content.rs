@@ -3,9 +3,9 @@ use std::{collections::BTreeMap, ffi::c_void};
 use crate::operation_diagnostics::{serve, Refusal, RefusalDiagnostic};
 use crate::CsharpEngineServicesError;
 use asset_catalog::{
-    decode_catalog, AdmittedAssetCatalog, AssetCatalog, AssetContext, AtlasInset, AtlasPadding,
-    AtlasRegionDefinition, CatalogEntry, CatalogResolveError, FallbackOutcome, FallbackVisual,
-    MaterialAuthority, MaterialDefinition, MaterialStyle, RenderMaterial, ResolvedVoxelSurface,
+    decode_catalog, AssetCatalog, AssetContext, AtlasInset, AtlasPadding, AtlasRegionDefinition,
+    CatalogEntry, CatalogResolveError, FallbackOutcome, FallbackVisual, MaterialAuthority,
+    MaterialDefinition, MaterialStyle, RenderMaterial, ResolvedVoxelSurface,
     ResolvedVoxelSurfaceMapping, StructuralClass, TextureDefinition, TextureFilter, TextureWrap,
     UvStrategy, VoxelAlphaMode, VoxelAtlasDefinition, VoxelSurfaceBinding, VoxelSurfaceMapping,
     VoxelSurfaceResolutionError,
@@ -21,7 +21,7 @@ use crate::{
 };
 
 pub(crate) struct RuntimeAuthoredContentBridge {
-    catalogs: BTreeMap<u64, AdmittedAssetCatalog>,
+    catalogs: BTreeMap<u64, AssetCatalog>,
     next_catalog: u64,
     /// Backing of the latest borrowed authored-content result.
     borrowed: crate::operation_diagnostics::BorrowedResult,
@@ -160,7 +160,7 @@ impl RuntimeAuthoredContentBridge {
     }
     fn retain(
         &mut self,
-        catalog: AdmittedAssetCatalog,
+        catalog: AssetCatalog,
     ) -> Result<NativeAuthoredCatalogHandle, AuthoredError> {
         let value = self.next_catalog;
         self.next_catalog = value + 1;
@@ -393,9 +393,7 @@ impl RuntimeAuthoredContentBridge {
                 alpha_mode: voxel_alpha(row.alpha_mode, row.alpha_cutoff)?,
             });
         }
-        self.retain(AdmittedAssetCatalog::trusted(AssetCatalog::from_entries(
-            values,
-        )))
+        self.retain(AssetCatalog::from_entries(values))
     }
     fn admit_content(
         &mut self,
@@ -417,14 +415,14 @@ impl RuntimeAuthoredContentBridge {
             message: error.message,
             source: error.path,
         })?;
-        self.retain(AdmittedAssetCatalog::trusted(catalog))
+        self.retain(catalog)
     }
     fn read_catalog(
         &mut self,
         handle: NativeAuthoredCatalogHandle,
     ) -> Option<NativeAuthoredCatalogReadoutResult> {
         let catalog = self.catalogs.get(&handle.value)?;
-        let (backing, result) = catalog_result(catalog.catalog())?;
+        let (backing, result) = catalog_result(catalog)?;
         self.borrowed.hold(backing);
         Some(result)
     }
@@ -445,7 +443,7 @@ impl RuntimeAuthoredContentBridge {
         )
         .map_err(AuthoredError::simple)?;
         let fallback_context = fallback_context(request.fallback_context)?;
-        let (entry, outcome, use_fallback) = match catalog.catalog().resolve_reference(&reference) {
+        let (entry, outcome, use_fallback) = match catalog.resolve_reference(&reference) {
             Ok(entry) => (
                 Some(entry.clone()),
                 NativeAuthoredResolutionKind::Present,
@@ -548,7 +546,6 @@ impl RuntimeAuthoredContentBridge {
             .get(&request.catalog.value)
             .ok_or_else(|| AuthoredError::simple("unknown catalog handle"))?;
         let entry = catalog
-            .catalog()
             .get(&material_id)
             .ok_or_else(|| AuthoredError::simple("material asset is missing"))?;
         let material = entry
@@ -556,7 +553,6 @@ impl RuntimeAuthoredContentBridge {
             .as_ref()
             .ok_or_else(|| AuthoredError::simple("asset has no material payload"))?;
         let render = catalog
-            .catalog()
             .render_material(&material_id)
             .map_err(|error| voxel_resolution_error(error, material_id.as_str()))?;
         let mut text = Text { values: vec![] };
@@ -718,7 +714,7 @@ fn resolved_material_row(
     material: &MaterialDefinition,
     render: &RenderMaterial,
 ) -> NativeAuthoredMaterialReadout {
-    let collision = material.collision_projection();
+    let collision = material.authority;
     NativeAuthoredMaterialReadout {
         entry_id: text.copy(entry.id.as_str()),
         solid: collision.solid,
@@ -1418,14 +1414,13 @@ mod tests {
                 },
                 style: atlas_style,
             });
-        let admitted = AdmittedAssetCatalog::admit(AssetCatalog::from_entries(vec![
+        let admitted = AssetCatalog::from_entries(vec![
             repeat_material,
             atlas_material,
             atlas_entry,
             repeat_texture_entry,
             atlas_texture_entry,
-        ]))
-        .expect("authored material catalog");
+        ]);
         let mut authored = RuntimeAuthoredContentBridge::new();
         authored.catalogs.insert(1, admitted);
         authored.next_catalog = 2;
@@ -1682,17 +1677,12 @@ fn shade(surface: Surface) -> vec4<f32> {
     fn admits_and_resolves_a_retained_content_catalog() {
         use std::collections::BTreeMap;
 
-        let source = AssetCatalog::from_entries(vec![CatalogEntry::new(
-            AssetId::parse("scene/test").unwrap(),
-            2,
-        )
-        .with_hash(AssetHash::parse("aabb").unwrap())
-        .with_label("Test")]);
-        let canonical = asset_catalog::encode_catalog(&source).unwrap().into_bytes();
+        let document =
+            br#"{"entries": [{"id": "scene/test", "version": 2, "hash": "aabb", "label": "Test"}]}"#;
         let mut resources = BTreeMap::new();
         resources.insert(
             "catalog.json".to_owned(),
-            crate::ContentBytes::from(canonical),
+            crate::ContentBytes::from(&document[..]),
         );
         let mut content = RuntimeContentBridge::new(resources);
         let content_api = crate::content::api(&mut content);

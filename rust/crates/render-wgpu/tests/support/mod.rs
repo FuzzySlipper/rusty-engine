@@ -7,9 +7,18 @@
 
 pub mod splat_glb;
 
-use std::{borrow::Cow, collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
 use animation_pose::{AnimatedScene, Completion, PoseModel};
+use asset_import::{import_trusted_glb, ParsedGlb};
 
 use render_host_contracts::{
     RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
@@ -26,6 +35,18 @@ pub const WIDTH: u32 = 320;
 pub const HEIGHT: u32 = 180;
 const CHANNEL_TOLERANCE: u8 = 12;
 const DIFFERING_PIXEL_FRACTION: f64 = 0.002;
+
+/// A GLB opened as the runtime opens product content, under an identity no
+/// other has.
+pub fn open_glb(bytes: &[u8]) -> AnimatedMeshAsset {
+    static OPENED: AtomicU64 = AtomicU64::new(0);
+    let identity = format!("glb-{}", OPENED.fetch_add(1, Ordering::Relaxed));
+    let glb = ParsedGlb::decode(bytes).expect("a GLB");
+    let opened = import_trusted_glb(&glb, &identity);
+    opened
+        .mesh
+        .unwrap_or_else(|| panic!("the GLB opens: {:?}", opened.diagnostics))
+}
 
 #[derive(Default)]
 pub struct Resources(HashMap<String, Arc<[u8]>>);

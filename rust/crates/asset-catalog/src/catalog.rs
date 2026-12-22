@@ -1,5 +1,8 @@
 use core_assets::{AssetHash, AssetId, AssetKind, AssetReference, AssetVersionReq};
 
+use serde::Deserialize;
+
+use crate::decode::{asset_id, optional_hash, references};
 use crate::{
     MaterialDefinition, RenderMaterial, ResolvedVoxelSurface, ResolvedVoxelSurfaceMapping,
     TextureDefinition, VoxelAtlasDefinition, VoxelSurfaceBinding, VoxelSurfaceMapping,
@@ -7,20 +10,22 @@ use crate::{
 };
 
 /// One authored asset definition.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CatalogEntry {
+    #[serde(deserialize_with = "asset_id")]
     pub id: AssetId,
     pub version: u32,
+    #[serde(default, deserialize_with = "optional_hash")]
     pub hash: Option<AssetHash>,
     /// Source location is metadata, never stable identity.
     pub source_path: Option<String>,
     pub label: Option<String>,
+    #[serde(default, deserialize_with = "references")]
     pub dependencies: Vec<AssetReference>,
-    /// Required for material IDs and rejected for every other asset kind.
     pub material: Option<MaterialDefinition>,
-    /// Optional canonical texture facts. Legacy texture entries may omit this.
     pub texture: Option<TextureDefinition>,
-    /// Optional voxel atlas facts, owned by a sprite-sheet asset.
+    /// Owned by a sprite-sheet asset.
     pub voxel_atlas: Option<VoxelAtlasDefinition>,
 }
 
@@ -79,28 +84,55 @@ impl CatalogEntry {
     }
 }
 
-/// Authored asset definitions. Construction is intentionally separate from
-/// validation so decoders can return complete classified reports.
+/// The authored entries, ordered by id, each naming every asset it depends on.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AssetCatalog {
-    pub entries: Vec<CatalogEntry>,
+    entries: Vec<CatalogEntry>,
 }
 
 impl AssetCatalog {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn from_entries(entries: Vec<CatalogEntry>) -> Self {
+    /// Orders the entries and completes each one's dependencies: the texture or atlas a voxel
+    /// surface maps, and an atlas's texture, are dependencies of the entry
+    /// that names them whether or not they were also listed there.
+    pub fn from_entries(mut entries: Vec<CatalogEntry>) -> Self {
+        entries.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
+        for entry in &mut entries {
+            let surface = entry
+                .material
+                .as_ref()
+                .and_then(|material| material.style.voxel_surface.as_ref())
+                .map(|surface| match &surface.mapping {
+                    VoxelSurfaceMapping::Repeat { texture, .. } => texture.clone(),
+                    VoxelSurfaceMapping::Atlas { atlas, .. } => atlas.clone(),
+                });
+            let atlas_texture = entry
+                .voxel_atlas
+                .as_ref()
+                .map(|atlas| atlas.texture.clone());
+            entry
+                .dependencies
+                .extend(surface.into_iter().chain(atlas_texture));
+            entry.dependencies.sort_by(|left, right| {
+                left.id()
+                    .as_str()
+                    .cmp(right.id().as_str())
+                    .then_with(|| version_key(left.version()).cmp(&version_key(right.version())))
+                    .then_with(|| {
+                        left.hash()
+                            .map(AssetHash::as_str)
+                            .cmp(&right.hash().map(AssetHash::as_str))
+                    })
+            });
+            entry.dependencies.dedup();
+            if let Some(atlas) = &mut entry.voxel_atlas {
+                atlas.regions.sort_by(|left, right| left.id.cmp(&right.id));
+            }
+        }
         Self { entries }
     }
 
     pub fn get(&self, id: &AssetId) -> Option<&CatalogEntry> {
         self.entries.iter().find(|entry| &entry.id == id)
-    }
-
-    pub fn contains(&self, id: &AssetId) -> bool {
-        self.get(id).is_some()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &CatalogEntry> {
@@ -207,50 +239,6 @@ impl AssetCatalog {
                 CatalogResolveError::Missing { .. } => VoxelSurfaceResolutionError::MissingAsset,
                 CatalogResolveError::Stale { .. } => VoxelSurfaceResolutionError::StaleReference,
             })
-    }
-
-    /// Deterministically order owned catalog data by entry identity and
-    /// complete each entry's dependencies: the texture or atlas a voxel
-    /// surface maps, and an atlas's texture, are dependencies of the entry
-    /// that names them whether or not they were also listed there. Exact
-    /// repeats collapse; one id asked for at different versions or hashes
-    /// stays for validation to refuse.
-    pub fn canonical(mut self) -> Self {
-        self.entries
-            .sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
-        for entry in &mut self.entries {
-            let surface = entry
-                .material
-                .as_ref()
-                .and_then(|material| material.style.voxel_surface.as_ref())
-                .map(|surface| match &surface.mapping {
-                    VoxelSurfaceMapping::Repeat { texture, .. } => texture.clone(),
-                    VoxelSurfaceMapping::Atlas { atlas, .. } => atlas.clone(),
-                });
-            let atlas_texture = entry
-                .voxel_atlas
-                .as_ref()
-                .map(|atlas| atlas.texture.clone());
-            entry
-                .dependencies
-                .extend(surface.into_iter().chain(atlas_texture));
-            entry.dependencies.sort_by(|left, right| {
-                left.id()
-                    .as_str()
-                    .cmp(right.id().as_str())
-                    .then_with(|| version_key(left.version()).cmp(&version_key(right.version())))
-                    .then_with(|| {
-                        left.hash()
-                            .map(AssetHash::as_str)
-                            .cmp(&right.hash().map(AssetHash::as_str))
-                    })
-            });
-            entry.dependencies.dedup();
-            if let Some(atlas) = &mut entry.voxel_atlas {
-                atlas.regions.sort_by(|left, right| left.id.cmp(&right.id));
-            }
-        }
-        self
     }
 }
 

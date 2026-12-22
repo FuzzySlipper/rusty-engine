@@ -1142,7 +1142,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::{import_animated_glb_asset, ImportCode, ImportContext, SourceUri};
+    use crate::ImportCode;
 
     /// A GLB of two Gaussians, its primitive's attributes edited by `edit`
     /// and the document by `extra`.
@@ -1198,21 +1198,17 @@ mod tests {
         out
     }
 
-    fn import(bytes: &[u8]) -> crate::AnimatedGlbImportOutcome {
-        import_animated_glb_asset(
-            &SourceUri::RelativePath("splats.glb".to_owned()),
-            bytes,
-            &ImportContext::default(),
-        )
+    fn import(bytes: &[u8]) -> crate::GlbImport {
+        crate::check_glb(&crate::ParsedGlb::parse(bytes).expect("a GLB"))
     }
 
     #[test]
     fn a_splat_glb_is_admitted_with_its_gaussians_bounds_in_model_space() {
         let outcome = import(&glb(|_| {}, |_| {}));
         let assets = outcome
-            .assets
+            .mesh
             .unwrap_or_else(|| panic!("admitted: {:?}", outcome.diagnostics));
-        let bounds = assets.animated_mesh.bounds;
+        let bounds = assets.bounds;
         // Centres to three standard deviations, moved by the node.
         assert_eq!(
             bounds.min.map(|v| (v * 1000.0).round()),
@@ -1222,7 +1218,7 @@ mod tests {
             bounds.max.map(|v| (v * 1000.0).round()),
             [350.0, 1250.0, 2150.0]
         );
-        assert!(assets.animated_mesh.clips.is_empty());
+        assert!(assets.clips.is_empty());
     }
 
     #[test]
@@ -1233,7 +1229,7 @@ mod tests {
             },
             |_| {},
         ));
-        assert!(outcome.assets.is_none());
+        assert!(outcome.mesh.is_none());
         assert!(outcome
             .diagnostics
             .iter()
@@ -1247,7 +1243,7 @@ mod tests {
             |attributes| attributes["_NORMAL"] = serde_json::json!(2),
             |_| {},
         ));
-        assert!(with.assets.is_some(), "{:?}", with.diagnostics);
+        assert!(with.mesh.is_some(), "{:?}", with.diagnostics);
         let short = import(&glb(
             |attributes| attributes["_NORMAL"] = serde_json::json!(4),
             |document| {
@@ -1259,7 +1255,7 @@ mod tests {
                     ));
             },
         ));
-        assert!(short.assets.is_none());
+        assert!(short.mesh.is_none());
         assert!(short.diagnostics.iter().any(|d| {
             d.code == ImportCode::AttributeLengthMismatch && d.message.contains("_NORMAL")
         }));
@@ -1279,7 +1275,7 @@ mod tests {
         let with = group(serde_json::json!(
             {"bufferView": 3, "componentType": 5121, "count": 2, "type": "SCALAR"}
         ));
-        assert!(with.assets.is_some(), "{:?}", with.diagnostics);
+        assert!(with.mesh.is_some(), "{:?}", with.diagnostics);
         for (accessor, code) in [
             (
                 serde_json::json!({"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR"}),
@@ -1295,7 +1291,7 @@ mod tests {
             ),
         ] {
             let refused = group(accessor.clone());
-            assert!(refused.assets.is_none(), "{accessor}");
+            assert!(refused.mesh.is_none(), "{accessor}");
             assert!(
                 refused
                     .diagnostics
@@ -1339,11 +1335,10 @@ mod tests {
                 },
             )
         };
-        let sets = |outcome: crate::AnimatedGlbImportOutcome| {
-            let assets = outcome.assets;
+        let sets = |outcome: crate::GlbImport| {
+            let assets = outcome.mesh;
             assets
                 .unwrap_or_else(|| panic!("{:?}", outcome.diagnostics))
-                .animated_mesh
                 .splat_color_sets
         };
         assert_eq!(sets(import(&source(&[]))), 0);
@@ -1387,7 +1382,7 @@ mod tests {
             ),
         ] {
             let refused = import(&source(&names));
-            assert!(refused.assets.is_none(), "{named}");
+            assert!(refused.mesh.is_none(), "{named}");
             assert!(
                 refused
                     .diagnostics
@@ -1411,7 +1406,7 @@ mod tests {
                 },
                 |_| {},
             );
-            let names = |outcome: &crate::AnimatedGlbImportOutcome| {
+            let names = |outcome: &crate::GlbImport| {
                 outcome
                     .diagnostics
                     .iter()
@@ -1419,12 +1414,12 @@ mod tests {
                     .count()
             };
             let refused = import(&bytes);
-            assert!(refused.assets.is_none(), "{name}");
+            assert!(refused.mesh.is_none(), "{name}");
             assert_eq!(names(&refused), 1, "{name}: {:?}", refused.diagnostics);
             let trusted = import_trusted(&bytes);
             assert_eq!(names(&trusted), 1, "{name}: {:?}", trusted.diagnostics);
-            let assets = trusted.assets.unwrap_or_else(|| panic!("{name}"));
-            assert_eq!(assets.animated_mesh.splat_color_sets, 1, "{name}");
+            let assets = trusted.mesh.unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(assets.splat_color_sets, 1, "{name}");
         }
     }
 
@@ -1456,9 +1451,9 @@ mod tests {
             ("no such type", source(shapeless, 4)),
             ("no such accessor", source(short, 99)),
         ] {
-            assert!(import(&bytes).assets.is_none(), "{name}");
+            assert!(import(&bytes).mesh.is_none(), "{name}");
             let trusted = import_trusted(&bytes);
-            let named = |outcome: &crate::AnimatedGlbImportOutcome| {
+            let named = |outcome: &crate::GlbImport| {
                 outcome
                     .diagnostics
                     .iter()
@@ -1466,8 +1461,8 @@ mod tests {
                     .count()
             };
             assert_eq!(named(&trusted), 1, "{name}: {:?}", trusted.diagnostics);
-            let assets = trusted.assets.unwrap_or_else(|| panic!("{name}"));
-            assert_eq!(assets.animated_mesh.splat_color_sets, 2, "{name}");
+            let assets = trusted.mesh.unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(assets.splat_color_sets, 2, "{name}");
         }
     }
 
@@ -1507,7 +1502,7 @@ mod tests {
             );
             let case = format!("{base:?} {set:?}");
             let refused = import(&bytes);
-            assert_eq!(refused.assets.is_none(), named.is_some(), "{case}");
+            assert_eq!(refused.mesh.is_none(), named.is_some(), "{case}");
             let trusted = import_trusted(&bytes);
             for outcome in [&refused, &trusted] {
                 let faults: Vec<_> = outcome
@@ -1520,8 +1515,8 @@ mod tests {
                     assert!(faults[0].message.contains(named), "{case}: {faults:?}");
                 }
             }
-            let assets = trusted.assets.expect("admitted");
-            assert_eq!(assets.animated_mesh.splat_color_sets, 1, "{case}");
+            let assets = trusted.mesh.expect("admitted");
+            assert_eq!(assets.splat_color_sets, 1, "{case}");
         }
     }
 
@@ -1551,14 +1546,14 @@ mod tests {
                 },
             );
             let finite = import(&bytes);
-            assert!(finite.assets.is_some(), "{name}: {:?}", finite.diagnostics);
+            assert!(finite.mesh.is_some(), "{name}: {:?}", finite.diagnostics);
             // The first one's alpha.
             let alpha = bytes.len() - core_bytes().len() + 72 + 12;
             assert_eq!(bytes[alpha..alpha + 4], 0.5f32.to_le_bytes());
             for value in [f32::NAN, f32::INFINITY] {
                 bytes[alpha..alpha + 4].copy_from_slice(&value.to_le_bytes());
                 let refused = import(&bytes);
-                assert!(refused.assets.is_none(), "{name} {value}");
+                assert!(refused.mesh.is_none(), "{name} {value}");
                 assert!(
                     refused
                         .diagnostics
@@ -1568,8 +1563,8 @@ mod tests {
                     refused.diagnostics
                 );
                 let trusted = import_trusted(&bytes);
-                let assets = trusted.assets.expect("admitted");
-                assert_eq!(assets.animated_mesh.splat_color_sets, 2, "{name} {value}");
+                let assets = trusted.mesh.expect("admitted");
+                assert_eq!(assets.splat_color_sets, 2, "{name} {value}");
             }
         }
     }
@@ -1585,7 +1580,7 @@ mod tests {
                     .push(serde_json::json!({"attributes": {"POSITION": 0}}));
             },
         ));
-        assert!(triangles.assets.is_none());
+        assert!(triangles.mesh.is_none());
         assert!(triangles
             .diagnostics
             .iter()
@@ -1597,7 +1592,7 @@ mod tests {
                     serde_json::json!([{"name": "idle", "channels": [], "samplers": []}]);
             },
         ));
-        assert!(clips.assets.is_none());
+        assert!(clips.mesh.is_none());
     }
 
     /// A core's bytes, appended to a test GLB's BIN chunk: three vertices'
@@ -1665,7 +1660,7 @@ mod tests {
                     },
                 );
                 let refused = import(&bytes);
-                assert!(refused.assets.is_none(), "{name}, {case}");
+                assert!(refused.mesh.is_none(), "{name}, {case}");
                 assert!(
                     refused
                         .diagnostics
@@ -1676,11 +1671,7 @@ mod tests {
                 );
                 if member == "byteLength" {
                     let trusted = import_trusted(&bytes);
-                    assert!(
-                        trusted.assets.is_some(),
-                        "{name}: {:?}",
-                        trusted.diagnostics
-                    );
+                    assert!(trusted.mesh.is_some(), "{name}: {:?}", trusted.diagnostics);
                 }
             }
         }
@@ -1716,7 +1707,7 @@ mod tests {
             bytes[first..first + 4].copy_from_slice(&f32::NAN.to_le_bytes());
             let outcome = import(&bytes);
             assert!(
-                outcome.assets.is_some(),
+                outcome.mesh.is_some(),
                 "{primitive} {name}: {:?}",
                 outcome.diagnostics
             );
@@ -1740,7 +1731,7 @@ mod tests {
             },
         );
         for (outcome, admitted) in [(import(&bytes), false), (import_trusted(&bytes), true)] {
-            assert_eq!(outcome.assets.is_some(), admitted);
+            assert_eq!(outcome.mesh.is_some(), admitted);
             assert!(
                 outcome
                     .diagnostics
@@ -1826,11 +1817,7 @@ mod tests {
         ];
         for (case, bytes) in cases {
             for outcome in [import(&bytes), import_trusted(&bytes)] {
-                assert!(
-                    outcome.assets.is_some(),
-                    "{case}: {:?}",
-                    outcome.diagnostics
-                );
+                assert!(outcome.mesh.is_some(), "{case}: {:?}", outcome.diagnostics);
             }
         }
     }
@@ -1926,26 +1913,22 @@ mod tests {
                 };
                 let case = format!("{figure} {name}");
                 let finite = import(&bytes);
-                assert!(finite.assets.is_some(), "{case}: {:?}", finite.diagnostics);
+                assert!(finite.mesh.is_some(), "{case}: {:?}", finite.diagnostics);
                 let first = bytes.len() - SPARE;
                 for value in [f32::NAN, f32::NEG_INFINITY] {
                     bytes[first..first + 4].copy_from_slice(&value.to_le_bytes());
                     // An infinite centre has no bounds to draw within.
                     if value.is_nan() {
                         let trusted = import_trusted(&bytes);
-                        assert!(
-                            trusted.assets.is_some(),
-                            "{case}: {:?}",
-                            trusted.diagnostics
-                        );
+                        assert!(trusted.mesh.is_some(), "{case}: {:?}", trusted.diagnostics);
                     }
                     let refused = import(&bytes);
                     let named = refused
                         .diagnostics
                         .iter()
                         .any(|d| d.code == ImportCode::NonFiniteValue && d.message.contains(name));
-                    if refused.assets.is_some() || !named {
-                        let admitted = refused.assets.is_some();
+                    if refused.mesh.is_some() || !named {
+                        let admitted = refused.mesh.is_some();
                         wrong.push(format!(
                             "{case} {value}: admitted {admitted}, {:?}",
                             refused.diagnostics
@@ -2011,15 +1994,14 @@ mod tests {
     /// does not widen the splats' bounds.
     #[test]
     fn a_core_beside_gaussians_or_cards_is_admitted_inside_their_bounds() {
-        let plain = import(&glb(|_| {}, |_| {})).assets.unwrap().animated_mesh;
+        let plain = import(&glb(|_| {}, |_| {})).mesh.unwrap();
         let outcome = import(&glb(
             |_| {},
             |document| add_core(document, 88, false, |_| {}),
         ));
         let mesh = outcome
-            .assets
-            .unwrap_or_else(|| panic!("admitted: {:?}", outcome.diagnostics))
-            .animated_mesh;
+            .mesh
+            .unwrap_or_else(|| panic!("admitted: {:?}", outcome.diagnostics));
         assert_eq!(mesh.bounds.min, plain.bounds.min);
         assert_eq!(mesh.bounds.max, plain.bounds.max);
         let outcome = import(&cards_glb(
@@ -2027,16 +2009,12 @@ mod tests {
             |_| {},
             |document| add_core(document, 160, true, |_| {}),
         ));
-        assert!(outcome.assets.is_some(), "{:?}", outcome.diagnostics);
+        assert!(outcome.mesh.is_some(), "{:?}", outcome.diagnostics);
     }
 
-    fn import_trusted(bytes: &[u8]) -> crate::AnimatedGlbImportOutcome {
+    fn import_trusted(bytes: &[u8]) -> crate::GlbImport {
         let parsed = crate::ParsedGlb::decode(bytes).expect("a GLB");
-        crate::import_trusted_animated_glb(
-            &SourceUri::RelativePath("splats.glb".to_owned()),
-            &parsed,
-            &"ab".repeat(32),
-        )
+        crate::import_trusted_glb(&parsed, &"ab".repeat(32))
     }
 
     /// A trusted splat GLB is read by vertex for every triangle primitive the
@@ -2064,7 +2042,7 @@ mod tests {
                 .remove("extras");
         };
         let beside = import_trusted(&cards(|_| {}, ordinary));
-        assert!(beside.assets.is_some(), "{:?}", beside.diagnostics);
+        assert!(beside.mesh.is_some(), "{:?}", beside.diagnostics);
         assert!(beside
             .diagnostics
             .iter()
@@ -2079,7 +2057,7 @@ mod tests {
                 document["accessors"][9]["count"] = serde_json::json!(2);
             },
         ));
-        assert!(short.assets.is_none());
+        assert!(short.mesh.is_none());
         assert!(short
             .diagnostics
             .iter()
@@ -2092,7 +2070,7 @@ mod tests {
             |_| {},
         ));
         assert!(
-            without_normals.assets.is_some(),
+            without_normals.mesh.is_some(),
             "{:?}",
             without_normals.diagnostics
         );
@@ -2109,7 +2087,7 @@ mod tests {
     fn malformed_cores_are_refused() {
         let refused = |bytes: Vec<u8>, code: ImportCode, word: &str| {
             let outcome = import(&bytes);
-            assert!(outcome.assets.is_none(), "{word}");
+            assert!(outcome.mesh.is_none(), "{word}");
             assert!(
                 outcome
                     .diagnostics
@@ -2303,9 +2281,8 @@ mod tests {
     fn a_card_glb_is_admitted_with_its_cards_bounds() {
         let outcome = import(&cards_glb(false, |_| {}, |_| {}));
         let mesh = outcome
-            .assets
-            .unwrap_or_else(|| panic!("admitted: {:?}", outcome.diagnostics))
-            .animated_mesh;
+            .mesh
+            .unwrap_or_else(|| panic!("admitted: {:?}", outcome.diagnostics));
         // Centres reaching hypot(0.03, 0.04) = 0.05, moved by the node.
         assert_eq!(
             mesh.bounds.min.map(|v| (v * 1000.0).round()),
@@ -2317,9 +2294,8 @@ mod tests {
         );
         let skinned = import(&cards_glb(true, |_| {}, |_| {}));
         let mesh = skinned
-            .assets
-            .unwrap_or_else(|| panic!("admitted: {:?}", skinned.diagnostics))
-            .animated_mesh;
+            .mesh
+            .unwrap_or_else(|| panic!("admitted: {:?}", skinned.diagnostics));
         assert_eq!(
             mesh.bounds.min.map(|v| (v * 1000.0).round()),
             [-50.0, 950.0, -50.0]
@@ -2352,7 +2328,7 @@ mod tests {
         };
         // The normals read the centres' floats; the albedo is the atlas.
         let admitted = lit(0, 0);
-        assert!(admitted.assets.is_some(), "{:?}", admitted.diagnostics);
+        assert!(admitted.mesh.is_some(), "{:?}", admitted.diagnostics);
         let short = lit(7, 0);
         assert!(short.diagnostics.iter().any(|d| {
             d.code == ImportCode::AttributeLengthMismatch && d.message.contains("_NORMAL")
@@ -2396,7 +2372,7 @@ mod tests {
         };
         for (first, second) in [(None, Some(1)), (Some(1), None), (Some(0), Some(1))] {
             let refused = pair(first, second);
-            assert!(refused.assets.is_none(), "{first:?}, {second:?}");
+            assert!(refused.mesh.is_none(), "{first:?}, {second:?}");
             assert!(
                 refused.diagnostics.iter().any(|d| {
                     d.code == ImportCode::UnsupportedFeature && d.message.contains("albedo atlas")
@@ -2408,7 +2384,7 @@ mod tests {
         for (first, second) in [(None, None), (Some(1), Some(1))] {
             let admitted = pair(first, second);
             assert!(
-                admitted.assets.is_some(),
+                admitted.mesh.is_some(),
                 "{first:?}, {second:?}: {:?}",
                 admitted.diagnostics
             );
@@ -2422,7 +2398,7 @@ mod tests {
     fn malformed_card_glbs_are_refused() {
         let refused = |bytes: Vec<u8>, code: ImportCode, word: &str| {
             let outcome = import(&bytes);
-            assert!(outcome.assets.is_none(), "{word}");
+            assert!(outcome.mesh.is_none(), "{word}");
             assert!(
                 outcome
                     .diagnostics
@@ -2521,9 +2497,8 @@ mod tests {
         let bytes = include_bytes!("../../../../fixtures/render/assets/splats/skinned-arm.glb");
         let outcome = import(bytes);
         let mesh = outcome
-            .assets
-            .unwrap_or_else(|| panic!("admitted: {:?}", outcome.diagnostics))
-            .animated_mesh;
+            .mesh
+            .unwrap_or_else(|| panic!("admitted: {:?}", outcome.diagnostics));
         let rig = mesh.rig.expect("a skinned splat GLB names its rig");
         let ids: Vec<&str> = rig.joints.iter().map(|joint| joint.id.as_str()).collect();
         assert_eq!(ids, ["arm", "root"]);
@@ -2538,7 +2513,7 @@ mod tests {
     /// Whether a tool refuses `bytes` with an error that names `locus`.
     fn refused_at(bytes: &[u8], locus: &str) -> Result<(), String> {
         let outcome = import(bytes);
-        if outcome.assets.is_none()
+        if outcome.mesh.is_none()
             && outcome
                 .diagnostics
                 .iter()

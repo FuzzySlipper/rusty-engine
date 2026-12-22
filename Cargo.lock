@@ -470,7 +470,6 @@ name = "asset-catalog"
 version = "0.1.0"
 dependencies = [
  "core-assets",
- "core-voxel",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -480,17 +479,10 @@ dependencies = [
 name = "asset-import"
 version = "0.1.0"
 dependencies = [
- "asset-catalog",
  "base64 0.22.1",
- "core-assets",
- "core-space",
  "gltf",
  "render-model",
- "serde",
  "serde_json",
- "serde_path_to_error",
- "sha2 0.10.9",
- "svc-collision",
 ]
 
 [[package]]

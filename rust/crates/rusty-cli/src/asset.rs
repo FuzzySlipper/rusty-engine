@@ -5,36 +5,30 @@
 
 use std::{borrow::Cow, path::Path};
 
-use asset_import::{
-    admit_glb_source, import_animated_glb_asset, import_parsed_animated_glb_asset,
-    GlbSourceClosure, ImportContext, ImportDiagnostic, ParsedGlb, ResourceUris, SourceUri,
-};
+use asset_import::{admit_glb_source, GlbSourceClosure, ImportDiagnostic, ParsedGlb, ResourceUris};
 use serde_json::{json, Value};
 
 /// Admits `bytes` with every check, as a GLB with no companion files: the
 /// closure packer, then the animated-mesh import. The diagnostics are the
 /// first step's refusal, or the import's diagnostics.
-pub(crate) fn check_glb(file_name: &str, bytes: Vec<u8>) -> (bool, Vec<ImportDiagnostic>) {
-    let admitted = ParsedGlb::parse(&bytes).and_then(|root| {
+pub(crate) fn check_glb(bytes: &[u8]) -> (bool, Vec<ImportDiagnostic>) {
+    let checked = ParsedGlb::parse(bytes).and_then(|root| {
         let (packed, _) = admit_glb_source(&GlbSourceClosure {
             root: &root,
             resources: Vec::new(),
             uris: ResourceUris::Canonical,
         })?;
-        Ok((root, packed))
-    });
-    let (root, packed) = match admitted {
-        Ok(admitted) => admitted,
-        Err(diagnostic) => return (false, vec![diagnostic]),
-    };
-    let uri = SourceUri::RelativePath(file_name.to_owned());
-    let outcome = match packed {
-        Cow::Borrowed(_) => {
-            import_parsed_animated_glb_asset(&uri, &root, &ImportContext::default())
+        match packed {
+            Cow::Borrowed(_) => Ok(asset_import::check_glb(&root)),
+            Cow::Owned(packed) => {
+                ParsedGlb::parse(&packed).map(|glb| asset_import::check_glb(&glb))
+            }
         }
-        Cow::Owned(packed) => import_animated_glb_asset(&uri, &packed, &ImportContext::default()),
-    };
-    (outcome.assets.is_some(), outcome.diagnostics)
+    });
+    match checked {
+        Ok(checked) => (checked.mesh.is_some(), checked.diagnostics),
+        Err(refusal) => (false, vec![refusal]),
+    }
 }
 
 pub(crate) fn report(path: &Path, admitted: bool, diagnostics: &[ImportDiagnostic]) -> Value {
@@ -92,7 +86,7 @@ mod tests {
 
     #[test]
     fn a_self_contained_glb_is_admitted() {
-        let (admitted, diagnostics) = check_glb("character.glb", CHARACTER.to_vec());
+        let (admitted, diagnostics) = check_glb(CHARACTER);
         assert!(admitted, "{diagnostics:?}");
         assert!(codes(&diagnostics).is_empty());
         let report = report(Path::new("character.glb"), admitted, &diagnostics);
@@ -108,7 +102,7 @@ mod tests {
             image.remove("mimeType");
             image.insert("uri".into(), json!("skin.png"));
         });
-        let (admitted, diagnostics) = check_glb("character.glb", glb);
+        let (admitted, diagnostics) = check_glb(&glb);
         assert!(!admitted);
         assert_eq!(codes(&diagnostics), ["externalResource"]);
         let report = report(Path::new("character.glb"), admitted, &diagnostics);
@@ -120,7 +114,7 @@ mod tests {
     fn unadmitted_extensions_are_refused_with_the_runtime_codes() {
         // The Engine's allowlist refuses an extension the source uses...
         let used = edited(|root| root["extensionsUsed"] = json!(["KHR_materials_sheen"]));
-        let (admitted, diagnostics) = check_glb("character.glb", used);
+        let (admitted, diagnostics) = check_glb(&used);
         assert!(!admitted);
         assert_eq!(codes(&diagnostics), ["unsupportedFeature"]);
         assert_eq!(diagnostics[0].locus, "source.extensionsUsed");
@@ -129,12 +123,12 @@ mod tests {
             root["extensionsUsed"] = json!(["KHR_draco_mesh_compression"]);
             root["extensionsRequired"] = json!(["KHR_draco_mesh_compression"]);
         });
-        let (admitted, diagnostics) = check_glb("character.glb", required);
+        let (admitted, diagnostics) = check_glb(&required);
         assert!(!admitted);
         assert_eq!(codes(&diagnostics), ["invalidContainer"]);
         assert!(diagnostics[0].message.contains("extensionsRequired"));
         // ...and an admitted one, declared, passes.
         let webp = edited(|root| root["extensionsUsed"] = json!(["EXT_texture_webp"]));
-        assert!(check_glb("character.glb", webp).0);
+        assert!(check_glb(&webp).0);
     }
 }

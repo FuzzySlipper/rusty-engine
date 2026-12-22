@@ -2,7 +2,7 @@
 //! of clips in one GLB, and clip packs that carry only the skeleton and
 //! their clips.
 
-use asset_import::{import_animated_glb_asset, ImportCode, ImportContext, SourceUri};
+use asset_import::{check_glb, ImportCode, ParsedGlb};
 
 /// A synthetic character GLB: a chain of `joints` skin joints, `clips`
 /// clips each turning every joint over `keys` keys at 30 fps (and moving
@@ -178,12 +178,8 @@ pub fn character_glb(joints: usize, clips: usize, keys: usize, mesh: bool) -> Ve
     glb
 }
 
-fn admit(name: &str, bytes: &[u8]) -> asset_import::AnimatedGlbImportOutcome {
-    import_animated_glb_asset(
-        &SourceUri::RelativePath(format!("{name}.glb")),
-        bytes,
-        &ImportContext::default(),
-    )
+fn admit(bytes: &[u8]) -> asset_import::GlbImport {
+    check_glb(&ParsedGlb::parse(bytes).expect("a GLB"))
 }
 
 #[test]
@@ -191,39 +187,33 @@ fn a_game_character_with_hundreds_of_clips_is_one_glb() {
     // The Dark Messiah orc: 54 joints, 334 sequences, about 2 s each.
     let source = character_glb(54, 334, 60, true);
     let started = std::time::Instant::now();
-    let outcome = admit("orc", &source);
+    let outcome = admit(&source);
     let took = started.elapsed();
     let imported = outcome
-        .assets
+        .mesh
         .unwrap_or_else(|| panic!("the orc is admitted: {:?}", outcome.diagnostics));
-    assert_eq!(imported.animated_mesh.clips.len(), 334);
-    assert_eq!(imported.receipt.joint_count, 54);
-    eprintln!(
-        "orc: {} bytes, {} channels, {} keyframes, admitted in {took:?}",
-        source.len(),
-        imported.receipt.channel_count,
-        imported.receipt.keyframe_count
-    );
+    assert_eq!(imported.clips.len(), 334);
+    assert_eq!(imported.rig.as_ref().unwrap().joints.len(), 54);
+    eprintln!("orc: {} bytes, admitted in {took:?}", source.len());
 }
 
 #[test]
 fn a_clip_pack_carries_only_its_skeleton_and_clips() {
     let pack = character_glb(54, 120, 60, false);
-    let outcome = admit("orc.clips1", &pack);
+    let outcome = admit(&pack);
     let imported = outcome
-        .assets
+        .mesh
         .unwrap_or_else(|| panic!("a skin-only pack is admitted: {:?}", outcome.diagnostics));
-    assert_eq!(imported.animated_mesh.clips.len(), 120);
-    let primary = admit("orc", &character_glb(54, 4, 30, true))
-        .assets
+    assert_eq!(imported.clips.len(), 120);
+    let primary = admit(&character_glb(54, 4, 30, true))
+        .mesh
         .expect("the primary is admitted");
     assert!(
         primary
-            .animated_mesh
             .rig
             .as_ref()
             .unwrap()
-            .is_clip_compatible_with(imported.animated_mesh.rig.as_ref().expect("the pack's rig")),
+            .is_clip_compatible_with(imported.rig.as_ref().expect("the pack's rig")),
         "the pack shares the primary's rig"
     );
 }
@@ -237,24 +227,16 @@ fn a_trusted_clip_pack_is_neither_validated_nor_hashed_again() {
     let pack = with_json(&character_glb(54, 3, 30, false), |json| {
         json.replacen('{', "{\"samplers\":[{\"magFilter\":1}],", 1)
     });
-    assert!(
-        admit("orc.clips1", &pack).assets.is_none(),
-        "the checked import validates"
-    );
+    assert!(admit(&pack).mesh.is_none(), "the checked import validates");
     let identity = "ab".repeat(32);
     let parsed = asset_import::ParsedGlb::decode(&pack).expect("the pack decodes");
-    let outcome = asset_import::import_trusted_animated_glb(
-        &SourceUri::RelativePath("orc.clips1.glb".to_owned()),
-        &parsed,
-        &identity,
-    );
+    let outcome = asset_import::import_trusted_glb(&parsed, &identity);
     let imported = outcome
-        .assets
+        .mesh
         .unwrap_or_else(|| panic!("a trusted pack is admitted: {:?}", outcome.diagnostics));
-    assert_eq!(imported.animated_mesh.clips.len(), 3);
-    assert!(imported.animated_mesh.asset.contains(&identity));
+    assert_eq!(imported.clips.len(), 3);
+    assert!(imported.asset.contains(&identity));
     assert!(imported
-        .animated_mesh
         .identity
         .as_deref()
         .is_some_and(|hash| hash.contains(&identity)));
@@ -269,29 +251,21 @@ fn a_trusted_clip_pack_warns_of_unnamed_clips_and_joints_and_is_admitted() {
         json.replacen("\"name\":\"clip_000\",", "", 1)
             .replacen("\"name\":\"joint_53\",", "", 1)
     });
-    let checked = admit("orc.clips1", &pack);
-    assert!(checked.assets.is_none(), "a tool refuses the unnamed clip");
+    let checked = admit(&pack);
+    assert!(checked.mesh.is_none(), "a tool refuses the unnamed clip");
 
     let parsed = asset_import::ParsedGlb::decode(&pack).expect("the pack decodes");
-    let outcome = asset_import::import_trusted_animated_glb(
-        &SourceUri::RelativePath("orc.clips1.glb".to_owned()),
-        &parsed,
-        &"ab".repeat(32),
-    );
+    let outcome = asset_import::import_trusted_glb(&parsed, &"ab".repeat(32));
     let imported = outcome
-        .assets
+        .mesh
         .unwrap_or_else(|| panic!("a trusted pack is admitted: {:?}", outcome.diagnostics));
     let clips = imported
-        .animated_mesh
         .clips
         .iter()
         .map(|clip| clip.id.as_str())
         .collect::<Vec<_>>();
     assert_eq!(clips, ["clip_001", "clip_002"]);
-    let rig = imported
-        .animated_mesh
-        .rig
-        .expect("the named joints are its rig");
+    let rig = imported.rig.expect("the named joints are its rig");
     assert_eq!(rig.joints.len(), 53);
     assert!(!rig.joints.iter().any(|joint| joint.id == "joint_53"));
     let warnings = outcome

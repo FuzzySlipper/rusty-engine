@@ -1,15 +1,20 @@
 use core_assets::{AssetHash, AssetReference};
+use serde::Deserialize;
+
+use crate::decode::{optional_reference, reference, rgba};
 
 /// Authority-relevant occupancy classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum StructuralClass {
     Decorative,
     Solid,
     Structural,
 }
 
-/// Authority projection. It deliberately contains no visual fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a material means to collision and occupancy. It has no visual fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MaterialAuthority {
     pub solid: bool,
     pub collidable: bool,
@@ -17,23 +22,16 @@ pub struct MaterialAuthority {
     pub structural_class: StructuralClass,
 }
 
-impl MaterialAuthority {
-    pub const DECORATIVE: Self = Self {
-        solid: false,
-        collidable: false,
-        occludes: false,
-        structural_class: StructuralClass::Decorative,
-    };
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum UvStrategy {
     Flat,
     Planar,
     Atlas,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum TextureFilter {
     #[default]
     Nearest,
@@ -41,14 +39,16 @@ pub enum TextureFilter {
     NearestMipmapped,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum TextureWrap {
     Clamp,
     #[default]
     Repeat,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TextureDefinition {
     pub width: u32,
     pub height: u32,
@@ -56,7 +56,8 @@ pub struct TextureDefinition {
     pub wrap: TextureWrap,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AtlasPadding {
     pub left: u16,
     pub right: u16,
@@ -80,13 +81,15 @@ impl AtlasPadding {
     };
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AtlasInset {
     #[default]
     HalfTexel,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AtlasRegionDefinition {
     pub id: String,
     pub content_min: [u32; 2],
@@ -95,28 +98,39 @@ pub struct AtlasRegionDefinition {
     pub inset: AtlasInset,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct VoxelAtlasDefinition {
     pub schema_version: u32,
+    #[serde(deserialize_with = "reference")]
     pub texture: AssetReference,
     pub regions: Vec<AtlasRegionDefinition>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields, rename_all = "camelCase")]
 pub enum VoxelAlphaMode {
     Opaque,
     Mask { cutoff: f32 },
     Blend,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(
+    tag = "kind",
+    deny_unknown_fields,
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum VoxelSurfaceMapping {
     Repeat {
+        #[serde(deserialize_with = "reference")]
         texture: AssetReference,
         tile_scale_cells: [f32; 2],
         tile_origin_cells: [f32; 2],
     },
     Atlas {
+        #[serde(deserialize_with = "reference")]
         atlas: AssetReference,
         region: String,
         tile_scale_cells: [f32; 2],
@@ -124,16 +138,17 @@ pub enum VoxelSurfaceMapping {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct VoxelSurfaceBinding {
     pub schema_version: u32,
     pub mapping: VoxelSurfaceMapping,
     pub alpha_mode: VoxelAlphaMode,
 }
 
-#[derive(Debug, Clone, PartialEq)]
 /// The authored references with the version and content hash of the entries
 /// they resolved to.
+#[derive(Debug, Clone, PartialEq)]
 pub enum ResolvedVoxelSurfaceMapping {
     Repeat {
         texture: AssetReference,
@@ -188,27 +203,20 @@ impl Rgba {
         b: 1.0,
         a: 1.0,
     };
-    pub const DEBUG_GREY: Self = Self {
-        r: 0.5,
-        g: 0.5,
-        b: 0.5,
-        a: 1.0,
-    };
-    pub const DEBUG_MAGENTA: Self = Self {
-        r: 1.0,
-        g: 0.0,
-        b: 1.0,
-        a: 1.0,
-    };
 }
 
 /// Renderer-facing material data. It deliberately contains no authority flags.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MaterialStyle {
+    #[serde(deserialize_with = "rgba")]
     pub color: Rgba,
+    #[serde(default, deserialize_with = "optional_reference")]
     pub texture: Option<AssetReference>,
     pub roughness: f32,
+    #[serde(deserialize_with = "rgba")]
     pub texture_tint: Rgba,
+    #[serde(deserialize_with = "rgba")]
     pub emission_color: Rgba,
     pub emissive: f32,
     pub uv_strategy: UvStrategy,
@@ -230,7 +238,8 @@ impl MaterialStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MaterialDefinition {
     pub authority: MaterialAuthority,
     pub style: MaterialStyle,
@@ -246,14 +255,6 @@ pub struct RenderMaterial {
     pub emissive: f32,
     pub uv_strategy: UvStrategy,
     pub voxel_surface: Option<ResolvedVoxelSurface>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CollisionMaterial {
-    pub solid: bool,
-    pub collidable: bool,
-    pub occludes: bool,
-    pub structural_class: StructuralClass,
 }
 
 impl MaterialDefinition {
@@ -277,14 +278,5 @@ impl MaterialDefinition {
         let mut material = self.render_projection();
         material.voxel_surface = Some(voxel_surface);
         material
-    }
-
-    pub fn collision_projection(&self) -> CollisionMaterial {
-        CollisionMaterial {
-            solid: self.authority.solid,
-            collidable: self.authority.collidable,
-            occludes: self.authority.occludes,
-            structural_class: self.authority.structural_class,
-        }
     }
 }

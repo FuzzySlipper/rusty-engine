@@ -6,7 +6,6 @@
 
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::RendererOptions;
 use serde_json::json;
@@ -134,15 +133,7 @@ fn harness(cpu_skinning: bool) -> Harness {
         },
     );
     let bytes = card();
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("card.glb".to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let asset = imported
-        .assets
-        .unwrap_or_else(|| panic!("the card is admitted: {:?}", imported.diagnostics))
-        .animated_mesh;
+    let asset = open_glb(&bytes);
     let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(

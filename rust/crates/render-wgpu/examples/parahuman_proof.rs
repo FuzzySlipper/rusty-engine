@@ -23,7 +23,6 @@ mod support;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
@@ -100,21 +99,6 @@ fn arguments() -> Result<Arguments, String> {
         return Err("--tile must be >= 64".to_owned());
     }
     Ok(a)
-}
-
-fn admit(path: &Path, bytes: &[u8]) -> AnimatedMeshAsset {
-    let name = path
-        .file_name()
-        .map_or("asset.glb".into(), |n| n.to_string_lossy().into_owned());
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(name.clone()),
-        bytes,
-        &ImportContext::default(),
-    );
-    imported
-        .assets
-        .unwrap_or_else(|| panic!("{name} is not admitted: {:?}", imported.diagnostics))
-        .animated_mesh
 }
 
 fn hex(hash: &str) -> &str {
@@ -313,7 +297,7 @@ fn main() {
 
     let clip_pack_bytes = std::fs::read(&a.clip_pack)
         .unwrap_or_else(|e| panic!("read clip pack {}: {e}", a.clip_pack.display()));
-    let clip_pack_asset = admit(&a.clip_pack, &clip_pack_bytes);
+    let clip_pack_asset = open_glb(&clip_pack_bytes);
     let clip_pack_hash = clip_pack_asset.identity.clone().expect("clip pack hash");
     let clip_name = a.clip.clone().unwrap_or_else(|| {
         clip_pack_asset
@@ -412,7 +396,7 @@ fn main() {
 
         let bytes =
             std::fs::read(glb_path).unwrap_or_else(|e| panic!("read {}: {e}", glb_path.display()));
-        let mut asset = admit(glb_path, &bytes);
+        let mut asset = open_glb(&bytes);
         let hash = asset.identity.clone().expect("asset identity");
         let asset_name = format!("animated-mesh/proof-{idx}-{id}");
         asset.asset = asset_name.clone();

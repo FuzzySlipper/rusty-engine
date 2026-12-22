@@ -10,7 +10,6 @@
 
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::RendererOptions;
 use serde_json::json;
@@ -156,15 +155,7 @@ fn chain_glb() -> Vec<u8> {
 
 fn admit(harness: &mut Harness) -> AnimatedMeshAsset {
     let bytes = chain_glb();
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("chain.glb".to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let asset = imported
-        .assets
-        .unwrap_or_else(|| panic!("the chain is admitted: {:?}", imported.diagnostics))
-        .animated_mesh;
+    let asset = open_glb(&bytes);
     let hash = asset.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(

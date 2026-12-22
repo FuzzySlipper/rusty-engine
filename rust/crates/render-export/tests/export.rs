@@ -9,7 +9,6 @@ mod support;
 
 use std::path::PathBuf;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_export::export_glb;
 use render_host_contracts::{RenderOutputJob, RenderOutputOperation};
 use render_model::*;
@@ -55,16 +54,9 @@ fn export(
 }
 
 /// Admit GLB bytes as the runtime does; the admitted asset and its bytes.
-fn admit_bytes(name: &str, bytes: &[u8]) -> (AnimatedMeshAsset, Vec<u8>) {
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(name.to_owned()),
-        bytes,
-        &ImportContext::default(),
-    );
-    let imported = imported
-        .assets
-        .unwrap_or_else(|| panic!("{name} is admitted: {:?}", imported.diagnostics));
-    (imported.animated_mesh, bytes.to_vec())
+fn admit_bytes(bytes: &[u8]) -> (AnimatedMeshAsset, Vec<u8>) {
+    let imported = open_glb(bytes);
+    (imported, bytes.to_vec())
 }
 
 fn hold(resources: &mut Resources, asset: &AnimatedMeshAsset, bytes: Vec<u8>) {
@@ -218,19 +210,14 @@ fn static_meshes_keep_their_slot_materials_and_embed_texture_pngs() {
     assert!(primitive.get(&gltf::Semantic::TexCoords(0)).is_some());
 
     // The export reopens as `OpenAnimatedMesh` admits a static GLB.
-    let (reopened, _) = admit_bytes("export-static.glb", &bytes);
+    let (reopened, _) = admit_bytes(&bytes);
     assert!(reopened.clips.is_empty());
 }
 
 fn character(resources: &mut Resources) -> (Vec<RenderDiff>, AnimatedMeshAsset) {
-    let (body, body_bytes) = admit_bytes(
-        "body.glb",
-        &fixture("csharp-joint-attachments/content/body.glb"),
-    );
-    let (weapon, weapon_bytes) = admit_bytes(
-        "weapon.glb",
-        &fixture("csharp-joint-attachments/content/weapon.glb"),
-    );
+    let (body, body_bytes) = admit_bytes(&fixture("csharp-joint-attachments/content/body.glb"));
+    let (weapon, weapon_bytes) =
+        admit_bytes(&fixture("csharp-joint-attachments/content/weapon.glb"));
     hold(resources, &body, body_bytes);
     hold(resources, &weapon, weapon_bytes);
     let animated = |handle: u64, parent: Option<u64>, asset: &AnimatedMeshAsset, scale: f32| {
@@ -294,7 +281,7 @@ fn animated_meshes_keep_skins_clips_and_joint_attachments_and_reopen() {
     assert!(hand.children().any(|node| node.name() == Some("node 2")));
 
     // Reopened, the rig and its clips are admitted again.
-    let (reopened, _) = admit_bytes("export-animated.glb", &bytes);
+    let (reopened, _) = admit_bytes(&bytes);
     let mut reopened_clips: Vec<String> =
         reopened.clips.iter().map(|clip| clip.id.clone()).collect();
     reopened_clips.sort();
@@ -344,7 +331,7 @@ fn a_joint_attachment_follows_the_skin_joint_when_another_node_shares_its_name()
         &fixture("csharp-joint-attachments/content/body.glb"),
         "RightHand",
     );
-    let (body, body_bytes) = admit_bytes("body.glb", &bytes);
+    let (body, body_bytes) = admit_bytes(&bytes);
     let mut resources = Resources::default();
     hold(&mut resources, &body, body_bytes);
     let world = world(vec![
@@ -421,7 +408,7 @@ fn a_reopened_character_renders_the_sampled_pose_as_the_original_did() {
     assert!(character > 1_000, "the character covers {character} pixels");
 
     let bytes = export(&harness.world, BODY, true, &harness.resources).unwrap();
-    let (reopened, reopened_bytes) = admit_bytes("export-animated.glb", &bytes);
+    let (reopened, reopened_bytes) = admit_bytes(&bytes);
     hold(&mut harness.resources, &reopened, reopened_bytes);
     harness.apply(vec![
         RenderDiff::Destroy {

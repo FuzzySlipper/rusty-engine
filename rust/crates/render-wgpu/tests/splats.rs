@@ -6,7 +6,6 @@
 
 mod support;
 
-use asset_import::{import_animated_glb_asset, ImportContext, SourceUri};
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::splat_glb::{
@@ -16,16 +15,9 @@ use support::splat_glb::{
 use support::*;
 
 /// Admit a splat GLB and hold its runtime resource.
-fn admit(harness: &mut Harness, name: &str, bytes: Vec<u8>) -> AnimatedMeshAsset {
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath(format!("{name}.glb")),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let imported = imported
-        .assets
-        .unwrap_or_else(|| panic!("{name} is admitted: {:?}", imported.diagnostics));
-    let hash = imported.animated_mesh.identity.clone().expect("identity");
+fn admit(harness: &mut Harness, bytes: Vec<u8>) -> AnimatedMeshAsset {
+    let imported = open_glb(&bytes);
+    let hash = imported.identity.clone().expect("identity");
     harness.resources.insert(
         &format!(
             "animated-mesh-resource/{}",
@@ -33,7 +25,7 @@ fn admit(harness: &mut Harness, name: &str, bytes: Vec<u8>) -> AnimatedMeshAsset
         ),
         bytes,
     );
-    imported.animated_mesh
+    imported
 }
 
 fn splat_instance(handle: u64, asset: &AnimatedMeshAsset, translation: [f32; 3]) -> RenderDiff {
@@ -72,11 +64,7 @@ fn splats(
     gaussians: &[Gaussian],
     translation: [f32; 3],
 ) -> Vec<RenderDiff> {
-    let asset = admit(
-        harness,
-        &format!("splats-{handle}"),
-        splat_glb(gaussians, [0.0; 3]),
-    );
+    let asset = admit(harness, splat_glb(gaussians, [0.0; 3]));
     vec![
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
@@ -289,15 +277,7 @@ fn opaque_geometry_hides_gaussians_behind_it_and_not_those_in_front() {
 
 /// Admit a clip pack and hold it under its runtime identity.
 fn admit_pack(harness: &mut Harness, bytes: Vec<u8>) -> AnimatedMeshAsset {
-    let imported = import_animated_glb_asset(
-        &SourceUri::RelativePath("pack.glb".to_owned()),
-        &bytes,
-        &ImportContext::default(),
-    );
-    let pack = imported
-        .assets
-        .unwrap_or_else(|| panic!("the pack is admitted: {:?}", imported.diagnostics))
-        .animated_mesh;
+    let pack = open_glb(&bytes);
     let hash = pack.identity.clone().expect("identity");
     harness.resources.insert(
         &format!("clip-pack-resource/{}", hash.trim_start_matches("sha256:")),
@@ -325,7 +305,6 @@ fn a_skinned_splat_figure_takes_its_pose_from_a_clip_pack_bound_by_joint_names()
     let mut harness = Harness::new(RendererOptions::default());
     let mut body = admit(
         &mut harness,
-        "skinned",
         skinned_splat_glb(
             &[
                 Gaussian::round([0.0, 0.5, 0.0], 0.1, [0, 255, 0, 255]),
@@ -472,7 +451,7 @@ fn axes_between_joints(weights: [u8; 2], turn: [f32; 4]) -> f64 {
     ));
     overwrite(&document, &mut bin, 4, &[0, 1, 0, 0]);
     overwrite(&document, &mut bin, 5, &[weights[0], weights[1], 0, 0]);
-    let body = admit(&mut harness, "bent", glb(&document, &bin));
+    let body = admit(&mut harness, glb(&document, &bin));
     let ops = bent(&mut harness, body, turn);
     harness.apply(ops);
     let (_, rgba) = harness.render(&camera);
@@ -532,7 +511,6 @@ fn a_card_between_bent_joints_keeps_its_size() {
         let (width, height, rgba) = atlas();
         let body = admit(
             &mut harness,
-            "bent-card",
             skinned_cards_glb(
                 &[Card::facing([0.0, 1.0, 0.0], 0.5, [0, 0])],
                 16,
@@ -566,7 +544,7 @@ fn a_card_between_bent_joints_keeps_its_size() {
 fn a_wrapped_clip_pack_binds_to_a_hips_rooted_figure() {
     use support::splat_glb::{hips_splat_glb, wrapped_hips_pack_glb};
     let mut harness = Harness::new(RendererOptions::default());
-    let mut body = admit(&mut harness, "hips", hips_splat_glb());
+    let mut body = admit(&mut harness, hips_splat_glb());
     let rig = body
         .rig
         .as_ref()
@@ -679,7 +657,7 @@ fn a_tinted_group_draws_its_target_and_the_rest_draw_as_baked() {
         },
         Gaussian::round([0.4, 0.0, 0.0], 0.1, [40, 200, 40, 255]),
     ];
-    let asset = admit(&mut harness, "grouped", splat_glb(&figure, [0.0; 3]));
+    let asset = admit(&mut harness, splat_glb(&figure, [0.0; 3]));
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
@@ -761,7 +739,7 @@ fn color_set(handle: u64, set: u32) -> RenderDiff {
 #[test]
 fn instances_of_one_figure_each_draw_their_own_colour_set() {
     let mut harness = Harness::new(RendererOptions::default());
-    let asset = admit(&mut harness, "painted", painted());
+    let asset = admit(&mut harness, painted());
     assert_eq!(asset.splat_color_sets, 2);
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh {
@@ -826,7 +804,7 @@ fn a_colour_set_of_another_type_draws_the_base() {
         (5120, true, "VEC4"),
     ] {
         let mut harness = Harness::new(RendererOptions::default());
-        let asset = admit(&mut harness, "painted", painted());
+        let asset = admit(&mut harness, painted());
         let (mut document, bin) = parts(&painted());
         let attributes = &document["meshes"][0]["primitives"][0]["attributes"];
         let rotations = attributes["_ROTATION"].as_u64().unwrap() as usize;
@@ -864,7 +842,7 @@ fn a_colour_set_of_another_type_draws_the_base() {
 fn an_unreadable_colour_set_leaves_the_figure_and_its_other_sets() {
     for broken in ["view", "type", "accessor"] {
         let mut harness = Harness::new(RendererOptions::default());
-        let asset = admit(&mut harness, "painted", painted());
+        let asset = admit(&mut harness, painted());
         let (mut document, bin) = parts(&painted());
         let set = &mut document["meshes"][0]["primitives"][0]["attributes"]["_COLOR_1"];
         let accessor = set.as_u64().unwrap() as usize;
@@ -908,7 +886,7 @@ fn an_unreadable_colour_set_leaves_the_figure_and_its_other_sets() {
 #[test]
 fn gridded_figures_on_one_page_keep_their_colour_sets() {
     let mut harness = Harness::new(RendererOptions::default());
-    let asset = admit(&mut harness, "painted", painted());
+    let asset = admit(&mut harness, painted());
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
@@ -1435,7 +1413,6 @@ fn a_lit_colour_set_draws_its_albedo_or_its_colour() {
         };
         let asset = admit(
             &mut harness,
-            "lit",
             with_color_sets(&splat_glb(&figure, [0.0; 3]), &[set]),
         );
         harness.apply(vec![
@@ -1530,7 +1507,7 @@ fn a_still_figures_shadow_follows_its_colour_set() {
         ..RendererOptions::default()
     });
     let bytes = with_color_sets(&splat_glb(&sheet, [0.0; 3]), &[clear]);
-    let asset = admit(&mut harness, "sheet", bytes);
+    let asset = admit(&mut harness, bytes);
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
@@ -2073,7 +2050,6 @@ fn a_skinned_splat_past_the_edge_of_the_view_shows_its_reach() {
     ];
     let mut body = admit(
         &mut harness,
-        "scaled",
         skinned_splat_glb_on(
             skeleton,
             &inverse_binds,
@@ -2196,7 +2172,6 @@ fn skinned_arm_figure(
     use support::splat_glb::{arm_clip_pack_glb, skinned_splat_glb};
     let mut body = admit(
         harness,
-        "skinned",
         skinned_splat_glb(
             &[
                 Gaussian::round([0.0, 0.5, 0.0], 0.1, [0, 255, 0, 255]),
@@ -2322,7 +2297,6 @@ fn cards(
     let (width, height, rgba) = atlas();
     let asset = admit(
         harness,
-        &format!("cards-{handle}"),
         cards_glb(cards, 16, (width, height, &rgba), None, [0.0; 3]),
     );
     vec![
@@ -2345,7 +2319,6 @@ fn cards_whose_atlas_the_device_cannot_make_are_left_out_and_reported() {
     let card = [Card::facing([0.0; 3], 0.5, [0, 0])];
     let refused = admit(
         &mut harness,
-        "cards-wide",
         cards_glb(&card, 16, (width, 16, &wide), None, [0.0; 3]),
     );
     let delta = harness
@@ -2575,7 +2548,7 @@ fn cored(
         Some(core) => splat_glb_with_core(gaussians, core),
         None => splat_glb(gaussians, [0.0; 3]),
     };
-    let asset = admit(harness, &format!("cored-{}", core.is_some()), bytes);
+    let asset = admit(harness, bytes);
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
@@ -2641,11 +2614,7 @@ fn a_base_mesh_takes_the_splat_multiplier() {
     let figure = [Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255])];
     let render = |multiplier| {
         let mut harness = Harness::new(RendererOptions::default());
-        let asset = admit(
-            &mut harness,
-            "based",
-            splat_glb_with_base(&figure, blue_core()),
-        );
+        let asset = admit(&mut harness, splat_glb_with_base(&figure, blue_core()));
         harness.apply(vec![
             RenderDiff::DefineAnimatedMesh {
                 asset: asset.clone(),
@@ -2685,11 +2654,7 @@ fn a_gridded_base_mesh_draws_in_the_figures_blocks() {
     // about 41 pixels across about the view's centre.
     let figure = [Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255])];
     let mut harness = Harness::new(RendererOptions::default());
-    let asset = admit(
-        &mut harness,
-        "gridded-base",
-        splat_glb_with_base(&figure, blue_core()),
-    );
+    let asset = admit(&mut harness, splat_glb_with_base(&figure, blue_core()));
     // A thin white box in front, its right edge 10 pixels left of centre,
     // inside a block.
     let edge = -10.5 * 2.0 / focal();
@@ -2762,11 +2727,7 @@ fn see_through_figure(harness: &mut Harness, appearance: SplatAppearance) -> Vec
         Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255]),
         Gaussian::round([0.0, 0.0, -0.3], 0.15, [255, 0, 0, 255]),
     ];
-    let asset = admit(
-        harness,
-        "see-through",
-        splat_glb_with_unlit_base(&figure, blue_core()),
-    );
+    let asset = admit(harness, splat_glb_with_unlit_base(&figure, blue_core()));
     let unlit = |id: &str, color: [f32; 4]| RenderDiff::DefineMaterial {
         material: RenderMaterialDescriptor {
             unlit: true,
@@ -2914,11 +2875,7 @@ fn gridded_figures_share_a_layer_and_draw_as_each_does_alone() {
     for lighting in [SplatLighting::Unlit, SplatLighting::Lit] {
         let draw_with = |shown: &[usize], pixel_grid: u32| {
             let mut harness = Harness::new(RendererOptions::default());
-            let asset = admit(
-                &mut harness,
-                "gridded-crowd",
-                splat_glb_with_base(&figure, blue_core()),
-            );
+            let asset = admit(&mut harness, splat_glb_with_base(&figure, blue_core()));
             let mut ops = vec![RenderDiff::DefineAnimatedMesh {
                 asset: asset.clone(),
             }];
@@ -3002,16 +2959,8 @@ fn gridded() -> SplatAppearance {
 fn a_kept_page_draws_a_grid_without_base_meshes_after_one_with_them() {
     let figure = [Gaussian::round([0.0; 3], 0.1, [200, 100, 50, 255])];
     let mut harness = Harness::new(RendererOptions::default());
-    let hybrid = admit(
-        &mut harness,
-        "kept-page-hybrid",
-        splat_glb_with_base(&figure, blue_core()),
-    );
-    let plain = admit(
-        &mut harness,
-        "kept-page-plain",
-        splat_glb(&figure, [0.0; 3]),
-    );
+    let hybrid = admit(&mut harness, splat_glb_with_base(&figure, blue_core()));
+    let plain = admit(&mut harness, splat_glb(&figure, [0.0; 3]));
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh {
             asset: hybrid.clone(),
@@ -3051,7 +3000,7 @@ fn a_kept_page_draws_a_grid_without_base_meshes_after_one_with_them() {
 fn a_smooth_layer_follows_a_shrinking_target() {
     let figure = [Gaussian::round([0.0; 3], 0.3, [200, 100, 50, 255])];
     let mut harness = Harness::new(RendererOptions::default());
-    let asset = admit(&mut harness, "shrinking", splat_glb(&figure, [0.0; 3]));
+    let asset = admit(&mut harness, splat_glb(&figure, [0.0; 3]));
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
@@ -3084,11 +3033,7 @@ fn a_gridded_base_mesh_outlasts_the_splats_fade() {
     let figure = [Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255])];
     let render = |fade_far: f32| {
         let mut harness = Harness::new(RendererOptions::default());
-        let asset = admit(
-            &mut harness,
-            "faded-base",
-            splat_glb_with_base(&figure, blue_core()),
-        );
+        let asset = admit(&mut harness, splat_glb_with_base(&figure, blue_core()));
         harness.apply(vec![
             RenderDiff::DefineAnimatedMesh {
                 asset: asset.clone(),
@@ -3145,7 +3090,7 @@ fn a_gridded_base_mesh_casts() {
         } else {
             splat_glb(&figure, [0.0; 3])
         };
-        let asset = admit(&mut harness, &format!("gridded-caster-{based}"), bytes);
+        let asset = admit(&mut harness, bytes);
         let turn = std::f32::consts::FRAC_PI_4;
         let mut create = splat_instance(1, &asset, [0.0, 1.0, 0.0]);
         if let RenderDiff::CreateAnimatedMeshInstance { instance, .. } = &mut create {
@@ -3246,11 +3191,7 @@ fn a_core_casts_only_as_the_cores_caster() {
     let view = camera([1.0, 4.0, 0.0], 0.0, -89.9);
     let floor_at = |caster: SplatShadowCaster, transparency: f32, pixel_grid: u32| {
         let mut harness = Harness::new(options);
-        let asset = admit(
-            &mut harness,
-            "cored-caster",
-            splat_glb_with_core(&figure, blue_core()),
-        );
+        let asset = admit(&mut harness, splat_glb_with_core(&figure, blue_core()));
         // Turned to lie flat a metre over the floor, facing down: the
         // shadow pass draws a caster's back faces, as a closed core's are.
         let turn = std::f32::consts::FRAC_PI_4;
@@ -3476,11 +3417,7 @@ fn gaussians_behind_a_core_are_culled_without_a_change() {
             centre: [g.centre[0], g.centre[1], -0.2],
             ..g
         }));
-        let asset = admit(
-            harness,
-            "cored-culled",
-            splat_glb_with_core(&figure, blue_core()),
-        );
+        let asset = admit(harness, splat_glb_with_core(&figure, blue_core()));
         vec![
             RenderDiff::DefineAnimatedMesh {
                 asset: asset.clone(),
@@ -3516,7 +3453,6 @@ fn lit_card(
     };
     let asset = admit(
         harness,
-        "lit-card",
         cards_glb(&[card], 16, (width, height, &rgba), albedo, [0.0; 3]),
     );
     harness.apply(vec![
@@ -3705,11 +3641,7 @@ fn card_frame_at(
         ..Card::facing([0.0; 3], half, tile)
     }];
     cards.extend_from_slice(behind);
-    let asset = admit(
-        &mut harness,
-        "card-levels",
-        cards_glb(&cards, 16, atlas, None, [0.0; 3]),
-    );
+    let asset = admit(&mut harness, cards_glb(&cards, 16, atlas, None, [0.0; 3]));
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
@@ -3871,7 +3803,6 @@ fn far_shimmer(material: bool) -> f64 {
     };
     let asset = admit(
         &mut harness,
-        "noisy-figure",
         cards_glb(&cards, 16, (width, height, colour), albedo, [0.0; 3]),
     );
     let mut ops = vec![
@@ -4139,7 +4070,6 @@ fn a_card_without_normals_lights_by_its_outward_guess() {
     ];
     let asset = admit(
         &mut harness,
-        "guessed-cards",
         cards_glb(&pair, 16, (width, height, &rgba), None, [0.0; 3]),
     );
     harness.apply(vec![
