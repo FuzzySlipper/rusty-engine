@@ -64,7 +64,7 @@ fn browser_wgsl(module: &wgpu::naga::Module) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::apply::{material_float, MATERIAL_UNIFORM_BYTES};
-    use crate::frame::FRAME_UNIFORM_BYTES;
+    use crate::frame::frame_float;
     use wgpu::naga::{Module, TypeInner};
 
     /// The floats the uniform at `group`, binding 0, spans, and the float
@@ -103,49 +103,45 @@ mod tests {
             .compose(Entry::World, Features::default())
             .expect("the world shader composes");
 
-        // In the order `Renderer::frame_uniform` writes them, then the
-        // cluster fields `encode_view` writes after it.
-        let mut at = 0;
-        let written: Vec<(&str, u32)> = [
-            ("view_proj", 16),
-            ("inv_view_proj", 16),
-            ("camera", 4),
-            ("relative_view_proj", 16),
-            ("counts", 4),
-            ("finish", 4),
-            ("fog_color", 4),
-            ("modes", 4),
-            ("time", 4),
-            ("balance", 4),
-            ("grading", 4),
-            ("sun", 4),
-            ("sun_color", 4),
-            ("atmosphere", 4),
-            ("haze", 4),
-            ("moons", render_model::MOON_SLOTS as u32 * 16),
-            ("moon_light", 4),
-            ("moon_light_color", 4),
-            ("sky_light", 4),
-            ("probes", 4),
-            ("probe_grid", 4),
-            ("wind", 4),
-            ("clouds", 4),
-            ("cloud_drift", 4),
-            ("cloud_shape", 4),
-            ("weather", 4),
-            ("snow_color", 4),
-            ("water", 4),
-            ("backdrop", 4),
-            ("cluster_grid", 4),
-            ("cluster_depth", 4),
-        ]
-        .map(|(member, floats)| {
-            at += floats;
-            (member, at - floats)
-        })
-        .into();
-        assert_eq!(u64::from(at) * 4, FRAME_UNIFORM_BYTES);
-        assert_eq!(uniform(&module, 0), (at, written));
+        let (span, members) = uniform(&module, 0);
+        assert_eq!(span as usize, frame_float::END);
+        let written = [
+            ("view_proj", frame_float::VIEW_PROJ),
+            ("inv_view_proj", frame_float::INV_VIEW_PROJ),
+            ("camera", frame_float::CAMERA),
+            ("relative_view_proj", frame_float::RELATIVE_VIEW_PROJ),
+            ("counts", frame_float::COUNTS),
+            ("finish", frame_float::FINISH),
+            ("fog_color", frame_float::FOG_COLOR),
+            ("modes", frame_float::MODES),
+            ("time", frame_float::TIME),
+            ("balance", frame_float::BALANCE),
+            ("grading", frame_float::GRADING),
+            ("sun", frame_float::SUN),
+            ("sun_color", frame_float::SUN_COLOR),
+            ("atmosphere", frame_float::ATMOSPHERE),
+            ("haze", frame_float::HAZE),
+            ("moons", frame_float::MOONS),
+            ("moon_light", frame_float::MOON_LIGHT),
+            ("moon_light_color", frame_float::MOON_LIGHT_COLOR),
+            ("sky_light", frame_float::SKY_LIGHT),
+            ("probes", frame_float::PROBES),
+            ("probe_grid", frame_float::PROBE_GRID),
+            ("wind", frame_float::WIND),
+            ("clouds", frame_float::CLOUDS),
+            ("cloud_drift", frame_float::CLOUD_DRIFT),
+            ("cloud_shape", frame_float::CLOUD_SHAPE),
+            ("weather", frame_float::WEATHER),
+            ("snow_color", frame_float::SNOW_COLOR),
+            ("water", frame_float::WATER),
+            ("backdrop", frame_float::BACKDROP),
+            ("cluster_grid", frame_float::CLUSTER_GRID),
+            ("cluster_depth", frame_float::CLUSTER_DEPTH),
+        ];
+        assert_eq!(
+            members,
+            written.map(|(member, float)| (member, float as u32))
+        );
 
         let (span, members) = uniform(&module, 1);
         assert_eq!(span as usize * 4, MATERIAL_UNIFORM_BYTES);

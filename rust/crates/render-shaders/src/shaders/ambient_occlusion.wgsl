@@ -11,7 +11,7 @@
 // along each axis (`BLUR_AXIS`).
 
 #import rusty::types::PI
-#import rusty::depth_texels::{region_texel, region_position, reconstruct_normal}
+#import rusty::depth_texels::{region_texel, region_depth, region_position, reconstruct_normal}
 
 struct AoParams {
     // View space from NDC (depth 0..1), and back.
@@ -46,7 +46,7 @@ fn clamp_texel(texel: vec2<i32>) -> vec2<i32> {
 }
 
 fn load_depth(texel: vec2<i32>) -> f32 {
-    return textureLoad(depth_map, clamp_texel(texel), 0);
+    return region_depth(depth_map, params.region, texel);
 }
 
 fn view_position(texel: vec2<f32>, depth: f32) -> vec3<f32> {

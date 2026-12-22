@@ -13,7 +13,7 @@
 // the parts the last cull found visible (`cs_occluders`), so a part the
 // test drops is hidden behind geometry this frame draws.
 
-#import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index, hiz_box, hiz_hides}
+#import rusty::hiz_test::hiz_occluded
 
 struct CullParams {
     // Inward-pointing frustum planes for wgpu clip space.
@@ -62,10 +62,6 @@ struct DrawArgs {
 // cull writes it, then the batches' compaction reads it.
 @group(0) @binding(7) var<storage, read_write> shown: array<u32>;
 
-// The view's farthest-depth pyramid: level 0 covers the view's region from
-// its top-left texel.
-@group(1) @binding(0) var<storage, read> occluders: Hiz;
-
 const WORKGROUP: u32 = 64u;
 const NO_OCCLUDER: u32 = 0x80000000u;
 
@@ -83,21 +79,9 @@ fn inside(bounds: Bounds) -> bool {
     return true;
 }
 
-// Bounds lying wholly behind the view's occluders (`rusty::hiz_common`).
+// Bounds lying wholly behind the view's occluders (`rusty::hiz_test`).
 fn occluded(bounds: Bounds) -> bool {
-    let box = hiz_box(params.view_proj, params.occlusion, bounds.min.xyz, bounds.max.xyz);
-    if !box.tested {
-        return false;
-    }
-    let start = occluders.starts[box.level];
-    let width = hiz_level_size(occluders.size, box.level).x;
-    var farthest = 0.0;
-    for (var y = box.first.y; y <= box.last.y; y++) {
-        for (var x = box.first.x; x <= box.last.x; x++) {
-            farthest = max(farthest, occluders.depth[hiz_index(start, width, vec2<u32>(x, y))]);
-        }
-    }
-    return hiz_hides(farthest, box.nearest);
+    return hiz_occluded(params.view_proj, params.occlusion, bounds.min.xyz, bounds.max.xyz);
 }
 
 // The parts the last cull found visible, inside the frustum, whose

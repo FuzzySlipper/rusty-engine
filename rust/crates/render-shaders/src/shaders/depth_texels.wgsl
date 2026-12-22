@@ -9,6 +9,11 @@ fn region_texel(region: vec4<u32>, texel: vec2<i32>) -> vec2<i32> {
     return clamp(texel, vec2<i32>(region.xy), vec2<i32>(region.xy + region.zw) - 1);
 }
 
+// The depth at the region's texel nearest `texel`.
+fn region_depth(depth_map: texture_depth_2d, region: vec4<u32>, texel: vec2<i32>) -> f32 {
+    return textureLoad(depth_map, region_texel(region, texel), 0);
+}
+
 // View-space position of a texel centre of the region at `depth`.
 fn region_position(region: vec4<u32>, inv_projection: mat4x4<f32>, texel: vec2<f32>, depth: f32) -> vec3<f32> {
     let uv = (texel + 0.5 - vec2<f32>(region.xy)) / vec2<f32>(region.zw);

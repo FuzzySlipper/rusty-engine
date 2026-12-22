@@ -8,7 +8,7 @@
 // maps a world cell (one chunk's box) to its brick, or 0 for no field. A
 // point in a cell without a field reads as open space.
 
-#import rusty::depth_texels::{region_texel, region_position, reconstruct_normal}
+#import rusty::depth_texels::{region_depth, region_position, reconstruct_normal}
 
 struct FieldParams {
     // View space from NDC, and world from view.
@@ -44,7 +44,7 @@ fn view_position(texel: vec2<f32>, depth: f32) -> vec3<f32> {
 }
 
 fn load_depth(texel: vec2<i32>) -> f32 {
-    return textureLoad(depth_map, region_texel(params.region, texel), 0);
+    return region_depth(depth_map, params.region, texel);
 }
 
 // The signed distance (world units) at a world point, from the field of the

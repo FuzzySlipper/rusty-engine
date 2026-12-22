@@ -46,44 +46,49 @@ use crate::{
 };
 
 pub(crate) const LIGHT_ROW_FLOATS: usize = 16;
-/// Frame uniform (`rusty::types` `Frame`): two matrices, camera position,
-/// the camera-relative matrix, light count and first light; then exposure
-/// and fog distances, fog colour, and the tone mapping and fog modes; then
-/// the presentation time and the colour grading; then the sun, the
-/// atmosphere, the moon and the sky's light; then
-/// the indirect light volume's origin and grid and the wind; then the cloud
-/// layer, its drift and its shape, the surfaces' wetness and snow, the
-/// snow's colour, the puddles' ice and the backdrop's link; then the light
-/// cluster grid and depth range.
-/// Each moon's four rows, then their light on the clouds.
-const MOON_ROWS_FLOATS: usize = render_model::MOON_SLOTS * 16 + 8;
-pub(crate) const FRAME_UNIFORM_BYTES: u64 = (16
-    + 16
-    + 4
-    + 16
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4 * 4
-    + MOON_ROWS_FLOATS as u64
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4
-    + 4)
-    * 4;
+/// The float each member of the frame uniform (`rusty::types` `Frame`) starts
+/// at. `Renderer::frame_uniform` writes those up to [`CLUSTER_GRID`] and
+/// `encode_view` the rest.
+///
+/// [`CLUSTER_GRID`]: frame_float::CLUSTER_GRID
+pub(crate) mod frame_float {
+    /// One moon's four rows.
+    pub const MOON: usize = 16;
+
+    pub const VIEW_PROJ: usize = 0;
+    pub const INV_VIEW_PROJ: usize = VIEW_PROJ + 16;
+    pub const CAMERA: usize = INV_VIEW_PROJ + 16;
+    pub const RELATIVE_VIEW_PROJ: usize = CAMERA + 4;
+    pub const COUNTS: usize = RELATIVE_VIEW_PROJ + 16;
+    pub const FINISH: usize = COUNTS + 4;
+    pub const FOG_COLOR: usize = FINISH + 4;
+    pub const MODES: usize = FOG_COLOR + 4;
+    pub const TIME: usize = MODES + 4;
+    pub const BALANCE: usize = TIME + 4;
+    pub const GRADING: usize = BALANCE + 4;
+    pub const SUN: usize = GRADING + 4;
+    pub const SUN_COLOR: usize = SUN + 4;
+    pub const ATMOSPHERE: usize = SUN_COLOR + 4;
+    pub const HAZE: usize = ATMOSPHERE + 4;
+    pub const MOONS: usize = HAZE + 4;
+    pub const MOON_LIGHT: usize = MOONS + render_model::MOON_SLOTS * MOON;
+    pub const MOON_LIGHT_COLOR: usize = MOON_LIGHT + 4;
+    pub const SKY_LIGHT: usize = MOON_LIGHT_COLOR + 4;
+    pub const PROBES: usize = SKY_LIGHT + 4;
+    pub const PROBE_GRID: usize = PROBES + 4;
+    pub const WIND: usize = PROBE_GRID + 4;
+    pub const CLOUDS: usize = WIND + 4;
+    pub const CLOUD_DRIFT: usize = CLOUDS + 4;
+    pub const CLOUD_SHAPE: usize = CLOUD_DRIFT + 4;
+    pub const WEATHER: usize = CLOUD_SHAPE + 4;
+    pub const SNOW_COLOR: usize = WEATHER + 4;
+    pub const WATER: usize = SNOW_COLOR + 4;
+    pub const BACKDROP: usize = WATER + 4;
+    pub const CLUSTER_GRID: usize = BACKDROP + 4;
+    pub const CLUSTER_DEPTH: usize = CLUSTER_GRID + 4;
+    pub const END: usize = CLUSTER_DEPTH + 4;
+}
+pub(crate) const FRAME_UNIFORM_BYTES: u64 = 4 * frame_float::END as u64;
 /// The backdrop camera's depth range reaches this much past what it shows,
 /// either way.
 const BACKDROP_DEPTH_MARGIN: f32 = 1.01;
@@ -3642,43 +3647,52 @@ impl Renderer {
         height: u32,
         backdrop: Option<[f32; 4]>,
     ) -> Vec<u8> {
-        let mut uniform = Vec::with_capacity((FRAME_UNIFORM_BYTES / 4) as usize);
+        use frame_float as at;
+        let mut bytes = vec![0; 4 * at::CLUSTER_GRID];
+        let mut put = |at: usize, row: &[f32]| {
+            bytes[4 * at..][..4 * row.len()].copy_from_slice(bytemuck::cast_slice(row));
+        };
         let (view_proj, eye) = (camera.view_proj, camera.eye);
-        uniform.extend_from_slice(&view_proj.to_cols_array());
-        uniform.extend_from_slice(&view_proj.inverse().to_cols_array());
-        uniform.extend_from_slice(&[eye.x, eye.y, eye.z, 1.0]);
+        put(at::VIEW_PROJ, &view_proj.to_cols_array());
+        put(at::INV_VIEW_PROJ, &view_proj.inverse().to_cols_array());
+        put(at::CAMERA, &[eye.x, eye.y, eye.z, 1.0]);
         // `view_proj` after a move by the eye, so the world shader projects
         // a vertex's offset from the camera (`rusty::view::projected`);
         // in f64, so the eye's own large coordinates cancel.
         let relative = view_proj.as_dmat4() * DMat4::from_translation(eye.as_dvec3());
-        uniform.extend_from_slice(&relative.as_mat4().to_cols_array());
-        let mut bytes: Vec<u8> = bytemuck::cast_slice(&uniform).to_vec();
-        for count in [lights.count, lights.first, samples, 0] {
-            bytes.extend_from_slice(&count.to_le_bytes());
-        }
-        bytes.extend_from_slice(&finish_uniform(
+        put(at::RELATIVE_VIEW_PROJ, &relative.as_mat4().to_cols_array());
+        put(
+            at::COUNTS,
+            &[lights.count, lights.first, samples, 0].map(f32::from_bits),
+        );
+        let [finish, fog_color, modes] = finish_uniform(
             self.tables.environment.tone_mapping,
             self.tables.environment.fog,
             self.tables.environment.color_grading.is_some(),
             self.options.settings.specular_antialiasing,
-        ));
+        );
+        put(at::FINISH, &finish);
+        put(at::FOG_COLOR, &fog_color);
+        put(at::MODES, &modes);
         // The presentation time (`set_presentation_time`): it holds while
         // the simulation does, so a held frame draws the same. Then the
         // angle a pixel spans at the view's centre, from its projection.
         let pixel_angle = 2.0 / (camera.projection.y_axis.y.abs() * height.max(1) as f32);
-        for value in [self.presentation_time as f32, pixel_angle, 0.0, 0.0] {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in grading_uniform(self.tables.environment.color_grading.unwrap_or_default()) {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        put(at::TIME, &[self.presentation_time as f32, pixel_angle]);
+        let [balance, grading] =
+            grading_uniform(self.tables.environment.color_grading.unwrap_or_default());
+        put(at::BALANCE, &balance);
+        put(at::GRADING, &grading);
         let atmosphere = self.tables.environment.atmosphere.unwrap_or_default();
-        for value in atmosphere_uniform(atmosphere, self.sky_sun()) {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in moon_uniform(&self.tables.environment.moons) {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        let [sun, sun_color, air, haze] = atmosphere_uniform(atmosphere, self.sky_sun());
+        put(at::SUN, &sun);
+        put(at::SUN_COLOR, &sun_color);
+        put(at::ATMOSPHERE, &air);
+        put(at::HAZE, &haze);
+        let (moons, [moon_light, moon_light_color]) = moon_uniform(&self.tables.environment.moons);
+        put(at::MOONS, moons.as_flattened());
+        put(at::MOON_LIGHT, &moon_light);
+        put(at::MOON_LIGHT_COLOR, &moon_light_color);
         // The sky's light, once its first build is in.
         let sky_intensity = match self.tables.environment.sky_light {
             Some(sky_light) if self.sky_light.built() => sky_light.intensity,
@@ -3690,21 +3704,17 @@ impl Renderer {
         let glow_floor = self.tables.environment.bloom.map_or(0.0, |bloom| {
             bloom.threshold * (1.0 - crate::post::BLOOM_KNEE)
         });
-        for value in [sky_intensity, roughest, atmosphere.sun_radiance, glow_floor] {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        put(
+            at::SKY_LIGHT,
+            &[sky_intensity, roughest, atmosphere.sun_radiance, glow_floor],
+        );
         // The light probes stand in the world, not the backdrop.
-        let probes = if backdrop.is_some() {
-            [0.0; 8]
-        } else {
-            self.probes.uniform()
-        };
-        for value in probes {
-            bytes.extend_from_slice(&value.to_le_bytes());
+        if backdrop.is_none() {
+            let [probes, probe_grid] = self.probes.uniform();
+            put(at::PROBES, &probes);
+            put(at::PROBE_GRID, &probe_grid);
         }
-        for value in wind_uniform(self.tables.environment.wind) {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        put(at::WIND, &wind_uniform(self.tables.environment.wind));
         // The cloud layer shades the directional lights (`clouds.wgsl`), and
         // its regions (binding 13).
         let steps = if self.volumetric_clouds_drawn() {
@@ -3723,9 +3733,11 @@ impl Renderer {
             .take(render_model::CloudRegionDescriptor::MAX_REGIONS)
             .copied()
             .collect();
-        for value in clouds_uniform(self.tables.environment.clouds, &regions, steps) {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        let [clouds, cloud_drift, cloud_shape] =
+            clouds_uniform(self.tables.environment.clouds, &regions, steps);
+        put(at::CLOUDS, &clouds);
+        put(at::CLOUD_DRIFT, &cloud_drift);
+        put(at::CLOUD_SHAPE, &cloud_shape);
         if !regions.is_empty() {
             let layer = drawn_clouds(self.tables.environment.clouds, regions.len());
             let rows: Vec<[f32; 12]> = regions
@@ -3771,26 +3783,21 @@ impl Renderer {
                 color: [0.0; 3],
                 texels_per_metre: 0.0,
             });
-        for value in [
-            wetness.wetness,
-            wetness.puddles,
-            snow.amount,
-            snow.texels_per_metre,
-        ] {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in [snow.color[0], snow.color[1], snow.color[2], 0.0] {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        put(
+            at::WEATHER,
+            &[
+                wetness.wetness,
+                wetness.puddles,
+                snow.amount,
+                snow.texels_per_metre,
+            ],
+        );
+        put(at::SNOW_COLOR, &snow.color);
         // The puddles' ice, and the screen reflection's march
         // (`rusty::scene_reflection`).
         let (steps, reach) = self.screen_reflection_march().unwrap_or((0, 0.0));
-        for value in [wetness.frozen, steps as f32, reach, 0.0] {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in backdrop.unwrap_or_default() {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        put(at::WATER, &[wetness.frozen, steps as f32, reach]);
+        put(at::BACKDROP, &backdrop.unwrap_or_default());
         bytes
     }
 
@@ -3976,7 +3983,6 @@ impl Renderer {
             view.backdrop,
         );
         // The cluster fields follow once the view's clusters are encoded.
-        let cluster_offset = bytes.len() as u64;
         self.gpu.queue.write_buffer(&self.frame_buffer, 0, &bytes);
         if let Some(motion) = &view.motion {
             self.temporal.write(&self.gpu, motion);
@@ -4498,9 +4504,11 @@ impl Renderer {
         for value in clusters.depth {
             cluster_bytes.extend_from_slice(&value.to_le_bytes());
         }
-        self.gpu
-            .queue
-            .write_buffer(&self.frame_buffer, cluster_offset, &cluster_bytes);
+        self.gpu.queue.write_buffer(
+            &self.frame_buffer,
+            4 * frame_float::CLUSTER_GRID as u64,
+            &cluster_bytes,
+        );
         // Grid rigs draw smooth into their scratch regions, lit as the
         // world pass lights them, before it cuts them into blocks.
         self.effects.encode_grid(
@@ -5446,7 +5454,7 @@ fn finish_uniform(
     fog: Option<FogDescriptor>,
     graded: bool,
     specular_antialiasing: bool,
-) -> Vec<u8> {
+) -> [[f32; 4]; 3] {
     let operator: u32 = match tone_mapping.operator {
         ToneMappingOperator::None => 0,
         ToneMappingOperator::Neutral => 1,
@@ -5460,19 +5468,17 @@ fn finish_uniform(
         Some(FogDescriptor::ExponentialSquared { density, .. }) => (3, 0.0, 0.0, density),
     };
     let [r, g, b] = fog.map_or([0.0; 3], |fog| fog.color());
-    let mut bytes = Vec::with_capacity(48);
-    for value in [tone_mapping.exposure, start, end, density, r, g, b, 0.0] {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    for value in [
-        operator,
-        mode,
-        u32::from(graded),
-        u32::from(specular_antialiasing),
-    ] {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    bytes
+    [
+        [tone_mapping.exposure, start, end, density],
+        [r, g, b, 0.0],
+        [
+            operator,
+            mode,
+            u32::from(graded),
+            u32::from(specular_antialiasing),
+        ]
+        .map(f32::from_bits),
+    ]
 }
 
 /// Sun shafts fade out this far beyond a view's edge (in view widths and
@@ -5538,29 +5544,22 @@ pub(crate) struct Sun {
 /// sun (toward it, present), its colour and intensity, the fog's base and
 /// falloff heights, the haze exponent and sun disc radius, then the haze
 /// colour and sun halo.
-fn atmosphere_uniform(atmosphere: AtmosphereDescriptor, sun: Option<Sun>) -> [f32; 16] {
+fn atmosphere_uniform(atmosphere: AtmosphereDescriptor, sun: Option<Sun>) -> [[f32; 4]; 4] {
     let (toward, present, [r, g, b], intensity) = match sun {
         Some(sun) => (sun.toward, 1.0, sun.color, sun.intensity),
         None => (Vec3::ZERO, 0.0, [0.0; 3], 0.0),
     };
     let [haze_r, haze_g, haze_b] = atmosphere.haze_color;
     [
-        toward.x,
-        toward.y,
-        toward.z,
-        present,
-        r,
-        g,
-        b,
-        intensity,
-        atmosphere.fog_base_height,
-        atmosphere.fog_falloff_height,
-        atmosphere.haze_exponent,
-        atmosphere.sun_radius_degrees.to_radians(),
-        haze_r,
-        haze_g,
-        haze_b,
-        atmosphere.sun_halo,
+        [toward.x, toward.y, toward.z, present],
+        [r, g, b, intensity],
+        [
+            atmosphere.fog_base_height,
+            atmosphere.fog_falloff_height,
+            atmosphere.haze_exponent,
+            atmosphere.sun_radius_degrees.to_radians(),
+        ],
+        [haze_r, haze_g, haze_b, atmosphere.sun_halo],
     ]
 }
 
@@ -5572,8 +5571,11 @@ fn atmosphere_uniform(atmosphere: AtmosphereDescriptor, sun: Option<Sun>) -> [f3
 /// A moon's light fades out as it nears the horizon.
 fn moon_uniform(
     moons: &[Option<render_model::MoonDescriptor>; render_model::MOON_SLOTS],
-) -> [f32; MOON_ROWS_FLOATS] {
-    let mut rows = [0.0; MOON_ROWS_FLOATS];
+) -> (
+    [[f32; frame_float::MOON]; render_model::MOON_SLOTS],
+    [[f32; 4]; 2],
+) {
+    let mut rows = [[0.0; frame_float::MOON]; render_model::MOON_SLOTS];
     let (mut toward_light, mut light) = (Vec3::ZERO, Vec3::ZERO);
     for (slot, moon) in moons.iter().enumerate() {
         let Some(moon) = moon else {
@@ -5588,7 +5590,7 @@ fn moon_uniform(
             (Some(_), true) => [0.0, 0.0, 1.0, 1.0],
             (Some(_), false) => [u0, v0, u1, v1],
         };
-        rows[slot * 16..][..16].copy_from_slice(&[
+        rows[slot] = [
             toward.x,
             toward.y,
             toward.z,
@@ -5605,24 +5607,20 @@ fn moon_uniform(
             art[1],
             art[2],
             art[3],
-        ]);
+        ];
         let rise = ((toward.y + 0.05) / 0.2).clamp(0.0, 1.0);
         let given = Vec3::new(r, g, b) * moon.light_intensity * (rise * rise * (3.0 - 2.0 * rise));
         toward_light += toward * given.element_sum();
         light += given;
     }
     let toward_light = toward_light.normalize_or_zero();
-    rows[render_model::MOON_SLOTS * 16..].copy_from_slice(&[
-        toward_light.x,
-        toward_light.y,
-        toward_light.z,
-        0.0,
-        light.x,
-        light.y,
-        light.z,
-        0.0,
-    ]);
-    rows
+    (
+        rows,
+        [
+            [toward_light.x, toward_light.y, toward_light.z, 0.0],
+            [light.x, light.y, light.z, 0.0],
+        ],
+    )
 }
 
 /// A part of these features may draw into the occlusion depth
@@ -5720,7 +5718,7 @@ fn clouds_uniform(
     clouds: Option<render_model::CloudsDescriptor>,
     regions: &[render_model::CloudRegionDescriptor],
     steps: f32,
-) -> [f32; 12] {
+) -> [[f32; 4]; 3] {
     match drawn_clouds(clouds, regions.len()) {
         Some(layer) => {
             let own = layer_thickness(&layer);
@@ -5729,42 +5727,32 @@ fn clouds_uniform(
                 .map(|region| region_thickness(region, Some(layer)))
                 .fold(own, f32::max);
             [
-                layer.coverage,
-                layer.altitude,
-                layer.scale,
-                tallest,
-                layer.drift[0],
-                layer.drift[1],
-                regions.len() as f32,
-                steps,
-                own,
-                layer.kind.profile(),
-                layer.twilight_degrees.to_radians(),
-                if layer.edge_sharpness > 0.0 {
-                    layer.edge_sharpness
-                } else {
-                    DEFAULT_CLOUD_EDGE_SHARPNESS
-                },
+                [layer.coverage, layer.altitude, layer.scale, tallest],
+                [layer.drift[0], layer.drift[1], regions.len() as f32, steps],
+                [
+                    own,
+                    layer.kind.profile(),
+                    layer.twilight_degrees.to_radians(),
+                    if layer.edge_sharpness > 0.0 {
+                        layer.edge_sharpness
+                    } else {
+                        DEFAULT_CLOUD_EDGE_SHARPNESS
+                    },
+                ],
             ]
         }
-        None => [0.0; 12],
+        None => [[0.0; 4]; 3],
     }
 }
 
 /// The frame uniform's grading rows (`rusty::finish::graded`): the white
 /// point's LMS scales, then the contrast exponent about middle grey and the
 /// saturation factor.
-fn grading_uniform(grading: ColorGradingDescriptor) -> [f32; 8] {
+fn grading_uniform(grading: ColorGradingDescriptor) -> [[f32; 4]; 2] {
     let [l, m, s] = white_balance(grading.temperature, grading.tint);
     [
-        l,
-        m,
-        s,
-        0.0,
-        1.0 + grading.contrast,
-        1.0 + grading.saturation,
-        0.0,
-        0.0,
+        [l, m, s, 0.0],
+        [1.0 + grading.contrast, 1.0 + grading.saturation, 0.0, 0.0],
     ]
 }
 

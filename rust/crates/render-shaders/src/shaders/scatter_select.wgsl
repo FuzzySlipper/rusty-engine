@@ -17,7 +17,7 @@
 // last mesh level), whole.
 
 #import rusty::types::{Part, ScatterCopy, kept_share}
-#import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index, hiz_box, hiz_hides}
+#import rusty::hiz_test::hiz_occluded
 
 struct Params {
     // Inward-pointing frustum planes for wgpu clip space.
@@ -92,9 +92,7 @@ struct DrawArgs {
 // 4: outside the frustum, 5..7: camera draws at levels 1 to 3, 8: inside
 // the frustum but occluded.
 @group(0) @binding(8) var<storage, read_write> stats: array<atomic<u32>, 9>;
-// The view's farthest-depth pyramid (render-wgpu `occlusion.rs`): level 0
-// covers the view's region from its top-left texel.
-@group(0) @binding(9) var<storage, read> occluders: Hiz;
+// Binding 9 is the view's farthest-depth pyramid (`rusty::hiz_test`).
 // The pass's working words: each copy's decision (from 0); each chunk's
 // copies in each list (`Params::scratch.x`), then where they start in their
 // run's; each run's copies in each list (y); each level part's first entry
@@ -139,21 +137,9 @@ fn visible(center: vec3<f32>, radius: f32) -> bool {
 }
 
 // A copy `radius` about `center` whose bounding box lies wholly behind the
-// view's occluders (`rusty::hiz_common`).
+// view's occluders (`rusty::hiz_test`).
 fn occluded(center: vec3<f32>, radius: f32) -> bool {
-    let box = hiz_box(params.view_proj, params.occlusion, center - radius, center + radius);
-    if !box.tested {
-        return false;
-    }
-    let start = occluders.starts[box.level];
-    let width = hiz_level_size(occluders.size, box.level).x;
-    var farthest = 0.0;
-    for (var y = box.first.y; y <= box.last.y; y++) {
-        for (var x = box.first.x; x <= box.last.x; x++) {
-            farthest = max(farthest, occluders.depth[hiz_index(start, width, vec2<u32>(x, y))]);
-        }
-    }
-    return hiz_hides(farthest, box.nearest);
+    return hiz_occluded(params.view_proj, params.occlusion, center - radius, center + radius);
 }
 
 // The lists a decision enters, a byte each: the camera's levels 0 to 3,

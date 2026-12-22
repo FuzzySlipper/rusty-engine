@@ -211,21 +211,20 @@ impl Grid {
     /// The frame uniform's two rows: origin and spacing; dims and mode (0
     /// off, 1 the ambient light is the sky, 2 a floor; 3 and 4 the same
     /// with the one-slab encoding).
-    pub fn uniform(grid: Option<&Grid>, compact: bool) -> [f32; 8] {
+    pub fn uniform(grid: Option<&Grid>, compact: bool) -> [[f32; 4]; 2] {
         match grid {
-            None => [0.0; 8],
+            None => [[0.0; 4]; 2],
             Some(grid) => [
-                grid.min.x,
-                grid.min.y,
-                grid.min.z,
-                grid.spacing,
-                grid.dims[0] as f32,
-                grid.dims[1] as f32,
-                grid.dims[2] as f32,
-                match grid.ambient {
-                    IndirectAmbient::Sky => 1.0,
-                    IndirectAmbient::Floor => 2.0,
-                } + if compact { 2.0 } else { 0.0 },
+                [grid.min.x, grid.min.y, grid.min.z, grid.spacing],
+                [
+                    grid.dims[0] as f32,
+                    grid.dims[1] as f32,
+                    grid.dims[2] as f32,
+                    match grid.ambient {
+                        IndirectAmbient::Sky => 1.0,
+                        IndirectAmbient::Floor => 2.0,
+                    } + if compact { 2.0 } else { 0.0 },
+                ],
             ],
         }
     }
@@ -918,7 +917,7 @@ impl ProbeVolume {
 
     /// The frame uniform's rows: the grid once every brick has baked, and
     /// its encoding.
-    pub fn uniform(&self) -> [f32; 8] {
+    pub fn uniform(&self) -> [[f32; 4]; 2] {
         let grid = self
             .volume
             .as_ref()
@@ -1585,10 +1584,10 @@ mod tests {
             assert_eq!(two.index(coords), index);
         }
         let uniform = Grid::uniform(Some(&grid), false);
-        assert_eq!(&uniform[..4], &[6.5, 0.5, -7.5, 1.0]);
-        assert_eq!(&uniform[4..], &[8.0, 4.0, 8.0, 1.0]);
-        assert_eq!(Grid::uniform(Some(&grid), true)[7], 3.0);
-        assert_eq!(Grid::uniform(None, true), [0.0; 8]);
+        assert_eq!(uniform[0], [6.5, 0.5, -7.5, 1.0]);
+        assert_eq!(uniform[1], [8.0, 4.0, 8.0, 1.0]);
+        assert_eq!(Grid::uniform(Some(&grid), true)[1][3], 3.0);
+        assert_eq!(Grid::uniform(None, true), [[0.0; 4]; 2]);
     }
 
     #[test]

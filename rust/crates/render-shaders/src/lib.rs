@@ -450,7 +450,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 21] = [
+const MODULES: [(&str, &str); 22] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     (
@@ -460,6 +460,10 @@ const MODULES: [(&str, &str); 21] = [
     (
         "shaders/hiz_common.wgsl",
         include_str!("shaders/hiz_common.wgsl"),
+    ),
+    (
+        "shaders/hiz_test.wgsl",
+        include_str!("shaders/hiz_test.wgsl"),
     ),
     ("shaders/view.wgsl", include_str!("shaders/view.wgsl")),
     ("shaders/motion.wgsl", include_str!("shaders/motion.wgsl")),
@@ -893,6 +897,10 @@ impl Shaders {
         // amount (`splat_light.wgsl`).
         if matches!(entry, Entry::SplatLight) {
             defs.insert("DIFFUSE_WRAP".to_string(), ShaderDefValue::Bool(true));
+        }
+        // Where the pass binds the pyramid it tests (`hiz_test.wgsl`).
+        if matches!(entry, Entry::ScatterSelect) {
+            defs.insert("SCATTER_SELECT".to_string(), ShaderDefValue::Bool(true));
         }
         if index != 0 {
             for keyword in &self.products[index - 1].keywords {
