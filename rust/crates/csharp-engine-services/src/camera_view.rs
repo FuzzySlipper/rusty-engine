@@ -28,19 +28,6 @@ use crate::{
 /// linear.
 pub(crate) const SNOW_WHITE: [f32; 3] = [0.82, 0.86, 0.92];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum CameraBackground {
-    #[default]
-    Default,
-    Sky(u64),
-    Blend {
-        first: u64,
-        second: u64,
-        amount: f32,
-    },
-    Color([f32; 4]),
-}
-
 #[derive(Default)]
 struct CameraState {
     cameras: BTreeMap<u64, CameraEntry>,
@@ -50,23 +37,14 @@ struct CameraState {
     /// `SetActiveCamera` keeps this convenience selection live. Explicit
     /// compositions clear it and own their copied viewports independently.
     active_camera: Option<u64>,
-    background: CameraBackground,
-    /// The star field's catalogue and band, which may not be released while
-    /// it draws them.
-    stars: Option<NativeStarsRequest>,
-    /// The moons by slot, whose textures may not be released while they draw.
-    moons: [Option<NativeMoonRequest>; render_model::MOON_SLOTS],
+    /// The settings that draw with the product's textures or shaders, as the
+    /// product asked for them. Release, shutdown and restaging all go by
+    /// this one table.
+    textured: BTreeMap<Textured, TexturedSetting>,
     /// The wetness and snow in force (`ReadWetness`, `ReadSnow`), as the
     /// last `SetWetness` and `SetSnow` left them.
     wetness: Option<WetnessDescriptor>,
     snow: Option<SnowDescriptor>,
-    /// The decals placed, by id.
-    decals: BTreeMap<u64, PlacedDecal>,
-    /// The decal atlas's textures, which may not be released while decals
-    /// sample them.
-    decal_atlas: Option<NativeDecalAtlasRequest>,
-    /// The image effect, whose textures resolve to none once released.
-    image_effect: Option<NativeImageEffectRequest>,
     next_camera: u64,
     next_target: u64,
     /// The renderer composition `views` and `presentations` describe.
@@ -136,10 +114,7 @@ fn moon_descriptor(request: &NativeMoonRequest) -> render_model::MoonDescriptor 
     }
 }
 
-/// A part of the environment that names the product's textures, or a shader.
-/// The camera state keeps the request by handle, and its descriptor is
-/// resolved as a call finishes, once for all the call did to it: a texture
-/// released by then resolves to none.
+/// A setting that may draw with the product's textures or a shader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Textured {
     Moon(usize),
@@ -147,7 +122,65 @@ enum Textured {
     DecalAtlas,
     ImageEffect,
     Background,
+    /// The last, so that decals follow every other key (`decal_count`).
     Decal(u64),
+}
+
+impl Textured {
+    /// The change that takes the setting away.
+    fn removal(self) -> EnvironmentOp {
+        match self {
+            Textured::Moon(slot) => EnvironmentOp::SetMoon {
+                slot: slot as u32,
+                moon: None,
+            },
+            Textured::Stars => EnvironmentOp::SetStars { stars: None },
+            Textured::DecalAtlas => EnvironmentOp::SetDecalAtlas { atlas: None },
+            Textured::ImageEffect => EnvironmentOp::SetImageEffect { effect: None },
+            Textured::Background => EnvironmentOp::SetSkyBackground { background: None },
+            Textured::Decal(id) => EnvironmentOp::RemoveDecal { id },
+        }
+    }
+}
+
+/// A [`Textured`] setting as the product asked for it, by handle. Its
+/// descriptor is resolved as a call finishes, once for all the call did to
+/// it: a texture released by then resolves to none.
+#[derive(Debug, Clone)]
+enum TexturedSetting {
+    Color([f32; 4]),
+    Sky(u64),
+    SkyBlend {
+        first: u64,
+        second: u64,
+        amount: f32,
+    },
+    Moon(NativeMoonRequest),
+    Stars(NativeStarsRequest),
+    DecalAtlas(NativeDecalAtlasRequest),
+    ImageEffect(NativeImageEffectRequest),
+    Decal(PlacedDecal),
+}
+
+impl TexturedSetting {
+    /// The product's resources it draws with, 0 for none.
+    fn resources(&self) -> [u64; 3] {
+        let atlas = |atlas: &NativeDecalAtlasRequest| {
+            [atlas.color, atlas.normals, atlas.emission].map(|texture| texture.value)
+        };
+        match self {
+            Self::Color(_) => [0; 3],
+            Self::Sky(texture) => [*texture, 0, 0],
+            Self::SkyBlend { first, second, .. } => [*first, *second, 0],
+            Self::Moon(moon) => [moon.texture.value, 0, 0],
+            Self::Stars(stars) => [stars.catalogue.value, stars.band.value, 0],
+            Self::DecalAtlas(request) => atlas(request),
+            Self::ImageEffect(effect) => {
+                [effect.shader, effect.texture_a, effect.texture_b].map(|resource| resource.value)
+            }
+            Self::Decal(placed) => placed.atlas.as_ref().map_or([0; 3], atlas),
+        }
+    }
 }
 
 /// What the open call changed, for its frame.
@@ -204,14 +237,9 @@ impl RuntimeCameraViewBridge {
                 views: Vec::new(),
                 presentations: Vec::new(),
                 active_camera: None,
-                background: CameraBackground::Default,
-                stars: None,
-                moons: Default::default(),
+                textured: BTreeMap::new(),
                 wetness: None,
                 snow: None,
-                decals: BTreeMap::new(),
-                decal_atlas: None,
-                image_effect: None,
                 next_camera: 1,
                 next_target: 1,
                 composition: RetainedComposition::default(),
@@ -403,23 +431,25 @@ impl RuntimeCameraViewBridge {
         Some((camera, self.camera_position(camera)?))
     }
 
-    /// Clears the sky, moons, star field, decal atlas and image effect, the
-    /// camera view's uses of renderer resources, so product shutdown can
-    /// release them in any order.
+    /// Sets one of the settings that draw with textures, or takes it away.
+    fn set_textured(&mut self, textured: Textured, setting: Option<TexturedSetting>) {
+        match setting {
+            Some(setting) => {
+                self.state.textured.insert(textured, setting);
+            }
+            None => {
+                self.state.textured.remove(&textured);
+            }
+        }
+        self.changes.textured.insert(textured);
+    }
+
+    /// Takes away every setting that draws with textures, so product
+    /// shutdown can release them in any order.
     pub(crate) fn retire_textures(&mut self) {
-        self.clear_sky();
-        self.state.moons = Default::default();
-        self.state.stars = None;
-        self.state.decal_atlas = None;
-        self.state.image_effect = None;
         self.changes
             .textured
-            .extend((0..render_model::MOON_SLOTS).map(Textured::Moon));
-        self.changes.textured.extend([
-            Textured::Stars,
-            Textured::DecalAtlas,
-            Textured::ImageEffect,
-        ]);
+            .extend(std::mem::take(&mut self.state.textured).into_keys());
     }
 
     /// A live camera, as realizers are given it.
@@ -431,52 +461,19 @@ impl RuntimeCameraViewBridge {
     /// The product released `resource`: what of the environment names it is
     /// drawn without it from this call on. Whether anything does.
     pub(crate) fn resource_released(&mut self, resource: u64) -> bool {
-        let state = &mut self.state;
-        let atlas = |atlas: &NativeDecalAtlasRequest| {
-            [atlas.color, atlas.normals, atlas.emission]
-                .iter()
-                .any(|texture| texture.value == resource)
-        };
-        let mut named = Vec::new();
-        let background = match state.background {
-            CameraBackground::Sky(sky) => sky == resource,
-            CameraBackground::Blend { first, second, .. } => {
-                first == resource || second == resource
-            }
-            CameraBackground::Default | CameraBackground::Color(_) => false,
-        };
-        if background {
-            named.push(Textured::Background);
-        }
-        for (slot, moon) in state.moons.iter().enumerate() {
-            if moon.is_some_and(|moon| moon.texture.value == resource) {
-                named.push(Textured::Moon(slot));
-            }
-        }
-        if state
-            .stars
-            .is_some_and(|stars| stars.catalogue.value == resource || stars.band.value == resource)
+        let named: Vec<Textured> = self
+            .state
+            .textured
+            .iter()
+            .filter(|(_, setting)| setting.resources().contains(&resource))
+            .map(|(textured, _)| *textured)
+            .collect();
+        // An effect whose shader went goes with it.
+        if let Some(TexturedSetting::ImageEffect(effect)) =
+            self.state.textured.get(&Textured::ImageEffect)
         {
-            named.push(Textured::Stars);
-        }
-        if state.decal_atlas.as_ref().is_some_and(atlas) {
-            named.push(Textured::DecalAtlas);
-        }
-        for (id, placed) in &state.decals {
-            if placed.atlas.as_ref().is_some_and(atlas) {
-                named.push(Textured::Decal(*id));
-            }
-        }
-        if let Some(effect) = state.image_effect {
-            // An effect whose shader went goes with it.
             if effect.shader.value == resource {
-                state.image_effect = None;
-                named.push(Textured::ImageEffect);
-            } else if [effect.texture_a, effect.texture_b]
-                .iter()
-                .any(|texture| texture.value == resource)
-            {
-                named.push(Textured::ImageEffect);
+                self.state.textured.remove(&Textured::ImageEffect);
             }
         }
         let any = !named.is_empty();
@@ -805,14 +802,15 @@ impl RuntimeCameraViewBridge {
                 "sky texture handle must be non-zero",
             ));
         }
-        self.state.background = CameraBackground::Sky(texture.value);
-        self.changes.textured.insert(Textured::Background);
+        self.set_textured(
+            Textured::Background,
+            Some(TexturedSetting::Sky(texture.value)),
+        );
         Ok(())
     }
 
     fn clear_sky(&mut self) {
-        self.state.background = CameraBackground::Default;
-        self.changes.textured.insert(Textured::Background);
+        self.set_textured(Textured::Background, None);
     }
 
     fn set_background_color(
@@ -835,8 +833,7 @@ impl RuntimeCameraViewBridge {
                 "background color must be finite",
             ));
         }
-        self.state.background = CameraBackground::Color(color);
-        self.changes.textured.insert(Textured::Background);
+        self.set_textured(Textured::Background, Some(TexturedSetting::Color(color)));
         let perceived = (color[..3].iter().any(|component| *component < 0.0)
             || request.color.a != 1.0)
             .then_some("the background colour is negative or not opaque");
@@ -1062,13 +1059,11 @@ impl RuntimeCameraViewBridge {
         }
         // Radiance 0 (the default request) takes the moon away, whatever else.
         if request.radiance == 0.0 {
-            self.state.moons[slot] = None;
-            self.changes.textured.insert(Textured::Moon(slot));
+            self.set_textured(Textured::Moon(slot), None);
             return Ok(());
         }
         let perceived = environment_checked("CSHARP_MOON", moon.check())?;
-        self.state.moons[slot] = Some(request);
-        self.changes.textured.insert(Textured::Moon(slot));
+        self.set_textured(Textured::Moon(slot), Some(TexturedSetting::Moon(request)));
         self.warn_drawn("CSHARP_MOON", perceived);
         Ok(())
     }
@@ -1076,8 +1071,7 @@ impl RuntimeCameraViewBridge {
     fn set_stars(&mut self, request: NativeStarsRequest) -> Result<(), CsharpEngineServicesError> {
         // Catalogue 0 (the default request) takes the field away.
         if request.catalogue.value == 0 {
-            self.changes.textured.insert(Textured::Stars);
-            self.state.stars = None;
+            self.set_textured(Textured::Stars, None);
             return Ok(());
         }
         let [x, y, z, w] = [
@@ -1121,8 +1115,7 @@ impl RuntimeCameraViewBridge {
             && request.brightness >= 0.0
             && request.band_strength >= 0.0
             && request.twinkle >= 0.0;
-        self.changes.textured.insert(Textured::Stars);
-        self.state.stars = Some(request);
+        self.set_textured(Textured::Stars, Some(TexturedSetting::Stars(request)));
         self.warn_drawn(
             "CSHARP_STARS",
             (!in_range).then_some("a star field's limiting magnitude is outside -30 to 30, or its brightness, band strength or twinkle negative"),
@@ -1449,8 +1442,11 @@ impl RuntimeCameraViewBridge {
         }
         let in_range =
             size.iter().all(|value| *value > 0.0) && emission.iter().all(|value| *value >= 0.0);
-        if !self.state.decals.contains_key(&request.id)
-            && self.state.decals.len() >= render_model::DecalDescriptor::MAX_DECALS
+        if !self
+            .state
+            .textured
+            .contains_key(&Textured::Decal(request.id))
+            && self.state.decal_count() >= render_model::DecalDescriptor::MAX_DECALS
         {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_DECAL_BUDGET",
@@ -1474,15 +1470,14 @@ impl RuntimeCameraViewBridge {
             fade_end: 0.0,
             atlas: None,
         };
-        self.state.decals.insert(
-            request.id,
-            PlacedDecal {
+        self.set_textured(
+            Textured::Decal(request.id),
+            Some(TexturedSetting::Decal(PlacedDecal {
                 emissive: emission != [0.0; 3],
                 atlas,
                 decal,
-            },
+            })),
         );
-        self.changes.textured.insert(Textured::Decal(request.id));
         self.changes.decal_lives.insert(
             request.id,
             DecalLife {
@@ -1501,8 +1496,9 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeDecalRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
-        if self.state.decals.remove(&request.id).is_some() {
-            self.changes.textured.insert(Textured::Decal(request.id));
+        let decal = Textured::Decal(request.id);
+        if self.state.textured.contains_key(&decal) {
+            self.set_textured(decal, None);
         }
         Ok(())
     }
@@ -1511,9 +1507,8 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeDecalAtlasRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let atlas = (request.color.value != 0).then_some(request);
-        self.changes.textured.insert(Textured::DecalAtlas);
-        self.state.decal_atlas = atlas;
+        let atlas = (request.color.value != 0).then_some(TexturedSetting::DecalAtlas(request));
+        self.set_textured(Textured::DecalAtlas, atlas);
         Ok(())
     }
 
@@ -1521,12 +1516,14 @@ impl RuntimeCameraViewBridge {
     fn read_decals(&self) -> NativeDecalReadout {
         let state = &self.state;
         NativeDecalReadout {
-            decals: state.decals.len() as u32,
+            decals: state.decal_count() as u32,
             budget: render_model::DecalDescriptor::MAX_DECALS as u32,
             emissive: state
-                .decals
+                .textured
                 .values()
-                .filter(|placed| placed.emissive)
+                .filter(
+                    |setting| matches!(setting, TexturedSetting::Decal(decal) if decal.emissive),
+                )
                 .count() as u32,
         }
     }
@@ -1619,7 +1616,7 @@ impl RuntimeCameraViewBridge {
                 .iter()
                 .all(|value| value.is_finite())
         });
-        let effect = (request.shader.value != 0).then_some(request);
+        let effect = (request.shader.value != 0).then_some(TexturedSetting::ImageEffect(request));
         // The retained description keeps an effect's parameters.
         if effect.is_some() && !finite {
             return Err(CsharpEngineServicesError::new(
@@ -1627,8 +1624,7 @@ impl RuntimeCameraViewBridge {
                 "image effect parameters must be finite",
             ));
         }
-        self.changes.textured.insert(Textured::ImageEffect);
-        self.state.image_effect = effect;
+        self.set_textured(Textured::ImageEffect, effect);
         Ok(())
     }
 
@@ -1706,6 +1702,13 @@ impl RuntimeCameraViewBridge {
 }
 
 impl CameraState {
+    /// The decals placed.
+    fn decal_count(&self) -> usize {
+        // Decals are the last keys, after at most a handful of others.
+        let others = self.textured.range(..Textured::Decal(0)).count();
+        self.textured.len() - others
+    }
+
     /// Builds the composition again after a change to which cameras and
     /// targets the views and presentations name.
     fn rebuild_composition(&mut self) {
@@ -2074,7 +2077,7 @@ fn composition_warning(error: render_host_contracts::RendererHostContractError) 
 /// the product asked for it, and the decal as last published. Its fade is
 /// stamped when the call that placed it is published.
 #[derive(Debug, Clone)]
-pub(crate) struct PlacedDecal {
+struct PlacedDecal {
     emissive: bool,
     atlas: Option<NativeDecalAtlasRequest>,
     decal: render_model::DecalDescriptor,
@@ -2107,198 +2110,175 @@ impl RuntimeCameraViewBridge {
         // Each decal's atlas resolves once a call, however many name it.
         let mut atlases = Vec::new();
         for textured in std::mem::take(&mut self.changes.textured) {
-            let change = match textured {
-                Textured::Background => {
-                    background_operation(self.state.background, appearance, &mut operations)?
+            let life = match textured {
+                Textured::Decal(id) => self.changes.decal_lives.remove(&id),
+                _ => None,
+            };
+            let change = match self.state.textured.get_mut(&textured) {
+                None => None,
+                Some(TexturedSetting::Color(color)) => {
+                    Some(EnvironmentOp::SetBackgroundColor { color: *color })
                 }
-                Textured::Moon(slot) => {
-                    let mut moon = None;
-                    if let Some(request) = &self.state.moons[slot] {
-                        let mut drawn = moon_descriptor(request);
-                        if let Some(texture) = appearance.moon_texture(request.texture)? {
-                            drawn.texture = Some(texture.id.clone());
+                Some(TexturedSetting::Sky(texture)) => {
+                    sky_operation(&[*texture], 0.0, appearance, &mut operations)?
+                }
+                Some(TexturedSetting::SkyBlend {
+                    first,
+                    second,
+                    amount,
+                }) => sky_operation(&[*first, *second], *amount, appearance, &mut operations)?,
+                Some(TexturedSetting::Moon(request)) => {
+                    let mut moon = moon_descriptor(request);
+                    if let Some(texture) = appearance.moon_texture(request.texture)? {
+                        moon.texture = Some(texture.id.clone());
+                        appearance.define_view_texture(texture, &mut operations);
+                    }
+                    Some(EnvironmentOp::SetMoon {
+                        slot: request.slot,
+                        moon: Some(moon),
+                    })
+                }
+                Some(TexturedSetting::Stars(request)) => {
+                    appearance.star_field(*request)?.map(|(band, stars)| {
+                        if let Some(texture) = band {
                             appearance.define_view_texture(texture, &mut operations);
                         }
-                        moon = Some(drawn);
-                    }
-                    EnvironmentOp::SetMoon {
-                        slot: slot as u32,
-                        moon,
-                    }
+                        EnvironmentOp::SetStars { stars: Some(stars) }
+                    })
                 }
-                Textured::Stars => {
-                    let mut stars = None;
-                    if let Some(request) = self.state.stars {
-                        if let Some((band, field)) = appearance.star_field(request)? {
-                            if let Some(texture) = band {
-                                appearance.define_view_texture(texture, &mut operations);
-                            }
-                            stars = Some(field);
-                        }
-                    }
-                    EnvironmentOp::SetStars { stars }
-                }
-                Textured::DecalAtlas => {
+                Some(TexturedSetting::DecalAtlas(request)) => {
                     // Without its colour texture the atlas goes.
-                    let mut atlas = None;
-                    if let Some(request) = self.state.decal_atlas {
-                        let (textures, resolved) = appearance.decal_atlas(request)?;
-                        if resolved.color.is_some() {
-                            for texture in textures {
-                                appearance.define_view_texture(texture, &mut operations);
-                            }
-                            atlas = Some(resolved);
+                    let (textures, atlas) = appearance.decal_atlas(*request)?;
+                    atlas.color.is_some().then(|| {
+                        for texture in textures {
+                            appearance.define_view_texture(texture, &mut operations);
                         }
-                    }
-                    EnvironmentOp::SetDecalAtlas { atlas }
+                        EnvironmentOp::SetDecalAtlas { atlas: Some(atlas) }
+                    })
                 }
-                Textured::ImageEffect => {
-                    let mut effect = None;
-                    if let Some(request) = self.state.image_effect {
-                        if let Some((shader, textures, resolved)) =
-                            appearance.image_effect(request)?
-                        {
-                            appearance.define_view_shader(shader, &mut operations);
-                            for texture in textures {
-                                appearance.define_view_texture(texture, &mut operations);
-                            }
-                            effect = Some(resolved);
-                        } else {
-                            // No later change names the shader again.
-                            self.state.image_effect = None;
-                            let handle = request.shader.value;
-                            self.warnings.warn_for("CSHARP_IMAGE_EFFECT", handle, || {
-                                format!(
-                                    "image effect shader handle {handle} names no resource the \
-                                     product holds (released or never opened); the effect is off"
-                                )
-                            });
+                Some(TexturedSetting::ImageEffect(request)) => {
+                    let handle = request.shader.value;
+                    let resolved = appearance.image_effect(*request)?;
+                    if resolved.is_none() {
+                        // No later change names the shader again.
+                        self.state.textured.remove(&textured);
+                        self.warnings.warn_for("CSHARP_IMAGE_EFFECT", handle, || {
+                            format!(
+                                "image effect shader handle {handle} names no resource the \
+                                 product holds (released or never opened); the effect is off"
+                            )
+                        });
+                    }
+                    resolved.map(|(shader, textures, effect)| {
+                        appearance.define_view_shader(shader, &mut operations);
+                        for texture in textures {
+                            appearance.define_view_texture(texture, &mut operations);
                         }
-                    }
-                    EnvironmentOp::SetImageEffect { effect }
+                        EnvironmentOp::SetImageEffect {
+                            effect: Some(effect),
+                        }
+                    })
                 }
-                Textured::Decal(id) => {
-                    self.decal_operation(id, appearance, now, &mut atlases, &mut operations)?
+                Some(TexturedSetting::Decal(placed)) => {
+                    placed.stamp(life, now);
+                    placed.resolve_atlas(appearance, &mut atlases, &mut operations)?;
+                    let Textured::Decal(id) = textured else {
+                        continue;
+                    };
+                    Some(EnvironmentOp::SetDecal {
+                        id,
+                        decal: placed.decal.clone(),
+                    })
                 }
             };
-            operations.push(RenderDiff::Environment(change));
+            operations.push(RenderDiff::Environment(
+                change.unwrap_or_else(|| textured.removal()),
+            ));
         }
         // Backdrop links resolve into their sessions' current frames every
         // call, so a world-origin rebase re-anchors them with no product call.
         operations.extend(self.backdrop_operations());
         // Decals whose fade has ended go.
-        self.state.decals.retain(|id, placed| {
-            let gone = placed.decal.fade_end > 0.0 && placed.decal.fade_end <= now;
+        self.state.textured.retain(|textured, setting| {
+            let gone = matches!(setting, TexturedSetting::Decal(placed)
+                if placed.decal.fade_end > 0.0 && placed.decal.fade_end <= now);
             if gone {
-                operations.push(RenderDiff::Environment(EnvironmentOp::RemoveDecal {
-                    id: *id,
-                }));
+                operations.push(RenderDiff::Environment(textured.removal()));
             }
             !gone
         });
         Ok(operations)
     }
+}
 
-    /// Decal `id` as the call left it. One placed this call shows from `now`
-    /// for its life, then fades out; another keeps its fade. A decal keeps
-    /// its own atlas when a texture in it is released, drawing without that
-    /// texture rather than with the camera's atlas.
-    fn decal_operation(
-        &mut self,
-        id: u64,
-        appearance: &mut RuntimeAppearanceCall,
-        now: f64,
-        atlases: &mut Vec<(NativeDecalAtlasRequest, render_model::DecalAtlasDescriptor)>,
-        operations: &mut Vec<RenderDiff>,
-    ) -> Result<EnvironmentOp, CsharpEngineServicesError> {
-        let life = self.changes.decal_lives.remove(&id);
-        let Some(placed) = self.state.decals.get_mut(&id) else {
-            return Ok(EnvironmentOp::RemoveDecal { id });
-        };
+impl PlacedDecal {
+    /// One placed this call shows from `now` for its life, then fades out;
+    /// another (`life` is None) keeps its fade.
+    fn stamp(&mut self, life: Option<DecalLife>, now: f64) {
         if let Some(life) = life.filter(|life| life.shown > 0.0) {
-            placed.decal.fade_start = now + life.shown;
-            placed.decal.fade_end = placed.decal.fade_start + life.fade.max(DECAL_SHORTEST_FADE);
+            self.decal.fade_start = now + life.shown;
+            self.decal.fade_end = self.decal.fade_start + life.fade.max(DECAL_SHORTEST_FADE);
         }
-        placed.decal.atlas = None;
-        if let Some(request) = placed.atlas {
-            let textures = |atlas: &NativeDecalAtlasRequest| {
-                [atlas.color, atlas.normals, atlas.emission].map(|texture| texture.value)
-            };
-            let known = atlases
-                .iter()
-                .find(|(known, _)| textures(known) == textures(&request));
-            let atlas = match known {
-                Some((_, atlas)) => atlas.clone(),
-                None => {
-                    let (textures, atlas) = appearance.decal_atlas(request)?;
-                    for texture in textures {
-                        appearance.define_view_texture(texture, operations);
-                    }
-                    atlases.push((request, atlas.clone()));
-                    atlas
+    }
+
+    /// Names its own atlas's textures, which `atlases` keeps for the call's
+    /// other decals. A decal keeps its own atlas when a texture in it is
+    /// released, drawing without that texture rather than with the camera's
+    /// atlas.
+    fn resolve_atlas(
+        &mut self,
+        appearance: &mut RuntimeAppearanceCall,
+        atlases: &mut Vec<([u64; 3], render_model::DecalAtlasDescriptor)>,
+        operations: &mut Vec<RenderDiff>,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.decal.atlas = None;
+        let Some(request) = self.atlas else {
+            return Ok(());
+        };
+        let named = [request.color, request.normals, request.emission].map(|texture| texture.value);
+        let atlas = match atlases.iter().find(|(known, _)| *known == named) {
+            Some((_, atlas)) => atlas.clone(),
+            None => {
+                let (textures, atlas) = appearance.decal_atlas(request)?;
+                for texture in textures {
+                    appearance.define_view_texture(texture, operations);
                 }
-            };
-            placed.decal.atlas = Some(atlas);
-        }
-        Ok(EnvironmentOp::SetDecal {
-            id,
-            decal: placed.decal.clone(),
-        })
+                atlases.push((named, atlas.clone()));
+                atlas
+            }
+        };
+        self.decal.atlas = Some(atlas);
+        Ok(())
     }
 }
 
-/// What `change` draws behind the scene.
-fn background_operation(
-    change: CameraBackground,
+/// The sky that shows the panorama `handles` name, or blends two by
+/// `amount`. One released under the sky resolves to none: a blend shows the
+/// one left, and without any there is no sky.
+fn sky_operation(
+    handles: &[u64],
+    amount: f32,
     appearance: &mut RuntimeAppearanceCall,
     operations: &mut Vec<RenderDiff>,
-) -> Result<EnvironmentOp, CsharpEngineServicesError> {
-    // A panorama released under the sky resolves to none: a blend shows
-    // the one left, and with neither the default sky draws.
-    let panorama = |texture: render_model::TextureDescriptor,
-                    appearance: &mut RuntimeAppearanceCall,
-                    operations: &mut Vec<RenderDiff>| {
-        let identity = texture.id.clone();
-        appearance.define_view_texture(texture, operations);
-        identity
-    };
-    Ok(match change {
-        CameraBackground::Sky(handle) => {
-            let background =
-                appearance
-                    .texture_descriptor(handle)?
-                    .map(|texture| SkyBackgroundDescriptor {
-                        texture: panorama(texture, appearance, operations),
-                        blend: None,
-                    });
-            EnvironmentOp::SetSkyBackground { background }
+) -> Result<Option<EnvironmentOp>, CsharpEngineServicesError> {
+    let mut panoramas = Vec::with_capacity(handles.len());
+    for handle in handles {
+        if let Some(texture) = appearance.texture_descriptor(*handle)? {
+            panoramas.push(texture.id.clone());
+            appearance.define_view_texture(texture, operations);
         }
-        CameraBackground::Blend {
-            first,
-            second,
-            amount,
-        } => {
-            let first = appearance.texture_descriptor(first)?;
-            let second = appearance.texture_descriptor(second)?;
-            let background = match (first, second) {
-                (Some(first), Some(second)) => Some(SkyBackgroundDescriptor {
-                    texture: panorama(first, appearance, operations),
-                    blend: Some(render_model::SkyBackgroundBlend {
-                        texture: panorama(second, appearance, operations),
-                        amount,
-                    }),
-                }),
-                (Some(left), None) | (None, Some(left)) => Some(SkyBackgroundDescriptor {
-                    texture: panorama(left, appearance, operations),
-                    blend: None,
-                }),
-                (None, None) => None,
-            };
-            EnvironmentOp::SetSkyBackground { background }
-        }
-        CameraBackground::Color(color) => EnvironmentOp::SetBackgroundColor { color },
-        CameraBackground::Default => EnvironmentOp::SetSkyBackground { background: None },
-    })
+    }
+    let mut panoramas = panoramas.into_iter();
+    Ok(panoramas
+        .next()
+        .map(|texture| EnvironmentOp::SetSkyBackground {
+            background: Some(SkyBackgroundDescriptor {
+                texture,
+                blend: panoramas
+                    .next()
+                    .map(|texture| render_model::SkyBackgroundBlend { texture, amount }),
+            }),
+        }))
 }
 
 pub(crate) unsafe extern "C" fn create_camera(
@@ -3025,12 +3005,14 @@ pub(crate) unsafe extern "C" fn set_sky_background_blend(
                     "sky blend requires two live textures and a finite amount",
                 ));
             }
-            bridge.state.background = CameraBackground::Blend {
-                first: request.first.value,
-                second: request.second.value,
-                amount: request.amount.clamp(0.0, 1.0),
-            };
-            bridge.changes.textured.insert(Textured::Background);
+            bridge.set_textured(
+                Textured::Background,
+                Some(TexturedSetting::SkyBlend {
+                    first: request.first.value,
+                    second: request.second.value,
+                    amount: request.amount.clamp(0.0, 1.0),
+                }),
+            );
             Ok(())
         },
     )
@@ -3313,7 +3295,7 @@ mod tests {
             .set_decal(NativeDecalRequest { id: 4, ..decal })
             .expect("warned once");
         assert_eq!(anisotropy(&bridge), -1.0);
-        assert_eq!(bridge.state.decals.len(), 2);
+        assert_eq!(bridge.state.decal_count(), 2);
         assert_eq!(
             codes(&sink),
             [

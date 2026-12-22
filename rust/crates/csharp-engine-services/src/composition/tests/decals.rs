@@ -114,6 +114,29 @@ fn decals_name_their_own_atlases_and_a_released_one_republishes_them_without_it(
     let defined = scene.defined_textures();
     assert_eq!(defined.len(), 2, "the sigil's and the camera's");
     assert!(defined.contains(atlases[1].1.color.as_ref().expect("a colour")));
+
+    // Shutdown retires each user of a texture first, a decal's own atlas
+    // among them, so the product's disposal warns of nothing and restages
+    // nothing.
+    scene.published.clear();
+    scene.services.begin_shutdown_call(binding());
+    release(&mut scene.services, sigil);
+    release(&mut scene.services, camera);
+    scene.finish();
+    let warnings = scene
+        .sink
+        .snapshot()
+        .events
+        .iter()
+        .filter(|event| event.code() == "CSHARP_RENDER_RESOURCE_IN_USE")
+        .count();
+    assert_eq!(warnings, 1, "only the release before shutdown");
+    assert!(faded(&scene.published).is_none());
+    assert!(!scene.published.iter().any(|op| matches!(
+        op,
+        render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetDecal { .. })
+    )));
+    assert!(scene.defined_textures().is_empty());
 }
 
 fn decal_request(id: u64, life_seconds: f32, fade_seconds: f32) -> NativeDecalRequest {

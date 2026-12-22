@@ -2,8 +2,9 @@
 //!
 //! [`SceneEnvironment`] is the one description of it. The presentation world
 //! and the renderer each keep one, and change it only with [`EnvironmentOp`]s.
-//! A new setting takes an operation, a field, and its line in
-//! [`SceneEnvironment::apply`] and [`SceneEnvironment::operations`].
+//! [`scene_environment!`] declares each setting once: its line there is its
+//! field, its operation, how that operation is applied, and how a snapshot
+//! replays it.
 
 use std::collections::BTreeMap;
 
@@ -19,161 +20,6 @@ use crate::{
     WetnessDescriptor, WindDescriptor, MOON_SLOTS,
 };
 
-/// One change to the [`SceneEnvironment`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "op",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum EnvironmentOp {
-    SetSkyBackground {
-        background: Option<SkyBackgroundDescriptor>,
-    },
-    /// Selects one opaque retained viewport clear color and clears any selected sky.
-    SetBackgroundColor {
-        color: [f32; 4],
-    },
-    /// Selects the world's distance fog; None turns it off.
-    SetFog {
-        fog: Option<FogDescriptor>,
-    },
-    SetToneMapping {
-        tone_mapping: ToneMappingDescriptor,
-    },
-    /// Selects the world's bloom; None turns it off.
-    SetBloom {
-        bloom: Option<BloomDescriptor>,
-    },
-    /// Selects auto exposure; None turns it off.
-    SetAutoExposure {
-        auto_exposure: Option<AutoExposureDescriptor>,
-    },
-    /// Selects the world's colour grading; None turns it off.
-    SetColorGrading {
-        color_grading: Option<ColorGradingDescriptor>,
-    },
-    /// Selects the atmosphere: height fog, sun haze and the sun in the sky;
-    /// None turns it off.
-    SetAtmosphere {
-        atmosphere: Option<AtmosphereDescriptor>,
-    },
-    /// Selects sun shafts; None turns them off.
-    SetSunShafts {
-        sun_shafts: Option<SunShaftsDescriptor>,
-    },
-    /// Selects the moon in slot `slot` (below `MOON_SLOTS`); None takes it
-    /// away.
-    SetMoon {
-        slot: u32,
-        moon: Option<MoonDescriptor>,
-    },
-    /// Selects the star field in the sky; None takes it away.
-    SetStars {
-        stars: Option<StarsDescriptor>,
-    },
-    /// Selects the scene's wind; None stills it.
-    SetWind {
-        wind: Option<WindDescriptor>,
-    },
-    /// Selects the sky's cloud layer; None clears the sky of clouds.
-    SetClouds {
-        clouds: Option<CloudsDescriptor>,
-    },
-    /// Selects how wet the scene's surfaces are; None dries them.
-    SetWetness {
-        wetness: Option<WetnessDescriptor>,
-    },
-    /// Selects the snow lying on the scene's surfaces; None clears it.
-    SetSnow {
-        snow: Option<SnowDescriptor>,
-    },
-    /// Links the `Backdrop` layer to the world views of camera `camera`, or
-    /// with None to every view without a link of its own; a None link
-    /// removes it.
-    SetBackdrop {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        camera: Option<String>,
-        backdrop: Option<BackdropDescriptor>,
-    },
-    /// Places or replaces cloud region `id`.
-    SetCloudRegion {
-        id: u32,
-        region: CloudRegionDescriptor,
-    },
-    /// Removes cloud region `id`.
-    RemoveCloudRegion {
-        id: u32,
-    },
-    /// Selects the volumetric fog's medium.
-    SetVolumetricFog {
-        fog: VolumetricFogDescriptor,
-    },
-    /// Places or replaces fog volume `id`.
-    SetFogVolume {
-        id: u32,
-        volume: FogVolumeDescriptor,
-    },
-    /// Removes fog volume `id`.
-    RemoveFogVolume {
-        id: u32,
-    },
-    /// Places or replaces fog region `id`.
-    SetFogRegion {
-        id: u32,
-        region: FogRegionDescriptor,
-    },
-    /// Removes fog region `id`.
-    RemoveFogRegion {
-        id: u32,
-    },
-    /// Places or moves fog stirrer `id`.
-    SetFogStirrer {
-        id: u32,
-        stirrer: FogStirrerDescriptor,
-    },
-    /// Removes fog stirrer `id`.
-    RemoveFogStirrer {
-        id: u32,
-    },
-    /// Places or replaces decal `id`.
-    SetDecal {
-        id: u64,
-        decal: DecalDescriptor,
-    },
-    /// Removes decal `id`.
-    RemoveDecal {
-        id: u64,
-    },
-    /// Selects the textures decals sample; None draws each decal in its
-    /// tint.
-    SetDecalAtlas {
-        atlas: Option<DecalAtlasDescriptor>,
-    },
-    /// Selects the precipitation around the camera; None stops it.
-    SetPrecipitation {
-        precipitation: Option<PrecipitationDescriptor>,
-    },
-    /// Selects the image effect over each primary view's finished picture;
-    /// None removes it.
-    SetImageEffect {
-        effect: Option<ImageEffectDescriptor>,
-    },
-    /// The indirect light volume; `None` turns it off.
-    SetIndirectLight {
-        indirect_light: Option<IndirectLightDescriptor>,
-    },
-    /// Selects the sky's light; None turns it off.
-    SetSkyLight {
-        sky_light: Option<SkyLightDescriptor>,
-    },
-    /// Selects the renderer's settings: its pipeline features and quality.
-    SetRendererSettings {
-        settings: RendererSettingsDescriptor,
-    },
-}
-
 /// What is drawn behind the scene.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum SceneBackground {
@@ -182,52 +28,6 @@ pub enum SceneBackground {
     Default,
     Color([f32; 4]),
     Sky(SkyBackgroundDescriptor),
-}
-
-/// What the scene is drawn under. The default is an environment nothing has
-/// been selected in.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SceneEnvironment {
-    pub background: SceneBackground,
-    pub fog: Option<FogDescriptor>,
-    pub tone_mapping: ToneMappingDescriptor,
-    pub bloom: Option<BloomDescriptor>,
-    pub auto_exposure: Option<AutoExposureDescriptor>,
-    pub color_grading: Option<ColorGradingDescriptor>,
-    pub atmosphere: Option<AtmosphereDescriptor>,
-    pub sun_shafts: Option<SunShaftsDescriptor>,
-    /// The moons in the sky by slot.
-    pub moons: [Option<MoonDescriptor>; MOON_SLOTS],
-    pub stars: Option<StarsDescriptor>,
-    pub wind: Option<WindDescriptor>,
-    /// The sky's cloud layer.
-    pub clouds: Option<CloudsDescriptor>,
-    /// How wet the scene's surfaces are.
-    pub wetness: Option<WetnessDescriptor>,
-    /// The snow lying on the scene's surfaces.
-    pub snow: Option<SnowDescriptor>,
-    /// The backdrop layer's links: every view's (None) and each camera's own.
-    pub backdrops: BTreeMap<Option<String>, BackdropDescriptor>,
-    /// The cloud regions over the cloud layer.
-    pub cloud_regions: BTreeMap<u32, CloudRegionDescriptor>,
-    /// The volumetric fog's medium.
-    pub volumetric_fog: VolumetricFogDescriptor,
-    pub fog_volumes: BTreeMap<u32, FogVolumeDescriptor>,
-    /// The fog regions the volumetric fog moves, and the stirrers moving them.
-    pub fog_regions: BTreeMap<u32, FogRegionDescriptor>,
-    pub fog_stirrers: BTreeMap<u32, FogStirrerDescriptor>,
-    pub decal_atlas: Option<DecalAtlasDescriptor>,
-    pub decals: BTreeMap<u64, DecalDescriptor>,
-    /// The precipitation around the camera.
-    pub precipitation: Option<PrecipitationDescriptor>,
-    /// The image effect over each primary view.
-    pub image_effect: Option<ImageEffectDescriptor>,
-    pub indirect_light: Option<IndirectLightDescriptor>,
-    /// The sky's light: the background as an environment.
-    pub sky_light: Option<SkyLightDescriptor>,
-    /// The renderer settings the product selected at runtime; None while its
-    /// manifest's initial values stand.
-    pub renderer_settings: Option<RendererSettingsDescriptor>,
 }
 
 /// Replaces `current` with `value`; whether they differed.
@@ -252,75 +52,233 @@ fn place<K: Clone + Ord, V: Clone + PartialEq>(
     changed
 }
 
-impl SceneEnvironment {
-    /// Makes one change; whether it changed anything.
-    pub fn apply(&mut self, op: &EnvironmentOp) -> bool {
-        match op {
-            EnvironmentOp::SetSkyBackground { background } => set(
-                &mut self.background,
-                &background
-                    .clone()
-                    .map_or(SceneBackground::Default, SceneBackground::Sky),
-            ),
-            EnvironmentOp::SetBackgroundColor { color } => {
-                set(&mut self.background, &SceneBackground::Color(*color))
+/// Declares [`EnvironmentOp`] and [`SceneEnvironment`]:
+///
+/// - `settings`: one value each, replaced by its operation. A snapshot
+///   replays those that differ from their default.
+/// - `placed`: values by id, with an operation that places one and one that
+///   removes it.
+/// - `other_fields` and `other_operations`: what is neither, whose replay is
+///   [`SceneEnvironment::other_operations`].
+macro_rules! scene_environment {
+    (
+        settings {$(
+            $(#[$setting_doc:meta])*
+            $setting:ident: $setting_type:ty = $Set:ident { $set_value:ident },
+        )*}
+        placed {$(
+            $(#[$placed_doc:meta])*
+            $placed:ident: $id:ty => $placed_type:ty =
+                $Place:ident { $place_value:ident } / $Remove:ident,
+        )*}
+        other_fields {$(
+            $(#[$field_doc:meta])*
+            $field:ident: $field_type:ty,
+        )*}
+        other_operations($environment:ident) {$(
+            $(#[$op_doc:meta])*
+            $Op:ident {$(
+                $(#[$op_attribute:meta])*
+                $op_field:ident: $op_type:ty,
+            )*} => $apply:expr,
+        )*}
+    ) => {
+        /// One change to the [`SceneEnvironment`].
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(
+            tag = "op",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        pub enum EnvironmentOp {
+            $(
+                $(#[$setting_doc])*
+                $Set { $set_value: $setting_type },
+            )*
+            $(
+                /// Places or replaces the one with this id.
+                $(#[$placed_doc])*
+                $Place { id: $id, $place_value: $placed_type },
+                /// Removes the one with this id.
+                $Remove { id: $id },
+            )*
+            $(
+                $(#[$op_doc])*
+                $Op {$(
+                    $(#[$op_attribute])*
+                    $op_field: $op_type,
+                )*},
+            )*
+        }
+
+        /// What the scene is drawn under. The default is an environment
+        /// nothing has been selected in.
+        #[derive(Debug, Clone, Default, PartialEq)]
+        pub struct SceneEnvironment {
+            $(
+                $(#[$setting_doc])*
+                pub $setting: $setting_type,
+            )*
+            $(
+                $(#[$placed_doc])*
+                pub $placed: BTreeMap<$id, $placed_type>,
+            )*
+            $(
+                $(#[$field_doc])*
+                pub $field: $field_type,
+            )*
+        }
+
+        impl SceneEnvironment {
+            /// Makes one change; whether it changed anything.
+            pub fn apply(&mut self, op: &EnvironmentOp) -> bool {
+                let $environment = self;
+                match op {
+                    $(EnvironmentOp::$Set { $set_value } => {
+                        set(&mut $environment.$setting, $set_value)
+                    })*
+                    $(
+                        EnvironmentOp::$Place { id, $place_value } => {
+                            place(&mut $environment.$placed, id, $place_value)
+                        }
+                        EnvironmentOp::$Remove { id } => {
+                            $environment.$placed.remove(id).is_some()
+                        }
+                    )*
+                    $(EnvironmentOp::$Op { $($op_field),* } => $apply,)*
+                }
             }
-            EnvironmentOp::SetToneMapping { tone_mapping } => {
-                set(&mut self.tone_mapping, tone_mapping)
-            }
-            EnvironmentOp::SetFog { fog } => set(&mut self.fog, fog),
-            EnvironmentOp::SetBloom { bloom } => set(&mut self.bloom, bloom),
-            EnvironmentOp::SetAutoExposure { auto_exposure } => {
-                set(&mut self.auto_exposure, auto_exposure)
-            }
-            EnvironmentOp::SetColorGrading { color_grading } => {
-                set(&mut self.color_grading, color_grading)
-            }
-            EnvironmentOp::SetAtmosphere { atmosphere } => set(&mut self.atmosphere, atmosphere),
-            EnvironmentOp::SetSunShafts { sun_shafts } => set(&mut self.sun_shafts, sun_shafts),
-            EnvironmentOp::SetStars { stars } => set(&mut self.stars, stars),
-            EnvironmentOp::SetWind { wind } => set(&mut self.wind, wind),
-            EnvironmentOp::SetClouds { clouds } => set(&mut self.clouds, clouds),
-            EnvironmentOp::SetWetness { wetness } => set(&mut self.wetness, wetness),
-            EnvironmentOp::SetSnow { snow } => set(&mut self.snow, snow),
-            EnvironmentOp::SetPrecipitation { precipitation } => {
-                set(&mut self.precipitation, precipitation)
-            }
-            EnvironmentOp::SetIndirectLight { indirect_light } => {
-                set(&mut self.indirect_light, indirect_light)
-            }
-            EnvironmentOp::SetSkyLight { sky_light } => set(&mut self.sky_light, sky_light),
-            EnvironmentOp::SetMoon { slot, moon } => self
-                .moons
-                .get_mut(*slot as usize)
-                .is_some_and(|current| set(current, moon)),
-            EnvironmentOp::SetBackdrop { camera, backdrop } => match backdrop {
-                Some(backdrop) => place(&mut self.backdrops, camera, backdrop),
-                None => self.backdrops.remove(camera).is_some(),
-            },
-            EnvironmentOp::SetCloudRegion { id, region } => {
-                place(&mut self.cloud_regions, id, region)
-            }
-            EnvironmentOp::RemoveCloudRegion { id } => self.cloud_regions.remove(id).is_some(),
-            EnvironmentOp::SetVolumetricFog { fog } => set(&mut self.volumetric_fog, fog),
-            EnvironmentOp::SetFogVolume { id, volume } => place(&mut self.fog_volumes, id, volume),
-            EnvironmentOp::RemoveFogVolume { id } => self.fog_volumes.remove(id).is_some(),
-            EnvironmentOp::SetFogRegion { id, region } => place(&mut self.fog_regions, id, region),
-            EnvironmentOp::RemoveFogRegion { id } => self.fog_regions.remove(id).is_some(),
-            EnvironmentOp::SetFogStirrer { id, stirrer } => {
-                place(&mut self.fog_stirrers, id, stirrer)
-            }
-            EnvironmentOp::RemoveFogStirrer { id } => self.fog_stirrers.remove(id).is_some(),
-            EnvironmentOp::SetDecal { id, decal } => place(&mut self.decals, id, decal),
-            EnvironmentOp::RemoveDecal { id } => self.decals.remove(id).is_some(),
-            EnvironmentOp::SetDecalAtlas { atlas } => set(&mut self.decal_atlas, atlas),
-            EnvironmentOp::SetImageEffect { effect } => set(&mut self.image_effect, effect),
-            EnvironmentOp::SetRendererSettings { settings } => {
-                set(&mut self.renderer_settings, &Some(*settings))
+
+            /// The changes that make this environment of a default one.
+            pub fn operations(&self) -> Vec<EnvironmentOp> {
+                let mut ops = self.other_operations();
+                $(if self.$setting != <$setting_type>::default() {
+                    ops.push(EnvironmentOp::$Set {
+                        $set_value: self.$setting.clone(),
+                    });
+                })*
+                $(for (id, value) in &self.$placed {
+                    ops.push(EnvironmentOp::$Place {
+                        id: *id,
+                        $place_value: value.clone(),
+                    });
+                })*
+                ops
             }
         }
-    }
+    };
+}
 
+scene_environment! {
+    settings {
+        /// The world's distance fog; None is without.
+        fog: Option<FogDescriptor> = SetFog { fog },
+        tone_mapping: ToneMappingDescriptor = SetToneMapping { tone_mapping },
+        /// The world's bloom; None is without.
+        bloom: Option<BloomDescriptor> = SetBloom { bloom },
+        /// Auto exposure; None is without.
+        auto_exposure: Option<AutoExposureDescriptor> = SetAutoExposure { auto_exposure },
+        /// The world's colour grading; None is without.
+        color_grading: Option<ColorGradingDescriptor> = SetColorGrading { color_grading },
+        /// The atmosphere: height fog, sun haze and the sun in the sky; None
+        /// is without.
+        atmosphere: Option<AtmosphereDescriptor> = SetAtmosphere { atmosphere },
+        /// Sun shafts; None is without.
+        sun_shafts: Option<SunShaftsDescriptor> = SetSunShafts { sun_shafts },
+        /// The star field in the sky; None is without.
+        stars: Option<StarsDescriptor> = SetStars { stars },
+        /// The scene's wind; None is still.
+        wind: Option<WindDescriptor> = SetWind { wind },
+        /// The sky's cloud layer; None is a sky clear of clouds.
+        clouds: Option<CloudsDescriptor> = SetClouds { clouds },
+        /// How wet the scene's surfaces are; None is dry.
+        wetness: Option<WetnessDescriptor> = SetWetness { wetness },
+        /// The snow lying on the scene's surfaces; None is bare.
+        snow: Option<SnowDescriptor> = SetSnow { snow },
+        /// The volumetric fog's medium.
+        volumetric_fog: VolumetricFogDescriptor = SetVolumetricFog { fog },
+        /// The textures decals sample; None draws each decal in its tint.
+        decal_atlas: Option<DecalAtlasDescriptor> = SetDecalAtlas { atlas },
+        /// The precipitation around the camera; None is without.
+        precipitation: Option<PrecipitationDescriptor> = SetPrecipitation { precipitation },
+        /// The image effect over each primary view's finished picture; None
+        /// is without.
+        image_effect: Option<ImageEffectDescriptor> = SetImageEffect { effect },
+        /// The indirect light volume; None is without.
+        indirect_light: Option<IndirectLightDescriptor> = SetIndirectLight { indirect_light },
+        /// The sky's light: the background as an environment; None is
+        /// without.
+        sky_light: Option<SkyLightDescriptor> = SetSkyLight { sky_light },
+    }
+    placed {
+        /// The cloud regions over the cloud layer.
+        cloud_regions: u32 => CloudRegionDescriptor =
+            SetCloudRegion { region } / RemoveCloudRegion,
+        /// The fog volumes.
+        fog_volumes: u32 => FogVolumeDescriptor = SetFogVolume { volume } / RemoveFogVolume,
+        /// The fog regions the volumetric fog moves.
+        fog_regions: u32 => FogRegionDescriptor = SetFogRegion { region } / RemoveFogRegion,
+        /// The stirrers moving the fog regions.
+        fog_stirrers: u32 => FogStirrerDescriptor =
+            SetFogStirrer { stirrer } / RemoveFogStirrer,
+        /// The decals.
+        decals: u64 => DecalDescriptor = SetDecal { decal } / RemoveDecal,
+    }
+    other_fields {
+        background: SceneBackground,
+        /// The moons in the sky by slot.
+        moons: [Option<MoonDescriptor>; MOON_SLOTS],
+        /// The backdrop layer's links: every view's (None) and each camera's
+        /// own.
+        backdrops: BTreeMap<Option<String>, BackdropDescriptor>,
+        /// The renderer settings the product selected at runtime; None while
+        /// its manifest's initial values stand.
+        renderer_settings: Option<RendererSettingsDescriptor>,
+    }
+    other_operations(environment) {
+        SetSkyBackground {
+            background: Option<SkyBackgroundDescriptor>,
+        } => set(
+            &mut environment.background,
+            &background
+                .clone()
+                .map_or(SceneBackground::Default, SceneBackground::Sky),
+        ),
+        /// Selects one opaque retained viewport clear color and clears any
+        /// selected sky.
+        SetBackgroundColor {
+            color: [f32; 4],
+        } => set(&mut environment.background, &SceneBackground::Color(*color)),
+        /// Selects the moon in slot `slot` (below `MOON_SLOTS`); None takes
+        /// it away.
+        SetMoon {
+            slot: u32,
+            moon: Option<MoonDescriptor>,
+        } => environment
+            .moons
+            .get_mut(*slot as usize)
+            .is_some_and(|current| set(current, moon)),
+        /// Links the `Backdrop` layer to the world views of camera `camera`,
+        /// or with None to every view without a link of its own; a None link
+        /// removes it.
+        SetBackdrop {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            camera: Option<String>,
+            backdrop: Option<BackdropDescriptor>,
+        } => match backdrop {
+            Some(backdrop) => place(&mut environment.backdrops, camera, backdrop),
+            None => environment.backdrops.remove(camera).is_some(),
+        },
+        /// Selects the renderer's settings: its pipeline features and
+        /// quality.
+        SetRendererSettings {
+            settings: RendererSettingsDescriptor,
+        } => set(&mut environment.renderer_settings, &Some(*settings)),
+    }
+}
+
+impl SceneEnvironment {
     /// The textures the environment draws with.
     pub fn textures(&self) -> impl Iterator<Item = &String> {
         let sky = match &self.background {
@@ -355,8 +313,8 @@ impl SceneEnvironment {
             )
     }
 
-    /// The changes that make this environment of a default one.
-    pub fn operations(&self) -> Vec<EnvironmentOp> {
+    /// The replay of what the declaration names under `other_fields`.
+    fn other_operations(&self) -> Vec<EnvironmentOp> {
         let mut ops = vec![match &self.background {
             SceneBackground::Default => EnvironmentOp::SetSkyBackground { background: None },
             SceneBackground::Sky(sky) => EnvironmentOp::SetSkyBackground {
@@ -364,37 +322,6 @@ impl SceneEnvironment {
             },
             SceneBackground::Color(color) => EnvironmentOp::SetBackgroundColor { color: *color },
         }];
-        if self.tone_mapping != ToneMappingDescriptor::NONE {
-            ops.push(EnvironmentOp::SetToneMapping {
-                tone_mapping: self.tone_mapping,
-            });
-        }
-        if self.fog.is_some() {
-            ops.push(EnvironmentOp::SetFog { fog: self.fog });
-        }
-        if self.bloom.is_some() {
-            ops.push(EnvironmentOp::SetBloom { bloom: self.bloom });
-        }
-        if self.auto_exposure.is_some() {
-            ops.push(EnvironmentOp::SetAutoExposure {
-                auto_exposure: self.auto_exposure,
-            });
-        }
-        if self.color_grading.is_some() {
-            ops.push(EnvironmentOp::SetColorGrading {
-                color_grading: self.color_grading,
-            });
-        }
-        if self.atmosphere.is_some() {
-            ops.push(EnvironmentOp::SetAtmosphere {
-                atmosphere: self.atmosphere,
-            });
-        }
-        if self.sun_shafts.is_some() {
-            ops.push(EnvironmentOp::SetSunShafts {
-                sun_shafts: self.sun_shafts,
-            });
-        }
         for (slot, moon) in self.moons.iter().enumerate() {
             if moon.is_some() {
                 ops.push(EnvironmentOp::SetMoon {
@@ -403,90 +330,10 @@ impl SceneEnvironment {
                 });
             }
         }
-        if self.stars.is_some() {
-            ops.push(EnvironmentOp::SetStars {
-                stars: self.stars.clone(),
-            });
-        }
-        if self.wind.is_some() {
-            ops.push(EnvironmentOp::SetWind { wind: self.wind });
-        }
-        if self.clouds.is_some() {
-            ops.push(EnvironmentOp::SetClouds {
-                clouds: self.clouds,
-            });
-        }
-        if self.wetness.is_some() {
-            ops.push(EnvironmentOp::SetWetness {
-                wetness: self.wetness,
-            });
-        }
-        if self.snow.is_some() {
-            ops.push(EnvironmentOp::SetSnow { snow: self.snow });
-        }
         for (camera, backdrop) in &self.backdrops {
             ops.push(EnvironmentOp::SetBackdrop {
                 camera: camera.clone(),
                 backdrop: Some(*backdrop),
-            });
-        }
-        for (id, region) in &self.cloud_regions {
-            ops.push(EnvironmentOp::SetCloudRegion {
-                id: *id,
-                region: *region,
-            });
-        }
-        if self.volumetric_fog != VolumetricFogDescriptor::DEFAULT {
-            let fog = self.volumetric_fog;
-            ops.push(EnvironmentOp::SetVolumetricFog { fog });
-        }
-        for (id, volume) in &self.fog_volumes {
-            ops.push(EnvironmentOp::SetFogVolume {
-                id: *id,
-                volume: *volume,
-            });
-        }
-        for (id, region) in &self.fog_regions {
-            ops.push(EnvironmentOp::SetFogRegion {
-                id: *id,
-                region: *region,
-            });
-        }
-        for (id, stirrer) in &self.fog_stirrers {
-            ops.push(EnvironmentOp::SetFogStirrer {
-                id: *id,
-                stirrer: *stirrer,
-            });
-        }
-        if self.decal_atlas.is_some() {
-            ops.push(EnvironmentOp::SetDecalAtlas {
-                atlas: self.decal_atlas.clone(),
-            });
-        }
-        for (id, decal) in &self.decals {
-            ops.push(EnvironmentOp::SetDecal {
-                id: *id,
-                decal: decal.clone(),
-            });
-        }
-        if self.precipitation.is_some() {
-            ops.push(EnvironmentOp::SetPrecipitation {
-                precipitation: self.precipitation,
-            });
-        }
-        if self.image_effect.is_some() {
-            ops.push(EnvironmentOp::SetImageEffect {
-                effect: self.image_effect.clone(),
-            });
-        }
-        if self.indirect_light.is_some() {
-            ops.push(EnvironmentOp::SetIndirectLight {
-                indirect_light: self.indirect_light,
-            });
-        }
-        if self.sky_light.is_some() {
-            ops.push(EnvironmentOp::SetSkyLight {
-                sky_light: self.sky_light,
             });
         }
         if let Some(settings) = self.renderer_settings {

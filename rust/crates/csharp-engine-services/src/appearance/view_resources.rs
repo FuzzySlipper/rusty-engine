@@ -123,8 +123,6 @@ impl RuntimeAppearanceCall {
         Ok(Some((shader, textures, effect)))
     }
 
-    /// The star field `request` asks for: its band's texture, when it has
-    /// one, and the field naming its catalogue's resource.
     /// The texture a moon draws, if it has one.
     pub(crate) fn moon_texture(
         &self,
@@ -143,6 +141,8 @@ impl RuntimeAppearanceCall {
         Ok(resource.texture().cloned())
     }
 
+    /// The star field `request` asks for: its band's texture, when it has
+    /// one, and the field naming its catalogue's resource.
     pub(crate) fn star_field(
         &self,
         request: csharp_engine_abi::NativeStarsRequest,
