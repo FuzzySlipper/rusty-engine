@@ -127,6 +127,10 @@ Add runtime verification only for a concrete identified requirement.
    stays valid until the next call on the same service context. The generated
    wrapper copies them before returning or throwing; there is no result handle
    or destroy call.
+   A request's text and any stream whose C# layout differs from the native one
+   are written into memory the calling thread keeps and the next call reuses;
+   the rest are pinned where the product holds them. A call therefore allocates
+   only what it returns.
 5. The Engine turns admitted product presentation facts into its renderer
    state. DOM UI observes Engine-supported UI/projection paths and emits
    semantic input; it does not become a second game implementation.

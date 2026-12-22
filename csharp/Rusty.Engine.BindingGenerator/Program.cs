@@ -516,48 +516,6 @@ internal static class Emit
             }
             output.AppendLine("}").AppendLine();
         }
-        output.AppendLine("public sealed class EngineCallException : Exception").AppendLine("{");
-        output.AppendLine("    public EngineCallException(string service, string operation, int status) : this(service, operation, status, ReadOnlyMemory<EngineDiagnostic>.Empty) { }");
-        output.AppendLine("    public EngineCallException(string service, string operation, int status, ReadOnlyMemory<EngineDiagnostic> diagnostics) : base(Describe(service, operation, status, diagnostics)) { Service = service; Operation = operation; Status = status; Diagnostics = diagnostics; }");
-        output.AppendLine("    private static string Describe(string service, string operation, int status, ReadOnlyMemory<EngineDiagnostic> diagnostics) { var text = new System.Text.StringBuilder($\"Rusty Engine {service}.{operation} returned status {status}.\"); foreach (EngineDiagnostic diagnostic in diagnostics.Span) text.Append(\" \").Append(diagnostic.Code).Append(\": \").Append(diagnostic.Message); return text.ToString(); }");
-        output.AppendLine("    public string Service { get; }").AppendLine("    public string Operation { get; }").AppendLine("    public int Status { get; }").AppendLine("    public ReadOnlyMemory<EngineDiagnostic> Diagnostics { get; }").AppendLine("}").AppendLine();
-        output.AppendLine("public readonly ref struct ProductUpdate").AppendLine("{");
-        output.AppendLine("    public ProductUpdate(ProductUpdateFacts facts, ReadOnlySpan<ProductInputEvent> input) : this(facts, input, default) { }");
-        output.AppendLine("    public ProductUpdate(ProductUpdateFacts facts, ReadOnlySpan<ProductInputEvent> input, ReadOnlySpan<ContentChange> contentChanges) { Facts = facts; Input = input; ContentChanges = contentChanges; }");
-        output.AppendLine("    public ProductUpdateFacts Facts { get; }");
-        output.AppendLine("    public ReadOnlySpan<ProductInputEvent> Input { get; }");
-        output.AppendLine("    /// <summary>Live loose content files `rusty dev` re-admitted since the last update, with their new identity. <see cref=\"ProductContent\"/> already reads the new bytes.</summary>");
-        output.AppendLine("    public ReadOnlySpan<ContentChange> ContentChanges { get; }").AppendLine("}").AppendLine();
-        output.AppendLine("public sealed class ProductCreateContext").AppendLine("{");
-        output.AppendLine("    public ProductCreateContext(IEngineContext engine, ProductContent content, ProductInputConfiguration input, Debugging.DebugExecutionContext? debugging = null, PreparationJobs? jobs = null) { Engine = engine ?? throw new ArgumentNullException(nameof(engine)); Content = content ?? throw new ArgumentNullException(nameof(content)); Input = input ?? throw new ArgumentNullException(nameof(input)); Debugging = debugging ?? new Debugging.DebugExecutionContext(); Jobs = jobs ?? new PreparationJobs(); }");
-        output.AppendLine("    public IEngineContext Engine { get; }").AppendLine("    public ProductContent Content { get; }").AppendLine("    public ProductInputConfiguration Input { get; }").AppendLine("    public Debugging.DebugExecutionContext Debugging { get; }");
-        output.AppendLine("    /// <summary>The product's worker lane: pure preparation jobs run beside the update, cancelled by Restart and Shutdown.</summary>");
-        output.AppendLine("    public PreparationJobs Jobs { get; }").AppendLine("}").AppendLine();
-        output.AppendLine("public readonly partial record struct ProductContentFile(ReadOnlyMemory<byte> Path, ReadOnlyMemory<byte> Bytes);");
-        output.AppendLine("public readonly record struct InputBinding(ulong InstanceId, ulong Generation, ulong ControlRevision);");
-        output.AppendLine("public readonly record struct InputContext(ReadOnlyMemory<byte> Value);");
-        output.AppendLine("public readonly record struct InputSequence(ulong Value);");
-        output.AppendLine("public readonly record struct ProductRuntimeBinding(ulong InstanceId, ulong Generation, ulong ControlRevision);");
-        output.AppendLine("public readonly record struct ProductInputDescriptor(ReadOnlyMemory<byte> Id, InputValueKind ValueKind, ReadOnlyMemory<byte> PayloadContract);");
-        output.AppendLine("public readonly record struct ProductInputMapping(ReadOnlyMemory<byte> Id, ReadOnlyMemory<byte> Intent, InputTriggerKind TriggerKind, InputEdge Edge, InputAxis Axis, KeyboardControl Keyboard, PointerButton PointerButton, ControllerButton ControllerButton, ControllerAxis ControllerAxis, ReadOnlyMemory<KeyboardControl> Chord, InputContext Context);");
-        output.AppendLine("public sealed class ProductInputConfiguration").AppendLine("{");
-        output.AppendLine("    public ProductInputConfiguration(InputBinding binding, InputContext context, ReadOnlyMemory<ProductInputDescriptor> directIntents, ReadOnlyMemory<ProductInputMapping> physicalMappings, InputCursorMode cursorMode = InputCursorMode.PointerLock) { Binding = binding; Context = context; DirectIntents = directIntents; PhysicalMappings = physicalMappings; CursorMode = cursorMode; }");
-        output.AppendLine("    public InputBinding Binding { get; }").AppendLine("    public InputContext Context { get; }").AppendLine("    public ReadOnlyMemory<ProductInputDescriptor> DirectIntents { get; }").AppendLine("    public ReadOnlyMemory<ProductInputMapping> PhysicalMappings { get; }").AppendLine("    public InputCursorMode CursorMode { get; }").AppendLine("}").AppendLine();
-        output.AppendLine("public readonly record struct ProductInputEvent(InputEventKind Kind, InputEdge Edge, InputDevice Device, InputChannel Channel, InputAxis Axis, KeyboardControl Keyboard, PointerButton PointerButton, ControllerButton ControllerButton, ControllerAxis ControllerAxis, InputClearReason ClearReason, InputValueKind ValueKind, InputPhase Phase, InputProvenance Provenance, InputBinding Binding, InputSequence Sequence, InputContext Context, float X, float Y, ReadOnlyMemory<byte> Label, ReadOnlyMemory<byte> MappingId, ReadOnlyMemory<byte> Intent, ReadOnlyMemory<byte> PayloadContract, ReadOnlyMemory<byte> PayloadData)");
-        output.AppendLine("{");
-        output.AppendLine("    /// <summary>X and Y are a cursor position on the presentation surface, normalized and bottom-left based like a camera viewport: on PointerPosition events, and on PointerButton events while the pointer is not locked.</summary>");
-        output.AppendLine("    public bool HasPosition { get; init; }");
-        output.AppendLine("}");
-        output.AppendLine();
-        output.AppendLine("public interface IEngineProduct : IDisposable").AppendLine("{");
-        output.AppendLine("    void Start();");
-        output.AppendLine("    ProductUpdateResult Update(ProductUpdate update);");
-        output.AppendLine("    void Pause();");
-        output.AppendLine("    void Resume();");
-        output.AppendLine("    void Restart();");
-        output.AppendLine("    void Shutdown();");
-        output.AppendLine("    void HandlePausedIntents(ReadOnlySpan<ProductInputEvent> intents) { }");
-        output.AppendLine("}");
         return output.ToString();
     }
 
@@ -654,14 +612,8 @@ internal static class Emit
     public static string Implementations(BindingModel model)
     {
         StringBuilder output = Header("internal NativeProduct service implementation input");
-        output.AppendLine("using System.Buffers;").AppendLine("using System.Linq;").AppendLine("using System.Text;").AppendLine("using Rusty.Engine;").AppendLine("namespace Rusty.Engine.NativeProduct;").AppendLine();
+        output.AppendLine("namespace Rusty.Engine.NativeProduct;").AppendLine();
         output.AppendLine("// Compiled into Rusty.Engine beside the public contracts and values.");
-        output.AppendLine("internal static unsafe class NativeCall").AppendLine("{");
-        output.AppendLine("    internal static void Require(string service, string operation, int status) { if (status != 1) throw new EngineCallException(service, operation, status); }");
-        output.AppendLine("    internal static void Require(string service, string operation, int status, NativeOperationErrorReceipt error) { if (status == 1) return; throw new EngineCallException(service, operation, status, CopyDiagnostics(error)); }");
-        output.AppendLine("    // The receipt borrows bridge storage that the next call on that service replaces.");
-        output.AppendLine("    private static ReadOnlyMemory<EngineDiagnostic> CopyDiagnostics(NativeOperationErrorReceipt error) { if (error.diagnostics_len == 0) return ReadOnlyMemory<EngineDiagnostic>.Empty; if (error.diagnostics is null) throw new InvalidOperationException(\"Native operation receipt had diagnostics without storage.\"); EngineDiagnostic[] copy = new EngineDiagnostic[checked((int)error.diagnostics_len)]; for (int index = 0; index < copy.Length; index++) { NativeEngineDiagnostic value = error.diagnostics[index]; copy[index] = new EngineDiagnostic(NativeConversions.CopyUtf8(value.code), NativeConversions.CopyUtf8(value.message), NativeConversions.CopyUtf8(value.source)); } return copy; }");
-        output.AppendLine("}").AppendLine();
         EmitConversions(output, model);
         foreach (Service service in model.Services)
         {
@@ -728,26 +680,14 @@ internal static class Emit
 
     private static void EmitConversions(StringBuilder output, BindingModel model)
     {
-        output.AppendLine("internal static unsafe class NativeConversions").AppendLine("{");
-        output.AppendLine("    private static readonly UTF8Encoding StrictUtf8 = new(false, true);");
-        output.AppendLine("    internal static string FromNative(NativeAnimationFeedbackText value) { if (value.len > 96) throw new InvalidOperationException(\"Inline animation feedback text exceeded its ABI bound.\"); return StrictUtf8.GetString(MemoryMarshal.CreateReadOnlySpan(ref value.bytes.e0, checked((int)value.len))); }");
-        output.AppendLine("    internal static NativeAnimationFeedbackText ToNative(string value) => throw new NotSupportedException(\"Animation feedback text is observation-only.\");");
-        output.AppendLine("    internal static string CopyUtf8(NativeUtf8Slice value) { if (value.len == 0) return string.Empty; if (value.bytes is null) throw new InvalidOperationException(\"Native UTF-8 slice had length without bytes.\"); return StrictUtf8.GetString(new ReadOnlySpan<byte>(value.bytes, checked((int)value.len))); }");
-        output.AppendLine("    private static ReadOnlyMemory<byte> CopyBytes(NativeByteSlice value) { if (value.len == 0) return ReadOnlyMemory<byte>.Empty; if (value.bytes is null) throw new InvalidOperationException(\"Native byte slice had length without bytes.\"); byte[] copy = new byte[checked((int)value.len)]; new ReadOnlySpan<byte>(value.bytes, copy.Length).CopyTo(copy); return copy; }");
-        output.AppendLine("    internal static NativeVec2 ToNative(Vector2 value) => new() { x = value.X, y = value.Y };");
-        output.AppendLine("    internal static Vector2 FromNative(NativeVec2 value) => new(value.x, value.y);");
-        output.AppendLine("    internal static NativeVec3 ToNative(Vector3 value) => new() { x = value.X, y = value.Y, z = value.Z };");
-        output.AppendLine("    internal static Vector3 FromNative(NativeVec3 value) => new(value.x, value.y, value.z);");
-        output.AppendLine("    internal static NativeVec4 ToNative(Vector4 value) => new() { x = value.X, y = value.Y, z = value.Z, w = value.W };");
-        output.AppendLine("    internal static Vector4 FromNative(NativeVec4 value) => new(value.x, value.y, value.z, value.w);");
-        output.AppendLine("    internal static NativeQuat ToNative(Quaternion value) => new() { x = value.X, y = value.Y, z = value.Z, w = value.W };");
-        output.AppendLine("    internal static Quaternion FromNative(NativeQuat value) => new(value.x, value.y, value.z, value.w);");
+        output.AppendLine("internal static unsafe partial class NativeConversions").AppendLine("{");
         foreach (Enum value in model.Enums.Values.OrderBy(value => value.Name, StringComparer.Ordinal))
         {
             string safe = SafeType(value.Name);
             output.AppendLine($"    internal static {value.Name} ToNative({safe} value) => ({value.Name})(uint)value;");
             output.AppendLine($"    internal static {safe} FromNative({value.Name} value) => ({safe})(uint)value;");
         }
+        RequestTypes requests = RequestTypes.From(model);
         foreach (Struct value in model.Structs.Values.Where(value => IsSafeValue(value, model)).OrderBy(value => value.Name, StringComparer.Ordinal))
         {
             string safe = SafeType(value.Name);
@@ -761,7 +701,11 @@ internal static class Emit
                 }
                 continue;
             }
-            if (HasBorrowedFields(model, value)) continue;
+            if (HasBorrowedFields(model, value))
+            {
+                if (requests.Borrowing.Contains(value.Name)) EmitRequestConversion(output, model, value);
+                continue;
+            }
             string assignments = string.Join(", ", value.Fields.Select(field => $"{RawIdentifier(field.Name)} = {ToNativeFieldExpression(model, value, field, $"value.{Pascal(field.Name)}")}"));
             string arguments = string.Join(", ", value.Fields.Select(field => FromNativeExpression(field, $"value.{RawIdentifier(field.Name)}")));
             output.AppendLine($"    internal static {value.Name} ToNative({safe} value) => new() {{ {assignments} }};");
@@ -771,6 +715,14 @@ internal static class Emit
                 continue;
             }
             output.AppendLine($"    internal static {safe} FromNative({value.Name} value) => new({arguments});");
+        }
+        foreach (string element in requests.Streams.Order(StringComparer.Ordinal))
+        {
+            string convert = HasBorrowedFields(model, element) ? "ToNative(values[index], memory)" : ToNativeExpression(element, "values[index]");
+            output.AppendLine($"    internal static {RawType(element)}* ToNative(ReadOnlySpan<{SafeType(model, element)}> values, in NativeRequestMemory memory)").AppendLine("    {");
+            output.AppendLine($"        {RawType(element)}* raw = memory.Take<{RawType(element)}>(values.Length);");
+            output.AppendLine($"        for (int index = 0; index < values.Length; index++) raw[index] = {convert};");
+            output.AppendLine("        return raw;").AppendLine("    }");
         }
         foreach (Struct value in ResultMetadataStructures(model))
         {
@@ -815,28 +767,6 @@ internal static class Emit
                     .AppendLine(");");
             }
         }
-        output.AppendLine("    internal static byte ToNativeBool(bool value) => value ? (byte)1 : (byte)0;");
-        output.AppendLine("    internal static int ToNative(int value) => value;");
-        output.AppendLine("    internal static short ToNative(short value) => value;");
-        output.AppendLine("    internal static long ToNative(long value) => value;");
-        output.AppendLine("    internal static uint ToNative(uint value) => value;");
-        output.AppendLine("    internal static ushort ToNative(ushort value) => value;");
-        output.AppendLine("    internal static ulong ToNative(ulong value) => value;");
-        output.AppendLine("    internal static nuint ToNative(nuint value) => value;");
-        output.AppendLine("    internal static float ToNative(float value) => value;");
-        output.AppendLine("    internal static double ToNative(double value) => value;");
-        output.AppendLine("    internal static byte ToNative(byte value) => value;");
-        output.AppendLine("    internal static bool FromNativeBool(byte value) => value != 0;");
-        output.AppendLine("    internal static int FromNative(int value) => value;");
-        output.AppendLine("    internal static short FromNative(short value) => value;");
-        output.AppendLine("    internal static long FromNative(long value) => value;");
-        output.AppendLine("    internal static uint FromNative(uint value) => value;");
-        output.AppendLine("    internal static ushort FromNative(ushort value) => value;");
-        output.AppendLine("    internal static ulong FromNative(ulong value) => value;");
-        output.AppendLine("    internal static nuint FromNative(nuint value) => value;");
-        output.AppendLine("    internal static float FromNative(float value) => value;");
-        output.AppendLine("    internal static double FromNative(double value) => value;");
-        output.AppendLine("    internal static byte FromNative(byte value) => value;");
         output.AppendLine("}").AppendLine();
     }
 
@@ -896,256 +826,125 @@ internal static class Emit
         }
     }
 
+    /// <summary>A request's borrowed text, bytes and streams are written into, or pinned by, the call's memory.</summary>
+    private static void EmitRequestConversion(StringBuilder output, BindingModel model, Struct value)
+    {
+        output.AppendLine($"    internal static {value.Name} ToNative(in {SafeType(value.Name)} value, in NativeRequestMemory memory) => new()").AppendLine("    {");
+        for (int index = 0; index < value.Fields.Count; index++)
+        {
+            Field field = value.Fields[index];
+            string source = $"value.{Pascal(field.Name)}";
+            output.AppendLine($"        {RawIdentifier(field.Name)} = {RequestFieldExpression(model, value, field, source)},");
+            if (!field.Type.Contains('*', StringComparison.Ordinal)) continue;
+            // SafeFields refused a pointer without its count beside it.
+            output.AppendLine($"        {RawIdentifier(value.Fields[++index].Name)} = (nuint){source}.Length,");
+        }
+        output.AppendLine("    };");
+    }
+
+    private static string RequestFieldExpression(BindingModel model, Struct value, Field field, string source)
+    {
+        string bare = BindingModel.Bare(field.Type);
+        // The caller's elements are passed where they are when they already have the native layout.
+        if (field.Type.Contains('*', StringComparison.Ordinal)) return HasSafeLayout(model, bare) ? $"({RawType(bare)}*)memory.Pin({source})" : $"ToNative({source}.Span, memory)";
+        return bare switch
+        {
+            "NativeUtf8Slice" => $"memory.Utf8({source})",
+            "NativeByteSlice" or "NativeWritableByteSlice" => $"memory.{(bare == "NativeByteSlice" ? "Bytes" : "WritableBytes")}({source})",
+            "NativeStructuredValue" => $"ToNative({source}, memory)",
+            _ when HasBorrowedFields(model, bare) => $"ToNative({source}, memory)",
+            _ => ToNativeFieldExpression(model, value, field, source),
+        };
+    }
+
+    /// <summary>The structs and streams a product sends that borrow the call's memory.</summary>
+    private sealed record RequestTypes(HashSet<string> Borrowing, HashSet<string> Streams)
+    {
+        internal static RequestTypes From(BindingModel model)
+        {
+            RequestTypes types = new(new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+            foreach (Callback callback in model.Services.SelectMany(service => service.Operations).Select(operation => model.Callbacks[operation.Callback]).Where(callback => !IsDestroy(callback)))
+            {
+                foreach (Parameter parameter in Parameters(model, callback))
+                {
+                    // A span cannot be pinned past the statement that reads it, so its elements are always copied.
+                    if (parameter.Kind == ParameterKind.Stream) types.Streams.Add(parameter.Native);
+                    types.Include(model, parameter.Native, stream: false);
+                }
+            }
+            return types;
+        }
+
+        private void Include(BindingModel model, string native, bool stream)
+        {
+            if (stream && !HasSafeLayout(model, native)) Streams.Add(native);
+            if (!HasBorrowedFields(model, native) || !Borrowing.Add(native)) return;
+            foreach (Field field in model.Structs[native].Fields) Include(model, BindingModel.Bare(field.Type), field.Type.Contains('*', StringComparison.Ordinal));
+        }
+    }
+
     private static string EmitServiceMethod(BindingModel model, Service service, string operation, Callback callback)
     {
         string returnType = SafeReturn(model, callback);
-        string signature = SafeParameters(model, callback);
-        string[] input = Inputs(callback);
+        Parameter[] parameters = Parameters(model, callback);
         string result = ResultParameter(callback) ?? string.Empty;
-        if (IsSpanCall(input)) return EmitSpanMethod(model, service, operation, callback, returnType, signature);
-        if (input.Length >= 1 && input[^1].StartsWith("const ", StringComparison.Ordinal) && input[^1].Contains('*', StringComparison.Ordinal)) return EmitBorrowedRequestMethod(model, service, operation, callback, returnType, signature, BindingModel.Bare(input[^1]), result, input[..^1]);
-        return EmitDirectMethod(model, service, operation, callback, returnType, signature, input, result);
+        bool hasErrorReadout = BindingModel.HasOperationErrorReceipt(callback.Parameters.Skip(1).ToArray());
+        StringBuilder output = new();
+        output.AppendLine($"    public {returnType} {Pascal(operation)}({SafeParameters(model, callback)})").AppendLine("    {");
+        EmitLaneCheck(output, service, operation, "        ");
+        if (parameters.Any(parameter => parameter.Kind == ParameterKind.Stream || HasBorrowedFields(model, parameter.Native)))
+            output.AppendLine("        using NativeRequestMemory memory = NativeRequestMemory.Enter();");
+        List<string> arguments = ["_native.context"];
+        foreach (Parameter parameter in parameters)
+        {
+            string raw = $"raw{Pascal(parameter.Name.TrimStart('@'))}";
+            if (parameter.Kind == ParameterKind.Stream)
+            {
+                output.AppendLine($"        {RawType(parameter.Native)}* {raw} = NativeConversions.ToNative({parameter.Name}, memory);");
+                arguments.Add(raw);
+                arguments.Add($"(nuint){parameter.Name}.Length");
+                continue;
+            }
+            string convert = HasBorrowedFields(model, parameter.Native) ? $"ToNative({parameter.Name}, memory)" : ToNativeExpression(parameter.Native, parameter.Name);
+            output.AppendLine($"        {RawType(parameter.Native)} {raw} = NativeConversions.{convert};");
+            arguments.Add(parameter.Kind == ParameterKind.Pointer ? $"&{raw}" : raw);
+        }
+        if (result.Length > 0)
+        {
+            output.AppendLine($"        {RawType(result)} rawResult = default;");
+            arguments.Add("&rawResult");
+        }
+        if (hasErrorReadout)
+        {
+            output.AppendLine("        NativeOperationErrorReceipt rawError = default;");
+            arguments.Add("&rawError");
+        }
+        output.AppendLine($"        int status = _native.{RawIdentifier(operation)}.Pointer({string.Join(", ", arguments)});");
+        EmitRequire(output, model, service, service, operation, hasErrorReadout, "        ");
+        if (result.Length > 0) EmitResult(output, model, service, returnType, result);
+        output.AppendLine("    }").AppendLine();
+        return output.ToString();
     }
 
-    private static string EmitDirectMethod(BindingModel model, Service service, string operation, Callback callback, string returnType, string signature, string[] input, string result)
+    private static void EmitResult(StringBuilder output, BindingModel model, Service service, string returnType, string result)
     {
-        StringBuilder output = new();
-        output.AppendLine($"    public {returnType} {Pascal(operation)}({signature})").AppendLine("    {");
-        for (int index = 0; index < input.Length; index++) output.AppendLine($"        {RawType(input[index])} raw{index} = NativeConversions.ToNative(arg{index});");
-        if (!string.IsNullOrEmpty(result)) output.AppendLine($"        {RawType(result)} rawResult = default;");
-        bool hasErrorReadout = BindingModel.HasOperationErrorReceipt(callback.Parameters.Skip(1).ToArray());
-        if (hasErrorReadout) output.AppendLine("        NativeOperationErrorReceipt rawError = default;");
-        string invocation = string.Join(", ", new[] { "_native.context" }.Concat(input.Select((_, index) => $"raw{index}")).Concat(string.IsNullOrEmpty(result) ? [] : ["&rawResult"]).Concat(hasErrorReadout ? ["&rawError"] : []));
-        EmitLaneCheck(output, service, operation, "        ");
-        output.AppendLine($"        int status = _native.{RawIdentifier(operation)}.Pointer({invocation});");
-        EmitRequire(output, model, service, service, operation, hasErrorReadout, "        ");
-        if (string.IsNullOrEmpty(result)) output.AppendLine("        return;");
-        else if (BindingModel.IsBorrowedResult(BindingModel.Bare(result), model.Structs))
+        if (BindingModel.IsBorrowedResult(result, model.Structs))
         {
-            output.AppendLine($"        return NativeConversions.{(UsesResultReceipt(model, model.Structs[BindingModel.Bare(result)]) ? "CopyResultReceipt" : "CopyResult")}(rawResult);");
+            output.AppendLine($"        return NativeConversions.{(UsesResultReceipt(model, model.Structs[result]) ? "CopyResultReceipt" : "CopyResult")}(rawResult);");
         }
-        else if (HasDisposableHandleField(model, model.Structs[BindingModel.Bare(result)]))
+        else if (model.Structs.TryGetValue(result, out Struct? value) && HasDisposableHandleField(model, value))
         {
             EmitOwnedHandleFieldResult(output, model, service, result);
         }
-        else if (returnType != SafeType(BindingModel.Bare(result)))
+        else if (returnType != SafeType(result))
         {
-            DestroyOperation destroy = DestroyFor(model, service, BindingModel.Bare(result));
+            DestroyOperation destroy = DestroyFor(model, service, result);
             output.AppendLine($"        {RawType(result)} ownedResult = rawResult;");
             output.AppendLine($"        return new {returnType}(NativeConversions.FromNative(ownedResult), () =>").AppendLine("        {");
             EmitDestroy(output, model, service, destroy, "ownedResult", "            ");
             output.AppendLine("        });");
         }
         else output.AppendLine("        return NativeConversions.FromNative(rawResult);");
-        output.AppendLine("    }").AppendLine();
-        return output.ToString();
-    }
-
-    private static string EmitSpanMethod(BindingModel model, Service service, string operation, Callback callback, string returnType, string signature)
-    {
-        string item = BindingModel.Bare(Inputs(callback)[0]);
-        if (item == "NativeInputMapping") return EmitProductInputMappingSpanMethod(model, service, operation, callback, returnType, signature);
-        StringBuilder output = new();
-        string pascal = Pascal(operation);
-        string buffer = $"_{char.ToLowerInvariant(pascal[0])}{pascal[1..]}Values";
-        // The native side reads the values only during the call, and Engine calls run on one lane,
-        // so one buffer per service is rewritten by each call and grows only to the largest one.
-        output.AppendLine($"    private {RawType(item)}[] {buffer} = [];");
-        output.AppendLine($"    public {returnType} {pascal}({signature})").AppendLine("    {");
-        EmitLaneCheck(output, service, operation, "        ");
-        output.AppendLine($"        if ({buffer}.Length < values.Length) {buffer} = new {RawType(item)}[Math.Max(values.Length, {buffer}.Length * 2)];");
-        output.AppendLine($"        Span<{RawType(item)}> rawValues = {buffer}.AsSpan(0, values.Length);");
-        output.AppendLine("        for (int index = 0; index < values.Length; index++)");
-        output.AppendLine("            rawValues[index] = NativeConversions.ToNative(values[index]);");
-        output.AppendLine($"        fixed ({RawType(item)}* pointer = rawValues)").AppendLine("        {");
-        bool hasErrorReadout = BindingModel.HasOperationErrorReceipt(callback.Parameters.Skip(1).ToArray());
-        if (hasErrorReadout) output.AppendLine("            NativeOperationErrorReceipt rawError = default;");
-        output.AppendLine($"            int status = _native.{RawIdentifier(operation)}.Pointer(_native.context, rawValues.Length == 0 ? null : pointer, (nuint)rawValues.Length{(hasErrorReadout ? ", &rawError" : string.Empty)});");
-        EmitRequire(output, model, service, service, operation, hasErrorReadout, "            ");
-        output.AppendLine("        }").AppendLine("    }").AppendLine();
-        return output.ToString();
-    }
-
-    private static string EmitProductInputMappingSpanMethod(BindingModel model, Service service, string operation, Callback callback, string returnType, string signature)
-    {
-        StringBuilder output = new();
-        output.AppendLine($"    public {returnType} {Pascal(operation)}({signature})").AppendLine("    {");
-        output.AppendLine("        ReadOnlySpan<ProductInputMapping> values = mappings;");
-        output.AppendLine("        MemoryHandle[] idPins = new MemoryHandle[values.Length];");
-        output.AppendLine("        MemoryHandle[] intentPins = new MemoryHandle[values.Length];");
-        output.AppendLine("        MemoryHandle[] contextPins = new MemoryHandle[values.Length];");
-        output.AppendLine("        NativeKeyboardControl[][] chordValues = new NativeKeyboardControl[values.Length][];");
-        output.AppendLine("        MemoryHandle[] chordPins = new MemoryHandle[values.Length];");
-        output.AppendLine("        try").AppendLine("        {");
-        output.AppendLine("            for (int index = 0; index < values.Length; index++)").AppendLine("            {");
-        output.AppendLine("                idPins[index] = values[index].Id.Pin();");
-        output.AppendLine("                intentPins[index] = values[index].Intent.Pin();");
-        output.AppendLine("                contextPins[index] = values[index].Context.Value.Pin();");
-        output.AppendLine("                var chord = values[index].Chord.Span;");
-        output.AppendLine("                chordValues[index] = new NativeKeyboardControl[chord.Length];");
-        output.AppendLine("                for (int key = 0; key < chord.Length; key++)");
-        output.AppendLine("                    chordValues[index][key] = NativeConversions.ToNative(chord[key]);");
-        output.AppendLine("                chordPins[index] = chordValues[index].AsMemory().Pin();");
-        output.AppendLine("            }");
-        output.AppendLine("            NativeInputMapping[] rawValues = new NativeInputMapping[values.Length];");
-        output.AppendLine("            for (int index = 0; index < values.Length; index++)").AppendLine("            {");
-        output.AppendLine("                rawValues[index] = new NativeInputMapping").AppendLine("                {");
-        output.AppendLine("                    id = values[index].Id.Length == 0 ? null : (byte*)idPins[index].Pointer,");
-        output.AppendLine("                    id_len = (nuint)values[index].Id.Length,");
-        output.AppendLine("                    intent = values[index].Intent.Length == 0 ? null : (byte*)intentPins[index].Pointer,");
-        output.AppendLine("                    intent_len = (nuint)values[index].Intent.Length,");
-        output.AppendLine("                    trigger_kind = NativeConversions.ToNative(values[index].TriggerKind),");
-        output.AppendLine("                    edge = NativeConversions.ToNative(values[index].Edge),");
-        output.AppendLine("                    axis = NativeConversions.ToNative(values[index].Axis),");
-        output.AppendLine("                    keyboard = NativeConversions.ToNative(values[index].Keyboard),");
-        output.AppendLine("                    pointer_button = NativeConversions.ToNative(values[index].PointerButton),");
-        output.AppendLine("                    controller_button = NativeConversions.ToNative(values[index].ControllerButton),");
-        output.AppendLine("                    controller_axis = NativeConversions.ToNative(values[index].ControllerAxis),");
-        output.AppendLine("                    chord = chordValues[index].Length == 0 ? null : (NativeKeyboardControl*)chordPins[index].Pointer,");
-        output.AppendLine("                    chord_len = (nuint)chordValues[index].Length,");
-        output.AppendLine("                    context = values[index].Context.Value.Length == 0 ? null : (byte*)contextPins[index].Pointer,");
-        output.AppendLine("                    context_len = (nuint)values[index].Context.Value.Length,");
-        output.AppendLine("                };");
-        output.AppendLine("            }");
-        output.AppendLine("            fixed (NativeInputMapping* pointer = rawValues)").AppendLine("            {");
-        bool hasErrorReadout = BindingModel.HasOperationErrorReceipt(callback.Parameters.Skip(1).ToArray());
-        if (hasErrorReadout) output.AppendLine("                NativeOperationErrorReceipt rawError = default;");
-        string result = ResultParameter(callback) ?? throw new InvalidOperationException("input replacement must return its typed outcome");
-        output.AppendLine($"                {RawType(result)} rawResult = default;");
-        EmitLaneCheck(output, service, operation, "                ");
-        output.AppendLine($"                int status = _native.{RawIdentifier(operation)}.Pointer(_native.context, rawValues.Length == 0 ? null : pointer, (nuint)rawValues.Length, &rawResult{(hasErrorReadout ? ", &rawError" : string.Empty)});");
-        EmitRequire(output, model, service, service, operation, hasErrorReadout, "                ");
-        output.AppendLine("                return NativeConversions.FromNative(rawResult);");
-        output.AppendLine("            }");
-        output.AppendLine("        }").AppendLine("        finally").AppendLine("        {");
-        output.AppendLine("            foreach (MemoryHandle pin in idPins) pin.Dispose();");
-        output.AppendLine("            foreach (MemoryHandle pin in intentPins) pin.Dispose();");
-        output.AppendLine("            foreach (MemoryHandle pin in contextPins) pin.Dispose();");
-        output.AppendLine("            foreach (MemoryHandle pin in chordPins) pin.Dispose();");
-        output.AppendLine("        }").AppendLine("    }").AppendLine();
-        return output.ToString();
-    }
-
-    private static string EmitBorrowedRequestMethod(BindingModel model, Service service, string operation, Callback callback, string returnType, string signature, string requestName, string result, string[] leading)
-    {
-        Struct request = model.Structs[requestName];
-        StringBuilder output = new();
-        output.AppendLine($"    public {returnType} {Pascal(operation)}({signature})").AppendLine("    {");
-        for (int index = 0; index < leading.Length; index++) output.AppendLine($"        {RawType(leading[index])} raw{index} = NativeConversions.ToNative(arg{index});");
-        int requestIndex = leading.Length;
-        string requestArgument = $"arg{requestIndex}";
-        List<string> closers = [];
-        Field[] specialSpanFields = request.Fields.Where(field => field.Type.Contains('*', StringComparison.Ordinal) && BorrowedSpanElementHasImmediateFields(model, BindingModel.Bare(field.Type))).ToArray();
-        List<string> temporaryPinArrays = specialSpanFields.SelectMany(field => BorrowedSpanElementPinNames(model, field)).ToList();
-        bool hasSpecialSpanElements = temporaryPinArrays.Count > 0;
-        if (hasSpecialSpanElements)
-        {
-            foreach (string pins in temporaryPinArrays) output.AppendLine($"        MemoryHandle[] {pins} = [];");
-            output.AppendLine("        try").AppendLine("        {");
-        }
-        foreach (Field field in request.Fields)
-        {
-            if (BindingModel.Bare(field.Type) == "NativeUtf8Slice")
-            {
-                string property = Pascal(field.Name);
-                output.AppendLine($"        byte[] {field.Name}Bytes = Encoding.UTF8.GetBytes({requestArgument}.{property} ?? throw new ArgumentNullException(nameof({requestArgument}))); ");
-                output.AppendLine($"        fixed (byte* {field.Name}Pointer = {field.Name}Bytes)").AppendLine("        {");
-                closers.Add("        }");
-            }
-            if (BindingModel.Bare(field.Type) is "NativeByteSlice" or "NativeWritableByteSlice")
-            {
-                string property = Pascal(field.Name);
-                output.AppendLine($"        using MemoryHandle {field.Name}Pin = {requestArgument}.{property}.Pin();");
-            }
-        }
-        for (int index = 0; index < request.Fields.Count; index++)
-        {
-            Field field = request.Fields[index];
-            if (!field.Type.Contains('*', StringComparison.Ordinal)) continue;
-            if (index + 1 < request.Fields.Count && (request.Fields[index + 1].Name == $"{field.Name}_len" || request.Fields[index + 1].Name == $"{field.Name}_count"))
-            {
-                string rawElement = RawType(BindingModel.Bare(field.Type));
-                string property = Pascal(field.Name);
-                if (BorrowedSpanElementHasImmediateFields(model, BindingModel.Bare(field.Type)))
-                {
-                    EmitBorrowedSpanElementMarshalling(output, model, requestArgument, field);
-                }
-                else if (field.Type.StartsWith("const ", StringComparison.Ordinal) && HasSafeLayout(model, BindingModel.Bare(field.Type)))
-                {
-                    // The caller's elements are already in the native layout, and the native side
-                    // reads request streams only during the call, so they are pinned for the call
-                    // and passed as they are.
-                    string safeElement = SafeType(BindingModel.Bare(field.Type));
-                    string span = safeElement == rawElement ? $"{requestArgument}.{property}.Span" : $"MemoryMarshal.Cast<{safeElement}, {rawElement}>({requestArgument}.{property}.Span)";
-                    output.AppendLine($"        fixed ({rawElement}* {field.Name}Pointer = {span})").AppendLine("        {");
-                    closers.Add("        }");
-                    continue;
-                }
-                else
-                {
-                    output.AppendLine($"        var {field.Name}Span = {requestArgument}.{property}.Span;");
-                    output.AppendLine($"        {rawElement}[] {field.Name}Raw = new {rawElement}[{field.Name}Span.Length];");
-                    output.AppendLine($"        for (int index = 0; index < {field.Name}Span.Length; index++)");
-                    output.AppendLine($"            {field.Name}Raw[index] = NativeConversions.ToNative({field.Name}Span[index]);");
-                }
-                output.AppendLine($"        fixed ({rawElement}* {field.Name}Pointer = {field.Name}Raw)").AppendLine("        {");
-                closers.Add("        }");
-            }
-        }
-        foreach (Field field in request.Fields.Where(field => BindingModel.Bare(field.Type) == "NativeStructuredValue"))
-        {
-            string property = Pascal(field.Name);
-            output.AppendLine($"        using MemoryHandle {field.Name}NodesPin = {requestArgument}.{property}.Nodes.Pin();");
-            output.AppendLine($"        using MemoryHandle {field.Name}EdgesPin = {requestArgument}.{property}.Edges.Pin();");
-            output.AppendLine($"        using MemoryHandle {field.Name}Utf8Pin = {requestArgument}.{property}.Utf8.Pin();");
-        }
-        output.AppendLine($"        {requestName} raw = new() {{");
-        for (int index = 0; index < request.Fields.Count; index++)
-        {
-            Field field = request.Fields[index];
-            if (index > 0 && request.Fields[index - 1].Type.Contains('*', StringComparison.Ordinal) && (field.Name == $"{request.Fields[index - 1].Name}_len" || field.Name == $"{request.Fields[index - 1].Name}_count"))
-            {
-                output.AppendLine($"            {RawIdentifier(field.Name)} = (nuint){requestArgument}.{Pascal(request.Fields[index - 1].Name)}.Length,"); continue;
-            }
-            string expression = BorrowedFieldExpression(field, requestArgument);
-            output.AppendLine($"            {RawIdentifier(field.Name)} = {expression},");
-        }
-        output.AppendLine("        };");
-        if (!string.IsNullOrEmpty(result)) output.AppendLine($"        {RawType(result)} rawResult = default;");
-        bool hasErrorReadout = BindingModel.HasOperationErrorReceipt(callback.Parameters.Skip(1).ToArray());
-        if (hasErrorReadout) output.AppendLine("        NativeOperationErrorReceipt rawError = default;");
-        string leadingInvocation = string.Join(", ", leading.Select((_, index) => $"raw{index}"));
-        string invocation = string.IsNullOrEmpty(result) ? $"_native.context{(leadingInvocation.Length == 0 ? string.Empty : ", " + leadingInvocation)}, &raw" : $"_native.context{(leadingInvocation.Length == 0 ? string.Empty : ", " + leadingInvocation)}, &raw, &rawResult";
-        EmitLaneCheck(output, service, operation, "        ");
-        output.AppendLine($"        int status = _native.{RawIdentifier(operation)}.Pointer({invocation}{(hasErrorReadout ? ", &rawError" : string.Empty)});");
-        EmitRequire(output, model, service, service, operation, hasErrorReadout, "        ");
-        if (string.IsNullOrEmpty(result)) output.AppendLine("        return;");
-        else if (BindingModel.IsBorrowedResult(BindingModel.Bare(result), model.Structs))
-        {
-            output.AppendLine($"        return NativeConversions.{(UsesResultReceipt(model, model.Structs[BindingModel.Bare(result)]) ? "CopyResultReceipt" : "CopyResult")}(rawResult);");
-        }
-        else if (HasDisposableHandleField(model, model.Structs[BindingModel.Bare(result)]))
-        {
-            EmitOwnedHandleFieldResult(output, model, service, result);
-        }
-        else if (returnType != SafeType(BindingModel.Bare(result)))
-        {
-            DestroyOperation destroy = DestroyFor(model, service, BindingModel.Bare(result));
-            output.AppendLine($"        {RawType(result)} ownedResult = rawResult;");
-            output.AppendLine($"        return new {returnType}(NativeConversions.FromNative(ownedResult), () =>").AppendLine("        {");
-            EmitDestroy(output, model, service, destroy, "ownedResult", "            ");
-            output.AppendLine("        });");
-        }
-        else output.AppendLine("        return NativeConversions.FromNative(rawResult);");
-        for (int index = closers.Count - 1; index >= 0; index--) output.AppendLine(closers[index]);
-        if (hasSpecialSpanElements)
-        {
-            output.AppendLine("        }").AppendLine("        finally").AppendLine("        {");
-            foreach (string pins in temporaryPinArrays) output.AppendLine($"            foreach (MemoryHandle pin in {pins}) pin.Dispose();");
-            output.AppendLine("        }");
-        }
-        output.AppendLine("    }").AppendLine();
-        return output.ToString();
     }
 
     /// <summary>
@@ -1182,66 +981,6 @@ internal static class Emit
         return true;
     }
 
-    private static bool BorrowedSpanElementHasImmediateFields(BindingModel model, string element) =>
-        model.Structs.TryGetValue(element, out Struct? value)
-        && value.Fields.Any(field => BindingModel.Bare(field.Type) is "NativeUtf8Slice" or "NativeByteSlice");
-
-    private static IEnumerable<string> BorrowedSpanElementPinNames(BindingModel model, Field spanField)
-    {
-        Struct value = model.Structs[BindingModel.Bare(spanField.Type)];
-        return value.Fields
-            .Where(field => BindingModel.Bare(field.Type) is "NativeUtf8Slice" or "NativeByteSlice")
-            .Select(field => $"{spanField.Name}{Pascal(field.Name)}Pins");
-    }
-
-    private static void EmitBorrowedSpanElementMarshalling(StringBuilder output, BindingModel model, string requestArgument, Field spanField)
-    {
-        string element = BindingModel.Bare(spanField.Type);
-        Struct value = model.Structs[element];
-        string property = Pascal(spanField.Name);
-        string values = $"{spanField.Name}Values";
-        output.AppendLine($"        {SafeType(model, element)}[] {values} = {requestArgument}.{property}.ToArray();");
-        foreach (Field field in value.Fields.Where(field => BindingModel.Bare(field.Type) is "NativeUtf8Slice" or "NativeByteSlice"))
-        {
-            string fieldProperty = Pascal(field.Name);
-            string prefix = $"{spanField.Name}{fieldProperty}";
-            if (BindingModel.Bare(field.Type) == "NativeUtf8Slice")
-            {
-                string bytes = $"{prefix}Bytes";
-                string pins = $"{prefix}Pins";
-                output.AppendLine($"        byte[][] {bytes} = {values}.Select(value => Encoding.UTF8.GetBytes(value.{fieldProperty} ?? throw new ArgumentNullException(nameof({requestArgument})))).ToArray();");
-                output.AppendLine($"        {pins} = new MemoryHandle[{bytes}.Length];");
-                output.AppendLine($"        for (int index = 0; index < {bytes}.Length; index++) {pins}[index] = {bytes}[index].AsMemory().Pin();");
-            }
-            else
-            {
-                string pins = $"{prefix}Pins";
-                output.AppendLine($"        {pins} = new MemoryHandle[{values}.Length];");
-                output.AppendLine($"        for (int index = 0; index < {values}.Length; index++) {pins}[index] = {values}[index].{fieldProperty}.Pin();");
-            }
-        }
-        output.AppendLine($"        {element}[] {spanField.Name}Raw = new {element}[{values}.Length];");
-        output.AppendLine($"        for (int index = 0; index < {values}.Length; index++)").AppendLine("        {");
-        output.AppendLine($"            {spanField.Name}Raw[index] = new {element}").AppendLine("            {");
-        foreach (Field field in value.Fields)
-        {
-            string expression = BorrowedSpanElementFieldExpression(field, values, spanField.Name);
-            output.AppendLine($"                {RawIdentifier(field.Name)} = {expression},");
-        }
-        output.AppendLine("            };").AppendLine("        }");
-    }
-
-    private static string BorrowedSpanElementFieldExpression(Field field, string values, string spanName)
-    {
-        string bare = BindingModel.Bare(field.Type);
-        string property = Pascal(field.Name);
-        string prefix = $"{spanName}{property}";
-        if (bare == "NativeUtf8Slice") return $"new NativeUtf8Slice {{ bytes = {prefix}Bytes[index].Length == 0 ? null : (byte*){prefix}Pins[index].Pointer, len = (nuint){prefix}Bytes[index].Length }}";
-        if (bare == "NativeByteSlice") return $"new NativeByteSlice {{ bytes = {values}[index].{property}.Length == 0 ? null : (byte*){prefix}Pins[index].Pointer, len = (nuint){values}[index].{property}.Length }}";
-        if (bare is "bool" or "_Bool") return $"NativeConversions.ToNativeBool({values}[index].{property})";
-        return $"NativeConversions.ToNative({values}[index].{property})";
-    }
-
     private static void EmitDestroy(StringBuilder output, BindingModel model, Service service, DestroyOperation destroy, string handle, string indent)
     {
         string native = NativeTableField(service, destroy.Owner);
@@ -1275,23 +1014,10 @@ internal static class Emit
         output.AppendLine($"{indent}NativeCall.Require(\"{safeService}\", \"{safeOperation}\", {status}, {errorReadout});");
     }
 
-    private static string BorrowedFieldExpression(Field field, string requestArgument)
-    {
-        string bare = BindingModel.Bare(field.Type);
-        string property = Pascal(field.Name);
-        if (bare == "NativeUtf8Slice") return $"new NativeUtf8Slice {{ bytes = {field.Name}Bytes.Length == 0 ? null : {field.Name}Pointer, len = (nuint){field.Name}Bytes.Length }}";
-        if (bare == "NativeByteSlice") return $"new NativeByteSlice {{ bytes = {requestArgument}.{property}.Length == 0 ? null : (byte*){field.Name}Pin.Pointer, len = (nuint){requestArgument}.{property}.Length }}";
-        if (bare == "NativeWritableByteSlice") return $"new NativeWritableByteSlice {{ bytes = {requestArgument}.{property}.Length == 0 ? null : (byte*){field.Name}Pin.Pointer, len = (nuint){requestArgument}.{property}.Length }}";
-        if (bare == "NativeStructuredValue") return $"new NativeStructuredValue {{ nodes = {requestArgument}.{property}.Nodes.Length == 0 ? null : (NativeStructuredValueNode*){field.Name}NodesPin.Pointer, node_count = (nuint){requestArgument}.{property}.Nodes.Length, edges = {requestArgument}.{property}.Edges.Length == 0 ? null : (uint*){field.Name}EdgesPin.Pointer, edge_count = (nuint){requestArgument}.{property}.Edges.Length, root = {requestArgument}.{property}.Root, utf8 = {requestArgument}.{property}.Utf8.Length == 0 ? null : (byte*){field.Name}Utf8Pin.Pointer, utf8_len = (nuint){requestArgument}.{property}.Utf8.Length }}";
-        if (field.Type.Contains('*', StringComparison.Ordinal)) return $"{requestArgument}.{property}.Length == 0 ? null : {field.Name}Pointer";
-        if (bare is "bool" or "_Bool") return $"NativeConversions.ToNativeBool({requestArgument}.{property})";
-        return $"NativeConversions.ToNative({requestArgument}.{property})";
-    }
-
-    private static string ToNativeExpression(Field field, string value) => BindingModel.Bare(field.Type) is "bool" or "_Bool" ? $"ToNativeBool({value})" : $"ToNative({value})";
+    private static string ToNativeExpression(string native, string value) => native is "bool" or "_Bool" ? $"ToNativeBool({value})" : $"ToNative({value})";
     private static string ToNativeFieldExpression(BindingModel model, Struct value, Field field, string source)
     {
-        string converted = ToNativeExpression(field, source);
+        string converted = ToNativeExpression(BindingModel.Bare(field.Type), source);
         return IsDisposableHandle(model, BindingModel.Bare(field.Type)) && IsOptionalOwnedHandleField(value, field)
             ? $"{source} is null ? default : {converted}"
             : converted;
@@ -1363,6 +1089,7 @@ internal static class Emit
         return BindingModel.HasOperationErrorReceipt(args) ? args[..^1] : args;
     }
     private static bool IsSpanCall(string[] input) => input.Length == 2 && input[0].StartsWith("const ", StringComparison.Ordinal) && input[0].Contains('*', StringComparison.Ordinal) && BindingModel.Bare(input[1]) == "size_t";
+    private static bool HasBorrowedFields(BindingModel model, string native) => model.Structs.TryGetValue(native, out Struct? value) && HasBorrowedFields(model, value);
     private static bool HasBorrowedFields(BindingModel model, Struct value) => HasBorrowedFields(model, value, new HashSet<string>(StringComparer.Ordinal));
     private static bool HasBorrowedFields(BindingModel model, Struct value, HashSet<string> seen)
     {
@@ -1475,18 +1202,41 @@ internal static class Emit
         }
         return IsDisposableHandle(model, handle) ? OwnerType(handle) : SafeType(handle);
     }
-    private static string SafeParameters(BindingModel model, Callback callback)
+    private enum ParameterKind { Value, Pointer, Stream }
+    private sealed record Parameter(string Name, string Native, ParameterKind Kind);
+
+    private static string SafeParameters(BindingModel model, Callback callback) => string.Join(", ", Parameters(model, callback).Select(parameter =>
+        parameter.Kind == ParameterKind.Stream ? $"ReadOnlySpan<{SafeType(model, parameter.Native)}> {parameter.Name}" : $"{SafeType(model, parameter.Native)} {parameter.Name}"));
+
+    private static Parameter[] Parameters(BindingModel model, Callback callback)
     {
-        string[] args = ServiceParameters(callback);
-        if (args.Length > 0 && !args[^1].StartsWith("const ", StringComparison.Ordinal) && args[^1].Contains('*', StringComparison.Ordinal) && BindingModel.Bare(args[^1]) != "void") args = args[..^1];
-        if (args.Length == 2 && args[0].StartsWith("const ", StringComparison.Ordinal) && args[0].Contains('*', StringComparison.Ordinal) && BindingModel.Bare(args[1]) == "size_t")
+        string[] inputs = Inputs(callback);
+        Parameter[] parameters = IsSpanCall(inputs)
+            ? [Named(inputs[0], ParameterKind.Stream)]
+            : inputs.Select(type => Named(type, type.Contains('*', StringComparison.Ordinal) ? ParameterKind.Pointer : ParameterKind.Value)).ToArray();
+        if (parameters.DistinctBy(parameter => parameter.Name).Count() != parameters.Length) throw new InvalidOperationException($"{callback.Name} takes two inputs of one name: {SafeSignature()}.");
+        return parameters;
+
+        string SafeSignature() => string.Join(", ", parameters.Select(parameter => $"{parameter.Native} {parameter.Name}"));
+
+        Parameter Named(string type, ParameterKind kind)
         {
-            string item = BindingModel.Bare(args[0]);
-            return item == "NativeInputMapping" ? "ReadOnlySpan<ProductInputMapping> mappings" : $"ReadOnlySpan<{SafeType(model, item)}> values";
+            string native = BindingModel.Bare(type);
+            return new(ParameterName(SafeType(model, native), kind), native, kind);
         }
-        return string.Join(", ", args.Select((type, index) => $"{SafeType(model, BindingModel.Bare(type))} arg{index}"));
     }
-    private static string SafeType(string native) => native switch { "bool" or "_Bool" => "bool", "int16_t" => "short", "int" or "int32_t" => "int", "int64_t" => "long", "uint16_t" => "ushort", "uint32_t" => "uint", "uint64_t" => "ulong", "size_t" => "nuint", "float" => "float", "double" => "double", "uint8_t" => "byte", "NativeVec2" => "Vector2", "NativeVec3" => "Vector3", "NativeVec4" => "Vector4", "NativeQuat" => "Quaternion", "NativeStructuredValue" => "UiValue", "NativeAnimationFeedbackText" => "string", _ when native.StartsWith("Native", StringComparison.Ordinal) => native["Native".Length..], _ => native };
+
+    // The header names no parameters, so each takes the last word of its type: a CollisionReplaceRequest
+    // is `request`, a RenderResource `resource`, a span of AppearanceFacts `facts`.
+    private static string ParameterName(string safeType, ParameterKind kind)
+    {
+        int word = safeType.Length - 1;
+        while (word > 0 && !char.IsUpper(safeType[word])) word--;
+        while (word > 0 && char.IsUpper(safeType[word - 1])) word--;
+        return RawIdentifier($"{safeType[word..].ToLowerInvariant()}{(kind == ParameterKind.Stream ? "s" : string.Empty)}");
+    }
+
+    private static string SafeType(string native) => native switch { "bool" or "_Bool" => "bool", "int16_t" => "short", "int" or "int32_t" => "int", "int64_t" => "long", "uint16_t" => "ushort", "uint32_t" => "uint", "uint64_t" => "ulong", "size_t" => "nuint", "float" => "float", "double" => "double", "uint8_t" => "byte", "NativeVec2" => "Vector2", "NativeVec3" => "Vector3", "NativeVec4" => "Vector4", "NativeQuat" => "Quaternion", "NativeStructuredValue" => "UiValue", "NativeInputMapping" => "ProductInputMapping", "NativeAnimationFeedbackText" => "string", _ when native.StartsWith("Native", StringComparison.Ordinal) => native["Native".Length..], _ => native };
     private static string SafeEnumMember(string enumName, string member) => RawIdentifier(member.StartsWith($"{enumName}_", StringComparison.Ordinal) ? member[(enumName.Length + 1)..] : member);
     private static string SafeType(BindingModel model, string native) => IsDisposableHandle(model, native) ? OwnerType(native) : SafeType(native);
     private static string RawType(string type)

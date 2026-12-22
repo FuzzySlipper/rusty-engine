@@ -5,3 +5,7 @@ using Rusty.Engine.Testing;
 // first calls have grown its buffers. A call may allocate what it returns and nothing else.
 using EngineTestHost host = EngineTestHost.Create();
 host.Call(UiAllocations.Measure);
+host.Call(CallAllocations.PublishChanges);
+host.Call(CallAllocations.CastRay);
+host.Call(CallAllocations.StepAndRead);
+host.Call(CallAllocations.PublishOverlaySet);

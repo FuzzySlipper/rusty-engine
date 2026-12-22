@@ -22,6 +22,8 @@ internal static unsafe class Program
 
     private static void Main()
     {
+        ExerciseRequestMemory();
+        ExerciseInputTexts();
         NativeResultFixtureApi api = new()
         {
             context = null,
@@ -110,6 +112,76 @@ internal static unsafe class Program
         {
         }
         Console.WriteLine("BINDING_GENERATOR_RESULT_FIXTURE_PASSED");
+    }
+
+    // No two live calls share request memory, whichever thread they run on, and nothing a call wrote moves
+    // when its request outgrows the block it began in.
+    private static void ExerciseRequestMemory()
+    {
+        const int OuterCount = 100;
+        const int NestedCount = 100_000;
+        PinCounter pinned = new([1, 2, 3]);
+        for (int pass = 0; pass < 3; pass++)
+        {
+            using NativeRequestMemory outer = NativeRequestMemory.Enter();
+            Require(outer.Take<ulong>(0) is null && outer.Bytes(default).bytes is null && outer.Utf8("").len == 0, "an empty stream took memory");
+            outer.Take<byte>(3);
+            ulong* values = outer.Take<ulong>(OuterCount);
+            Require((nuint)values % sizeof(ulong) == 0, "a stream was not aligned for its elements");
+            NativeUtf8Slice text = outer.Utf8("café");
+            Fill(values, OuterCount, 1);
+            for (int call = 0; call < 2; call++)
+            {
+                using NativeRequestMemory nested = NativeRequestMemory.Enter();
+                Fill(nested.Take<ulong>(OuterCount), OuterCount, 2);
+                Fill(nested.Take<ulong>(NestedCount), NestedCount, 3);
+                nested.Bytes(pinned.Memory);
+                Require(pinned.Live == 1, "a request did not pin the caller's memory");
+            }
+            Require(pinned.Live == 0, "a request left the caller's memory pinned");
+            Fill(outer.Take<ulong>(OuterCount), OuterCount, 4);
+            nint other = 0;
+            Thread thread = new(() =>
+            {
+                using NativeRequestMemory elsewhere = NativeRequestMemory.Enter();
+                ulong* theirs = elsewhere.Take<ulong>(OuterCount);
+                Fill(theirs, OuterCount, 5);
+                other = (nint)theirs;
+            });
+            thread.Start();
+            thread.Join();
+            Require(other != (nint)values, "two threads shared request memory");
+            Require(Holds(values, OuterCount, 1) && NativeConversions.CopyUtf8(text) == "café", "a later request wrote over a live one");
+        }
+    }
+
+    // A name an earlier event carried is handed out again, wherever native memory holds it this time.
+    private static void ExerciseInputTexts()
+    {
+        InputTexts texts = new();
+        byte* first = stackalloc byte[] { 1, 2, 3 };
+        byte* again = stackalloc byte[] { 1, 2, 3 };
+        ReadOnlyMemory<byte> kept = texts.Copy(first, 3);
+        *first = 9;
+        Require(kept.Span.SequenceEqual(new byte[] { 1, 2, 3 }) && texts.Copy(first, 3).Span[0] == 9 && texts.Copy(null, 0).IsEmpty,
+            "an input name was not copied out of native memory");
+        texts.Copy(again, 3);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ReadOnlyMemory<byte> repeated = texts.Copy(again, 3);
+        Require(GC.GetAllocatedBytesForCurrentThread() == before && repeated.Equals(kept), "a repeated input name was copied again");
+    }
+
+    private static void Fill(ulong* values, int count, ulong value) => new Span<ulong>(values, count).Fill(value);
+
+    private static bool Holds(ulong* values, int count, ulong value) => !new ReadOnlySpan<ulong>(values, count).ContainsAnyExcept(value);
+
+    private sealed class PinCounter(byte[] bytes) : System.Buffers.MemoryManager<byte>
+    {
+        internal int Live { get; private set; }
+        public override Span<byte> GetSpan() => bytes;
+        public override System.Buffers.MemoryHandle Pin(int elementIndex = 0) { Live++; return new(Unsafe.AsPointer(ref bytes[elementIndex]), default, this); }
+        public override void Unpin() => Live--;
+        protected override void Dispose(bool disposing) { }
     }
 
     private static byte* Keep(ReadOnlySpan<byte> source)

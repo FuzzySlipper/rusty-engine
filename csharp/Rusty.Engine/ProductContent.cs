@@ -122,7 +122,7 @@ public sealed class ProductContent
     }
 }
 
-public readonly partial record struct ProductContentFile
+public readonly record struct ProductContentFile(ReadOnlyMemory<byte> Path, ReadOnlyMemory<byte> Bytes)
 {
     /// <summary>The UTF-8 path decoded as a content-root-relative name.</summary>
     public string RelativePath => Encoding.UTF8.GetString(Path.Span);

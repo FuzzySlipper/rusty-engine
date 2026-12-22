@@ -14,5 +14,12 @@
     <Compile Include="obj/Generated/EngineValues.g.cs" />
     <Compile Include="obj/Generated/GeneratedInputs/Interop.g.cs" />
     <Compile Include="obj/Generated/GeneratedInputs/EngineServiceImplementations.g.cs" />
+    <!-- What the generated source calls. -->
+    <Compile Include="../../csharp/Rusty.Engine/EngineCallException.cs" />
+    <Compile Include="../../csharp/Rusty.Engine/NativeProduct/NativeCall.cs" />
+    <Compile Include="../../csharp/Rusty.Engine/NativeProduct/NativeConversions.cs" />
+    <Compile Include="../../csharp/Rusty.Engine/NativeProduct/NativeRequestMemory.cs" />
+    <!-- Internal, so checked here beside the request memory. -->
+    <Compile Include="../../csharp/Rusty.Engine/NativeProduct/InputTexts.cs" />
   </ItemGroup>
 </Project>

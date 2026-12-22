@@ -1,0 +1,63 @@
+using System.Numerics;
+
+namespace Rusty.Engine.Allocation.Example;
+
+/// <summary>Calls a product makes every update, with and without their streams filled.</summary>
+internal static class CallAllocations
+{
+    private const int RowCount = 32;
+    private const float StepSeconds = 1.0f / 60.0f;
+
+    internal static void PublishChanges(IEngineContext engine)
+    {
+        using Appearance cube = engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(1, 1, 1, 1)));
+        AppearanceFact[] facts = [.. Enumerable.Range(1, RowCount).Select(id => new AppearanceFact(
+            (ulong)id, false, 0, new(new Vector3(id, 0, 0), Quaternion.Identity, Vector3.One), cube, true, RenderLayer.Scene))];
+        AppearanceChangesRequest none = new(default, default, default);
+        AppearanceChangesRequest moved = new(facts, default, default);
+        Allocation.Require($"PublishSnapshot, {RowCount} facts", () => engine.Graphics.PublishSnapshot(facts));
+        Allocation.Require("PublishChanges, nothing changed", () => engine.Graphics.PublishChanges(none));
+        Allocation.Require($"PublishChanges, {RowCount} upserts", () => engine.Graphics.PublishChanges(moved));
+        engine.Graphics.PublishSnapshot([]);
+    }
+
+    internal static void CastRay(IEngineContext engine)
+    {
+        using SpatialSession session = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
+        SpatialEntityCollider[] entities = [.. Enumerable.Range(1, RowCount).Select(id => new SpatialEntityCollider(
+            (ulong)id, new(id, -1, -1), new(id + 0.5f, 1, 1), 1, 1, true, false, false))];
+        ulong[] ignored = [1, 2];
+        SpatialRaycastRequest world = new(session, Vector3.Zero, Vector3.UnitX, 100, new(1, 1), default, default, default);
+        SpatialRaycastRequest among = world with { Entities = entities, IgnoredEntities = ignored };
+        SpatialHit hit = engine.Spatial.CastRay(among);
+        if (!hit.Present || hit.Entity != 3) throw new InvalidOperationException($"The ray past two ignored boxes met {hit}.");
+        Allocation.Require("CastRay, no entities", () => engine.Spatial.CastRay(world));
+        Allocation.Require($"CastRay, {RowCount} entities", () => engine.Spatial.CastRay(among));
+    }
+
+    internal static void StepAndRead(IEngineContext engine)
+    {
+        using DynamicsWorld world = engine.Dynamics.CreateWorld(new(new Vector3(0, -9.81f, 0)));
+        DynamicsBody[] bodies = [.. Enumerable.Range(0, RowCount).Select(index => engine.Dynamics.CreateBody(new(world, new DynamicsBodyConfig(
+            new(new Vector3(index * 2, 0, 0), Quaternion.Identity, Vector3.One), new Vector3(0.5f), 1.0f,
+            new DynamicsMassPolicy(DynamicsMassPolicyKind.DeriveFromShapeAndMass, default), default, 0.0f))))];
+        DynamicsAction[] actions = [.. bodies.Select(body => new DynamicsAction(body, Vector3.UnitX, default, default, default, true))];
+        DynamicsStepAndReadRequest quiet = new(world, StepSeconds, 1, default, default);
+        DynamicsStepAndReadRequest pushed = new(world, StepSeconds, 1, actions, bodies);
+        long facts = Allocation.BytesPerCall(() => GC.KeepAlive(new DynamicsBodyFact[RowCount]));
+        Allocation.Require("StepAndRead, no actions or bodies", () => engine.Dynamics.StepAndRead(quiet));
+        Allocation.Require($"StepAndRead, {RowCount} actions and bodies", () => engine.Dynamics.StepAndRead(pushed), returned: facts);
+        foreach (DynamicsBody body in bodies) body.Dispose();
+    }
+
+    internal static void PublishOverlaySet(IEngineContext engine)
+    {
+        OverlayItem[] labels = [.. Enumerable.Range(1, RowCount).Select(id => default(OverlayItem) with
+        {
+            Shape = OverlayShape.Label, A = new(id, 0, 0), Rotation = Quaternion.Identity, Size = 1, Color = new(1, 1, 1, 1), Text = $"label {id}",
+        })];
+        OverlaySetRequest named = new("allocation.labels", labels, Array.Empty<LandmarkPair>());
+        Allocation.Require($"PublishOverlaySet, {RowCount} labels", () => engine.Graphics.PublishOverlaySet(named));
+        engine.Graphics.PublishOverlaySet(named with { Items = default });
+    }
+}

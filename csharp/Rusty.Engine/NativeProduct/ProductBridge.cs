@@ -13,11 +13,12 @@ internal sealed class ProductLifetime
     private Exception? _lastCallError;
     private readonly IDebugCommandCatalog _debugCatalog;
     // Each call's input events, rewritten by the next call: the product reads them as a span
-    // that cannot outlive the call, so the update allocates nothing for them.
+    // that cannot outlive the call. An update allocates nothing for them but the payloads they carry.
     private ProductInputEvent[] _input = [];
     internal ProductLifetime(IEngineProduct product, IDebugCommandCatalog debugCatalog, ProductDebugExecutionContext debugging, ProductContent content, PreparationJobs jobs) { _product = product; _debugCatalog = debugCatalog; Debugging = debugging; Content = content; Jobs = jobs; }
     internal ProductContent Content { get; }
     internal PreparationJobs Jobs { get; }
+    internal InputTexts InputTexts { get; } = new();
     internal IEngineProduct Product => _product ?? throw new ObjectDisposedException(nameof(ProductLifetime));
     internal IDebugCommandCatalog DebugCatalog => _product is null ? throw new ObjectDisposedException(nameof(ProductLifetime)) : _debugCatalog;
     internal ProductDebugExecutionContext Debugging { get; }
@@ -569,6 +570,7 @@ public static unsafe class ProductBridge
     private static ReadOnlySpan<ProductInputEvent> CopyInput(ProductLifetime lifetime, NativeInputEvent* source, nuint count)
     {
         Span<ProductInputEvent> events = lifetime.InputEvents(checked((int)count));
+        InputTexts texts = lifetime.InputTexts;
         for (nuint index = 0; index < count; index++)
         {
             NativeInputEvent input = source[index];
@@ -588,13 +590,13 @@ public static unsafe class ProductBridge
                 NativeConversions.FromNative(input.provenance),
                 new InputBinding(input.binding.instance_id, input.binding.generation, input.binding.control_revision),
                 new InputSequence(input.sequence.value),
-                new InputContext(CopyBytes(input.context, input.context_len)),
+                new InputContext(texts.Copy(input.context, input.context_len)),
                 input.x,
                 input.y,
-                CopyBytes(input.label, input.label_len),
-                CopyBytes(input.mapping_id, input.mapping_id_len),
-                CopyBytes(input.intent, input.intent_len),
-                CopyBytes(input.payload_contract, input.payload_contract_len),
+                texts.Copy(input.label, input.label_len),
+                texts.Copy(input.mapping_id, input.mapping_id_len),
+                texts.Copy(input.intent, input.intent_len),
+                texts.Copy(input.payload_contract, input.payload_contract_len),
                 CopyBytes(input.payload_data, input.payload_data_len))
             {
                 HasPosition = input.has_position != 0,

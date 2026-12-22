@@ -13,6 +13,11 @@ typedef struct NativeByteSlice {
   size_t len;
 } NativeByteSlice;
 
+typedef struct NativeWritableByteSlice {
+  uint8_t *bytes;
+  size_t len;
+} NativeWritableByteSlice;
+
 typedef struct NativeVec2 { float x; float y; } NativeVec2;
 typedef struct NativeVec3 { float x; float y; float z; } NativeVec3;
 typedef struct NativeVec4 { float x; float y; float z; float w; } NativeVec4;

@@ -174,27 +174,27 @@ sealed class RecordingImplicitSurfacesService : EngineFake, IImplicitSurfacesSer
     public int FieldOperationCount => PlaneCount + BoxCount + IntersectionCount + UnionCount + DifferenceCount;
 
     public ImplicitField CreateField() => new(new ImplicitFieldHandle(1), static () => { });
-    public ImplicitNode AddPlane(ImplicitPlaneRequest arg0)
+    public ImplicitNode AddPlane(ImplicitPlaneRequest request)
     {
-        Planes.Add(arg0);
+        Planes.Add(request);
         return NextNode();
     }
-    public ImplicitNode AddBox(ImplicitBoxRequest arg0)
+    public ImplicitNode AddBox(ImplicitBoxRequest request)
     {
-        Boxes.Add(arg0);
+        Boxes.Add(request);
         return NextNode();
     }
-    public ImplicitNode Intersection(ImplicitBinaryRequest arg0)
+    public ImplicitNode Intersection(ImplicitBinaryRequest request)
     {
         IntersectionCount++;
         return NextNode();
     }
-    public ImplicitNode Union(ImplicitBinaryRequest arg0)
+    public ImplicitNode Union(ImplicitBinaryRequest request)
     {
         UnionCount++;
         return NextNode();
     }
-    public ImplicitNode Difference(ImplicitBinaryRequest arg0)
+    public ImplicitNode Difference(ImplicitBinaryRequest request)
     {
         DifferenceCount++;
         return NextNode();
