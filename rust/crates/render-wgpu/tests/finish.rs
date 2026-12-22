@@ -298,12 +298,17 @@ fn tone_mapping_compresses_highlights_scales_by_exposure_and_leaves_the_backgrou
     assert_eq!(again, none);
 }
 
-/// What a box emitting exactly `emission`, with no light on it, draws to.
-fn emitted(operator: ToneMappingOperator, emission: [f32; 3]) -> [i32; 3] {
-    let mut harness = Harness::new(RendererOptions {
+/// A harness with no light of its own.
+fn unlit() -> Harness {
+    Harness::new(RendererOptions {
         default_world_lights: false,
         ..RendererOptions::default()
-    });
+    })
+}
+
+/// What a box emitting exactly `emission`, with no light on it, draws to.
+fn emitted(harness: &mut Harness, operator: ToneMappingOperator, emission: [f32; 3]) -> [i32; 3] {
+    harness.clear();
     let mut glow = material("material/glow", [0.0, 0.0, 0.0, 1.0], None);
     glow.emission_color = emission;
     glow.emission_intensity = 1.0;
@@ -322,21 +327,27 @@ fn emitted(operator: ToneMappingOperator, emission: [f32; 3]) -> [i32; 3] {
             transform([0.0, 0.0, -5.0], 0.0, [1.0; 3]),
         ),
     ]);
-    rgb(&tone(&mut harness, operator, 1.0), CENTER)
+    rgb(&tone(harness, operator, 1.0), CENTER)
 }
 
 /// Below the knee the operator is `None` to the pixel, down to the darkest
 /// values a low-key palette holds.
 #[test]
 fn rolloff_leaves_a_dark_ramp_exact() {
-    for value in [0.0015, 0.005, 0.02, 0.06, 0.15, 0.3, 0.5, 0.7, 0.85, 0.895] {
-        for shade in [[1.0, 1.0, 1.0], [1.0, 0.55, 0.2], [0.1, 0.3, 1.0]] {
+    let mut harness = unlit();
+    for shade in [[1.0, 1.0, 1.0], [1.0, 0.55, 0.2], [0.1, 0.3, 1.0]] {
+        let mut brightest = 0;
+        for value in [0.0015, 0.005, 0.02, 0.06, 0.15, 0.3, 0.5, 0.7, 0.85, 0.895] {
             let emission = shade.map(|channel| channel * value);
+            let plain = emitted(&mut harness, ToneMappingOperator::None, emission);
             assert_eq!(
-                emitted(ToneMappingOperator::Rolloff, emission),
-                emitted(ToneMappingOperator::None, emission),
+                emitted(&mut harness, ToneMappingOperator::Rolloff, emission),
+                plain,
                 "{emission:?}"
             );
+            let peak = plain.into_iter().max().unwrap();
+            assert!(peak > brightest, "each step draws brighter: {emission:?}");
+            brightest = peak;
         }
     }
 }
@@ -346,6 +357,7 @@ fn rolloff_leaves_a_dark_ramp_exact() {
 /// brighter.
 #[test]
 fn rolloff_keeps_a_saturated_lights_hue_where_none_clips_it() {
+    let mut harness = unlit();
     let decode = |channel: i32| {
         let value = channel as f32 / 255.0;
         if value <= 0.04045 {
@@ -355,15 +367,21 @@ fn rolloff_keeps_a_saturated_lights_hue_where_none_clips_it() {
         }
     };
     let emission = [4.0, 1.0, 0.25];
-    let [_, g, _] = emitted(ToneMappingOperator::None, emission);
+    let [_, g, _] = emitted(&mut harness, ToneMappingOperator::None, emission);
     assert_eq!(g, 255, "None clips green too, turning the colour yellow");
-    let [r, g, b] = emitted(ToneMappingOperator::Rolloff, emission);
+    let [r, g, b] = emitted(&mut harness, ToneMappingOperator::Rolloff, emission);
     assert!(r < 256 && r > 245, "red rolls off toward 1: {r}");
     let (green, blue) = (decode(g) / decode(r), decode(b) / decode(r));
     assert!((green - 0.25).abs() < 0.01, "green's share: {green}");
     assert!((blue - 0.0625).abs() < 0.01, "blue's share: {blue}");
 
-    let peak = |value: f32| emitted(ToneMappingOperator::Rolloff, [value, 0.0, 0.0])[0];
+    let mut peak = |value: f32| {
+        emitted(
+            &mut harness,
+            ToneMappingOperator::Rolloff,
+            [value, 0.0, 0.0],
+        )[0]
+    };
     assert!(peak(1.0) < peak(1.4), "brighter stays brighter");
     assert!(peak(0.95) < peak(1.0), "and the knee has no flat step");
 }
@@ -393,8 +411,9 @@ fn glowing_box(harness: &mut Harness) {
 #[test]
 fn bloom_spreads_bright_light_past_its_surface_and_off_changes_nothing() {
     let view = camera([0.0, 0.0, 0.0], 0.0, 0.0);
-    let render = |bloom: Option<BloomDescriptor>| {
-        let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut render = |bloom: Option<BloomDescriptor>| {
+        harness.clear();
         glowing_box(&mut harness);
         harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBloom {
             bloom,
@@ -432,10 +451,12 @@ fn bloom_spreads_bright_light_past_its_surface_and_off_changes_nothing() {
 #[test]
 fn auto_exposure_brings_the_world_to_its_target_luminance() {
     let view = camera([0.0, 0.0, 0.0], 0.0, 0.0);
-    let exposed = |target_luminance| {
-        let mut harness = Harness::new(RendererOptions::default());
-        box_ahead(&mut harness, [0.2, 0.2, 0.2, 1.0]);
-        move_box(&mut harness, -0.7);
+    let mut harness = Harness::new(RendererOptions::default());
+    box_ahead(&mut harness, [0.2, 0.2, 0.2, 1.0]);
+    move_box(&mut harness, -0.7);
+    let mut seconds = 0.0;
+    // Ten seconds bring the exposure from one target to the next.
+    let mut exposed = |target_luminance| {
         harness.apply(vec![RenderDiff::Environment(
             EnvironmentOp::SetAutoExposure {
                 auto_exposure: Some(AutoExposureDescriptor {
@@ -446,6 +467,9 @@ fn auto_exposure_brings_the_world_to_its_target_luminance() {
                 }),
             },
         )]);
+        harness.render(&view);
+        seconds += 10.0;
+        harness.renderer.set_animation_time(seconds);
         rgb(&harness.render(&view).1, CENTER)[0]
     };
     let (dim, grey, bright) = (exposed(0.045), exposed(0.18), exposed(0.72));
@@ -555,8 +579,9 @@ fn the_world_its_bloom_and_exposure_and_its_finish_are_timed() {
 #[test]
 fn colour_grading_warms_cools_desaturates_and_steepens_the_world_but_not_the_background() {
     let view = camera([0.0, 0.0, 0.0], 0.0, 0.0);
-    let render = |color: [f32; 4], grading: Option<ColorGradingDescriptor>| {
-        let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut render = |color: [f32; 4], grading: Option<ColorGradingDescriptor>| {
+        harness.clear();
         box_ahead(&mut harness, color);
         harness.apply(vec![RenderDiff::Environment(
             EnvironmentOp::SetColorGrading {
@@ -635,10 +660,11 @@ fn atmospheric_fog_thins_with_height_and_turns_toward_the_haze_near_the_sun() {
     };
     // The box straight ahead, fogged, with the sun travelling along
     // `sun_direction` (if any) and the atmosphere set.
-    let render = |fogged: bool,
-                  sun_direction: Option<[f32; 3]>,
-                  atmosphere: Option<AtmosphereDescriptor>| {
-        let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut render = |fogged: bool,
+                      sun_direction: Option<[f32; 3]>,
+                      atmosphere: Option<AtmosphereDescriptor>| {
+        harness.clear();
         box_ahead(&mut harness, [0.8, 0.8, 0.8, 1.0]);
         fog(&mut harness, fogged.then_some(thick));
         if let Some(direction) = sun_direction {
@@ -695,8 +721,9 @@ fn atmospheric_fog_thins_with_height_and_turns_toward_the_haze_near_the_sun() {
 fn the_sun_draws_its_disc_and_halo_over_the_clear_colour_only_when_set() {
     let view = camera([0.0, 0.0, 0.0], 0.0, 0.0);
     // Nothing in the world: only the background.
-    let render = |atmosphere: Option<AtmosphereDescriptor>| {
-        let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut render = |atmosphere: Option<AtmosphereDescriptor>| {
+        harness.clear();
         harness.apply(vec![RenderDiff::Environment(
             EnvironmentOp::SetBackgroundColor { color: BACKGROUND },
         )]);
@@ -739,8 +766,9 @@ fn sun_shafts_stream_past_what_covers_the_sun_and_draw_nothing_with_the_sun_out_
     // The sun about 14° above the view's centre (about 39 pixels up), the
     // box at the centre below it.
     let ahead = [0.0, -0.25, 1.0];
-    let render = |with_box: bool, travel: [f32; 3], shafts: Option<SunShaftsDescriptor>| {
-        let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut render = |with_box: bool, travel: [f32; 3], shafts: Option<SunShaftsDescriptor>| {
+        harness.clear();
         if with_box {
             box_ahead(&mut harness, [0.3, 0.3, 0.3, 1.0]);
         } else {
@@ -812,11 +840,9 @@ fn the_sun_blooms_at_its_radiance_where_it_shows_and_not_through_what_stands_bef
     // The box ahead lit by a low sun dimmed toward the horizon, its disc
     // drawn at `radiance`, with bloom or not, and a tree's crown standing
     // before the disc or not.
-    let render = |radiance: f32, bloom: bool, tree: bool| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = unlit();
+    let mut render = |radiance: f32, bloom: bool, tree: bool| {
+        harness.clear();
         box_ahead(&mut harness, [0.8, 0.8, 0.8, 1.0]);
         harness.apply(vec![
             RenderDiff::CreateLight {
@@ -901,11 +927,9 @@ fn a_translucent_surface_over_the_sun_dims_its_bloom_and_takes_none_of_its_light
     // The low sun's disc at radiance 40 under bloom of `intensity` (None:
     // off), seen through an unlit black card 10 m off along the sun of
     // `opacity` (None: no card; 1 opaque).
-    let render = |intensity: Option<f32>, opacity: Option<f32>| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = unlit();
+    let mut render = |intensity: Option<f32>, opacity: Option<f32>| {
+        harness.clear();
         harness.apply(vec![
             RenderDiff::Environment(EnvironmentOp::SetBackgroundColor { color: BACKGROUND }),
             RenderDiff::CreateLight {
@@ -978,7 +1002,7 @@ fn a_translucent_surface_over_the_sun_dims_its_bloom_and_takes_none_of_its_light
     }
     // The card dims the bloom around the disc by its opacity.
     let beside = (LOW_SUN_PIXEL.0 + 12, LOW_SUN_PIXEL.1);
-    let gain = |opacity| {
+    let mut gain = |opacity| {
         distance(
             rgb(&render(Some(0.05), opacity), beside),
             rgb(&render(None, opacity), beside),

@@ -160,8 +160,9 @@ fn a_translucent_gaussian_blends_over_another_in_display_space() {
 /// whichever the GLB wrote first: the sort orders them by depth.
 #[test]
 fn the_nearer_gaussian_covers_whichever_was_written_first() {
+    let mut harness = Harness::new(RendererOptions::default());
     for (handle, first_near) in [(1, true), (2, false)] {
-        let mut harness = Harness::new(RendererOptions::default());
+        harness.clear();
         let near = Gaussian::round([0.0, 0.0, 0.5], 0.2, [0, 255, 0, 255]);
         let far = Gaussian::round([0.0, 0.0, -0.5], 0.4, [255, 0, 255, 255]);
         let gaussians = if first_near { [near, far] } else { [far, near] };
@@ -473,8 +474,9 @@ fn a_gaussian_between_joints_a_half_turn_apart_keeps_its_shape() {
 fn a_card_between_bent_joints_keeps_its_size() {
     use support::splat_glb::skinned_cards_glb;
     let camera = camera([0.0, 1.0, 6.0], 0.0, 0.0);
-    let covered = |weights: [u8; 4]| {
-        let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut covered = |weights: [u8; 4]| {
+        harness.clear();
         let (_, empty) = harness.render(&camera);
         let (width, height, rgba) = atlas();
         let body = admit(
@@ -750,12 +752,13 @@ fn instances_of_one_figure_each_draw_their_own_colour_set() {
 /// draws the base colours; the sets beside it draw.
 #[test]
 fn a_colour_set_of_another_type_draws_the_base() {
+    let mut harness = Harness::new(RendererOptions::default());
     for (component, normalized, shape) in [
         (5126, false, "MAT2"),
         (5125, true, "VEC4"),
         (5120, true, "VEC4"),
     ] {
-        let mut harness = Harness::new(RendererOptions::default());
+        harness.clear();
         let asset = admit(&mut harness, painted());
         let (mut document, bin) = parts(&painted());
         let attributes = &document["meshes"][0]["primitives"][0]["attributes"];
@@ -792,8 +795,9 @@ fn a_colour_set_of_another_type_draws_the_base() {
 /// beside it as they are.
 #[test]
 fn an_unreadable_colour_set_leaves_the_figure_and_its_other_sets() {
+    let mut harness = Harness::new(RendererOptions::default());
     for broken in ["view", "type", "accessor"] {
-        let mut harness = Harness::new(RendererOptions::default());
+        harness.clear();
         let asset = admit(&mut harness, painted());
         let (mut document, bin) = parts(&painted());
         let set = &mut document["meshes"][0]["primitives"][0]["attributes"]["_COLOR_1"];
@@ -1024,8 +1028,9 @@ fn a_lit_splat_takes_the_suns_light_at_its_normal_down_to_its_floor() {
         default_world_lights: false,
         ..RendererOptions::default()
     };
-    let render = |lit, floor, sun| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut render = |lit, floor, sun| {
+        harness.clear();
         lit_disc(&mut harness, lit, floor, sun, None);
         at(&harness.render(&front()).1, CENTRE)
     };
@@ -1071,8 +1076,8 @@ fn a_lit_splat_takes_the_suns_light_at_its_normal_down_to_its_floor() {
     // On a pixel grid the block is lit once, then snapped: a bright
     // palette colour with the sun before it, a dark one behind.
     let palette = vec![[0.9, 0.4, 0.1], [0.05, 0.02, 0.01]];
-    let gridded = |sun| {
-        let mut harness = Harness::new(options);
+    let mut gridded = |sun| {
+        harness.clear();
         lit_disc(&mut harness, true, 0.25, sun, None);
         harness.apply(vec![RenderDiff::SetSplatAppearance {
             handle: RenderHandle::new(1),
@@ -1116,8 +1121,9 @@ fn a_gridded_lit_figure_takes_its_material_as_a_smooth_one_does() {
     const CLOTH: u8 = 0xF0 | 7 << 1;
     const STEEL: u8 = 0xF0 | 1 << 1 | 1;
     const CAVITY: u8 = 7 << 1;
-    let render = |byte: u8, pixel_grid: u32| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut render = |byte: u8, pixel_grid: u32| {
+        harness.clear();
         let disc = Gaussian {
             scale: [0.3, 0.3, 0.005],
             albedo: Some([180, 180, 180, byte]),
@@ -1194,8 +1200,9 @@ fn a_lit_splat_takes_light_past_its_terminator_by_its_diffuse_wrap() {
         default_world_lights: false,
         ..RendererOptions::default()
     };
-    let render = |wrap, sun| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut render = |wrap, sun| {
+        harness.clear();
         lit_disc(&mut harness, true, 0.0, sun, None);
         harness.apply(vec![RenderDiff::SetSplatAppearance {
             handle: RenderHandle::new(1),
@@ -1247,8 +1254,9 @@ fn overlapping_lit_gaussians_light_alike_with_and_without_motion() {
             ..Gaussian::round([0.0, 0.0, z], 0.3, [200, 160, 120, opacity])
         }
     };
-    let render = |temporal: bool| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut render = |temporal: bool| {
+        harness.clear();
         let mut ops = splats(
             &mut harness,
             1,
@@ -1308,8 +1316,9 @@ fn a_lit_splat_draws_its_albedo_and_an_unlit_one_its_colour() {
         default_world_lights: false,
         ..RendererOptions::default()
     };
-    let render = |lighting| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut render = |lighting| {
+        harness.clear();
         let disc = Gaussian {
             scale: [0.3, 0.3, 0.005],
             albedo: Some([50, 100, 200, 255]),
@@ -1356,8 +1365,9 @@ fn a_lit_colour_set_draws_its_albedo_or_its_colour() {
         default_world_lights: false,
         ..RendererOptions::default()
     };
-    let render = |base_albedo: Option<[u8; 4]>, albedo: Option<[u8; 4]>| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut render = |base_albedo: Option<[u8; 4]>, albedo: Option<[u8; 4]>| {
+        harness.clear();
         let figure = [Gaussian {
             scale: [0.3, 0.3, 0.02],
             albedo: base_albedo,
@@ -1426,8 +1436,9 @@ fn a_lit_splat_receives_a_cascaded_shadow() {
     };
     // The sun from above and in front; the box half way along its light.
     let sun = [0.0, -1.0, -1.0];
-    let render = |blocker| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut render = |blocker| {
+        harness.clear();
         lit_disc(&mut harness, true, 0.1, sun, blocker);
         at(&harness.render(&front()).1, CENTRE)
     };
@@ -1551,8 +1562,9 @@ fn a_splat_figure_casts_as_its_gaussians_or_as_ellipsoids() {
     // The sun along +x and down: the sheet at y = 1 shadows the floor
     // about x = 1, where the camera looks straight down.
     let view = camera([1.0, 4.0, 0.0], 0.0, -89.9);
-    let floor_at = |caster: SplatShadowCaster, moved: bool| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut floor_at = |caster: SplatShadowCaster, moved: bool| {
+        harness.clear();
         let mut ops = splats(&mut harness, 1, &sheet, [0.0, 1.0, 0.0]);
         ops.extend([
             RenderDiff::CreateLight {
@@ -1647,8 +1659,9 @@ fn gaussian_casters_cover_their_shadow_under_a_narrow_spot() {
         .collect();
     // From low beside the sheet, under it, at the floor its shadow covers.
     let view = camera([0.0, 0.35, 2.2], 0.0, -12.0);
-    let floor = |caster: SplatShadowCaster| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut floor = |caster: SplatShadowCaster| {
+        harness.clear();
         let mut ops = splats(&mut harness, 1, &sheet, [0.0, 1.0, 0.0]);
         ops.extend([
             RenderDiff::CreateLight {
@@ -2493,7 +2506,7 @@ fn a_core_seals_a_translucent_figure_unlit_and_lit() {
     let open = cored(&mut harness, &figure, None, SplatAppearance::default());
     let world = background.map(|c| decode(c as u8));
     assert_near(at(&open, CENTRE), over(world), 3);
-    let mut harness = Harness::new(RendererOptions::default());
+    harness.clear();
     let sealed = cored(
         &mut harness,
         &figure,
@@ -2507,9 +2520,9 @@ fn a_core_seals_a_translucent_figure_unlit_and_lit() {
         lighting: SplatLighting::Lit,
         ..SplatAppearance::default()
     };
-    let mut harness = Harness::new(RendererOptions::default());
+    harness.clear();
     let open = at(&cored(&mut harness, &figure, None, lit.clone()), CENTRE);
-    let mut harness = Harness::new(RendererOptions::default());
+    harness.clear();
     let sealed = at(
         &cored(&mut harness, &figure, Some(blue_core()), lit),
         CENTRE,
@@ -2527,8 +2540,9 @@ fn a_core_seals_a_translucent_figure_unlit_and_lit() {
 fn a_base_mesh_takes_the_splat_multiplier() {
     // The one Gaussian stands aside, so the centre shows the mesh alone.
     let figure = [Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255])];
-    let render = |multiplier| {
-        let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut render = |multiplier| {
+        harness.clear();
         let asset = admit(&mut harness, splat_glb_with_base(&figure, blue_core()));
         harness.apply(vec![
             RenderDiff::DefineAnimatedMesh {
@@ -2696,9 +2710,10 @@ fn a_see_through_hybrid_figure_shows_the_world_through_its_splats_and_base_mesh(
     let mesh = ahead(-0.1, 0.1, -3.0);
     let mesh_bar = ahead(0.075, 0.1, -3.0);
     let splat = ahead(0.8, 0.0, -3.0);
+    let mut harness = Harness::new(RendererOptions::default());
     for lighting in [SplatLighting::Unlit, SplatLighting::Lit] {
-        let render = |transparency: f32| {
-            let mut harness = Harness::new(RendererOptions::default());
+        let mut render = |transparency: f32| {
+            harness.clear();
             see_through_figure(
                 &mut harness,
                 SplatAppearance {
@@ -2746,9 +2761,10 @@ fn a_see_through_gridded_figure_blends_its_blocks() {
     // Whole blocks inside the mesh, over the wall and over the bar.
     let mesh = ahead(-0.15, 0.15, -3.0);
     let mesh_bar = ahead(0.075, 0.15, -3.0);
+    let mut harness = Harness::new(RendererOptions::default());
     for lighting in [SplatLighting::Unlit, SplatLighting::Lit] {
-        let render = |transparency: f32| {
-            let mut harness = Harness::new(RendererOptions::default());
+        let mut render = |transparency: f32| {
+            harness.clear();
             see_through_figure(
                 &mut harness,
                 SplatAppearance {
@@ -2787,9 +2803,10 @@ fn gridded_figures_share_a_layer_and_draw_as_each_does_alone() {
         [0.2, 0.3, -6.0],
     ];
     let figure = [Gaussian::round([0.0; 3], 0.1, [200, 100, 50, 255])];
+    let mut harness = Harness::new(RendererOptions::default());
     for lighting in [SplatLighting::Unlit, SplatLighting::Lit] {
-        let draw_with = |shown: &[usize], pixel_grid: u32| {
-            let mut harness = Harness::new(RendererOptions::default());
+        let mut draw_with = |shown: &[usize], pixel_grid: u32| {
+            harness.clear();
             let asset = admit(&mut harness, splat_glb_with_base(&figure, blue_core()));
             let mut ops = vec![RenderDiff::DefineAnimatedMesh {
                 asset: asset.clone(),
@@ -2820,8 +2837,7 @@ fn gridded_figures_share_a_layer_and_draw_as_each_does_alone() {
             let rgba = harness.render(&front()).1;
             (rgba, harness.renderer.gpu_readout().splats)
         };
-        let draw = |shown: &[usize]| draw_with(shown, 2);
-        let (together, readout) = draw(&[0, 1, 2, 3]);
+        let (together, readout) = draw_with(&[0, 1, 2, 3], 2);
         assert_eq!(readout.runs, 2, "{lighting:?}: three abreast share a layer");
         // Each page's layer covers its blocks only: both take less than
         // the one layer the figures take smooth, which covers the view.
@@ -2833,8 +2849,10 @@ fn gridded_figures_share_a_layer_and_draw_as_each_does_alone() {
             readout.layer_bytes,
             smooth.layer_bytes
         );
-        let empty = draw(&[]).0;
-        let alone: Vec<Vec<u8>> = (0..places.len()).map(|index| draw(&[index]).0).collect();
+        let empty = draw_with(&[], 2).0;
+        let alone: Vec<Vec<u8>> = (0..places.len())
+            .map(|index| draw_with(&[index], 2).0)
+            .collect();
         // Every pixel one figure alone changes is as it draws alone.
         let mut compared = 0;
         for pixel in (0..together.len()).step_by(4) {
@@ -2946,8 +2964,9 @@ fn a_smooth_layer_follows_a_shrinking_target() {
 fn a_gridded_base_mesh_outlasts_the_splats_fade() {
     // The one Gaussian stands aside; the mesh is at the view's centre.
     let figure = [Gaussian::round([0.8, 0.0, 0.0], 0.1, [200, 100, 50, 255])];
-    let render = |fade_far: f32| {
-        let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut render = |fade_far: f32| {
+        harness.clear();
         let asset = admit(&mut harness, splat_glb_with_base(&figure, blue_core()));
         harness.apply(vec![
             RenderDiff::DefineAnimatedMesh {
@@ -3001,8 +3020,9 @@ fn a_gridded_base_mesh_casts() {
     // A faint, tiny Gaussian: the shadow is the base mesh's.
     let figure = [Gaussian::round([0.0; 3], 0.005, [200, 200, 200, 8])];
     let view = camera([1.0, 4.0, 0.0], 0.0, -89.9);
-    let floor_at = |based: bool| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut floor_at = |based: bool| {
+        harness.clear();
         let bytes = if based {
             splat_glb_with_base(&figure, blue_core())
         } else {
@@ -3088,7 +3108,7 @@ fn a_gridded_figure_draws_as_without_its_core() {
     };
     let mut harness = Harness::new(RendererOptions::default());
     let without = cored(&mut harness, &figure, None, gridded.clone());
-    let mut harness = Harness::new(RendererOptions::default());
+    harness.clear();
     let with = cored(&mut harness, &figure, Some(blue_core()), gridded);
     assert!(with == without, "a gridded figure's core draws nothing");
 }
@@ -3110,8 +3130,9 @@ fn a_core_casts_only_as_the_cores_caster() {
     // A faint, tiny Gaussian: the shadow is the core's.
     let figure = [Gaussian::round([0.0; 3], 0.005, [200, 200, 200, 8])];
     let view = camera([1.0, 4.0, 0.0], 0.0, -89.9);
-    let floor_at = |caster: SplatShadowCaster, transparency: f32, pixel_grid: u32| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut floor_at = |caster: SplatShadowCaster, transparency: f32, pixel_grid: u32| {
+        harness.clear();
         let asset = admit(&mut harness, splat_glb_with_core(&figure, blue_core()));
         // Turned to lie flat a metre over the floor, facing down: the
         // shadow pass draws a caster's back faces, as a closed core's are.
@@ -3421,8 +3442,9 @@ fn a_lit_card_takes_the_suns_light_at_its_normal_down_to_its_floor() {
         ..RendererOptions::default()
     };
     let left = (CENTRE.0 - 8, CENTRE.1);
-    let render = |lit, sun| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut render = |lit, sun| {
+        harness.clear();
         lit_card(&mut harness, lit, 0.25, sun, Some([0.0, 0.0, 1.0]), None);
         at(&harness.render(&front()).1, left)
     };
@@ -3476,8 +3498,9 @@ fn a_lit_card_draws_its_albedo_atlas_and_an_unlit_one_its_colour() {
         .chunks(4)
         .flat_map(|_| [40u8, 60, 220, 255])
         .collect();
-    let render = |lit, material| {
-        let mut harness = Harness::new(options);
+    let mut harness = Harness::new(options);
+    let mut render = |lit, material| {
+        harness.clear();
         lit_card(
             &mut harness,
             lit,
@@ -3530,6 +3553,7 @@ fn checkered_atlas(middle: impl Fn(u32, u32) -> [u8; 4]) -> (u32, u32, Vec<u8>) 
 /// turned `turn` degrees about y, before whatever `behind` draws: the
 /// frame.
 fn card_frame(
+    harness: &mut Harness,
     atlas: (u32, u32, &[u8]),
     tile: [u16; 2],
     half: f32,
@@ -3537,23 +3561,15 @@ fn card_frame(
     turn: f32,
     behind: &[Card],
 ) -> Vec<u8> {
-    let bias = RendererSettingsDescriptor::DEFAULT.splat_card_level_bias;
     let turn = (turn / 2.0).to_radians();
     let rotation = [0.0, turn.sin(), 0.0, turn.cos()];
-    card_frame_at(atlas, tile, half, distance, rotation, behind, bias)
+    harness.clear();
+    card_frame_at(harness, atlas, tile, half, distance, rotation, behind)
 }
 
-/// `card_frame` turned by `rotation` (a quaternion xyzw) with the
-/// `splatCardLevelBias` setting at `bias`, set as a product sets it.
-fn card_frame_at(
-    atlas: (u32, u32, &[u8]),
-    tile: [u16; 2],
-    half: f32,
-    distance: f32,
-    rotation: [f32; 4],
-    behind: &[Card],
-    bias: f32,
-) -> Vec<u8> {
+/// A harness with the `splatCardLevelBias` setting at `bias`, set as a
+/// product sets it.
+fn biased(bias: f32) -> Harness {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(vec![RenderDiff::Environment(
         EnvironmentOp::SetRendererSettings {
@@ -3563,12 +3579,26 @@ fn card_frame_at(
             },
         },
     )]);
+    harness
+}
+
+/// `card_frame` turned by `rotation` (a quaternion xyzw), added to the
+/// harness as it is.
+fn card_frame_at(
+    harness: &mut Harness,
+    atlas: (u32, u32, &[u8]),
+    tile: [u16; 2],
+    half: f32,
+    distance: f32,
+    rotation: [f32; 4],
+    behind: &[Card],
+) -> Vec<u8> {
     let mut cards = vec![Card {
         rotation,
         ..Card::facing([0.0; 3], half, tile)
     }];
     cards.extend_from_slice(behind);
-    let asset = admit(&mut harness, cards_glb(&cards, 16, atlas, None, [0.0; 3]));
+    let asset = admit(harness, cards_glb(&cards, 16, atlas, None, [0.0; 3]));
     harness.apply(vec![
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
@@ -3585,12 +3615,14 @@ fn card_frame_at(
 /// 2 and turned 70° and 80° away, down to the 1 × 1 level.
 #[test]
 fn a_minified_card_reads_no_tile_but_its_own() {
+    let mut harness = Harness::new(RendererOptions::default());
     let (width, height, checkered) = checkered_atlas(|_, _| RED);
     let red: Vec<u8> = checkered.chunks(4).flat_map(|_| RED).collect();
     for pixels in [16.0, 8.0, 4.0, 2.0] {
         for turn in [0.0, 70.0, 80.0] {
-            let frame = |atlas: &[u8]| {
+            let mut frame = |atlas: &[u8]| {
                 card_frame(
+                    &mut harness,
                     (width, height, atlas),
                     [1, 1],
                     0.5,
@@ -3624,6 +3656,7 @@ fn a_minified_card_reads_no_tile_but_its_own() {
 /// wherever it draws, wherever it reads only smaller levels.
 #[test]
 fn a_minified_cards_edges_do_not_darken() {
+    let mut harness = Harness::new(RendererOptions::default());
     const ORANGE: [u8; 4] = [220, 140, 40, 255];
     let block = |x: u32, y: u32| {
         if (3..12).contains(&x) && (5..11).contains(&y) {
@@ -3647,6 +3680,7 @@ fn a_minified_cards_edges_do_not_darken() {
         let distance = focal() / pixels;
         let behind = Card::facing([0.0, 0.0, -0.1 * distance], 0.1 * distance, [2, 2]);
         let frame = card_frame(
+            &mut harness,
             (width, height, &rgba),
             [1, 1],
             0.5,
@@ -3814,11 +3848,13 @@ fn a_card_figure_backing_away_hardly_shimmers() {
 /// texel, keeps its checks black and white.
 #[test]
 fn a_close_card_reads_its_atlas_as_it_is() {
+    let mut harness = Harness::new(RendererOptions::default());
     const WHITE: [u8; 4] = [255, 255, 255, 255];
     const BLACK: [u8; 4] = [0, 0, 0, 255];
     let (width, height, rgba) =
         checkered_atlas(|x, y| if (x + y) % 2 == 0 { WHITE } else { BLACK });
     let frame = card_frame(
+        &mut harness,
         (width, height, &rgba),
         [1, 1],
         0.5,
@@ -3855,14 +3891,15 @@ fn the_card_level_bias_setting_moves_the_level_a_card_reads() {
     let (width, height, rgba) =
         checkered_atlas(|x, y| if (x + y) % 2 == 0 { WHITE } else { BLACK });
     let contrast = |bias: f32| {
+        let mut harness = biased(bias);
         let frame = card_frame_at(
+            &mut harness,
             (width, height, &rgba),
             [1, 1],
             0.5,
             focal() / 12.0,
             [0.0, 0.0, 0.0, 1.0],
             &[],
-            bias,
         );
         let (x, y) = CENTRE;
         let values: Vec<f64> = (x - 4..x + 4)
@@ -3917,13 +3954,13 @@ fn a_card_entering_its_smaller_levels_changes_smoothly() {
     let (width, height, rgba) = checkered_atlas(|x, _| if x == 0 { RED } else { BLACK });
     let frame = |bias: f32| {
         card_frame_at(
+            &mut biased(bias),
             (width, height, &rgba),
             [1, 1],
             0.5,
             focal() / 13.6,
             [0.0, 0.0, 0.0, 1.0],
             &[],
-            bias,
         )
     };
     let footprint = (15.0f32 / 13.6).log2();
@@ -3961,16 +3998,18 @@ fn a_card_tilted_diagonally_draws_what_its_levels_reach() {
     let tilt = 0.3f32.acos() / 2.0;
     let (sx, cx) = (tilt.sin(), tilt.cos());
     let rotation = [sx * cz, -sx * sz, cx * sz, cx * cz];
-    let frame = |edge: bool| {
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut frame = |edge: bool| {
         let (width, height, rgba) = checkered_atlas(tile(edge));
+        harness.clear();
         card_frame_at(
+            &mut harness,
             (width, height, &rgba),
             [1, 1],
             0.5,
             focal() / 16.0,
             rotation,
             &[],
-            RendererSettingsDescriptor::DEFAULT.splat_card_level_bias,
         )
     };
     let (cut, whole) = (frame(false), frame(true));

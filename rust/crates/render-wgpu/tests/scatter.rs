@@ -242,8 +242,9 @@ fn copies_take_their_tint_and_follow_their_parent_until_it_goes() {
 
 #[test]
 fn copies_shrink_away_over_the_fade_distance() {
-    let count = |fade: ScatterFade| {
-        let mut harness = harness(false);
+    let mut harness = harness(false);
+    let mut count = |fade: ScatterFade| {
+        harness.clear();
         let mut ops = stage(false);
         ops.push(patch(20, 5, whole(), fade, true));
         harness.apply(ops);
@@ -276,8 +277,9 @@ fn copies_shrink_away_over_the_fade_distance() {
 
 #[test]
 fn copies_grow_in_past_the_near_band() {
-    let count = |fade: ScatterFade| {
-        let mut harness = harness(false);
+    let mut harness = harness(false);
+    let mut count = |fade: ScatterFade| {
+        harness.clear();
         let mut ops = stage(false);
         ops.push(patch(20, 5, whole(), fade, true));
         harness.apply(ops);
@@ -310,8 +312,9 @@ fn copies_grow_in_past_the_near_band() {
 
 #[test]
 fn copies_cast_shadows_only_when_asked() {
-    let shadowed = |casts: bool| {
-        let mut harness = harness(true);
+    let mut harness = harness(true);
+    let mut shadowed = |casts: bool| {
+        harness.clear();
         let mut ops = stage(true);
         ops.push(patch(20, 5, whole(), ScatterFade::default(), casts));
         harness.apply(ops);
@@ -416,8 +419,12 @@ fn covered(frame: &[u8]) -> usize {
 
 /// The posts with a red level of detail from `start`, crossfading over
 /// `band`; the frame and the selection's counts.
-fn levels(start: f32, band: f32) -> (Vec<u8>, render_wgpu::ScatterSelectionReadout) {
-    let mut harness = harness(false);
+fn levels(
+    harness: &mut Harness,
+    start: f32,
+    band: f32,
+) -> (Vec<u8>, render_wgpu::ScatterSelectionReadout) {
+    harness.clear();
     let mut ops = stage(false);
     ops.extend(coloured_mesh(RED_POST, post(), [0.9, 0.05, 0.05, 1.0]));
     let mut created = patch(20, 5, whole(), ScatterFade::default(), true);
@@ -432,15 +439,16 @@ fn levels(start: f32, band: f32) -> (Vec<u8>, render_wgpu::ScatterSelectionReado
     }
     ops.push(created);
     harness.apply(ops);
-    let (_, frame) = render(&mut harness);
-    let selection = selection_counts(&mut harness);
+    let (_, frame) = render(harness);
+    let selection = selection_counts(harness);
     (frame, selection)
 }
 
 #[test]
 fn copies_draw_the_level_their_distance_reaches_and_crossfade_between_levels() {
+    let mut harness = harness(false);
     // The copies stand 4 to 4.5 m from the eye.
-    let (near_frame, near) = levels(10.0, 0.0);
+    let (near_frame, near) = levels(&mut harness, 10.0, 0.0);
     let posts = covered(&near_frame);
     assert!(bright(&near_frame) > 300 && red(&near_frame) == 0);
     if !near.enabled {
@@ -448,12 +456,12 @@ fn copies_draw_the_level_their_distance_reaches_and_crossfade_between_levels() {
         return;
     }
     assert_eq!(near.levels, [0, 0, 0]);
-    let (far_frame, far) = levels(2.0, 0.0);
+    let (far_frame, far) = levels(&mut harness, 2.0, 0.0);
     assert!(red(&far_frame) > 300 && bright(&far_frame) == 0);
     assert_eq!(far.levels[0], SPOTS.len() as u32);
     // Within the band both levels draw, sharing each pixel's samples: the
     // posts cover what they did, mixed white and red.
-    let (mid_frame, mid) = levels(5.0, 2.0);
+    let (mid_frame, mid) = levels(&mut harness, 5.0, 2.0);
     let shared = mixed(&mid_frame);
     assert!(shared > posts / 2, "{shared} of {posts}");
     assert!(
@@ -466,8 +474,8 @@ fn copies_draw_the_level_their_distance_reaches_and_crossfade_between_levels() {
 
 /// The posts ranked 0.1, 0.4 and 0.8, thinned to a share of a half past a
 /// metre, growing at most `max_scale`; their bright pixels and the counts.
-fn thinned(max_scale: f32) -> (usize, render_wgpu::ScatterSelectionReadout) {
-    let mut harness = harness(false);
+fn thinned(harness: &mut Harness, max_scale: f32) -> (usize, render_wgpu::ScatterSelectionReadout) {
+    harness.clear();
     let mut ops = stage(false);
     let mut copies = whole();
     for (copy, rank) in copies.iter_mut().zip([0.1, 0.4, 0.8]) {
@@ -482,14 +490,15 @@ fn thinned(max_scale: f32) -> (usize, render_wgpu::ScatterSelectionReadout) {
     }
     ops.push(created);
     harness.apply(ops);
-    let (_, frame) = render(&mut harness);
-    (bright(&frame), selection_counts(&mut harness))
+    let (_, frame) = render(harness);
+    (bright(&frame), selection_counts(harness))
 }
 
 #[test]
 fn thinning_keeps_the_copies_ranked_below_its_share_and_grows_them() {
-    let whole_posts = bright(&levels(10.0, 0.0).0);
-    let (kept, selection) = thinned(1.0);
+    let mut harness = harness(false);
+    let whole_posts = bright(&levels(&mut harness, 10.0, 0.0).0);
+    let (kept, selection) = thinned(&mut harness, 1.0);
     if !selection.enabled {
         return;
     }
@@ -499,7 +508,7 @@ fn thinning_keeps_the_copies_ranked_below_its_share_and_grows_them() {
         "{kept} of {whole_posts}"
     );
     // Grown by the inverse square root of the share, the two cover more.
-    let (grown, _) = thinned(2.0);
+    let (grown, _) = thinned(&mut harness, 2.0);
     assert!(grown > kept * 3 / 2, "{grown} against {kept}");
 }
 
@@ -566,8 +575,9 @@ fn copies_meeting_at_one_depth_resolve_to_the_last_copy_every_frame() {
 
 #[test]
 fn patches_of_one_mesh_share_one_draw_and_draw_what_one_patch_would() {
-    let scene = |split: bool| {
-        let mut harness = harness(false);
+    let mut harness = harness(false);
+    let mut scene = |split: bool| {
+        harness.clear();
         let mut ops = stage(false);
         if split {
             for (index, at) in SPOTS.iter().enumerate() {
@@ -602,8 +612,9 @@ fn patches_of_one_mesh_share_one_draw_and_draw_what_one_patch_would() {
 
 #[test]
 fn shadows_take_copies_only_within_the_cascades_reach() {
-    let shadowed = |range: Option<f32>| {
-        let mut harness = harness(true);
+    let mut harness = harness(true);
+    let mut shadowed = |range: Option<f32>| {
+        harness.clear();
         let mut ops = stage(true);
         for op in &mut ops {
             if let RenderDiff::CreateLight {
@@ -682,9 +693,10 @@ fn a_copy_shades_and_shadows_as_an_instance_standing_there_would() {
     const YAW: f32 = 35.0;
     const FAR: u64 = 6;
     const MOVER: u64 = 8;
-    let scene =
+    let mut harness = harness(true);
+    let mut scene =
         |scattered: bool, away: f32, scale: f32, masked: bool, windy: bool, under: Under| {
-            let mut harness = harness(true);
+            harness.clear();
             let mut ops = stage(true);
             for op in &mut ops {
                 if let RenderDiff::CreateLight {
@@ -836,8 +848,9 @@ fn each_run_draws_its_own_mesh_whatever_order_its_parts_draw_in() {
     // the higher handle (it is gathered second): each run still draws its
     // own mesh's indices, as instances standing there would.
     const SQUARE: &str = "square";
-    let scene = |scattered: bool| {
-        let mut harness = harness(false);
+    let mut harness = harness(false);
+    let mut scene = |scattered: bool| {
+        harness.clear();
         let mut ops = stage(false);
         ops.extend(coloured_mesh(SQUARE, floor(0.8), [0.9, 0.05, 0.05, 1.0]));
         if scattered {
@@ -884,8 +897,9 @@ fn each_run_draws_its_own_mesh_whatever_order_its_parts_draw_in() {
 fn an_impostor_level_draws_the_posts_baked_views_as_cards() {
     // The posts as cards from 2 m (every copy): about where and as large as
     // the posts themselves, lit by their baked normals.
-    let draw = |impostor_from: Option<f32>| {
-        let mut harness = harness(false);
+    let mut harness = harness(false);
+    let mut draw = |impostor_from: Option<f32>| {
+        harness.clear();
         let mut ops = stage(false);
         let mut created = patch(20, 5, whole(), ScatterFade::default(), true);
         if let (RenderDiff::CreateScatterPatch { patch, .. }, Some(start)) =
@@ -956,6 +970,7 @@ fn wall() -> MeshPayloadDescriptor {
 /// as asked, through the view's own depth or the ambient occlusion
 /// pre-pass's.
 fn occluded_scene(
+    harness: &mut Harness,
     occlusion_culling: bool,
     ambient_occlusion: bool,
     extra: Vec<RenderDiff>,
@@ -964,7 +979,8 @@ fn occluded_scene(
     render_wgpu::ScatterSelectionReadout,
     render_wgpu::OcclusionReadout,
 ) {
-    let mut harness = Harness::new(RendererOptions {
+    harness.clear();
+    harness.renderer.set_options(RendererOptions {
         default_world_lights: false,
         settings: RendererSettingsDescriptor {
             occlusion_culling,
@@ -980,13 +996,14 @@ fn occluded_scene(
     let mut ops = stage(false);
     ops.extend(extra);
     harness.apply(ops);
-    let selection = selection_counts(&mut harness);
-    let frame = render(&mut harness).1;
+    let selection = selection_counts(harness);
+    let frame = render(harness).1;
     (frame, selection, harness.renderer.gpu_readout().occlusion)
 }
 
 #[test]
 fn copies_wholly_behind_an_opaque_wall_are_dropped_and_the_picture_stays() {
+    let mut harness = harness(false);
     // Three posts 2 m behind a wall 3 m off: hidden, bounds and all. One
     // beside the wall and one standing over its top edge: seen.
     let mut ops = coloured_mesh("wall", wall(), [0.4, 0.4, 0.45, 1.0]);
@@ -1006,8 +1023,9 @@ fn copies_wholly_behind_an_opaque_wall_are_dropped_and_the_picture_stays() {
     copies.push(tall);
     ops.push(patch(20, 5, copies, ScatterFade::default(), false));
     for ambient_occlusion in [false, true] {
-        let (expected, _, _) = occluded_scene(false, ambient_occlusion, ops.clone());
-        let (frame, selection, occlusion) = occluded_scene(true, ambient_occlusion, ops.clone());
+        let (expected, _, _) = occluded_scene(&mut harness, false, ambient_occlusion, ops.clone());
+        let (frame, selection, occlusion) =
+            occluded_scene(&mut harness, true, ambient_occlusion, ops.clone());
         assert!(occlusion.enabled);
         assert_eq!(
             (selection.drawn, selection.occluded),
@@ -1023,6 +1041,7 @@ fn copies_wholly_behind_an_opaque_wall_are_dropped_and_the_picture_stays() {
 
 #[test]
 fn copies_never_hide_copies() {
+    let mut harness = harness(false);
     // A post ten times as large stands in front of three small ones: the
     // copies are not occluders, so all four draw.
     let mut big = copy([0.0, -0.5, 0.5], [1.0; 3]);
@@ -1033,6 +1052,7 @@ fn copies_never_hide_copies() {
         .collect();
     copies.push(big);
     let (_, selection, occlusion) = occluded_scene(
+        &mut harness,
         true,
         false,
         vec![patch(20, 5, copies, ScatterFade::default(), false)],
@@ -1079,8 +1099,9 @@ fn a_turned_copy_maps_its_triplanar_normals_as_an_instance_does() {
     // A tilted normal map through triplanar planes, under a raking sun: the
     // copy's own turn takes the mapped normal into the world.
     const YAW: f32 = 60.0;
-    let scene = |scattered: bool| {
-        let mut harness = harness(false);
+    let mut harness = harness(false);
+    let mut scene = |scattered: bool| {
+        harness.clear();
         let mut ops = stage(false);
         let texel = [
             ((0.6_f32 * 0.5 + 0.5) * 255.0).round() as u8,
@@ -1226,8 +1247,9 @@ fn copies_shadows_move_with_the_wind_as_an_instances_do() {
     // A tree bending in a gusting wind under the sun, the camera and light
     // still: as time moves, its shadow moves as the same tree placed as an
     // instance moves its own.
-    let scene = |scattered: bool| {
-        let mut harness = harness(true);
+    let mut harness = harness(true);
+    let mut scene = |scattered: bool| {
+        harness.clear();
         let mut ops = stage(true);
         for op in &mut ops {
             if let RenderDiff::CreateLight {
@@ -1395,8 +1417,9 @@ fn a_fixed_lights_shadow_follows_the_copies_level_as_the_eye_moves() {
     const SLAB: &str = "slab";
     let near = named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
     let far = named_camera("eye", [0.0, 0.0, 5.0], 0.0, 0.0);
-    let scene = |eyes: &[&render_host_contracts::RendererCompositionCamera]| {
-        let mut harness = harness(true);
+    let mut harness = harness(true);
+    let mut scene = |eyes: &[&render_host_contracts::RendererCompositionCamera]| {
+        harness.clear();
         let mut ops = stage(true);
         for op in &mut ops {
             if let RenderDiff::CreateLight {
@@ -1514,8 +1537,10 @@ fn copies_seen_through_an_opening_narrower_than_a_pixel_stay() {
     let eyes: Vec<_> = (0..6)
         .map(|step| named_camera("eye", [f64::from(step) * 0.004, 0.0, 0.0], 0.0, 0.0))
         .collect();
-    let frames = |culling: bool, ambient_occlusion: bool| {
-        let mut harness = Harness::new(RendererOptions {
+    let mut harness = harness(false);
+    let mut frames = |culling: bool, ambient_occlusion: bool| {
+        harness.clear();
+        harness.renderer.set_options(RendererOptions {
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
                 occlusion_culling: culling,
@@ -1570,6 +1595,7 @@ fn copies_seen_through_an_opening_narrower_than_a_pixel_stay() {
 
 #[test]
 fn a_masked_wall_hides_no_copies() {
+    let mut harness = harness(false);
     // A masked material keeps the samples its alpha covers, which the world
     // pass may share out differently from a depth pass: it never occludes.
     let mut ops = coloured_mesh("wall", wall(), [0.4, 0.4, 0.45, 1.0]);
@@ -1587,8 +1613,8 @@ fn a_masked_wall_hides_no_copies() {
         .map(|x| copy([x, 0.0, -2.0], [1.0; 3]))
         .collect();
     ops.push(patch(20, 5, copies, ScatterFade::default(), false));
-    let (expected, _, _) = occluded_scene(false, false, ops.clone());
-    let (frame, selection, occlusion) = occluded_scene(true, false, ops);
+    let (expected, _, _) = occluded_scene(&mut harness, false, false, ops.clone());
+    let (frame, selection, occlusion) = occluded_scene(&mut harness, true, false, ops);
     assert!(occlusion.enabled);
     assert_eq!(selection.occluded, 0, "{selection:?}");
     assert_eq!(frame, expected);
@@ -1639,8 +1665,9 @@ fn shade(surface: Surface) -> vec4<f32> {
         .map(|x| copy([x, 0.0, -2.0], [1.0; 3]))
         .collect();
     ops.push(patch(20, 5, copies, ScatterFade::default(), false));
-    let (expected, _, _) = occluded_scene(false, false, ops.clone());
-    let (frame, selection, occlusion) = occluded_scene(true, false, ops);
+    let mut harness = harness(false);
+    let (expected, _, _) = occluded_scene(&mut harness, false, false, ops.clone());
+    let (frame, selection, occlusion) = occluded_scene(&mut harness, true, false, ops);
     assert!(occlusion.enabled);
     assert_eq!(selection.occluded, 0, "{selection:?}");
     assert_eq!(frame, expected);
@@ -1704,8 +1731,9 @@ fn patches_of_two_meshes_with_one_material_draw_in_one_command() {
         };
         payload
     };
-    let scene = |scattered: bool| {
-        let mut harness = harness(false);
+    let mut harness = harness(false);
+    let mut scene = |scattered: bool| {
+        harness.clear();
         let mut ops = stage(false);
         // The wide post binds the post's material.
         let mut defined = coloured_mesh("wide", wide(), [0.9, 0.9, 0.9, 1.0]);
@@ -1874,8 +1902,8 @@ fn lit(frame: &[u8]) -> usize {
 }
 
 /// The quad's lit pixels at each bearing about it.
-fn from_every_side(billboard: bool) -> Vec<usize> {
-    let mut harness = harness(false);
+fn from_every_side(harness: &mut Harness, billboard: bool) -> Vec<usize> {
+    harness.clear();
     let mut ops = facing_stage(billboard, [0.9, 0.9, 0.9, 1.0]);
     ops.push(facing_patch(
         20,
@@ -1895,11 +1923,12 @@ fn from_every_side(billboard: bool) -> Vec<usize> {
 
 #[test]
 fn a_billboard_copy_faces_the_camera_from_every_side() {
-    let turned = from_every_side(true);
+    let mut harness = harness(false);
+    let turned = from_every_side(&mut harness, true);
     let (least, most) = (*turned.iter().min().unwrap(), *turned.iter().max().unwrap());
     assert!(least > 500, "it shows: {turned:?}");
     assert!(most - least < most / 20, "it keeps its face: {turned:?}");
-    let fixed = from_every_side(false);
+    let fixed = from_every_side(&mut harness, false);
     assert!(
         fixed[2] < fixed[0] / 10,
         "a mesh quad goes edge-on: {fixed:?}"
@@ -1949,12 +1978,14 @@ fn a_billboard_copy_writes_depth_and_fog_reaches_it() {
 
 #[test]
 fn billboard_copies_fade_at_reach_and_cast_no_shadow() {
-    let count = |fade: ScatterFade| {
-        let mut harness = harness(false);
+    let mut unshadowed = harness(false);
+    let mut count = |fade: ScatterFade| {
+        let harness = &mut unshadowed;
+        harness.clear();
         let mut ops = facing_stage(true, [0.9, 0.9, 0.9, 1.0]);
         ops.push(facing_patch(20, vec![copy([0.0; 3], [1.0; 3])], fade));
         harness.apply(ops);
-        lit(&render(&mut harness).1)
+        lit(&render(harness).1)
     };
     let whole = count(ScatterFade::default());
     let fading = count(ScatterFade {
@@ -1971,8 +2002,9 @@ fn billboard_copies_fade_at_reach_and_cast_no_shadow() {
     assert!(fading > 0 && fading < whole * 3 / 4, "{fading} of {whole}");
     assert_eq!(gone, 0);
 
-    let frame = |billboard: bool, casts: bool| {
-        let mut harness = harness(true);
+    let mut harness = harness(true);
+    let mut frame = |billboard: bool, casts: bool| {
+        harness.clear();
         let mut ops = stage(true);
         let mut facing = coloured_mesh(FACING, quad(billboard), [0.9, 0.9, 0.9, 1.0]);
         // Double-sided, as a sprite's material is: one side casts nothing.
@@ -2059,8 +2091,9 @@ fn hundreds_of_thousands_of_billboards_draw_through_the_selection() {
 
 #[test]
 fn the_wind_leans_a_billboard_copy() {
-    let top_row = |wind: f32| {
-        let mut harness = harness(false);
+    let mut harness = harness(false);
+    let mut top_row = |wind: f32| {
+        harness.clear();
         let mut ops = facing_stage(true, [0.9, 0.9, 0.9, 1.0]);
         for op in &mut ops {
             if let RenderDiff::DefineMaterial { material } = op {

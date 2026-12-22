@@ -1338,8 +1338,9 @@ fn mipmapped_textures_settle_a_receding_floor_and_nearest_ones_stay_crisp_up_clo
         vec![0, 2, 1, 0, 3, 2],
         &[(0, 6)],
     );
-    let render = |filter: TextureFilter, (eye, pitch): ([f64; 3], f64)| {
-        let mut harness = Harness::new(RendererOptions::default());
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut render = |filter: TextureFilter, (eye, pitch): ([f64; 3], f64)| {
+        harness.clear();
         let mut texture =
             harness
                 .resources
@@ -1437,11 +1438,12 @@ fn sun(direction: [f32; 3]) -> RenderDiff {
 
 #[test]
 fn an_engine_material_normal_map_turns_shading_as_the_light_moves() {
-    let render = |normal_map: bool, direction: [f32; 3]| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut render = |normal_map: bool, direction: [f32; 3]| {
+        harness.clear();
         let map = tilted_normal_map(&mut harness, "texture/normal", TextureWrap::Clamp);
         let mut descriptor = material("material/wall", [0.8, 0.8, 0.8, 1.0], None);
         descriptor.normal_map = normal_map.then(|| MaterialNormalMapDescriptor {
@@ -1485,11 +1487,12 @@ fn an_engine_material_normal_map_turns_shading_as_the_light_moves() {
 
 #[test]
 fn a_voxel_surface_normal_map_follows_its_tiles_without_seams() {
-    let render = |direction: [f32; 3]| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut render = |direction: [f32; 3]| {
+        harness.clear();
         let stone = harness.resources.texture(
             "texture/stone",
             2,
@@ -1606,11 +1609,12 @@ fn block_faces() -> VoxelCollisionScene {
 
 #[test]
 fn a_triplanar_material_keeps_block_faces_as_box_projection_draws_them() {
-    let render = |triplanar: bool| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut render = |triplanar: bool| {
+        harness.clear();
         let stone = harness.resources.texture(
             "texture/stone",
             8,
@@ -1702,11 +1706,12 @@ fn a_triplanar_material_draws_a_dual_contoured_mound_without_chart_seams() {
         },
     )
     .expect("dual-contoured mound");
-    let render = |triplanar: Option<bool>| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut render = |triplanar: Option<bool>| {
+        harness.clear();
         // Smooth and periodic in both directions, so only a chart switch can
         // make a sharp step in it.
         let wave =
@@ -1837,15 +1842,16 @@ fn cave_mouth() -> VoxelCollisionScene {
 #[test]
 fn an_ambient_light_requesting_shadows_leaves_a_cave_darker_than_open_ground() {
     let scene = cave_mouth();
-    let render = |shadow_intent| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            settings: RendererSettingsDescriptor {
-                shadows: true,
-                ..RendererSettingsDescriptor::DEFAULT
-            },
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        ..RendererOptions::default()
+    });
+    let mut render = |shadow_intent| {
+        harness.clear();
         let materials = BTreeMap::from([(1, voxel_material(1, [0.6, 0.55, 0.5, 1.0], None, None))]);
         let mut projector = VoxelRenderProjector::new();
         let mut ops = vec![RenderDiff::CreateLight {
@@ -1962,12 +1968,13 @@ fn terrain_layers_blend_sand_into_rock_over_the_chosen_width() {
     // `mapped`: triplanar planes and flat normal maps on every layer, which
     // must draw as the plain surface does; `lit`: a raking sun as well, which
     // shows any normal change.
-    let render_scene =
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut render_scene =
         |transition_cells: Option<u8>, contrast: f32, mapped: bool, lit: bool, aliased: bool| {
-            let mut harness = Harness::new(RendererOptions {
-                default_world_lights: false,
-                ..RendererOptions::default()
-            });
+            harness.clear();
             let mut plain = |id: &str, color: [u8; 4]| {
                 harness
                     .resources
@@ -2065,12 +2072,6 @@ fn terrain_layers_blend_sand_into_rock_over_the_chosen_width() {
             harness.apply(ops);
             harness.render(&camera([0.0, 9.0, 1.0], 0.0, -55.0)).1
         };
-    let render_with = |transition_cells: Option<u8>, contrast: f32, mapped: bool, lit: bool| {
-        render_scene(transition_cells, contrast, mapped, lit, false)
-    };
-    let render = |transition_cells: Option<u8>, contrast: f32| {
-        render_with(transition_cells, contrast, false, false)
-    };
     let pixel = |rgba: &[u8], x: u32, y: u32| -> [u8; 4] {
         rgba[((y * WIDTH + x) * 4) as usize..][..4]
             .try_into()
@@ -2095,10 +2096,10 @@ fn terrain_layers_blend_sand_into_rock_over_the_chosen_width() {
             .collect()
     };
     let mixed = |rgba: &[u8]| row(rgba).iter().filter(|t| **t > 0.1 && **t < 0.9).count();
-    let hard = render(None, 1.0);
-    let narrow = render(Some(1), 1.0);
-    let broad = render(Some(3), 1.0);
-    let sharpened = render(Some(3), 8.0);
+    let hard = render_scene(None, 1.0, false, false, false);
+    let narrow = render_scene(Some(1), 1.0, false, false, false);
+    let broad = render_scene(Some(3), 1.0, false, false, false);
+    let sharpened = render_scene(Some(3), 8.0, false, false, false);
     let (hard_mixed, narrow_mixed, broad_mixed, sharpened_mixed) = (
         mixed(&hard),
         mixed(&narrow),
@@ -2148,8 +2149,8 @@ fn terrain_layers_blend_sand_into_rock_over_the_chosen_width() {
     // Flat normal maps leave the blend's shading as it was, and triplanar
     // planes of a uniform texture sample the same colours.
     let (plain_lit, mapped) = (
-        render_with(Some(3), 1.0, false, true),
-        render_with(Some(3), 1.0, true, true),
+        render_scene(Some(3), 1.0, false, true, false),
+        render_scene(Some(3), 1.0, true, true, false),
     );
     assert_ne!(plain_lit, broad, "the sun shades the slope");
     let differing = plain_lit
@@ -2166,11 +2167,12 @@ fn terrain_layers_blend_sand_into_rock_over_the_chosen_width() {
 #[test]
 fn a_terrain_layer_normal_map_shades_its_layer_as_its_own_material_does() {
     // White surfaces lit by a raking sun; only rock has a tilted normal map.
-    let render = |layered: bool| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut render = |layered: bool| {
+        harness.clear();
         let white = harness.resources.texture(
             "texture/white",
             4,
@@ -2248,11 +2250,12 @@ fn a_high_contrast_keeps_a_blend_between_non_base_layers() {
     const SAND: [u8; 4] = [230, 200, 80, 255];
     const ROCK: [u8; 4] = [70, 80, 110, 255];
     const RED: [u8; 4] = [255, 0, 0, 255];
-    let render = |contrast: f32| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut render = |contrast: f32| {
+        harness.clear();
         let mut plain = |id: &str, color: [u8; 4]| {
             harness
                 .resources
@@ -2660,11 +2663,12 @@ fn six_ground_materials_blend_on_one_dual_contoured_session() {
     let drawn: BTreeSet<u8> = palettes.iter().flatten().copied().collect();
     assert_eq!(drawn, (0..6).collect(), "{palettes:?}");
 
-    let render = |lit: bool| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut render = |lit: bool| {
+        harness.clear();
         let mut ops = Vec::new();
         let mut layers = Vec::new();
         for (index, (_, name, color)) in GROUNDS.iter().enumerate() {
@@ -2907,11 +2911,12 @@ fn stochastic_tiling_hides_a_repeat_without_seams_and_keeps_its_normal_map_with_
     const SIZE: u32 = 64;
     // 2 m per repeat at about 39 pixels per metre.
     const PERIOD_PIXELS: usize = 78;
-    let render = |triplanar: bool, stochastic: bool, normal_map: bool| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut render = |triplanar: bool, stochastic: bool, normal_map: bool| {
+        harness.clear();
         let texel = |x: u32, y: u32| {
             bumps(
                 (x as f32 + 0.5) / SIZE as f32,
@@ -3544,15 +3549,16 @@ fn many_shadowed_lamps_share_atlas_pages_by_resolution() {
 
 #[test]
 fn a_soft_light_filters_its_shadow_edges_differently() {
-    let render = |soft| {
-        let mut harness = Harness::new(RendererOptions {
-            default_world_lights: false,
-            settings: RendererSettingsDescriptor {
-                shadows: true,
-                ..RendererSettingsDescriptor::DEFAULT
-            },
-            ..RendererOptions::default()
-        });
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        ..RendererOptions::default()
+    });
+    let mut render = |soft| {
+        harness.clear();
         lamp_row(&mut harness, 1, 0);
         if soft {
             harness.apply(vec![RenderDiff::UpdateLight {
@@ -3721,11 +3727,12 @@ fn a_hemisphere_light_lights_up_faces_in_sky_colour_and_down_faces_in_ground_col
 
 /// The centre pixel of a box in `material`, lit by a dim ambient light only;
 /// `textures` are 2×2 solid textures admitted under the given ids.
-fn material_centre(material: RenderMaterialDescriptor, textures: &[(&str, [u8; 4])]) -> [u8; 4] {
-    let mut harness = Harness::new(RendererOptions {
-        default_world_lights: false,
-        ..RendererOptions::default()
-    });
+fn material_centre(
+    harness: &mut Harness,
+    material: RenderMaterialDescriptor,
+    textures: &[(&str, [u8; 4])],
+) -> [u8; 4] {
+    harness.clear();
     let mut ops: Vec<RenderDiff> = textures
         .iter()
         .map(|(id, rgba)| RenderDiff::DefineTexture {
@@ -3763,6 +3770,7 @@ fn material_centre(material: RenderMaterialDescriptor, textures: &[(&str, [u8; 4
 /// `material_centre` under a directional light that the slab's top face
 /// mirrors into the camera, instead of the dim ambient alone.
 fn lit_material_centre(
+    harness: &mut Harness,
     material: RenderMaterialDescriptor,
     textures: &[(&str, [u8; 4])],
 ) -> [u8; 4] {
@@ -3770,7 +3778,7 @@ fn lit_material_centre(
         .iter()
         .map(|(id, rgba)| (*id, 2, rgba.repeat(4)))
         .collect();
-    let frame = lit_material_frame(material, &textures);
+    let frame = lit_material_frame(harness, material, &textures);
     pixel_at(&frame, WIDTH / 2, HEIGHT / 2)
 }
 
@@ -3778,13 +3786,11 @@ fn lit_material_centre(
 /// rgba) square textures. The slab's top face maps texture u along world x,
 /// so u = 0.5 falls on the frame's centre column.
 fn lit_material_frame(
+    harness: &mut Harness,
     material: RenderMaterialDescriptor,
     textures: &[(&str, u32, Vec<u8>)],
 ) -> Vec<u8> {
-    let mut harness = Harness::new(RendererOptions {
-        default_world_lights: false,
-        ..RendererOptions::default()
-    });
+    harness.clear();
     let mut ops: Vec<RenderDiff> = textures
         .iter()
         .map(|(id, size, rgba)| RenderDiff::DefineTexture {
@@ -3834,6 +3840,10 @@ fn lit_material_frame(
 
 #[test]
 fn an_orm_map_sets_roughness_and_metalness_per_texel_and_a_white_one_changes_nothing() {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
     // A rough grey dielectric whose roughness and metalness the map may lower.
     let mut plain = material("material/slab", [0.6, 0.6, 0.6, 1.0], None);
     plain.roughness = 1.0;
@@ -3845,18 +3855,24 @@ fn an_orm_map_sets_roughness_and_metalness_per_texel_and_a_white_one_changes_not
         material
     };
     // A white map leaves every channel at the material's own values.
-    let reference = lit_material_centre(plain.clone(), &[]);
-    let white = lit_material_centre(orm("texture/white", 1.0), &[("texture/white", [255; 4])]);
+    let reference = lit_material_centre(&mut harness, plain.clone(), &[]);
+    let white = lit_material_centre(
+        &mut harness,
+        orm("texture/white", 1.0),
+        &[("texture/white", [255; 4])],
+    );
     assert_eq!(white, reference, "a white ORM map changes nothing");
 
     // Green 0.05 makes the metal glossy: the mirrored light shows at the
     // centre; green 1 keeps it matte. Blue 0 makes a dielectric of it, which
     // the directional light lights diffusely instead.
     let glossy = lit_material_centre(
+        &mut harness,
         orm("texture/glossy", 1.0),
         &[("texture/glossy", [255, 13, 255, 255])],
     );
     let matte = lit_material_centre(
+        &mut harness,
         orm("texture/matte", 1.0),
         &[("texture/matte", [255, 255, 255, 255])],
     );
@@ -3865,6 +3881,7 @@ fn an_orm_map_sets_roughness_and_metalness_per_texel_and_a_white_one_changes_not
         "the map's green lowers the roughness into a highlight: glossy {glossy:?} against matte {matte:?}"
     );
     let dielectric = lit_material_centre(
+        &mut harness,
         orm("texture/dielectric", 1.0),
         &[("texture/dielectric", [255, 255, 0, 255])],
     );
@@ -3886,8 +3903,13 @@ fn an_orm_map_sets_roughness_and_metalness_per_texel_and_a_white_one_changes_not
         })
         .collect();
     let uniform = |rgba: [u8; 4]| rgba.repeat((SIZE * SIZE) as usize);
-    let frame =
-        |rgba: Vec<u8>| lit_material_frame(orm("texture/orm", 1.0), &[("texture/orm", SIZE, rgba)]);
+    let mut frame = |rgba: Vec<u8>| {
+        lit_material_frame(
+            &mut harness,
+            orm("texture/orm", 1.0),
+            &[("texture/orm", SIZE, rgba)],
+        )
+    };
     let (two_region, all_glossy, all_dielectric) = (
         frame(split),
         frame(uniform(GLOSSY)),
@@ -3914,12 +3936,14 @@ fn an_orm_map_sets_roughness_and_metalness_per_texel_and_a_white_one_changes_not
     );
 
     // Red is the occlusion, scaled by the strength.
-    let dim = material_centre(plain.clone(), &[]);
+    let dim = material_centre(&mut harness, plain.clone(), &[]);
     let occluded = material_centre(
+        &mut harness,
         orm("texture/dark", 1.0),
         &[("texture/dark", [0, 255, 255, 255])],
     );
     let half = material_centre(
+        &mut harness,
         orm("texture/dark", 0.5),
         &[("texture/dark", [0, 255, 255, 255])],
     );
@@ -3931,11 +3955,15 @@ fn an_orm_map_sets_roughness_and_metalness_per_texel_and_a_white_one_changes_not
 
 #[test]
 fn material_request_features_draw_unlit_colour_mask_emission_by_the_map_and_darken_by_occlusion() {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
     let plain = material("material/slab", [0.2, 0.8, 0.2, 1.0], None);
-    let dim = material_centre(plain.clone(), &[]);
+    let dim = material_centre(&mut harness, plain.clone(), &[]);
     let mut unlit = plain.clone();
     unlit.unlit = true;
-    let flat = material_centre(unlit, &[]);
+    let flat = material_centre(&mut harness, unlit, &[]);
     assert!(
         flat[1] > 200 && flat[1] > dim[1] + 100,
         "an unlit material draws its colour whatever the light: {flat:?} against {dim:?} lit by a dim ambient"
@@ -3944,12 +3972,12 @@ fn material_request_features_draw_unlit_colour_mask_emission_by_the_map_and_dark
     let mut glowing = plain.clone();
     glowing.emission_color = [1.0, 0.5, 0.0];
     glowing.emission_intensity = 4.0;
-    let glow = material_centre(glowing.clone(), &[]);
+    let glow = material_centre(&mut harness, glowing.clone(), &[]);
     let mut masked = glowing;
     masked.emission_map = Some(MaterialEmissionMapDescriptor {
         texture: "texture/black".to_owned(),
     });
-    let dark = material_centre(masked, &[("texture/black", [0, 0, 0, 255])]);
+    let dark = material_centre(&mut harness, masked, &[("texture/black", [0, 0, 0, 255])]);
     assert!(
         glow[0] > 200 && dark[0] < glow[0] / 3,
         "a black emission map masks the emission: {dark:?} against {glow:?}"
@@ -3957,7 +3985,11 @@ fn material_request_features_draw_unlit_colour_mask_emission_by_the_map_and_dark
 
     let mut occluded = plain;
     occluded.occlusion_map = Some(MaterialOcclusionMapDescriptor::occlusion("texture/grey"));
-    let shaded = material_centre(occluded, &[("texture/grey", [64, 64, 64, 255])]);
+    let shaded = material_centre(
+        &mut harness,
+        occluded,
+        &[("texture/grey", [64, 64, 64, 255])],
+    );
     assert!(
         shaded[1] < dim[1] * 3 / 4,
         "a grey occlusion map darkens the ambient light: {shaded:?} against {dim:?}"

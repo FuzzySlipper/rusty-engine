@@ -213,6 +213,21 @@ impl Harness {
         delta
     }
 
+    /// Take the scene down, its nodes, definitions and environment, so the
+    /// next one a test applies draws as on a new harness. A renderer and its
+    /// pipelines take about a second to make on llvmpipe and a frame 10 ms,
+    /// so a test drawing many small scenes keeps one harness for them. The
+    /// renderer's options, its time and its particles stay as they are.
+    pub fn clear(&mut self) {
+        let scene = self.world.snapshot().frame.ops;
+        self.apply(scene.into_iter().rev().filter_map(undone).collect());
+        assert_eq!(
+            self.world.snapshot().frame,
+            PresentationWorld::default().snapshot().frame,
+            "nothing of the scene is left"
+        );
+    }
+
     /// Apply a presentation frame through the retained model, as `apply`.
     pub fn apply_presentation(&mut self, frame: PresentationFrameDiff) -> Vec<ApplyIssue> {
         let delta = self
@@ -304,6 +319,61 @@ impl Harness {
         let stats = renderer.render_offscreen(camera, &self.target);
         (stats, self.target.read_rgba(&self.gpu))
     }
+}
+
+/// What takes back an op of a scene's snapshot; None for one that goes with
+/// its node.
+fn undone(op: RenderDiff) -> Option<RenderDiff> {
+    Some(match op {
+        RenderDiff::Create { handle, parent, .. }
+        | RenderDiff::CreateLight { handle, parent, .. }
+        | RenderDiff::CreateStaticMeshInstance { handle, parent, .. }
+        | RenderDiff::CreateAnimatedMeshInstance { handle, parent, .. }
+        | RenderDiff::CreateScatterPatch { handle, parent, .. }
+        | RenderDiff::CreateSprite { handle, parent, .. }
+        | RenderDiff::CreateSpriteBatch { handle, parent, .. }
+        | RenderDiff::CreatePartsRig { handle, parent, .. } => {
+            if parent.is_some() {
+                return None;
+            }
+            RenderDiff::Destroy { handle }
+        }
+        RenderDiff::DefineTexture { texture } => RenderDiff::ReleaseTexture { id: texture.id },
+        RenderDiff::DefineShader { shader } => RenderDiff::ReleaseShader { id: shader.id },
+        RenderDiff::DefineMaterial { material } => RenderDiff::ReleaseMaterial { id: material.id },
+        RenderDiff::DefineSpriteAtlas { atlas } => RenderDiff::ReleaseSpriteAtlas { id: atlas.id },
+        RenderDiff::DefineStaticMesh { asset } => {
+            RenderDiff::ReleaseStaticMesh { asset: asset.asset }
+        }
+        RenderDiff::DefineAnimatedMesh { asset } => {
+            RenderDiff::ReleaseAnimatedMesh { asset: asset.asset }
+        }
+        RenderDiff::DefinePartsRig { asset } => RenderDiff::ReleasePartsRig { asset: asset.id },
+        RenderDiff::Environment(op) => RenderDiff::Environment(match op {
+            EnvironmentOp::SetSkyBackground { .. } | EnvironmentOp::SetBackgroundColor { .. } => {
+                EnvironmentOp::SetSkyBackground { background: None }
+            }
+            EnvironmentOp::SetToneMapping { .. } => EnvironmentOp::SetToneMapping {
+                tone_mapping: ToneMappingDescriptor::NONE,
+            },
+            EnvironmentOp::SetFog { .. } => EnvironmentOp::SetFog { fog: None },
+            EnvironmentOp::SetBloom { .. } => EnvironmentOp::SetBloom { bloom: None },
+            EnvironmentOp::SetAutoExposure { .. } => EnvironmentOp::SetAutoExposure {
+                auto_exposure: None,
+            },
+            EnvironmentOp::SetColorGrading { .. } => EnvironmentOp::SetColorGrading {
+                color_grading: None,
+            },
+            EnvironmentOp::SetAtmosphere { .. } => {
+                EnvironmentOp::SetAtmosphere { atmosphere: None }
+            }
+            EnvironmentOp::SetSunShafts { .. } => EnvironmentOp::SetSunShafts { sun_shafts: None },
+            EnvironmentOp::SetWind { .. } => EnvironmentOp::SetWind { wind: None },
+            // Add what a test that clears its scene sets.
+            other => panic!("no way back from {other:?}"),
+        }),
+        _ => return None,
+    })
 }
 
 /// An animated mesh asset decoded from the resources it names, as the Engine
