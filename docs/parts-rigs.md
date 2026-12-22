@@ -320,6 +320,59 @@ time, so reads describe the pose of the previous call.
   camera is taken as the call leaves it. A `Pixel`-sized rig is refused: its
   size follows each reading's viewport.
 
+## How a rig is posed and drawn
+
+[`animation-parts-rig`](../rust/crates/animation-parts-rig) reads rig-c's
+`skeleton.model.json` (`rigc-compiled/3`) and its `pages`, and never Spine
+JSON, atlas files or a Spine Runtime. It ports rig-c's MIT posing core: bones
+with shear and the five inherit modes, Bézier, linear and stepped timelines,
+skins, region, mesh and linked-mesh attachments with page UVs, deforms,
+sequences, draw order, two-colour tint and events, ik, transform, path,
+physics and slider constraints with their timelines, and clips on layered
+tracks: each track crossfades its own clips and applies over the tracks below
+at its clip's alpha, replacing or additive (rig-c's live tracks). A `Player`
+poses one instance a step into a `Pose`: bone world transforms and the drawn
+slots in draw order with their vertices, colour, blend mode and page.
+
+`Player::drive` holds a bone's local value for the product, such as a `turn`
+bone that transform constraints read or a slider's dial. A path constraint
+places bones along the path attachment its slot shows, deformed or not, in
+every position, spacing and rotate mode; a slider applies an animation at the
+time its dial bone's property (or its own keyed time) gives, to the bones,
+slots and draw order it keys.
+
+Physics constraints (hair, skirts, accessories) keep their springs on the
+player from step to step, integrating each step's time in their own fixed
+steps as rig-c does, so a player given the same steps poses the same;
+`Player::set_physics_environment` sets the wind and gravity directions the
+rig's own `wind` and `gravity` answer (rig-c's default until set: wind toward
++x, gravity down), and `Player::translate_physics` moves the rig under them.
+
+Clipping attachments cut what they cover from their slot through their `end`
+slot, as rig-c's core does: convex polygons (weighted ones follow their
+bones), concave ones in convex pieces, `convex` ones by their hull and
+`inverse` ones outside their hull; a cut piece carries its own UVs and
+triangles in the pose. A slider whose animation keys another constraint's
+timelines, or deforms a path a path constraint walks, is refused by name, as
+rig-c's core refuses it.
+
+The services keep a player per parts rig node and pose it once as each call
+settles, at the time the call reached, and feed the node's world motion since
+the last settle, along its own x and y axes in rig units, to the rig's physics
+(a pixel-sized rig takes none); a changed pose goes to every realizer as a
+retained `SetPartsRigPose`, and an unchanged one is not sent again.
+
+render-wgpu draws a rig node (`CreatePartsRig`, over its `DefinePartsRig`
+drawing: pages and each drawable's UVs and triangles) as its posed pieces, in
+the pose's order, on one plane its camera turns by the sprite billboard modes,
+with a sprite's lighting, alpha, depth and size options, the slot blend modes,
+premultiplied pages, the two-colour tint, and an optional snap to the rig's
+texel grid; or, placed in the viewport, fits a fixed rig-unit frame into a
+rectangle of each reading's viewport (or the rect of the UI element it is
+anchored to, as an anchored camera view follows one), without depth, on whole
+pixels per texel and after the finish, so its pages' colours reach the screen
+unexposed and ungraded. It builds a rig's buffers once per pose, not per view.
+
 ## Cost
 
 Each view is posed every call that moves time, so a figure of four views

@@ -2,7 +2,7 @@
 //! (`UpscaleMethod::Dlss`, `Antialiasing::Dlss`), through `dlss_wgpu`.
 //!
 //! Built only with the `dlss` cargo feature: its build needs NVIDIA's DLSS
-//! SDK (docs/lighting-and-sky.md#dlss). A request DLSS cannot draw is
+//! SDK (docs/renderer-settings.md#dlss). A request DLSS cannot draw is
 //! refused with its reason (`Renderer::dlss_refusal`, the detail in
 //! `GpuReadout::upscale`) and TAAU draws in its place:
 //! - a build without the feature: `SettingRefusal::NotBuilt`;

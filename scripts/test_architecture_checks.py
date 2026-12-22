@@ -106,16 +106,16 @@ class DependencyBoundaryTests(unittest.TestCase):
 
     def test_transitive_service_inversion_reports_the_complete_path(self) -> None:
         metadata = metadata_fixture(
-            ["content-store", "svc-spatial", "svc-volume"],
+            ["asset-catalog", "svc-spatial", "svc-volume"],
             [
                 ("svc-volume", "svc-spatial", None, "spatial"),
-                ("svc-spatial", "content-store", None, "content"),
+                ("svc-spatial", "asset-catalog", None, "content"),
             ],
         )
         violations = dependency_boundary_check.find_violations(metadata)
         self.assertTrue(
             any(
-                "svc-volume -> svc-spatial -> content-store" in violation
+                "svc-volume -> svc-spatial -> asset-catalog" in violation
                 and "service mechanism" in violation
                 for violation in violations
             )
@@ -123,10 +123,10 @@ class DependencyBoundaryTests(unittest.TestCase):
 
     def test_host_adapter_may_execute_an_authoritative_owner_model(self) -> None:
         metadata = metadata_fixture(
-            ["content-store", "content-store-host", "voxel-asset"],
+            ["asset-catalog", "asset-host", "voxel-asset"],
             [
-                ("content-store-host", "content-store", None, "content_store"),
-                ("content-store", "voxel-asset", None, "voxels"),
+                ("asset-host", "asset-catalog", None, "assets"),
+                ("asset-catalog", "voxel-asset", None, "voxels"),
             ],
         )
         self.assertEqual(dependency_boundary_check.find_violations(metadata), [])
@@ -134,7 +134,7 @@ class DependencyBoundaryTests(unittest.TestCase):
     def test_render_authority_paths_are_rejected(self) -> None:
         metadata = metadata_fixture(
             [
-                "content-store",
+                "asset-catalog",
                 "voxel-asset",
                 "render-wgpu",
                 "render-model",

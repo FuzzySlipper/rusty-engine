@@ -2038,7 +2038,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
 ]
 
 [[package]]
@@ -2068,7 +2067,6 @@ dependencies = [
  "runtime-ui",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "signal-hook",
  "tempfile",
  "windows-sys 0.61.2",
@@ -8074,7 +8072,6 @@ dependencies = [
  "runtime-ui",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "ts-rs",
  "windows-sys 0.61.2",
 ]
@@ -8634,7 +8631,6 @@ dependencies = [
  "render-shaders",
  "render-video",
  "rustls",
- "serde",
  "serde_json",
  "servo",
  "surfman",

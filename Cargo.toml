@@ -65,7 +65,6 @@ csharp-engine-abi = { path = "rust/crates/csharp-engine-abi" }
 csharp-engine-services = { path = "rust/crates/csharp-engine-services" }
 csharp-product-core = { path = "rust/crates/csharp-product-core" }
 product-container = { path = "rust/crates/product-container" }
-cap-primitives = "3"
 runtime-lifecycle = { path = "rust/crates/runtime-lifecycle" }
 runtime-input = { path = "rust/crates/runtime-input" }
 runtime-ui = { path = "rust/crates/runtime-ui" }
@@ -104,7 +103,6 @@ svc-http = { path = "rust/crates/svc-http" }
 svc-host = { path = "rust/crates/svc-host" }
 svc-session = { path = "rust/crates/svc-session" }
 parahuman-core = { git = "https://github.com/FuzzySlipper/rusty-parahuman", rev = "42bbf5565d1a5f880ce33f431e7a6611e8da217e", default-features = false }
-ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde_path_to_error = "0.1"
@@ -114,17 +112,12 @@ sha2 = "0.10"
 # Cache-store persistence blobs carry a CRC-32 of their payload (#10911).
 crc32fast = "1.5"
 base64 = "0.22"
-stats_alloc = "0.1.10"
 gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extras", "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_materials_specular", "KHR_materials_volume", "KHR_materials_ior", "KHR_texture_transform", "allow_empty_texture"] }
-cap-std = "3"
 tempfile = "3"
-fs2 = "0.4"
 bytemuck = "1"
 # Private to render-wgpu (scripts/dependency_boundary_check.py, #8846).
 glam = "0.33"
 png = "0.18"
-# Parahuman `.aspack` packs are zlib streams (#11510).
-flate2 = "1"
 pollster = "1"
 
 [workspace.lints.rust]

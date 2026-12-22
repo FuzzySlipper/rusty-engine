@@ -96,7 +96,7 @@ a positive frame rate. Cubes need no sprite and ignore the flipbook rate.
 
 For rain or snow around the camera use `CameraView.SetPrecipitation` instead:
 a volume of up to 200,000 drops that follows the view, with no simulation
-(see `docs/lighting-and-sky.md`).
+(see `docs/weather.md`).
 
 A finite descriptor outside these is drawn as given with one named warning;
 one with a value that is not finite, or whose sprite is not open, raises

@@ -154,7 +154,7 @@ carry the character.
 `Present(field, material, layer, drawnDepth)` draws the field's wet cells as
 one mesh with the product's material, redrawn from each new snapshot. Give it
 a blended material with water settings
-([water](lighting-and-sky.md#water)) for depth tint and shore foam. The
+([water](materials-and-shaders.md#water)) for depth tint and shore foam. The
 surface covers the cells deeper than `drawnDepth` (0.01 by default), each
 corner at the mean surface of the wet cells around it, and is trimmed to the
 bed: each corner's bed is the mean of the cells around it, as ground

@@ -1,0 +1,495 @@
+# Lighting
+
+Use retained `Graphics` lights for cave and torch illumination. They support
+point/spot attenuation and directional light. `ShadowIntent.Requested` draws
+shadow maps only when the renderer enables shadows (`render-wgpu`
+`RendererOptions::shadows`). A C# product enables them for both streamed and
+window presentation with `RustyEngineProductSceneShadows` set to `enabled` in
+its project. The default is `disabled`; requesting a light's shadows alone does
+not enable the renderer. The CPU sample below uses each light's intent independently. Set
+`RustyEngineProductDefaultWorldLights` to `disabled` for a dark unlit world;
+otherwise the default neutral rig lights it. Emissive material
+color makes a surface visible but does not emit light onto other surfaces. Pair
+a torch's emissive appearance with a retained point light when it should light
+its surroundings. Updating or disabling that light changes the same retained light.
+Sprites emit the same way, so a lantern's iron can take the night while its
+flame shines: [`SpriteMaterialDescriptor`](csharp-lifecycle.md#sprite-emission)
+takes `EmissionColor`, `EmissionIntensity` and an `EmissionMap`. The emission
+adds after the sprite's lighting in every lighting mode, before bloom and the
+tone operator, so above 1 it blooms as a material's does.
+
+Every colour here is linear; decode an sRGB colour with `Color.FromSrgb`
+([colours](csharp-lifecycle.md#colours)).
+
+## Shadows
+
+Each shadowed light renders the scene into layers of a shadow atlas: four
+cascades for a directional light, one layer for a spot light, six for a point
+light. Every shown part of the scene layer casts, so a new object needs no
+shadow setup, unless its appearance fact says `ShadowCasting.None`: a water
+plane, glass or a fog card then throws no shadow, and small clutter costs no
+caster draws; it still receives shadows. A layer draws only the casters inside
+its view and, for a point or spot light with a `Range`, the ones that range
+reaches. Give lamps a range: a lamp without one casts from everything within
+500 m of it.
+
+A directional light's shadow follows the camera, wherever its node is. Its
+cascades split the view from the camera's near plane out to the light's
+`Range` (set `HasRange`; 100 m by default, never past the camera's far
+plane), each nearer cascade covering less ground in more detail. Receivers
+blend from one cascade into the next, and the shadow fades out at the range.
+A longer range spreads the same maps over more ground, so near shadows get
+coarser. Each world view, a capture included, fits the cascades to its own
+camera, so a composition that draws several world views a frame renders them
+once for each. The brightest casting sun also casts in
+[the backdrop](skies.md#the-backdrop), through four cascades of its own.
+
+A blended material's parts cast no shadow (a lake does not shadow its bed,
+glass throws no block of dark) unless the material sets
+`TranslucentShadow`, when they cast as opaque parts do. A layer re-renders
+only when its view changes (the light moves, turns or changes range; a
+cascade when the camera moves) or a part in it is added, removed, moved or
+posed. A lamp that flickers by changing colour or intensity
+re-renders nothing, and a moving object re-renders only the layers that see
+it.
+
+### Quality and budget
+
+A light's descriptor tunes its own shadow:
+
+- `ShadowResolution`: texels on a side of each of its layers, 256, 512, 1024
+  or 2048 (other values round up; 0 takes the default: 512 for point and spot
+  lights and an ambient light's sky, 1024 for each cascade). Layers share
+  2048² atlas pages by size, so a 2048 layer takes a page, a 512 one a
+  sixteenth. A lamp a metre from a wall needs fewer texels than a sun.
+- `ShadowSoft`: a wider filter, 5×5 samples rather than 3×3, for softer edges
+  at more sampling cost.
+- `ShadowPriority`: which lights a shadow budget keeps (below).
+
+Casters draw with a slope-scaled depth bias, and receivers look a layer up
+from a point moved one and a half of its texels along their normal, so lit
+surfaces do not shadow themselves at any resolution or distance.
+
+`RustyEngineProductShadowBudget` caps the shadow layers rendered at once
+(0, the default, for no limit). With a budget, the Engine chooses which
+requesting lights cast each frame: higher `ShadowPriority` first, then nearer
+the camera (a directional or ambient light counts as nearest), each while its
+layers fit; a light already casting counts a metre nearer so the choice does
+not flicker. The others light without a shadow. A product keeps its intents and
+priorities and needs no nearest-N policy of its own. `engine.renderer.status`
+reports the layers, pages, budget, casting lights, the renderer handles of
+lights the budget left out, the layers and casters re-rendered last frame, and
+the atlas's GPU bytes (`atlasBytes`, every allocated depth page). Its
+`gpu.passes` time a frame's shadow-layer rendering as `shadows`, in the frames
+that render layers; with no layers it reads no frames.
+
+A point or spot light's layer re-renders only when a caster in it moves. A
+caster that moves while the layer draws it (a posed character, a door, a
+carried prop) becomes dynamic for that layer, and in every layer, cascades
+included, so is a caster whose stage moves it with time (wind, a product
+caster stage). The layer keeps its static casters' depth in a static cache
+and, while only dynamic casters, swaying sprites or the selected scatter
+copies change, restores that depth and redraws just them: one walking
+resident among thirty props draws one caster per face, not thirty-one, and
+a swaying tree among a town's houses redraws the tree, with the same
+shadows. A static caster that moves, joins or leaves renders the static
+depth once more. The cache is a depth array the size of the atlas, built
+the first time a layer has a dynamic caster (`staticCacheBytes`). A cascade
+draws whole in a frame its view changed: the camera moved or the light
+turned. Each turn of a sun culls and redraws its cascades' static casters,
+so a product that turns its sun by small steps many times a second pays
+that every few frames; the sun's direction needs to change only as fast as
+the shadow visibly moves.
+
+### Ray-traced sun shadows
+
+`RayTracedShadows` (`RustyEngineProductRayTracedShadows`) traces the
+brightest casting sun's shadows in the world as rays, one a pixel toward
+the sun from the view's opaque depth, in place of its four cascades; a
+blended part traces its own. `gpu.passes` times the depth and the rays as
+`ray-mask`. They reach as far as the cascades
+would (its `Range`), and are as sharp at 80 m as at 1 m: no texel steps, no
+cascade seams, no gap where an object meets its shadow. Under a temporal stage
+(`Temporal` or `Dlss` antialiasing) each pixel's ray leans to a point of the
+sun's disc, by blue noise that turns each frame (the atmosphere's `SunRadiusDegrees`, the
+real sun's 0.27° at least), and the stage gathers a penumbra that widens
+with the distance from the caster; with MSAA the shadows are hard. The
+other lights and the [backdrop](skies.md#the-backdrop) keep their shadow maps.
+
+The rays meet what the cascades would draw, from the renderer's
+[ray scene](performance.md#renderer-statistics): the scene layer's shown
+parts that cast, swaying with the wind, and the scatter copies within the
+sun's reach. A masked material casts where its base texture's alpha, times
+its part's and vertices' colour alpha, reaches the cutoff, read at the
+mesh's uv through the sampler its material binds, a voxel surface's tiling
+included (a triplanar material's projection is not followed). Per-vertex flutter, morph targets and a product shader's
+`displace` stage are not seen: rays meet rest geometry. A product shader's
+`cast_shadow` does not run; its parts cast whole.
+
+It draws on a GPU with ray queries on Vulkan. A device asks for them only
+when the setting is selected as it starts (the manifest or a saved player
+choice); selected later, it is refused with `NoRayQueries` until the next
+start, and the catalogue marks it `restart`. A software adapter refuses it
+(`SoftwareAdapter`). Refused, the sun's cascades draw.
+
+## Dark caves: an ambient light's sky
+
+An ambient light reaches every surface alike, so on its own a cave is as
+bright as the open ground beside it. Give the sky's ambient light
+`ShadowIntent.Requested` (with renderer shadows enabled) and it reaches a
+surface only where the sky above it is open: ground under rock, an overhang
+or a roof loses it, fading over about a metre at a cave mouth, while open
+ground and the walls facing out of it keep it. Keep a second, unshadowed
+ambient light for the fill a dark interior should still have, and torches for
+the rest.
+
+- The sky is looked at straight down over a square centred on the light's
+  position and snapped to its texels, so move the light with the player (or
+  camera) in a large world. The square is 64 m a side by default; the
+  light's `Range` (set `HasRange`) is half its side, so a landscape's view
+  distance or one room gets its own extent. A wider square spreads the same
+  texels over more ground (raise `ShadowResolution` with it). Outside the
+  square nothing is occluded.
+- It is one more shadow layer: every shown part inside the square casts into
+  it, and it re-renders only when the square moves or a part in it changes. Each lit fragment takes 25
+  more comparison samples. Meshing is unchanged.
+- It is presentation only. `Voxel.SampleDirectLighting` (below) still treats
+  ambient light as unoccluded.
+
+## A hemisphere light
+
+`LightKind.Hemisphere` lights a surface from the sky above and the ground
+below, blended by how far it faces up: its `Color` is the sky's, its
+`GroundColor` the ground's, both scaled by `Intensity`
+(`LightDescriptor.Hemisphere(sky, ground, intensity)`). The Engine's neutral
+rig lights the world with one, so a product that disables the default world
+lights (`RustyEngineProductDefaultWorldLights`) to own its lighting makes its
+own rather than falling back to a flat ambient. It casts no shadow, metals
+reflect it as they reflect ambient light, and `Voxel.SampleDirectLighting`
+blends it by the sample's normal.
+
+## Indirect light: the probe volume
+
+An ambient light's sky ([above](#dark-caves-an-ambient-lights-sky)) darkens
+a cave under one light; the probe volume lights an interior from what is
+actually there. `CameraView.SetIndirectLight(new IndirectLightRequest(center,
+extent, spacing, bounces, ambient))` asks for one volume over the box
+`center ± extent`. The Engine places probes `spacing` apart (0.5 to 8 m, at
+most 262,144 probes) on a world lattice, traces 64 rays from each through
+the world's shown opaque triangles, and keeps what arrives as low-order
+spherical harmonics (four RGB coefficients a probe). A ray that leaves the scene sees the sky:
+the hemisphere light, the sky's light when it is on, and the ambient light
+when `ambient` is `IndirectAmbient.Sky`. A ray that hits a surface sees its
+emission (times its emission map's mean) and its colour (times its texture's
+mean, or its atlas region's) lit by the directional, point and spot lights that reach it through shadow
+rays; `bounces` passes (1 to 4) carry that light on, each pass one bounce
+further. A probe inside rock is filled from its neighbours: one on a wall's
+surface from the side its rays found open, one inside the wall from the side
+its nearest way out faces.
+
+Where the volume covers a surface the standard shader samples it trilinearly
+(offset along the normal) in place of the ambient and hemisphere rows and
+the sky's light, fading back to them over one cell past the box; metals
+reflect it. With `IndirectAmbient.Sky` an enclosed room gets only what its
+torches bounce and what comes in through its openings, so a cave is dark by
+itself and a doorway spills daylight a few metres in. With
+`IndirectAmbient.Floor` the ambient light stays everywhere and the probes
+add the hemisphere, bounce and emission over it, for a product whose ambient
+is a deliberate fill. An extent of zero turns the volume off; the next frame
+draws exactly as before.
+
+- The volume is kept in 16 m bricks. The bake runs on a worker thread, never
+  the render thread, which only names the parts there are, those that changed
+  since the last bake anew: the worker poses the skinned meshes, builds a tree
+  over the triangles of each mesh it has none of yet and a small one over the
+  parts, then bakes a few bricks at a time, and each brick uploads alone while
+  the old probes keep drawing. A mesh's tree stays as long as a part draws the
+  mesh, so what moves, or a volume that does, costs its bricks and no tree but
+  a pose's. In a browser the skinned meshes are posed on the thread that draws
+  and that worker is [a module of its own](../web/README.md#the-renderer-module),
+  on one core. A retained change rebakes only what it reaches: a part's move,
+  mesh, visibility or material rebakes its cells and the ones around them, and
+  so does a material or texture definition for the parts drawing it (one
+  nothing draws yet, such as a streamed chunk's new terrain palette variant,
+  rebakes nothing); a point or spot light the cells within its range plus one;
+  the sun, the sky, an ambient or hemisphere light, or a texture the sky shows
+  every brick. A sky whose light is off rebakes nothing, and neither does what
+  changes more than a brick beyond the volume: the next bake sees it as it is
+  by then. A part that glows reaches farther, to the cells its glow still
+  lights by an irradiance of 0.01 or more (its emission's luminance times the
+  area of its bounds' faces, over the square of the distance): a panel 3 by
+  4 m at a luminance of 4 about 70 m, a core of 0.4 m at 2 no farther than
+  any part. Beyond that, a probe one of whose rays happens to meet it keeps
+  that ray's light until its brick rebakes.
+- A flicker rebakes nothing. A point or spot light that only
+  changes colour or brightness rebakes once a channel is more than 25 % of
+  the brighter level from the one its bricks were baked at, so a flame
+  flickering by up to about 14 % either way leaves the volume alone, while a
+  lamp switched on or off, a lasting dim, a slow fade as it adds up, a move
+  or a new range does rebake. Until then its bounced light stays at the
+  baked level and its direct light follows it. A part rebakes once it is a
+  centimetre (or a hundredth of a turn) from where its bricks last saw it,
+  or its mean colour, emission or mesh changes: a texture stepping through a
+  flipbook, a body at rest and the viewmodel rebake nothing.
+- A day that passes rebakes as it adds up. The sun, the sky and an ambient or
+  hemisphere light rebake every brick once their light on a surface may differ
+  by more than 5 % from what the volume was baked from: the sun after it has
+  turned 2.9 degrees or its colour or brightness has changed that much, the
+  sky once its mean colour or the blend of its two panoramas has. One that
+  jumps rebakes at once, and one that stopped within the 5 % is baked as it
+  stands ten seconds later. Until then the bounced light stays as baked while
+  the direct light follows.
+- Bakes start once the scene has been still for a quarter second, so a world
+  built over many frames bakes once; while something inside keeps moving every
+  frame they start every two seconds instead. Moving the request's centre
+  scrolls the volume: probes still covered keep their values, only the newly
+  covered bricks (and a brick the old box only partly covered) bake, and until
+  they do they draw the nearest old probe's value. `engine.renderer` reports
+  `gpu.indirectLight`: probes, probes filled from neighbours, triangles of the
+  parts it traced, bricks and bricks pending, the last brick's and the slowest
+  brick's milliseconds, the last batch's milliseconds and brick count, the
+  bakes so far, the last frame's upload bytes, and the volume's GPU bytes. A
+  brick's bake grows with its probes (halving the spacing gives a brick eight
+  times the probes), its rays' bounces and, more slowly, what its rays pass,
+  and a brick's probes bake in parallel. The first bake of a whole volume
+  costs its bricks together plus the trees of the world's meshes. Starting a
+  bake while the sky's light is on reads its irradiance back from the device
+  (144 bytes, a short wait on the render thread). When the sky changes just as
+  a bake starts, that bake still sees the last sky, and the volume bakes again
+  once the new one's light is built.
+- The light inside geometry is filled from the probes outside within three
+  steps, the same in whatever order the bricks bake. A passage narrower than
+  the spacing may hold no probe: the volume then lights its first three
+  spacings or so as the room it leaves, and the rest not at all, so give such
+  passages a smaller spacing. The bounced light does
+  depend on it: from the second bounce on a brick reads its neighbours as they
+  were when the batch began, so a volume that moved somewhere and one first
+  baked there differ a little, by at most 9 of 255 in pictures of two dungeons
+  from where a player stands, and less each time their bricks bake again.
+- Walls thinner than the spacing keep the light beyond them out. Each
+  probe's bake also casts a ray along each axis to see whether a wall lies
+  within the next spacing, and the shader moves its trilinear sample to its
+  own side of a wall across its cell, by as much of the cell's face as the
+  probes that met the wall cover there. A sample reads only probes on its
+  side of a closed wall, still reads through an opening such as a door, and
+  changes smoothly from cell to cell: a closed room with 1 m walls under
+  2 m probes stays dark in daylight, and away from walls the volume reads as
+  plain trilinear sampling does. On a software
+  adapter the one-read encoding (below) keeps no walls, so there a wall
+  thinner than the spacing still lets about a fifth of the light beyond it
+  through: keep the spacing at or under such walls' thickness if that
+  matters on software rendering.
+- It is one volume. A product moves it with the player in a large world by
+  re-requesting it at a new centre; keep the spacing, extent, bounces and
+  ambient the same so the move scrolls instead of starting over.
+- Per lit fragment the shader adds three trilinear reads of one small 3D
+  texture (RGBA16F, 32 bytes a probe with its cell's walls), six for metals
+  and under the sky's light, plus one unfiltered read of the cell's walls,
+  all part of the `world` pass. The walls cost each probe three short rays
+  in the bake. On a software adapter filtered reads are expensive, so there
+  the Engine uploads a one-texel encoding instead, the ambient coefficient
+  in colour and the vertical coefficient's luminance (sky above, torch-lit
+  floor below; no horizontal direction), and the shader reads it once.
+  `rusty-scene-render
+  --indirect-light cx,cy,cz,ex,ey,ez,spacing,bounces[,floor]` bakes a volume
+  before its frames and reports it under `gpu.indirectLight`.
+
+## Indirect light: ray-traced global illumination
+
+`GlobalIllumination` (`RustyEngineProductGlobalIllumination`, `off` or
+`rayTraced`) traces the world's indirect light in place of the probe volume,
+the ambient and hemisphere rows and the sky's light. The opaque world draws
+direct light alone. Half the pixels then trace one path each from their depth
+and guides, in a checkerboard that turns each frame, the others taking their
+neighbours' light, and a smooth surface's pixels all trace. A surface's diffuse
+and specular light are scaled by their albedos and added to the HDR picture,
+and DLSS Ray Reconstruction denoises it in place of super resolution. Blended
+parts and the viewmodel keep the probes and the
+sky's light. It is a port of Bevy's Solari without its ReSTIR.
+
+- **Lights:** a path samples the light rows and the emissive parts through 128
+  presampled tiles. A ray that leaves the scene meets the sky's prefiltered
+  cube, and the ambient and hemisphere rows as radiance. A leaf does not stop
+  the rows: a ray that hits a masked part still meets them if nothing solid
+  stands beyond it, so they fill under a canopy and stay out of a cave, plants
+  and all. A cloud layer does not shade the sun for a path.
+- **World cache:** a hash grid of irradiance over the surfaces paths reach, so
+  a path ends at its first wide bounce. `rayGi` in the statistics reports its
+  live cells and the light sources; `gi-light-tiles`, `gi-world-cache` and
+  `gi-paths` are its passes.
+- **What rays meet:** the opaque parts that cast shadows, the
+  [ray scene](performance.md#renderer-statistics)'s rest geometry and scatter
+  copies within the sun's reach. Grass that casts no shadow stops no path. A
+  hit reads its base texture at the mesh's uv, or its material's mean past 256
+  textures; a product shader's material reads as its mean. Every ray tests
+  masks.
+- **Mirrors:** Ray Reconstruction reads what a path found, not the world's
+  guides: a smooth surface's reflection has motion of its own, and a mirror
+  (the smoothest surface the world pass draws) gives way in depth, motion and
+  guides to the surface its chain of mirrors ends on, so a reflection stays
+  sharp as it moves. A reflected scatter copy counts as standing still.
+- **Look:** light is what the scene lets through. A hemisphere light and the
+  sky's light reach every surface in the forward pass; here a surface takes
+  them only where its rays get out, so a product tuned without rays looks
+  darker wherever the sky is hidden, most of all under a closed canopy.
+  Exposure and lights tuned for the forward pass need tuning again: an auto
+  exposure held at 1 cannot brighten there, and its `TargetLuminance` lets
+  it adapt without moving sunlit views.
+
+It draws on a GPU with ray queries on Vulkan, under `Dlss` antialiasing with
+Ray Reconstruction running and one primary view over the whole output. A
+device asks for ray queries when it starts with the setting selected;
+selected later, it refuses `NoRayQueries` until a restart. It refuses
+`NeedsDlss` under any other antialiasing, Ray Reconstruction's `NotBuilt`,
+`UnsupportedAdapter` or `InitializationFailed`, and `SoftwareAdapter`.
+Refused, the probes and the sky's light draw.
+
+## Ray-traced lighting: cost and limits
+
+Measured on an RTX 3080 at full clocks and 2560×1440, on CraftSurvive's forest,
+pond, cave and lamp views:
+
+| What | Cost |
+| --- | --- |
+| Asking for ray queries at start | About 52 ms of device creation and 37 MiB |
+| The ray scene | 34–39 ms for its first build, then 0.5–0.8 ms a frame |
+| [Ray-traced shadows](#ray-traced-sun-shadows) | Moving frames 0.5–3.3 ms shorter than the cascades', still frames 3.5–7 ms longer, 1–4 ms more CPU to draw |
+| [Ray-traced occlusion](#contact-darkening-ray-traced-ambient-occlusion) | 0.7–2.2 ms, against 0.1 ms screen-space and 0.2–0.3 ms distance field |
+| Ray Reconstruction | 4 ms at 1080p quality, 6.8 ms at 1440p quality, 7.7 ms at 1080p DLAA, 13.5 ms at 1440p DLAA |
+| [Global illumination](#indirect-light-ray-traced-global-illumination) | 9–15 ms over a TAAU frame at DLSS quality, most among foliage: Ray Reconstruction 6.8 ms, paths 2.4–7.5 ms, world cache 0.6–0.9 ms |
+
+- **Rest geometry:** rays meet parts as they stand, swaying with the wind.
+  Per-vertex flutter, morph targets and a product shader's `displace` stage are
+  not seen.
+- **Reach:** scatter copies stand in the ray scene only within the sun's shadow
+  reach of the eye. Past it they neither shadow nor stop a ray.
+- **NVIDIA only for global illumination:** the Engine has no denoiser of its
+  own and no vendor-neutral one, so global illumination needs Ray
+  Reconstruction. Ray-traced shadows and occlusion draw on any hardware Vulkan
+  GPU with ray queries.
+- **Experimental ray queries:** wgpu's ray queries need an unsafe device
+  opt-in, it has no ray-tracing pipelines, and it cannot refit, so a skinned
+  mesh builds new geometry for each pose.
+- **Unsafe code:** the ray scene builds its TLAS through wgpu-hal. That code
+  is confined to `render-wgpu/src/ray_scene.rs`, and `tests/unsafe_code.rs`
+  fails on unsafe code anywhere else in the crate.
+- **Steam Deck:** its cost is unknown; nothing here has been measured on one.
+
+## Contact darkening: ray-traced ambient occlusion
+
+`AmbientOcclusionMode.RayTraced` (`rayTraced` in the manifest and the video
+options) replaces the occlusion pass below with two short rays a
+half-resolution texel against the renderer's
+[ray scene](#ray-traced-sun-shadows): each takes away as much ambient light
+as it falls short of the radius. Everything shown that is opaque occludes,
+on screen or off, a masked material through its clear texels, and the
+strength, radius, blur and what the world pass does with the result are the
+screen-space path's. Dense vegetation and deep relief darken far more than
+under the screen-space pass, which sees only what the view shows: lower the
+strength or the radius to suit. Noise changes each frame under a temporal
+stage and holds still otherwise. It needs a device made with ray queries, as
+[ray-traced shadows](#ray-traced-sun-shadows) do; refused (`NoRayQueries`,
+`SoftwareAdapter`), the screen-space pass draws, and the readout says why.
+
+## Contact darkening: screen-space ambient occlusion
+
+The sky's shadow darkens at the scale of a cave; screen-space ambient
+occlusion darkens within about 0.75 m where surfaces meet: corners, the foot
+of a wall, a crate on the floor. It scales only the ambient and hemisphere
+light of opaque, lit parts (`Surface.occlusion`, so product shaders calling
+`standard_shade` get it), so it shows where ambient light carries the scene
+and barely in one lit mostly by torches. It is off by default; a product
+turns it on with `RustyEngineProductAmbientOcclusion` (see
+[the product project](csharp-product-project.md#screen-space-ambient-occlusion)),
+and `engine.renderer` reports its passes' GPU time.
+
+`RustyEngineProductAmbientOcclusionRadius` (0.75 m by default) is how far
+it looks; the pass costs the same at any radius. A wider radius reaches past
+contact into the creases a world is built from, darkening more of the
+picture without halos. The default suits props and rooms; a world built on 1 m voxels or
+pieces reads its corners better at 1 to 1.25 m.
+
+A voxel session can instead, or as well, bake occlusion into its surfaces
+at mesh time from the voxels around each vertex
+([vertex occlusion](smooth-voxel-surfaces.md#vertex-occlusion)): no pass,
+no view dependence, and it reaches into every corner the lattice knows,
+at the scale of a voxel rather than of the screen.
+
+What each path is for:
+
+| Path | For | Not for |
+| --- | --- | --- |
+| Screen-space (`enabled`) | contact under anything drawn: props, foliage, characters, building pieces, terrain creases in view | occluders off screen; it darkens nothing a frame cannot see |
+| Distance field (`distanceField`) | voxel worlds that want occlusion from geometry out of view, out to half a chunk | props and foliage, which have no field |
+| Ray traced (`rayTraced`) | anything shown occluding, on screen or off, on a GPU made for it | software adapters and devices without ray queries, which take screen space |
+| Vertex occlusion (per voxel session) | voxel corners, crevices and cave walls at no per-frame cost, steady as the camera turns | anything that is not a voxel surface; coarse distant chunks |
+
+They combine: vertex occlusion bakes the lattice's corners and a pass adds
+the contact around what stands on them. For a voxel world the Engine
+recommends screen-space occlusion at about a voxel's radius, with vertex
+occlusion on the sessions whose corners carry the look (cubic interiors,
+dungeons, built structures).
+
+Its `distanceField` mode replaces the screen-space pass with a cone trace
+through the voxel chunks' signed distance fields, which the chunk mesher
+builds from the chunk and its neighbours and the renderer keeps in one 3D
+atlas; occlusion then comes from the world around a surface, out to half a
+chunk, rather than from what the view shows. The depth pre-pass and the blur
+stay the same, so the two modes swap on one product setting. The fields are
+built, published and held in the atlas only while that mode draws: a scene
+whose product does not select it pays nothing for them.
+
+## Read light at a voxel location
+
+`Voxel.SampleDirectLighting(VoxelLightSampleRequest)` evaluates the same typed
+`LightDescriptor` values used by `Graphics.CreateLight` / `UpdateLight`. Keep
+those descriptors in product state and pass the selected world lights to both
+operations. Do not create a product renderer, flood-fill solver, or second light
+registry. The query returns linear RGB incident irradiance, luminance, counts
+of contributing/occluded sources, and scene/voxel-collision/static-collision/rebase revision facts.
+
+The sample point is `(Address + Offset) * voxelSize - worldOrigin`, with offset
+in voxel units. `(0.5,0.5,0.5)` samples a cell center. A zero `Normal` samples
+incident light without an orientation cosine; a nonzero normal is normalized
+and selects surface irradiance. Sample just outside a solid face to avoid
+self-occlusion. Light positions/directions must already be in local world space;
+parent-relative descriptors must be transformed by the product's ordinary
+scene composition before sampling. `DirectionalDistance` is a finite positive
+shadow-query horizon chosen for the loaded world.
+
+Point/spot light uses inverse-power decay and a smooth range cutoff, matching
+the renderer's direct-light attenuation. Spot cones include penumbra; directional
+lights use their opposite travel direction. Ambient light is unoccluded here,
+even when it requests shadows ([its sky](#dark-caves-an-ambient-lights-sky)
+is presentation only), so it cannot make sealed caves dark. Disabled/zero-intensity and out-of-range lights
+contribute nothing.
+`ShadowIntent.Requested` enables a ray against the current
+voxel and retained static-mesh **collision** projection. This is an explicit
+CPU lighting proxy, not GPU shadow-map or final-pixel readback: non-collidable
+visual occluders, active entities, translucent shadow transmission, indirect
+bounce, tone mapping and material response are not included. Keep the relevant
+opaque cave geometry collision-resident. Unloaded geometry cannot occlude.
+
+This direct-light sample gives dark enclosed rooms, local gradients, and
+product-readable light at addresses. It does not store or propagate a
+Minecraft-style sky/block-light lattice, or supply indirect light around corners.
+The visual path is the renderer's ordinary lights and shadows.
+
+### Persistence and cost
+
+Persist the source light descriptors alongside the product's own voxel data in
+its save envelope. On load, replace the chunks through `Voxel.ApplyResidency`,
+restore the same descriptors through `Graphics`, then resample. Handles and derived light samples
+are not persistence authority. `fixtures/csharp-lighting-sky` demonstrates a
+source-generated JSON envelope that round-trips both values without a second
+Engine voxel store.
+
+Each sample visits the supplied lights once, with at most one accelerated
+world-collision ray per contributing shadowed nonambient source. The bridge
+copies the descriptor span for the call; work and temporary memory are O(L),
+plus spatial query cost. Sampling Q addresses costs Q times that work. There is
+no whole-world allocation/remesh on light placement, and no stored-light memory
+per voxel. Products choose sampling frequency and spatial budget; cache only
+while light descriptors and relevant scene/collision/origin facts are unchanged.
+Rendering shadows has separate GPU cost (point shadows require six views); the
+CPU readout is not a frame-rate or exact visual-brightness guarantee.

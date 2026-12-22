@@ -58,7 +58,7 @@ focus where it was, asking for and placing nothing new as its camera moves;
 ## In the backdrop
 
 A field made with `Layer = RenderLayer.Backdrop` grows in the
-[backdrop](lighting-and-sky.md#the-backdrop), standing as a
+[backdrop](skies.md#the-backdrop), standing as a
 [backdrop heightfield](heightfield-terrain.md#drawing) does: its point
 (0, 0, 0) at `Origin` in the backdrop, one of its units spanning `Scale`
 backdrop units. Everything the field takes or reports is in its own units:

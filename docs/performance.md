@@ -72,7 +72,7 @@ were presented. Against `inputsReceivedAtUnixMs`, those times give input to
 the frame showing the page's response.
 `settings` gives the renderer settings in effect: what the product or its
 manifest requested, what draws, and why each refused setting differs
-([renderer settings](lighting-and-sky.md#renderer-settings)). Of its two
+([renderer settings](renderer-settings.md#renderer-settings)). Of its two
 pipeline switches, clustered lighting (on by default) costs the same as the
 light loop with up to a few ranged lights in view and pays more the more
 there are: from 8 on an RTX 3080 it shades in a third or less of the
@@ -104,38 +104,38 @@ compute limits are beside the passes. The passes are:
 - the compute passes: `gpu-cull`, `occluder-select`, `occlusion` (the
   pyramid), `scatter-select`, `backdrop-scatter-select`,
   `light-clusters`, `volumetric-fog`, `fog-regions`
-  ([fog regions](lighting-and-sky.md#fog-regions-and-stirrers)), the ambient occlusion passes
+  ([fog regions](weather.md#fog-regions-and-stirrers)), the ambient occlusion passes
   (`ao-prepass`, `ao-occlusion`, `ao-blur`) and a frame's share of building
-  [the sky's light](lighting-and-sky.md#the-skys-light) (`sky-light`), and
+  [the sky's light](skies.md#the-skys-light) (`sky-light`), and
   `skinning`, which poses every skinned mesh with a new pose from its joint
   palette;
 - the occluder depth pass, `occlusion-depth`
   ([occlusion culling](#occlusion-culling));
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
-  for [the backdrop](lighting-and-sky.md#the-backdrop)'s cascades);
+  for [the backdrop](skies.md#the-backdrop)'s cascades);
 - the first world view's `world` pass, and inside it (`within: "world"`)
-  the [water](lighting-and-sky.md#water)'s copy of the opaque scene
+  the [water](materials-and-shaders.md#water)'s copy of the opaque scene
   (`water-copy`), the [splats](splat-characters.md)' passes (`splats`,
   `splats-occlusion`) and ray-traced GI's (`gi-light-tiles`,
   `gi-world-cache`, `gi-paths`). Then its `clouds`, `backdrop`, `particles`
   (soft sprites and billboards) and `precipitation` passes;
 - its `bloom-exposure` passes (with sun shafts) together and its `finish`
   pass
-  ([exposure, tone mapping and fog](lighting-and-sky.md#exposure-tone-mapping-and-fog));
-- a product [image effect](lighting-and-sky.md#image-effects)
+  ([exposure, tone mapping and fog](renderer-settings.md#exposure-tone-mapping-and-fog));
+- a product [image effect](renderer-settings.md#image-effects)
   (`image-effect`), or the `upscale` stage, which brings a frame drawn at a
   render scale below 1, or with
-  [temporal anti-aliasing](lighting-and-sky.md#temporal-upscaling-taau) or
-  [DLSS](lighting-and-sky.md#dlss), to the output's size.
+  [temporal anti-aliasing](renderer-settings.md#temporal-upscaling-taau) or
+  [DLSS](renderer-settings.md#dlss), to the output's size.
 
 `gpu.upscale` names that stage and the last frame's render and output
-resolutions, and why DLSS is refused while asked for. `gpu.decals` is the [projected decals](lighting-and-sky.md#projected-decals)
+resolutions, and why DLSS is refused while asked for. `gpu.decals` is the [projected decals](materials-and-shaders.md#projected-decals)
 (their count, grid entries, busiest cell, bytes, last rebuild and how many
 emit),
-`gpu.wetness` the [wetness](lighting-and-sky.md#wet-surfaces) and
-`gpu.snow` the [snow cover](lighting-and-sky.md#snow-cover) in force, whose
+`gpu.wetness` the [wetness](weather.md#wet-surfaces) and
+`gpu.snow` the [snow cover](weather.md#snow-cover) in force, whose
 shading is part of the `world` pass. `gpu.indirectLight`
-is [the probe volume](lighting-and-sky.md#indirect-light-the-probe-volume):
+is [the probe volume](lighting.md#indirect-light-the-probe-volume):
 its probes, bricks and bricks pending, triangles, the last brick's and
 batch's bake times, the last frame's upload bytes and the texture's bytes.
 
@@ -161,17 +161,17 @@ chunks' distance fields), `--ambient-occlusion-strength S` and
 output size, and `--indirect-light cx,cy,cz,ex,ey,ez,spacing,bounces[,floor]`
 with a probe volume baked before the frames (reported under `gpu.indirectLight`), to
 compare the paths on one scene. `--choose ID=VALUE` (repeatable) sets any
-[video option](lighting-and-sky.md#video-options) as a player's choice, as
+[video option](renderer-settings.md#video-options) as a player's choice, as
 `--choose antialiasing=off` or `--choose shadows=true`: choices, like the
 flags above, hold over the snapshot's own settings and over a product's
 `RendererSettings.Set` recorded in it, and a snapshot's recorded player
 choices apply first. `--motion OUT.png` draws the extra frames with their
-[motion target](lighting-and-sky.md#temporal-inputs), as a temporal upscale
+[motion target](renderer-settings.md#temporal-inputs), as a temporal upscale
 stage has them drawn, and writes the last frame's motion there; with
 `--walk` or `--turn` it shows the camera's motion, and its `world` median
 against a run without it is the target's cost. `--guide
 diffuse|specular|normal|roughness OUT.png` draws them with the
-[guide targets](lighting-and-sky.md#temporal-inputs) as well and writes the
+[guide targets](renderer-settings.md#temporal-inputs) as well and writes the
 last frame's guide there. `--last-frame OUT.png`
 writes the last extra frame instead, as a temporal stage shows it once it
 has gathered the frames before it, and `timing` reports the frames' render
@@ -311,7 +311,7 @@ How would this game look with a feature it leaves off? `rusty-scene-render
 snapshot as it is, then once per renderer feature it leaves off or below its
 top quality, each turned on at its Engine default:
 
-- the [video options](lighting-and-sky.md#video-options) catalogue's
+- the [video options](renderer-settings.md#video-options) catalogue's
   features: render scale 1, 4× antialiasing, shadows, backdrop shadows, no
   shadow budget, each ambient occlusion mode not drawn, low volumetric fog,
   clouds and screen reflections, clustered lighting, GPU culling and

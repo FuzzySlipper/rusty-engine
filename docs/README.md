@@ -30,8 +30,8 @@ The root [README](../README.md) is the repository landing page and
 - [C# capability map](csharp-capabilities.md) inventories the generated
   service families, managed helpers and native runtime mechanisms. The
   generated contracts and their Rust ABI sources are authoritative over it.
-- [C# SDK/runtime distribution](csharp-distribution.md): the Linux-x64 release
-  pair, the desktop pack, the pin, the shared cache, release notes and
+- [C# SDK/runtime distribution](csharp-distribution.md): the release
+  pair on each platform, the desktop pack, the web pack, the pin, the shared cache, release notes and
   migration notes.
 - [C# product style](csharp-product-style.md): a recommended product-side
   organization that needs no hidden Engine framework.
@@ -55,10 +55,17 @@ The root [README](../README.md) is the repository landing page and
 - [Water fields](water-fields.md): regions of moving column water over a
   product's ground, advanced on an Engine worker through admitted time,
   sampled and drawn.
-- [Lighting and skies](lighting-and-sky.md): retained torch lighting, voxel
-  irradiance queries, persistence and product-clock panorama blending, and
-  the renderer settings: render scale, temporal upscaling (TAAU and DLSS)
-  and the player's video options.
+- [Lighting](lighting.md): retained lights and shadows, indirect light, ray
+  tracing and its cost, ambient occlusion, and voxel irradiance queries.
+- [Skies](skies.md): the sky's light, panorama blending by product clock, sun,
+  moon, stars, clouds and the backdrop.
+- [Weather and wind](weather.md): precipitation, wet and snowy surfaces,
+  volumetric fog and the wind.
+- [Materials and shaders](materials-and-shaders.md): the standard shader,
+  product shaders, water, screen reflections and decals.
+- [Renderer and video settings](renderer-settings.md): render scale, temporal
+  upscaling (TAAU and DLSS), the player's video options, exposure, tone
+  mapping, fog and image effects.
 - [Portable assets](portable-assets.md): Engine-owned sprite/model semantics
   over loose files and bundles.
 - [Appearance tweens](appearance-tweens.md): Engine-played hops, squash and

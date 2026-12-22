@@ -56,7 +56,7 @@ Three captures are available, and they show different things:
     temporal anti-aliasing, bilinear at the render scale), and the output's
     history goes on from the output's last frame; it reads the volumetric
     clouds', fog's and auto exposure's histories and moves none of them on
-    ([temporal inputs](lighting-and-sky.md#temporal-inputs)). The motion
+    ([temporal inputs](renderer-settings.md#temporal-inputs)). The motion
     view shows in the output's frames only.
   - **The answer.** An `RSF1` frame with a lossless PNG (format `3`, the
     default) or raw RGBA (`2`), with the simulation step and the held and

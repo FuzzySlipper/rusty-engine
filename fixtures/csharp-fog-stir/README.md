@@ -1,6 +1,6 @@
 # C# fog stir
 
-Package-consumer fixture for [fog regions and stirrers](../../docs/lighting-and-sky.md#fog-regions-and-stirrers).
+Package-consumer fixture for [fog regions and stirrers](../../docs/weather.md#fog-regions-and-stirrers).
 A mist sump 30 m long, 6 m high and 4 m deep fills an open-sided passage
 in front of the camera. A dark body glides along it and back at 3 m/s with
 a stirrer on it, so the Engine parts the mist ahead of the body, clears a

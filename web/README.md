@@ -5,8 +5,8 @@ worker: a C# product (its assemblies, the .NET browser runtime (Mono) and the
 Engine's product-call library linked into one Emscripten module), and the
 renderer on the browser's WebGPU, which draws what the product's calls
 commit. The third is the Engine's mixer, in a worker of its own. It is its
-own Cargo workspace, outside the root one, so no desktop build, test or CI
-job needs a Wasm toolchain.
+own Cargo workspace, outside the root one, so no desktop build or test needs
+a Wasm toolchain; in CI only `pair-web`, which builds the web pack, has one.
 
 - [`host`](host) (`rusty-web-host`) is the browser driver. It supplies what a
   page has (the product's bound table, a clock, input) to

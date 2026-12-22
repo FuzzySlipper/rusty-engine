@@ -575,7 +575,7 @@ rather than treating each input sample as a mouse displacement.
 
 Ordinary `MaterialRequest` exposes opaque, mask/cutoff, and blend alpha modes,
 and `Metalness` from 0 (the default, dielectric) to 1 (metal; more shades
-as 1; see [the standard shader](lighting-and-sky.md#the-standard-shader)).
+as 1; see [the standard shader](materials-and-shaders.md#the-standard-shader)).
 `NormalMap` names a tangent-space normal map (x right, y up the image, as
 glTF stores them), and `NormalScale` scales its tilt. The texture must be
 opened as data, with `TextureColorSpace.Linear`. A colour texture is refused
@@ -597,11 +597,11 @@ power (1 or more; 1 blends widely and softens the texture, around 4 to 8
 keeps it crisp). It suits textures without a direction, such as rock, grass
 or sand, and works on uv and triplanar materials. It costs three texture
 samples per sample it replaces (nine per map under triplanar) and compiles a
-[separate variant](lighting-and-sky.md#the-standard-shader).
+[separate variant](materials-and-shaders.md#the-standard-shader).
 `Shader` names a product shader opened from a `.wgsl` file (its keywords
 chosen at open with `RenderResourceRequest.ShaderKeywords`), with four
 parameter vectors and two textures of its own; see [product
-shaders](lighting-and-sky.md#product-shaders).
+shaders](materials-and-shaders.md#product-shaders).
 `AuthoredMaterialAppearanceRequest.Shader` does the same for authored and
 voxel materials.
 Sprite requests accept a `SpriteMaterialDescriptor` for lighting, normal/depth
@@ -742,7 +742,7 @@ weapon keep the narrower one first-person games give them while the world
 keeps the player's. `SetBackdrop` links the `Backdrop` render layer to one camera's views or every
 world view: each draws it behind its world from the view's own rotation and
 field of view at a scaled place, as a "3D skybox" (see
-[the backdrop](lighting-and-sky.md#the-backdrop)). Use `CameraViewports` for
+[the backdrop](skies.md#the-backdrop)). Use `CameraViewports` for
 ordinary full, split, and inset normalized rectangles. A composition with any
 primary view owns the primary surface: the renderer draws no separate
 default-camera pass, and area outside every primary view is left cleared.
@@ -800,7 +800,7 @@ that color with a retained panorama; `ClearSkyBackground` returns to the Engine
 default. Products choose the color or resource while the Engine owns renderer
 state and realization. `SetSkyBackgroundBlend` blends two retained panoramas
 from a product-supplied value without rebuilding resources; see
-[lighting and skies](lighting-and-sky.md) for clock composition and voxel
+[skies](skies.md#blend-authored-time-of-day-skies) for clock composition and voxel
 direct-light sampling.
 
 `UpdateCamera` applies immediately. Opt into render-time sampling with

@@ -33,7 +33,7 @@ timed() {
 DESKTOP=0
 # --dlss builds the renderer with NVIDIA DLSS from the DLSS SDK checkout
 # given, and ships its library beside the host with NVIDIA's licence text
-# (docs/lighting-and-sky.md#dlss). The build also needs clang and the Vulkan
+# (docs/renderer-settings.md#dlss). The build also needs clang and the Vulkan
 # headers under VULKAN_SDK (default /usr on Linux).
 DLSS_SDK_DIR=
 # --symbols writes the binaries' debug information to a directory of its own,

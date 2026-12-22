@@ -227,7 +227,7 @@ corner's own value. `Strength` scales the darkening (0, the default, turns it
 off and costs nothing; 1 applies it fully; values outside clamp, and NaN is 0). The value rides the chunk's
 vertex colour alpha and scales the ambient, hemisphere, sky and probe light
 the standard shader gives the surface, as the occlusion map and
-[screen-space occlusion](lighting-and-sky.md#contact-darkening-screen-space-ambient-occlusion)
+[screen-space occlusion](lighting.md#contact-darkening-screen-space-ambient-occlusion)
 do; the sun and lamps are unchanged. Values come from absolute voxel
 positions and the same voxels on both sides of a chunk seam, so neighbouring
 chunks give a shared vertex the same value and a world-origin rebase changes
@@ -346,7 +346,7 @@ switches, so a camera at the boundary does not flip it) is drawn coarse. A
 presentation in the backdrop (`SetLayer`, `RenderLayer.Backdrop`) measures from
 where that camera stands in the backdrop under its view's `SetBackdrop` link,
 in backdrop units, and draws at full resolution without a link
-([the backdrop](lighting-and-sky.md#the-backdrop)). Zero
+([the backdrop](skies.md#the-backdrop)). Zero
 draws every chunk at full resolution. Set the distance whenever the view calls
 for another (a map view, open ground, caves): a call projects only the chunks
 that change level, and repeating a distance costs nothing. Only the drawing

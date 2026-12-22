@@ -116,7 +116,7 @@ TypeScript UI is composited over it.
 - **Window mode.** The window shows `windowed`, `maximized` or `fullscreen`:
   borderless, covering the monitor at the desktop's resolution (there is no
   exclusive fullscreen). It is the `windowMode` renderer setting
-  ([renderer settings](lighting-and-sky.md#renderer-settings)): the product
+  ([renderer settings](renderer-settings.md#renderer-settings)): the product
   sets its default (`RustyEngineProductWindowMode`, `maximized` unless set),
   changes it at runtime through `RendererSettings.Set`, and the player picks it
   in the video options. The shell applies a change on its next frame. A mode
@@ -474,7 +474,7 @@ Installers, updaters and code signing are chosen when a product asks for one.
   - **What DX12 does differently.** The ray-traced settings refuse with
     `NoRayQueries` (the ray scene builds on Vulkan only) and DLSS with
     `UnsupportedAdapter`; the cascades and TAAU draw in their place
-    ([refusals](lighting-and-sky.md#renderer-settings)). Otherwise it draws
+    ([refusals](renderer-settings.md#renderer-settings)). Otherwise it draws
     what Vulkan draws, at more cost: on the RTX 3080, CraftSurvive's forest
     at 1080p takes 23 ms of world pass to Vulkan's 15. WARP is a software
     adapter, so it also refuses what any software adapter refuses

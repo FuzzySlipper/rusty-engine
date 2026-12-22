@@ -258,3 +258,33 @@ its controls read its placement. An unchanged pose is not sent to realizers
 again, and the renderer skins only on frames that show a new pose: on the
 GPU, from each skin's joint palette, or on the CPU on an adapter without
 compute shaders.
+
+## Who reads an animated mesh
+
+The retained model keeps admitted GLB bytes (`animated-mesh-resource/…`,
+`clip-pack-resource/…`). [`asset-import`](../rust/crates/asset-import), run by
+the services at open, owns admission and every Engine-visible fact: clip ids,
+names and declared durations; the rig signature (joint identity is a skin
+joint's unique node name) and clip-pack compatibility; material slots; bounds.
+Runtime content is trusted, so at open a GLB is only decoded and measured,
+named by the content identity the Engine already holds; its checks run in
+`rusty asset check`.
+
+[`render-wgpu`](../rust/crates/render-wgpu) `glb.rs` reads the admitted bytes
+only to realize them: streams, skins, keyframes, materials, textures. It adds
+no admission rule.
+
+[`animation-pose`](../rust/crates/animation-pose) is the one pose evaluator:
+it binds clips and clip-pack channels by the identities `asset-import`
+defined, and playback timing and completion come from its decoded keyframes;
+nothing else reads the declared durations.
+
+Its `AnimatedScene`, kept with the services' appearance state beside
+`PresentationWorld`, follows what each instance plays (playback, fades,
+controllers, product pose controls, ragdoll layers and cuts) and evaluates
+each pose once as a call settles, at the time the call reached. The changed
+poses go to every realizer as retained `SetEvaluatedPose` changes, so a
+rebuilt renderer, a snapshot, an offline render and a ghost plate draw them
+too. `ReadJointPose`, ragdolls, severed parts, `once` completions and
+`SampleJointPose` of the current playback read the same evaluation, with no
+renderer.

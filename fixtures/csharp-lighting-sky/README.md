@@ -8,8 +8,8 @@ RustyEngineFixtureSdkVersion=<version> RestoreAdditionalProjectSources=<feed> \
   dotnet msbuild CsharpLightingSky.csproj -restore -t:VerifyRustyEngineAot
 ```
 
-Run the staged bundle with the matching runtime pack. Debug commands and the
-bounded proof contract are in [lighting and skies](../../docs/lighting-and-sky.md).
+Run the staged bundle with the matching runtime pack. The rest of its debug
+commands are [below](#commands).
 `generate-skies.py` regenerates the two small authored PNG fixture panoramas,
 and `generate-particles.py` the torch's flame flipbook, ember and smoke sprites
 and the lantern's two-frame atlas and emission map.
@@ -61,3 +61,69 @@ the "Video options" button is the Engine's video options panel with one
 option of the fixture's own.
 The fixture owns the supplied clock value and source light descriptor; Engine
 owns rendering, light sampling, scene persistence primitives and GPU resources.
+
+## Commands
+
+The scene is a voxel room, a retained torch light, a persistence round-trip
+and two deterministic authored panoramas. `lighting.inspect`, `lighting.torch true|false`, `lighting.sky 0..1`,
+`lighting.room`, `lighting.cave` (from the back wall toward the doorway),
+`lighting.indirect sky|floor|off` (the probe volume over the room),
+`lighting.dig <x> <y> <z>` (clear one of the room's voxels: its chunk
+re-meshes and only the probe bricks around it rebake),
+`lighting.follow <x> <y> <z>` (move the volume's centre),
+`lighting.fog <density>` (0 turns it off),
+`lighting.exposure <exposure>` (ACES filmic), `lighting.atmosphere true|false`
+(height fog, sun haze, disc and halo), `lighting.panorama` and
+`lighting.torch.flame true|false` (a fire by the wall: a soft additive flame
+flipbook, soft additive embers and soft alpha smoke, with the camera on it;
+`lighting.torch.softness 0` gives them hard depth edges again and 1 the
+authored softness; [particle bursts](../../docs/csharp-lifecycle.md#particle-bursts)
+describes the two options), `lighting.facets true|false` (a welded
+low-poly sphere and the fixture's low-poly tree twice: their authored smooth
+normals on the left, the flat-shading material on the right, by the torch),
+and `lighting.wind <strength>` (the tree under a material with a wind bend,
+a clump of grass cards whose vertex alpha weights their flutter, and a
+banner a product displace stage (`content/wave.wgsl`) waves, with the
+camera on them; 0 stills the wind, below 0 clears the scene),
+`lighting.water 3|2|1|0|-1` (a dual-contoured sand bank sloping into a water
+slab with a cube pier, seen from the bank under the sun: 1 the water
+feature with the fixture's foam and ripple textures, 2 the same water
+absorbing and refracting the sand behind it, 3 an opaque glossy ice slab
+reflecting through `ScreenReflection`, 0 the same slab as a plain
+blended material, below 0 clears the scene),
+`lighting.reflections off|low|high` (the renderer's screen
+reflections: the bank and the pier in the water or the ice), and
+`lighting.vertexocclusion <strength>` (the room's cube vertices darkened by
+the voxels around them, with the camera on the room's far corner), and
+`lighting.flash <strength> <shimmer>` (an image effect from
+`content/flash.wgsl`),
+`lighting.precipitation <drops> <shape> <pixelSize>` (rain, shape 0, or snow,
+shape 1, around the camera, as hard blocks of that many pixels or smooth at 0;
+none in the room under its roof),
+`lighting.wetness <wetness> <puddles>` (the room's surfaces wet after rain),
+`lighting.frozen <frozen>` (their puddles frozen, keeping the wetness in
+force),
+`lighting.snow <amount> <texels per metre>` (snow on the mesa and the open
+ground, none on the room's floor under its roof),
+`lighting.clouds <coverage>` (a drifting cloud layer over the panorama, with
+the camera up toward it; 0 clears it, and `lighting.sky` moves the sun that
+lights it from noon to dusk),
+`lighting.moon <phase> <radiance>` (the moon beside the sun, with the
+camera up toward it; radiance 0 takes it away),
+`lighting.stars <limit> <spin>` (the star field from
+`content/sky.stars.json` with its band, to that limiting magnitude, turned
+that many degrees about a pole 40° up, with the camera on the pole; a limit
+below -30 takes it away),
+`lighting.twilight <elevation> <radiance>` (the sky's sun apart from the
+ground's light at that elevation, below the horizon when negative, its disc
+blooming at that radiance, over clouds lit through an 8° twilight;
+`lighting.atmosphere true` restores the light's sun),
+`lighting.backdrop <scale>` (ranges ringing the room 1.5 to 6 km out, a
+heightfield mesh, and a dual-contoured mesa, drawn behind the world at
+1:`scale` and seen out of the doorway; 0 removes them), with
+`lighting.backdrop.shadows <enabled>` (the sun's shadow over them, under
+`lighting.shadows`).
+`generate-particles.py` regenerates its three authored sprites and
+`generate-water.py` the foam and ripple textures.
+`lighting.sky` also moves the fixture's sun from noon at 0 to a low dusk sun
+at 1.

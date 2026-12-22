@@ -150,7 +150,7 @@ and `SampleMilliseconds` report its work.
   `RenderLayer.Backdrop`. Its point (0, 0, 0) stands at `Origin`, one of its
   units spanning `Scale` layer units, never turned. With a `Session`, it
   stands at the world point `Anchor` resolved into that session's frame, again
-  after every world-origin rebase, as a [backdrop link](lighting-and-sky.md#the-backdrop)
+  after every world-origin rebase, as a [backdrop link](skies.md#the-backdrop)
   does. A backdrop heightfield sampled in metres at 1:1000 takes `Scale`
   0.001; fog and shadows treat it as the backdrop does.
 - **Shadows.** It casts unless made with `ShadowCasting.None`; it always
@@ -165,7 +165,7 @@ and `SampleMilliseconds` report its work.
 ## Water channel
 
 A heightfield made with `Water` (a blended material with
-[`MaterialRequest.Water`](lighting-and-sky.md#water), which may carry a
+[`MaterialRequest.Water`](materials-and-shaders.md#water), which may carry a
 product shader) draws lakes, rivers and marsh pools as a second surface on
 each tile, cut at the bank by the ground itself, so a channel narrower than a
 distant ring's cell still draws where it runs.

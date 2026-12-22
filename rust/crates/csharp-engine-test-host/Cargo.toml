@@ -16,3 +16,7 @@ runtime-ui.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# Reads and calls the C ABI through raw pointers.
+[lints.rust]
+unsafe_code = "allow"

@@ -45,7 +45,7 @@ desktop = ["dep:desktop-shell", "desktop-shell/web-overlay"]
 # nethost.dll, which ships beside the host.
 servo = ["desktop", "desktop-shell/servo-overlay", "nethost-sys/dll"]
 # NVIDIA DLSS as a temporal upscale stage. Off by default: its build needs
-# NVIDIA's DLSS SDK (docs/lighting-and-sky.md#dlss).
+# NVIDIA's DLSS SDK (docs/renderer-settings.md#dlss).
 dlss = ["render-wgpu/dlss"]
 
 [target.'cfg(unix)'.dependencies]
@@ -56,5 +56,8 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }
 
 [dev-dependencies]
-sha2.workspace = true
 tempfile.workspace = true
+
+# Reads and calls the C ABI through raw pointers.
+[lints.rust]
+unsafe_code = "allow"

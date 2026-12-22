@@ -1,4 +1,4 @@
-//! The renderer settings as options a player chooses (docs/lighting-and-sky.md,
+//! The renderer settings as options a player chooses (docs/renderer-settings.md,
 //! "Video options"): a catalogue that names, groups and bounds every setting
 //! the renderer has, presets over it, and the player's choices, which apply
 //! over whatever the product asks for.

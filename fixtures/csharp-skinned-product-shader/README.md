@@ -1,6 +1,6 @@
 # C# skinned product shader
 
-Package-consumer fixture for [product shaders](../../docs/lighting-and-sky.md#product-shaders)
+Package-consumer fixture for [product shaders](../../docs/materials-and-shaders.md#product-shaders)
 on skinned meshes. Two chains of 32 joints (`content/chain.glb`, a strip of
 quads each skinned to its own joint, swaying on the `sway` clip) share one
 material shaded by `content/chain.wgsl`. The shader reads

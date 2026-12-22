@@ -824,7 +824,7 @@ creates or updates a material shaded by one joins a batch, and the renderer
 compiles the shader's variants on its workers from when the call ends.
 Objects drawing with a new material draw nothing until then; a material
 updated in place stays as it was until then, for every object drawing it
-([product shaders](lighting-and-sky.md#product-shaders)).
+([product shaders](materials-and-shaders.md#product-shaders)).
 
 The pipelines an object draws with are made this way too, with no flag, for
 the standard shader as for a product one. A call that publishes a new object
@@ -1058,7 +1058,7 @@ for values bound to source content.
 `@rusty-engine/video-options` is the Engine's video options panel, for a
 game's settings menu. `mountVideoOptions(element, options)` draws every
 renderer setting the pair has
-([video options](lighting-and-sky.md#video-options)), with presets, applies a
+([video options](renderer-settings.md#video-options)), with presets, applies a
 player's change at once and keeps it for the install. A game opts in by
 mounting it, trims and names it, and adds its own options beside the
 Engine's:
@@ -1330,13 +1330,13 @@ through that host; fixture success is not evidence of gameplay correctness.
 The properties below select the renderer's pipeline features and quality.
 They are the renderer's initial values, written into the staged manifest; a
 product reads and changes the same settings at runtime through
-`RendererSettings` ([renderer settings](lighting-and-sky.md#renderer-settings)),
+`RendererSettings` ([renderer settings](renderer-settings.md#renderer-settings)),
 so a graphics menu starts from them. Invalid values reject staging.
 
 `RustyEngineProductAntialiasing` sets how the streamed frame or the window
 smooths its edges: `off`, `2x` or `4x` (the default) samples per pixel, or
-`temporal`, the [temporal upscale stage](lighting-and-sky.md#temporal-upscaling-taau),
-or `dlss`, [NVIDIA DLSS](lighting-and-sky.md#dlss) on RTX GPUs in an Engine
+`temporal`, the [temporal upscale stage](renderer-settings.md#temporal-upscaling-taau),
+or `dlss`, [NVIDIA DLSS](renderer-settings.md#dlss) on RTX GPUs in an Engine
 built with it (`temporal` draws where it is refused).
 Offscreen camera targets and image captures are single-sample.
 `RustyEngineProductRenderScale` (`1`, the default, down to `0.33`) is the
@@ -1370,14 +1370,14 @@ Engine choose which requesting lights cast, by `ShadowPriority` then distance
 (`renderer.lighting.shadowBudget`; 0, the default, for no limit).
 `RustyEngineProductBackdropShadows`, `enabled` (the default) or `disabled`
 (`renderer.lighting.backdropShadows`), lets the brightest casting sun shadow
-[the backdrop](lighting-and-sky.md#the-backdrop) too. See
-[shadows](lighting-and-sky.md#shadows) for resolution, softness and the
+[the backdrop](skies.md#the-backdrop) too. See
+[shadows](lighting.md#shadows) for resolution, softness and the
 budget.
 
 `RustyEngineProductRayTracedShadows`, `disabled` (the default) or `enabled`
 (`renderer.lighting.rayTracedShadows`), traces the brightest casting sun's
 shadows as rays in place of its cascades, on a Vulkan GPU with ray queries
-([ray-traced sun shadows](lighting-and-sky.md#ray-traced-sun-shadows)).
+([ray-traced sun shadows](lighting.md#ray-traced-sun-shadows)).
 The device asks for ray queries only when the setting is selected at
 start, so a player choosing it later takes effect after a restart.
 
@@ -1385,7 +1385,7 @@ start, so a player choosing it later takes effect after a restart.
 (`renderer.lighting.globalIllumination`), traces the world's indirect light in
 place of the probe volume and the sky's light, under `Dlss` antialiasing on a
 GPU with DLSS Ray Reconstruction
-([ray-traced global illumination](lighting-and-sky.md#indirect-light-ray-traced-global-illumination)).
+([ray-traced global illumination](lighting.md#indirect-light-ray-traced-global-illumination)).
 It needs a restart as ray-traced shadows do.
 
 ### Volumetric fog
@@ -1393,7 +1393,7 @@ It needs a restart as ray-traced shadows do.
 `RustyEngineProductVolumetricFog` is `off` (the default), `low` or `high`
 (`renderer.lighting.volumetricFog`): the resolution of the froxel grid that
 lights the scene's fog medium and fog volumes
-([volumetric fog](lighting-and-sky.md#volumetric-fog)). A software adapter or
+([volumetric fog](weather.md#volumetric-fog)). A software adapter or
 one without compute shaders draws without it and says so in the
 `RendererSettings` readout.
 
@@ -1402,7 +1402,7 @@ one without compute shaders draws without it and says so in the
 `RustyEngineProductVolumetricClouds` is `off` (the default), `low` or `high`
 (`renderer.lighting.volumetricClouds`): the cloud layer drawn raymarched
 with thickness instead of as a sheet
-([volumetric clouds](lighting-and-sky.md#volumetric-clouds)). A software
+([volumetric clouds](skies.md#volumetric-clouds)). A software
 adapter draws the flat layer and says so in the `RendererSettings` readout.
 
 ### Screen reflections
@@ -1411,7 +1411,7 @@ adapter draws the flat layer and says so in the `RendererSettings` readout.
 (`renderer.lighting.screenReflections`): water materials, and materials
 with `MaterialRequest.ScreenReflection`, reflect what the view shows,
 marched in screen space
-([screen reflections](lighting-and-sky.md#screen-reflections)). A software
+([screen reflections](materials-and-shaders.md#screen-reflections)). A software
 adapter, or a device that binds too few textures for a reflecting
 material's pass, reflects the sky and probes alone and says so in the
 `RendererSettings` readout.
@@ -1422,7 +1422,7 @@ material's pass, reflects the sky and probes alone and says so in the
 `renderer.lighting.specularAntialiasing`) widens the standard shade stage's
 specular roughness where the shading normal turns faster than a pixel, so
 glossy highlights on ripples, beads and curves stop popping between pixels
-([glossy highlights](lighting-and-sky.md#glossy-highlights-specular-antialiasing)).
+([glossy highlights](materials-and-shaders.md#glossy-highlights-specular-antialiasing)).
 `disabled` shades every surface with its roughness as given.
 
 ### Splat card level bias
@@ -1438,7 +1438,7 @@ every card asset: −2 to 1
 
 `RustyEngineProductAmbientOcclusion` turns ambient occlusion on world views
 `enabled` (screen-space), `distanceField`, `rayTraced`
-([ray-traced occlusion](lighting-and-sky.md#contact-darkening-ray-traced-ambient-occlusion),
+([ray-traced occlusion](lighting.md#contact-darkening-ray-traced-ambient-occlusion),
 asked for at start as ray-traced shadows are) or `disabled` (the default);
 `RustyEngineProductAmbientOcclusionStrength` scales how far it darkens the
 ambient and hemisphere light: `0` draws without it, `1` (the default) is the

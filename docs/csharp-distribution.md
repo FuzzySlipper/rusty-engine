@@ -1,8 +1,9 @@
 # C# SDK/runtime distribution
 
-An ordinary downstream product consumes one exact release pair: a Linux-x64
-archive containing a local `Rusty.Engine` NuGet feed, its matching runtime
-pack, and a pairing manifest. Every pair has a version derived from one Engine
+An ordinary downstream product consumes one exact release pair: an
+archive for its platform (linux-x64, [win-x64](#windows) or
+[osx-arm64](#macos)) containing a local `Rusty.Engine` NuGet feed, its
+matching runtime pack, and a pairing manifest. Every pair has a version derived from one Engine
 commit, for example `0.1.0-dev.abc123def456`. The archive name, package
 version, SDK-generated ABI metadata, and runtime manifest all name that same
 revision. A published pair also carries a desktop runtime pack: the same host
@@ -179,7 +180,7 @@ same source revision.
   Bash, Rust, .NET, Node and pnpm, cmake and ninja, and Python 3.
 - **DLSS:** with `--dlss <C:/path>`, the win-x64 runtime and desktop packs are
   built with NVIDIA DLSS from the DLSS SDK at that path on the build machine
-  ([DLSS](lighting-and-sky.md#dlss)); the pair workflow passes den-win11's.
+  ([DLSS](renderer-settings.md#dlss)); the pair workflow passes den-win11's.
   The SDK is not redistributable and never leaves that machine: the packs
   carry only NVIDIA's signed library and its licence text. Linux pairs have
   no DLSS.

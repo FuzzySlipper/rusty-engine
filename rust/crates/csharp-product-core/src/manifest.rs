@@ -211,7 +211,7 @@ pub struct ManifestRendererLighting {
     /// `off`, `low` or `high`; absent is off.
     #[serde(default)]
     pub volumetric_clouds: Option<String>,
-    /// `off`, `low` or `high`; absent is off.
+    /// `off`, `low` or `high`; absent is low.
     #[serde(default)]
     pub screen_reflections: Option<String>,
     /// `enabled` or `disabled`; absent is disabled.
