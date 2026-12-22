@@ -22,7 +22,6 @@ members = [
     "rust/crates/runtime-input",
     "rust/crates/runtime-ui",
     "rust/crates/asset-import",
-    "rust/crates/authored-scene",
     "rust/crates/asset-catalog",
     "rust/crates/render-model",
     "rust/crates/animation-pose",
@@ -75,7 +74,6 @@ runtime-ui = { path = "rust/crates/runtime-ui" }
 render-host-contracts = { path = "rust/crates/render-host-contracts" }
 asset-import = { path = "rust/crates/asset-import" }
 voxel-convert = { path = "rust/crates/voxel-convert" }
-authored-scene = { path = "rust/crates/authored-scene" }
 asset-catalog = { path = "rust/crates/asset-catalog" }
 engine-spatial = { path = "rust/crates/engine-spatial" }
 render-model = { path = "rust/crates/render-model" }

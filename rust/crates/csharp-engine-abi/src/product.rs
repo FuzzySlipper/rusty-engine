@@ -2061,24 +2061,12 @@ pub struct NativeContentSourceApi {
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAuthoredContentApi {
     pub context: *mut c_void,
-    pub admit_catalog: NativeAdmitAuthoredCatalog,
     pub admit_catalog_from_content: NativeAdmitAuthoredCatalogFromContent,
     pub admit_catalog_payload: NativeAdmitAuthoredCatalogPayload,
     pub destroy_catalog: NativeDestroyAuthoredCatalog,
     pub read_catalog: NativeReadAuthoredCatalog,
     pub resolve_reference: NativeResolveAuthoredCatalogReference,
     pub resolve_material: NativeResolveAuthoredMaterial,
-    pub resolve_voxel_surface: NativeResolveAuthoredVoxelSurface,
-    pub resolve_fallback: NativeResolveAuthoredFallback,
-    pub admit_prefab_registry: NativeAdmitAuthoredPrefabRegistry,
-    pub admit_prefab_registry_from_content: NativeAdmitAuthoredPrefabRegistryFromContent,
-    pub destroy_prefab_registry: NativeDestroyAuthoredPrefabRegistry,
-    pub read_prefab_registry: NativeReadAuthoredPrefabRegistry,
-    pub resolve_prefab: NativeResolveAuthoredPrefab,
-    pub prepare_scene: NativePrepareAuthoredScene,
-    pub prepare_scene_from_content: NativePrepareAuthoredSceneFromContent,
-    pub destroy_scene_plan: NativeDestroyAuthoredScenePlan,
-    pub read_scene_plan: NativeReadAuthoredScenePlan,
 }
 
 #[repr(C)]

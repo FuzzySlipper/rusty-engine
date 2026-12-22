@@ -757,7 +757,7 @@ Use the same asset admissions during Create or a later product update:
 | Audio clips | `Audio.OpenClipFromContent` | WAV, Ogg Vorbis, Ogg Opus, MP3, FLAC ([memory policy](recorded-audio.md)) |
 | Full-viewport video | `Video.Play`, `Video.Stop`, `Video.Skip` | WebM (`video/webm`; VP9+Opus or video-only VP9) |
 | Voxel assets | `VoxelContent.LoadAssetFromContent` | Voxel asset JSON |
-| Authored catalogs/prefabs/scenes and spatial artifacts | Typed `ContentReference` consumers | Their Engine document formats |
+| Asset catalogs and spatial artifacts | Typed `ContentReference` consumers | Their Engine document formats |
 | Text and arbitrary bytes | Bundle `ReadText`, `ReadBytes`, `ReadDirectory`, or Content reference reads | No asset decoder required |
 
 The bundle is a source container; an admission still applies the relevant
