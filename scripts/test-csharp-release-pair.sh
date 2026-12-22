@@ -465,7 +465,12 @@ fi
 python3 "$repo_root/scripts/fixtures/verify-render-outputs.py" "$output_dir"
 exec 9>&-
 control_open=0
-wait "$host_pid"
+wait "$host_pid" || {
+    status=$?
+    cat "$host_log" >&2
+    echo "The product host ended with status $status after its outputs were complete" >&2
+    exit 1
+}
 host_pid=""
 echo "Packaged $loader output checks passed (reopen=$reopen)"
 if [[ "$reopen" == 0 ]]; then

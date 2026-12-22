@@ -17,6 +17,7 @@
 
 use std::borrow::Cow;
 use std::sync::mpsc::{self, Sender};
+use std::thread::JoinHandle;
 
 use csharp_engine_services::{RenderOutputResources, RenderOutputWork};
 use render_export::export_glb;
@@ -24,14 +25,28 @@ use render_host_contracts::RenderOutputOperation;
 use render_wgpu::{Gpu, Renderer, RendererOptions, ResourceSource};
 
 pub(crate) struct OutputExecutor {
-    jobs: Sender<RenderOutputWork>,
+    /// None once it is being dropped.
+    jobs: Option<Sender<RenderOutputWork>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+/// The worker may hold the last handle of the device, and letting go of that
+/// unloads the graphics drivers: it ends with the product, its queued jobs
+/// done, not some time after it, when the process may be exiting.
+impl Drop for OutputExecutor {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 impl OutputExecutor {
     /// `gpu` is the device the runtime draws with, if it draws.
     pub(crate) fn start(options: RendererOptions, gpu: Option<Gpu>) -> std::io::Result<Self> {
         let (jobs, receiver) = mpsc::channel::<RenderOutputWork>();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("rusty-render-output".to_owned())
             .spawn(move || {
                 let mut gpu = gpu;
@@ -57,14 +72,19 @@ impl OutputExecutor {
                     work.complete(result);
                 }
             })?;
-        Ok(Self { jobs })
+        Ok(Self {
+            jobs: Some(jobs),
+            worker: Some(worker),
+        })
     }
 
     /// Queue a call's settled jobs.
     pub(crate) fn submit(&self, work: Vec<RenderOutputWork>) {
         for job in work {
             // A stopped worker drops the job, which fails it.
-            let _ = self.jobs.send(job);
+            if let Some(jobs) = &self.jobs {
+                let _ = jobs.send(job);
+            }
         }
     }
 }

@@ -98,7 +98,7 @@ pub(crate) struct Preparation {
     /// definition or release replaces it, and an earlier one's work is
     /// dropped when it finishes.
     pending: HashMap<String, Pending>,
-    jobs: Option<mpsc::Sender<Job>>,
+    jobs: Option<Workers>,
     finished_sender: mpsc::Sender<Finished>,
     finished: mpsc::Receiver<Finished>,
     generation: u64,
@@ -197,8 +197,8 @@ impl Preparation {
             work,
         };
         match self.workers() {
-            Some(jobs) => {
-                if let Err(mpsc::SendError(job)) = jobs.send(job) {
+            Some(workers) => {
+                if let Err(mpsc::SendError(job)) = workers.jobs.send(job) {
                     run(job, &self.finished_sender);
                 }
             }
@@ -367,14 +367,14 @@ impl Preparation {
     }
 
     /// The workers' queue, started on first use.
-    fn workers(&mut self) -> Option<&mpsc::Sender<Job>> {
+    fn workers(&mut self) -> Option<&Workers> {
         if self.jobs.is_none() {
             let (jobs, queue) = mpsc::channel::<Job>();
             let queue = Arc::new(Mutex::new(queue));
             let count = std::thread::available_parallelism()
                 .map_or(1, |threads| threads.get() / 2)
                 .clamp(1, MAX_WORKERS);
-            let mut started = 0;
+            let mut threads = Vec::with_capacity(count);
             for _ in 0..count {
                 let queue = Arc::clone(&queue);
                 let finished = self.finished_sender.clone();
@@ -391,14 +391,46 @@ impl Preparation {
                             Err(_) => return,
                         }
                     });
-                started += usize::from(spawned.is_ok());
+                threads.extend(spawned);
             }
-            if started == 0 {
+            if threads.is_empty() {
                 return None;
             }
-            self.jobs = Some(jobs);
+            self.jobs = Some(Workers {
+                jobs,
+                queue,
+                threads,
+            });
         }
         self.jobs.as_ref()
+    }
+}
+
+/// The worker threads and the queue they take from.
+struct Workers {
+    jobs: mpsc::Sender<Job>,
+    queue: Arc<Mutex<mpsc::Receiver<Job>>>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// A job holds the device, and the last to let go of it unloads the graphics
+/// drivers: the workers end with the renderer, not some time after it, when
+/// the process may be exiting. What they have not begun is dropped.
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.jobs = mpsc::channel().0;
+        // A worker waiting for a job holds the queue until it sees that no
+        // more come.
+        while self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .try_recv()
+            .is_ok()
+        {}
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
     }
 }
 
