@@ -89,9 +89,8 @@ wasm-bindgen --target web --out-dir "$pack/page/renderer" web/target/wasm32-unkn
 wasm-bindgen --target web --out-dir "$stage/sound" web/target/wasm32-unknown-unknown/release/rusty_web_sound.wasm
 install -m 644 "$stage/sound/rusty_web_sound.js" "$stage/sound/rusty_web_sound_bg.wasm" "$pack/page/sound/"
 rm -f "$pack/page/renderer/"*.d.ts
-install -m 644 web/page/index.html web/page/main.mjs web/page/transport.mjs web/page/files.sw.js \
-    web/page/speaker.mjs web/page/speaker.worklet.mjs \
-    web/host/game.mjs web/host/driver.mjs web/host/saves.mjs web/sound/sound.mjs "$pack/page/"
+find web/page web/host web/sound -maxdepth 1 -type f \( -name '*.html' -o -name '*.js' -o -name '*.mjs' \) \
+    ! -name '*.test.mjs' -exec install -m 644 -t "$pack/page/" {} +
 jq -n --arg version "$version" --arg revision "$revision" \
     '{artifact: "rusty.engine.web-pack", schemaVersion: 1, version: $version, sourceRevision: $revision}' \
     > "$pack/web-pack.json"

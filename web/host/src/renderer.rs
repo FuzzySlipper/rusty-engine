@@ -23,7 +23,8 @@ use csharp_product_core::{
     RuntimeOutputs, Simulation, WorldTime,
 };
 use product_host_contracts::{
-    ProductHostDebugResult, ProductHostRuntimeError, ProductHostRuntimeReceipt, RuntimePublication,
+    is_desktop_debug_command, ProductHostDebugResult, ProductHostRuntimeError,
+    ProductHostRuntimeReceipt, RuntimePublication,
 };
 use render_model::{RendererSettingsOverrides, RendererSettingsReadout};
 use render_presentation::{SceneCall, SceneChange};
@@ -130,27 +131,6 @@ pub(crate) fn settings() -> Option<RendererSettingsReadout> {
     link().settings
 }
 
-/// Debug commands only a desktop host answers: its outputs' inspection,
-/// frame readings, gallery and scene snapshot, and its window page's.
-/// The desktop names them in product-host's debug catalog (the `with_*`
-/// sections of `model.rs`) and answers them in csharp-product-runtime's
-/// `execute_output_debug`; a name added there belongs here too, or a page
-/// answers it with the product's "unknown command" instead of this.
-const DESKTOP_DEBUG_COMMANDS: &[&str] = &[
-    "engine.inspect.collision",
-    "engine.inspect.landmarks",
-    "engine.inspect.overlay",
-    "engine.inspect.target",
-    "engine.inspect.view",
-    "engine.renderer.camera",
-    "engine.renderer.drawing",
-    "engine.renderer.frame",
-    "engine.renderer.gallery",
-    "engine.renderer.snapshot",
-    "engine.ui.dom",
-    "engine.ui.eval",
-];
-
 /// A product's outputs in a browser: the renderer module beside this one and
 /// the sound module in the page's sound worker, when the page has attached
 /// them.
@@ -226,7 +206,7 @@ impl RuntimeOutputs for WebOutputs {
     ) -> Option<Result<ProductHostRuntimeReceipt<ProductHostDebugResult>, ProductHostRuntimeError>>
     {
         let name = command.split_whitespace().next()?;
-        DESKTOP_DEBUG_COMMANDS.contains(&name).then(|| {
+        is_desktop_debug_command(name).then(|| {
             Ok(ProductHostRuntimeReceipt::new(
                 ProductHostDebugResult::new(
                     false,

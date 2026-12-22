@@ -1,16 +1,20 @@
-// Serves the published fixture and runs its worker in headless Chromium:
-//   node run.mjs [--chromium <executable>] [--root <publish wwwroot>]
+// Opens a page `rusty build --web` wrote for the Gameplay Time fixture in
+// headless Chromium, then runs the fixture's worker on the page's modules:
+//   node run.mjs --page <directory> [--chromium <executable>]
 //                [--renderer] [--out <directory>] [--serve]
-// With --renderer the worker also starts the renderer module
-// (`../renderer/pkg`) and draws each observation from the product's own
-// publications; --out keeps those pictures. The check then also asks that
-// the picture changed exactly when the step did, and that the page's own
-// frame loop (`live.html`) runs the world only while W is held.
+// The page itself is opened first: it must connect, with every file it asks
+// for there and nothing written to the console as an error. Chromium's
+// software WebGPU adapter draws it, so no GPU is needed.
+// With --renderer the worker also starts the renderer module and draws each
+// observation from the product's own publications, on this machine's GPU;
+// --out keeps those pictures. The check then also asks that the picture
+// changed exactly when the step did, and that the page's own frame loop
+// (`live.html`) runs the world only while W is held.
 // With --serve nothing is checked: the page is served for a browser with
 // WebGPU until this is stopped.
-// Prints the worker's report and exits 1 unless every observation published
-// what the desktop host does, nothing was refused and the lifecycle
-// operations were accepted.
+// Prints the worker's report and exits 1 unless the page connected, every
+// observation published what the desktop host does, nothing was refused and
+// the lifecycle operations were accepted.
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -22,7 +26,11 @@ const option = (name) => {
     const at = process.argv.indexOf(name);
     return at < 0 ? undefined : process.argv[at + 1];
 };
-const root = option('--root') ?? join(here, 'bin/Release/net10.0/publish/wwwroot');
+const root = option('--page');
+if (!root) {
+    console.error('usage: node run.mjs --page <directory> [--chromium <executable>] [--renderer] [--out <directory>] [--serve]');
+    process.exit(2);
+}
 const renderer = process.argv.includes('--renderer');
 const [width, height] = [1920, 1080];
 // Playwright is the render workspace's.
@@ -30,6 +38,7 @@ const { chromium } = createRequire(join(here, '../../render/package.json'))('@pl
 
 const types = { '.html': 'text/html', '.js': 'application/javascript', '.mjs': 'application/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
 let [files, bytes] = [0, 0];
+const missing = [];
 const server = createServer((request, response) => {
     const path = request.url.split('?')[0];
     if (path === '/') {
@@ -37,10 +46,11 @@ const server = createServer((request, response) => {
     }
     const file = path === '/worker.mjs' ? join(here, 'worker.mjs')
         : path === '/live.html' ? join(here, 'live.html')
-        : path === '/driver.mjs' ? join(here, '../host/driver.mjs')
-        : path.startsWith('/renderer/') ? join(here, '../renderer/pkg', path.slice('/renderer/'.length))
         : join(root, path);
-    if (!existsSync(file)) return response.writeHead(404).end();
+    if (!existsSync(file)) {
+        missing.push(path);
+        return response.writeHead(404).end();
+    }
     const data = readFileSync(file);
     files += 1;
     bytes += data.byteLength;
@@ -51,22 +61,52 @@ if (process.argv.includes('--serve')) {
     console.log(`http://127.0.0.1:${server.address().port}/live.html`);
     await new Promise(() => {});
 }
-// WebGPU on Linux Chromium is behind these switches, and needs the full
-// browser's new headless mode: the headless shell has no GPU.
+// WebGPU on Linux Chromium is behind these switches. A GPU needs the full
+// browser's new headless mode; the headless shell draws in software, the
+// page's canvas (ANGLE, Vulkan) as well as WebGPU.
 const browser = await chromium.launch(renderer
     ? { headless: true, channel: 'chromium', executablePath: option('--chromium'), args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--ignore-gpu-blocklist'] }
-    : { headless: true, executablePath: option('--chromium') });
+    : { headless: true, executablePath: option('--chromium'), args: ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-angle=swiftshader'] });
 // What the page wrote to the console as errors: the renderer reports a
 // device's validation errors there and goes on.
 const errors = [];
 let report;
-try {
+const watched = async () => {
     const page = await browser.newPage();
     page.on('console', (message) => {
         if (message.type() === 'error') errors.push(message.text().slice(0, 2000));
         console.log(message.text().slice(0, 2000));
     });
-    page.on('pageerror', (error) => console.error(error.message));
+    page.on('pageerror', (error) => {
+        errors.push(error.message);
+        console.error(error.message);
+    });
+    return page;
+};
+// The page as a player opens it: ready once its product is connected and its
+// first frame shown, and a second later still; or the reason it gives for
+// having no game.
+const opened = async () => {
+    const page = await watched();
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    const state = () => page.waitForFunction(() => {
+        const failure = document.querySelector('#rusty-runtime-shell-failure')?.textContent;
+        const state = document.body.dataset.rustyProductHostState ?? 'starting';
+        return failure || (state === 'starting' ? undefined : state);
+    }, undefined, { timeout: 120000 }).then((handle) => handle.jsonValue(), (error) => error.message);
+    let outcome = await state();
+    if (outcome === 'ready') {
+        // The first gesture starts the sound.
+        await page.keyboard.press('Shift');
+        await page.waitForTimeout(1000);
+        outcome = await state();
+    }
+    await page.close();
+    return outcome;
+};
+try {
+    const connected = await opened();
+    const page = await watched();
     // One worker's run on a fresh page.
     const run = async (renderer, late) => {
         await page.goto(`http://127.0.0.1:${server.address().port}`);
@@ -90,6 +130,7 @@ try {
         // The first picture is the attached world; the rest follow the observations.
         pictures.forEach((picture, index) => writeFileSync(join(option('--out'), index === 0 ? 'attached.png' : `observation-${index - 1}.png`), picture));
     }
+    report.connected = connected;
     report.same = pictures.slice(1).map((picture, index) => picture.equals(pictures[index]));
     if (renderer) {
         // A renderer handed nothing until the product is destroyed draws
@@ -164,12 +205,13 @@ try {
     await browser.close();
     server.close();
 }
-// What the desktop host publishes for the same eight observations: the
-// world is held until W goes down, steps once an observation while it is
-// held, and is held again at the release. An observation that changes
-// nothing publishes no HUD.
-const expected = [
+// What the desktop host publishes attaching the page and for the same eight
+// observations: the world is held until W goes down, steps once an
+// observation while it is held, and is held again at the release. An
+// observation that changes nothing publishes no HUD.
+const [attached, ...expected] = [
     { step: 0, held: true },
+    null,
     { step: 0, held: false },
     { step: 1, held: false },
     { step: 2, held: false },
@@ -180,13 +222,17 @@ const expected = [
 ];
 const observations = report.observations ?? [];
 const problems = [];
+if (report.connected !== 'ready') problems.push(`the page did not connect: ${report.connected}`);
+if (missing.length) problems.push(`the page has no ${[...new Set(missing)].join(', ')}`);
 if (report.failed) problems.push(report.failed);
 if (report.named !== 0 || report.started !== 1) problems.push(`named=${report.named} started=${report.started}`);
 if (!report.attached?.kinds.includes('complete-baseline')) problems.push('no complete baseline at attach');
 if (report.attached?.error) problems.push(`attach error: ${JSON.stringify(report.attached.error)}`);
 if (observations.length !== expected.length) problems.push(`${observations.length} observations`);
+const named = (hud) => hud && { step: hud.step, held: hud.held };
+if (JSON.stringify(named(report.attached?.hud)) !== JSON.stringify(attached)) problems.push(`attach: ${JSON.stringify(report.attached?.hud)}, expected ${JSON.stringify(attached)}`);
 observations.forEach((observation, index) => {
-    const hud = observation.hud && { step: observation.hud.step, held: observation.hud.held };
+    const hud = named(observation.hud);
     if (JSON.stringify(hud) !== JSON.stringify(expected[index])) {
         problems.push(`observation ${index}: ${JSON.stringify(hud)}, expected ${JSON.stringify(expected[index])}`);
     }
@@ -240,8 +286,10 @@ if (renderer) {
     if (!(report.busy?.late > 3 && report.busy.frames < report.live?.frames / 2)) problems.push(`busy: ${report.busy?.frames} frames (${report.live?.frames} unhindered), ${report.busy?.late} of them bringing more than one step`);
     // The picture after each observation against the one before it: the
     // same while the step stood, another when it moved.
+    let step = attached.step;
     expected.forEach((sample, index) => {
-        const moved = index > 0 && (sample?.step ?? 4) !== (expected[index - 1]?.step ?? 4);
+        const moved = (sample?.step ?? step) !== step;
+        step = sample?.step ?? step;
         if (report.same?.[index] === moved) problems.push(`observation ${index}: the picture ${moved ? 'did not change' : 'changed'}`);
     });
 }

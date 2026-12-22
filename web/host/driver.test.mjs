@@ -1,7 +1,9 @@
 // node --test web/host/driver.test.mjs: the frame loop's rules for when a
 // product is observed and what a page is shown, and the order sound is
-// carried in, on stand-ins for the modules and the GPU.
+// carried in, on stand-ins for the modules and the GPU; and that the
+// product's module exports what the driver calls.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { containerLocation, install, linkSound, run, STANDS } from './driver.mjs';
@@ -314,4 +316,12 @@ test('a container comes only from the page\'s own site', () => {
     for (const url of ['https://elsewhere.example/x.rpak', '//elsewhere.example/x.rpak', 'http://game.example/x.rpak', 'https://game.example:8443/x.rpak', 'data:application/octet-stream,x']) {
         assert.throws(() => containerLocation(url, page), /not on the page's site/);
     }
+});
+
+test('the browser project exports every driver call', () => {
+    const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+    const names = (text) => new Set(text.match(/_rusty_web_\w+/g));
+    const exported = names(read('../pack/RustyEngine.Web.csproj').match(/<EmccExportedFunction .*/g).join());
+    const called = names(read('driver.mjs'));
+    assert.deepEqual([...called].filter((name) => !exported.has(name)), []);
 });

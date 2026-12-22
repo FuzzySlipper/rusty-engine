@@ -4,8 +4,10 @@ set -euo pipefail
 # The web pack as a product's machine gets it: the pair installed from its
 # archive, the web pack fetched from a release mirror by the first
 # `rusty build --web`, and the Gameplay Time fixture's browser page built
-# with them from a copy that has no Engine checkout.
-# Needs the .NET SDK with the wasm-tools workload, jq and git.
+# with them from a copy that has no Engine checkout, then opened in headless
+# Chromium (web/fixture/run.mjs).
+# Needs the .NET SDK with the wasm-tools workload, jq, git, Node, and the
+# render/ workspace's Playwright with its Chromium headless shell.
 #
 # usage: scripts/test-web-pack.sh <pair.tar.gz> <web-pack.tar.xz>
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -65,10 +67,8 @@ fail() {
     echo "RUSTY_ENGINE_WEB_PACK_TEST: $*" >&2
     exit 1
 }
-for file in index.html main.mjs game.mjs driver.mjs renderer/rusty_web_renderer.js sound/rusty_web_sound.js \
-    _framework/dotnet.js engine/product-browser-host.js engine/live-debug-panel/index.js \
-    engine/video-options/index.js product-ui/main.js product-content/icons/lamp.svg \
-    product.rpak robots.txt; do
+# Files the opened page does not ask for.
+for file in engine/live-debug-panel/index.js engine/video-options/index.js product-content/icons/lamp.svg robots.txt; do
     [[ -f "$page/$file" ]] || fail "the page has no $file"
 done
 [[ ! -e "$page/product-content/runner.glb" ]] || fail "the page serves content not opened to the UI"
@@ -76,6 +76,7 @@ jq -e --arg version "$version" --arg commit "$commit" \
     '.engine.pair == $version and .product.commit == $commit and .product.id == "csharp-gameplay-time"
         and .ui.entry == "product-ui/main.js" and .liveDebug == true' \
     "$page/product-bootstrap.json" > /dev/null || fail "unexpected bootstrap $(cat "$page/product-bootstrap.json")"
+node "$repo_root/web/fixture/run.mjs" --page "$page" || fail "the page did not run"
 # A page rebuilt without --live-debug is no playtest page.
 (cd "$consumer" && "$rusty" build --web "$page")
 jq -e 'has("liveDebug") | not' "$page/product-bootstrap.json" > /dev/null || fail "a rebuilt page kept liveDebug"

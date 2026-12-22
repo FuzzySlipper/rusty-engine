@@ -520,6 +520,93 @@ pub struct ProductHostDebugCommandParameterDescriptor {
     type_name: String,
 }
 
+/// An Engine debug command's name, description and parameter names (each a
+/// string).
+type EngineDebugCommand = (&'static str, &'static str, &'static [&'static str]);
+
+/// The inspection of a runtime that renders the world in its own process.
+const RUNTIME_RENDERER_COMMANDS: &[EngineDebugCommand] = &[
+    (
+        "engine.renderer.camera",
+        "Read the observer camera, set it with `x y z yawDegrees pitchDegrees`, or clear it with `none`; a change draws a frame and names it",
+        &[],
+    ),
+    (
+        "engine.renderer.drawing",
+        "Read the drawing mode or select `continuous` or `on-demand`",
+        &[],
+    ),
+    (
+        "engine.renderer.frame",
+        "Draw one frame now, even on demand, and name its frame sequence and step",
+        &[],
+    ),
+    (
+        "engine.inspect.view",
+        "Engine cameras beside the player view: engine.inspect.view [list] | create ID [anchor NAME] | close ID | select ID | camera ID X Y Z YAW PITCH [FOV] | orbit ID DYAW DPITCH | pan ID DX DY | zoom ID FACTOR | frame ID front|back|left|right|side|top|underside|close HANDLE|camera|target NAME | capture ID PATH [WIDTH HEIGHT] [overlays] | compare ID FRAMING HANDLE|camera|target NAME REFERENCE.png [PATH] [onion] [overlays]: frames, captures at the reference's size and writes capture, reference and an optional onion-skin blend side by side",
+        &[],
+    ),
+    (
+        "engine.inspect.target",
+        "List the product's inspection targets (its InspectionTargetsDebugModule's inspect.targets) and publish their markers as the overlay set inspect.targets",
+        &[],
+    ),
+    (
+        "engine.inspect.landmarks",
+        "Read the overlay sets' landmark pairs as drawn: engine.inspect.landmarks [SET]; each pair's distance, angle, tolerances, whether it is within them, and where its from landmark is along its to landmark's frame",
+        &[],
+    ),
+    (
+        "engine.inspect.overlay",
+        "Read or change what inspection draws: engine.inspect.overlay [list] | show|hide [sets [in VIEW] | set NAME [in VIEW] | debug-layer | camera | motion | joints HANDLE | bounds HANDLE | ik HANDLE | collision [RADIUS] | collision at X Y Z [RADIUS]]; bare show shows every set and the Debug layer, bare hide hides everything; motion shows the primary frame's motion vectors in place of its picture; in VIEW shows a set only in that inspection view (or player); collision draws the Spatial sessions' colliders within RADIUS metres (12 by default) of the observer, the primary camera or X Y Z",
+        &[],
+    ),
+    (
+        "engine.inspect.collision",
+        "List the colliders collision wires draw: engine.inspect.collision [RADIUS | X Y Z RADIUS], around the wires' place or the camera by default; each collider's kind, source (content artifact, static-mesh instance, entity, dynamics body, voxel chunk), bounds, lines drawn and parts left out",
+        &[],
+    ),
+];
+/// What a desktop host writes of the committed scene to files.
+const SCENE_FILE_COMMANDS: &[EngineDebugCommand] = &[
+    (
+        "engine.renderer.snapshot",
+        "Write the committed scene and its renderer resources to a file: engine.renderer.snapshot <path> (relative to the host's working directory); rusty-scene-render draws it offline",
+        &[],
+    ),
+    (
+        "engine.renderer.gallery",
+        "Draw this view once per renderer feature it leaves off, as a labelled sheet with costs: engine.renderer.gallery <directory> [width height] (relative to the host's working directory); runs beside the game",
+        &[],
+    ),
+];
+/// The desktop window's UI page (`window_page.rs`).
+const UI_PAGE_COMMANDS: &[EngineDebugCommand] = &[
+    (
+        "engine.ui.eval",
+        "Evaluate JavaScript (the rest of the line) in the desktop window's UI page under either UI engine; answers its JSON value, awaited when a promise, or what it threw",
+        &["expression"],
+    ),
+    (
+        "engine.ui.dom",
+        "Read the desktop window's UI page: the document's HTML, or the first element matching a CSS selector (the rest of the line)",
+        &["selector"],
+    ),
+];
+
+/// Whether only a desktop host answers the debug command `name`: its
+/// outputs (`csharp-product-runtime`) and its window's page do, and a
+/// browser page's runtime says so.
+pub fn is_desktop_debug_command(name: &str) -> bool {
+    [
+        RUNTIME_RENDERER_COMMANDS,
+        SCENE_FILE_COMMANDS,
+        UI_PAGE_COMMANDS,
+    ]
+    .iter()
+    .any(|commands| commands.iter().any(|command| command.0 == name))
+}
+
 impl ProductHostDebugCatalog {
     pub const fn unavailable() -> Self {
         Self {
@@ -528,207 +615,133 @@ impl ProductHostDebugCatalog {
         }
     }
 
-    /// Adds the inspection commands of a runtime that renders the world in
-    /// its own process (the streaming browser mode).
-    pub fn with_runtime_renderer_inspection(mut self) -> Self {
-        for (name, description) in [
-            (
-                "engine.renderer.camera",
-                "Read the observer camera, set it with `x y z yawDegrees pitchDegrees`, or clear it with `none`; a change draws a frame and names it",
-            ),
-            (
-                "engine.renderer.drawing",
-                "Read the drawing mode or select `continuous` or `on-demand`",
-            ),
-            (
-                "engine.renderer.frame",
-                "Draw one frame now, even on demand, and name its frame sequence and step",
-            ),
-            (
-                "engine.inspect.view",
-                "Engine cameras beside the player view: engine.inspect.view [list] | create ID [anchor NAME] | close ID | select ID | camera ID X Y Z YAW PITCH [FOV] | orbit ID DYAW DPITCH | pan ID DX DY | zoom ID FACTOR | frame ID front|back|left|right|side|top|underside|close HANDLE|camera|target NAME | capture ID PATH [WIDTH HEIGHT] [overlays] | compare ID FRAMING HANDLE|camera|target NAME REFERENCE.png [PATH] [onion] [overlays]: frames, captures at the reference's size and writes capture, reference and an optional onion-skin blend side by side",
-            ),
-            (
-                "engine.inspect.target",
-                "List the product's inspection targets (its InspectionTargetsDebugModule's inspect.targets) and publish their markers as the overlay set inspect.targets",
-            ),
-            (
-                "engine.inspect.landmarks",
-                "Read the overlay sets' landmark pairs as drawn: engine.inspect.landmarks [SET]; each pair's distance, angle, tolerances, whether it is within them, and where its from landmark is along its to landmark's frame",
-            ),
-            (
-                "engine.inspect.overlay",
-                "Read or change what inspection draws: engine.inspect.overlay [list] | show|hide [sets [in VIEW] | set NAME [in VIEW] | debug-layer | camera | motion | joints HANDLE | bounds HANDLE | ik HANDLE | collision [RADIUS] | collision at X Y Z [RADIUS]]; bare show shows every set and the Debug layer, bare hide hides everything; motion shows the primary frame's motion vectors in place of its picture; in VIEW shows a set only in that inspection view (or player); collision draws the Spatial sessions' colliders within RADIUS metres (12 by default) of the observer, the primary camera or X Y Z",
-            ),
-            (
-                "engine.inspect.collision",
-                "List the colliders collision wires draw: engine.inspect.collision [RADIUS | X Y Z RADIUS], around the wires' place or the camera by default; each collider's kind, source (content artifact, static-mesh instance, entity, dynamics body, voxel chunk), bounds, lines drawn and parts left out",
-            ),
-        ] {
-            if self.commands.iter().any(|command| command.name == name) {
+    /// Adds each command the catalog does not name yet.
+    fn with_commands(mut self, commands: &[EngineDebugCommand]) -> Self {
+        for (name, description, parameters) in commands {
+            if self.commands.iter().any(|command| command.name == *name) {
                 continue;
             }
             self.commands.push(ProductHostDebugCommandDescriptor {
-                name: name.to_owned(),
-                description: description.to_owned(),
-                parameters: Vec::new(),
+                name: (*name).to_owned(),
+                description: (*description).to_owned(),
+                parameters: parameters
+                    .iter()
+                    .map(|name| ProductHostDebugCommandParameterDescriptor {
+                        name: (*name).to_owned(),
+                        type_name: "string".to_owned(),
+                    })
+                    .collect(),
             });
         }
         self
+    }
+
+    /// Adds the inspection commands of a runtime that renders the world in
+    /// its own process (the streaming browser mode).
+    pub fn with_runtime_renderer_inspection(self) -> Self {
+        self.with_commands(RUNTIME_RENDERER_COMMANDS)
     }
 
     /// Adds the readings of the committed scene (`engine.scene.*`).
     pub fn with_scene_readouts(mut self) -> Self {
         self.available = true;
-        let parameter = |name: &str| ProductHostDebugCommandParameterDescriptor {
-            name: name.to_owned(),
-            type_name: "string".to_owned(),
-        };
-        for (name, description, parameters) in [
+        self.with_commands(&[
             (
                 "engine.scene.objects",
                 "List committed scene objects depth first: engine.scene.objects [ROOT|*] [DEPTH] [--layer L] [--page N]; each with parent, layer, local and world transform, resource, visibility and bounds, 100 per page",
-                vec![parameter("arguments")],
+                &["arguments"],
             ),
             (
                 "engine.scene.object",
                 "Read one committed scene object in full: engine.scene.object <handle>; its description, material, joint attachment, pose controls and the revision that last changed it",
-                vec![parameter("handle")],
+                &["handle"],
             ),
             (
                 "engine.scene.composition",
                 "Read the cameras, targets, views and presentations the product committed",
-                Vec::new(),
+                &[],
             ),
             (
                 "engine.scene.resources",
                 "List the committed scene's resource descriptors and the admitted resource bodies with their sizes",
-                Vec::new(),
+                &[],
             ),
-        ] {
-            if self.commands.iter().any(|command| command.name == name) {
-                continue;
-            }
-            self.commands.push(ProductHostDebugCommandDescriptor {
-                name: name.to_owned(),
-                description: description.to_owned(),
-                parameters,
-            });
-        }
-        self
+        ])
     }
 
     /// Adds the developer content source commands. Outside `rusty dev` they
     /// refuse with `CONTENT_SOURCE_UNAVAILABLE`.
-    pub fn with_content_source(mut self) -> Self {
-        let parameter = |name: &str| ProductHostDebugCommandParameterDescriptor {
-            name: name.to_owned(),
-            type_name: "string".to_owned(),
-        };
-        for (name, description, parameters) in [
+    pub fn with_content_source(self) -> Self {
+        self.with_commands(&[
             (
                 "engine.content.source.read",
                 "Read a source content file under rusty dev: its text and SHA-256",
-                vec![parameter("path")],
+                &["path"],
             ),
             (
                 "engine.content.source.edit",
                 "Apply a JSON array of RFC 6902 replace, add and remove operations to a source JSON file still at the SHA-256 read, keeping every other byte; writes the source and staged copy",
-                vec![parameter("path"), parameter("sha256"), parameter("edits")],
+                &["path", "sha256", "edits"],
             ),
-        ] {
-            if self.commands.iter().any(|command| command.name == name) {
-                continue;
-            }
-            self.commands.push(ProductHostDebugCommandDescriptor {
-                name: name.to_owned(),
-                description: description.to_owned(),
-                parameters,
-            });
-        }
-        self
+        ])
     }
 
     /// Adds the desktop window's UI page commands. A runtime that streams
     /// its frames refuses them: its page runs in the viewer's browser.
-    pub fn with_ui_page(mut self) -> Self {
-        let parameter = |name: &str| ProductHostDebugCommandParameterDescriptor {
-            name: name.to_owned(),
-            type_name: "string".to_owned(),
-        };
-        for (name, description, parameters) in [
-            (
-                "engine.ui.eval",
-                "Evaluate JavaScript (the rest of the line) in the desktop window's UI page under either UI engine; answers its JSON value, awaited when a promise, or what it threw",
-                vec![parameter("expression")],
-            ),
-            (
-                "engine.ui.dom",
-                "Read the desktop window's UI page: the document's HTML, or the first element matching a CSS selector (the rest of the line)",
-                vec![parameter("selector")],
-            ),
-        ] {
-            if self.commands.iter().any(|command| command.name == name) {
-                continue;
-            }
-            self.commands.push(ProductHostDebugCommandDescriptor {
-                name: name.to_owned(),
-                description: description.to_owned(),
-                parameters,
-            });
-        }
-        self
+    pub fn with_ui_page(self) -> Self {
+        self.with_commands(UI_PAGE_COMMANDS)
     }
 
     pub fn with_renderer_diagnostics(mut self) -> Self {
         self.available = true;
-        for (name, description) in [
-            ("engine.time", "Read simulation time mode and current forward step"),
-            ("engine.time.mode", "Select realtime, manual or action-driven time; never rewind"),
-            ("engine.time.advance", "Advance held simulation by a bounded duration in milliseconds"),
+        self.with_commands(&[
+            (
+                "engine.time",
+                "Read simulation time mode and current forward step",
+                &[],
+            ),
+            (
+                "engine.time.mode",
+                "Select realtime, manual or action-driven time; never rewind",
+                &[],
+            ),
+            (
+                "engine.time.advance",
+                "Advance held simulation by a bounded duration in milliseconds",
+                &[],
+            ),
             (
                 "engine.renderer",
                 "Show the renderer's adapter, output, recent stream frame costs, and skipped operations",
+                &[],
             ),
             (
                 "engine.renderer.presentation",
                 "Read the last drawn frame's sequence, step, cameras and viewport; GET frames/capture draws a tool capture that carries its own step",
-            ),
-            (
-                "engine.renderer.snapshot",
-                "Write the committed scene and its renderer resources to a file: engine.renderer.snapshot <path> (relative to the host's working directory); rusty-scene-render draws it offline",
-            ),
-            (
-                "engine.renderer.gallery",
-                "Draw this view once per renderer feature it leaves off, as a labelled sheet with costs: engine.renderer.gallery <directory> [width height] (relative to the host's working directory); runs beside the game",
+                &[],
             ),
             (
                 "engine.renderer.show",
                 "Show every mounted Engine renderer metrics widget",
+                &[],
             ),
             (
                 "engine.renderer.hide",
                 "Hide every mounted Engine renderer metrics widget",
+                &[],
             ),
             (
                 "engine.renderer.toggle",
                 "Toggle every mounted Engine renderer metrics widget",
+                &[],
             ),
             (
                 "engine.renderer.status",
                 "Show renderer metrics widget visibility and the latest compact summary",
+                &[],
             ),
-        ] {
-            if self.commands.iter().any(|command| command.name == name) {
-                continue;
-            }
-            self.commands.push(ProductHostDebugCommandDescriptor {
-                name: name.to_owned(),
-                description: description.to_owned(),
-                parameters: Vec::new(),
-            });
-        }
-        self
+        ])
+        .with_commands(SCENE_FILE_COMMANDS)
     }
 
     pub fn decode_json(bytes: &[u8]) -> Result<Self, ProductHostError> {

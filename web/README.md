@@ -6,7 +6,9 @@ Engine's product-call library linked into one Emscripten module), and the
 renderer on the browser's WebGPU, which draws what the product's calls
 commit. The third is the Engine's mixer, in a worker of its own. It is its
 own Cargo workspace, outside the root one, so no desktop build or test needs
-a Wasm toolchain; in CI only `pair-web`, which builds the web pack, has one.
+a Wasm toolchain. In CI the pair workflow checks the workspace
+(`verify-web`, [`scripts/verify-web.sh`](../scripts/verify-web.sh)) and builds
+the web pack and opens a page made with it (`pair-web`).
 
 - [`host`](host) (`rusty-web-host`) is the browser driver. It supplies what a
   page has (the product's bound table, a clock, input) to
@@ -44,10 +46,10 @@ a Wasm toolchain; in CI only `pair-web`, which builds the web pack, has one.
   streamed music built for Wasm.
 - [`vendor/wgpu`](vendor/wgpu/RUSTY_PATCH.md) is wgpu with a browser's
   asynchronous pipeline creation, which no wgpu release has yet.
-- [`fixture`](fixture) is the Gameplay Time fixture
-  ([`fixtures/csharp-gameplay-time`](../fixtures/csharp-gameplay-time)) as a
-  browser module, with a worker that drives it, a page that runs it on the
-  browser's clock, and a check that runs both in headless Chromium.
+- [`fixture`](fixture) checks a page of the Gameplay Time fixture
+  ([`fixtures/csharp-gameplay-time`](../fixtures/csharp-gameplay-time)) in
+  headless Chromium: the page itself, a worker that drives its modules, and a
+  page that runs them on the browser's clock.
 
 This is experimental. A product's page is built with `rusty build --web`
 ([below](#a-products-page)); Chromium is the only browser it is checked in.
@@ -57,12 +59,11 @@ This is experimental. A product's page is built with `rusty build --web`
 The module exports the driver's C functions (`host/src/exports.rs`,
 `host/src/renderer.rs`); `host/driver.mjs` wraps them for a worker. Each
 one in the tables below is an Emscripten export of the module's project
-(`EmccExportedFunction`, named with a leading `_`): the browser project
-`rusty build --web` builds ([`pack/RustyEngine.Web.csproj`](pack/RustyEngine.Web.csproj))
-and the fixture's list them all, and a page's worker calls every one, so a
-module without one stops the page with a TypeError where it is first called
-(`rusty_web_installed_content`, at every start). A new export goes into
-both lists. The module's C# `Main` calls `rusty_web_product` with the
+(`EmccExportedFunction` in
+[`pack/RustyEngine.Web.csproj`](pack/RustyEngine.Web.csproj), named with a
+leading `_`). A module without one stops the page with a TypeError where it
+is first called, so `host/driver.test.mjs` compares that list with the
+driver's calls. The module's C# `Main` calls `rusty_web_product` with the
 generated `ProductExports.BindV1` and where the staged Product is in the
 module's file system (a page's `product.rpak`, which the game worker puts
 there first), which reads the manifest and creates nothing. The manifest is read by the
@@ -420,8 +421,7 @@ A page built without it has no `rustyDebug` or `rustyContent` and ignores
 `?container=`, and its game worker, which reads the same bootstrap, refuses
 a debug command or a container sent to it: nothing outside the game worker
 can reach the product, which has only the containers the site lists. The module exports `rusty_web_debug` for this
-(`_rusty_web_debug` among its project's Emscripten exports, as the project
-`rusty build --web` builds and the fixture's list it).
+(`_rusty_web_debug` among its project's Emscripten exports).
 
 The command runs as on the desktop route, through the same code
 (`product_host_contracts::execute_debug_with_input_and_publish`): the input the page
@@ -587,12 +587,12 @@ eight storage buffers a shader stage.
 | --- | --- |
 | Rust | stable, with `rustup target add wasm32-unknown-emscripten` |
 | .NET SDK | 10.0, with `dotnet workload install wasm-tools` (Emscripten 3.1.56) |
-| Chromium and Node | for `fixture/run.mjs` and `renderer/run.mjs`; Playwright comes from `render/` |
+| Chromium and Node | for `fixture/run.mjs` and `renderer/run.mjs`; Playwright comes from `render/` (`pnpm --dir render exec playwright install chromium`) |
 | wasm-bindgen | the CLI at the version `web/Cargo.lock` names (0.2.129), for the renderer and the sound module; with `rustup target add wasm32-unknown-unknown` |
 
 Stable Rust's objects name Wasm features (`bulk-memory-opt`,
 `call-indirect-overlong`) newer than the workload's own Binaryen (117), which
-then refuses the link's `wasm-opt` step. The fixture and a product's page link
+then refuses the link's `wasm-opt` step. A product's module links
 with the features the module uses named instead (`-Xlinker --features=...
 -Xlinker --no-check-features` in `EmccExtraLDFlags`, as
 [`pack/RustyEngine.Web.csproj`](pack/RustyEngine.Web.csproj) has them):
@@ -602,69 +602,59 @@ with the features the module uses named instead (`-Xlinker --features=...
 ## Build and check
 
 ```sh
-cd web
-cargo build --release --target wasm32-unknown-emscripten -p rusty-web-host
+scripts/verify-web.sh
 ```
 
-The driver is built with `-C panic=abort` (`web/.cargo/config.toml`, so run
-Cargo from `web/`): the .NET module has no support for Rust unwinding. The
-fixture links `web/target/wasm32-unknown-emscripten/release/librusty_web_host.a`,
-where that command puts it; `-p:RustyWebHostLibrary=<path>` names another.
-The fixture also needs the worktree's `Rusty.Engine.dll` and product
-generator: `dotnet build -c Release` in `csharp/Rusty.Engine` and in
-`csharp/Rusty.Engine.ProductGenerator`, after
-`scripts/generate-csharp-native-bindings.sh`. The desktop-generated bindings
-serve the browser unchanged.
+lints the workspace and runs the tests that need no browser: the Rust ones on
+this machine, and the page's scripts' on stand-ins
+(`node --test page/*.test.mjs host/*.test.mjs`).
 
 ```sh
-cd web/fixture
-dotnet publish -c Release
-node run.mjs --chromium <chromium executable>
+scripts/build-and-test-csharp-release-pair.sh <new directory>
+scripts/build-web-pack-archive.sh --output <another new directory>
+scripts/test-web-pack.sh <pair.tar.gz> <web-pack.tar.xz>
 ```
 
-`run.mjs` prints the worker's report and `PASS` when each of its eight
-observations published the step and hold the desktop host publishes (the
-world moves only while W is held), nothing was refused or failed, a key from
-a binding the runtime no longer has was answered as not taken, and pause,
-resume and shutdown were accepted. Otherwise it lists what differed.
-
-The renderer needs none of the .NET toolchain:
+builds the pair and the web pack of the checked-out commit, builds the
+Gameplay Time fixture's page with them as a product's machine does, and runs
+[`fixture/run.mjs`](fixture/run.mjs) on it. That check runs on any page of the
+fixture:
 
 ```sh
-cd web
-cargo build --release --target wasm32-unknown-unknown -p rusty-web-renderer
-wasm-bindgen --target web --out-dir renderer/pkg \
-    target/wasm32-unknown-unknown/release/rusty_web_renderer.wasm
-cd fixture
-node run.mjs --chromium <chromium executable> --renderer --out <directory>
+node web/fixture/run.mjs --page <page-dir>
 ```
 
-With `--renderer` the fixture's worker starts the renderer module beside the
+It opens the page and asks that it connects, with every file it wants there
+and no error on the console; Chromium's software WebGPU adapter draws it. Then
+a worker drives the page's modules through eight observations, and it prints
+the worker's report and `PASS` when each published the step and hold the
+desktop host publishes (the world moves only while W is held), nothing was
+refused or failed, a key from a binding the runtime no longer has was answered
+as not taken, and pause, resume and shutdown were accepted. Otherwise it lists
+what differed.
+
+With `--renderer` (and `--out <directory>` for the pictures), on a machine
+with a GPU, the fixture's worker starts the renderer module beside the
 product and draws every observation at 1920×1080. The check then also asks
 that the picture changed exactly when the step did, that a renderer handed
 its calls only after the product was shut down and destroyed draws the
 attached world the same, and that on the page's own frame loop
 ([`fixture/live.html`](fixture/live.html)) the step stands, runs while W is
 down and stands again, and with every frame drawn the HUD shown names the
-step that frame drew, on a GPU slowed by 120 ms a frame too. `--serve` serves that page for a browser with WebGPU
-instead of checking anything.
+step that frame drew, on a GPU slowed by 120 ms a frame too. `--serve` serves
+that page for a browser with WebGPU instead of checking anything.
 
-The sound module builds the same way, and a product's page needs it beside
-the renderer:
-
-```sh
-cd web
-cargo test -p rusty-web-sound
-cargo build --release --target wasm32-unknown-unknown -p rusty-web-sound
-wasm-bindgen --target web --out-dir sound/pkg \
-    target/wasm32-unknown-unknown/release/rusty_web_sound.wasm
-node --test page/speaker.test.mjs host/driver.test.mjs
-```
+The driver is built with `-C panic=abort` (`web/.cargo/config.toml`, so run
+Cargo from `web/`): the .NET module has no support for Rust unwinding.
 
 A snapshot draws without a product:
 
 ```sh
-cd web/renderer
+cd web
+cargo build --release --target wasm32-unknown-unknown -p rusty-web-renderer
+wasm-bindgen --target web --out-dir renderer/pkg \
+    target/wasm32-unknown-unknown/release/rusty_web_renderer.wasm
+cd renderer
 node run.mjs <snapshot.rscene> --out web.png
 ```
 
@@ -716,7 +706,7 @@ host are not in the browser build:
   and vegetation samplers and its preparation jobs (`EngineWorker`), runs on
   the page's worker between its frames, one job at a time.
 
-The fixture compiles its C# ahead of time (`RunAOTCompilation`, which needs
+A product's C# is compiled ahead of time (`RunAOTCompilation`, which needs
 `PublishTrimmed`), so a page publishes in about two minutes. Interpreted, a
 product's samplers held the worker for most of a streamed level, and its
 frames and the GPU's answers to them waited behind them.
@@ -724,7 +714,7 @@ frames and the GPU's answers to them waited behind them.
 Mono's interpreter calls a native function pointer through a thunk its build
 makes per signature, and it finds signatures only in P/Invoke declarations.
 The Engine table has a call shape no .NET runtime P/Invoke shares; the
-fixture's `Program.cs` declares it (`rusty_web_signature`). A product that
+module's entry point (`pack/RustyEngineWebEntry.cs`) declares it (`rusty_web_signature`). A product that
 reaches another uncovered shape aborts at that call until it is declared the
 same way.
 A product call that throws reaches the page as the runtime's fault, compiled

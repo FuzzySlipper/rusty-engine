@@ -4,8 +4,9 @@ name: pair
 # revision that changes what the pair contains: linux-x64 on GitHub's runner,
 # then win-x64 with DLSS on den-win11's self-hosted runner, reusing the Linux
 # pair's SDK package, and beside it the web pack, one for every platform. The
-# `pair` job publishes them all at once, or nothing when any build fails. The
-# consumer checks and the publication use the same archives.
+# `pair` job publishes them all at once, or nothing when any build or the web
+# workspace's own checks fail. The consumer checks and the publication use the
+# same archives.
 # Documentation-only changes do not produce a pair.
 #
 # The repository is public: only a push to main and a manual dispatch (which
@@ -30,6 +31,7 @@ on:
       - 'scripts/build-desktop-runtime-pack-archive.sh'
       - 'scripts/build-web-pack-archive.sh'
       - 'scripts/test-web-pack.sh'
+      - 'scripts/verify-web.sh'
       - 'web/**'
       - 'scripts/build-symbols-archive.sh'
       - 'scripts/build-windows-pair.sh'
@@ -232,10 +234,43 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  # The web workspace's lockfile, lints and tests (scripts/verify-web.sh).
+  verify-web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Rusty Engine
+        uses: actions/checkout@v4
+
+      - name: Read the Rust toolchain version
+        id: rust
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: engine-web-checks
+          workspaces: web -> target
+
+      - name: Verify
+        run: ./scripts/verify-web.sh
+
   # The web pack (`rusty build --web`, web/README.md), one for every
   # platform, built from this revision beside the Windows pair and checked as
   # a product's machine gets it: the Linux pair installed, the pack fetched
-  # from a release mirror, and the Gameplay Time fixture's page built.
+  # from a release mirror, and the Gameplay Time fixture's page built and
+  # opened in headless Chromium.
   pair-web:
     needs: pair-linux
     if: needs.pair-linux.outputs.skip != 'true'
@@ -303,7 +338,22 @@ jobs:
           name: pair-linux-x64
           path: ${{ runner.temp }}/linux
 
-      - name: Build a product's page with the pair and the web pack
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install headless Chromium
+        run: |
+          pnpm --dir render install --frozen-lockfile --ignore-scripts
+          pnpm --dir render exec playwright install --only-shell chromium
+
+      - name: Build and open a product's page with the pair and the web pack
         run: ./scripts/test-web-pack.sh "$RUNNER_TEMP"/linux/pair/*.tar.gz "$RUNNER_TEMP"/web/rusty-engine-web-pack-*.tar.xz
 
       - name: Keep the web pack for publication
@@ -376,10 +426,11 @@ jobs:
           compression-level: 0
           retention-days: 3
 
-  # The check reviews gate on. It fails when either build failed, so a Windows
-  # break fails `pair` on the commit that caused it, and publishes only on main.
+  # The check reviews gate on. It fails when any job it needs failed, so a
+  # Windows break fails `pair` on the commit that caused it, and publishes only
+  # on main.
   pair:
-    needs: [pair-linux, pair-windows, pair-web]
+    needs: [pair-linux, pair-windows, pair-web, verify-web]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
@@ -396,12 +447,13 @@ jobs:
           SKIP: ${{ needs.pair-linux.outputs.skip }}
           WINDOWS: ${{ needs.pair-windows.result }}
           WEB: ${{ needs.pair-web.result }}
+          WEB_CHECKS: ${{ needs.verify-web.result }}
         run: |
-          echo "pair-linux: $LINUX, pair-windows: $WINDOWS, pair-web: $WEB"
+          echo "pair-linux: $LINUX, pair-windows: $WINDOWS, pair-web: $WEB, verify-web: $WEB_CHECKS"
           if [[ $LINUX == success && $SKIP == true ]]; then
             echo "this revision's pair is already published"
-          elif [[ $LINUX != success || $WINDOWS != success || $WEB != success ]]; then
-            echo "a build failed; nothing is published" >&2
+          elif [[ $LINUX != success || $WINDOWS != success || $WEB != success || $WEB_CHECKS != success ]]; then
+            echo "a build or check failed; nothing is published" >&2
             exit 1
           elif [[ $GITHUB_REF != refs/heads/main ]]; then
             echo "$GITHUB_REF is not main; both targets built and nothing is published"

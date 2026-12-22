@@ -273,9 +273,11 @@ that its ABI matches the pair's, builds release information against the
 current Latest pair, and publishes the same archive and desktop pack with
 `scripts/publish-csharp-release-pair.sh`. Its `pair-web` job builds the web
 pack with `scripts/build-web-pack-archive.sh` and checks it with
-`scripts/test-web-pack.sh`, which installs the Linux pair and builds the
-Gameplay Time fixture's page with `rusty build --web`; the web pack is
-published with the pair, as `web` in `pair-release.json`.
+`scripts/test-web-pack.sh`, which installs the Linux pair, builds the
+Gameplay Time fixture's page with `rusty build --web` and opens it in headless
+Chromium; its `verify-web` job lints and tests the `web/` workspace
+(`scripts/verify-web.sh`). The web pack is published with the pair, as `web`
+in `pair-release.json`.
 
 The builders also leave `pair-manifest.json` and `runtime-manifest.json`
 beside their respective archives, so CI compares the ABI without decompressing

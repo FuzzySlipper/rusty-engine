@@ -14,12 +14,13 @@ gate a review. Pair publications run one at a time.
 | C# | Binding generation, a disposable packaged SDK consumer exercised through the Rust CoreCLR host, fixture compilation, and every managed example program's assertions |
 | Browser | Browser shell and live-debug bundle build, closed-bundle check, compiled unit tests, performance result tooling tests |
 | Docs | Local links, and that no workflow a pull request triggers reaches a self-hosted runner |
-| Pair | On `main`: build the linux-x64 pair and desktop runtime pack and exercise them with a packaged consumer, build the win-x64 pair (with DLSS) and desktop pack on den-win11's self-hosted runner and check them with the pair's verifier, build the web pack and a product's page from it (`pair-web`), then publish all three; any failing fails `pair` and publishes nothing ([Windows](csharp-distribution.md#windows)) |
+| Pair | On `main`: build the linux-x64 pair and desktop runtime pack and exercise them with a packaged consumer, build the win-x64 pair (with DLSS) and desktop pack on den-win11's self-hosted runner and check them with the pair's verifier, build the web pack and a product's page from it and open that page in headless Chromium (`pair-web`), lint and test the `web/` workspace (`verify-web`), then publish all three; any failing fails `pair` and publishes nothing ([Windows](csharp-distribution.md#windows)) |
 
 Run the corresponding `scripts/verify.sh`, `scripts/verify-csharp.sh`,
-`pnpm --dir render run verify` (the browser shell and live-debug panel), or
-`scripts/verify-docs.sh` locally. The browser shell needs its pnpm
-dependencies; C# requires .NET, Clang/libclang and the pinned binding tools.
+`scripts/verify-web.sh` (the `web/` workspace), `pnpm --dir render run verify`
+(the browser shell and live-debug panel), or `scripts/verify-docs.sh` locally.
+The browser shell needs its pnpm dependencies; C# requires .NET, Clang/libclang
+and the pinned binding tools.
 Every render-wgpu test target runs on llvmpipe (`mesa-vulkan-drivers`) in CI,
 with individual hardware-only tests explicitly ignored. The GPU lane also
 runs the full renderer suite and its hardware-only sequences on a real adapter.

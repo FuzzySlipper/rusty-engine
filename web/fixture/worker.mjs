@@ -1,5 +1,5 @@
-// The page's worker: it starts the product module, then drives the browser
-// driver's exports as a page does (a clock, input, taking what was
+// The check's worker, beside a page `rusty build --web` wrote: it starts the
+// page's product module, then drives the browser driver's exports as a page does (a clock, input, taking what was
 // published) through the Gameplay Time check below. Given a canvas, it
 // starts the renderer module beside it and draws each observation from the
 // product's own publications. Asked to run `live`, it runs the page's frame
@@ -34,7 +34,9 @@ self.onmessage = async ({ data }) => {
         const runtime = await dotnet.create();
         const host = driver(runtime);
         // The module names its product; nothing is created yet.
-        const named = await runtime.runMain('GameplayTimeWeb.dll', []);
+        const product = await fetch('./product.rpak');
+        runtime.Module.FS.writeFile('/product.rpak', new Uint8Array(await product.arrayBuffer()));
+        const named = await runtime.runMain(runtime.getConfig().mainAssemblyName, ['/product.rpak']);
         let scene;
         if (data.canvas) {
             const module = await import('./renderer/rusty_web_renderer.js');
@@ -63,8 +65,10 @@ self.onmessage = async ({ data }) => {
             return drawn;
         };
         const attached = host.take();
+        const shown = (taken) => taken.page.filter((output) => output.kind === 'ui-projection').at(-1)?.envelope?.value ?? null;
         report.attached = {
             kinds: attached.page.map((output) => output.kind),
+            hud: shown(attached),
             receipts: attached.receipts,
             renderer: attached.renderer,
             error: attached.error,
@@ -80,10 +84,9 @@ self.onmessage = async ({ data }) => {
             renderer?.report();
             const accepted = host.observe(observation * STEP_MS);
             const taken = host.take();
-            const hud = taken.page.filter((output) => output.kind === 'ui-projection').at(-1);
             report.observations.push({
                 accepted,
-                hud: hud?.envelope?.value ?? null,
+                hud: shown(taken),
                 receipts: taken.receipts,
                 renderer: taken.renderer,
                 refused: taken.refused,
