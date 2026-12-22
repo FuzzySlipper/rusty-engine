@@ -4,12 +4,12 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use runtime_ui::{RuntimeUiProjectionEnvelope, RuntimeUiRuntimeBinding};
 use serde_json::{Map, Number, Value};
 
 use crate::{
-    composition::ABI_OK,
     composition::{borrowed_utf8, CsharpEngineServicesError},
     content::RuntimeContentBridge,
 };
@@ -73,7 +73,6 @@ pub(crate) struct RuntimeUiBridge {
     files: Arc<UiFiles>,
     next_file: u64,
     content: Option<*const RuntimeContentBridge>,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +98,6 @@ impl RuntimeUiBridge {
             files: Arc::default(),
             next_file: 1,
             content: None,
-            operation_diagnostics: Default::default(),
         }
     }
 
@@ -342,26 +340,9 @@ unsafe extern "C" fn publish_ui_projection(
     projection: *const NativeUiProjection,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: null was rejected above; initialize the explicit readout on
-    // every observable path before an owner-backed failure can be reported.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() {
-        return 0;
-    }
-    // SAFETY: `context` is a stable pointer to the Box retained by
-    // `CsharpProductRuntime`, and calls are serialized by the product host.
-    let bridge = unsafe { &mut *context.cast::<RuntimeUiBridge>() };
-    // SAFETY: all raw callback pointers are validated and copied by this helper.
-    match unsafe { bridge.stage_projection(projection) } {
-        Ok(()) => 1,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+    serve(context, &mut (), receipt, |bridge: &mut RuntimeUiBridge| {
+        bridge.stage_projection(projection)
+    })
 }
 
 unsafe extern "C" fn open_ui_stream(
@@ -370,21 +351,12 @@ unsafe extern "C" fn open_ui_stream(
     handle: *mut NativeUiStreamHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    // SAFETY: `context` is stable for the complete product lifetime.
-    let bridge = unsafe { &mut *context.cast::<RuntimeUiBridge>() };
-    match bridge.stage_open_stream(request, handle) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeUiBridge| bridge.stage_open_stream(request, handle),
+    )
 }
 
 unsafe extern "C" fn destroy_ui_stream(
@@ -392,21 +364,12 @@ unsafe extern "C" fn destroy_ui_stream(
     handle: NativeUiStreamHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    // SAFETY: `context` is stable for the complete product lifetime.
-    let bridge = unsafe { &mut *context.cast::<RuntimeUiBridge>() };
-    match bridge.destroy_stream(handle) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeUiBridge| bridge.destroy_stream(handle),
+    )
 }
 
 unsafe fn decode_structured_value(
@@ -572,21 +535,12 @@ unsafe extern "C" fn open_ui_image(
     handle: *mut NativeUiImageHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    // SAFETY: `context` is stable for the complete product lifetime.
-    let bridge = unsafe { &mut *context.cast::<RuntimeUiBridge>() };
-    match bridge.open_image(request, handle) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeUiBridge| bridge.open_image(request, handle),
+    )
 }
 
 unsafe extern "C" fn destroy_ui_image(
@@ -594,21 +548,12 @@ unsafe extern "C" fn destroy_ui_image(
     handle: NativeUiImageHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    // SAFETY: `context` is stable for the complete product lifetime.
-    let bridge = unsafe { &mut *context.cast::<RuntimeUiBridge>() };
-    match bridge.destroy_image(handle) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeUiBridge| bridge.destroy_image(handle),
+    )
 }
 
 unsafe extern "C" fn open_ui_font(
@@ -617,21 +562,12 @@ unsafe extern "C" fn open_ui_font(
     handle: *mut NativeUiFontHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    // SAFETY: `context` is stable for the complete product lifetime.
-    let bridge = unsafe { &mut *context.cast::<RuntimeUiBridge>() };
-    match bridge.open_font(request, handle) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeUiBridge| bridge.open_font(request, handle),
+    )
 }
 
 unsafe extern "C" fn destroy_ui_font(
@@ -639,21 +575,12 @@ unsafe extern "C" fn destroy_ui_font(
     handle: NativeUiFontHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    // SAFETY: `context` is stable for the complete product lifetime.
-    let bridge = unsafe { &mut *context.cast::<RuntimeUiBridge>() };
-    match bridge.destroy_font(handle) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeUiBridge| bridge.destroy_font(handle),
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeUiBridge) -> NativeUiApi {
@@ -672,6 +599,7 @@ pub(crate) fn api(bridge: &mut RuntimeUiBridge) -> NativeUiApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     #[test]
     fn ui_files_serve_granted_images_and_fonts_until_released() {

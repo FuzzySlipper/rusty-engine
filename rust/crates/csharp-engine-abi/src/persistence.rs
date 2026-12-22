@@ -158,5 +158,9 @@ pub struct NativePersistenceCopyBlobRequest {
     pub destination: NativeWritableByteSlice,
 }
 
-pub type NativeReadPersistenceBlobBytes =
-    unsafe extern "C" fn(*mut c_void, NativePersistenceBlobHandle, *mut NativeByteResult) -> i32;
+pub type NativeReadPersistenceBlobBytes = unsafe extern "C" fn(
+    *mut c_void,
+    NativePersistenceBlobHandle,
+    *mut NativeByteResult,
+    *mut NativeOperationErrorReceipt,
+) -> i32;

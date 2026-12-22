@@ -66,11 +66,13 @@ pub type NativeCaptureImage = unsafe extern "C" fn(
     *mut c_void,
     *const NativeCaptureImageRequest,
     *mut NativeRenderOutputHandle,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeExportSceneGlb = unsafe extern "C" fn(
     *mut c_void,
     *const NativeExportSceneGlbRequest,
     *mut NativeRenderOutputHandle,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeReadRenderOutput = unsafe extern "C" fn(
     *mut c_void,
@@ -78,14 +80,28 @@ pub type NativeReadRenderOutput = unsafe extern "C" fn(
     *mut NativeRenderOutputReadout,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeReadRenderOutputBytes =
-    unsafe extern "C" fn(*mut c_void, NativeRenderOutputHandle, *mut NativeByteResult) -> i32;
-pub type NativeReadRenderOutputDiagnostic =
-    unsafe extern "C" fn(*mut c_void, NativeRenderOutputHandle, *mut NativeByteResult) -> i32;
-pub type NativeCancelRenderOutput =
-    unsafe extern "C" fn(*mut c_void, NativeRenderOutputHandle) -> i32;
-pub type NativeDestroyRenderOutput =
-    unsafe extern "C" fn(*mut c_void, NativeRenderOutputHandle) -> i32;
+pub type NativeReadRenderOutputBytes = unsafe extern "C" fn(
+    *mut c_void,
+    NativeRenderOutputHandle,
+    *mut NativeByteResult,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeReadRenderOutputDiagnostic = unsafe extern "C" fn(
+    *mut c_void,
+    NativeRenderOutputHandle,
+    *mut NativeByteResult,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeCancelRenderOutput = unsafe extern "C" fn(
+    *mut c_void,
+    NativeRenderOutputHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeDestroyRenderOutput = unsafe extern "C" fn(
+    *mut c_void,
+    NativeRenderOutputHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

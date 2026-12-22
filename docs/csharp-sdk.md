@@ -228,7 +228,7 @@ running product receives, in process, with no renderer, browser, window or
 audio device. Ownership, admission and handle rules refuse exactly as at run
 time, with the same `EngineCallException` diagnostic codes. For example,
 reading a render resource after its last release refuses with
-`CSHARP_GRAPHICS_OPERATION`, a collision residency request for an absent
+`CSHARP_RENDER_RESOURCE_HANDLE`, a collision residency request for an absent
 asset with `CSHARP_COLLISION_REPLACE`, and separate Persistence scopes get
 separate stores.
 
@@ -243,7 +243,7 @@ host.Call(engine =>
     RenderResource texture = engine.Graphics.OpenResource(new("textures/atlas.png")).Handle;
     texture.Dispose();
     var refusal = Assert.Throws<EngineCallException>(() => engine.Graphics.ReadTextureInfo(texture));
-    Assert.Equal("CSHARP_GRAPHICS_OPERATION", refusal.Diagnostics.Span[0].Code);
+    Assert.Equal("CSHARP_RENDER_RESOURCE_HANDLE", refusal.Diagnostics.Span[0].Code);
 });
 ```
 

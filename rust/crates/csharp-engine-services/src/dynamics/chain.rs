@@ -304,44 +304,24 @@ pub(super) unsafe extern "C" fn create_fixed_chain(
     request: NativeDynamicsFixedChainRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.create_fixed_chain(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_fixed_chain(request),
+    )
 }
 pub(super) unsafe extern "C" fn create_body_chain(
     context: *mut c_void,
     request: NativeDynamicsBodyChainRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.create_body_chain(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_body_chain(request),
+    )
 }
 pub(super) unsafe extern "C" fn read_chain(
     context: *mut c_void,
@@ -349,25 +329,12 @@ pub(super) unsafe extern "C" fn read_chain(
     result: *mut NativeDynamicsChainReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &*context.cast::<RuntimeDynamicsBridge>() }.read_chain(request) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.read_chain(request),
+    )
 }
 pub(super) unsafe extern "C" fn read_chain_point(
     context: *mut c_void,
@@ -375,25 +342,12 @@ pub(super) unsafe extern "C" fn read_chain_point(
     result: *mut NativeDynamicsChainPointReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &*context.cast::<RuntimeDynamicsBridge>() }.read_chain_point(request) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.read_chain_point(request),
+    )
 }
 pub(super) unsafe extern "C" fn remove_chain(
     context: *mut c_void,
@@ -401,25 +355,12 @@ pub(super) unsafe extern "C" fn remove_chain(
     result: *mut NativeDynamicsChainReleaseReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.remove_chain(request) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.remove_chain(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_chain_length(
@@ -427,22 +368,12 @@ pub(super) unsafe extern "C" fn set_chain_length(
     request: NativeDynamicsChainLengthRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.set_chain_length(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_chain_length(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn configure_ropes(
@@ -450,32 +381,19 @@ pub(super) unsafe extern "C" fn configure_ropes(
     request: NativeDynamicsRopeSolverRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() };
-    let result = bridge
-        .active_world_mut(request.world.value)
-        .and_then(|world| {
-            world
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| {
+            bridge
+                .active_world_mut(request.world.value)?
                 .solver
                 .configure_rope_solver(engine_spatial::DynamicsRopeSolverConfig {
                     substeps: request.substeps as usize,
                     iterations: request.iterations as usize,
                 })
                 .map_err(|error| CsharpEngineServicesError::new(error.code(), error.code()))
-        });
-    match result {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+        },
+    )
 }

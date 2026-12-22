@@ -131,7 +131,6 @@ include = [
     "NativeMotionResolveRequest",
     "NativeMotionResolveReceipt",
     "NativeKinematicCollisionMode",
-    "NativeKinematicErrorStatus",
     "NativePhysicsStep",
     "NativePhysicsSettings",
     "NativeKinematicBody",

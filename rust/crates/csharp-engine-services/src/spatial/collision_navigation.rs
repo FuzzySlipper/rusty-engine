@@ -1359,12 +1359,9 @@ const DEFAULT_JUMP_COST: u32 = 4;
 const DEFAULT_SNAP: f64 = 0.1 + COLLISION_NAVIGATION_EPSILON;
 
 pub(super) unsafe extern "C" fn default_config(
-    context: *mut c_void,
+    _context: *mut c_void,
     config: *mut NativeCollisionNavigationConfig,
 ) -> i32 {
-    if context.is_null() || config.is_null() {
-        return 0;
-    }
     let character = CharacterControllerConfig::default();
     let value = NativeCollisionNavigationConfig {
         grid_id: 1,
@@ -1604,18 +1601,12 @@ pub(super) unsafe extern "C" fn explain_column(
     result: *mut NativeCollisionNavigationColumnResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.explain_collision_navigation_column(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.explain_collision_navigation_column(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn explain_edge(
@@ -1624,18 +1615,12 @@ pub(super) unsafe extern "C" fn explain_edge(
     readout: *mut NativeCollisionNavigationEdgeReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || readout.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.explain_collision_navigation_edge(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.explain_collision_navigation_edge(&*request),
+    )
 }
 
 /// The configuration that reproduces the navigation the flat parameters

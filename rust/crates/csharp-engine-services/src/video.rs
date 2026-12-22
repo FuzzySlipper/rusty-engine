@@ -1,10 +1,11 @@
 use std::{collections::VecDeque, ffi::c_void};
 
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use render_presentation::{video_frame, VideoClipRef, VideoPlaybackHandle, VideoProjector};
 
 use crate::{
-    composition::{borrowed_utf8, ABI_OK},
+    composition::borrowed_utf8,
     content::{ContentIdentity, RuntimeContentBridge},
     render_resources::CsharpRenderResource,
     CsharpEngineServicesError,
@@ -57,7 +58,6 @@ pub(crate) struct RuntimeVideoBridge {
     state: VideoState,
     content_resources: crate::StagedContent,
     staged: Option<RuntimeVideoCall>,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     facts: VecDeque<VideoRealizationFact>,
     evicted: u64,
     renderer_evicted: u64,
@@ -78,7 +78,6 @@ impl RuntimeVideoBridge {
             },
             content_resources,
             staged: None,
-            operation_diagnostics: Default::default(),
             facts: VecDeque::new(),
             evicted: 0,
             renderer_evicted: 0,
@@ -309,20 +308,34 @@ impl RuntimeVideoBridge {
     }
 }
 
-macro_rules! call { ($name:ident, $method:ident $(, $arg:ident : $ty:ty )* => $out:ty) => { pub(crate) unsafe extern "C" fn $name(context: *mut c_void, $($arg: $ty,)* result: *mut $out, operation_error: *mut NativeOperationErrorReceipt) -> i32 { if !operation_error.is_null() { unsafe { *operation_error = std::mem::zeroed() }; } if context.is_null() || result.is_null() { return 0; } let bridge = unsafe { &mut *context.cast::<RuntimeVideoBridge>() }; match bridge.$method($($arg),*) { Ok(value) => { unsafe { *result = value; } ABI_OK }, Err(error) => { bridge.operation_diagnostics.retain(&error, operation_error); 0 } } } }; }
+macro_rules! call {
+    ($name:ident, $method:ident => $output:ty) => {
+        pub(crate) unsafe extern "C" fn $name(
+            context: *mut c_void,
+            result: *mut $output,
+            operation_error: *mut NativeOperationErrorReceipt,
+        ) -> i32 {
+            serve(
+                context,
+                result,
+                operation_error,
+                |bridge: &mut RuntimeVideoBridge| bridge.$method(),
+            )
+        }
+    };
+}
 pub(crate) unsafe extern "C" fn play_video(
     context: *mut c_void,
     request: *const NativePlayVideoRequest,
     result: *mut NativeVideoPlaybackHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if request.is_null() {
-        return 0;
-    }
-    unsafe { play_video_call(context, &*request, result, operation_error) }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeVideoBridge| bridge.play(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn play_video_from_content(
     context: *mut c_void,
@@ -330,66 +343,36 @@ pub(crate) unsafe extern "C" fn play_video_from_content(
     result: *mut NativeVideoPlaybackHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVideoBridge>() };
-    match bridge.play_from_content(unsafe { *request }) {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeVideoBridge| bridge.play_from_content(*request),
+    )
 }
-call!(play_video_call, play, request: &NativePlayVideoRequest => NativeVideoPlaybackHandle);
 pub(crate) unsafe extern "C" fn stop_video(
     context: *mut c_void,
     handle: NativeVideoPlaybackHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVideoBridge>() };
-    match bridge.stop(handle, false) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeVideoBridge| bridge.stop(handle, false),
+    )
 }
 pub(crate) unsafe extern "C" fn skip_video(
     context: *mut c_void,
     handle: NativeVideoPlaybackHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVideoBridge>() };
-    match bridge.stop(handle, true) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeVideoBridge| bridge.stop(handle, true),
+    )
 }
 call!(read_video, read => NativeVideoReadout);
 call!(read_video_realization, read_realization => NativeVideoRealizationResult);
@@ -409,6 +392,7 @@ pub(crate) fn api(bridge: &mut RuntimeVideoBridge) -> NativeVideoApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use std::collections::BTreeMap;
 
     #[test]

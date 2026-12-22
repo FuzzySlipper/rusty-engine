@@ -7,12 +7,12 @@
 
 use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::composition::borrowed_slice;
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use voxel_asset::{decode_trusted_voxel_asset, represented_voxel_count, VoxelAsset, VoxelFrame};
 
 use crate::{
-    composition::ABI_OK,
     content::{RetainedContent, RuntimeContentBridge},
     spatial::{RuntimeSpatialBridge, VoxelAssetSpatialPublishFacts},
     CsharpEngineServicesError,
@@ -177,29 +177,32 @@ fn api_impl(bridge: &mut RuntimeVoxelContentBridge) -> NativeVoxelContentApi {
     }
 }
 
+fn asset_error(message: impl Into<String>) -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new("CSHARP_VOXEL_CONTENT_ASSET", message)
+}
+
+fn decode(body: &[u8]) -> Result<VoxelAsset, CsharpEngineServicesError> {
+    let text = std::str::from_utf8(body).map_err(|error| asset_error(error.to_string()))?;
+    decode_trusted_voxel_asset(text).map_err(|error| asset_error(error.to_string()))
+}
+
 unsafe extern "C" fn admit_asset(
     context: *mut c_void,
     request: *const NativeAdmitVoxelAssetRequest,
     output: *mut NativeVoxelAssetHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let body = match unsafe { borrowed_json(request.bytes) } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let asset = match decode_trusted_voxel_asset(body) {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelContentBridge>() };
-    let handle = bridge.insert_asset(asset);
-    unsafe { *output = handle };
-    ABI_OK
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeVoxelContentBridge| {
+            let bytes = (*request).bytes;
+            borrowed_slice(bytes.bytes, bytes.len, "voxel asset")
+                .and_then(decode)
+                .map(|asset| bridge.insert_asset(asset))
+        },
+    )
 }
 
 unsafe extern "C" fn load_asset_from_content(
@@ -208,38 +211,36 @@ unsafe extern "C" fn load_asset_from_content(
     output: *mut NativeVoxelAssetHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelContentBridge>() };
-    let Some(content) = bridge.retained_content(request.content) else {
-        return 0;
-    };
-    let body = match std::str::from_utf8(&content.bytes) {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let asset = match decode_trusted_voxel_asset(body) {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let handle = bridge.insert_asset(asset);
-    unsafe { *output = handle };
-    ABI_OK
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeVoxelContentBridge| {
+            let content = bridge
+                .retained_content((*request).content)
+                .ok_or_else(|| asset_error("the content reference is not live"))?;
+            decode(&content.bytes).map(|asset| bridge.insert_asset(asset))
+        },
+    )
 }
 
-unsafe extern "C" fn destroy_asset(context: *mut c_void, handle: NativeVoxelAssetHandle) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelContentBridge>() };
-    if bridge.assets.remove(&handle.value).is_some() {
-        ABI_OK
-    } else {
-        0
-    }
+unsafe extern "C" fn destroy_asset(
+    context: *mut c_void,
+    handle: NativeVoxelAssetHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelContentBridge| {
+            bridge
+                .assets
+                .remove(&handle.value)
+                .map(drop)
+                .ok_or_else(|| asset_error("the voxel asset is not live"))
+        },
+    )
 }
 
 unsafe extern "C" fn read_asset(
@@ -248,22 +249,14 @@ unsafe extern "C" fn read_asset(
     output: *mut NativeVoxelAssetReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelContentBridge>() };
-    let asset = match bridge.resolve_asset(handle) {
-        Ok(value) => value,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    match native_asset_readout(asset) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeVoxelContentBridge| {
+            bridge.resolve_asset(handle).and_then(native_asset_readout)
+        },
+    )
 }
 
 unsafe extern "C" fn publish_asset_to_spatial(
@@ -272,43 +265,26 @@ unsafe extern "C" fn publish_asset_to_spatial(
     output: *mut NativeVoxelAssetSpatialPublishResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelContentBridge>() };
-    let asset = match bridge.asset_arc(request.asset) {
-        Ok(value) => value,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let voxel_data_hash = hash(&asset.voxel_data_hash);
-    let content_hash = hash(&asset.content_hash);
-    let spatial = match bridge.spatial {
-        Some(value) if !value.is_null() => unsafe { &mut *value },
-        _ => return 0,
-    };
-    let facts = match spatial.publish_voxel_asset(request.session, &asset) {
-        Ok(value) => value,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let (result, backing) =
-        bridge.prepare_asset_spatial_publish(&asset, facts, voxel_data_hash, content_hash);
-    bridge.borrowed.hold(backing);
-    unsafe { *output = result };
-    ABI_OK
-}
-
-unsafe fn borrowed_json<'a>(value: NativeByteSlice) -> Result<&'a str, ()> {
-    if value.len > 0 && value.bytes.is_null() {
-        return Err(());
-    }
-    let bytes = if value.len == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(value.bytes, value.len) }
-    };
-    std::str::from_utf8(bytes).map_err(|_| ())
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeVoxelContentBridge| {
+            let request = &*request;
+            let asset = bridge.asset_arc(request.asset)?;
+            let voxel_data_hash = hash(&asset.voxel_data_hash);
+            let content_hash = hash(&asset.content_hash);
+            let spatial = bridge
+                .spatial
+                .and_then(|spatial| spatial.as_mut())
+                .ok_or_else(|| asset_error("the Spatial service is not composed"))?;
+            let facts = spatial.publish_voxel_asset(request.session, &asset)?;
+            let (result, backing) =
+                bridge.prepare_asset_spatial_publish(&asset, facts, voxel_data_hash, content_hash);
+            bridge.borrowed.hold(backing);
+            Ok::<_, CsharpEngineServicesError>(result)
+        },
+    )
 }
 
 fn native_utf8(value: &str) -> NativeUtf8Slice {
@@ -351,6 +327,7 @@ fn hash(value: &str) -> NativeVoxelContentHash {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use crate::spatial::RuntimeSpatialBridge;
 
     use std::collections::BTreeMap;
@@ -393,7 +370,13 @@ mod tests {
             ABI_OK
         );
         assert_eq!(
-            unsafe { (content_api.destroy_reference)(content_api.context, asset_reference) },
+            unsafe {
+                (content_api.destroy_reference)(
+                    content_api.context,
+                    asset_reference,
+                    std::ptr::null_mut(),
+                )
+            },
             ABI_OK
         );
 
@@ -411,7 +394,7 @@ mod tests {
         );
         assert_eq!(asset_readout.represented_voxel_count, 1);
         assert_eq!(
-            unsafe { (api.destroy_asset)(api.context, asset_handle) },
+            unsafe { (api.destroy_asset)(api.context, asset_handle, std::ptr::null_mut()) },
             ABI_OK
         );
     }
@@ -549,7 +532,7 @@ mod tests {
         assert_eq!(after.solid_voxel_count, before.solid_voxel_count);
 
         assert_eq!(
-            unsafe { (api.destroy_asset)(api.context, asset_handle) },
+            unsafe { (api.destroy_asset)(api.context, asset_handle, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(

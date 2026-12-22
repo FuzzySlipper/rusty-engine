@@ -11,8 +11,8 @@ use svc_session::{
 };
 
 use crate::{
-    composition::{borrowed_utf8, ABI_OK},
-    operation_diagnostics::{clear_receipt, BorrowedResult, OperationDiagnostics},
+    composition::borrowed_utf8,
+    operation_diagnostics::{serve, BorrowedResult},
     CsharpEngineServicesError,
 };
 
@@ -30,7 +30,6 @@ pub(crate) struct RuntimeSessionBridge {
     runtime: Option<SessionRuntime>,
     sessions: BTreeMap<u64, Entry>,
     next: u64,
-    diagnostics: OperationDiagnostics,
     borrowed: BorrowedResult,
 }
 
@@ -45,7 +44,6 @@ impl RuntimeSessionBridge {
             runtime: None,
             sessions: BTreeMap::new(),
             next: 1,
-            diagnostics: OperationDiagnostics::default(),
             borrowed: BorrowedResult::default(),
         }
     }
@@ -423,134 +421,76 @@ fn slice(bytes: &[u8]) -> NativeUtf8Slice {
     }
 }
 
-/// Runs one refusable operation: writes its result or reports its refusal
-/// through the receipt.
-unsafe fn refusable<Input, Output>(
-    context: *mut c_void,
-    input: Input,
-    result: *mut Output,
-    receipt: *mut NativeOperationErrorReceipt,
-    operation: impl FnOnce(
-        &mut RuntimeSessionBridge,
-        Input,
-    ) -> Result<Output, CsharpEngineServicesError>,
-) -> i32 {
-    clear_receipt(receipt);
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSessionBridge>() };
-    match operation(bridge, input) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.diagnostics.retain(&error, receipt);
-            0
-        }
-    }
-}
-
-/// Dereferences a borrowed request, or refuses a null one.
-unsafe fn request<'a, T>(request: *const T) -> Result<&'a T, CsharpEngineServicesError> {
-    unsafe { request.as_ref() }.ok_or_else(|| error("the request was null"))
-}
-
-macro_rules! request_operation {
-    ($name:ident, $request:ty, $output:ty, |$bridge:ident, $input:ident| $body:expr) => {
+macro_rules! operations {
+    ($($name:ident($input:ty) -> $output:ty { |$bridge:ident, $request:ident| $body:expr })*) => {$(
         unsafe extern "C" fn $name(
             context: *mut c_void,
-            input: *const $request,
+            $request: $input,
             result: *mut $output,
             receipt: *mut NativeOperationErrorReceipt,
         ) -> i32 {
-            unsafe {
-                refusable(context, input, result, receipt, |$bridge, input| {
-                    let $input = request(input)?;
-                    $body
-                })
-            }
+            serve(context, result, receipt, |$bridge: &mut RuntimeSessionBridge| $body)
         }
-    };
+    )*};
 }
 
-macro_rules! handle_operation {
-    ($name:ident, $output:ty, |$bridge:ident, $handle:ident| $body:expr) => {
-        unsafe extern "C" fn $name(
-            context: *mut c_void,
-            handle: NativeSessionHandle,
-            result: *mut $output,
-            receipt: *mut NativeOperationErrorReceipt,
-        ) -> i32 {
-            unsafe { refusable(context, handle, result, receipt, |$bridge, $handle| $body) }
-        }
-    };
+operations! {
+    host(*const NativeSessionHostRequest) -> NativeSessionHandle {
+        |bridge, request| bridge.host(&*request)
+    }
+    join(*const NativeSessionJoinRequest) -> NativeSessionHandle {
+        |bridge, request| bridge.join(&*request)
+    }
+    send(*const NativeSessionSendRequest) -> NativeSessionSendReceipt {
+        |bridge, request| bridge.send(&*request, false)
+    }
+    send_view(*const NativeSessionSendRequest) -> NativeSessionSendReceipt {
+        |bridge, request| bridge.send(&*request, true)
+    }
+    broadcast(*const NativeSessionBroadcastRequest) -> NativeSessionSendReceipt {
+        |bridge, request| bridge.broadcast(&*request)
+    }
+    send_chat(*const NativeSessionChatRequest) -> NativeSessionChatReceipt {
+        |bridge, request| bridge.send_chat(&*request)
+    }
+    read(NativeSessionHandle) -> NativeSessionReadout {
+        |bridge, session| bridge.read(session)
+    }
+    read_invitation(NativeSessionHandle) -> NativeByteResult {
+        |bridge, session| bridge.read_text(session, false)
+    }
+    read_diagnostic(NativeSessionHandle) -> NativeByteResult {
+        |bridge, session| bridge.read_text(session, true)
+    }
+    read_members(NativeSessionHandle) -> NativeSessionMemberResult {
+        |bridge, session| bridge.read_members(session)
+    }
+    take_events(NativeSessionHandle) -> NativeSessionEventResult {
+        |bridge, session| bridge.take_events(session)
+    }
+    read_chat(NativeSessionHandle) -> NativeSessionChatResult {
+        |bridge, session| bridge.read_chat(session)
+    }
 }
-
-request_operation!(
-    host,
-    NativeSessionHostRequest,
-    NativeSessionHandle,
-    |bridge, input| bridge.host(input)
-);
-request_operation!(
-    join,
-    NativeSessionJoinRequest,
-    NativeSessionHandle,
-    |bridge, input| bridge.join(input)
-);
-request_operation!(
-    send,
-    NativeSessionSendRequest,
-    NativeSessionSendReceipt,
-    |bridge, input| bridge.send(input, false)
-);
-request_operation!(
-    send_view,
-    NativeSessionSendRequest,
-    NativeSessionSendReceipt,
-    |bridge, input| bridge.send(input, true)
-);
-request_operation!(
-    broadcast,
-    NativeSessionBroadcastRequest,
-    NativeSessionSendReceipt,
-    |bridge, input| bridge.broadcast(input)
-);
-request_operation!(
-    send_chat,
-    NativeSessionChatRequest,
-    NativeSessionChatReceipt,
-    |bridge, input| bridge.send_chat(input)
-);
-handle_operation!(read, NativeSessionReadout, |bridge, handle| bridge
-    .read(handle));
-handle_operation!(read_invitation, NativeByteResult, |bridge, handle| bridge
-    .read_text(handle, false));
-handle_operation!(read_diagnostic, NativeByteResult, |bridge, handle| bridge
-    .read_text(handle, true));
-handle_operation!(read_members, NativeSessionMemberResult, |bridge, handle| {
-    bridge.read_members(handle)
-});
-handle_operation!(take_events, NativeSessionEventResult, |bridge, handle| {
-    bridge.take_events(handle)
-});
-handle_operation!(read_chat, NativeSessionChatResult, |bridge, handle| bridge
-    .read_chat(handle));
 
 /// Leaves the session: peers are told, and the handle is released.
-unsafe extern "C" fn destroy(context: *mut c_void, handle: NativeSessionHandle) -> i32 {
-    match unsafe { context.cast::<RuntimeSessionBridge>().as_mut() } {
-        Some(bridge) => {
-            if bridge.sessions.remove(&handle.value).is_some() {
-                ABI_OK
-            } else {
-                0
-            }
-        }
-        None => 0,
-    }
+unsafe extern "C" fn destroy(
+    context: *mut c_void,
+    handle: NativeSessionHandle,
+    receipt: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeSessionBridge| {
+            bridge
+                .sessions
+                .remove(&handle.value)
+                .map(drop)
+                .ok_or_else(|| error("unknown session"))
+        },
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeSessionBridge) -> NativeSessionApi {
@@ -575,6 +515,7 @@ pub(crate) fn api(bridge: &mut RuntimeSessionBridge) -> NativeSessionApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use crate::operation_diagnostics::{empty_receipt, receipt_codes};
     use std::time::{Duration, Instant};
 
@@ -714,7 +655,10 @@ mod tests {
             .exists());
 
         let api = api(&mut guest_bridge);
-        assert_eq!(unsafe { (api.destroy)(api.context, guest) }, ABI_OK);
+        assert_eq!(
+            unsafe { (api.destroy)(api.context, guest, std::ptr::null_mut()) },
+            ABI_OK
+        );
         let mut readout = NativeSessionReadout {
             state: NativeSessionState::Starting,
             role: NativeSessionRole::Host,

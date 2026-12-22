@@ -1,6 +1,6 @@
 use std::{ffi::c_void, sync::Arc};
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::serve;
 use core_ids::EntityId;
 use core_space::{GlobalPosition, WorldOrigin};
 use csharp_engine_abi::*;
@@ -11,7 +11,7 @@ use engine_spatial::{
 use crate::{
     composition::{
         borrowed_slice, native_quat, native_quat_value, native_vec3, native_vec3_value,
-        CsharpEngineServicesError, ABI_OK,
+        CsharpEngineServicesError,
     },
     spatial::RuntimeSpatialBridge,
 };
@@ -246,19 +246,12 @@ unsafe extern "C" fn prepare(
     handle: *mut NativeWorldOriginPreparedHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .prepare_world_origin(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        handle,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.prepare_world_origin(&*request),
+    )
 }
 
 unsafe extern "C" fn read(
@@ -267,17 +260,12 @@ unsafe extern "C" fn read(
     readout: *mut NativeWorldOriginReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_world_origin(request) {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_world_origin(request),
+    )
 }
 
 unsafe extern "C" fn read_prepared(
@@ -286,19 +274,12 @@ unsafe extern "C" fn read_prepared(
     result: *mut NativeWorldOriginPreparedResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .read_prepared_world_origin(request)
-    {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_prepared_world_origin(request),
+    )
 }
 
 unsafe extern "C" fn commit(
@@ -307,28 +288,28 @@ unsafe extern "C" fn commit(
     receipt: *mut NativeWorldOriginCommitReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.commit_world_origin(request) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.commit_world_origin(request),
+    )
 }
 
 unsafe extern "C" fn destroy_prepared(
     context: *mut c_void,
     handle: NativeWorldOriginPreparedHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.destroy_prepared_world_origin(handle);
-    ABI_OK
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            bridge.destroy_prepared_world_origin(handle);
+            Ok::<_, CsharpEngineServicesError>(())
+        },
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeWorldOriginApi {
@@ -352,6 +333,7 @@ fn world_origin_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use crate::spatial;
 
     fn session(api: &NativeSpatialApi) -> NativeSpatialSessionHandle {

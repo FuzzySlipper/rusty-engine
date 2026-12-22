@@ -6,7 +6,8 @@
 
 use std::{collections::BTreeSet, ffi::c_void};
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::{serve, Refusal};
+use crate::CsharpEngineServicesError;
 use core_ids::EntityId;
 use core_time::TickDelta;
 use csharp_engine_abi::*;
@@ -18,9 +19,7 @@ use engine_spatial::{
 use entity_state::{EntityTransform, KinematicBodyView};
 
 use crate::{
-    composition::{
-        borrowed_slice, native_quat, native_quat_value, native_vec3, native_vec3_value, ABI_OK,
-    },
+    composition::{borrowed_slice, native_quat, native_quat_value, native_vec3, native_vec3_value},
     spatial::RuntimeSpatialBridge,
 };
 
@@ -73,18 +72,12 @@ fn perceived_integration(
     }
 }
 
-fn warn_integration(context: *mut c_void, perceived: Option<&'static str>) {
-    let Some(code) = perceived else {
-        return;
-    };
-    if context.is_null() {
-        return;
+fn warn_integration(bridge: &mut RuntimeSpatialBridge, perceived: Option<&'static str>) {
+    if let Some(code) = perceived {
+        bridge.request_warnings.warn(code, || {
+            format!("a kinematic integration went on past a documented rule ({code}); its result is as given")
+        });
     }
-    // SAFETY: this exact context is supplied by `api` for the product lifetime.
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    bridge.request_warnings.warn(code, || {
-        format!("a kinematic integration went on past a documented rule ({code}); its result is as given")
-    });
 }
 
 fn native_result(value: IntegrationResult) -> NativeIntegrationResult {
@@ -100,25 +93,18 @@ fn native_result(value: IntegrationResult) -> NativeIntegrationResult {
     }
 }
 
-fn physics_status(error: PhysicsError) -> i32 {
-    match error {
-        PhysicsError::InvalidStep { .. } => NativeKinematicErrorStatus::InvalidStep as i32,
-        PhysicsError::StepOverflow => NativeKinematicErrorStatus::StepOverflow as i32,
-        PhysicsError::CollisionQueryRequired => {
-            NativeKinematicErrorStatus::CollisionQueryRequired as i32
-        }
-        PhysicsError::InvalidShape => NativeKinematicErrorStatus::InvalidShape as i32,
-        PhysicsError::NonFiniteInput => NativeKinematicErrorStatus::NonFiniteInput as i32,
+impl From<PhysicsError> for Refusal {
+    fn from(error: PhysicsError) -> Self {
+        CsharpEngineServicesError::new(error.code(), error.to_string()).into()
     }
 }
 
-fn motion_status(error: MotionPhaseError) -> i32 {
-    match error {
-        MotionPhaseError::InvalidDeltaSeconds { .. } => {
-            NativeKinematicErrorStatus::InvalidMotionDelta as i32
-        }
-        MotionPhaseError::EntityBatch(_) => NativeKinematicErrorStatus::MotionBatchRejected as i32,
-    }
+fn motion_error(error: MotionPhaseError) -> CsharpEngineServicesError {
+    let code = match error {
+        MotionPhaseError::InvalidDeltaSeconds { .. } => "invalid-motion-delta-seconds",
+        MotionPhaseError::EntityBatch(_) => "motion-batch-rejected",
+    };
+    CsharpEngineServicesError::new(code, format!("kinematic motion refused: {error}"))
 }
 
 fn native_motion_axis(axis: MotionAxis) -> NativeKinematicMotionAxis {
@@ -191,7 +177,7 @@ fn build_motion_result(
     scene: &engine_spatial::VoxelCollisionScene,
     request: &NativeKinematicMotionRequest,
     selected: &BTreeSet<EntityId>,
-) -> Result<NativeKinematicMotionResult, i32> {
+) -> Result<NativeKinematicMotionResult, CsharpEngineServicesError> {
     let mut rows = rows.iter().collect::<Vec<_>>();
     rows.sort_by_key(|row| row.entity_id);
     let included = |row: &NativeKinematicMotionEntityRow| {
@@ -214,7 +200,7 @@ fn build_motion_result(
     };
     let resolution =
         KinematicMotionSystem::resolve(scene, request.delta_seconds, &bodies, &blockers)
-            .map_err(motion_status)?;
+            .map_err(motion_error)?;
     let candidates = resolution
         .changed
         .iter()
@@ -261,29 +247,25 @@ unsafe extern "C" fn integrate(
     context: *mut c_void,
     request: NativeKinematicIntegrationRequest,
     result: *mut NativeIntegrationResult,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if result.is_null() {
-        return 0;
-    }
-    let value = native_step(request.step).and_then(|step| {
-        integrate_kinematic(
-            native_body(request.body),
-            native_settings(request.settings),
-            step,
-        )
-    });
-    match value {
-        Ok(value) => {
-            // SAFETY: result is an out pointer borrowed for this ABI call.
-            unsafe { *result = native_result(value) };
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let value = integrate_kinematic(
+                native_body(request.body),
+                native_settings(request.settings),
+                native_step(request.step)?,
+            )?;
             warn_integration(
-                context,
+                bridge,
                 perceived_integration(request.body, request.settings, request.step),
             );
-            ABI_OK
-        }
-        Err(error) => physics_status(error),
-    }
+            Ok::<_, PhysicsError>(native_result(value))
+        },
+    )
 }
 
 unsafe extern "C" fn integrate_spatial(
@@ -292,44 +274,30 @@ unsafe extern "C" fn integrate_spatial(
     result: *mut NativeIntegrationResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    // SAFETY: this exact context is supplied by `api` for the product lifetime.
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    let scene = match bridge.collision_source().scene(request.session) {
-        Ok(scene) => scene,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let value = native_step(request.step).and_then(|step| {
-        native_shape(request.shape).and_then(|shape| {
-            integrate_kinematic_with_query(
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let scene = bridge.collision_source().scene(request.session)?;
+            let value = integrate_kinematic_with_query(
                 native_body(request.body),
                 native_settings(request.settings),
-                step,
-                shape,
+                native_step(request.step)?,
+                native_shape(request.shape)?,
                 scene.as_ref(),
-            )
-        })
-    });
-    match value {
-        Ok(value) => {
-            // SAFETY: result is an out pointer borrowed for this ABI call.
-            unsafe { *result = native_result(value) };
-            let shape = native_vec3_value(request.shape.half_extents);
-            let perceived = perceived_integration(request.body, request.settings, request.step).or(
-                (!KinematicShape {
-                    half_extents: shape,
-                }
-                .documented())
-                .then_some("invalid-kinematic-shape"),
+            )?;
+            let shape = KinematicShape {
+                half_extents: native_vec3_value(request.shape.half_extents),
+            };
+            warn_integration(
+                bridge,
+                perceived_integration(request.body, request.settings, request.step)
+                    .or((!shape.documented()).then_some("invalid-kinematic-shape")),
             );
-            warn_integration(context, perceived);
-            ABI_OK
-        }
-        Err(error) => physics_status(error),
-    }
+            Ok::<_, Refusal>(native_result(value))
+        },
+    )
 }
 
 unsafe extern "C" fn run_motion(
@@ -338,38 +306,21 @@ unsafe extern "C" fn run_motion(
     result: *mut NativeKinematicMotionResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    // SAFETY: request is borrowed for this direct ABI call after its null check.
-    let request = unsafe { &*request };
-    let rows =
-        match unsafe { borrowed_slice(request.rows, request.rows_len, "kinematic motion rows") } {
-            Ok(rows) => rows,
-            _ => return 0,
-        };
-    let selected_ids = match unsafe {
-        borrowed_slice(
-            request.selected_entity_ids,
-            request.selected_entity_ids_len,
-            "kinematic motion selected entity ids",
-        )
-    } {
-        Ok(ids) => ids,
-        _ => return 0,
-    };
-    let selected = selected_ids.iter().copied().map(EntityId::new).collect();
-    // SAFETY: this exact context is supplied by `api` for the product lifetime.
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    let scene = match bridge.collision_source().scene(request.session) {
-        Ok(scene) => scene,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    match build_motion_result(bridge, rows, scene.as_ref(), request, &selected) {
-        Ok(value) => {
-            // SAFETY: result is an out pointer borrowed for this ABI call.
-            unsafe { *result = value };
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let request = &*request;
+            let rows = borrowed_slice(request.rows, request.rows_len, "kinematic motion rows")?;
+            let selected = borrowed_slice(
+                request.selected_entity_ids,
+                request.selected_entity_ids_len,
+                "kinematic motion selected entity ids",
+            )?;
+            let selected = selected.iter().copied().map(EntityId::new).collect();
+            let scene = bridge.collision_source().scene(request.session)?;
+            let value = build_motion_result(bridge, rows, scene.as_ref(), request, &selected)?;
             if request.delta_seconds < 0.0 {
                 bridge
                     .request_warnings
@@ -378,10 +329,9 @@ unsafe extern "C" fn run_motion(
                             .to_owned()
                     });
             }
-            ABI_OK
-        }
-        Err(status) => status,
-    }
+            Ok::<_, CsharpEngineServicesError>(value)
+        },
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeKinematicApi {
@@ -396,6 +346,8 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeKinematicApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
+    use crate::operation_diagnostics::{empty_receipt, receipt_codes};
     use crate::{spatial, voxel};
 
     fn session(api: &NativeSpatialApi) -> NativeSpatialSessionHandle {
@@ -507,6 +459,7 @@ mod tests {
                         step: step(1, 0.5),
                     },
                     &mut result,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK
@@ -619,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn physics_errors_have_distinct_stable_statuses() {
+    fn a_refused_integration_says_why() {
         let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
             .expect("diagnostics sink");
         let mut spatial = RuntimeSpatialBridge::new();
@@ -637,13 +590,14 @@ mod tests {
             step: step(1, 1.0),
         };
         let mut result = NativeIntegrationResult::default();
+        let mut receipt = empty_receipt();
         // A tick of no length integrates nothing, with one warning.
         let still = NativeKinematicIntegrationRequest {
             step: step(1, 0.0),
             ..request
         };
         assert_eq!(
-            unsafe { (api.integrate)(api.context, still, &mut result) },
+            unsafe { (api.integrate)(api.context, still, &mut result, std::ptr::null_mut()) },
             ABI_OK
         );
         let overflow = NativeKinematicIntegrationRequest {
@@ -651,9 +605,10 @@ mod tests {
             ..request
         };
         assert_eq!(
-            unsafe { (api.integrate)(api.context, overflow, &mut result) },
-            NativeKinematicErrorStatus::StepOverflow as i32
+            unsafe { (api.integrate)(api.context, overflow, &mut result, &mut receipt) },
+            0
         );
+        assert_eq!(receipt_codes(&receipt), ["physics-step-overflow"]);
         let query_required = NativeKinematicIntegrationRequest {
             body: body(
                 NativeVec3::default(),
@@ -663,9 +618,10 @@ mod tests {
             ..request
         };
         assert_eq!(
-            unsafe { (api.integrate)(api.context, query_required, &mut result) },
-            NativeKinematicErrorStatus::CollisionQueryRequired as i32
+            unsafe { (api.integrate)(api.context, query_required, &mut result, &mut receipt) },
+            0
         );
+        assert_eq!(receipt_codes(&receipt), ["collision-query-required"]);
         let non_finite = NativeKinematicIntegrationRequest {
             body: body(
                 NativeVec3 {
@@ -680,7 +636,7 @@ mod tests {
         };
         // Integration without a query is arithmetic returned as given.
         assert_eq!(
-            unsafe { (api.integrate)(api.context, non_finite, &mut result) },
+            unsafe { (api.integrate)(api.context, non_finite, &mut result, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(result.next_position.x, f32::INFINITY);
@@ -721,11 +677,10 @@ mod tests {
         let mut off_grid = swept;
         off_grid.body.position.x = f32::NAN;
         assert_eq!(
-            unsafe {
-                (api.integrate_spatial)(api.context, off_grid, &mut result, std::ptr::null_mut())
-            },
-            NativeKinematicErrorStatus::NonFiniteInput as i32
+            unsafe { (api.integrate_spatial)(api.context, off_grid, &mut result, &mut receipt) },
+            0
         );
+        assert_eq!(receipt_codes(&receipt), ["non-finite-physics-input"]);
         let invalid_shape = NativeKinematicSpatialIntegrationRequest {
             shape: NativeKinematicShape {
                 half_extents: NativeVec3 {
@@ -738,15 +693,11 @@ mod tests {
         };
         assert_eq!(
             unsafe {
-                (api.integrate_spatial)(
-                    api.context,
-                    invalid_shape,
-                    &mut result,
-                    std::ptr::null_mut(),
-                )
+                (api.integrate_spatial)(api.context, invalid_shape, &mut result, &mut receipt)
             },
-            NativeKinematicErrorStatus::InvalidShape as i32
+            0
         );
+        assert_eq!(receipt_codes(&receipt), ["invalid-kinematic-shape"]);
     }
 
     #[test]
@@ -885,13 +836,15 @@ mod tests {
             );
         }
         assert_eq!(codes(), ["invalid-motion-delta-seconds"]);
+        let mut receipt = empty_receipt();
         let unbounded = NativeKinematicMotionRequest {
             delta_seconds: f32::NAN,
             ..request
         };
         assert_eq!(
-            unsafe { (api.run_motion)(api.context, &unbounded, &mut second, std::ptr::null_mut()) },
-            NativeKinematicErrorStatus::InvalidMotionDelta as i32
+            unsafe { (api.run_motion)(api.context, &unbounded, &mut second, &mut receipt) },
+            0
         );
+        assert_eq!(receipt_codes(&receipt), ["invalid-motion-delta-seconds"]);
     }
 }

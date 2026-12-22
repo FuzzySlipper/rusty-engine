@@ -83,17 +83,12 @@ pub(super) unsafe extern "C" fn observe_anchor(
     output: *mut NativeDynamicsAnchorObservation,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.observe_anchor(request) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        output,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.observe_anchor(request),
+    )
 }
 pub(super) unsafe extern "C" fn step_with_reactions(
     context: *mut c_void,
@@ -101,17 +96,10 @@ pub(super) unsafe extern "C" fn step_with_reactions(
     output: *mut NativeDynamicsStepReceipt,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-        .step_with_reactions(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        output,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.step_with_reactions(&*request),
+    )
 }

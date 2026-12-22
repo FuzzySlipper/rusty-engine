@@ -61,43 +61,44 @@ pub(crate) unsafe extern "C" fn query_model_surface(
     result: *mut NativeModelSurfacePointsResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        let request = unsafe { *request };
-        animation_result(context, result, |bridge| {
-            // SAFETY: the caller keeps the points valid for this call.
-            let points = unsafe {
-                borrowed_slice(request.points, request.points_len, "model surface points")?
-            };
-            let max_distance = f64::from(request.max_distance);
-            let found: Vec<NativeModelSurfacePoint> =
-                with_placed_surface(bridge, request.model, request.placement, |surface| {
-                    points
-                        .iter()
-                        .map(|query| {
-                            surface.nearest(point(*query), max_distance).map_or_else(
-                                NativeModelSurfacePoint::default,
-                                |nearest| NativeModelSurfacePoint {
-                                    found: true,
-                                    point: native(nearest.point),
-                                    normal: native(nearest.normal),
-                                    distance: nearest.distance as f32,
-                                    inside: nearest.inside,
-                                },
-                            )
-                        })
-                        .collect()
-                })?;
-            let result = NativeModelSurfacePointsResult {
-                points: found.as_ptr(),
-                points_len: found.len(),
-            };
-            bridge.borrowed.hold(found);
-            Ok(result)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                let points = unsafe {
+                    borrowed_slice(request.points, request.points_len, "model surface points")?
+                };
+                let max_distance = f64::from(request.max_distance);
+                let found: Vec<NativeModelSurfacePoint> =
+                    with_placed_surface(bridge, request.model, request.placement, |surface| {
+                        points
+                            .iter()
+                            .map(|query| {
+                                surface.nearest(point(*query), max_distance).map_or_else(
+                                    NativeModelSurfacePoint::default,
+                                    |nearest| NativeModelSurfacePoint {
+                                        found: true,
+                                        point: native(nearest.point),
+                                        normal: native(nearest.normal),
+                                        distance: nearest.distance as f32,
+                                        inside: nearest.inside,
+                                    },
+                                )
+                            })
+                            .collect()
+                    })?;
+                let result = NativeModelSurfacePointsResult {
+                    points: found.as_ptr(),
+                    points_len: found.len(),
+                };
+                bridge.borrowed.hold(found);
+                Ok::<_, CsharpEngineServicesError>(result)
+            }
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn cast_model_rays(
@@ -106,44 +107,48 @@ pub(crate) unsafe extern "C" fn cast_model_rays(
     result: *mut NativeModelRayHitsResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        let request = unsafe { *request };
-        animation_result(context, result, |bridge| {
-            // SAFETY: the caller keeps the rays valid for this call.
-            let rays = unsafe { borrowed_slice(request.rays, request.rays_len, "model rays")? };
-            let max_distance = f64::from(request.max_distance);
-            let hits: Vec<NativeModelRayHit> =
-                with_placed_surface(bridge, request.model, request.placement, |surface| {
-                    rays.iter()
-                        .map(|ray| {
-                            surface
-                                .raycast(point(ray.origin), point(ray.direction), max_distance)
-                                .map_or_else(NativeModelRayHit::default, |hit| NativeModelRayHit {
-                                    hit: true,
-                                    point: native(hit.point),
-                                    normal: native(hit.normal),
-                                    distance: hit.distance as f32,
-                                    back_face: hit.back_face,
-                                })
-                        })
-                        .collect()
-                })?;
-            let result = NativeModelRayHitsResult {
-                hits: hits.as_ptr(),
-                hits_len: hits.len(),
-            };
-            bridge.borrowed.hold(hits);
-            Ok(result)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                let rays = unsafe { borrowed_slice(request.rays, request.rays_len, "model rays")? };
+                let max_distance = f64::from(request.max_distance);
+                let hits: Vec<NativeModelRayHit> =
+                    with_placed_surface(bridge, request.model, request.placement, |surface| {
+                        rays.iter()
+                            .map(|ray| {
+                                surface
+                                    .raycast(point(ray.origin), point(ray.direction), max_distance)
+                                    .map_or_else(NativeModelRayHit::default, |hit| {
+                                        NativeModelRayHit {
+                                            hit: true,
+                                            point: native(hit.point),
+                                            normal: native(hit.normal),
+                                            distance: hit.distance as f32,
+                                            back_face: hit.back_face,
+                                        }
+                                    })
+                            })
+                            .collect()
+                    })?;
+                let result = NativeModelRayHitsResult {
+                    hits: hits.as_ptr(),
+                    hits_len: hits.len(),
+                };
+                bridge.borrowed.hold(hits);
+                Ok::<_, CsharpEngineServicesError>(result)
+            }
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     /// A GLB prop of two closed cubes (side 1, about their origins) on mesh
     /// nodes under one parent: the parent turned 90° about y and raised 1,

@@ -92,17 +92,22 @@ pub type NativeResolveContentReference = unsafe extern "C" fn(
     *mut NativeContentReferenceHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyContentReference =
-    unsafe extern "C" fn(*mut c_void, NativeContentReferenceHandle) -> i32;
+pub type NativeDestroyContentReference = unsafe extern "C" fn(
+    *mut c_void,
+    NativeContentReferenceHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadContentReferenceInfo = unsafe extern "C" fn(
     *mut c_void,
     NativeContentReferenceHandle,
     *mut NativeContentReferenceInfoResult,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeReadContentBytes = unsafe extern "C" fn(
     *mut c_void,
     *const NativeContentReadBytesRequest,
     *mut NativeByteResult,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 
 /// An independently admitted collection. File references retain their bytes
@@ -166,12 +171,16 @@ pub struct NativeContentContainerPackRequest {
     pub compress: bool,
 }
 
-pub type NativeListContentBundles =
-    unsafe extern "C" fn(*mut c_void, *mut NativeContentBundleInfoResult) -> i32;
+pub type NativeListContentBundles = unsafe extern "C" fn(
+    *mut c_void,
+    *mut NativeContentBundleInfoResult,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeOpenContentBundle = unsafe extern "C" fn(
     *mut c_void,
     *const NativeContentBundleOpenRequest,
     *mut NativeContentBundleHandle,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeOpenContentContainer = unsafe extern "C" fn(
     *mut c_void,
@@ -193,12 +202,16 @@ pub type NativeReadContentBundleIdentity = unsafe extern "C" fn(
     *mut NativeContentSha256,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyContentBundle =
-    unsafe extern "C" fn(*mut c_void, NativeContentBundleHandle) -> i32;
+pub type NativeDestroyContentBundle = unsafe extern "C" fn(
+    *mut c_void,
+    NativeContentBundleHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadContentBundleFiles = unsafe extern "C" fn(
     *mut c_void,
     NativeContentBundleHandle,
     *mut NativeContentReferenceInfoResult,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeOpenContentBundleReference = unsafe extern "C" fn(
     *mut c_void,
@@ -232,4 +245,5 @@ pub type NativeAdmitContentReference = unsafe extern "C" fn(
     *mut c_void,
     *const NativeContentAdmissionRequest,
     *mut NativeContentReferenceHandle,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;

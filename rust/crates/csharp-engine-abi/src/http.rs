@@ -215,18 +215,27 @@ pub type NativeReadHttpDiagnostic = unsafe extern "C" fn(
     *mut NativeByteResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeCancelHttpTransfer =
-    unsafe extern "C" fn(*mut c_void, NativeHttpTransferHandle) -> i32;
-pub type NativeDestroyHttpTransfer =
-    unsafe extern "C" fn(*mut c_void, NativeHttpTransferHandle) -> i32;
+pub type NativeCancelHttpTransfer = unsafe extern "C" fn(
+    *mut c_void,
+    NativeHttpTransferHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeDestroyHttpTransfer = unsafe extern "C" fn(
+    *mut c_void,
+    NativeHttpTransferHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeOpenHttpLibrary = unsafe extern "C" fn(
     *mut c_void,
     *const NativeHttpLibraryOpenRequest,
     *mut NativeHttpLibraryHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyHttpLibrary =
-    unsafe extern "C" fn(*mut c_void, NativeHttpLibraryHandle) -> i32;
+pub type NativeDestroyHttpLibrary = unsafe extern "C" fn(
+    *mut c_void,
+    NativeHttpLibraryHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadHttpLibraryFiles = unsafe extern "C" fn(
     *mut c_void,
     NativeHttpLibraryHandle,

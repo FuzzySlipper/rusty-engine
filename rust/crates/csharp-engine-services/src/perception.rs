@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use engine_spatial::{
     SpatialOcclusionCollider, SpatialPerceptionObserver, SpatialPerceptionPairKind,
@@ -8,7 +8,7 @@ use engine_spatial::{
 };
 
 use crate::{
-    composition::{borrowed_slice, ABI_OK},
+    composition::borrowed_slice,
     spatial::{native_array, RuntimeSpatialBridge, SpatialCollisionSource},
     CsharpEngineServicesError,
 };
@@ -163,18 +163,12 @@ unsafe extern "C" fn query_perception(
     result: *mut NativePerceptionReadoutResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimePerceptionBridge>() };
-    match bridge.query(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimePerceptionBridge| bridge.query(&*request),
+    )
 }
 
 fn native_pair(value: engine_spatial::SpatialPerceptionPair) -> NativePerceptionPair {
@@ -208,6 +202,7 @@ fn count(value: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use crate::spatial;
     use std::sync::Arc;
 
@@ -291,7 +286,9 @@ mod tests {
         assert_eq!(aggregates[0].target, 2);
         assert_eq!(aggregates[0].visible_observer_count, 1);
         assert_eq!(
-            unsafe { (spatial_api.destroy_session)(spatial_api.context, session) },
+            unsafe {
+                (spatial_api.destroy_session)(spatial_api.context, session, std::ptr::null_mut())
+            },
             ABI_OK
         );
     }
@@ -395,7 +392,9 @@ mod tests {
             NativePerceptionPairKind::Visible
         );
         assert_eq!(
-            unsafe { (spatial_api.destroy_session)(spatial_api.context, session) },
+            unsafe {
+                (spatial_api.destroy_session)(spatial_api.context, session, std::ptr::null_mut())
+            },
             ABI_OK
         );
     }
@@ -490,7 +489,9 @@ mod tests {
         let pairs = unsafe { std::slice::from_raw_parts(result.pairs, result.pairs_len) };
         assert_eq!(pairs[0].kind, NativePerceptionPairKind::Occluded);
         assert_eq!(
-            unsafe { (spatial_api.destroy_session)(spatial_api.context, session) },
+            unsafe {
+                (spatial_api.destroy_session)(spatial_api.context, session, std::ptr::null_mut())
+            },
             ABI_OK
         );
     }

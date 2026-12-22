@@ -274,9 +274,9 @@ public sealed class Product : IEngineProduct
                 new PhysicsStep(1, 1)));
             throw new InvalidOperationException("no-collision Kinematic integration accepted a Spatial-session collision mode");
         }
-        catch (EngineCallException error) when (error.Status == (int)KinematicErrorStatus.CollisionQueryRequired)
+        catch (EngineCallException error) when (error.Diagnostics.Length > 0
+            && error.Diagnostics.Span[0].Code == "collision-query-required")
         {
-            // The named generated enum matches the discriminating ABI status.
         }
         Transform motionTransform = new(new Vector3(10.0f, 10.0f, 10.0f), Quaternion.Identity, Vector3.One);
         KinematicMotionResult motionPhase = _engine.Kinematic.RunMotion(new KinematicMotionRequest(

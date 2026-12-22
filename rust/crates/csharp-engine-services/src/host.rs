@@ -20,8 +20,8 @@ use csharp_engine_abi::{
 };
 use svc_host::{FolderChoice, FolderChoiceState, ToolRun, ToolRunSnapshot, ToolRunState};
 
-use crate::composition::{borrowed_utf8, ABI_OK};
-use crate::operation_diagnostics::{clear_receipt, refuse, BorrowedResult};
+use crate::composition::borrowed_utf8;
+use crate::operation_diagnostics::{serve, BorrowedResult};
 use crate::CsharpEngineServicesError;
 
 struct Folder {
@@ -103,7 +103,7 @@ impl RuntimeHostBridge {
         let folder = self
             .folders
             .get(&handle.value)
-            .ok_or_else(|| error("ENGINE_HOST_FOLDER_CHOICE", "unknown folder choice"))?;
+            .ok_or_else(unknown_folder_choice)?;
         let state = match &folder.snapshot {
             FolderChoiceState::Pending => NativeFolderChoiceState::Pending,
             FolderChoiceState::Cancelled => NativeFolderChoiceState::Cancelled,
@@ -121,7 +121,7 @@ impl RuntimeHostBridge {
         let folder = self
             .folders
             .get(&handle.value)
-            .ok_or_else(|| error("ENGINE_HOST_FOLDER_CHOICE", "unknown folder choice"))?;
+            .ok_or_else(unknown_folder_choice)?;
         let text = match (&folder.snapshot, diagnostic) {
             // The portal and the Windows dialog hand back UTF-8 paths.
             (FolderChoiceState::Chosen(path), false) => path.to_string_lossy().into_owned(),
@@ -190,9 +190,7 @@ impl RuntimeHostBridge {
     }
 
     fn run(&self, handle: NativeToolRunHandle) -> Result<&Run, CsharpEngineServicesError> {
-        self.runs
-            .get(&handle.value)
-            .ok_or_else(|| error("ENGINE_HOST_TOOL_RUN", "unknown tool run"))
+        self.runs.get(&handle.value).ok_or_else(unknown_tool_run)
     }
 
     fn read_tool_run(
@@ -243,6 +241,14 @@ fn utf8<'call>(
     unsafe { borrowed_utf8(value.bytes, value.len, field) }
 }
 
+fn unknown_folder_choice() -> CsharpEngineServicesError {
+    error("ENGINE_HOST_FOLDER_CHOICE", "unknown folder choice")
+}
+
+fn unknown_tool_run() -> CsharpEngineServicesError {
+    error("ENGINE_HOST_TOOL_RUN", "unknown tool run")
+}
+
 pub(crate) fn api(bridge: &mut RuntimeHostBridge) -> NativeHostApi {
     NativeHostApi {
         context: (bridge as *mut RuntimeHostBridge).cast(),
@@ -262,46 +268,21 @@ pub(crate) fn api(bridge: &mut RuntimeHostBridge) -> NativeHostApi {
     }
 }
 
-/// Runs one refusable operation: writes its result or reports its refusal
-/// through the receipt.
-unsafe fn refusable<Input, Output>(
-    context: *mut c_void,
-    input: Input,
-    result: *mut Output,
-    receipt: *mut NativeOperationErrorReceipt,
-    operation: impl FnOnce(&mut RuntimeHostBridge, Input) -> Result<Output, CsharpEngineServicesError>,
-) -> i32 {
-    clear_receipt(receipt);
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeHostBridge>() };
-    match operation(bridge, input) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => refuse(&error, receipt),
-    }
-}
-
-/// Dereferences a borrowed request, or refuses a null one.
-unsafe fn request<'a, T>(request: *const T) -> Result<&'a T, CsharpEngineServicesError> {
-    unsafe { request.as_ref() }.ok_or_else(|| error("ENGINE_HOST_REQUEST", "the request was null"))
-}
-
 unsafe extern "C" fn read(
     context: *mut c_void,
     output: *mut NativeHostReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, (), output, receipt, |bridge, ()| {
-            Ok(NativeHostReadout {
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeHostBridge| {
+            Ok::<_, CsharpEngineServicesError>(NativeHostReadout {
                 exit_available: bridge.exit.is_some(),
             })
-        })
-    }
+        },
+    )
 }
 
 unsafe extern "C" fn read_installed_content(
@@ -310,15 +291,18 @@ unsafe extern "C" fn read_installed_content(
     result: *mut NativeByteResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, (), result, receipt, |bridge, ()| {
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHostBridge| {
             let directory = bridge
                 .installed_content
                 .clone()
                 .unwrap_or_else(|| Arc::from(""));
-            Ok(bridge.hold_text(directory))
-        })
-    }
+            Ok::<_, CsharpEngineServicesError>(bridge.hold_text(directory))
+        },
+    )
 }
 
 unsafe extern "C" fn request_exit(
@@ -326,24 +310,21 @@ unsafe extern "C" fn request_exit(
     _request: *const NativeHostExitRequest,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &*context.cast::<RuntimeHostBridge>() };
-    match &bridge.exit {
-        Some(exit) => {
-            exit.store(true, Ordering::Release);
-            ABI_OK
-        }
-        None => refuse(
-            &CsharpEngineServicesError::new(
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeHostBridge| match &bridge.exit {
+            Some(exit) => {
+                exit.store(true, Ordering::Release);
+                Ok(())
+            }
+            None => Err(CsharpEngineServicesError::new(
                 "ENGINE_HOST_EXIT_UNAVAILABLE",
                 "this output has no window to close; streamed output stops when `rusty dev` does",
-            ),
-            error,
-        ),
-    }
+            )),
+        },
+    )
 }
 
 unsafe extern "C" fn choose_folder(
@@ -352,11 +333,12 @@ unsafe extern "C" fn choose_folder(
     result: *mut NativeFolderChoiceHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, input, result, receipt, |bridge, input| {
-            bridge.choose_folder(request(input)?)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHostBridge| bridge.choose_folder(&*input),
+    )
 }
 
 unsafe extern "C" fn read_folder_choice(
@@ -365,11 +347,12 @@ unsafe extern "C" fn read_folder_choice(
     result: *mut NativeFolderChoiceReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read_folder_choice(handle)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHostBridge| bridge.read_folder_choice(handle),
+    )
 }
 
 unsafe extern "C" fn read_folder_choice_path(
@@ -378,11 +361,12 @@ unsafe extern "C" fn read_folder_choice_path(
     result: *mut NativeByteResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read_folder_choice_text(handle, false)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHostBridge| bridge.read_folder_choice_text(handle, false),
+    )
 }
 
 unsafe extern "C" fn read_folder_choice_diagnostic(
@@ -391,28 +375,27 @@ unsafe extern "C" fn read_folder_choice_diagnostic(
     result: *mut NativeByteResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read_folder_choice_text(handle, true)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHostBridge| bridge.read_folder_choice_text(handle, true),
+    )
 }
 
 /// Forgets a choice. An open dialog stays until the player answers it.
 unsafe extern "C" fn destroy_folder_choice(
     context: *mut c_void,
     handle: NativeFolderChoiceHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    match unsafe { context.cast::<RuntimeHostBridge>().as_mut() } {
-        Some(bridge) => {
-            if bridge.folders.remove(&handle.value).is_some() {
-                ABI_OK
-            } else {
-                0
-            }
-        }
-        None => 0,
-    }
+    serve(context, &mut (), error, |bridge: &mut RuntimeHostBridge| {
+        bridge
+            .folders
+            .remove(&handle.value)
+            .map(drop)
+            .ok_or_else(unknown_folder_choice)
+    })
 }
 
 unsafe extern "C" fn run_tool(
@@ -421,11 +404,12 @@ unsafe extern "C" fn run_tool(
     result: *mut NativeToolRunHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, input, result, receipt, |bridge, input| {
-            bridge.run_tool(request(input)?)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHostBridge| bridge.run_tool(&*input),
+    )
 }
 
 unsafe extern "C" fn read_tool_run(
@@ -434,11 +418,12 @@ unsafe extern "C" fn read_tool_run(
     result: *mut NativeToolRunReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read_tool_run(handle)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHostBridge| bridge.read_tool_run(handle),
+    )
 }
 
 unsafe extern "C" fn read_tool_run_output(
@@ -447,44 +432,49 @@ unsafe extern "C" fn read_tool_run_output(
     result: *mut NativeByteResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read_tool_run_output(handle)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHostBridge| bridge.read_tool_run_output(handle),
+    )
 }
 
 /// Asks the tool to end; a later call reads `Cancelled` once it has stopped.
-unsafe extern "C" fn cancel_tool_run(context: *mut c_void, handle: NativeToolRunHandle) -> i32 {
-    match unsafe { context.cast::<RuntimeHostBridge>().as_ref() } {
-        Some(bridge) => match bridge.runs.get(&handle.value) {
-            Some(run) => {
-                run.run.cancel();
-                ABI_OK
-            }
-            None => 0,
-        },
-        None => 0,
-    }
+unsafe extern "C" fn cancel_tool_run(
+    context: *mut c_void,
+    handle: NativeToolRunHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, &mut (), error, |bridge: &mut RuntimeHostBridge| {
+        let run = bridge
+            .runs
+            .get(&handle.value)
+            .ok_or_else(unknown_tool_run)?;
+        run.run.cancel();
+        Ok::<_, CsharpEngineServicesError>(())
+    })
 }
 
 /// Releases a run, cancelling it if it is still going.
-unsafe extern "C" fn destroy_tool_run(context: *mut c_void, handle: NativeToolRunHandle) -> i32 {
-    match unsafe { context.cast::<RuntimeHostBridge>().as_mut() } {
-        Some(bridge) => {
-            if bridge.runs.remove(&handle.value).is_some() {
-                ABI_OK
-            } else {
-                0
-            }
-        }
-        None => 0,
-    }
+unsafe extern "C" fn destroy_tool_run(
+    context: *mut c_void,
+    handle: NativeToolRunHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, &mut (), error, |bridge: &mut RuntimeHostBridge| {
+        bridge
+            .runs
+            .remove(&handle.value)
+            .map(drop)
+            .ok_or_else(unknown_tool_run)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use crate::operation_diagnostics::{empty_receipt, receipt_codes};
     use std::time::{Duration, Instant};
 
@@ -652,7 +642,7 @@ mod tests {
         assert!(installed.join("installed").exists());
         assert!(!installed.join("escaped").exists());
         assert_eq!(
-            unsafe { (api.destroy_tool_run)(api.context, handle) },
+            unsafe { (api.destroy_tool_run)(api.context, handle, std::ptr::null_mut()) },
             ABI_OK
         );
     }

@@ -1,4 +1,5 @@
 use super::{api as implicit_api, RuntimeImplicitBridge};
+use crate::operation_diagnostics::{empty_receipt, receipt_codes};
 use crate::{
     appearance::{self, RuntimeAppearanceBridge},
     composition::ABI_OK,
@@ -289,7 +290,6 @@ fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() 
     assert_eq!(generation.boundary_edges, 0);
     assert_eq!(generation.non_manifold_edges, 0);
     assert_eq!(generation.inconsistent_winding_edges, 0);
-    assert_eq!(generate_error.diagnostics_len, 0);
 
     let mut first = NativeAppearanceHandle::default();
     let mut second = NativeAppearanceHandle::default();
@@ -1473,43 +1473,20 @@ fn native_implicit_frustum_samples_taper_with_start_to_end_orientation() {
 
 #[test]
 fn implicit_backend_panics_return_their_diagnostic() {
-    for operation_receipt in [false, true] {
-        let mut bridge = RuntimeImplicitBridge::new();
-        bridge.begin_call();
-        let context = std::ptr::from_mut(&mut bridge).cast();
-        let mut result = 0_u32;
-        let mut receipt = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
-        let status = if operation_receipt {
-            super::call_operation(context, &mut result, &mut receipt, |_| {
-                panic!("controlled implicit backend failure")
-            })
-        } else {
-            super::call(context, &mut result, &mut receipt, |_| {
-                panic!("controlled implicit backend failure")
-            })
-        };
-        assert_eq!(status, 0);
-        assert_ne!(receipt.diagnostics_len, 0);
-        assert_eq!(receipt.diagnostics_len, 1);
-        let diagnostic = unsafe { *receipt.diagnostics };
-        let code = unsafe {
-            std::str::from_utf8(std::slice::from_raw_parts(
-                diagnostic.code.bytes,
-                diagnostic.code.len,
-            ))
-        }
-        .unwrap();
-        assert_eq!(code, "CSHARP_IMPLICIT_SURFACE");
-        let message = unsafe {
-            std::str::from_utf8(std::slice::from_raw_parts(
-                diagnostic.message.bytes,
-                diagnostic.message.len,
-            ))
-        }
-        .unwrap();
-        assert!(message.contains("panicked"));
-        bridge.end_call();
-    }
+    let mut bridge = RuntimeImplicitBridge::new();
+    bridge.begin_call();
+    let mut receipt = empty_receipt();
+    let status = unsafe {
+        super::call(
+            std::ptr::from_mut(&mut bridge).cast(),
+            &mut 0_u32,
+            &mut receipt,
+            |_| panic!("controlled implicit backend failure"),
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(receipt_codes(&receipt), ["CSHARP_IMPLICIT_SURFACE"]);
+    bridge.end_call();
 }
 
 #[test]

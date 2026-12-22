@@ -7,13 +7,14 @@
 
 use std::collections::BTreeMap;
 
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use engine_spatial::{
     StaticMeshAssetId, StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform,
 };
 use svc_mesh::heightfield_collider::{CarriedTile, ColliderLayout, ColliderTiles};
 
-use super::{borrowed_slice, static_deferred, RuntimeSpatialBridge, SpatialSession, ABI_OK};
+use super::{borrowed_slice, static_deferred, RuntimeSpatialBridge, SpatialSession};
 use crate::CsharpEngineServicesError;
 
 /// Tile collision takes its ids from here up, out of a product's way: each
@@ -320,43 +321,18 @@ impl RuntimeSpatialBridge {
     }
 }
 
-/// Run `work` on the bridge behind `context`, reporting a refusal.
-unsafe fn operate<T>(
-    context: *mut std::ffi::c_void,
-    output: *mut T,
-    error: *mut NativeOperationErrorReceipt,
-    work: impl FnOnce(&mut RuntimeSpatialBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    crate::operation_diagnostics::clear_receipt(error);
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match work(bridge) {
-        Ok(value) => {
-            if !output.is_null() {
-                unsafe { *output = value };
-            }
-            ABI_OK
-        }
-        Err(refusal) => {
-            bridge.operation_diagnostics.retain(&refusal, error);
-            0
-        }
-    }
-}
-
 pub(super) unsafe extern "C" fn create(
     context: *mut std::ffi::c_void,
     request: NativeHeightfieldColliderCreateRequest,
     result: *mut NativeHeightfieldColliderHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, result, error, |bridge| {
-            bridge.create_collider(request)
-        })
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.create_collider(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn destroy(
@@ -364,11 +340,12 @@ pub(super) unsafe extern "C" fn destroy(
     collider: NativeHeightfieldColliderHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, std::ptr::null_mut(), error, |bridge| {
-            bridge.destroy_collider(collider)
-        })
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.destroy_collider(collider),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_focuses(
@@ -376,14 +353,12 @@ pub(super) unsafe extern "C" fn set_focuses(
     request: *const NativeHeightfieldColliderFocusRequest,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe {
-        operate(context, std::ptr::null_mut(), error, |bridge| {
-            bridge.set_focuses(&*request)
-        })
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.set_focuses(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn read_requests(
@@ -392,11 +367,12 @@ pub(super) unsafe extern "C" fn read_requests(
     result: *mut NativeHeightfieldRequestsResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, result, error, |bridge| {
-            bridge.read_requests(request)
-        })
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_requests(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn commit_tile(
@@ -405,14 +381,12 @@ pub(super) unsafe extern "C" fn commit_tile(
     receipt: *mut NativeHeightfieldCommitReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe {
-        operate(context, receipt, error, |bridge| {
-            bridge.commit_tile(&*request)
-        })
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.commit_tile(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn invalidate(
@@ -420,11 +394,12 @@ pub(super) unsafe extern "C" fn invalidate(
     request: NativeHeightfieldColliderInvalidateRequest,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, std::ptr::null_mut(), error, |bridge| {
-            bridge.invalidate(request)
-        })
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.invalidate(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn read(
@@ -433,5 +408,10 @@ pub(super) unsafe extern "C" fn read(
     readout: *mut NativeHeightfieldColliderReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.read(request)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read(request),
+    )
 }

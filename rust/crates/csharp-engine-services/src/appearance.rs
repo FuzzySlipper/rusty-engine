@@ -1,4 +1,6 @@
-use crate::composition::{borrowed_slice, borrowed_utf8, CsharpEngineServicesError, ABI_OK};
+#[cfg(test)]
+use crate::composition::ABI_OK;
+use crate::composition::{borrowed_slice, borrowed_utf8, CsharpEngineServicesError};
 
 mod animation_pose;
 mod characters;
@@ -21,6 +23,7 @@ pub(crate) use animation_pose::{
 pub(crate) use characters::tests::{characters_content_for_test, portrait_for_test};
 
 use crate::diagnostics::warn_on_admission;
+use crate::operation_diagnostics::serve;
 use crate::render_resources::{
     CsharpRenderResource, CsharpRenderResourceKind, GeneratedMeshes, RenderResourceImports,
     RenderResourceRegistry,
@@ -2203,13 +2206,11 @@ pub(crate) struct RuntimeAppearanceBridge {
     imports: RenderResourceImports,
     /// Parahuman character bundles the product opened (`Characters`).
     characters: characters::CharacterLibrary,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     /// Backing of the latest borrowed appearance result.
     pub(crate) borrowed: crate::operation_diagnostics::BorrowedResult,
     content: Option<*const crate::content::RuntimeContentBridge>,
     camera_view: Option<*const crate::camera_view::RuntimeCameraViewBridge>,
     staged: Option<RuntimeAppearanceCall>,
-    operation_error: Option<CsharpEngineServicesError>,
     presentation_diagnostics: Vec<StoredPresentationDiagnostic>,
     ghost_plate_realization: BTreeMap<u64, GhostPlateRealizationFact>,
     /// Each fact with the id it was given when it arrived.
@@ -2317,12 +2318,10 @@ impl RuntimeAppearanceBridge {
             content_resources,
             imports: RenderResourceImports::default(),
             characters: Default::default(),
-            operation_diagnostics: Default::default(),
             borrowed: Default::default(),
             content: None,
             camera_view: None,
             staged: None,
-            operation_error: None,
             presentation_diagnostics: Vec::new(),
             ghost_plate_realization: BTreeMap::new(),
             animation_realization_facts: VecDeque::new(),
@@ -2480,7 +2479,6 @@ impl RuntimeAppearanceBridge {
             preparation_batched: false,
             sky_released: Vec::new(),
         });
-        self.operation_error = None;
         self.take_in_partition_cuts();
         self.take_in_character_bodies();
     }
@@ -2546,7 +2544,6 @@ impl RuntimeAppearanceBridge {
     /// Takes the finished call, with the renderer releases for resources it
     /// released. A release failure is kept on the call for the caller.
     pub(crate) fn take_staged_call(&mut self) -> RuntimeAppearanceCall {
-        self.operation_error = None;
         // A resource its product released while still held goes with the
         // call that lets go of its last holder.
         if let Some(call) = self.staged.as_mut() {
@@ -3274,10 +3271,6 @@ impl RuntimeAppearanceBridge {
         self.staged_mut()?.state.ghost_plates.remove(&handle);
         self.ghost_plate_realization.remove(&handle);
         Ok(())
-    }
-
-    pub(crate) fn record_operation_error(&mut self, error: CsharpEngineServicesError) {
-        self.operation_error = Some(error);
     }
 
     fn record_presentation_diagnostic(
@@ -9493,22 +9486,12 @@ pub(crate) unsafe extern "C" fn open_render_resource(
     result: *mut NativeRenderResourceInfo,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        match bridge.open_resource(unsafe { &*request }) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.open_resource(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_render_resource(
@@ -9516,9 +9499,12 @@ pub(crate) unsafe extern "C" fn destroy_render_resource(
     resource: NativeRenderResourceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.destroy_resource(resource))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_resource(resource),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_primitive_appearance(
@@ -9527,9 +9513,12 @@ pub(crate) unsafe extern "C" fn create_primitive_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_result(context, result, |bridge| bridge.create_primitive(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_primitive(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn replace_primitive_appearance(
@@ -9538,9 +9527,12 @@ pub(crate) unsafe extern "C" fn replace_primitive_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_result(context, result, |bridge| bridge.replace_primitive(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.replace_primitive(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_mesh_appearance(
@@ -9549,11 +9541,12 @@ pub(crate) unsafe extern "C" fn create_mesh_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_result(context, result, |bridge| {
-            bridge.create_mesh_appearance(resource)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_mesh_appearance(resource),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_mesh_resource(
@@ -9561,9 +9554,12 @@ pub(crate) unsafe extern "C" fn destroy_mesh_resource(
     resource: NativeMeshResourceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.destroy_mesh_resource(resource))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_mesh_resource(resource),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_static_mesh_appearance(
@@ -9572,14 +9568,12 @@ pub(crate) unsafe extern "C" fn create_static_mesh_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        appearance_result(context, result, |bridge| unsafe {
-            bridge.create_static_mesh(&*request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_static_mesh(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_static_mesh_from_content_appearance(
@@ -9588,14 +9582,12 @@ pub(crate) unsafe extern "C" fn create_static_mesh_from_content_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        appearance_result(context, result, |bridge| {
-            bridge.create_static_mesh_from_content(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_static_mesh_from_content(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn replace_static_mesh_appearance(
@@ -9605,16 +9597,16 @@ pub(crate) unsafe extern "C" fn replace_static_mesh_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        appearance_result(context, result, |bridge| unsafe {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| unsafe {
             let request = &*request;
             bridge.destroy_appearance(appearance)?;
             bridge.create_static_mesh(request)
-        })
-    })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn replace_static_mesh_from_content_appearance(
@@ -9624,16 +9616,16 @@ pub(crate) unsafe extern "C" fn replace_static_mesh_from_content_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        appearance_result(context, result, |bridge| {
-            let request = unsafe { &*request };
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = &*request;
             bridge.destroy_appearance(appearance)?;
             bridge.create_static_mesh_from_content(request)
-        })
-    })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_static_mesh_materials(
@@ -9641,14 +9633,12 @@ pub(crate) unsafe extern "C" fn update_static_mesh_materials(
     request: *const NativeStaticMeshMaterialUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        appearance_void(context, |bridge| unsafe {
-            bridge.update_static_mesh_materials(&*request)
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.update_static_mesh_materials(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_static_mesh_material_factors(
@@ -9656,14 +9646,14 @@ pub(crate) unsafe extern "C" fn update_static_mesh_material_factors(
     request: *const NativeStaticMeshMaterialFactorsRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        appearance_void(context, |bridge| unsafe {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
             bridge.update_static_mesh_material_factors(&*request)
-        })
-    })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_sprite_appearance(
@@ -9672,9 +9662,12 @@ pub(crate) unsafe extern "C" fn create_sprite_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_result(context, result, |bridge| bridge.create_sprite(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_sprite(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn replace_sprite_appearance(
@@ -9683,9 +9676,12 @@ pub(crate) unsafe extern "C" fn replace_sprite_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_result(context, result, |bridge| bridge.replace_sprite(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.replace_sprite(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_sprite_atlas(
@@ -9694,14 +9690,12 @@ pub(crate) unsafe extern "C" fn create_sprite_atlas(
     result: *mut NativeSpriteAtlasHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        sprite_atlas_result(context, result, |bridge| unsafe {
-            bridge.create_sprite_atlas(&*request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_sprite_atlas(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_sprite_atlas(
@@ -9709,9 +9703,12 @@ pub(crate) unsafe extern "C" fn destroy_sprite_atlas(
     atlas: NativeSpriteAtlasHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.destroy_sprite_atlas(atlas))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_sprite_atlas(atlas),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_sprite_batch(
@@ -9720,14 +9717,12 @@ pub(crate) unsafe extern "C" fn create_sprite_batch(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        appearance_result(context, result, |bridge| unsafe {
-            bridge.create_sprite_batch(&*request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_sprite_batch(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_sprite_from_atlas(
@@ -9736,11 +9731,12 @@ pub(crate) unsafe extern "C" fn create_sprite_from_atlas(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_result(context, result, |bridge| {
-            bridge.create_sprite_from_atlas(request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_sprite_from_atlas(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn replace_sprite_from_atlas(
@@ -9749,11 +9745,12 @@ pub(crate) unsafe extern "C" fn replace_sprite_from_atlas(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_result(context, result, |bridge| {
-            bridge.replace_sprite_from_atlas(request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.replace_sprite_from_atlas(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_sprite_frame(
@@ -9761,9 +9758,12 @@ pub(crate) unsafe extern "C" fn set_sprite_frame(
     request: NativeSpriteFrameUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.set_sprite_frame(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_sprite_frame(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_sprite_viewport(
@@ -9771,9 +9771,12 @@ pub(crate) unsafe extern "C" fn set_sprite_viewport(
     request: NativeSpriteViewportUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.set_sprite_viewport(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_sprite_viewport(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_sprite_emission(
@@ -9781,9 +9784,12 @@ pub(crate) unsafe extern "C" fn set_sprite_emission(
     request: NativeSpriteEmissionUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.set_sprite_emission(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_sprite_emission(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_sprite(
@@ -9792,22 +9798,12 @@ pub(crate) unsafe extern "C" fn read_sprite(
     result: *mut NativeSpriteReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        match bridge.read_sprite(appearance) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_sprite(appearance),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_sprite_playback(
@@ -9816,22 +9812,12 @@ pub(crate) unsafe extern "C" fn create_sprite_playback(
     result: *mut NativeSpritePlaybackHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        match unsafe { bridge.create_sprite_playback(&*request) } {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_sprite_playback(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_sprite_playback(
@@ -9839,9 +9825,12 @@ pub(crate) unsafe extern "C" fn destroy_sprite_playback(
     playback: NativeSpritePlaybackHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.destroy_sprite_playback(playback))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_sprite_playback(playback),
+    )
 }
 
 pub(crate) unsafe extern "C" fn control_sprite_playback(
@@ -9850,22 +9839,12 @@ pub(crate) unsafe extern "C" fn control_sprite_playback(
     result: *mut NativeSpritePlaybackReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        match bridge.control_sprite_playback(request) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.control_sprite_playback(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn select_sprite_playback_frame(
@@ -9874,22 +9853,12 @@ pub(crate) unsafe extern "C" fn select_sprite_playback_frame(
     result: *mut NativeSpritePlaybackReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        match bridge.select_sprite_playback_frame(request) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.select_sprite_playback_frame(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn advance_sprite_playback(
@@ -9898,22 +9867,12 @@ pub(crate) unsafe extern "C" fn advance_sprite_playback(
     result: *mut NativeSpritePlaybackAdvanceResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        match bridge.advance_sprite_playback(unsafe { *request }) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.advance_sprite_playback(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn sample_sprite_playback(
@@ -9922,22 +9881,12 @@ pub(crate) unsafe extern "C" fn sample_sprite_playback(
     result: *mut NativeSpritePlaybackSample,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        match bridge.sample_sprite_playback(request) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.sample_sprite_playback(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_sprite_playback(
@@ -9946,22 +9895,12 @@ pub(crate) unsafe extern "C" fn read_sprite_playback(
     result: *mut NativeSpritePlaybackReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        match bridge.read_sprite_playback(playback) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_sprite_playback(playback),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_appearance(
@@ -9969,9 +9908,12 @@ pub(crate) unsafe extern "C" fn destroy_appearance(
     appearance: NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.destroy_appearance(appearance))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_appearance(appearance),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_light(
@@ -9980,9 +9922,12 @@ pub(crate) unsafe extern "C" fn create_light(
     result: *mut NativeLightHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        light_result(context, result, |bridge| bridge.create_light(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_light(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_light(
@@ -9990,9 +9935,12 @@ pub(crate) unsafe extern "C" fn update_light(
     request: NativeLightUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.update_light(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.update_light(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn replace_light(
@@ -10001,9 +9949,12 @@ pub(crate) unsafe extern "C" fn replace_light(
     result: *mut NativeLightHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        light_result(context, result, |bridge| bridge.replace_light(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.replace_light(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_light(
@@ -10011,9 +9962,12 @@ pub(crate) unsafe extern "C" fn destroy_light(
     light: NativeLightHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.destroy_light(light))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_light(light),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_light(
@@ -10022,22 +9976,12 @@ pub(crate) unsafe extern "C" fn read_light(
     result: *mut NativeLightReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        match bridge.read_light(light) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_light(light),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_material(
@@ -10046,9 +9990,12 @@ pub(crate) unsafe extern "C" fn create_material(
     result: *mut NativeMaterialHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        material_result(context, result, |bridge| bridge.create_material(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_material(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_terrain_layer_material(
@@ -10057,15 +10004,17 @@ pub(crate) unsafe extern "C" fn create_terrain_layer_material(
     result: *mut NativeMaterialHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        let request = unsafe { *request };
-        material_result(context, result, |bridge| {
-            bridge.create_terrain_layer_material(request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                bridge.create_terrain_layer_material(request)
+            }
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_authored_material(
@@ -10074,29 +10023,20 @@ pub(crate) unsafe extern "C" fn create_authored_material(
     result: *mut NativeMaterialHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() || result.is_null() {
-            return 0;
-        }
-        let request = unsafe { *request };
-        let material_id = match unsafe {
-            borrowed_utf8(
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            let material_id = borrowed_utf8(
                 request.material_id.bytes,
                 request.material_id.len,
                 "authored material id",
-            )
-        } {
-            Ok(material_id) => material_id,
-            Err(error) => {
-                unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() }.operation_error =
-                    Some(error);
-                return 0;
-            }
-        };
-        material_result(context, result, |bridge| {
+            )?;
             bridge.create_authored_material(request, material_id)
-        })
-    })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_material(
@@ -10104,9 +10044,12 @@ pub(crate) unsafe extern "C" fn update_material(
     request: NativeMaterialUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.update_material(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.update_material(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn replace_material(
@@ -10115,9 +10058,12 @@ pub(crate) unsafe extern "C" fn replace_material(
     result: *mut NativeMaterialHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        material_result(context, result, |bridge| bridge.replace_material(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.replace_material(request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_material(
@@ -10125,118 +10071,12 @@ pub(crate) unsafe extern "C" fn destroy_material(
     material: NativeMaterialHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.destroy_material(material))
-    })
-}
-
-fn appearance_result(
-    context: *mut c_void,
-    result: *mut NativeAppearanceHandle,
-    action: impl FnOnce(
-        &mut RuntimeAppearanceBridge,
-    ) -> Result<NativeAppearanceHandle, CsharpEngineServicesError>,
-) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    match action(bridge) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_error = Some(error);
-            0
-        }
-    }
-}
-
-fn light_result(
-    context: *mut c_void,
-    result: *mut NativeLightHandle,
-    action: impl FnOnce(
-        &mut RuntimeAppearanceBridge,
-    ) -> Result<NativeLightHandle, CsharpEngineServicesError>,
-) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    match action(bridge) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_error = Some(error);
-            0
-        }
-    }
-}
-
-fn material_result(
-    context: *mut c_void,
-    result: *mut NativeMaterialHandle,
-    action: impl FnOnce(
-        &mut RuntimeAppearanceBridge,
-    ) -> Result<NativeMaterialHandle, CsharpEngineServicesError>,
-) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    match action(bridge) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_error = Some(error);
-            0
-        }
-    }
-}
-
-fn sprite_atlas_result(
-    context: *mut c_void,
-    result: *mut NativeSpriteAtlasHandle,
-    action: impl FnOnce(
-        &mut RuntimeAppearanceBridge,
-    ) -> Result<NativeSpriteAtlasHandle, CsharpEngineServicesError>,
-) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    match action(bridge) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_error = Some(error);
-            0
-        }
-    }
-}
-
-pub(crate) fn appearance_void(
-    context: *mut c_void,
-    action: impl FnOnce(&mut RuntimeAppearanceBridge) -> Result<(), CsharpEngineServicesError>,
-) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    match action(bridge) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_error = Some(error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_material(material),
+    )
 }
 
 pub(crate) unsafe extern "C" fn publish_appearance_snapshot(
@@ -10245,21 +10085,12 @@ pub(crate) unsafe extern "C" fn publish_appearance_snapshot(
     fact_count: usize,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() {
-            return 0;
-        }
-        // SAFETY: context points at a box retained by `CsharpProductRuntime`.
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        // SAFETY: callback inputs are copied/validated before this method returns.
-        match unsafe { bridge.stage_snapshot(facts, fact_count) } {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.stage_snapshot(facts, fact_count),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_presentation(
@@ -10267,27 +10098,25 @@ pub(crate) unsafe extern "C" fn read_presentation(
     result: *mut NativePresentationReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        let state = bridge
-            .staged
-            .as_ref()
-            .map(|call| &call.state)
-            .unwrap_or(&bridge.state);
-        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-        unsafe {
-            *result = NativePresentationReadout {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let state = bridge
+                .staged
+                .as_ref()
+                .map(|call| &call.state)
+                .unwrap_or(&bridge.state);
+            let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+            Ok::<_, CsharpEngineServicesError>(NativePresentationReadout {
                 retained_object_count: count(state.projector.retained_objects()),
                 appearance_count: count(state.appearances.len()),
                 material_count: count(state.materials.len()),
                 resource_count: count(state.render_resources.len() + state.generated_meshes.len()),
-            };
-        }
-        ABI_OK
-    })
+            })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_resource_preparation(
@@ -10295,42 +10124,14 @@ pub(crate) unsafe extern "C" fn read_resource_preparation(
     result: *mut csharp_engine_abi::NativeResourcePreparationReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &*context.cast::<RuntimeAppearanceBridge>() };
-        unsafe { *result = bridge.resource_preparation() };
-        ABI_OK
-    })
-}
-
-pub(crate) fn animation_result<T: Copy>(
-    context: *mut c_void,
-    result: *mut T,
-    action: impl FnOnce(&mut RuntimeAppearanceBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    match action(bridge) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_error = Some(error);
-            0
-        }
-    }
-}
-
-fn animation_void(
-    context: *mut c_void,
-    action: impl FnOnce(&mut RuntimeAppearanceBridge) -> Result<(), CsharpEngineServicesError>,
-) -> i32 {
-    appearance_void(context, action)
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            Ok::<_, CsharpEngineServicesError>(bridge.resource_preparation())
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn open_animated_mesh(
@@ -10339,14 +10140,12 @@ pub(crate) unsafe extern "C" fn open_animated_mesh(
     result: *mut NativeRenderResourceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.open_animated_mesh(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.open_animated_mesh(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn open_animation_clip_pack(
     context: *mut c_void,
@@ -10354,112 +10153,98 @@ pub(crate) unsafe extern "C" fn open_animation_clip_pack(
     result: *mut NativeRenderResourceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.open_animation_clip_pack(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.open_animation_clip_pack(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn associate_animation_clip_pack(
     context: *mut c_void,
     request: *const NativeAnimationClipPackAssociationRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.associate_animation_clip_pack(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.associate_animation_clip_pack(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn associate_animation_clip_pack_by_joint_names(
     context: *mut c_void,
     request: *const NativeAnimationClipPackAssociationRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.associate_clip_pack(unsafe { &*request }, AnimationClipPackBinding::JointNames)
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            bridge.associate_clip_pack(&*request, AnimationClipPackBinding::JointNames)
+        },
+    )
 }
 pub(crate) unsafe extern "C" fn fit_animation_clip_translation(
     context: *mut c_void,
     request: *const NativeAnimationClipTranslationFitRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.fit_animation_clip_translation(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.fit_animation_clip_translation(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn set_splat_appearance(
     context: *mut c_void,
     request: *const NativeSplatAppearanceRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_splat_appearance(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_splat_appearance(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn set_splat_group_tint(
     context: *mut c_void,
     request: *const NativeSplatGroupTintRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_splat_group_tint(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_splat_group_tint(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn set_splat_color_set(
     context: *mut c_void,
     request: *const NativeSplatColorSetRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_splat_color_set(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_splat_color_set(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn set_instance_parameter(
     context: *mut c_void,
     request: *const NativeInstanceParameterRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_instance_parameter(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_instance_parameter(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn create_animated_mesh_appearance(
     context: *mut c_void,
@@ -10467,14 +10252,12 @@ pub(crate) unsafe extern "C" fn create_animated_mesh_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.create_animated_mesh_appearance(unsafe { *request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_animated_mesh_appearance(*request),
+    )
 }
 pub(crate) unsafe extern "C" fn replace_animated_mesh_appearance(
     context: *mut c_void,
@@ -10483,28 +10266,26 @@ pub(crate) unsafe extern "C" fn replace_animated_mesh_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.replace_animated_mesh_appearance(appearance, unsafe { *request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            bridge.replace_animated_mesh_appearance(appearance, *request)
+        },
+    )
 }
 pub(crate) unsafe extern "C" fn set_mesh_inspection(
     context: *mut c_void,
     request: *const NativeAnimatedMeshInspectionRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| unsafe {
-            bridge.set_mesh_inspection(&*request)
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_mesh_inspection(&*request),
+    )
 }
 /// The projector identity and embedded material slots of a live animated
 /// mesh appearance; `purpose` names the request in the refusal.
@@ -10558,37 +10339,38 @@ pub(crate) unsafe extern "C" fn update_animated_mesh_materials(
     request: *const NativeAnimatedMeshMaterialUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| unsafe {
-            bridge.update_animated_mesh_materials(&*request)
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.update_animated_mesh_materials(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn update_animated_mesh_material_factors(
     context: *mut c_void,
     request: *const NativeAnimatedMeshMaterialFactorsRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| unsafe {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
             bridge.update_animated_mesh_material_factors(&*request)
-        })
-    })
+        },
+    )
 }
 pub(crate) unsafe extern "C" fn destroy_animated_mesh_appearance(
     context: *mut c_void,
     appearance: NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_void(context, |bridge| bridge.destroy_appearance(appearance))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_appearance(appearance),
+    )
 }
 pub(crate) unsafe extern "C" fn create_animation_instance(
     context: *mut c_void,
@@ -10596,23 +10378,24 @@ pub(crate) unsafe extern "C" fn create_animation_instance(
     result: *mut NativeAnimationInstanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.create_animation_instance(unsafe { *request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_animation_instance(*request),
+    )
 }
 pub(crate) unsafe extern "C" fn destroy_animation_instance(
     context: *mut c_void,
     value: NativeAnimationInstanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_void(context, |bridge| bridge.destroy_animation_instance(value))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_animation_instance(value),
+    )
 }
 pub(crate) unsafe extern "C" fn replace_animation_instance(
     context: *mut c_void,
@@ -10621,28 +10404,24 @@ pub(crate) unsafe extern "C" fn replace_animation_instance(
     result: *mut NativeAnimationInstanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.replace_animation_instance(prior, unsafe { *request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.replace_animation_instance(prior, *request),
+    )
 }
 pub(crate) unsafe extern "C" fn set_animation_playback(
     context: *mut c_void,
     request: *const NativeAnimationPlaybackRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_animation_playback(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_animation_playback(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn create_animation_graph(
     context: *mut c_void,
@@ -10650,51 +10429,48 @@ pub(crate) unsafe extern "C" fn create_animation_graph(
     result: *mut NativeAnimationGraphHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.create_animation_graph(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_animation_graph(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn destroy_animation_graph(
     context: *mut c_void,
     value: NativeAnimationGraphHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_void(context, |bridge| bridge.destroy_animation_graph(value))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_animation_graph(value),
+    )
 }
 pub(crate) unsafe extern "C" fn define_animation_parameter(
     context: *mut c_void,
     request: *const NativeAnimationParameterDefinitionRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.define_animation_parameter(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.define_animation_parameter(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn define_animation_state(
     context: *mut c_void,
     request: *const NativeAnimationStateDefinitionRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.define_animation_state(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.define_animation_state(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn define_animation_transition(
     context: *mut c_void,
@@ -10702,28 +10478,24 @@ pub(crate) unsafe extern "C" fn define_animation_transition(
     result: *mut NativeAnimationTransitionHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.define_animation_transition(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.define_animation_transition(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn define_animation_condition(
     context: *mut c_void,
     request: *const NativeAnimationConditionDefinitionRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.define_animation_condition(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.define_animation_condition(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn create_animation_controller(
     context: *mut c_void,
@@ -10731,77 +10503,72 @@ pub(crate) unsafe extern "C" fn create_animation_controller(
     result: *mut NativeAnimationControllerHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.create_animation_controller(unsafe { *request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_animation_controller(*request),
+    )
 }
 pub(crate) unsafe extern "C" fn destroy_animation_controller(
     context: *mut c_void,
     value: NativeAnimationControllerHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_void(context, |bridge| bridge.destroy_animation_controller(value))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_animation_controller(value),
+    )
 }
 pub(crate) unsafe extern "C" fn set_animation_float(
     context: *mut c_void,
     request: *const NativeAnimationSetFloatRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_animation_float(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_animation_float(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn set_animation_bool(
     context: *mut c_void,
     request: *const NativeAnimationSetBoolRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_animation_bool(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_animation_bool(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn fire_animation_trigger(
     context: *mut c_void,
     request: *const NativeAnimationFireTriggerRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.fire_animation_trigger(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.fire_animation_trigger(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn tick_animation(
     context: *mut c_void,
     request: *const NativeAnimationTickRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| bridge.tick_animation(unsafe { *request }))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.tick_animation(*request),
+    )
 }
 pub(crate) unsafe extern "C" fn read_animation_controller(
     context: *mut c_void,
@@ -10809,20 +10576,24 @@ pub(crate) unsafe extern "C" fn read_animation_controller(
     result: *mut NativeAnimationControllerReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
-            bridge.read_animation_controller(value)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_animation_controller(value),
+    )
 }
 pub(crate) unsafe extern "C" fn read_animation(
     context: *mut c_void,
     result: *mut NativeAnimationReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, RuntimeAppearanceBridge::read_animation)
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        RuntimeAppearanceBridge::read_animation,
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_animation_realization(
@@ -10830,11 +10601,12 @@ pub(crate) unsafe extern "C" fn read_animation_realization(
     result: *mut NativeAnimationRealizationResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
-            bridge.read_animation_realization()
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_animation_realization(),
+    )
 }
 pub(crate) fn animation_api(bridge: &mut RuntimeAppearanceBridge) -> NativeAnimationApi {
     NativeAnimationApi {
@@ -12074,36 +11846,27 @@ pub(crate) unsafe extern "C" fn open_render_resource_from_content(
     result: *mut NativeRenderResourceInfo,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        let request = unsafe { *request };
-        match bridge
-            .content_reference(request.content)
-            .and_then(|content| {
-                // SAFETY: the borrowed keywords are copied before the call returns.
-                let keywords = unsafe { shader_keywords(request.shader_keywords)? };
-                bridge.admit_resource(
-                    content,
-                    request.filter,
-                    request.wrap,
-                    request.color_space,
-                    &keywords,
-                    request.deferred,
-                )
-            }) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            bridge
+                .content_reference(request.content)
+                .and_then(|content| {
+                    let keywords = unsafe { shader_keywords(request.shader_keywords)? };
+                    bridge.admit_resource(
+                        content,
+                        request.filter,
+                        request.wrap,
+                        request.color_space,
+                        &keywords,
+                        request.deferred,
+                    )
+                })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_static_mesh_from_content_reference(
@@ -12112,16 +11875,18 @@ pub(crate) unsafe extern "C" fn create_static_mesh_from_content_reference(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        let request = unsafe { *request };
-        appearance_result(context, result, |bridge| {
-            let content = bridge.content_reference(request.content)?;
-            bridge.admit_static_mesh(content, request.color, request.deferred)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                let content = bridge.content_reference(request.content)?;
+                bridge.admit_static_mesh(content, request.color, request.deferred)
+            }
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_animated_mesh_info(
@@ -12130,8 +11895,11 @@ pub(crate) unsafe extern "C" fn read_animated_mesh_info(
     result: *mut NativeAnimatedMeshInfo,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
             let mesh = bridge
                 .resource(resource.value)?
                 .animated_mesh()
@@ -12146,15 +11914,15 @@ pub(crate) unsafe extern "C" fn read_animated_mesh_info(
                 y: v[1],
                 z: v[2],
             };
-            Ok(NativeAnimatedMeshInfo {
+            Ok::<_, CsharpEngineServicesError>(NativeAnimatedMeshInfo {
                 bounds_min: vector(mesh.bounds.min),
                 bounds_max: vector(mesh.bounds.max),
                 clip_count: mesh_clips(mesh).count() as u32,
                 material_count: mesh.embedded_material_slots.len() as u32,
                 joint_count: mesh.rig.as_ref().map_or(0, |rig| rig.joints.len() as u32),
             })
-        })
-    })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_animation_clips(
@@ -12163,8 +11931,11 @@ pub(crate) unsafe extern "C" fn read_animation_clips(
     result: *mut NativeAnimationClipInfoResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
             let clips = bridge
                 .resource(resource.value)?
                 .animated_mesh()
@@ -12198,52 +11969,28 @@ pub(crate) unsafe extern "C" fn read_animation_clips(
                 clips_len: readout.len(),
             };
             bridge.borrowed.hold((clips, readout));
-            Ok(result)
-        })
-    })
+            Ok::<_, CsharpEngineServicesError>(result)
+        },
+    )
 }
 
 // Content import is a recoverable editing operation. A rejected source has not
 // staged a resource and must not poison the surrounding product callback.
-fn animation_content_result(
-    context: *mut c_void,
-    request: *const NativeAnimationContentRequest,
-    result: *mut NativeRenderResourceHandle,
-    receipt: *mut NativeOperationErrorReceipt,
-    clip_pack: bool,
-) -> i32 {
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    let outcome = bridge
-        .content_reference(unsafe { (*request).content })
-        .and_then(|content| {
-            if clip_pack {
-                bridge.admit_animation_clip_pack(content)
-            } else {
-                bridge.admit_animated_mesh(content, unsafe { (*request).deferred })
-            }
-        });
-    match outcome {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
-}
-
 pub(crate) unsafe extern "C" fn open_animated_mesh_from_content(
     context: *mut c_void,
     request: *const NativeAnimationContentRequest,
     result: *mut NativeRenderResourceHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    animation_content_result(context, request, result, receipt, false)
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let content = bridge.content_reference((*request).content)?;
+            bridge.admit_animated_mesh(content, (*request).deferred)
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn open_animation_clip_pack_from_content(
@@ -12252,7 +11999,15 @@ pub(crate) unsafe extern "C" fn open_animation_clip_pack_from_content(
     result: *mut NativeRenderResourceHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    animation_content_result(context, request, result, receipt, true)
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let content = bridge.content_reference((*request).content)?;
+            bridge.admit_animation_clip_pack(content)
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_texture_info(
@@ -12261,26 +12016,23 @@ pub(crate) unsafe extern "C" fn read_texture_info(
     result: *mut NativeTextureResourceInfo,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || result.is_null() {
-            return 0;
-        }
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        let Some(texture) = bridge
-            .resource(resource.value)
-            .ok()
-            .and_then(CsharpRenderResource::texture)
-        else {
-            return 0;
-        };
-        unsafe {
-            *result = NativeTextureResourceInfo {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let texture = bridge.resource(resource.value)?.texture().ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_RENDER_RESOURCE_HANDLE",
+                    "the render resource is not a texture",
+                )
+            })?;
+            Ok::<_, CsharpEngineServicesError>(NativeTextureResourceInfo {
                 width: texture.width,
                 height: texture.height,
-            };
-        }
-        ABI_OK
-    })
+            })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn publish_appearance_changes(
@@ -12288,44 +12040,29 @@ pub(crate) unsafe extern "C" fn publish_appearance_changes(
     request: *const NativeAppearanceChangesRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        // SAFETY: context points at a box retained by `CsharpProductRuntime`.
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        // SAFETY: the request and its spans are borrowed for this synchronous call.
-        let request = unsafe { &*request };
-        let outcome = (|| {
-            let facts = unsafe {
-                borrowed_slice(request.upserts, request.upserts_len, "appearance facts")
-            }?;
-            let removals =
-                unsafe { borrowed_slice(request.removals, request.removals_len, "removals") }?;
-            let rows = unsafe {
-                borrowed_slice(
-                    request.attachments,
-                    request.attachments_len,
-                    "joint attachments",
-                )
-            }?;
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = &*request;
+            let facts = borrowed_slice(request.upserts, request.upserts_len, "appearance facts")?;
+            let removals = borrowed_slice(request.removals, request.removals_len, "removals")?;
+            let rows = borrowed_slice(
+                request.attachments,
+                request.attachments_len,
+                "joint attachments",
+            )?;
             // A child attached twice takes its last joint; the projection
             // resolves each joint in its parent's rig.
             let mut attachments = BTreeMap::new();
             for row in rows {
-                let joint = unsafe { borrowed_utf8(row.joint.bytes, row.joint.len, "joint name") }?;
+                let joint = borrowed_utf8(row.joint.bytes, row.joint.len, "joint name")?;
                 attachments.insert(row.child_object_id, joint);
             }
             bridge.stage_changes(facts, Some(removals), &attachments)
-        })();
-        match outcome {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
+        },
+    )
 }
 
 /// One overlay set's landmark pairs as the renderer measured them, for
@@ -12440,14 +12177,15 @@ pub(crate) unsafe extern "C" fn read_landmarks(
     result: *mut NativeLandmarkReadResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is borrowed for this synchronous call.
-        let request = unsafe { &*request };
-        animation_result(context, result, |bridge| bridge.read_landmarks(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = &*request;
+            bridge.read_landmarks(request)
+        },
+    )
 }
 
 fn overlay_space(space: NativeOverlaySpace, entity: u64, joint: u32) -> OverlaySpace {
@@ -12504,15 +12242,12 @@ pub(crate) unsafe extern "C" fn publish_overlay_set(
     request: *const NativeOverlaySetRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if context.is_null() || request.is_null() {
-            return 0;
-        }
-        // SAFETY: context points at a box retained by `CsharpProductRuntime`.
-        let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-        // SAFETY: the request and its spans are borrowed for this synchronous call.
-        let request = unsafe { &*request };
-        let outcome = (|| {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = &*request;
             let name =
                 unsafe { borrowed_utf8(request.name.bytes, request.name.len, "overlay set name") }?;
             let rows =
@@ -12606,48 +12341,8 @@ pub(crate) unsafe extern "C" fn publish_overlay_set(
                 }]),
             );
             Ok::<(), CsharpEngineServicesError>(())
-        })();
-        match outcome {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.operation_error = Some(error);
-                0
-            }
-        }
-    })
-}
-
-/// Runs one graphics operation and returns its refusal through the receipt.
-/// A refusal is operation-local: the operation leaves staged state unchanged,
-/// and the generated caller owns the resulting exception. Nothing latches.
-pub(crate) fn appearance_operation(
-    context: *mut c_void,
-    receipt: *mut NativeOperationErrorReceipt,
-    call: impl FnOnce() -> i32,
-) -> i32 {
-    if !receipt.is_null() {
-        unsafe { *receipt = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() }.operation_error = None;
-    let status = call();
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    let operation_error = bridge.operation_error.take();
-    if status != ABI_OK && !receipt.is_null() {
-        let error = operation_error
-            .as_ref()
-            .map(|error| CsharpEngineServicesError::new(error.code(), error.detail()))
-            .unwrap_or_else(|| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_GRAPHICS_OPERATION",
-                    "graphics operation refused its supplied handle or request",
-                )
-            });
-        bridge.operation_diagnostics.retain(&error, receipt);
-    }
-    status
+        },
+    )
 }
 
 #[cfg(test)]
@@ -12939,30 +12634,6 @@ pub(super) mod tests {
         );
         bridge.end_call();
         assert_eq!(bridge.preparation_batch(), 2);
-    }
-
-    #[test]
-    fn refusal_returns_diagnostic_without_latching_the_call() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
-        bridge.begin_call();
-        let context = (&mut bridge as *mut RuntimeAppearanceBridge).cast();
-        let mut receipt = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
-        let status = appearance_operation(context, &mut receipt, || {
-            unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() }.record_operation_error(
-                CsharpEngineServicesError::new("REFUSED", "invalid particle"),
-            );
-            0
-        });
-        assert_eq!(status, 0);
-        assert_eq!(receipt.diagnostics_len, 1);
-        let diagnostic = unsafe { &*receipt.diagnostics };
-        assert_eq!(
-            unsafe { borrowed_utf8(diagnostic.code.bytes, diagnostic.code.len, "code") }.unwrap(),
-            "REFUSED"
-        );
-        assert!(bridge.operation_error.is_none());
-        bridge.end_call();
     }
 
     #[test]
@@ -18480,6 +18151,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                         (content as *mut crate::content::RuntimeContentBridge).cast(),
                         &request,
                         &mut handle,
+                        std::ptr::null_mut(),
                     )
                 },
                 ABI_OK
@@ -18514,7 +18186,6 @@ fn shade(surface: Surface) -> vec4<f32> {
         );
         let receipt = unsafe { receipt.assume_init() };
         assert_eq!(receipt.diagnostics_len, 1);
-        assert!(bridge.operation_error.is_none());
         assert!(bridge.resource(resource.value).is_ok());
         let external = external_image_glb(CHARACTER, "texture.png");
         let external_reference = admit(&mut content, &external);
@@ -20573,13 +20244,12 @@ fn shade(surface: Surface) -> vec4<f32> {
         let initial_call = bridge.take_staged_call();
         bridge.commit(initial_call);
         bridge.begin_call();
-        let error = bridge
+        bridge
             .presentation_create_billboard(&NativePresentationBillboardDescriptor {
                 height_pixels: f32::NAN,
                 ..descriptor
             })
             .expect_err("invalid replacement billboard");
-        bridge.record_operation_error(error);
         let facts = bridge.presentation_readout();
         assert_eq!(facts.billboard_diagnostics_len, 1);
         // Copy the borrowed diagnostic before the next call, as generated C# does.
@@ -20803,10 +20473,9 @@ fn shade(surface: Surface) -> vec4<f32> {
         invalid.meters = invalid_meters.as_ptr();
         // A NaN width reaches the layout: the update is refused whole.
         invalid.width_pixels = f32::NAN;
-        let error = bridge
+        bridge
             .presentation_update_structured_billboard(owner, &invalid)
             .expect_err("invalid meter update");
-        bridge.record_operation_error(error);
         assert_eq!(bridge.presentation_readout().billboard_diagnostics_len, 1);
         let call = bridge.take_staged_call();
         bridge.commit(call);

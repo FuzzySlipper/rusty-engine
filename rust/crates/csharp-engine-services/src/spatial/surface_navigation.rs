@@ -849,12 +849,9 @@ impl RuntimeSpatialBridge {
 }
 
 pub(super) unsafe extern "C" fn default_config(
-    context: *mut c_void,
+    _context: *mut c_void,
     config: *mut NativeSurfaceNavigationConfig,
 ) -> i32 {
-    if context.is_null() || config.is_null() {
-        return 0;
-    }
     unsafe { *config = default_native_config() };
     ABI_OK
 }
@@ -865,20 +862,15 @@ pub(super) unsafe extern "C" fn replace(
     receipt: *mut NativeSurfaceNavigationReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .replace_surface_navigation(request)
-    {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let request = &*request;
+            bridge.replace_surface_navigation(request)
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn read(
@@ -887,17 +879,12 @@ pub(super) unsafe extern "C" fn read(
     readout: *mut NativeSurfaceNavigationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_surface_navigation(request) {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_surface_navigation(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn request_path(
@@ -906,19 +893,12 @@ pub(super) unsafe extern "C" fn request_path(
     result: *mut NativeSurfaceNavigationPathResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .request_surface_navigation_path(request)
-    {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.request_surface_navigation_path(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn explain_cell(
@@ -927,20 +907,15 @@ pub(super) unsafe extern "C" fn explain_cell(
     readout: *mut NativeSurfaceNavigationCellReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || readout.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .explain_surface_navigation_cell(request)
-    {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let request = &*request;
+            bridge.explain_surface_navigation_cell(request)
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn explain_edge(
@@ -949,20 +924,15 @@ pub(super) unsafe extern "C" fn explain_edge(
     readout: *mut NativeSurfaceNavigationEdgeReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || readout.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .explain_surface_navigation_edge(request)
-    {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let request = &*request;
+            bridge.explain_surface_navigation_edge(request)
+        },
+    )
 }
 
 #[cfg(test)]

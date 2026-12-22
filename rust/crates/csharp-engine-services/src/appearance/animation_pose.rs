@@ -927,14 +927,12 @@ pub(crate) unsafe extern "C" fn set_animation_pose(
     request: *const NativeAnimationPoseRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_animation_pose(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_animation_pose(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_animation_layers(
@@ -942,14 +940,12 @@ pub(crate) unsafe extern "C" fn set_animation_layers(
     request: *const NativeAnimationLayersRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_animation_layers(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_animation_layers(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_animation_joints(
@@ -958,11 +954,12 @@ pub(crate) unsafe extern "C" fn read_animation_joints(
     result: *mut NativeAnimationJointInfoResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
-            bridge.read_animation_joints(resource)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_animation_joints(resource),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_animation_morph_targets(
@@ -971,11 +968,12 @@ pub(crate) unsafe extern "C" fn read_animation_morph_targets(
     result: *mut NativeAnimationMorphTargetsResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
-            bridge.read_animation_morph_targets(resource)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_animation_morph_targets(resource),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_animation_morph_weights(
@@ -983,14 +981,12 @@ pub(crate) unsafe extern "C" fn set_animation_morph_weights(
     request: *const NativeAnimationMorphWeightsRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_animation_morph_weights(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_animation_morph_weights(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_animation_joint_pose(
@@ -999,11 +995,12 @@ pub(crate) unsafe extern "C" fn read_animation_joint_pose(
     result: *mut NativeAnimationJointPoseResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
-            bridge.read_animation_joint_pose(instance)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_animation_joint_pose(instance),
+    )
 }
 
 pub(crate) unsafe extern "C" fn sample_animation_joint_pose(
@@ -1012,14 +1009,12 @@ pub(crate) unsafe extern "C" fn sample_animation_joint_pose(
     result: *mut NativeAnimationPoseSampleResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.sample_animation_joint_pose(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.sample_animation_joint_pose(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn sample_animation_model_joint_pose(
@@ -1028,14 +1023,12 @@ pub(crate) unsafe extern "C" fn sample_animation_model_joint_pose(
     result: *mut NativeAnimationPoseSampleResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| {
-            bridge.sample_animation_model_joint_pose(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.sample_animation_model_joint_pose(&*request),
+    )
 }
 
 /// The joint attachment fixture's character as object 7, published in the
@@ -1182,6 +1175,7 @@ pub(crate) fn cuts_for_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     const CHARACTER_GLB: &[u8] =
         include_bytes!("../../../../../fixtures/csharp-joint-attachments/content/body.glb");

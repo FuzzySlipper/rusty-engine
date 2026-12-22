@@ -80,19 +80,12 @@ pub(super) unsafe extern "C" fn read_collision_geometry(
     result: *mut NativeSpatialCollisionGeometryResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .read_collision_geometry(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_collision_geometry(&*request),
+    )
 }
 
 #[cfg(test)]

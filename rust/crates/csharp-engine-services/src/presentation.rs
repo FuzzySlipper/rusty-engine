@@ -2,17 +2,10 @@
 
 use std::ffi::c_void;
 
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 
-use crate::{appearance::RuntimeAppearanceBridge, composition::ABI_OK};
-
-unsafe fn bridge<'call>(context: *mut c_void) -> Option<&'call mut RuntimeAppearanceBridge> {
-    if context.is_null() {
-        None
-    } else {
-        Some(unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() })
-    }
-}
+use crate::{appearance::RuntimeAppearanceBridge, CsharpEngineServicesError};
 
 pub(crate) unsafe extern "C" fn create_billboard(
     context: *mut c_void,
@@ -20,24 +13,12 @@ pub(crate) unsafe extern "C" fn create_billboard(
     result: *mut NativePresentationBillboardHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() || result.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_create_billboard(unsafe { &*request }) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_create_billboard(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_billboard(
@@ -46,21 +27,14 @@ pub(crate) unsafe extern "C" fn update_billboard(
     request: *const NativePresentationBillboardDescriptor,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_update_billboard(owner, unsafe { &*request }) {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            bridge.presentation_update_billboard(owner, &*request)
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_structured_billboard(
@@ -69,24 +43,14 @@ pub(crate) unsafe extern "C" fn create_structured_billboard(
     result: *mut NativePresentationBillboardHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() || result.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_create_structured_billboard(unsafe { &*request }) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            bridge.presentation_create_structured_billboard(&*request)
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_structured_billboard(
@@ -95,21 +59,14 @@ pub(crate) unsafe extern "C" fn update_structured_billboard(
     request: *const NativePresentationStructuredBillboardDescriptor,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_update_structured_billboard(owner, unsafe { &*request }) {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            bridge.presentation_update_structured_billboard(owner, &*request)
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_billboard(
@@ -117,18 +74,12 @@ pub(crate) unsafe extern "C" fn destroy_billboard(
     owner: NativePresentationBillboardHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_destroy_billboard(owner) {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_destroy_billboard(owner),
+    )
 }
 
 pub(crate) unsafe extern "C" fn emit_particles(
@@ -137,25 +88,15 @@ pub(crate) unsafe extern "C" fn emit_particles(
     result: *mut NativePresentationParticleEmissionReceipt,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() || result.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        let request = unsafe { &*request };
-        match bridge.presentation_emit_particles(request.signal_id, request) {
-            Ok(receipt) => {
-                unsafe { *result = receipt };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = &*request;
+            bridge.presentation_emit_particles(request.signal_id, request)
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_emitter(
@@ -164,24 +105,12 @@ pub(crate) unsafe extern "C" fn create_emitter(
     result: *mut NativePresentationEmitterHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() || result.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_create_emitter(unsafe { &*request }) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_create_emitter(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_emitter(
@@ -190,21 +119,12 @@ pub(crate) unsafe extern "C" fn update_emitter(
     request: *const NativePresentationParticleDescriptor,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_update_emitter(owner, unsafe { &*request }) {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_update_emitter(owner, &*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_emitter(
@@ -212,18 +132,12 @@ pub(crate) unsafe extern "C" fn destroy_emitter(
     owner: NativePresentationEmitterHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_destroy_emitter(owner) {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_destroy_emitter(owner),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read(
@@ -231,16 +145,14 @@ pub(crate) unsafe extern "C" fn read(
     result: *mut NativePresentationFactsResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if result.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        unsafe { *result = bridge.presentation_readout() };
-        ABI_OK
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            Ok::<_, CsharpEngineServicesError>(bridge.presentation_readout())
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_ghost_plate(
@@ -249,24 +161,12 @@ pub(crate) unsafe extern "C" fn create_ghost_plate(
     result: *mut NativeGhostPlatePresentationHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() || result.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_create_ghost_plate(unsafe { *request }) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_create_ghost_plate(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_ghost_plate(
@@ -274,21 +174,12 @@ pub(crate) unsafe extern "C" fn update_ghost_plate(
     request: *const NativeUpdateGhostPlatePresentationRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_update_ghost_plate(unsafe { *request }) {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_update_ghost_plate(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn recapture_ghost_plate(
@@ -296,21 +187,12 @@ pub(crate) unsafe extern "C" fn recapture_ghost_plate(
     request: *const NativeRecaptureGhostPlatePresentationRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_recapture_ghost_plate(unsafe { *request }) {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_recapture_ghost_plate(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_ghost_plate(
@@ -319,24 +201,12 @@ pub(crate) unsafe extern "C" fn read_ghost_plate(
     result: *mut NativeGhostPlatePresentationReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if result.is_null() {
-            return 0;
-        }
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_read_ghost_plate(presentation) {
-            Ok(value) => {
-                unsafe { *result = value };
-                ABI_OK
-            }
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_read_ghost_plate(presentation),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_ghost_plate(
@@ -344,16 +214,12 @@ pub(crate) unsafe extern "C" fn destroy_ghost_plate(
     presentation: NativeGhostPlatePresentationHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        let Some(bridge) = (unsafe { bridge(context) }) else {
-            return 0;
-        };
-        match bridge.presentation_destroy_ghost_plate(presentation) {
-            Ok(()) => ABI_OK,
-            Err(error) => {
-                bridge.record_operation_error(error);
-                0
-            }
-        }
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            bridge.presentation_destroy_ghost_plate(presentation)
+        },
+    )
 }

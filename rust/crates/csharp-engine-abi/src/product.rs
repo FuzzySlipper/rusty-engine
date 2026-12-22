@@ -307,8 +307,11 @@ pub type NativeCreateSpatialSession = unsafe extern "C" fn(
     *mut NativeSpatialSessionHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroySpatialSession =
-    unsafe extern "C" fn(*mut c_void, NativeSpatialSessionHandle) -> i32;
+pub type NativeDestroySpatialSession = unsafe extern "C" fn(
+    *mut c_void,
+    NativeSpatialSessionHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeMotionResolve = unsafe extern "C" fn(
     *mut c_void,
     *const NativeMotionResolveRequest,
@@ -417,6 +420,7 @@ pub type NativeReadSpatialMap = unsafe extern "C" fn(
     *mut c_void,
     *const NativeSpatialMapRequest,
     *mut NativeSpatialMapResult,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeReadNavigationGrids = unsafe extern "C" fn(
     *mut c_void,
@@ -551,6 +555,7 @@ pub type NativeSpatialRaycast = unsafe extern "C" fn(
     *mut c_void,
     *const NativeSpatialRaycastRequest,
     *mut NativeSpatialHit,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeQueryPerception = unsafe extern "C" fn(
     *mut c_void,
@@ -562,26 +567,31 @@ pub type NativeSpatialSegmentCast = unsafe extern "C" fn(
     *mut c_void,
     *const NativeSpatialSegmentCastRequest,
     *mut NativeSpatialHit,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeSpatialOverlapAabb = unsafe extern "C" fn(
     *mut c_void,
     *const NativeSpatialAabbQueryRequest,
     *mut NativeSpatialQueryReceipt,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeSpatialSweepAabb = unsafe extern "C" fn(
     *mut c_void,
     *const NativeSpatialAabbQueryRequest,
     *mut NativeSpatialQueryReceipt,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeSpatialCastCapsule = unsafe extern "C" fn(
     *mut c_void,
     *const NativeSpatialCapsuleQueryRequest,
     *mut NativeSpatialHit,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeSpatialOverlapCapsule = unsafe extern "C" fn(
     *mut c_void,
     *const NativeSpatialCapsuleQueryRequest,
     *mut NativeSpatialHit,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeSpatialOverlapContacts = unsafe extern "C" fn(
     *mut c_void,
@@ -666,8 +676,11 @@ pub type NativeWorldOriginCommit = unsafe extern "C" fn(
     *mut NativeWorldOriginCommitReceipt,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyWorldOriginPrepared =
-    unsafe extern "C" fn(*mut c_void, NativeWorldOriginPreparedHandle) -> i32;
+pub type NativeDestroyWorldOriginPrepared = unsafe extern "C" fn(
+    *mut c_void,
+    NativeWorldOriginPreparedHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeOpenRenderResource = unsafe extern "C" fn(
     *mut c_void,
     *const NativeRenderResourceRequest,
@@ -1638,8 +1651,12 @@ pub type NativeDrawKeyedRng = unsafe extern "C" fn(
     *mut NativeKeyedRngReceipt,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDrawLcg15 =
-    unsafe extern "C" fn(*mut c_void, NativeLcg15Request, *mut NativeLcg15Receipt) -> i32;
+pub type NativeDrawLcg15 = unsafe extern "C" fn(
+    *mut c_void,
+    NativeLcg15Request,
+    *mut NativeLcg15Receipt,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeCreateScopedRng = unsafe extern "C" fn(
     *mut c_void,
     *const NativeScopedRngCreateRequest,
@@ -1652,19 +1669,31 @@ pub type NativeForkScopedRng = unsafe extern "C" fn(
     *mut NativeRngHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyScopedRng = unsafe extern "C" fn(*mut c_void, NativeRngHandle) -> i32;
-pub type NativeNextScopedRng =
-    unsafe extern "C" fn(*mut c_void, NativeRngHandle, *mut NativeRngValue) -> i32;
-pub type NativeNextBoundedScopedRng =
-    unsafe extern "C" fn(*mut c_void, NativeScopedRngBoundedRequest, *mut NativeRngValue) -> i32;
+pub type NativeDestroyScopedRng =
+    unsafe extern "C" fn(*mut c_void, NativeRngHandle, *mut NativeOperationErrorReceipt) -> i32;
+pub type NativeNextScopedRng = unsafe extern "C" fn(
+    *mut c_void,
+    NativeRngHandle,
+    *mut NativeRngValue,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeNextBoundedScopedRng = unsafe extern "C" fn(
+    *mut c_void,
+    NativeScopedRngBoundedRequest,
+    *mut NativeRngValue,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeOpenPersistenceStore = unsafe extern "C" fn(
     *mut c_void,
     *const NativePersistenceOpenRequest,
     *mut NativePersistenceStoreHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyPersistenceStore =
-    unsafe extern "C" fn(*mut c_void, NativePersistenceStoreHandle) -> i32;
+pub type NativeDestroyPersistenceStore = unsafe extern "C" fn(
+    *mut c_void,
+    NativePersistenceStoreHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeSavePersistence = unsafe extern "C" fn(
     *mut c_void,
     *const NativePersistenceSaveRequest,
@@ -1677,15 +1706,22 @@ pub type NativeLoadPersistence = unsafe extern "C" fn(
     *mut NativePersistenceBlobHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyPersistenceBlob =
-    unsafe extern "C" fn(*mut c_void, NativePersistenceBlobHandle) -> i32;
+pub type NativeDestroyPersistenceBlob = unsafe extern "C" fn(
+    *mut c_void,
+    NativePersistenceBlobHandle,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeDescribePersistenceBlob = unsafe extern "C" fn(
     *mut c_void,
     NativePersistenceBlobHandle,
     *mut NativePersistenceBlobInfo,
+    *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeCopyPersistenceBlob =
-    unsafe extern "C" fn(*mut c_void, *const NativePersistenceCopyBlobRequest) -> i32;
+pub type NativeCopyPersistenceBlob = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativePersistenceCopyBlobRequest,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 
 pub type NativeSetDynamicsChainLength = unsafe extern "C" fn(
     *mut c_void,

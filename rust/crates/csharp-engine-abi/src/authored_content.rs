@@ -981,12 +981,16 @@ pub type NativeAdmitAuthoredCatalogPayload = unsafe extern "C" fn(
     *mut NativeAuthoredCatalogHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyAuthoredCatalog =
-    unsafe extern "C" fn(*mut c_void, NativeAuthoredCatalogHandle) -> i32;
+pub type NativeDestroyAuthoredCatalog = unsafe extern "C" fn(
+    *mut c_void,
+    NativeAuthoredCatalogHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadAuthoredCatalog = unsafe extern "C" fn(
     *mut c_void,
     NativeAuthoredCatalogHandle,
     *mut NativeAuthoredCatalogReadoutResult,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeResolveAuthoredCatalogReference = unsafe extern "C" fn(
     *mut c_void,
@@ -1024,12 +1028,16 @@ pub type NativeAdmitAuthoredPrefabRegistryFromContent = unsafe extern "C" fn(
     *mut NativeAuthoredPrefabRegistryHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyAuthoredPrefabRegistry =
-    unsafe extern "C" fn(*mut c_void, NativeAuthoredPrefabRegistryHandle) -> i32;
+pub type NativeDestroyAuthoredPrefabRegistry = unsafe extern "C" fn(
+    *mut c_void,
+    NativeAuthoredPrefabRegistryHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadAuthoredPrefabRegistry = unsafe extern "C" fn(
     *mut c_void,
     NativeAuthoredPrefabRegistryHandle,
     *mut NativeAuthoredPrefabRegistryReadoutResult,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeResolveAuthoredPrefab = unsafe extern "C" fn(
     *mut c_void,
@@ -1049,10 +1057,14 @@ pub type NativePrepareAuthoredSceneFromContent = unsafe extern "C" fn(
     *mut NativeAuthoredScenePlanHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyAuthoredScenePlan =
-    unsafe extern "C" fn(*mut c_void, NativeAuthoredScenePlanHandle) -> i32;
+pub type NativeDestroyAuthoredScenePlan = unsafe extern "C" fn(
+    *mut c_void,
+    NativeAuthoredScenePlanHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadAuthoredScenePlan = unsafe extern "C" fn(
     *mut c_void,
     NativeAuthoredScenePlanHandle,
     *mut NativeAuthoredScenePlanReadoutResult,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;

@@ -1,5 +1,7 @@
 use std::{collections::BTreeMap, ffi::c_void};
 
+use crate::operation_diagnostics::{serve, Refusal, RefusalDiagnostic};
+use crate::CsharpEngineServicesError;
 use asset_catalog::{
     decode_catalog, AdmittedAssetCatalog, AssetCatalog, AssetContext, AtlasInset, AtlasPadding,
     AtlasRegionDefinition, CatalogEntry, CatalogResolveError, FallbackOutcome, FallbackVisual,
@@ -28,14 +30,13 @@ use render_model::RenderMaterialDescriptor;
 use render_projection::project_catalog_material;
 
 use crate::{
-    composition::{borrowed_slice, borrowed_utf8, ABI_OK},
+    composition::{borrowed_slice, borrowed_utf8},
     content::RuntimeContentBridge,
 };
 
 pub(crate) struct RuntimeAuthoredContentBridge {
     catalogs: BTreeMap<u64, AdmittedAssetCatalog>,
     next_catalog: u64,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     /// Backing of the latest borrowed authored-content result.
     borrowed: crate::operation_diagnostics::BorrowedResult,
     prefab_registries: BTreeMap<u64, AdmittedPrefabRegistry>,
@@ -60,6 +61,7 @@ impl Text {
 
 #[test]
 fn admits_prefab_registry_content_inside_the_owner() {
+    use crate::composition::ABI_OK;
     use std::collections::BTreeMap;
 
     fn slice(value: &'static [u8]) -> NativeUtf8Slice {
@@ -171,20 +173,24 @@ fn admits_prefab_registry_content_inside_the_owner() {
     );
     let mut readout: NativeAuthoredPrefabRegistryReadoutResult = unsafe { std::mem::zeroed() };
     assert_eq!(
-        unsafe { (api.read_prefab_registry)(api.context, registry, &mut readout) },
+        unsafe {
+            (api.read_prefab_registry)(api.context, registry, &mut readout, std::ptr::null_mut())
+        },
         ABI_OK
     );
     assert_eq!((readout.definitions_len, readout.parts_len), (1, 1));
     assert_eq!(
-        unsafe { (api.destroy_prefab_registry)(api.context, registry) },
+        unsafe { (api.destroy_prefab_registry)(api.context, registry, std::ptr::null_mut()) },
         ABI_OK
     );
     assert_eq!(
-        unsafe { (api.destroy_catalog)(api.context, catalog) },
+        unsafe { (api.destroy_catalog)(api.context, catalog, std::ptr::null_mut()) },
         ABI_OK
     );
     assert_eq!(
-        unsafe { (content_api.destroy_reference)(content_api.context, reference) },
+        unsafe {
+            (content_api.destroy_reference)(content_api.context, reference, std::ptr::null_mut())
+        },
         ABI_OK
     );
 }
@@ -266,6 +272,30 @@ enum AuthoredError {
         source: String,
     },
 }
+impl From<CsharpEngineServicesError> for AuthoredError {
+    fn from(error: CsharpEngineServicesError) -> Self {
+        Self::Simple {
+            code: error.code(),
+            message: error.detail().to_owned(),
+            source: String::new(),
+        }
+    }
+}
+impl From<AuthoredError> for Refusal {
+    fn from(error: AuthoredError) -> Self {
+        let AuthoredError::Simple {
+            code,
+            message,
+            source,
+        } = error;
+        std::iter::once(RefusalDiagnostic {
+            code: code.to_owned(),
+            message,
+            source,
+        })
+        .collect()
+    }
+}
 impl AuthoredError {
     fn simple(message: impl Into<String>) -> Self {
         Self::Simple {
@@ -281,7 +311,6 @@ impl RuntimeAuthoredContentBridge {
         Self {
             catalogs: BTreeMap::new(),
             next_catalog: 1,
-            operation_diagnostics: Default::default(),
             borrowed: Default::default(),
             prefab_registries: BTreeMap::new(),
             next_prefab_registry: 1,
@@ -2737,71 +2766,28 @@ pub(crate) fn api(bridge: &mut RuntimeAuthoredContentBridge) -> NativeAuthoredCo
         read_scene_plan,
     }
 }
-fn receipt(
-    bridge: &mut RuntimeAuthoredContentBridge,
-    error: AuthoredError,
-) -> NativeOperationErrorReceipt {
-    let facts: Vec<(String, String, String)> = match error {
-        AuthoredError::Simple {
-            code,
-            message,
-            source,
-        } => vec![(code.to_owned(), message, source)],
-    };
-    let mut out = crate::operation_diagnostics::empty_receipt();
-    bridge.operation_diagnostics.retain_all(
-        facts
-            .iter()
-            .map(|(code, message, source)| (code.as_str(), message.as_str(), source.as_str())),
-        &mut out,
-    );
-    out
-}
 unsafe extern "C" fn admit_catalog(
     context: *mut c_void,
     request: *const NativeAuthoredCatalogAdmitRequest,
     result: *mut NativeAuthoredCatalogHandle,
-    receipt_out: *mut NativeOperationErrorReceipt,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    let entries = match unsafe {
-        borrowed_slice(
-            request.entries,
-            request.entries_len,
-            "authored catalog entries",
-        )
-    } {
-        Ok(v) => v,
-        Err(_) => return 0,
-    };
-    let dependencies = match unsafe {
-        borrowed_slice(
-            request.dependencies,
-            request.dependencies_len,
-            "authored catalog dependencies",
-        )
-    } {
-        Ok(v) => v,
-        Err(_) => return 0,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.admit_rows(entries, dependencies) {
-        Ok(handle) => {
-            unsafe { *result = handle };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            let r = &*request;
+            bridge.admit_rows(
+                borrowed_slice(r.entries, r.entries_len, "authored catalog entries")?,
+                borrowed_slice(
+                    r.dependencies,
+                    r.dependencies_len,
+                    "authored catalog dependencies",
+                )?,
+            )
+        },
+    )
 }
 unsafe extern "C" fn admit_catalog_from_content(
     context: *mut c_void,
@@ -2809,25 +2795,15 @@ unsafe extern "C" fn admit_catalog_from_content(
     result: *mut NativeAuthoredCatalogHandle,
     receipt_out: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    let request = unsafe { *request };
-    match bridge.admit_content(request.content) {
-        Ok(handle) => {
-            unsafe { *result = handle };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt_out,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            let request = *request;
+            bridge.admit_content(request.content)
+        },
+    )
 }
 unsafe extern "C" fn admit_catalog_payload(
     context: *mut c_void,
@@ -2835,51 +2811,47 @@ unsafe extern "C" fn admit_catalog_payload(
     result: *mut NativeAuthoredCatalogHandle,
     receipt_out: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.admit_payload_rows(unsafe { *request }) {
-        Ok(handle) => {
-            unsafe { *result = handle };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt_out,
+        |bridge: &mut RuntimeAuthoredContentBridge| bridge.admit_payload_rows(*request),
+    )
 }
 unsafe extern "C" fn destroy_catalog(
     context: *mut c_void,
     handle: NativeAuthoredCatalogHandle,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    i32::from(handle.value != 0 && bridge.catalogs.remove(&handle.value).is_some())
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            bridge
+                .catalogs
+                .remove(&handle.value)
+                .map(drop)
+                .ok_or_else(|| AuthoredError::simple("unknown catalog handle"))
+        },
+    )
 }
 unsafe extern "C" fn read_catalog(
     context: *mut c_void,
     handle: NativeAuthoredCatalogHandle,
     result: *mut NativeAuthoredCatalogReadoutResult,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.read_catalog(handle) {
-        Some(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        None => 0,
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            bridge
+                .read_catalog(handle)
+                .ok_or_else(|| AuthoredError::simple("unknown catalog handle"))
+        },
+    )
 }
 unsafe extern "C" fn resolve_reference(
     context: *mut c_void,
@@ -2887,24 +2859,12 @@ unsafe extern "C" fn resolve_reference(
     result: *mut NativeAuthoredResolvedEntryResult,
     receipt_out: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.resolve(unsafe { *request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt_out,
+        |bridge: &mut RuntimeAuthoredContentBridge| bridge.resolve(*request),
+    )
 }
 unsafe extern "C" fn resolve_material(
     context: *mut c_void,
@@ -2912,24 +2872,12 @@ unsafe extern "C" fn resolve_material(
     result: *mut NativeAuthoredMaterialResolutionResult,
     receipt_out: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.resolve_material(unsafe { *request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt_out,
+        |bridge: &mut RuntimeAuthoredContentBridge| bridge.resolve_material(*request),
+    )
 }
 unsafe extern "C" fn resolve_voxel_surface(
     context: *mut c_void,
@@ -2937,24 +2885,12 @@ unsafe extern "C" fn resolve_voxel_surface(
     result: *mut NativeAuthoredVoxelSurfaceResolutionResult,
     receipt_out: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.resolve_voxel_surface(unsafe { *request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt_out,
+        |bridge: &mut RuntimeAuthoredContentBridge| bridge.resolve_voxel_surface(*request),
+    )
 }
 unsafe extern "C" fn resolve_fallback(
     context: *mut c_void,
@@ -2962,422 +2898,240 @@ unsafe extern "C" fn resolve_fallback(
     result: *mut NativeAuthoredFallbackResult,
     receipt_out: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.resolve_fallback(unsafe { *request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt_out,
+        |bridge: &mut RuntimeAuthoredContentBridge| bridge.resolve_fallback(*request),
+    )
 }
 unsafe extern "C" fn admit_prefab_registry(
     context: *mut c_void,
     request: *const NativeAuthoredPrefabRegistryAdmitRequest,
     result: *mut NativeAuthoredPrefabRegistryHandle,
-    receipt_out: *mut NativeOperationErrorReceipt,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    let definitions = match unsafe {
-        borrowed_slice(
-            request.definitions,
-            request.definitions_len,
-            "prefab definitions",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let parts = match unsafe { borrowed_slice(request.parts, request.parts_len, "prefab parts") } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let roles = match unsafe { borrowed_slice(request.roles, request.roles_len, "prefab roles") } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let removed_roles = match unsafe {
-        borrowed_slice(
-            request.removed_roles,
-            request.removed_roles_len,
-            "prefab removed roles",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let overrides = match unsafe {
-        borrowed_slice(request.overrides, request.overrides_len, "prefab overrides")
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let entity_definition_ids = match unsafe {
-        borrowed_slice(
-            request.entity_definition_ids,
-            request.entity_definition_ids_len,
-            "prefab entity definition ids",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.admit_prefab_rows(
-        request,
-        definitions,
-        parts,
-        roles,
-        removed_roles,
-        overrides,
-        entity_definition_ids,
-    ) {
-        Ok(handle) => {
-            unsafe { *result = handle };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            let r = *request;
+            bridge.admit_prefab_rows(
+                r,
+                borrowed_slice(r.definitions, r.definitions_len, "prefab definitions")?,
+                borrowed_slice(r.parts, r.parts_len, "prefab parts")?,
+                borrowed_slice(r.roles, r.roles_len, "prefab roles")?,
+                borrowed_slice(r.removed_roles, r.removed_roles_len, "prefab removed roles")?,
+                borrowed_slice(r.overrides, r.overrides_len, "prefab overrides")?,
+                borrowed_slice(
+                    r.entity_definition_ids,
+                    r.entity_definition_ids_len,
+                    "prefab entity definition ids",
+                )?,
+            )
+        },
+    )
 }
 unsafe extern "C" fn admit_prefab_registry_from_content(
     context: *mut c_void,
     request: *const NativeAuthoredPrefabRegistryFromContentRequest,
     result: *mut NativeAuthoredPrefabRegistryHandle,
-    receipt_out: *mut NativeOperationErrorReceipt,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    let entity_definition_ids = match unsafe {
-        borrowed_slice(
-            request.entity_definition_ids,
-            request.entity_definition_ids_len,
-            "prefab entity definition ids",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.admit_prefab_content(request, entity_definition_ids) {
-        Ok(handle) => {
-            unsafe { *result = handle };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            let r = *request;
+            bridge.admit_prefab_content(
+                r,
+                borrowed_slice(
+                    r.entity_definition_ids,
+                    r.entity_definition_ids_len,
+                    "prefab entity definition ids",
+                )?,
+            )
+        },
+    )
 }
 unsafe extern "C" fn destroy_prefab_registry(
     context: *mut c_void,
     handle: NativeAuthoredPrefabRegistryHandle,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    i32::from(handle.value != 0 && bridge.prefab_registries.remove(&handle.value).is_some())
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            bridge
+                .prefab_registries
+                .remove(&handle.value)
+                .map(drop)
+                .ok_or_else(|| AuthoredError::simple("unknown prefab registry handle"))
+        },
+    )
 }
 unsafe extern "C" fn read_prefab_registry(
     context: *mut c_void,
     handle: NativeAuthoredPrefabRegistryHandle,
     result: *mut NativeAuthoredPrefabRegistryReadoutResult,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.read_prefab_registry(handle) {
-        Some(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        None => 0,
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            bridge
+                .read_prefab_registry(handle)
+                .ok_or_else(|| AuthoredError::simple("unknown prefab registry handle"))
+        },
+    )
 }
 unsafe extern "C" fn resolve_prefab(
     context: *mut c_void,
     request: *const NativeAuthoredPrefabResolveRequest,
     result: *mut NativeAuthoredResolvedPrefabResult,
-    receipt_out: *mut NativeOperationErrorReceipt,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    let instance_overrides = match unsafe {
-        borrowed_slice(
-            request.instance_overrides,
-            request.instance_overrides_len,
-            "prefab instance overrides",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.resolve_prefab_registry(request, instance_overrides) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            let r = *request;
+            bridge.resolve_prefab_registry(
+                r,
+                borrowed_slice(
+                    r.instance_overrides,
+                    r.instance_overrides_len,
+                    "prefab instance overrides",
+                )?,
+            )
+        },
+    )
 }
 unsafe extern "C" fn prepare_scene(
     context: *mut c_void,
     request: *const NativeAuthoredScenePrepareRequest,
     result: *mut NativeAuthoredScenePlanHandle,
-    receipt_out: *mut NativeOperationErrorReceipt,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    let entity_definition_ids = match unsafe {
-        borrowed_slice(
-            request.entity_definition_ids,
-            request.entity_definition_ids_len,
-            "scene entity definition ids",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let generator_presets = match unsafe {
-        borrowed_slice(
-            request.generator_presets,
-            request.generator_presets_len,
-            "scene generator presets",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let catalog_ids = match unsafe {
-        borrowed_slice(
-            request.catalog_ids,
-            request.catalog_ids_len,
-            "scene logical catalog ids",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let dependencies = match unsafe {
-        borrowed_slice(
-            request.dependencies,
-            request.dependencies_len,
-            "scene dependencies",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let nodes = match unsafe { borrowed_slice(request.nodes, request.nodes_len, "scene nodes") } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let tags = match unsafe { borrowed_slice(request.tags, request.tags_len, "scene tags") } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let instances = match unsafe {
-        borrowed_slice(request.instances, request.instances_len, "scene instances")
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let lights = match unsafe { borrowed_slice(request.lights, request.lights_len, "scene lights") }
-    {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let bootstraps = match unsafe {
-        borrowed_slice(
-            request.bootstraps,
-            request.bootstraps_len,
-            "scene bootstraps",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let generators = match unsafe {
-        borrowed_slice(
-            request.generators,
-            request.generators_len,
-            "scene generators",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let catalog_bindings = match unsafe {
-        borrowed_slice(
-            request.catalog_bindings,
-            request.catalog_bindings_len,
-            "scene catalog bindings",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.prepare_scene_rows(
-        request,
-        entity_definition_ids,
-        generator_presets,
-        catalog_ids,
-        dependencies,
-        nodes,
-        tags,
-        instances,
-        lights,
-        bootstraps,
-        generators,
-        catalog_bindings,
-    ) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            let r = *request;
+            bridge.prepare_scene_rows(
+                r,
+                borrowed_slice(
+                    r.entity_definition_ids,
+                    r.entity_definition_ids_len,
+                    "scene entity definition ids",
+                )?,
+                borrowed_slice(
+                    r.generator_presets,
+                    r.generator_presets_len,
+                    "scene generator presets",
+                )?,
+                borrowed_slice(
+                    r.catalog_ids,
+                    r.catalog_ids_len,
+                    "scene logical catalog ids",
+                )?,
+                borrowed_slice(r.dependencies, r.dependencies_len, "scene dependencies")?,
+                borrowed_slice(r.nodes, r.nodes_len, "scene nodes")?,
+                borrowed_slice(r.tags, r.tags_len, "scene tags")?,
+                borrowed_slice(r.instances, r.instances_len, "scene instances")?,
+                borrowed_slice(r.lights, r.lights_len, "scene lights")?,
+                borrowed_slice(r.bootstraps, r.bootstraps_len, "scene bootstraps")?,
+                borrowed_slice(r.generators, r.generators_len, "scene generators")?,
+                borrowed_slice(
+                    r.catalog_bindings,
+                    r.catalog_bindings_len,
+                    "scene catalog bindings",
+                )?,
+            )
+        },
+    )
 }
 unsafe extern "C" fn prepare_scene_from_content(
     context: *mut c_void,
     request: *const NativeAuthoredScenePrepareFromContentRequest,
     result: *mut NativeAuthoredScenePlanHandle,
-    receipt_out: *mut NativeOperationErrorReceipt,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt_out.is_null() {
-        return 0;
-    }
-    unsafe { *receipt_out = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    let entity_definition_ids = match unsafe {
-        borrowed_slice(
-            request.entity_definition_ids,
-            request.entity_definition_ids_len,
-            "scene entity definition ids",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let generator_presets = match unsafe {
-        borrowed_slice(
-            request.generator_presets,
-            request.generator_presets_len,
-            "scene generator presets",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let catalog_ids = match unsafe {
-        borrowed_slice(
-            request.catalog_ids,
-            request.catalog_ids_len,
-            "scene logical catalog ids",
-        )
-    } {
-        Ok(value) => value,
-        Err(_) => return 0,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.prepare_scene_content(
-        request,
-        entity_definition_ids,
-        generator_presets,
-        catalog_ids,
-    ) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { *receipt_out = receipt(bridge, error) };
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            let r = *request;
+            bridge.prepare_scene_content(
+                r,
+                borrowed_slice(
+                    r.entity_definition_ids,
+                    r.entity_definition_ids_len,
+                    "scene entity definition ids",
+                )?,
+                borrowed_slice(
+                    r.generator_presets,
+                    r.generator_presets_len,
+                    "scene generator presets",
+                )?,
+                borrowed_slice(
+                    r.catalog_ids,
+                    r.catalog_ids_len,
+                    "scene logical catalog ids",
+                )?,
+            )
+        },
+    )
 }
 unsafe extern "C" fn destroy_scene_plan(
     context: *mut c_void,
     handle: NativeAuthoredScenePlanHandle,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    i32::from(handle.value != 0 && bridge.scene_plans.remove(&handle.value).is_some())
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            bridge
+                .scene_plans
+                .remove(&handle.value)
+                .map(drop)
+                .ok_or_else(|| AuthoredError::simple("unknown scene plan handle"))
+        },
+    )
 }
 unsafe extern "C" fn read_scene_plan(
     context: *mut c_void,
     handle: NativeAuthoredScenePlanHandle,
     result: *mut NativeAuthoredScenePlanReadoutResult,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAuthoredContentBridge>() };
-    match bridge.read_scene_plan(handle) {
-        Some(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        None => 0,
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeAuthoredContentBridge| {
+            bridge
+                .read_scene_plan(handle)
+                .ok_or_else(|| AuthoredError::simple("unknown scene plan handle"))
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use sha2::{Digest, Sha256};
 
     fn slice(value: &'static [u8]) -> NativeUtf8Slice {
@@ -3809,7 +3563,14 @@ fn shade(surface: Surface) -> vec4<f32> {
             voxel_surfaces_len: 0,
         };
         assert_eq!(
-            unsafe { (api.read_catalog)(api.context, from_content, &mut readout) },
+            unsafe {
+                (api.read_catalog)(
+                    api.context,
+                    from_content,
+                    &mut readout,
+                    std::ptr::null_mut(),
+                )
+            },
             ABI_OK
         );
         assert_eq!(readout.entry_count, 1);
@@ -3936,11 +3697,17 @@ fn shade(surface: Surface) -> vec4<f32> {
             0
         );
         assert_eq!(
-            unsafe { (api.destroy_catalog)(api.context, from_content) },
+            unsafe { (api.destroy_catalog)(api.context, from_content, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(
-            unsafe { (content_api.destroy_reference)(content_api.context, reference) },
+            unsafe {
+                (content_api.destroy_reference)(
+                    content_api.context,
+                    reference,
+                    std::ptr::null_mut(),
+                )
+            },
             ABI_OK
         );
 
@@ -3971,7 +3738,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             },
             ABI_OK
         );
-        assert_eq!(unsafe { (api.destroy_catalog)(api.context, typed) }, ABI_OK);
+        assert_eq!(
+            unsafe { (api.destroy_catalog)(api.context, typed, std::ptr::null_mut()) },
+            ABI_OK
+        );
 
         let material = [NativeAuthoredCatalogEntryInput {
             id: slice(b"material/test"),
@@ -4216,7 +3986,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             voxel_surfaces_len: 0,
         };
         assert_eq!(
-            unsafe { (api.read_catalog)(api.context, catalog, &mut readout) },
+            unsafe { (api.read_catalog)(api.context, catalog, &mut readout, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(
@@ -4321,7 +4091,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             NativeAuthoredFallbackOutcomeKind::UseFallback
         );
         assert_eq!(
-            unsafe { (api.destroy_catalog)(api.context, catalog) },
+            unsafe { (api.destroy_catalog)(api.context, catalog, std::ptr::null_mut()) },
             ABI_OK
         );
     }
@@ -4442,7 +4212,14 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mut inspection: NativeAuthoredPrefabRegistryReadoutResult =
             unsafe { std::mem::zeroed() };
         assert_eq!(
-            unsafe { (api.read_prefab_registry)(api.context, registry, &mut inspection) },
+            unsafe {
+                (api.read_prefab_registry)(
+                    api.context,
+                    registry,
+                    &mut inspection,
+                    std::ptr::null_mut(),
+                )
+            },
             ABI_OK
         );
         assert_eq!(
@@ -4507,15 +4284,15 @@ fn shade(surface: Surface) -> vec4<f32> {
             ABI_OK
         );
         assert_eq!(
-            unsafe { (api.destroy_prefab_registry)(api.context, missing) },
+            unsafe { (api.destroy_prefab_registry)(api.context, missing, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(
-            unsafe { (api.destroy_prefab_registry)(api.context, registry) },
+            unsafe { (api.destroy_prefab_registry)(api.context, registry, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(
-            unsafe { (api.destroy_catalog)(api.context, catalog) },
+            unsafe { (api.destroy_catalog)(api.context, catalog, std::ptr::null_mut()) },
             ABI_OK
         );
     }
@@ -4933,7 +4710,9 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mut typed_readout =
             unsafe { std::mem::zeroed::<NativeAuthoredScenePlanReadoutResult>() };
         assert_eq!(
-            unsafe { (api.read_scene_plan)(api.context, typed, &mut typed_readout) },
+            unsafe {
+                (api.read_scene_plan)(api.context, typed, &mut typed_readout, std::ptr::null_mut())
+            },
             ABI_OK
         );
         assert_eq!(
@@ -4958,7 +4737,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         );
 
         assert_eq!(
-            unsafe { (api.destroy_scene_plan)(api.context, typed) },
+            unsafe { (api.destroy_scene_plan)(api.context, typed, std::ptr::null_mut()) },
             ABI_OK
         );
 
@@ -4989,7 +4768,14 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mut content_readout =
             unsafe { std::mem::zeroed::<NativeAuthoredScenePlanReadoutResult>() };
         assert_eq!(
-            unsafe { (api.read_scene_plan)(api.context, from_content, &mut content_readout) },
+            unsafe {
+                (api.read_scene_plan)(
+                    api.context,
+                    from_content,
+                    &mut content_readout,
+                    std::ptr::null_mut(),
+                )
+            },
             ABI_OK
         );
         assert_eq!(
@@ -5020,19 +4806,25 @@ fn shade(surface: Surface) -> vec4<f32> {
             -1.0
         );
         assert_eq!(
-            unsafe { (api.destroy_scene_plan)(api.context, from_content) },
+            unsafe { (api.destroy_scene_plan)(api.context, from_content, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(
-            unsafe { (api.destroy_prefab_registry)(api.context, registry) },
+            unsafe { (api.destroy_prefab_registry)(api.context, registry, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(
-            unsafe { (api.destroy_catalog)(api.context, catalog) },
+            unsafe { (api.destroy_catalog)(api.context, catalog, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(
-            unsafe { (content_api.destroy_reference)(content_api.context, content_reference) },
+            unsafe {
+                (content_api.destroy_reference)(
+                    content_api.context,
+                    content_reference,
+                    std::ptr::null_mut(),
+                )
+            },
             ABI_OK
         );
     }

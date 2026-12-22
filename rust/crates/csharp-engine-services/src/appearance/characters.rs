@@ -1962,43 +1962,23 @@ impl RuntimeAppearanceBridge {
     }
 }
 
-fn respond<T>(
-    context: *mut c_void,
-    result: *mut T,
-    call: impl FnOnce(&mut RuntimeAppearanceBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    match call(bridge) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.record_operation_error(error);
-            0
-        }
-    }
-}
-
 unsafe extern "C" fn open_bundle(
     context: *mut c_void,
     request: *const NativeCharacterBundleRequest,
     result: *mut NativeCharacterBundleHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        respond(context, result, |bridge| {
-            bridge.open_character_bundle(request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                bridge.open_character_bundle(request)
+            }
+        },
+    )
 }
 
 unsafe extern "C" fn open_bundle_from_content(
@@ -2007,16 +1987,17 @@ unsafe extern "C" fn open_bundle_from_content(
     result: *mut NativeCharacterBundleHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        respond(context, result, |bridge| {
-            bridge.open_character_bundle_from_content(request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                bridge.open_character_bundle_from_content(request)
+            }
+        },
+    )
 }
 
 unsafe extern "C" fn extend_bundle(
@@ -2024,14 +2005,12 @@ unsafe extern "C" fn extend_bundle(
     request: *const NativeCharacterBundleOverlayRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        appearance_void(context, |bridge| {
-            bridge.extend_character_bundle(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.extend_character_bundle(&*request),
+    )
 }
 
 unsafe extern "C" fn extend_bundle_from_content(
@@ -2039,14 +2018,14 @@ unsafe extern "C" fn extend_bundle_from_content(
     request: *const NativeCharacterBundleOverlayFromContentRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        appearance_void(context, |bridge| {
-            bridge.extend_character_bundle_from_content(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            bridge.extend_character_bundle_from_content(&*request)
+        },
+    )
 }
 
 unsafe extern "C" fn close_bundle(
@@ -2054,9 +2033,12 @@ unsafe extern "C" fn close_bundle(
     bundle: NativeCharacterBundleHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.close_character_bundle(bundle))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.close_character_bundle(bundle),
+    )
 }
 
 unsafe extern "C" fn generate_recipe(
@@ -2065,16 +2047,17 @@ unsafe extern "C" fn generate_recipe(
     result: *mut NativeByteResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        respond(context, result, |bridge| {
-            bridge.generate_character_recipe(request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                bridge.generate_character_recipe(request)
+            }
+        },
+    )
 }
 
 unsafe extern "C" fn create_body(
@@ -2083,16 +2066,17 @@ unsafe extern "C" fn create_body(
     result: *mut NativeCharacterBody,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        respond(context, result, |bridge| {
-            bridge.create_character_body(request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                bridge.create_character_body(request)
+            }
+        },
+    )
 }
 
 unsafe extern "C" fn read_body(
@@ -2101,9 +2085,12 @@ unsafe extern "C" fn read_body(
     result: *mut NativeCharacterBody,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        respond(context, result, |bridge| bridge.read_character_body(mesh))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_character_body(mesh),
+    )
 }
 
 /// A portrait the Engine plays on an animation instance: parahuman's
@@ -2364,14 +2351,12 @@ unsafe extern "C" fn set_gaze(
     request: *const NativeCharacterGazeRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_character_gaze(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_character_gaze(&*request),
+    )
 }
 
 unsafe extern "C" fn read_soft_garment(
@@ -2380,16 +2365,17 @@ unsafe extern "C" fn read_soft_garment(
     result: *mut NativeCharacterSoftGarmentResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        respond(context, result, |bridge| {
-            bridge.read_character_soft_garment(&request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                bridge.read_character_soft_garment(&request)
+            }
+        },
+    )
 }
 
 unsafe extern "C" fn create_soft_garment_material(
@@ -2398,16 +2384,17 @@ unsafe extern "C" fn create_soft_garment_material(
     result: *mut NativeMaterialHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        respond(context, result, |bridge| {
-            bridge.create_character_soft_garment_material(&request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                bridge.create_character_soft_garment_material(&request)
+            }
+        },
+    )
 }
 
 unsafe extern "C" fn set_portrait(
@@ -2415,14 +2402,12 @@ unsafe extern "C" fn set_portrait(
     request: *const NativeCharacterPortraitRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_void(context, |bridge| {
-            bridge.set_character_portrait(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_character_portrait(&*request),
+    )
 }
 
 unsafe extern "C" fn clear_portrait(
@@ -2430,9 +2415,12 @@ unsafe extern "C" fn clear_portrait(
     instance: NativeAnimationInstanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_void(context, |bridge| bridge.clear_character_portrait(instance))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.clear_character_portrait(instance),
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeCharactersApi {
@@ -2459,6 +2447,7 @@ pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeCharactersApi {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     /// A Mixamo clip pack resting with its arms near horizontal, unlike the
     /// synthetic figure's 45-degree A-pose.
@@ -4501,19 +4490,35 @@ pub(super) mod tests {
         // loaded CharacterBundleHandle completely self-contained.
         unsafe {
             assert_eq!(
-                (content_api.destroy_reference)(content_api.context, base_ref),
+                (content_api.destroy_reference)(
+                    content_api.context,
+                    base_ref,
+                    std::ptr::null_mut()
+                ),
                 ABI_OK
             );
             assert_eq!(
-                (content_api.destroy_reference)(content_api.context, overlay_ref),
+                (content_api.destroy_reference)(
+                    content_api.context,
+                    overlay_ref,
+                    std::ptr::null_mut()
+                ),
                 ABI_OK
             );
             assert_eq!(
-                (content_api.destroy_bundle)(content_api.context, base_bundle),
+                (content_api.destroy_bundle)(
+                    content_api.context,
+                    base_bundle,
+                    std::ptr::null_mut()
+                ),
                 ABI_OK
             );
             assert_eq!(
-                (content_api.destroy_bundle)(content_api.context, overlay_bundle),
+                (content_api.destroy_bundle)(
+                    content_api.context,
+                    overlay_bundle,
+                    std::ptr::null_mut()
+                ),
                 ABI_OK
             );
         }

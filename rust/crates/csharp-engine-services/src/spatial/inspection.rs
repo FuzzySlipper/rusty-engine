@@ -141,17 +141,14 @@ pub(super) unsafe extern "C" fn read_map(
     context: *mut c_void,
     request: *const NativeSpatialMapRequest,
     result: *mut NativeSpatialMapResult,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_map(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(_) => 0,
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_map(&*request),
+    )
 }
 
 #[cfg(test)]

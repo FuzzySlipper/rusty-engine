@@ -321,8 +321,11 @@ pub type NativeReadVoxelSceneMaterialMapping = unsafe extern "C" fn(
     *mut NativeVoxelSceneMaterialMappingResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyVoxelScenePresentation =
-    unsafe extern "C" fn(*mut c_void, NativeVoxelScenePresentationHandle) -> i32;
+pub type NativeDestroyVoxelScenePresentation = unsafe extern "C" fn(
+    *mut c_void,
+    NativeVoxelScenePresentationHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeClearVoxelScenePresentations = unsafe extern "C" fn(
     *mut c_void,
     *mut NativeVoxelScenePresentationClearReceipt,

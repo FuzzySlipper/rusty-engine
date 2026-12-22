@@ -7,8 +7,7 @@ use std::num::NonZeroU32;
 use csharp_engine_abi::*;
 use runtime_lifecycle::{GameplayRate, GameplayTime, GAMEPLAY_RATE_REALTIME_PPM};
 
-use crate::composition::ABI_OK;
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::serve;
 use crate::CsharpEngineServicesError;
 
 /// Rounding slack so that, say, 0.1 s at 60 Hz is 6 steps rather than 7.
@@ -136,19 +135,15 @@ unsafe extern "C" fn select_rate(
     output: *mut NativeGameplayTimeReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeGameplayTimeBridge>() };
-    let request = unsafe { *request };
-    match bridge.stage(|_| gameplay_rate(request.rate, true).map(GameplayTimeRequest::Rate)) {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeGameplayTimeBridge| {
+            let request = *request;
+            bridge.stage(|_| gameplay_rate(request.rate, true).map(GameplayTimeRequest::Rate))
+        },
+    )
 }
 
 unsafe extern "C" fn advance(
@@ -157,25 +152,20 @@ unsafe extern "C" fn advance(
     output: *mut NativeGameplayTimeReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeGameplayTimeBridge>() };
-    let request = unsafe { *request };
-    let staged = bridge.stage(|hz| {
-        Ok(GameplayTimeRequest::Advance {
-            rate: gameplay_rate(request.rate, false)?,
-            steps: advance_steps(request.seconds, hz)?,
-        })
-    });
-    match staged {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeGameplayTimeBridge| {
+            let request = *request;
+            bridge.stage(|hz| {
+                Ok(GameplayTimeRequest::Advance {
+                    rate: gameplay_rate(request.rate, false)?,
+                    steps: advance_steps(request.seconds, hz)?,
+                })
+            })
+        },
+    )
 }
 
 unsafe extern "C" fn read(
@@ -183,18 +173,20 @@ unsafe extern "C" fn read(
     output: *mut NativeGameplayTimeReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &*context.cast::<RuntimeGameplayTimeBridge>() };
-    unsafe { *output = bridge.readout() };
-    ABI_OK
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeGameplayTimeBridge| {
+            Ok::<_, CsharpEngineServicesError>(bridge.readout())
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use crate::operation_diagnostics::receipt_codes;
 
     fn bridge(hz: u32) -> RuntimeGameplayTimeBridge {

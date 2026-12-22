@@ -352,7 +352,9 @@ mod tests {
         let content = api.engine.content;
         let mut handle = NativeContentBundleHandle::default();
         let request = NativeContentBundleOpenRequest { id: slice(id) };
-        (unsafe { (content.open_bundle)(content.context, &request, &mut handle) } == ABI_OK)
+        (unsafe {
+            (content.open_bundle)(content.context, &request, &mut handle, std::ptr::null_mut())
+        } == ABI_OK)
             .then_some(handle)
     }
 
@@ -372,7 +374,7 @@ mod tests {
             bundles_len: 0,
         };
         assert_eq!(
-            unsafe { (content.list_bundles)(content.context, &mut listed) },
+            unsafe { (content.list_bundles)(content.context, &mut listed, std::ptr::null_mut()) },
             ABI_OK
         );
         let bundles = unsafe { std::slice::from_raw_parts(listed.bundles, listed.bundles_len) };

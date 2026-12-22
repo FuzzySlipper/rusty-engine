@@ -1,10 +1,12 @@
-//! Borrowed call results shared by named service bridges. A bridge keeps the
-//! backing of its latest result or refusal here; the pointers it returned stay
-//! valid until its next result or refusal replaces them. Generated callers copy
-//! them before returning to product code, so nothing is destroyed explicitly.
-use crate::CsharpEngineServicesError;
+//! How a service call is answered. `serve` is the one wrapper between a
+//! service table's function and its bridge. A bridge keeps the backing of its
+//! latest result, and this thread its latest refusal; the pointers they gave
+//! out stay valid until the next result or refusal replaces them. Generated
+//! callers copy them before returning to product code, so nothing is destroyed
+//! explicitly.
+use crate::{composition::ABI_OK, CsharpEngineServicesError};
 use csharp_engine_abi::*;
-use std::any::Any;
+use std::{any::Any, ffi::c_void};
 
 /// Owner of the latest borrowed `Native*Result` a bridge returned.
 #[derive(Default)]
@@ -18,86 +20,95 @@ impl BorrowedResult {
     }
 }
 
-/// Owner of the latest refusal a bridge reported through its receipt.
+/// Why an operation was refused: one diagnostic or several.
 #[derive(Default)]
-pub(crate) struct OperationDiagnostics {
-    _text: Vec<Box<str>>,
-    values: Vec<NativeEngineDiagnostic>,
+pub(crate) struct Refusal(Vec<RefusalDiagnostic>);
+
+pub(crate) struct RefusalDiagnostic {
+    pub code: String,
+    pub message: String,
+    /// What the diagnostic is about; empty for the operation itself.
+    pub source: String,
 }
 
-impl OperationDiagnostics {
-    /// Reports one refusal through the operation's receipt.
-    pub(crate) fn retain(
-        &mut self,
-        error: &CsharpEngineServicesError,
-        receipt: *mut NativeOperationErrorReceipt,
-    ) {
-        self.retain_all([(error.code(), error.detail(), "")], receipt);
+impl FromIterator<RefusalDiagnostic> for Refusal {
+    fn from_iter<T: IntoIterator<Item = RefusalDiagnostic>>(diagnostics: T) -> Self {
+        Self(diagnostics.into_iter().collect())
     }
+}
 
-    /// Reports every `(code, message, source)` diagnostic of one refusal.
-    pub(crate) fn retain_all<'a>(
-        &mut self,
-        diagnostics: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
-        receipt: *mut NativeOperationErrorReceipt,
-    ) {
-        if receipt.is_null() {
-            return;
-        }
-        let mut text = Vec::new();
-        let mut keep = |value: &str| {
-            let value: Box<str> = value.into();
-            let slice = NativeUtf8Slice {
-                bytes: value.as_ptr(),
-                len: value.len(),
-            };
-            text.push(value);
-            slice
-        };
-        let values = diagnostics
-            .into_iter()
-            .map(|(code, message, source)| NativeEngineDiagnostic {
-                code: keep(code),
-                message: keep(message),
-                source: keep(source),
-            })
-            .collect();
-        self._text = text;
-        self.values = values;
-        // The generated caller supplies this out pointer and copies the
-        // diagnostics before its next call on this bridge.
-        unsafe {
-            *receipt = NativeOperationErrorReceipt {
-                diagnostics: self.values.as_ptr(),
-                diagnostics_len: self.values.len(),
-            };
-        }
+impl From<CsharpEngineServicesError> for Refusal {
+    fn from(error: CsharpEngineServicesError) -> Self {
+        Self(vec![RefusalDiagnostic {
+            code: error.code().to_owned(),
+            message: error.detail().to_owned(),
+            source: String::new(),
+        }])
     }
 }
 
 thread_local! {
-    /// Refusals reported by operations that keep no diagnostics of their own.
-    static REFUSALS: std::cell::RefCell<OperationDiagnostics> = std::cell::RefCell::default();
+    /// The latest refusal on this thread, and the rows its receipt points at.
+    static REFUSED: std::cell::RefCell<(Refusal, Vec<NativeEngineDiagnostic>)> =
+        std::cell::RefCell::default();
 }
 
-/// Reports `error` through `receipt` and returns the refused ABI status. The
-/// diagnostic stays valid until the next refusal on this thread; the generated
-/// caller copies it before making another Engine call.
-pub(crate) fn refuse(
-    error: &CsharpEngineServicesError,
-    receipt: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    REFUSALS.with(|refusals| refusals.borrow_mut().retain(error, receipt));
+/// Reports `refusal` through `receipt` and returns the refused ABI status. The
+/// diagnostics stay valid until the next refusal on this thread; the generated
+/// caller copies them before making another Engine call.
+fn refuse(refusal: Refusal, receipt: *mut NativeOperationErrorReceipt) -> i32 {
+    let borrowed = |value: &str| NativeUtf8Slice {
+        bytes: value.as_ptr(),
+        len: value.len(),
+    };
+    let rows = refusal
+        .0
+        .iter()
+        .map(|diagnostic| NativeEngineDiagnostic {
+            code: borrowed(&diagnostic.code),
+            message: borrowed(&diagnostic.message),
+            source: borrowed(&diagnostic.source),
+        })
+        .collect::<Vec<_>>();
+    if !receipt.is_null() {
+        // SAFETY: `serve`'s caller passes a writable receipt.
+        unsafe {
+            *receipt = NativeOperationErrorReceipt {
+                diagnostics: rows.as_ptr(),
+                diagnostics_len: rows.len(),
+            };
+        }
+    }
+    // Moving the refusal and its rows leaves the heap buffers in place.
+    REFUSED.set((refusal, rows));
     0
 }
 
-/// Zeroes an operation receipt before a call writes it.
-pub(crate) fn clear_receipt(receipt: *mut NativeOperationErrorReceipt) {
-    if !receipt.is_null() {
-        unsafe { *receipt = empty_receipt() };
+/// Answers one call through a service table: runs `operation` on the bridge
+/// the table's `context` points at, writes its value to `output` and reports
+/// its refusal through `receipt`. A call without an output passes `&mut ()`.
+///
+/// # Safety
+/// `context` is a live `Bridge` no one else borrows, and `output` is writable.
+/// `receipt` is writable, or null where a refusal's reason is not wanted. The
+/// generated caller passes its own table's context and the addresses of its
+/// locals, so a pointer a wrapper receives is never null.
+pub(crate) unsafe fn serve<Bridge, Output, Error: Into<Refusal>>(
+    context: *mut c_void,
+    output: *mut Output,
+    receipt: *mut NativeOperationErrorReceipt,
+    operation: impl FnOnce(&mut Bridge) -> Result<Output, Error>,
+) -> i32 {
+    match operation(&mut *context.cast::<Bridge>()) {
+        Ok(value) => {
+            *output = value;
+            ABI_OK
+        }
+        Err(error) => refuse(error.into(), receipt),
     }
 }
 
+#[cfg(test)]
 pub(crate) const fn empty_receipt() -> NativeOperationErrorReceipt {
     NativeOperationErrorReceipt {
         diagnostics: std::ptr::null(),
@@ -125,13 +136,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refusal_stays_readable_until_the_next_one_replaces_it() {
-        let mut diagnostics = OperationDiagnostics::default();
-        let mut first = empty_receipt();
-        diagnostics.retain(&CsharpEngineServicesError::new("first", "one"), &mut first);
-        assert_eq!(receipt_codes(&first), ["first"]);
-        let mut second = empty_receipt();
-        diagnostics.retain_all([("a", "alpha", "source"), ("b", "beta", "")], &mut second);
-        assert_eq!(receipt_codes(&second), ["a", "b"]);
+    fn a_call_answers_or_says_why_until_the_next_refusal() {
+        let mut bridge = 2_u32;
+        let context = (&mut bridge as *mut u32).cast();
+        let mut output = 0;
+        let mut receipt = empty_receipt();
+        let mut call = |receipt: &mut _, answer: Result<u32, &'static str>| unsafe {
+            serve(context, &mut output, receipt, |bridge: &mut u32| {
+                *bridge += 1;
+                answer
+                    .map(|value| value * *bridge)
+                    .map_err(|code| CsharpEngineServicesError::new(code, "why"))
+            })
+        };
+        assert_eq!(call(&mut receipt, Ok(5)), ABI_OK);
+        assert_eq!(receipt.diagnostics_len, 0);
+        assert_eq!(call(&mut receipt, Err("FIRST")), 0);
+        assert_eq!(receipt_codes(&receipt), ["FIRST"]);
+        assert_eq!(call(&mut receipt, Err("SECOND")), 0);
+        assert_eq!(receipt_codes(&receipt), ["SECOND"]);
+        // A caller that wants no reason passes none.
+        let unwanted = unsafe {
+            serve(context, &mut (), std::ptr::null_mut(), |_: &mut u32| {
+                Err(CsharpEngineServicesError::new("THIRD", "why"))
+            })
+        };
+        assert_eq!(unwanted, 0);
+        assert_eq!((output, bridge), (15, 5));
     }
 }

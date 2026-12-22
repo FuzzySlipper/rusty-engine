@@ -241,7 +241,8 @@ pub type NativeJoinSession = unsafe extern "C" fn(
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 /// Leaves: peers are told, and the handle is released.
-pub type NativeDestroySession = unsafe extern "C" fn(*mut c_void, NativeSessionHandle) -> i32;
+pub type NativeDestroySession =
+    unsafe extern "C" fn(*mut c_void, NativeSessionHandle, *mut NativeOperationErrorReceipt) -> i32;
 pub type NativeReadSession = unsafe extern "C" fn(
     *mut c_void,
     NativeSessionHandle,

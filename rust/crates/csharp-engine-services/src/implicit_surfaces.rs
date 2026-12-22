@@ -1,9 +1,8 @@
 //! Staged general-purpose fields. Generated output uses the canonical Graphics
 //! mesh resource path, including renderer recovery and resource lifetimes.
+use crate::operation_diagnostics::serve;
 use crate::{
-    appearance::RuntimeAppearanceBridge,
-    composition::{borrowed_slice, ABI_OK},
-    CsharpEngineServicesError,
+    appearance::RuntimeAppearanceBridge, composition::borrowed_slice, CsharpEngineServicesError,
 };
 use csharp_engine_abi::*;
 use std::{collections::BTreeMap, ffi::c_void, sync::Arc, time::Instant};
@@ -145,7 +144,6 @@ pub(crate) struct RuntimeImplicitBridge {
     // Volume identities are independent from field/node identities.
     next_volume: u64,
     appearance: Option<*mut RuntimeAppearanceBridge>,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     next_audit: u64,
     borrowed: crate::operation_diagnostics::BorrowedResult,
 }
@@ -158,7 +156,6 @@ impl RuntimeImplicitBridge {
             next_node: 1,
             next_volume: 1,
             appearance: None,
-            operation_diagnostics: Default::default(),
             next_audit: 1,
             borrowed: Default::default(),
         }
@@ -643,80 +640,25 @@ pub(crate) fn api(
         generate_sampled_volume_block,
     }
 }
-fn call<T>(
-    context: *mut c_void,
-    result: *mut T,
-    operation_error: *mut NativeOperationErrorReceipt,
-    action: impl FnOnce(&mut RuntimeImplicitBridge) -> Result<T>,
-) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeImplicitBridge>() };
-    // Fidget/JIT failures must not unwind through the ABI. A panic is reported
-    // as the operation's error, like any other refusal.
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(bridge))) {
-        Ok(Ok(value)) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Ok(Err(e)) => {
-            if !operation_error.is_null() {
-                bridge.operation_diagnostics.retain(&e, operation_error);
-            }
-            0
-        }
-        Err(_) => {
-            bridge.operation_diagnostics.retain(
-                &error("implicit backend panicked during generation or evaluation"),
-                operation_error,
-            );
-            0
-        }
-    }
-}
-fn call_operation<T>(
+/// `serve`, with a Fidget or JIT panic reported as the operation's refusal: it
+/// must not unwind through the ABI, and a caller that catches the refusal
+/// keeps its earlier scene.
+unsafe fn call<T>(
     context: *mut c_void,
     result: *mut T,
     receipt: *mut NativeOperationErrorReceipt,
     action: impl FnOnce(&mut RuntimeImplicitBridge) -> Result<T>,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe {
-        *receipt = std::mem::zeroed();
-    }
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeImplicitBridge>() };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(bridge))) {
-        Ok(Ok(value)) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Ok(Err(error)) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-        Err(_) => {
-            bridge.operation_diagnostics.retain(
-                &error("implicit backend panicked during operation"),
-                receipt,
-            );
-            0
-        }
-    }
+    serve(context, result, receipt, |bridge| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(bridge)))
+            .unwrap_or_else(|_| Err(error("the implicit surface backend panicked")))
+    })
 }
 unsafe extern "C" fn create_field(
     context: *mut c_void,
     result: *mut NativeImplicitFieldHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let value = b.next_field;
         b.next_field = value + 1;
@@ -736,9 +678,6 @@ unsafe extern "C" fn destroy_field(
     field: NativeImplicitFieldHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, &mut (), operation_error, |b| {
         b.stage()?
             .fields
@@ -753,7 +692,7 @@ unsafe extern "C" fn create_sampled_volume(
     result: *mut NativeSampledVolumeHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
         let max_samples = match request.max_samples {
             0 => DEFAULT_MAX_SAMPLES,
             limit => limit as usize,
@@ -782,9 +721,6 @@ unsafe extern "C" fn destroy_sampled_volume(
     volume: NativeSampledVolumeHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, &mut (), operation_error, |b| {
         b.stage()?
             .volumes
@@ -799,7 +735,7 @@ unsafe extern "C" fn describe_sampled_volume(
     result: *mut NativeSampledVolumeDescriptor,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
         Ok(native_volume_descriptor(
             b.retained_volume(volume)?.volume.descriptor(),
         ))
@@ -810,10 +746,7 @@ unsafe extern "C" fn write_sampled_volume(
     request: *const NativeSampledVolumeWriteRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, &mut (), receipt, |b| {
-        if request.is_null() {
-            return Err(error("sampled volume write request was null"));
-        }
+    call(context, &mut (), receipt, |b| {
         let request = unsafe { &*request };
         let samples = unsafe {
             borrowed_slice(
@@ -837,7 +770,7 @@ unsafe extern "C" fn read_sampled_volume(
     result: *mut NativeDensitySnapshotResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
         let (descriptor, samples) = {
             let retained = b.retained_volume(request.volume)?;
             let samples = retained
@@ -859,7 +792,7 @@ unsafe extern "C" fn sample_sampled_volume(
     result: *mut NativeDensitySample,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
         let value = b
             .retained_volume(request.volume)?
             .volume
@@ -873,7 +806,7 @@ unsafe extern "C" fn rasterize_sampled_volume(
     request: NativeSampledVolumeRasterizeRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, &mut (), receipt, |b| {
+    call(context, &mut (), receipt, |b| {
         let (field, source) = {
             let retained = b.retained(request.field)?;
             (retained.field.clone(), retained.node(request.source)?)
@@ -892,10 +825,7 @@ unsafe extern "C" fn generate_sampled_volume(
     result: *mut NativeMeshResourceHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
-        if request.is_null() {
-            return Err(error("sampled volume generate request was null"));
-        }
+    call(context, result, receipt, |b| {
         let request = unsafe { &*request };
         let started = Instant::now();
         let generated = unsafe { b.generate_volume(request, None) }?;
@@ -910,10 +840,7 @@ unsafe extern "C" fn generate_sampled_volume_block(
     result: *mut NativeSampledVolumeBlockOptionalMesh,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
-        if request.is_null() {
-            return Err(error("sampled volume generate request was null"));
-        }
+    call(context, result, receipt, |b| {
         let request = unsafe { &*request };
         let started = Instant::now();
         let region = b
@@ -953,10 +880,7 @@ unsafe extern "C" fn write_sampled_volume_materials(
     request: *const NativeSampledVolumeMaterialWriteRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, &mut (), receipt, |b| {
-        if request.is_null() {
-            return Err(error("sampled volume material write request was null"));
-        }
+    call(context, &mut (), receipt, |b| {
         let request = unsafe { &*request };
         let materials = unsafe {
             borrowed_slice(
@@ -986,7 +910,7 @@ unsafe extern "C" fn read_sampled_volume_materials(
     result: *mut NativeSampledMaterialSnapshotResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
         let materials: Vec<_> = b
             .retained_volume(request.volume)?
             .volume
@@ -1011,7 +935,7 @@ unsafe extern "C" fn paint_sampled_volume(
     request: NativeSampledVolumePaintRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, &mut (), receipt, |b| {
+    call(context, &mut (), receipt, |b| {
         let index = u16::try_from(request.index)
             .map_err(|_| error("sample material indices are 0 to 65535"))?;
         let (field, source) = {
@@ -1032,7 +956,7 @@ unsafe extern "C" fn read_sampled_volume_dirty_blocks(
     result: *mut NativeSampledVolumeBlocksResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
         let retained = b.retained_volume(layout.volume)?;
         let dims = retained.volume.descriptor().dimensions;
         let blocks: Vec<_> = Arc::make_mut(&mut retained.volume)
@@ -1059,7 +983,7 @@ unsafe extern "C" fn read_sampled_volume_generation(
     result: *mut NativeImplicitGenerationReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
         b.retained_volume(volume)?
             .generation
             .ok_or_else(|| error("sampled volume has not produced a mesh"))
@@ -1071,42 +995,7 @@ unsafe extern "C" fn generate(
     result: *mut NativeMeshResourceHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe {
-        *receipt = std::mem::zeroed();
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeImplicitBridge>() };
-    // Generate validates/extracts before publishing a retained mesh. Expected
-    // rejections belong to this operation, so a managed caller may catch them
-    // and keep its prior scene. A panic is caught here and reported as this
-    // operation's error too, which C# sees as an `EngineCallException` like
-    // any other refusal.
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        bridge.generate(&*request)
-    })) {
-        Ok(Ok(mesh)) => {
-            unsafe {
-                *result = mesh;
-            }
-            ABI_OK
-        }
-        Ok(Err(error)) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-        Err(_) => {
-            bridge.operation_diagnostics.retain(
-                &error("implicit backend panicked during generation"),
-                receipt,
-            );
-            0
-        }
-    }
+    call(context, result, receipt, |b| b.generate(&*request))
 }
 
 unsafe extern "C" fn read_generation(
@@ -1115,9 +1004,6 @@ unsafe extern "C" fn read_generation(
     result: *mut NativeImplicitGenerationReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         b.retained(field)?
             .generation
@@ -1130,9 +1016,6 @@ unsafe extern "C" fn sample(
     result: *mut NativeImplicitSample,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let source = b.node(r.field, r.source)?;
         let values = b
@@ -1149,9 +1032,6 @@ unsafe extern "C" fn add_box(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         b.edit(r.field, |f| {
             f.box_shape(Bounds {
@@ -1167,9 +1047,6 @@ unsafe extern "C" fn add_sphere(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         b.edit(r.field, |f| f.sphere(v(r.center), r.radius))
     })
@@ -1180,9 +1057,6 @@ unsafe extern "C" fn add_ellipsoid(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         b.edit(r.field, |f| f.ellipsoid(v(r.center), v(r.radii)))
     })
@@ -1193,9 +1067,6 @@ unsafe extern "C" fn add_capsule(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         b.edit(r.field, |f| f.capsule(v(r.start), v(r.end), r.radius))
     })
@@ -1206,9 +1077,6 @@ unsafe extern "C" fn add_frustum(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         b.edit(r.field, |f| {
             f.frustum(v(r.start), v(r.end), r.start_radius, r.end_radius)
@@ -1221,9 +1089,6 @@ unsafe extern "C" fn add_plane(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         b.edit(r.field, |f| f.plane(v(r.normal), r.offset))
     })
@@ -1234,9 +1099,6 @@ unsafe extern "C" fn union(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let left = b.node(r.field, r.left)?;
         let right = b.node(r.field, r.right)?;
@@ -1249,9 +1111,6 @@ unsafe extern "C" fn intersection(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let left = b.node(r.field, r.left)?;
         let right = b.node(r.field, r.right)?;
@@ -1264,9 +1123,6 @@ unsafe extern "C" fn difference(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let left = b.node(r.field, r.left)?;
         let right = b.node(r.field, r.right)?;
@@ -1279,9 +1135,6 @@ unsafe extern "C" fn smooth_union(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let left = b.node(r.field, r.left)?;
         let right = b.node(r.field, r.right)?;
@@ -1294,9 +1147,6 @@ unsafe extern "C" fn displace_waves(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let source = b.node(r.field, r.source)?;
         b.edit(r.field, |f| {
@@ -1320,9 +1170,6 @@ unsafe extern "C" fn offset(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let source = b.node(r.field, r.source)?;
         b.edit(r.field, |f| f.offset(source, r.amount))
@@ -1334,9 +1181,6 @@ unsafe extern "C" fn transform(
     result: *mut NativeImplicitNode,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let source = b.node(r.field, r.source)?;
         b.edit(r.field, |f| {

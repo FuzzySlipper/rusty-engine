@@ -6,7 +6,7 @@
 use engine_spatial::{RagdollBone, RagdollMaterial, RagdollSpawn};
 use render_model::{JointCut, Transform};
 
-use super::ragdoll::{bone_spec, placement, ragdoll_call};
+use super::ragdoll::{bone_spec, placement};
 use super::*;
 
 pub(super) struct SeveredPart {
@@ -230,9 +230,12 @@ pub(super) unsafe extern "C" fn create_severed_part(
     handle: *mut NativeDynamicsSeveredPartHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    ragdoll_call(context, receipt, handle, |bridge| {
-        bridge.create_severed_part(request)
-    })
+    serve(
+        context,
+        handle,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_severed_part(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn destroy_severed_part(
@@ -240,10 +243,12 @@ pub(super) unsafe extern "C" fn destroy_severed_part(
     handle: NativeDynamicsSeveredPartHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    ragdoll_call(context, receipt, &mut done, |bridge| {
-        bridge.destroy_severed_part(handle)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.destroy_severed_part(handle),
+    )
 }
 
 pub(super) unsafe extern "C" fn read_severed_part(
@@ -252,13 +257,17 @@ pub(super) unsafe extern "C" fn read_severed_part(
     result: *mut NativeDynamicsSeveredPartReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    ragdoll_call(context, receipt, result, |bridge| {
-        bridge.read_severed_part(handle)
-    })
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.read_severed_part(handle),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::composition::ABI_OK;
     use std::collections::BTreeMap;
 
     use render_model::RenderDiff;

@@ -1,15 +1,16 @@
 use std::{collections::BTreeSet, ffi::c_void, sync::Arc};
 
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::{
     NativeByteResult, NativeDiagnosticsApi, NativeDiagnosticsDisposition,
-    NativeDiagnosticsPublishRequest, NativeDiagnosticsSeverity,
+    NativeDiagnosticsPublishRequest, NativeDiagnosticsSeverity, NativeOperationErrorReceipt,
 };
 use runtime_diagnostics::{
     RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
     RuntimeDiagnosticsSink,
 };
 
-use crate::composition::ABI_OK;
+use crate::CsharpEngineServicesError;
 
 pub(crate) struct RuntimeDiagnosticsBridge {
     sink: RuntimeDiagnosticsSink,
@@ -130,31 +131,31 @@ impl RuntimeDiagnosticsBridge {
         }
     }
 
-    fn publish(&self, request: &NativeDiagnosticsPublishRequest) -> Result<(), ()> {
+    fn publish(
+        &self,
+        request: &NativeDiagnosticsPublishRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
         let source = unsafe {
             crate::composition::borrowed_utf8(
                 request.source.bytes,
                 request.source.len,
                 "diagnostics source",
             )
-        }
-        .map_err(|_| ())?;
+        }?;
         let code = unsafe {
             crate::composition::borrowed_utf8(
                 request.code.bytes,
                 request.code.len,
                 "diagnostics code",
             )
-        }
-        .map_err(|_| ())?;
+        }?;
         let message = unsafe {
             crate::composition::borrowed_utf8(
                 request.message.bytes,
                 request.message.len,
                 "diagnostics message",
             )
-        }
-        .map_err(|_| ())?;
+        }?;
         let severity = match request.severity {
             NativeDiagnosticsSeverity::Debug => RuntimeDiagnosticSeverity::Debug,
             NativeDiagnosticsSeverity::Info => RuntimeDiagnosticSeverity::Info,
@@ -179,14 +180,15 @@ impl RuntimeDiagnosticsBridge {
                 request.correlation.len,
                 "diagnostics correlation",
             )
-        }
-        .map_err(|_| ())?;
+        }?;
         let event = if correlation.is_empty() {
             event
         } else {
             event.with_correlation(correlation)
         };
-        self.sink.publish(event).map_err(|_| ())
+        self.sink.publish(event).map_err(|error| {
+            CsharpEngineServicesError::new("CSHARP_DIAGNOSTICS_PUBLISH", error.to_string())
+        })
     }
 }
 
@@ -217,38 +219,46 @@ pub(crate) fn api(bridge: &mut RuntimeDiagnosticsBridge) -> NativeDiagnosticsApi
 unsafe extern "C" fn publish(
     context: *mut c_void,
     request: *const NativeDiagnosticsPublishRequest,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *(context.cast::<RuntimeDiagnosticsBridge>()) };
-    let request = unsafe { &*request };
-    bridge.publish(request).map(|()| ABI_OK).unwrap_or(0)
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeDiagnosticsBridge| bridge.publish(&*request),
+    )
 }
 
-unsafe extern "C" fn read_renderer(context: *mut c_void, readout: *mut NativeByteResult) -> i32 {
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    // SAFETY: the function-table context is the live bridge and the caller
-    // borrows the output only for this direct generated service call.
-    let bridge = unsafe { &mut *(context.cast::<RuntimeDiagnosticsBridge>()) };
-    let Some(snapshot) = bridge.renderer_json.clone() else {
-        return 0;
-    };
-    unsafe {
-        *readout = NativeByteResult {
-            bytes: snapshot.as_ptr(),
-            len: snapshot.len(),
-        };
-    }
-    bridge.borrowed.hold(snapshot);
-    ABI_OK
+unsafe extern "C" fn read_renderer(
+    context: *mut c_void,
+    readout: *mut NativeByteResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeDiagnosticsBridge| {
+            let snapshot = bridge.renderer_json.clone().ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_DIAGNOSTICS_RENDERER",
+                    "the renderer has reported no diagnostics yet",
+                )
+            })?;
+            let result = NativeByteResult {
+                bytes: snapshot.as_ptr(),
+                len: snapshot.len(),
+            };
+            bridge.borrowed.hold(snapshot);
+            Ok::<_, CsharpEngineServicesError>(result)
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     #[test]
     fn renderer_snapshot_is_borrowed_until_the_next_call() {
@@ -263,7 +273,7 @@ mod tests {
             len: 0,
         };
         assert_eq!(
-            unsafe { (api.read_renderer)(api.context, &mut result) },
+            unsafe { (api.read_renderer)(api.context, &mut result, std::ptr::null_mut()) },
             ABI_OK
         );
         let bytes = unsafe { std::slice::from_raw_parts(result.bytes, result.len) };
@@ -305,7 +315,10 @@ mod tests {
                 len: correlation.len(),
             },
         };
-        assert_eq!(unsafe { (api.publish)(api.context, &request) }, ABI_OK);
+        assert_eq!(
+            unsafe { (api.publish)(api.context, &request, std::ptr::null_mut()) },
+            ABI_OK
+        );
         let snapshot = sink.snapshot();
         assert_eq!(snapshot.warning_count, 1);
         assert_eq!(snapshot.events[0].code(), "PRODUCT_NOTICE");
@@ -319,7 +332,10 @@ mod tests {
             },
             ..request
         };
-        assert_eq!(unsafe { (api.publish)(api.context, &invalid) }, 0);
+        assert_eq!(
+            unsafe { (api.publish)(api.context, &invalid, std::ptr::null_mut()) },
+            0
+        );
         assert_eq!(sink.snapshot().events.len(), 1);
     }
 }

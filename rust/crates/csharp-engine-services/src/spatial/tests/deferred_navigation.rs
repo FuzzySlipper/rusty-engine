@@ -355,7 +355,7 @@ fn replacing_clearing_rebasing_or_disposing_drops_a_pending_derivation() {
         ("dispose", |bridge, session| {
             let api = api(bridge);
             assert_eq!(
-                unsafe { (api.destroy_session)(api.context, session) },
+                unsafe { (api.destroy_session)(api.context, session, std::ptr::null_mut()) },
                 ABI_OK
             );
         }),

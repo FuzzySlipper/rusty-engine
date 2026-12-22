@@ -5554,7 +5554,7 @@ mod tests {
             // the currently loaded runtime; the call occurs synchronously
             // inside its update callback while the service set remains live.
             let publish: NativePublishDiagnostics = unsafe { std::mem::transmute(publish) };
-            let status = unsafe { publish(context as *mut c_void, &request) };
+            let status = unsafe { publish(context as *mut c_void, &request, std::ptr::null_mut()) };
             UPDATE_CALLBACK_DIAGNOSTIC_STATUS.store(status, Ordering::SeqCst);
         }
         if UPDATE_CALLBACK_PUBLISH_UI.swap(false, Ordering::SeqCst) {
@@ -5660,6 +5660,7 @@ mod tests {
                     NativeSpatialSessionHandle {
                         value: VOXEL_FAILURE_SESSION.load(Ordering::SeqCst),
                     },
+                    std::ptr::null_mut(),
                 )
             };
             VOXEL_FAILURE_DESTROY_SESSION_STATUS.store(status, Ordering::SeqCst);
@@ -7994,7 +7995,12 @@ mod tests {
                 &mut reference,
                 std::ptr::null_mut(),
             );
-            (content.read_reference_info)(content.context, reference, &mut info);
+            (content.read_reference_info)(
+                content.context,
+                reference,
+                &mut info,
+                std::ptr::null_mut(),
+            );
         }
         let info = unsafe { &*info.references };
         assert!(info.has_sha256);

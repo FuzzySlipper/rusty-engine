@@ -31,11 +31,7 @@ use std::{
 
 use csharp_engine_abi::*;
 
-use crate::{
-    composition::{borrowed_utf8, ABI_OK},
-    operation_diagnostics::{clear_receipt, OperationDiagnostics},
-    CsharpEngineServicesError,
-};
+use crate::{composition::borrowed_utf8, operation_diagnostics::serve, CsharpEngineServicesError};
 
 /// The durable layout: magic, revision, payload length, payload.
 const HEADER_MAGIC: [u8; 4] = *b"RSP2";
@@ -116,7 +112,6 @@ pub(crate) struct RuntimePersistenceBridge {
     blobs: BTreeMap<u64, PersistenceBlob>,
     next_store: u64,
     next_blob: u64,
-    diagnostics: OperationDiagnostics,
     /// Started by the first `open_store`.
     worker: Option<SaveWorker>,
     /// Whether this host can start the worker's thread.
@@ -159,7 +154,6 @@ impl RuntimePersistenceBridge {
             blobs: BTreeMap::new(),
             next_store: 1,
             next_blob: 1,
-            diagnostics: OperationDiagnostics::default(),
             worker: None,
             threads: cfg!(not(target_os = "emscripten")),
             issued: 0,
@@ -511,6 +505,20 @@ impl RuntimePersistenceBridge {
             });
         Ok(self.insert_blob(blob))
     }
+
+    fn blob(
+        &self,
+        handle: NativePersistenceBlobHandle,
+    ) -> Result<&PersistenceBlob, CsharpEngineServicesError> {
+        self.blobs.get(&handle.value).ok_or_else(unknown_blob)
+    }
+}
+
+fn unknown_blob() -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new(
+        "CSHARP_PERSISTENCE_BLOB",
+        "the persistence blob handle is not live",
+    )
 }
 
 fn store_not_open() -> CsharpEngineServicesError {
@@ -537,63 +545,39 @@ pub(crate) fn api(bridge: &mut RuntimePersistenceBridge) -> NativePersistenceApi
     }
 }
 
-/// Runs one refusable operation: writes its result or reports its refusal
-/// through the receipt.
-unsafe fn refusable<Request, Output>(
-    context: *mut c_void,
-    request: *const Request,
-    result: *mut Output,
-    receipt: *mut NativeOperationErrorReceipt,
-    operation: impl FnOnce(
-        &mut RuntimePersistenceBridge,
-        &Request,
-    ) -> Result<Output, CsharpEngineServicesError>,
-) -> i32 {
-    clear_receipt(receipt);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimePersistenceBridge>() };
-    match operation(bridge, unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.diagnostics.retain(&error, receipt);
-            0
-        }
-    }
-}
-
 unsafe extern "C" fn open_store(
     context: *mut c_void,
     request: *const NativePersistenceOpenRequest,
     result: *mut NativePersistenceStoreHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, request, result, receipt, |bridge, request| {
-            bridge.open_store(request)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimePersistenceBridge| bridge.open_store(&*request),
+    )
 }
 
 unsafe extern "C" fn destroy_store(
     context: *mut c_void,
     store: NativePersistenceStoreHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimePersistenceBridge>() };
-    if bridge.stores.remove(&store.value).is_some() {
-        // Its queued saves are still written; only their readout goes.
-        bridge.saves.remove(&store.value);
-        ABI_OK
-    } else {
-        0
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimePersistenceBridge| {
+            bridge
+                .stores
+                .remove(&store.value)
+                .ok_or_else(store_not_open)?;
+            // Its queued saves are still written; only their readout goes.
+            bridge.saves.remove(&store.value);
+            Ok::<_, CsharpEngineServicesError>(())
+        },
+    )
 }
 
 unsafe extern "C" fn read_saves(
@@ -602,11 +586,12 @@ unsafe extern "C" fn read_saves(
     result: *mut NativePersistenceSaveReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, &store, result, receipt, |bridge, store| {
-            bridge.read_saves(*store)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimePersistenceBridge| bridge.read_saves(store),
+    )
 }
 
 unsafe extern "C" fn read_save_failure(
@@ -615,11 +600,12 @@ unsafe extern "C" fn read_save_failure(
     result: *mut NativeByteResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, &store, result, receipt, |bridge, store| {
-            bridge.read_save_failure(*store)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimePersistenceBridge| bridge.read_save_failure(store),
+    )
 }
 
 unsafe extern "C" fn save(
@@ -628,11 +614,12 @@ unsafe extern "C" fn save(
     result: *mut NativePersistenceSaveReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, request, result, receipt, |bridge, request| {
-            bridge.save(request)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimePersistenceBridge| bridge.save(&*request),
+    )
 }
 
 /// Removes a key's file. For a durable store on Unix, it then flushes the
@@ -672,11 +659,12 @@ unsafe extern "C" fn delete(
     result: *mut NativePersistenceDeleteReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, request, result, receipt, |bridge, request| {
-            bridge.delete(request)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimePersistenceBridge| bridge.delete(&*request),
+    )
 }
 
 unsafe extern "C" fn load(
@@ -685,99 +673,108 @@ unsafe extern "C" fn load(
     result: *mut NativePersistenceBlobHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, request, result, receipt, |bridge, request| {
-            bridge.load(request)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimePersistenceBridge| bridge.load(&*request),
+    )
 }
 
 unsafe extern "C" fn read_blob_bytes(
     context: *mut c_void,
     blob: NativePersistenceBlobHandle,
     result: *mut NativeByteResult,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimePersistenceBridge>() };
-    let Some(blob) = bridge.blobs.get(&blob.value) else {
-        return 0;
-    };
     // The blob stays retained until a later call destroys it, so the result
     // borrows its payload directly.
-    unsafe {
-        *result = NativeByteResult {
-            bytes: blob.payload.as_ptr(),
-            len: blob.payload.len(),
-        }
-    };
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimePersistenceBridge| {
+            bridge.blob(blob).map(|blob| NativeByteResult {
+                bytes: blob.payload.as_ptr(),
+                len: blob.payload.len(),
+            })
+        },
+    )
 }
 
-unsafe extern "C" fn destroy_blob(context: *mut c_void, blob: NativePersistenceBlobHandle) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimePersistenceBridge>() };
-    if bridge.blobs.remove(&blob.value).is_some() {
-        ABI_OK
-    } else {
-        0
-    }
+unsafe extern "C" fn destroy_blob(
+    context: *mut c_void,
+    blob: NativePersistenceBlobHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimePersistenceBridge| {
+            bridge
+                .blobs
+                .remove(&blob.value)
+                .map(drop)
+                .ok_or_else(unknown_blob)
+        },
+    )
 }
 
 unsafe extern "C" fn describe_blob(
     context: *mut c_void,
     blob: NativePersistenceBlobHandle,
     receipt: *mut NativePersistenceBlobInfo,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || receipt.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimePersistenceBridge>() };
-    let Some(blob) = bridge.blobs.get(&blob.value) else {
-        return 0;
-    };
-    unsafe {
-        *receipt = NativePersistenceBlobInfo {
-            present: blob.present,
-            revision: blob.revision,
-            payload_len: blob.payload.len(),
-        };
-    }
-    ABI_OK
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimePersistenceBridge| {
+            bridge.blob(blob).map(|blob| NativePersistenceBlobInfo {
+                present: blob.present,
+                revision: blob.revision,
+                payload_len: blob.payload.len(),
+            })
+        },
+    )
 }
 
 unsafe extern "C" fn copy_blob(
     context: *mut c_void,
     request: *const NativePersistenceCopyBlobRequest,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let bridge = unsafe { &mut *context.cast::<RuntimePersistenceBridge>() };
-    let Some(blob) = bridge.blobs.get(&request.blob.value) else {
-        return 0;
-    };
-    if request.destination.len != blob.payload.len()
-        || (request.destination.len > 0 && request.destination.bytes.is_null())
-    {
-        return 0;
-    }
-    if !blob.payload.is_empty() {
-        // SAFETY: this legacy direct copy retains neither caller pointer nor
-        // storage. New generated output APIs return a borrowed byte result.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                blob.payload.as_ptr(),
-                request.destination.bytes,
-                blob.payload.len(),
-            );
-        }
-    }
-    ABI_OK
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimePersistenceBridge| {
+            let request = &*request;
+            let payload = &bridge.blob(request.blob)?.payload;
+            if request.destination.len != payload.len() {
+                return Err(CsharpEngineServicesError::new(
+                    "CSHARP_PERSISTENCE_BLOB",
+                    format!(
+                        "the blob holds {} bytes and its destination {}",
+                        payload.len(),
+                        request.destination.len
+                    ),
+                ));
+            }
+            // SAFETY: the destination is the caller's own memory of this length;
+            // an empty one may be null and copies nothing.
+            if !payload.is_empty() {
+                std::ptr::copy_nonoverlapping(
+                    payload.as_ptr(),
+                    request.destination.bytes,
+                    payload.len(),
+                );
+            }
+            Ok(())
+        },
+    )
 }
 
 unsafe fn borrowed_bytes<'a>(
@@ -939,6 +936,7 @@ fn write_atomically(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     #[test]
     fn a_corrupt_length_is_refused_without_sizing_an_allocation_from_it() {
@@ -1043,7 +1041,10 @@ mod tests {
             revision: 0,
             payload_len: 0,
         };
-        assert_eq!(unsafe { describe_blob(context, blob, &mut info) }, ABI_OK);
+        assert_eq!(
+            unsafe { describe_blob(context, blob, &mut info, std::ptr::null_mut()) },
+            ABI_OK
+        );
         assert!(info.present);
         assert_eq!((info.revision, info.payload_len), (1, 5));
         let mut copied = vec![0; info.payload_len];
@@ -1054,22 +1055,31 @@ mod tests {
                 len: copied.len(),
             },
         };
-        assert_eq!(unsafe { copy_blob(context, &copy) }, ABI_OK);
+        assert_eq!(
+            unsafe { copy_blob(context, &copy, std::ptr::null_mut()) },
+            ABI_OK
+        );
         assert_eq!(copied, first_payload);
         let mut bytes_result = NativeByteResult {
             bytes: std::ptr::null(),
             len: 0,
         };
         assert_eq!(
-            unsafe { read_blob_bytes(context, blob, &mut bytes_result) },
+            unsafe { read_blob_bytes(context, blob, &mut bytes_result, std::ptr::null_mut()) },
             ABI_OK
         );
         let borrowed_bytes =
             unsafe { std::slice::from_raw_parts(bytes_result.bytes, bytes_result.len) };
         assert_eq!(borrowed_bytes, first_payload);
 
-        assert_eq!(unsafe { destroy_blob(context, blob) }, ABI_OK);
-        assert_eq!(unsafe { destroy_store(context, store) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_blob(context, blob, std::ptr::null_mut()) },
+            ABI_OK
+        );
+        assert_eq!(
+            unsafe { destroy_store(context, store, std::ptr::null_mut()) },
+            ABI_OK
+        );
         let path = root.path().join("campaign/campaign.state");
         assert!(path.is_file());
         let bytes = fs::read(&path).unwrap();
@@ -1091,14 +1101,26 @@ mod tests {
             unsafe { load(context, &request, &mut blob, std::ptr::null_mut()) },
             ABI_OK
         );
-        assert_eq!(unsafe { describe_blob(context, blob, &mut info) }, ABI_OK);
+        assert_eq!(
+            unsafe { describe_blob(context, blob, &mut info, std::ptr::null_mut()) },
+            ABI_OK
+        );
         assert_eq!((info.revision, info.payload_len), (1, first_payload.len()));
         let copy = NativePersistenceCopyBlobRequest { blob, ..copy };
         copied.fill(0);
-        assert_eq!(unsafe { copy_blob(context, &copy) }, ABI_OK);
+        assert_eq!(
+            unsafe { copy_blob(context, &copy, std::ptr::null_mut()) },
+            ABI_OK
+        );
         assert_eq!(copied, first_payload);
-        assert_eq!(unsafe { destroy_blob(context, blob) }, ABI_OK);
-        assert_eq!(unsafe { destroy_store(context, store) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_blob(context, blob, std::ptr::null_mut()) },
+            ABI_OK
+        );
+        assert_eq!(
+            unsafe { destroy_store(context, store, std::ptr::null_mut()) },
+            ABI_OK
+        );
     }
 
     #[test]
@@ -1265,7 +1287,10 @@ mod tests {
             );
             assert_eq!(receipt.outcome, NativePersistenceDeleteOutcome::Missing);
         }
-        assert_eq!(unsafe { destroy_store(context, store) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_store(context, store, std::ptr::null_mut()) },
+            ABI_OK
+        );
         receipt = NativePersistenceDeleteReceipt::default();
         assert_eq!(
             unsafe { delete(context, &request, &mut receipt, std::ptr::null_mut()) },
@@ -1782,7 +1807,7 @@ mod tests {
             let other = open(&mut bridge, "other", false);
             assert_eq!(readout(&mut bridge, other).queued, 0);
             assert_eq!(
-                unsafe { destroy_store(context(&mut bridge), store) },
+                unsafe { destroy_store(context(&mut bridge), store, std::ptr::null_mut()) },
                 ABI_OK
             );
             let mut value = NativePersistenceSaveReadout::default();

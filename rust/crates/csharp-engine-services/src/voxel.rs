@@ -6,7 +6,8 @@
 
 use std::{ffi::c_void, sync::Arc, time::Instant};
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::composition::borrowed_slice;
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use engine_spatial::{
     MaterialSurface, SurfaceCharacter, SurfaceMaterials, SurfaceMeshOptions, TerrainLayers,
@@ -16,10 +17,7 @@ use engine_spatial::{
     VoxelDensityRejection, VoxelDensityShape, VoxelEdit, VoxelEditApplyError, VoxelEditRejection,
 };
 
-use crate::{
-    composition::{CsharpEngineServicesError, ABI_OK},
-    spatial::RuntimeSpatialBridge,
-};
+use crate::{composition::CsharpEngineServicesError, spatial::RuntimeSpatialBridge};
 
 impl RuntimeSpatialBridge {
     fn read_voxel_scene(
@@ -934,17 +932,12 @@ unsafe extern "C" fn read_scene(
     output: *mut NativeVoxelSceneReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_voxel_scene(request) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_voxel_scene(request),
+    )
 }
 
 unsafe extern "C" fn read(
@@ -953,17 +946,12 @@ unsafe extern "C" fn read(
     output: *mut NativeVoxelReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_voxel(request) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_voxel(request),
+    )
 }
 
 unsafe extern "C" fn read_chunk(
@@ -972,17 +960,12 @@ unsafe extern "C" fn read_chunk(
     output: *mut NativeVoxelChunkReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_voxel_chunk(request) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_voxel_chunk(request),
+    )
 }
 
 unsafe extern "C" fn configure_material_collision(
@@ -990,49 +973,37 @@ unsafe extern "C" fn configure_material_collision(
     request: *const NativeVoxelMaterialCollisionRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    let request = unsafe { &*request };
-    let result = (|| {
-        let materials = unsafe {
-            crate::composition::borrowed_slice(
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let request = &*request;
+            let materials = borrowed_slice(
                 request.materials,
                 request.materials_len,
                 "voxel material collision declarations",
-            )
-        }?;
-        // A repeated slot takes its last declaration.
-        let mut excluded = std::collections::BTreeSet::new();
-        for material in materials {
-            let slot = u16::try_from(material.material_slot).ok().ok_or_else(|| {
-                voxel_error(
-                    "CSHARP_VOXEL_MATERIAL_COLLISION",
-                    "material slot must be in 0..=65535",
-                )
-            })?;
-            if material.collidable {
-                excluded.remove(&slot);
-            } else {
-                excluded.insert(slot);
+            )?;
+            // A repeated slot takes its last declaration.
+            let mut excluded = std::collections::BTreeSet::new();
+            for material in materials {
+                let slot = u16::try_from(material.material_slot).map_err(|_| {
+                    voxel_error(
+                        "CSHARP_VOXEL_MATERIAL_COLLISION",
+                        "material slot must be in 0..=65535",
+                    )
+                })?;
+                if material.collidable {
+                    excluded.remove(&slot);
+                } else {
+                    excluded.insert(slot);
+                }
             }
-        }
-        bridge.edit_scene(request.session, |session| {
-            Arc::make_mut(&mut session.scene).set_noncollidable_materials(excluded);
-        })
-    })();
-    match result {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+            bridge.edit_scene(request.session, |session| {
+                Arc::make_mut(&mut session.scene).set_noncollidable_materials(excluded);
+            })
+        },
+    )
 }
 
 unsafe extern "C" fn configure_material_occlusion(
@@ -1040,59 +1011,47 @@ unsafe extern "C" fn configure_material_occlusion(
     request: *const NativeVoxelMaterialOcclusionRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    let request = unsafe { &*request };
-    let result = (|| {
-        let materials = unsafe {
-            crate::composition::borrowed_slice(
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let request = &*request;
+            let materials = borrowed_slice(
                 request.materials,
                 request.materials_len,
                 "voxel material occlusion declarations",
-            )
-        }?;
-        // A repeated slot takes its last declaration.
-        let mut non_occluding = std::collections::BTreeSet::new();
-        for material in materials {
-            let slot = u16::try_from(material.material_slot).map_err(|_| {
-                voxel_error(
-                    "CSHARP_VOXEL_MATERIAL_OCCLUSION",
-                    "material slot must be in 0..=65535",
-                )
-            })?;
-            if material.occludes {
-                non_occluding.remove(&slot);
-            } else {
-                non_occluding.insert(slot);
+            )?;
+            // A repeated slot takes its last declaration.
+            let mut non_occluding = std::collections::BTreeSet::new();
+            for material in materials {
+                let slot = u16::try_from(material.material_slot).map_err(|_| {
+                    voxel_error(
+                        "CSHARP_VOXEL_MATERIAL_OCCLUSION",
+                        "material slot must be in 0..=65535",
+                    )
+                })?;
+                if material.occludes {
+                    non_occluding.remove(&slot);
+                } else {
+                    non_occluding.insert(slot);
+                }
             }
-        }
-        let options = SurfaceMeshOptions {
-            non_occluding,
-            ..bridge
-                .session_mut(request.session)?
-                .scene
-                .mesh_options()
-                .clone()
-        };
-        bridge
-            .edit_scene(request.session, |session| {
-                Arc::make_mut(&mut session.scene).set_mesh_options(options)
-            })?
-            .map_err(|error| voxel_error("CSHARP_VOXEL_MATERIAL_OCCLUSION", error.to_string()))
-    })();
-    match result {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+            let options = SurfaceMeshOptions {
+                non_occluding,
+                ..bridge
+                    .session_mut(request.session)?
+                    .scene
+                    .mesh_options()
+                    .clone()
+            };
+            bridge
+                .edit_scene(request.session, |session| {
+                    Arc::make_mut(&mut session.scene).set_mesh_options(options)
+                })?
+                .map_err(|error| voxel_error("CSHARP_VOXEL_MATERIAL_OCCLUSION", error.to_string()))
+        },
+    )
 }
 
 unsafe extern "C" fn apply_edits(
@@ -1101,25 +1060,12 @@ unsafe extern "C" fn apply_edits(
     output: *mut NativeVoxelEditReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: this borrowed receipt starts empty for every direct callback.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.apply_voxel_edits(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.apply_voxel_edits(&*request),
+    )
 }
 
 unsafe extern "C" fn apply_residency(
@@ -1128,29 +1074,18 @@ unsafe extern "C" fn apply_residency(
     output: *mut NativeVoxelResidencyReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: this borrowed receipt starts empty for every direct callback.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    let started = Instant::now();
-    let result = bridge.apply_voxel_residency(unsafe { &*request });
-    let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-    bridge.record_voxel_residency_attribution(duration_us);
-    match result {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let started = Instant::now();
+            let result = bridge.apply_voxel_residency(&*request);
+            let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            bridge.record_voxel_residency_attribution(duration_us);
+            result
+        },
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeVoxelApi {
@@ -1179,25 +1114,12 @@ unsafe extern "C" fn stamp_implicit(
     output: *mut NativeVoxelDensityReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: this borrowed receipt starts empty for every direct callback.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.stamp_voxel_implicit(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.stamp_voxel_implicit(&*request),
+    )
 }
 
 unsafe extern "C" fn configure_vertex_occlusion(
@@ -1206,25 +1128,12 @@ unsafe extern "C" fn configure_vertex_occlusion(
     output: *mut NativeVoxelSceneReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: this borrowed receipt starts empty for every direct callback.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.configure_voxel_vertex_occlusion(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.configure_voxel_vertex_occlusion(&*request),
+    )
 }
 
 unsafe extern "C" fn configure_material_surfaces(
@@ -1233,25 +1142,12 @@ unsafe extern "C" fn configure_material_surfaces(
     output: *mut NativeVoxelSceneReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: this borrowed receipt starts empty for every direct callback.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.configure_voxel_material_surfaces(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.configure_voxel_material_surfaces(&*request),
+    )
 }
 
 unsafe extern "C" fn configure_terrain_layers(
@@ -1260,25 +1156,12 @@ unsafe extern "C" fn configure_terrain_layers(
     output: *mut NativeVoxelSceneReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: this borrowed receipt starts empty for every direct callback.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.configure_voxel_terrain_layers(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.configure_voxel_terrain_layers(&*request),
+    )
 }
 
 unsafe extern "C" fn apply_density_edits(
@@ -1287,25 +1170,12 @@ unsafe extern "C" fn apply_density_edits(
     output: *mut NativeVoxelDensityReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: this borrowed receipt starts empty for every direct callback.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.apply_voxel_density_edits(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.apply_voxel_density_edits(&*request),
+    )
 }
 
 unsafe extern "C" fn read_densities(
@@ -1314,17 +1184,12 @@ unsafe extern "C" fn read_densities(
     output: *mut NativeVoxelDensityResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_voxel_densities(request) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_voxel_densities(request),
+    )
 }
 
 fn translate_residency(
@@ -1392,94 +1257,83 @@ unsafe extern "C" fn sample_direct_lighting(
     output: *mut NativeVoxelLightSample,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || request.is_null() || output.is_null() || error.is_null() {
-        return 0;
-    }
-    unsafe { *error = std::mem::zeroed() };
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    let request = unsafe { &*request };
-    let result = (|| {
-        let offset = [request.offset.x, request.offset.y, request.offset.z];
-        let mut normal = [request.normal.x, request.normal.y, request.normal.z].map(f64::from);
-        if !offset.iter().all(|v| v.is_finite())
-            || !normal.iter().all(|v| v.is_finite())
-            || !request.directional_distance.is_finite()
-            || request.directional_distance <= 0.0
-        {
-            return Err(voxel_error(
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let request = &*request;
+            let offset = [request.offset.x, request.offset.y, request.offset.z];
+            let mut normal = [request.normal.x, request.normal.y, request.normal.z].map(f64::from);
+            if !offset.iter().all(|v| v.is_finite())
+                || !normal.iter().all(|v| v.is_finite())
+                || !request.directional_distance.is_finite()
+                || request.directional_distance <= 0.0
+            {
+                return Err(voxel_error(
                 "CSHARP_VOXEL_LIGHT_SAMPLE",
                 "sample coordinates and directional horizon must be finite and horizon positive",
             ));
-        }
-        let length = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
-        if length > 0.0 {
-            normal = normal.map(|v| v / length);
-        }
-        let input = unsafe {
-            crate::composition::borrowed_slice(
+            }
+            let length = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if length > 0.0 {
+                normal = normal.map(|v| v / length);
+            }
+            let input = borrowed_slice(
                 request.lights,
                 request.lights_len,
                 "voxel light descriptors",
-            )
-        }?;
-        let mut perceived = None;
-        let lights = input
-            .iter()
-            .copied()
-            .map(|light| {
-                crate::appearance::native_light_descriptor(light).map(|(light, seen)| {
-                    perceived = perceived.take().or(seen);
-                    light
+            )?;
+            let mut perceived = None;
+            let lights = input
+                .iter()
+                .copied()
+                .map(|light| {
+                    crate::appearance::native_light_descriptor(light).map(|(light, seen)| {
+                        perceived = perceived.take().or(seen);
+                        light
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let session = bridge.session_mut(request.session)?;
-        let scene = &session.scene;
-        let address = address(request.address);
-        let origin = scene.world_origin().cell();
-        let position = std::array::from_fn(|i| {
-            (address[i] as f64 + f64::from(offset[i])) * scene.voxel_size() - origin[i] as f64
-        });
-        let sample = render_model::sample_direct_lighting(
-            position,
-            normal,
-            f64::from(request.directional_distance),
-            &lights,
-            |direction, distance| scene.raycast_world(position, direction, distance).is_some(),
-        );
-        let [r, g, b] = sample.irradiance;
-        let value = NativeVoxelLightSample {
-            irradiance: NativeVec3 { x: r, y: g, z: b },
-            luminance: 0.2126 * r + 0.7152 * g + 0.0722 * b,
-            contributing_lights: sample.contributing_lights,
-            occluded_lights: sample.occluded_lights,
-            source_revision: scene.source_revision().raw(),
-            collision_revision: scene.projection_revisions().collision().raw(),
-            static_collision_revision: scene.static_mesh_collision_revision(),
-            rebase_revision: scene.rebase_revision(),
-        };
-        Ok((value, perceived))
-    })();
-    match result {
-        Ok((value, perceived)) => {
+                .collect::<Result<Vec<_>, _>>()?;
+            let session = bridge.session_mut(request.session)?;
+            let scene = &session.scene;
+            let address = address(request.address);
+            let origin = scene.world_origin().cell();
+            let position = std::array::from_fn(|i| {
+                (address[i] as f64 + f64::from(offset[i])) * scene.voxel_size() - origin[i] as f64
+            });
+            let sample = render_model::sample_direct_lighting(
+                position,
+                normal,
+                f64::from(request.directional_distance),
+                &lights,
+                |direction, distance| scene.raycast_world(position, direction, distance).is_some(),
+            );
+            let [r, g, b] = sample.irradiance;
+            let value = NativeVoxelLightSample {
+                irradiance: NativeVec3 { x: r, y: g, z: b },
+                luminance: 0.2126 * r + 0.7152 * g + 0.0722 * b,
+                contributing_lights: sample.contributing_lights,
+                occluded_lights: sample.occluded_lights,
+                source_revision: scene.source_revision().raw(),
+                collision_revision: scene.projection_revisions().collision().raw(),
+                static_collision_revision: scene.static_mesh_collision_revision(),
+                rebase_revision: scene.rebase_revision(),
+            };
             if let Some(perceived) = perceived {
                 bridge
                     .request_warnings
                     .warn("CSHARP_LIGHT_DESCRIPTOR", || perceived);
             }
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(e) => {
-            bridge.operation_diagnostics.retain(&e, error);
-            0
-        }
-    }
+            Ok(value)
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     fn create_session(bridge: &mut RuntimeSpatialBridge) -> NativeSpatialSessionHandle {
         let spatial = crate::spatial::api(bridge);

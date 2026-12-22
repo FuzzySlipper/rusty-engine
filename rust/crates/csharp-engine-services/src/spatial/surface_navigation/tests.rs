@@ -4,7 +4,6 @@
 //! explanations name a blocked corner.
 
 use super::*;
-use crate::operation_diagnostics::receipt_codes;
 use engine_spatial::{step_crawler, CrawlerCommand, CrawlerConfig, CrawlerMotion};
 
 const GRID: u64 = 5;
@@ -328,11 +327,6 @@ fn a_deferred_grid_installs_at_a_later_call_and_planar_requests_refuse_it() {
 
     // A planar request naming it is refused; one naming no grid reads the
     // planar grid.
-    let codes = |error: CsharpEngineServicesError| {
-        let mut receipt = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
-        refuse(&error, &mut receipt);
-        receipt_codes(&receipt)
-    };
     let planar_path = |bridge: &mut RuntimeSpatialBridge, grid_id| {
         bridge.request_navigation_path(NativeNavigationPathRequest {
             session,
@@ -343,16 +337,16 @@ fn a_deferred_grid_installs_at_a_later_call_and_planar_requests_refuse_it() {
         })
     };
     let refused = planar_path(&mut bridge, GRID).unwrap_err();
-    assert_eq!(codes(refused), ["navigation-grid-is-surface"]);
+    assert_eq!(refused.code(), "navigation-grid-is-surface");
     assert!(planar_path(&mut bridge, 0).is_ok());
     let refused = bridge
         .replace_collision_navigation(&planar_request(GRID))
         .unwrap_err();
-    assert_eq!(codes(refused), ["navigation-grid-is-surface"]);
+    assert_eq!(refused.code(), "navigation-grid-is-surface");
     let mut taken = request(session, false);
     taken.config.grid_id = 7;
     let refused = bridge.replace_surface_navigation(&taken).unwrap_err();
-    assert_eq!(codes(refused), ["surface-navigation-grid-in-use"]);
+    assert_eq!(refused.code(), "surface-navigation-grid-in-use");
 
     // Clearing it by its id leaves the planar grid.
     bridge
@@ -475,10 +469,10 @@ fn a_bad_configuration_or_region_is_refused_with_its_code() {
     let (mut bridge, session) = bridge_with(trench_room());
     let codes = |request: NativeSurfaceNavigationReplaceRequest,
                  bridge: &mut RuntimeSpatialBridge| {
-        let error = bridge.replace_surface_navigation(&request).unwrap_err();
-        let mut receipt = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
-        refuse(&error, &mut receipt);
-        receipt_codes(&receipt)
+        bridge
+            .replace_surface_navigation(&request)
+            .unwrap_err()
+            .code()
     };
     let mut zero = request(session, false);
     zero.config.grid_id = 0;
@@ -494,7 +488,7 @@ fn a_bad_configuration_or_region_is_refused_with_its_code() {
         (unbounded, "invalid-surface-navigation-region"),
         (large, "surface-navigation-over-budget"),
     ] {
-        assert_eq!(codes(request, &mut bridge), [code]);
+        assert_eq!(codes(request, &mut bridge), code);
     }
 }
 

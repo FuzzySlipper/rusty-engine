@@ -17,8 +17,8 @@ use svc_mesh::heightfield::TileSamples;
 
 use crate::{
     appearance::RuntimeAppearanceBridge,
-    composition::{borrowed_slice, ABI_OK},
-    operation_diagnostics::{clear_receipt, refuse, BorrowedResult},
+    composition::borrowed_slice,
+    operation_diagnostics::{serve, BorrowedResult},
     spatial::{RuntimeSpatialBridge, SpatialCollisionSource},
     CsharpEngineServicesError,
 };
@@ -126,7 +126,6 @@ pub(crate) struct RuntimeVegetationBridge {
     state: VegetationState,
     staged: Option<RuntimeVegetationCall>,
     appearance: Option<*mut RuntimeAppearanceBridge>,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     borrowed: BorrowedResult,
     warnings: crate::diagnostics::RequestWarnings,
 }
@@ -141,7 +140,6 @@ impl RuntimeVegetationBridge {
             },
             staged: None,
             appearance: None,
-            operation_diagnostics: Default::default(),
             borrowed: Default::default(),
             warnings: Default::default(),
         }
@@ -851,38 +849,18 @@ pub(crate) fn api(
     }
 }
 
-/// Runs one operation: clears the receipt, then writes the result or the
-/// refusal.
-unsafe fn operate<T>(
-    context: *mut c_void,
-    output: *mut T,
-    error: *mut NativeOperationErrorReceipt,
-    operation: impl FnOnce(&mut RuntimeVegetationBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVegetationBridge>() };
-    match operation(bridge) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
-}
-
 unsafe extern "C" fn create(
     context: *mut c_void,
     request: NativeVegetationFieldCreateRequest,
     result: *mut NativeVegetationFieldHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, result, error, |bridge| bridge.create(request)) }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.create(request),
+    )
 }
 
 unsafe extern "C" fn destroy(
@@ -890,15 +868,12 @@ unsafe extern "C" fn destroy(
     field: NativeVegetationFieldHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVegetationBridge>() };
-    match bridge.destroy(field) {
-        Ok(()) => ABI_OK,
-        Err(failure) => refuse(&failure, error),
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.destroy(field),
+    )
 }
 
 unsafe extern "C" fn set_focus(
@@ -907,7 +882,12 @@ unsafe extern "C" fn set_focus(
     readout: *mut NativeVegetationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.set_focus(request)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.set_focus(request),
+    )
 }
 
 unsafe extern "C" fn set_visible(
@@ -916,11 +896,12 @@ unsafe extern "C" fn set_visible(
     readout: *mut NativeVegetationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, readout, error, |bridge| {
-            bridge.set_visible(request)
-        })
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.set_visible(request),
+    )
 }
 
 unsafe extern "C" fn set_layer(
@@ -929,7 +910,12 @@ unsafe extern "C" fn set_layer(
     readout: *mut NativeVegetationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.set_layer(request)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.set_layer(request),
+    )
 }
 
 unsafe extern "C" fn set_layer_detail(
@@ -938,14 +924,12 @@ unsafe extern "C" fn set_layer_detail(
     readout: *mut NativeVegetationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe {
-        operate(context, readout, error, |bridge| {
-            bridge.set_layer_detail(&*request)
-        })
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.set_layer_detail(&*request),
+    )
 }
 
 unsafe extern "C" fn remove_layer(
@@ -954,11 +938,12 @@ unsafe extern "C" fn remove_layer(
     readout: *mut NativeVegetationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, readout, error, |bridge| {
-            bridge.remove_layer(request)
-        })
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.remove_layer(request),
+    )
 }
 
 unsafe extern "C" fn read_requests(
@@ -967,11 +952,12 @@ unsafe extern "C" fn read_requests(
     result: *mut NativeVegetationRequestsResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, result, error, |bridge| {
-            bridge.read_requests(request)
-        })
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.read_requests(request),
+    )
 }
 
 unsafe extern "C" fn commit_tile(
@@ -980,14 +966,12 @@ unsafe extern "C" fn commit_tile(
     receipt: *mut NativeVegetationCommitReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe {
-        operate(context, receipt, error, |bridge| {
-            bridge.commit_tile(&*request)
-        })
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.commit_tile(&*request),
+    )
 }
 
 unsafe extern "C" fn invalidate(
@@ -996,7 +980,12 @@ unsafe extern "C" fn invalidate(
     readout: *mut NativeVegetationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.invalidate(request)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.invalidate(request),
+    )
 }
 
 unsafe extern "C" fn read(
@@ -1005,7 +994,12 @@ unsafe extern "C" fn read(
     readout: *mut NativeVegetationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.readout(field)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeVegetationBridge| bridge.readout(field),
+    )
 }
 
 #[cfg(test)]

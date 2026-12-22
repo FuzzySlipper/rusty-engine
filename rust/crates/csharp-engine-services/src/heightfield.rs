@@ -18,8 +18,8 @@ use svc_mesh::heightfield_tiles::HeightfieldTiles;
 
 use crate::{
     appearance::RuntimeAppearanceBridge,
-    composition::{borrowed_slice, ABI_OK},
-    operation_diagnostics::{clear_receipt, refuse, BorrowedResult},
+    composition::borrowed_slice,
+    operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
     CsharpEngineServicesError,
 };
@@ -110,7 +110,6 @@ pub(crate) struct RuntimeHeightfieldBridge {
     state: HeightfieldState,
     staged: Option<RuntimeHeightfieldCall>,
     appearance: Option<*mut RuntimeAppearanceBridge>,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     borrowed: BorrowedResult,
 }
 
@@ -124,7 +123,6 @@ impl RuntimeHeightfieldBridge {
             },
             staged: None,
             appearance: None,
-            operation_diagnostics: Default::default(),
             borrowed: Default::default(),
         }
     }
@@ -730,41 +728,18 @@ pub(crate) fn api(
     }
 }
 
-/// Runs one operation: clears the receipt, then writes the result or the
-/// refusal.
-unsafe fn operate<T>(
-    context: *mut c_void,
-    output: *mut T,
-    error: *mut NativeOperationErrorReceipt,
-    operation: impl FnOnce(&mut RuntimeHeightfieldBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeHeightfieldBridge>() };
-    match operation(bridge) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
-}
-
 unsafe extern "C" fn create(
     context: *mut c_void,
     request: *const NativeHeightfieldCreateRequest,
     result: *mut NativeHeightfieldHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe { operate(context, result, error, |bridge| bridge.create(&*request)) }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeHeightfieldBridge| bridge.create(&*request),
+    )
 }
 
 unsafe extern "C" fn destroy(
@@ -772,15 +747,12 @@ unsafe extern "C" fn destroy(
     heightfield: NativeHeightfieldHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeHeightfieldBridge>() };
-    match bridge.destroy(heightfield) {
-        Ok(()) => ABI_OK,
-        Err(failure) => refuse(&failure, error),
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeHeightfieldBridge| bridge.destroy(heightfield),
+    )
 }
 
 unsafe extern "C" fn set_focus(
@@ -789,7 +761,12 @@ unsafe extern "C" fn set_focus(
     readout: *mut NativeHeightfieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.set_focus(request)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeHeightfieldBridge| bridge.set_focus(request),
+    )
 }
 
 unsafe extern "C" fn set_visible(
@@ -798,11 +775,12 @@ unsafe extern "C" fn set_visible(
     readout: *mut NativeHeightfieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, readout, error, |bridge| {
-            bridge.set_visible(request)
-        })
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeHeightfieldBridge| bridge.set_visible(request),
+    )
 }
 
 unsafe extern "C" fn read_requests(
@@ -811,11 +789,12 @@ unsafe extern "C" fn read_requests(
     result: *mut NativeHeightfieldRequestsResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, result, error, |bridge| {
-            bridge.read_requests(request)
-        })
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeHeightfieldBridge| bridge.read_requests(request),
+    )
 }
 
 unsafe extern "C" fn commit_tile(
@@ -824,14 +803,12 @@ unsafe extern "C" fn commit_tile(
     receipt: *mut NativeHeightfieldCommitReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe {
-        operate(context, receipt, error, |bridge| {
-            bridge.commit_tile(&*request)
-        })
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeHeightfieldBridge| bridge.commit_tile(&*request),
+    )
 }
 
 unsafe extern "C" fn invalidate(
@@ -840,7 +817,12 @@ unsafe extern "C" fn invalidate(
     readout: *mut NativeHeightfieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.invalidate(request)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeHeightfieldBridge| bridge.invalidate(request),
+    )
 }
 
 unsafe extern "C" fn pick(
@@ -849,7 +831,12 @@ unsafe extern "C" fn pick(
     result: *mut NativeHeightfieldPickResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, result, error, |bridge| bridge.pick(request)) }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeHeightfieldBridge| bridge.pick(request),
+    )
 }
 
 unsafe extern "C" fn read(
@@ -858,7 +845,12 @@ unsafe extern "C" fn read(
     readout: *mut NativeHeightfieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.read(heightfield)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeHeightfieldBridge| bridge.read(heightfield),
+    )
 }
 
 #[cfg(test)]

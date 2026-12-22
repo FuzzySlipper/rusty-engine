@@ -152,8 +152,11 @@ pub type NativeReadFolderChoiceText = unsafe extern "C" fn(
     *mut NativeByteResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyFolderChoice =
-    unsafe extern "C" fn(*mut c_void, NativeFolderChoiceHandle) -> i32;
+pub type NativeDestroyFolderChoice = unsafe extern "C" fn(
+    *mut c_void,
+    NativeFolderChoiceHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeRunTool = unsafe extern "C" fn(
     *mut c_void,
     *const NativeToolRunRequest,
@@ -172,8 +175,16 @@ pub type NativeReadToolRunOutput = unsafe extern "C" fn(
     *mut NativeByteResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeCancelToolRun = unsafe extern "C" fn(*mut c_void, NativeToolRunHandle) -> i32;
-pub type NativeDestroyToolRun = unsafe extern "C" fn(*mut c_void, NativeToolRunHandle) -> i32;
+pub type NativeCancelToolRun = unsafe extern "C" fn(
+    *mut c_void,
+    NativeToolRunHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeDestroyToolRun = unsafe extern "C" fn(
+    *mut c_void,
+    NativeToolRunHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

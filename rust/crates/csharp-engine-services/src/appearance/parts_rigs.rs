@@ -1225,41 +1225,21 @@ impl RuntimeAppearanceData {
     }
 }
 
-fn respond<T>(
-    context: *mut c_void,
-    result: *mut T,
-    call: impl FnOnce(&mut RuntimeAppearanceBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() };
-    match call(bridge) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.record_operation_error(error);
-            0
-        }
-    }
-}
-
 unsafe extern "C" fn load(
     context: *mut c_void,
     request: *const NativePartsRigLoadRequest,
     result: *mut NativePartsRigInfo,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        respond(context, result, |bridge| bridge.load_parts_rig(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            bridge.load_parts_rig(request)
+        },
+    )
 }
 
 unsafe extern "C" fn destroy(
@@ -1267,9 +1247,12 @@ unsafe extern "C" fn destroy(
     rig: NativePartsRigHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.destroy_parts_rig(rig))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_parts_rig(rig),
+    )
 }
 
 unsafe extern "C" fn destroy_appearance(
@@ -1277,9 +1260,12 @@ unsafe extern "C" fn destroy_appearance(
     appearance: NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.destroy_appearance(appearance))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.destroy_appearance(appearance),
+    )
 }
 
 unsafe extern "C" fn create_appearance(
@@ -1288,14 +1274,12 @@ unsafe extern "C" fn create_appearance(
     result: *mut NativeAppearanceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        respond(context, result, |bridge| unsafe {
-            bridge.create_parts_rig_appearance(&*request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.create_parts_rig_appearance(&*request),
+    )
 }
 
 unsafe extern "C" fn play(
@@ -1303,14 +1287,15 @@ unsafe extern "C" fn play(
     request: *const NativePartsRigPlayRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        appearance_void(context, |bridge| bridge.play_parts_rig(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            bridge.play_parts_rig(request)
+        },
+    )
 }
 
 unsafe extern "C" fn stop(
@@ -1318,9 +1303,12 @@ unsafe extern "C" fn stop(
     request: NativePartsRigStopRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.stop_parts_rig(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.stop_parts_rig(request),
+    )
 }
 
 unsafe extern "C" fn set_track_alpha(
@@ -1328,9 +1316,12 @@ unsafe extern "C" fn set_track_alpha(
     request: NativePartsRigTrackAlphaRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.set_parts_rig_track_alpha(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_parts_rig_track_alpha(request),
+    )
 }
 
 unsafe extern "C" fn set_viewport(
@@ -1338,9 +1329,12 @@ unsafe extern "C" fn set_viewport(
     request: NativePartsRigViewportRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| bridge.set_parts_rig_viewport(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.set_parts_rig_viewport(request),
+    )
 }
 
 unsafe extern "C" fn set_viewport_anchor(
@@ -1348,20 +1342,20 @@ unsafe extern "C" fn set_viewport_anchor(
     request: *const NativePartsRigViewportAnchorRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request and its borrowed name are read before the
-        // direct call returns.
-        let request = unsafe { *request };
-        appearance_void(context, |bridge| {
-            let anchor =
-                unsafe { borrowed_utf8(request.anchor.bytes, request.anchor.len, "anchor")? }
-                    .to_owned();
-            bridge.set_parts_rig_viewport_anchor(request.appearance, &anchor)
-        })
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                let anchor =
+                    unsafe { borrowed_utf8(request.anchor.bytes, request.anchor.len, "anchor")? }
+                        .to_owned();
+                bridge.set_parts_rig_viewport_anchor(request.appearance, &anchor)
+            }
+        },
+    )
 }
 
 unsafe extern "C" fn set_skin(
@@ -1369,14 +1363,15 @@ unsafe extern "C" fn set_skin(
     request: *const NativePartsRigSkinRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        appearance_void(context, |bridge| bridge.set_parts_rig_skin(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            bridge.set_parts_rig_skin(request)
+        },
+    )
 }
 
 unsafe extern "C" fn drive_bone(
@@ -1384,14 +1379,15 @@ unsafe extern "C" fn drive_bone(
     request: *const NativePartsRigDriveRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        appearance_void(context, |bridge| bridge.drive_parts_rig_bone(request))
-    })
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            bridge.drive_parts_rig_bone(request)
+        },
+    )
 }
 
 unsafe extern "C" fn read(
@@ -1400,15 +1396,18 @@ unsafe extern "C" fn read(
     readout: *mut NativePartsRigReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        respond(context, readout, |bridge| {
+    serve(
+        context,
+        readout,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
             bridge
                 .staged_ref()?
                 .state
                 .parts_rigs
                 .read(request.object_id, request.track as usize)
-        })
-    })
+        },
+    )
 }
 
 unsafe extern "C" fn read_events(
@@ -1416,9 +1415,12 @@ unsafe extern "C" fn read_events(
     result: *mut NativePartsRigEventResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        respond(context, result, |bridge| bridge.read_parts_rig_events())
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.read_parts_rig_events(),
+    )
 }
 
 unsafe extern "C" fn read_bone(
@@ -1427,24 +1429,25 @@ unsafe extern "C" fn read_bone(
     readout: *mut NativePartsRigBoneReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        // SAFETY: the request is read before the direct call returns.
-        let request = unsafe { *request };
-        respond(context, readout, |bridge| {
-            // SAFETY: the borrowed name is read before the direct call returns.
-            let bone =
-                unsafe { borrowed_utf8(request.bone.bytes, request.bone.len, "parts rig bone")? };
-            let camera = bridge.parts_rig_camera(request.camera.value)?;
-            bridge
-                .staged_ref()?
-                .state
-                .parts_rigs
-                .read_bone(request.object_id, bone, &camera)
-        })
-    })
+    serve(
+        context,
+        readout,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            {
+                let bone = unsafe {
+                    borrowed_utf8(request.bone.bytes, request.bone.len, "parts rig bone")?
+                };
+                let camera = bridge.parts_rig_camera(request.camera.value)?;
+                bridge
+                    .staged_ref()?
+                    .state
+                    .parts_rigs
+                    .read_bone(request.object_id, bone, &camera)
+            }
+        },
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativePartsRigsApi {

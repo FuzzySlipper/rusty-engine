@@ -38,10 +38,14 @@ pub struct NativeDiagnosticsPublishRequest {
 pub type NativePublishDiagnostics = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeDiagnosticsPublishRequest,
+    error: *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 
-pub type NativeReadRendererDiagnostics =
-    unsafe extern "C" fn(context: *mut c_void, readout: *mut crate::NativeByteResult) -> i32;
+pub type NativeReadRendererDiagnostics = unsafe extern "C" fn(
+    context: *mut c_void,
+    readout: *mut crate::NativeByteResult,
+    error: *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

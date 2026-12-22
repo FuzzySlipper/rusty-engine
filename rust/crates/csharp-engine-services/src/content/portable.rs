@@ -4,7 +4,6 @@ use asset_catalog::portable::{PortableAsset, PortableAssets, PortableDefinition}
 #[derive(Default)]
 pub(super) struct PortableState {
     assets: BTreeMap<u64, Asset>,
-    errors: crate::operation_diagnostics::OperationDiagnostics,
     next: u64,
 }
 struct Asset {
@@ -41,16 +40,23 @@ struct Readout {
     attachments: Vec<NativePortableMeshAttachment>,
 }
 impl PortableState {
+    fn asset(
+        &self,
+        handle: NativePortableAssetHandle,
+    ) -> Result<&Asset, CsharpEngineServicesError> {
+        self.assets
+            .get(&handle.value)
+            .ok_or_else(|| not_live("portable asset"))
+    }
     fn id(&mut self) -> u64 {
         self.next += 1;
         self.next
     }
-    fn fail(&mut self, message: String, out: *mut NativeOperationErrorReceipt) -> i32 {
-        self.errors
-            .retain_all([("portable_asset", message.as_str(), "")], out);
-        0
-    }
 }
+fn portable_error(message: String) -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new("CSHARP_PORTABLE_ASSET", message)
+}
+
 fn build(source: AdmittedContent, selected: String) -> Result<Asset, String> {
     let document =
         PortableAssets::decode(&source.bytes).map_err(|e| format!("{}: {e}", source.path))?;
@@ -94,42 +100,39 @@ pub(super) unsafe extern "C" fn load(
     result: *mut NativePortableAssetHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let request = unsafe { &*request };
-    let selection =
-        unsafe { borrowed_utf8(request.asset_id.bytes, request.asset_id.len, "asset ID") };
-    let candidate = selection.map_err(|e| e.to_string()).and_then(|id| {
-        let source = bridge
-            .references
-            .get(&request.descriptor.value)
-            .cloned()
-            .ok_or_else(|| "descriptor content reference is no longer available".to_owned())?;
-        build(source, id.to_owned())
-    });
-    match candidate {
-        Ok(asset) => {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let request = &*request;
+            let id = borrowed_utf8(request.asset_id.bytes, request.asset_id.len, "asset ID")?;
+            let source = bridge.reference(request.descriptor)?.clone();
+            let asset = build(source, id.to_owned()).map_err(portable_error)?;
             let value = bridge.portable.id();
             bridge.portable.assets.insert(value, asset);
-            unsafe {
-                *result = NativePortableAssetHandle { value };
-            }
-            ABI_OK
-        }
-        Err(message) => bridge.portable.fail(message, error),
-    }
+            Ok::<_, CsharpEngineServicesError>(NativePortableAssetHandle { value })
+        },
+    )
 }
 pub(super) unsafe extern "C" fn destroy(
     context: *mut c_void,
     handle: NativePortableAssetHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    i32::from(bridge.portable.assets.remove(&handle.value).is_some())
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            bridge
+                .portable
+                .assets
+                .remove(&handle.value)
+                .map(drop)
+                .ok_or_else(|| not_live("portable asset"))
+        },
+    )
 }
 pub(super) unsafe extern "C" fn open_member(
     context: *mut c_void,
@@ -137,30 +140,20 @@ pub(super) unsafe extern "C" fn open_member(
     result: *mut NativeContentReferenceHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let request = unsafe { &*request };
-    let id = unsafe { borrowed_utf8(request.member_id.bytes, request.member_id.len, "member ID") };
-    let member = id.map_err(|e| e.to_string()).and_then(|id| {
-        bridge
-            .portable
-            .assets
-            .get(&request.asset.value)
-            .and_then(|a| a.members.get(id))
-            .cloned()
-            .ok_or_else(|| format!("missing file member '{id}' in portable asset"))
-    });
-    match member {
-        Ok(member) => {
-            unsafe {
-                *result = bridge.retain(member);
-            }
-            ABI_OK
-        }
-        Err(message) => bridge.portable.fail(message, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let request = &*request;
+            let id = borrowed_utf8(request.member_id.bytes, request.member_id.len, "member ID")?;
+            let asset = bridge.portable.asset(request.asset)?;
+            let member = asset.members.get(id).cloned();
+            member.map(|member| bridge.retain(member)).ok_or_else(|| {
+                portable_error(format!("the portable asset has no file member `{id}`"))
+            })
+        },
+    )
 }
 fn vec2(v: [u32; 2]) -> NativeVec2 {
     NativeVec2 {
@@ -332,57 +325,57 @@ pub(super) unsafe extern "C" fn read(
     context: *mut c_void,
     handle: NativePortableAssetHandle,
     result: *mut NativePortableAssetReadoutResult,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let Some(asset) = bridge.portable.assets.get(&handle.value) else {
-        return 0;
-    };
-    let mut readout = Readout::build(asset);
-    let convention = match &asset
-        .closure
-        .last()
-        .expect("a closure holds its asset")
-        .definition
-    {
-        PortableDefinition::Sprite {
-            directions: Some(d),
-            ..
-        } => d.convention.as_str(),
-        _ => "",
-    };
-    let output = NativePortableAssetReadoutResult {
-        asset_id: readout.text.copy(&asset.selected),
-        direction_convention: readout.text.copy(convention),
-        members: readout.members.as_ptr(),
-        members_len: readout.members.len(),
-        frames: readout.frames.as_ptr(),
-        frames_len: readout.frames.len(),
-        anchors: readout.anchors.as_ptr(),
-        anchors_len: readout.anchors.len(),
-        animation_frames: readout.animation_frames.as_ptr(),
-        animation_frames_len: readout.animation_frames.len(),
-        directions: readout.directions.as_ptr(),
-        directions_len: readout.directions.len(),
-        actions: readout.actions.as_ptr(),
-        actions_len: readout.actions.len(),
-        relationships: readout.relationships.as_ptr(),
-        relationships_len: readout.relationships.len(),
-        attachments: readout.attachments.as_ptr(),
-        attachments_len: readout.attachments.len(),
-    };
-    bridge.borrowed.hold(readout);
-    unsafe {
-        *result = output;
-    }
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let asset = bridge.portable.asset(handle)?;
+            let mut readout = Readout::build(asset);
+            let convention = match &asset
+                .closure
+                .last()
+                .expect("a closure holds its asset")
+                .definition
+            {
+                PortableDefinition::Sprite {
+                    directions: Some(d),
+                    ..
+                } => d.convention.as_str(),
+                _ => "",
+            };
+            let output = NativePortableAssetReadoutResult {
+                asset_id: readout.text.copy(&asset.selected),
+                direction_convention: readout.text.copy(convention),
+                members: readout.members.as_ptr(),
+                members_len: readout.members.len(),
+                frames: readout.frames.as_ptr(),
+                frames_len: readout.frames.len(),
+                anchors: readout.anchors.as_ptr(),
+                anchors_len: readout.anchors.len(),
+                animation_frames: readout.animation_frames.as_ptr(),
+                animation_frames_len: readout.animation_frames.len(),
+                directions: readout.directions.as_ptr(),
+                directions_len: readout.directions.len(),
+                actions: readout.actions.as_ptr(),
+                actions_len: readout.actions.len(),
+                relationships: readout.relationships.as_ptr(),
+                relationships_len: readout.relationships.len(),
+                attachments: readout.attachments.as_ptr(),
+                attachments_len: readout.attachments.len(),
+            };
+            bridge.borrowed.hold(readout);
+            Ok::<_, CsharpEngineServicesError>(output)
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     fn source(prefix: &str) -> AdmittedContent {
         let body = crate::ContentBytes::from(br#"{"schemaVersion":1,"assets":[{"id":"body","kind":"model","path":"body.glb","clips":{"idle":"Idle"}},{"id":"draft-no-kind"},{"id":"draft-required-field","kind":"attachment"}]}"#.as_slice());
         let path = format!("{prefix}asset.json");
@@ -427,7 +420,7 @@ mod tests {
             ABI_OK
         );
         assert_eq!(
-            unsafe { (api.destroy_reference)(api.context, reference) },
+            unsafe { (api.destroy_reference)(api.context, reference, std::ptr::null_mut()) },
             ABI_OK
         );
         let mut member = NativeContentReferenceHandle::default();
@@ -446,12 +439,12 @@ mod tests {
             ABI_OK
         );
         assert_eq!(
-            unsafe { (api.destroy_portable_asset)(api.context, asset) },
+            unsafe { (api.destroy_portable_asset)(api.context, asset, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(&*bridge.retained_bytes(member).unwrap(), b"model bytes");
         assert_eq!(
-            unsafe { (api.destroy_reference)(api.context, member) },
+            unsafe { (api.destroy_reference)(api.context, member, std::ptr::null_mut()) },
             ABI_OK
         );
         assert!(bridge.portable.assets.is_empty());
@@ -503,7 +496,14 @@ mod tests {
         for _ in 0..2 {
             let mut readout = unsafe { std::mem::zeroed::<NativePortableAssetReadoutResult>() };
             assert_eq!(
-                unsafe { (api.read_portable_asset)(api.context, asset, &mut readout) },
+                unsafe {
+                    (api.read_portable_asset)(
+                        api.context,
+                        asset,
+                        &mut readout,
+                        std::ptr::null_mut(),
+                    )
+                },
                 ABI_OK
             );
             assert_eq!(text(readout.asset_id), "body");

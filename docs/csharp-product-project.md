@@ -60,8 +60,9 @@ product project needs no `AllowUnsafeBlocks`.
 ### Diagnosing native service refusals
 
 Catch `EngineCallException` at the product boundary and inspect `Service`,
-`Operation`, `Status`, and `Diagnostics.Span`. Its message includes each returned
-Engine code and explanation. Generated wrappers copy the native diagnostics
+`Operation`, and `Diagnostics.Span`. Every refusal names its reason there; tell
+refusals apart by the diagnostic's `Code`, since `Status` says only that the call
+was refused. The message includes each returned Engine code and explanation. Generated wrappers copy the native diagnostics
 into managed values before throwing, so the exception holds no native memory.
 For example, an unadmitted audio clip reports
 `CSHARP_AUDIO_CLIP_HANDLE`, and a stale sprite atlas reports

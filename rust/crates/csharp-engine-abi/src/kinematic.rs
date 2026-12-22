@@ -170,26 +170,11 @@ pub struct NativeKinematicMotionResult {
     pub blocked_axes: u64,
 }
 
-/// Stable non-success status values for `NativeKinematicApi` operations.
-/// `1` remains ABI success. `0` is reserved for boundary/service failures;
-/// these values preserve each `engine_spatial::PhysicsError` in generated
-/// `EngineCallException.Status` without an operation diagnostic.
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeKinematicErrorStatus {
-    InvalidStep = 101,
-    StepOverflow = 102,
-    CollisionQueryRequired = 103,
-    InvalidShape = 104,
-    NonFiniteInput = 105,
-    InvalidMotionDelta = 106,
-    MotionBatchRejected = 108,
-}
-
 pub type NativeKinematicIntegrate = unsafe extern "C" fn(
     *mut c_void,
     NativeKinematicIntegrationRequest,
     *mut NativeIntegrationResult,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeKinematicIntegrateSpatial = unsafe extern "C" fn(
     *mut c_void,

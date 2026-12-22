@@ -4,6 +4,7 @@ use std::{
     ffi::c_void,
 };
 
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use render_model::RenderAssetKind;
 use render_presentation::{
@@ -17,7 +18,7 @@ use render_presentation::{
 use render_presentation::MAX_AUDIO_DIAGNOSTICS;
 
 use crate::{
-    composition::{borrowed_slice, borrowed_utf8, ABI_OK},
+    composition::{borrowed_slice, borrowed_utf8},
     content::{ContentIdentity, RetainedContent, RuntimeContentBridge},
     render_resources::CsharpRenderResource,
     CsharpEngineServicesError,
@@ -210,7 +211,6 @@ pub(crate) struct RuntimeAudioBridge {
     state: AudioState,
     content_resources: crate::StagedContent,
     staged: Option<RuntimeAudioCall>,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     realized_facts: VecDeque<AudioRealizationFact>,
     renderer_evicted_fact_count: u64,
     local_evicted_fact_count: u64,
@@ -245,7 +245,6 @@ impl RuntimeAudioBridge {
             },
             content_resources,
             staged: None,
-            operation_diagnostics: Default::default(),
             realized_facts: VecDeque::new(),
             renderer_evicted_fact_count: 0,
             local_evicted_fact_count: 0,
@@ -1347,25 +1346,12 @@ pub(crate) unsafe extern "C" fn open_audio_clip(
     result: *mut NativeAudioClipHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.open_clip(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.open_clip(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn open_audio_clip_from_content(
@@ -1374,25 +1360,12 @@ pub(crate) unsafe extern "C" fn open_audio_clip_from_content(
     result: *mut NativeAudioClipHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.open_clip_from_content(unsafe { *request }) {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.open_clip_from_content(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn preload_optional_audio_clip(
@@ -1401,23 +1374,12 @@ pub(crate) unsafe extern "C" fn preload_optional_audio_clip(
     result: *mut NativeAudioOptionalPreloadReceipt,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.preload_optional(unsafe { &*request }) {
-        Ok(receipt) => {
-            unsafe { *result = receipt };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.preload_optional(&*request),
+    )
 }
 pub(crate) unsafe extern "C" fn emit_audio(
     context: *mut c_void,
@@ -1425,25 +1387,12 @@ pub(crate) unsafe extern "C" fn emit_audio(
     result: *mut NativeAudioSignalHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.emit(unsafe { *request }) {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.emit(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn retire_audio_one_shot(
@@ -1451,20 +1400,12 @@ pub(crate) unsafe extern "C" fn retire_audio_one_shot(
     signal_handle: NativeAudioSignalHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.retire_one_shot(signal_handle) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.retire_one_shot(signal_handle),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_audio_voice(
@@ -1473,45 +1414,24 @@ pub(crate) unsafe extern "C" fn create_audio_voice(
     result: *mut NativeAudioVoiceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.create_voice(unsafe { *request }) {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.create_voice(*request),
+    )
 }
 pub(crate) unsafe extern "C" fn update_audio_voice(
     context: *mut c_void,
     request: *const NativeAudioVoiceUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.update_voice(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.update_voice(*request),
+    )
 }
 pub(crate) unsafe extern "C" fn replace_audio_voice(
     context: *mut c_void,
@@ -1519,25 +1439,12 @@ pub(crate) unsafe extern "C" fn replace_audio_voice(
     result: *mut NativeAudioVoiceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.replace_voice(unsafe { *request }) {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.replace_voice(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_audio_voice(
@@ -1545,20 +1452,12 @@ pub(crate) unsafe extern "C" fn destroy_audio_voice(
     voice: NativeAudioVoiceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.destroy_voice(voice) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.destroy_voice(voice),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_audio_clip(
@@ -1566,20 +1465,12 @@ pub(crate) unsafe extern "C" fn destroy_audio_clip(
     clip: NativeAudioClipHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.destroy_clip(clip) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.destroy_clip(clip),
+    )
 }
 
 pub(crate) unsafe extern "C" fn control_audio_voice(
@@ -1587,21 +1478,15 @@ pub(crate) unsafe extern "C" fn control_audio_voice(
     request: *const NativeAudioVoiceControlRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    let request = unsafe { *request };
-    match bridge.control_voice(request.voice, request.control) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| {
+            let request = *request;
+            bridge.control_voice(request.voice, request.control)
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_audio_bus_volume(
@@ -1609,21 +1494,15 @@ pub(crate) unsafe extern "C" fn set_audio_bus_volume(
     request: *const NativeAudioBusVolumeRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    let request = unsafe { *request };
-    match bridge.set_bus_volume(request.bus, request.volume) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| {
+            let request = *request;
+            bridge.set_bus_volume(request.bus, request.volume)
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_audio_bus_muted(
@@ -1631,67 +1510,42 @@ pub(crate) unsafe extern "C" fn set_audio_bus_muted(
     request: *const NativeAudioBusMutedRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    let request = unsafe { *request };
-    match bridge.set_bus_muted(request.bus, request.muted) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| {
+            let request = *request;
+            bridge.set_bus_muted(request.bus, request.muted)
+        },
+    )
 }
 pub(crate) unsafe extern "C" fn set_audio_bus_clock(
     context: *mut c_void,
     request: *const NativeAudioBusClockRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    let request = unsafe { *request };
-    match bridge.set_bus_clock(request.bus, request.clock) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| {
+            let request = *request;
+            bridge.set_bus_clock(request.bus, request.clock)
+        },
+    )
 }
 pub(crate) unsafe extern "C" fn read_audio(
     context: *mut c_void,
     result: *mut NativeAudioResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.read() {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.read(),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_audio_voice(
@@ -1700,25 +1554,12 @@ pub(crate) unsafe extern "C" fn read_audio_voice(
     result: *mut NativeAudioVoiceReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.read_voice(unsafe { (*request).voice }) {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.read_voice((*request).voice),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_audio_bus(
@@ -1727,50 +1568,24 @@ pub(crate) unsafe extern "C" fn read_audio_bus(
     result: *mut NativeAudioBusReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.read_bus(unsafe { (*request).bus }) {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.read_bus((*request).bus),
+    )
 }
 pub(crate) unsafe extern "C" fn read_audio_realization(
     context: *mut c_void,
     result: *mut NativeAudioRealizationResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.read_realization() {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.read_realization(),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_audio_acoustic_space(
@@ -1778,41 +1593,25 @@ pub(crate) unsafe extern "C" fn set_audio_acoustic_space(
     request: *const NativeAudioAcousticSpaceRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.set_acoustic_space(unsafe { &*request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.set_acoustic_space(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn clear_audio_acoustic_space(
     context: *mut c_void,
-    request: *const NativeAudioClearAcousticSpaceRequest,
+    _request: *const NativeAudioClearAcousticSpaceRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.clear_acoustic_space() {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.clear_acoustic_space(),
+    )
 }
 
 pub(crate) unsafe extern "C" fn query_audio_arrival(
@@ -1821,25 +1620,12 @@ pub(crate) unsafe extern "C" fn query_audio_arrival(
     result: *mut NativeAudioArrivalResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeAudioBridge>() };
-    match bridge.query_arrival(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe {
-                *result = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.query_arrival(&*request),
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeAudioBridge) -> NativeAudioApi {
@@ -1872,6 +1658,7 @@ pub(crate) fn api(bridge: &mut RuntimeAudioBridge) -> NativeAudioApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     /// A clip as loose content stages it: equal bytes, equal identity.
     fn staged_clip(
@@ -2927,7 +2714,13 @@ mod tests {
             .expect("same immutable clip has another owner");
         assert_eq!(first, second);
         assert_eq!(
-            unsafe { (content_api.destroy_reference)(content_api.context, reference) },
+            unsafe {
+                (content_api.destroy_reference)(
+                    content_api.context,
+                    reference,
+                    std::ptr::null_mut(),
+                )
+            },
             ABI_OK,
             "audio has copied its Engine-owned retained resource"
         );

@@ -108,7 +108,11 @@ pub type NativeLoadVoxelAssetFromContent = unsafe extern "C" fn(
     *mut NativeVoxelAssetHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyVoxelAsset = unsafe extern "C" fn(*mut c_void, NativeVoxelAssetHandle) -> i32;
+pub type NativeDestroyVoxelAsset = unsafe extern "C" fn(
+    *mut c_void,
+    NativeVoxelAssetHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadVoxelAsset = unsafe extern "C" fn(
     *mut c_void,
     NativeVoxelAssetHandle,

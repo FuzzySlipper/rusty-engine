@@ -1946,80 +1946,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn refused_audio_and_graphics_calls_retain_their_own_reason_until_exact_release() {
-        let mut services = EngineServiceSet::new(
-            parse_runtime_appearance_catalog(None).unwrap(),
-            BTreeMap::new(),
-            None,
-            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-        )
-        .unwrap();
-        services.begin_call(binding());
-        let api = services.api();
-        let mut audio_error: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
-        let mut graphics_error: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
-        let mut voice = NativeAudioVoiceHandle::default();
-        let request = NativeAudioSourceDescriptor {
-            clip: NativeAudioClipHandle { value: 99 },
-            bus: NativeAudioBus::Sfx,
-            volume: 1.0,
-            pitch: 1.0,
-            looping: false,
-            spatial_blend: 0.0,
-            max_distance: 1.0,
-            rolloff: NativeAudioRolloff::Linear,
-            pan: 0.0,
-            emitter_kind: NativeAudioEmitterKind::Global2d,
-            position: NativeVec3::default(),
-            entity: 0,
-            offset: NativeVec3::default(),
-            acoustics: NativeAudioAcoustics::World,
-        };
-        assert_eq!(
-            unsafe {
-                (api.audio.create_voice)(api.audio.context, &request, &mut voice, &mut audio_error)
-            },
-            0
-        );
-        assert_eq!(
-            unsafe {
-                (api.graphics.destroy_sprite_atlas)(
-                    api.graphics.context,
-                    NativeSpriteAtlasHandle { value: 99 },
-                    &mut graphics_error,
-                )
-            },
-            0
-        );
-        for (receipt, code, detail) in [
-            (
-                &audio_error,
-                "CSHARP_AUDIO_CLIP_HANDLE",
-                "audio clip handle is not admitted",
-            ),
-            (
-                &graphics_error,
-                "CSHARP_SPRITE_ATLAS_HANDLE",
-                "sprite atlas is not live",
-            ),
-        ] {
-            assert_eq!(receipt.diagnostics_len, 1);
-            let diagnostic = unsafe { &*receipt.diagnostics };
-            assert_eq!(
-                unsafe { borrowed_utf8(diagnostic.code.bytes, diagnostic.code.len, "code") }
-                    .unwrap(),
-                code
-            );
-            assert_eq!(
-                unsafe {
-                    borrowed_utf8(diagnostic.message.bytes, diagnostic.message.len, "message")
-                }
-                .unwrap(),
-                detail
-            );
-        }
-    }
     use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 
     fn binding() -> RuntimeUiRuntimeBinding {
@@ -6312,7 +6238,13 @@ mod tests {
         );
 
         assert_eq!(
-            unsafe { (api.content.destroy_reference)(api.content.context, valid_reference) },
+            unsafe {
+                (api.content.destroy_reference)(
+                    api.content.context,
+                    valid_reference,
+                    std::ptr::null_mut(),
+                )
+            },
             ABI_OK
         );
         assert_eq!(

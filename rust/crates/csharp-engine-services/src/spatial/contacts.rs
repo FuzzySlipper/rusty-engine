@@ -209,35 +209,18 @@ impl RuntimeSpatialBridge {
     }
 }
 
-unsafe fn contact_call(
-    context: *mut c_void,
-    request: *const NativeSpatialContactQueryRequest,
-    result: *mut NativeSpatialContactResult,
-    error: *mut NativeOperationErrorReceipt,
-    sweep: bool,
-) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .contact_query(unsafe { &*request }, sweep)
-    {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
-}
-
 pub(super) unsafe extern "C" fn overlap_contacts(
     context: *mut c_void,
     request: *const NativeSpatialContactQueryRequest,
     result: *mut NativeSpatialContactResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { contact_call(context, request, result, error, false) }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.contact_query(&*request, false),
+    )
 }
 
 pub(super) unsafe extern "C" fn sweep_contacts(
@@ -246,7 +229,12 @@ pub(super) unsafe extern "C" fn sweep_contacts(
     result: *mut NativeSpatialContactResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { contact_call(context, request, result, error, true) }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.contact_query(&*request, true),
+    )
 }
 
 #[cfg(test)]

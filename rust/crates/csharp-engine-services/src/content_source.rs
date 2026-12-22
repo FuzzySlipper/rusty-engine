@@ -22,8 +22,8 @@ use runtime_diagnostics::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::composition::{borrowed_utf8, CsharpEngineServicesError, ABI_OK};
-use crate::operation_diagnostics::{clear_receipt, refuse, BorrowedResult};
+use crate::composition::{borrowed_utf8, CsharpEngineServicesError};
+use crate::operation_diagnostics::{serve, BorrowedResult};
 
 mod json_edit;
 pub use json_edit::JsonEdit;
@@ -261,26 +261,21 @@ unsafe extern "C" fn read(
     result: *mut NativeByteResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentSourceBridge>() };
-    let read = unsafe { borrowed_utf8(request.path.bytes, request.path.len, "content path") }
-        .and_then(|path| bridge.read(path));
-    let bytes = match read {
-        Ok(read) => read,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    unsafe {
-        *result = NativeByteResult {
-            bytes: bytes.as_ptr(),
-            len: bytes.len(),
-        };
-    }
-    bridge.borrowed.hold(bytes);
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentSourceBridge| {
+            let path = borrowed_utf8((*request).path.bytes, (*request).path.len, "content path")?;
+            let bytes = bridge.read(path)?;
+            let result = NativeByteResult {
+                bytes: bytes.as_ptr(),
+                len: bytes.len(),
+            };
+            bridge.borrowed.hold(bytes);
+            Ok::<_, CsharpEngineServicesError>(result)
+        },
+    )
 }
 
 unsafe extern "C" fn edit(
@@ -289,25 +284,19 @@ unsafe extern "C" fn edit(
     result: *mut NativeContentSha256,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentSourceBridge>() };
-    let edited = unsafe { borrowed_utf8(request.path.bytes, request.path.len, "content path") }
-        .and_then(|path| {
-            let edits = unsafe { borrowed_utf8(request.edits.bytes, request.edits.len, "edits") }
-                .and_then(parse_edits)?;
-            bridge.edit(path, digest_of(request.expected_sha256), &edits)
-        });
-    match edited {
-        Ok(sha256) => {
-            unsafe { *result = sha256_words(&sha256) };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentSourceBridge| {
+            let request = &*request;
+            let path = borrowed_utf8(request.path.bytes, request.path.len, "content path")?;
+            let edits = borrowed_utf8(request.edits.bytes, request.edits.len, "edits")?;
+            let edits = parse_edits(edits)?;
+            let sha256 = bridge.edit(path, digest_of(request.expected_sha256), &edits)?;
+            Ok::<_, CsharpEngineServicesError>(sha256_words(&sha256))
+        },
+    )
 }
 
 #[cfg(test)]

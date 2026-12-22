@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::serve;
 use core_ids::EntityId;
 use csharp_engine_abi::*;
 use engine_spatial::{
@@ -10,12 +10,13 @@ use entity_state::{BoundsComponent, EntityTransform};
 
 use crate::composition::{
     borrowed_slice, native_quat, native_quat_value, native_vec3, native_vec3_value,
-    CsharpEngineServicesError, ABI_OK,
+    CsharpEngineServicesError,
 };
 
 pub(crate) fn api() -> NativeMotionApi {
     NativeMotionApi {
-        context: std::ptr::null_mut(),
+        // The service keeps no state: its bridge is `()`.
+        context: std::ptr::NonNull::<()>::dangling().as_ptr().cast(),
         resolve,
     }
 }
@@ -100,22 +101,14 @@ fn native_transform(value: EntityTransform) -> NativeTransform {
 }
 
 unsafe extern "C" fn resolve(
-    _context: *mut c_void,
+    context: *mut c_void,
     request: *const NativeMotionResolveRequest,
     receipt: *mut NativeMotionResolveReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match resolve_motion(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(context, receipt, error, |_: &mut ()| {
+        resolve_motion(&*request)
+    })
 }
 
 fn motion_error(code: &'static str, detail: impl std::fmt::Display) -> CsharpEngineServicesError {

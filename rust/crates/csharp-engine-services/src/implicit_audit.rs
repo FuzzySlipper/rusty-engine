@@ -12,9 +12,6 @@ pub(super) unsafe extern "C" fn create_audit(
     result: *mut NativeImplicitAuditHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, result, operation_error, |b| {
         let value = b.next_audit;
         b.next_audit = value + 1;
@@ -28,9 +25,6 @@ pub(super) unsafe extern "C" fn destroy_audit(
     handle: NativeImplicitAuditHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
     call(context, &mut (), operation_error, |b| {
         b.stage()?
             .audits
@@ -45,7 +39,7 @@ pub(super) unsafe extern "C" fn capture_audit_piece(
     request: NativeImplicitAuditPieceRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, &mut (), receipt, |b| {
+    call(context, &mut (), receipt, |b| {
         if !b.stage()?.audits.contains_key(&request.audit.value) {
             return Err(error("unknown implicit audit"));
         }
@@ -91,7 +85,7 @@ pub(super) unsafe extern "C" fn read_audit(
     result: *mut NativeImplicitAuditReportResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
         let pieces = b
             .stage()?
             .audits
@@ -207,11 +201,8 @@ pub(super) unsafe extern "C" fn read_mesh_integrity(
     result: *mut NativeImplicitAnalysisReportResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
+        let request = *request;
         let openings = unsafe { copied_slice(request.openings, request.openings_len) }?
             .into_iter()
             .map(|r| audit::OpenRegion {
@@ -233,7 +224,7 @@ pub(super) unsafe extern "C" fn read_expected_join(
     result: *mut NativeImplicitAnalysisReportResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
         let report = audit::continuity::expected_join(
             &pieces(b, request.audit)?,
             audit::continuity::Join {
@@ -258,11 +249,8 @@ pub(super) unsafe extern "C" fn read_enclosure(
     result: *mut NativeImplicitAnalysisReportResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    call_operation(context, result, receipt, |b| {
+    call(context, result, receipt, |b| {
+        let request = *request;
         let openings = unsafe { copied_slice(request.openings, request.openings_len) }?
             .into_iter()
             .map(|r| Bounds {

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use render_model::{Material, RenderDiff, RenderFrameDiff, RenderHandle, Transform};
 use render_presentation::{
@@ -19,7 +20,7 @@ use render_presentation::{
 use render_projection::Appearance;
 
 use crate::appearance::{RuntimeAppearanceBridge, RuntimeAppearanceCall, RuntimeAppearanceData};
-use crate::composition::{borrowed_slice, CsharpEngineServicesError, ABI_OK};
+use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 
 #[derive(Clone, Default)]
 pub(crate) struct RuntimeTweens {
@@ -738,51 +739,18 @@ fn tween_error(code: &'static str, message: impl Into<String>) -> CsharpEngineSe
     CsharpEngineServicesError::new(code, message)
 }
 
-unsafe fn bridge<'call>(context: *mut c_void) -> Option<&'call mut RuntimeAppearanceBridge> {
-    if context.is_null() {
-        None
-    } else {
-        Some(unsafe { &mut *context.cast::<RuntimeAppearanceBridge>() })
-    }
-}
-
-fn respond<T>(
-    context: *mut c_void,
-    result: *mut T,
-    call: impl FnOnce(&mut RuntimeAppearanceBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    if result.is_null() {
-        return 0;
-    }
-    let Some(bridge) = (unsafe { bridge(context) }) else {
-        return 0;
-    };
-    match call(bridge) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.record_operation_error(error);
-            0
-        }
-    }
-}
-
 unsafe extern "C" fn start(
     context: *mut c_void,
     request: *const NativeTweenStartRequest,
     result: *mut NativeTweenReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        respond(context, result, |bridge| {
-            bridge.tween_start(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.tween_start(&*request),
+    )
 }
 
 unsafe extern "C" fn control(
@@ -791,9 +759,12 @@ unsafe extern "C" fn control(
     result: *mut NativeTweenReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        respond(context, result, |bridge| bridge.tween_control(request))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.tween_control(request),
+    )
 }
 
 unsafe extern "C" fn read(
@@ -802,9 +773,12 @@ unsafe extern "C" fn read(
     result: *mut NativeTweenReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        respond(context, result, |bridge| bridge.tween_read(tween))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.tween_read(tween),
+    )
 }
 
 unsafe extern "C" fn read_events(
@@ -812,9 +786,12 @@ unsafe extern "C" fn read_events(
     result: *mut NativeTweenEventResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        respond(context, result, RuntimeAppearanceBridge::tween_read_events)
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        RuntimeAppearanceBridge::tween_read_events,
+    )
 }
 
 unsafe extern "C" fn evaluate_easing_operation(
@@ -823,9 +800,14 @@ unsafe extern "C" fn evaluate_easing_operation(
     result: *mut NativeTweenEasingSample,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        respond(context, result, |_| Ok(evaluate_easing(request)))
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |_: &mut RuntimeAppearanceBridge| {
+            Ok::<_, CsharpEngineServicesError>(evaluate_easing(request))
+        },
+    )
 }
 
 unsafe extern "C" fn sample(
@@ -834,14 +816,12 @@ unsafe extern "C" fn sample(
     result: *mut NativeTweenSample,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::appearance::appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        respond(context, result, |bridge| {
-            bridge.tween_sample(unsafe { &*request })
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.tween_sample(&*request),
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeAppearanceBridge) -> NativeTweenApi {

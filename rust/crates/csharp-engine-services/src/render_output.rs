@@ -2,12 +2,10 @@
 //! call's settled jobs go to the runtime's executor once, as
 //! [`RenderOutputWork`], and their results arrive between calls, never
 //! through a callback.
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::serve;
 use crate::{
-    camera_view::RuntimeCameraViewCall,
-    composition::{borrowed_utf8, ABI_OK},
-    render_resources::RenderOutputResources,
-    CsharpEngineServicesError,
+    camera_view::RuntimeCameraViewCall, composition::borrowed_utf8,
+    render_resources::RenderOutputResources, CsharpEngineServicesError,
 };
 use csharp_engine_abi::*;
 use render_host_contracts::{RenderOutputJob, RenderOutputOperation};
@@ -403,18 +401,14 @@ macro_rules! request_call {
             context: *mut c_void,
             request: *const $request,
             out: *mut NativeRenderOutputHandle,
+            receipt: *mut NativeOperationErrorReceipt,
         ) -> i32 {
-            if context.is_null() || request.is_null() || out.is_null() {
-                return 0;
-            }
-            let bridge = unsafe { &mut *context.cast::<RuntimeRenderOutputBridge>() };
-            match bridge.$method(unsafe { &*request }) {
-                Ok(value) => {
-                    unsafe { *out = value };
-                    ABI_OK
-                }
-                Err(_) => 0,
-            }
+            serve(
+                context,
+                out,
+                receipt,
+                |bridge: &mut RuntimeRenderOutputBridge| bridge.$method(&*request),
+            )
         }
     };
 }
@@ -426,74 +420,62 @@ unsafe extern "C" fn read(
     out: *mut NativeRenderOutputReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || out.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeRenderOutputBridge>() }.read(h) {
-        Ok(v) => {
-            unsafe { *out = v };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
-}
-unsafe fn bytes(
-    context: *mut c_void,
-    h: NativeRenderOutputHandle,
-    out: *mut NativeByteResult,
-    diagnostic: bool,
-) -> i32 {
-    if context.is_null() || out.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeRenderOutputBridge>() }.bytes(h, diagnostic) {
-        Ok(v) => {
-            unsafe { *out = v };
-            ABI_OK
-        }
-        Err(_) => 0,
-    }
+    serve(
+        context,
+        out,
+        error,
+        |bridge: &mut RuntimeRenderOutputBridge| bridge.read(h),
+    )
 }
 unsafe extern "C" fn read_bytes(
-    c: *mut c_void,
-    h: NativeRenderOutputHandle,
-    o: *mut NativeByteResult,
+    context: *mut c_void,
+    handle: NativeRenderOutputHandle,
+    output: *mut NativeByteResult,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { bytes(c, h, o, false) }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeRenderOutputBridge| bridge.bytes(handle, false),
+    )
 }
 unsafe extern "C" fn read_diagnostic(
-    c: *mut c_void,
-    h: NativeRenderOutputHandle,
-    o: *mut NativeByteResult,
+    context: *mut c_void,
+    handle: NativeRenderOutputHandle,
+    output: *mut NativeByteResult,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { bytes(c, h, o, true) }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeRenderOutputBridge| bridge.bytes(handle, true),
+    )
 }
-unsafe extern "C" fn cancel(c: *mut c_void, h: NativeRenderOutputHandle) -> i32 {
-    if c.is_null() {
-        return 0;
-    }
-    if unsafe { &mut *c.cast::<RuntimeRenderOutputBridge>() }
-        .cancel(h)
-        .is_ok()
-    {
-        ABI_OK
-    } else {
-        0
-    }
+unsafe extern "C" fn cancel(
+    context: *mut c_void,
+    handle: NativeRenderOutputHandle,
+    receipt: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeRenderOutputBridge| bridge.cancel(handle),
+    )
 }
-unsafe extern "C" fn destroy(c: *mut c_void, h: NativeRenderOutputHandle) -> i32 {
-    if c.is_null() {
-        return 0;
-    }
-    if unsafe { &mut *c.cast::<RuntimeRenderOutputBridge>() }
-        .destroy(h)
-        .is_ok()
-    {
-        ABI_OK
-    } else {
-        0
-    }
+unsafe extern "C" fn destroy(
+    context: *mut c_void,
+    handle: NativeRenderOutputHandle,
+    receipt: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeRenderOutputBridge| bridge.destroy(handle),
+    )
 }
 pub(crate) fn api(b: &mut RuntimeRenderOutputBridge) -> NativeRenderOutputApi {
     NativeRenderOutputApi {

@@ -1,5 +1,6 @@
 use super::tests::{plain_material, primitive_request};
 use super::*;
+use crate::composition::ABI_OK;
 
 const OBJECT: u64 = 7;
 const HOP_SECONDS: f32 = 0.5;

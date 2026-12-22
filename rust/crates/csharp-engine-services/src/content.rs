@@ -2,11 +2,14 @@
 
 use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use sha2::{Digest, Sha256};
 
-use crate::{composition::borrowed_utf8, composition::ABI_OK};
+use crate::{
+    composition::{borrowed_slice, borrowed_utf8},
+    CsharpEngineServicesError,
+};
 
 mod bundles;
 mod portable;
@@ -381,13 +384,14 @@ impl RuntimeContentBridge {
     fn read_info(
         &mut self,
         reference: NativeContentReferenceHandle,
-    ) -> Option<NativeContentReferenceInfoResult> {
-        let content = self.references.get(&reference.value)?.clone();
-        self.retain_info(vec![(
+    ) -> Result<NativeContentReferenceInfoResult, CsharpEngineServicesError> {
+        let content = self.reference(reference)?;
+        let entry = (
             content.path.clone(),
             content.identity.sha256(),
             content.bytes.len() as u64,
-        )])
+        );
+        Ok(self.retain_info(vec![entry]))
     }
 
     /// Borrows each entry's readout. An entry with no digest (supplied
@@ -395,7 +399,7 @@ impl RuntimeContentBridge {
     fn retain_info(
         &mut self,
         entries: Vec<(String, Option<NativeContentSha256>, u64)>,
-    ) -> Option<NativeContentReferenceInfoResult> {
+    ) -> NativeContentReferenceInfoResult {
         let paths: Vec<String> = entries.iter().map(|entry| entry.0.clone()).collect();
         let references = paths
             .iter()
@@ -417,7 +421,7 @@ impl RuntimeContentBridge {
             references_len: references.len(),
         };
         self.borrowed.hold((paths, references));
-        Some(result)
+        result
     }
 
     pub(crate) fn bind_bundles(&mut self, bundles: ProductContentBundles) {
@@ -428,22 +432,55 @@ impl RuntimeContentBridge {
         self.installed = Some(directory);
     }
 
-    fn read_bytes(&mut self, request: NativeContentReadBytesRequest) -> Option<NativeByteResult> {
-        let content = self.references.get(&request.reference.value)?;
-        let offset = usize::try_from(request.offset).ok()?;
-        if offset > content.bytes.len() {
-            return None;
-        }
-        let len = usize::try_from(request.max_bytes)
-            .ok()?
-            .min(content.bytes.len().saturating_sub(offset));
+    /// The bytes from the request's offset, at most as many as it asks for.
+    fn read_bytes(
+        &self,
+        request: NativeContentReadBytesRequest,
+    ) -> Result<NativeByteResult, CsharpEngineServicesError> {
+        let content = self.reference(request.reference)?;
+        let rest = usize::try_from(request.offset)
+            .ok()
+            .and_then(|offset| content.bytes.get(offset..))
+            .ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_CONTENT_RANGE",
+                    format!(
+                        "`{}` holds {} bytes and has none from {}",
+                        content.path,
+                        content.bytes.len(),
+                        request.offset
+                    ),
+                )
+            })?;
         // The reference stays retained until a later call closes it, so the
         // result borrows its bytes directly.
-        Some(NativeByteResult {
-            bytes: content.bytes[offset..].as_ptr(),
-            len,
+        Ok(NativeByteResult {
+            bytes: rest.as_ptr(),
+            len: usize::try_from(request.max_bytes)
+                .unwrap_or(usize::MAX)
+                .min(rest.len()),
         })
     }
+
+    fn reference(
+        &self,
+        reference: NativeContentReferenceHandle,
+    ) -> Result<&AdmittedContent, CsharpEngineServicesError> {
+        self.references
+            .get(&reference.value)
+            .ok_or_else(|| not_live("reference"))
+    }
+}
+
+fn not_live(what: &str) -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new(
+        "CSHARP_CONTENT_HANDLE",
+        format!("the content {what} is not live"),
+    )
+}
+
+fn missing(message: String) -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new("CSHARP_CONTENT_MISSING", message)
 }
 
 pub(crate) fn api(bridge: &mut RuntimeContentBridge) -> NativeContentApi {
@@ -479,55 +516,43 @@ pub(crate) unsafe extern "C" fn admit_reference(
     context: *mut c_void,
     request: *const NativeContentAdmissionRequest,
     result: *mut NativeContentReferenceHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let read_file = |path: NativeUtf8Slice,
-                     bytes: NativeByteSlice|
-     -> Option<(String, ContentBytes)> {
-        let path = unsafe { borrowed_utf8(path.bytes, path.len, "content path") }.ok()?;
-        let bytes =
-            unsafe { crate::composition::borrowed_slice(bytes.bytes, bytes.len, "content bytes") }
-                .ok()?;
-        Some((path.to_owned(), ContentBytes::from(bytes)))
-    };
-    let Some((path, bytes)) = read_file(request.path, request.bytes) else {
-        return 0;
-    };
-    let Ok(dependencies) = (unsafe {
-        crate::composition::borrowed_slice(
-            request.dependencies,
-            request.dependencies_len,
-            "content dependencies",
-        )
-    }) else {
-        return 0;
-    };
-    let mut files = BTreeMap::from([(path.clone(), bytes.clone())]);
-    for dependency in dependencies {
-        let Some((path, bytes)) = read_file(dependency.path, dependency.bytes) else {
-            return 0;
-        };
-        files.insert(path, bytes);
-    }
-    // Supplied bytes have no stated digest: each file takes a counted id.
-    let files = ContentFiles::supplied(files);
-    let ContentFiles::Snapshot(supplied) = &files else {
-        unreachable!("supplied files are a snapshot");
-    };
-    let content = AdmittedContent {
-        identity: supplied[&path].identity,
-        path,
-        bytes,
-        transient: true,
-        files,
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let handle = bridge.retain(content);
-    unsafe { *result = handle };
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let request = &*request;
+            let read_file = |path: NativeUtf8Slice, bytes: NativeByteSlice| {
+                let path = borrowed_utf8(path.bytes, path.len, "content path")?;
+                let bytes = borrowed_slice(bytes.bytes, bytes.len, "content bytes")?;
+                Ok::<_, CsharpEngineServicesError>((path.to_owned(), ContentBytes::from(bytes)))
+            };
+            let (path, bytes) = read_file(request.path, request.bytes)?;
+            let mut files = BTreeMap::from([(path.clone(), bytes.clone())]);
+            for dependency in borrowed_slice(
+                request.dependencies,
+                request.dependencies_len,
+                "content dependencies",
+            )? {
+                let (path, bytes) = read_file(dependency.path, dependency.bytes)?;
+                files.insert(path, bytes);
+            }
+            // Supplied bytes have no stated digest: each file takes a counted id.
+            let files = ContentFiles::supplied(files);
+            let ContentFiles::Snapshot(supplied) = &files else {
+                unreachable!("supplied files are a snapshot");
+            };
+            Ok::<_, CsharpEngineServicesError>(bridge.retain(AdmittedContent {
+                identity: supplied[&path].identity,
+                path,
+                bytes,
+                transient: true,
+                files,
+            }))
+        },
+    )
 }
 
 unsafe extern "C" fn open_reference(
@@ -536,23 +561,18 @@ unsafe extern "C" fn open_reference(
     result: *mut NativeContentReferenceHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let path = match unsafe { borrowed_utf8(request.path.bytes, request.path.len, "content path") }
-    {
-        Ok(path) => path,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let Some(content) = bridge.catalog.get(path).cloned() else {
-        return 0;
-    };
-    let handle = bridge.retain(content);
-    unsafe { *result = handle };
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let path = borrowed_utf8((*request).path.bytes, (*request).path.len, "content path")?;
+            let content = bridge.catalog.get(path).cloned();
+            content
+                .map(|content| bridge.retain(content))
+                .ok_or_else(|| missing(format!("the product's content has no file `{path}`")))
+        },
+    )
 }
 
 unsafe extern "C" fn resolve_reference(
@@ -561,80 +581,78 @@ unsafe extern "C" fn resolve_reference(
     result: *mut NativeContentReferenceHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let path = match unsafe { borrowed_utf8(request.path.bytes, request.path.len, "content path") }
-    {
-        Ok(path) => path,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let catalog = bridge
-        .catalog
-        .get(path)
-        .filter(|content| content.identity.sha256() == Some(request.sha256))
-        .cloned();
-    let content = match catalog {
-        Some(content) => content,
-        None => match bridge.bundles.resolve(path, request.sha256) {
-            Ok(Some(content)) => content,
-            Ok(None) => return 0,
-            Err(refusal) => return refuse(&refusal, error),
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let request = &*request;
+            let path = borrowed_utf8(request.path.bytes, request.path.len, "content path")?;
+            let loose = bridge
+                .catalog
+                .get(path)
+                .filter(|content| content.identity.sha256() == Some(request.sha256))
+                .cloned();
+            let content = match loose {
+                Some(content) => Some(content),
+                None => bridge.bundles.resolve(path, request.sha256)?,
+            };
+            content
+            .map(|content| bridge.retain(content))
+            .ok_or_else(|| {
+                missing(format!(
+                    "neither the product's content nor an open bundle has `{path}` with that SHA-256"
+                ))
+            })
         },
-    };
-    let handle = bridge.retain(content);
-    unsafe { *result = handle };
-    ABI_OK
+    )
 }
 
 unsafe extern "C" fn destroy_reference(
     context: *mut c_void,
     reference: NativeContentReferenceHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    if bridge.references.remove(&reference.value).is_some() {
-        ABI_OK
-    } else {
-        0
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            bridge
+                .references
+                .remove(&reference.value)
+                .map(drop)
+                .ok_or_else(|| not_live("reference"))
+        },
+    )
 }
 
 unsafe extern "C" fn read_reference_info(
     context: *mut c_void,
     reference: NativeContentReferenceHandle,
     result: *mut NativeContentReferenceInfoResult,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let Some(value) = bridge.read_info(reference) else {
-        return 0;
-    };
-    unsafe { *result = value };
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| bridge.read_info(reference),
+    )
 }
 
 unsafe extern "C" fn read_bytes(
     context: *mut c_void,
     request: *const NativeContentReadBytesRequest,
     result: *mut NativeByteResult,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let Some(value) = bridge.read_bytes(unsafe { *request }) else {
-        return 0;
-    };
-    unsafe { *result = value };
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| bridge.read_bytes(*request),
+    )
 }
 
 fn sha256_words(digest: &[u8]) -> NativeContentSha256 {
@@ -651,6 +669,7 @@ fn sha256_words(digest: &[u8]) -> NativeContentSha256 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     /// A digest staging never computed from these bytes: reading it back
     /// shows the runtime took it as written and hashed nothing.
@@ -722,7 +741,7 @@ pub(crate) mod tests {
         };
         let mut handle = NativeContentReferenceHandle::default();
         assert_eq!(
-            unsafe { admit_reference(context, &request, &mut handle) },
+            unsafe { admit_reference(context, &request, &mut handle, std::ptr::null_mut()) },
             ABI_OK
         );
         source[0] = 99;
@@ -737,7 +756,10 @@ pub(crate) mod tests {
         assert!(bridge.catalog.is_empty());
         let weak = retained.bytes.downgrade();
         drop(retained);
-        assert_eq!(unsafe { destroy_reference(context, handle) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_reference(context, handle, std::ptr::null_mut()) },
+            ABI_OK
+        );
         assert!(weak.upgrade().is_none());
         assert!(bridge.retained_content(handle).is_none());
     }
@@ -772,7 +794,7 @@ pub(crate) mod tests {
         };
         let mut handle = NativeContentReferenceHandle::default();
         assert_eq!(
-            unsafe { admit_reference(context, &request, &mut handle) },
+            unsafe { admit_reference(context, &request, &mut handle, std::ptr::null_mut()) },
             ABI_OK
         );
         let retained = bridge.retained_content(handle).unwrap();
@@ -818,7 +840,7 @@ pub(crate) mod tests {
                 offset: body.len() as u64 + 1,
                 max_bytes: 1,
             })
-            .is_none());
+            .is_err());
     }
 
     #[test]
@@ -853,7 +875,7 @@ pub(crate) mod tests {
             references_len: 0,
         };
         assert_eq!(
-            unsafe { read_reference_info(context, reference, &mut info) },
+            unsafe { read_reference_info(context, reference, &mut info, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(info.references_len, 1);
@@ -909,6 +931,7 @@ pub(crate) mod tests {
                         max_bytes: 4,
                     },
                     &mut bytes,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK
@@ -917,8 +940,14 @@ pub(crate) mod tests {
             bytes.bytes,
             bridge.references[&reopened.value].bytes[2..].as_ptr()
         );
-        assert_eq!(unsafe { destroy_reference(context, reference) }, ABI_OK);
-        assert_eq!(unsafe { destroy_reference(context, reopened) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_reference(context, reference, std::ptr::null_mut()) },
+            ABI_OK
+        );
+        assert_eq!(
+            unsafe { destroy_reference(context, reopened, std::ptr::null_mut()) },
+            ABI_OK
+        );
         bridge.catalog.clear();
         assert_eq!(
             unsafe { std::slice::from_raw_parts(bytes.bytes, bytes.len) },

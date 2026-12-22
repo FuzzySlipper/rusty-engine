@@ -10,8 +10,8 @@ use svc_http::{
 };
 
 use crate::{
-    composition::{borrowed_utf8, ABI_OK},
-    operation_diagnostics::{clear_receipt, BorrowedResult, OperationDiagnostics},
+    composition::borrowed_utf8,
+    operation_diagnostics::{serve, BorrowedResult},
     CsharpEngineServicesError,
 };
 
@@ -26,7 +26,6 @@ pub(crate) struct RuntimeHttpBridge {
     transfers: BTreeMap<u64, Entry>,
     libraries: BTreeMap<u64, PathBuf>,
     next: u64,
-    diagnostics: OperationDiagnostics,
     borrowed: BorrowedResult,
 }
 
@@ -41,7 +40,6 @@ impl RuntimeHttpBridge {
             transfers: BTreeMap::new(),
             libraries: BTreeMap::new(),
             next: 1,
-            diagnostics: OperationDiagnostics::default(),
             borrowed: BorrowedResult::default(),
         }
     }
@@ -319,48 +317,18 @@ fn slice(bytes: &[u8]) -> NativeUtf8Slice {
     }
 }
 
-/// Runs one refusable operation: writes its result or reports its refusal
-/// through the receipt.
-unsafe fn refusable<Input, Output>(
-    context: *mut c_void,
-    input: Input,
-    result: *mut Output,
-    receipt: *mut NativeOperationErrorReceipt,
-    operation: impl FnOnce(&mut RuntimeHttpBridge, Input) -> Result<Output, CsharpEngineServicesError>,
-) -> i32 {
-    clear_receipt(receipt);
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeHttpBridge>() };
-    match operation(bridge, input) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.diagnostics.retain(&error, receipt);
-            0
-        }
-    }
-}
-
-/// Dereferences a borrowed request, or refuses a null one.
-unsafe fn request<'a, T>(request: *const T) -> Result<&'a T, CsharpEngineServicesError> {
-    unsafe { request.as_ref() }.ok_or_else(|| error("the request was null"))
-}
-
 unsafe extern "C" fn get(
     context: *mut c_void,
     input: *const NativeHttpGetRequest,
     result: *mut NativeHttpTransferHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, input, result, receipt, |bridge, input| {
-            bridge.get(request(input)?)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.get(&*input),
+    )
 }
 
 unsafe extern "C" fn download(
@@ -369,11 +337,12 @@ unsafe extern "C" fn download(
     result: *mut NativeHttpTransferHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, input, result, receipt, |bridge, input| {
-            bridge.download(request(input)?)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.download(&*input),
+    )
 }
 
 unsafe extern "C" fn send(
@@ -382,11 +351,12 @@ unsafe extern "C" fn send(
     result: *mut NativeHttpTransferHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, input, result, receipt, |bridge, input| {
-            bridge.send(request(input)?)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.send(&*input),
+    )
 }
 
 unsafe extern "C" fn read(
@@ -395,11 +365,12 @@ unsafe extern "C" fn read(
     result: *mut NativeHttpTransferReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read(handle)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.read(handle),
+    )
 }
 
 unsafe extern "C" fn read_headers(
@@ -408,11 +379,12 @@ unsafe extern "C" fn read_headers(
     result: *mut NativeHttpHeaderResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read_headers(handle)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.read_headers(handle),
+    )
 }
 
 unsafe extern "C" fn read_body(
@@ -421,11 +393,12 @@ unsafe extern "C" fn read_body(
     result: *mut NativeByteResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read_bytes(handle, false)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.read_bytes(handle, false),
+    )
 }
 
 unsafe extern "C" fn read_diagnostic(
@@ -434,41 +407,45 @@ unsafe extern "C" fn read_diagnostic(
     result: *mut NativeByteResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read_bytes(handle, true)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.read_bytes(handle, true),
+    )
 }
 
-unsafe extern "C" fn cancel(context: *mut c_void, handle: NativeHttpTransferHandle) -> i32 {
-    match unsafe { context.cast::<RuntimeHttpBridge>().as_mut() } {
-        Some(bridge) => {
-            if bridge.cancel(handle).is_ok() {
-                ABI_OK
-            } else {
-                0
-            }
-        }
-        None => 0,
-    }
+unsafe extern "C" fn cancel(
+    context: *mut c_void,
+    handle: NativeHttpTransferHandle,
+    receipt: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.cancel(handle),
+    )
 }
 
 /// Releases a transfer, cancelling it if it is still running.
 unsafe extern "C" fn destroy_transfer(
     context: *mut c_void,
     handle: NativeHttpTransferHandle,
+    receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    match unsafe { context.cast::<RuntimeHttpBridge>().as_mut() } {
-        Some(bridge) => {
-            if bridge.transfers.remove(&handle.value).is_some() {
-                ABI_OK
-            } else {
-                0
-            }
-        }
-        None => 0,
-    }
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| {
+            bridge
+                .transfers
+                .remove(&handle.value)
+                .map(drop)
+                .ok_or_else(|| error("unknown transfer"))
+        },
+    )
 }
 
 unsafe extern "C" fn open_library(
@@ -477,25 +454,32 @@ unsafe extern "C" fn open_library(
     result: *mut NativeHttpLibraryHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, input, result, receipt, |bridge, input| {
-            bridge.open_library(request(input)?)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.open_library(&*input),
+    )
 }
 
 /// Forgets a library. Its files, and downloads into it, are unaffected.
-unsafe extern "C" fn destroy_library(context: *mut c_void, handle: NativeHttpLibraryHandle) -> i32 {
-    match unsafe { context.cast::<RuntimeHttpBridge>().as_mut() } {
-        Some(bridge) => {
-            if bridge.libraries.remove(&handle.value).is_some() {
-                ABI_OK
-            } else {
-                0
-            }
-        }
-        None => 0,
-    }
+unsafe extern "C" fn destroy_library(
+    context: *mut c_void,
+    handle: NativeHttpLibraryHandle,
+    receipt: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| {
+            bridge
+                .libraries
+                .remove(&handle.value)
+                .map(drop)
+                .ok_or_else(|| error("unknown library"))
+        },
+    )
 }
 
 unsafe extern "C" fn read_library_files(
@@ -504,11 +488,12 @@ unsafe extern "C" fn read_library_files(
     result: *mut NativeHttpLibraryFileResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, handle, result, receipt, |bridge, handle| {
-            bridge.read_library_files(handle)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.read_library_files(handle),
+    )
 }
 
 unsafe extern "C" fn remove_library_file(
@@ -517,11 +502,12 @@ unsafe extern "C" fn remove_library_file(
     result: *mut NativeHttpRemoveReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        refusable(context, input, result, receipt, |bridge, input| {
-            bridge.remove_library_file(request(input)?)
-        })
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeHttpBridge| bridge.remove_library_file(&*input),
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeHttpBridge) -> NativeHttpApi {
@@ -546,6 +532,7 @@ pub(crate) fn api(bridge: &mut RuntimeHttpBridge) -> NativeHttpApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use crate::operation_diagnostics::{empty_receipt, receipt_codes};
     use std::{
         io::{BufRead, BufReader, ErrorKind, Write},
@@ -637,7 +624,10 @@ mod tests {
             .map(|header| unsafe { std::slice::from_raw_parts(header.value.bytes, header.value.len) }.to_vec());
         assert_eq!(etag.as_deref(), Some(&b"\"v7\""[..]));
 
-        assert_eq!(unsafe { destroy_transfer(api.context, handle) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_transfer(api.context, handle, std::ptr::null_mut()) },
+            ABI_OK
+        );
         assert_eq!(
             unsafe {
                 (api.read)(

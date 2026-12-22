@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::serve;
+use crate::CsharpEngineServicesError;
 use csharp_engine_abi::*;
 use runtime_input::{
     CompiledInputMappings, ControllerAxis, ControllerButton, DirectInputIntentDescriptor,
@@ -8,7 +9,7 @@ use runtime_input::{
     RuntimeInputTrigger,
 };
 
-use crate::composition::{borrowed_slice, ABI_OK};
+use crate::composition::borrowed_slice;
 
 /// The C# service owns only a callback-local compiled replacement. The loaded
 /// product runtime is the one owner that can settle it onto its input lane.
@@ -52,36 +53,34 @@ unsafe extern "C" fn replace_physical_mappings(
     outcome: *mut NativeInputMappingReplacementOutcome,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || outcome.is_null() {
-        return 0;
-    }
-    let mappings = match unsafe { borrowed_slice(mappings, mappings_len, "input mappings") } {
-        Ok(mappings) => mappings,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeInputBridge>() };
-    if !bridge.accepts_replacement {
-        unsafe { *outcome = NativeInputMappingReplacementOutcome::Unavailable };
-        return ABI_OK;
-    }
-    let candidate = mappings
-        .iter()
-        .map(decode_mapping)
-        .collect::<Result<Vec<_>, _>>()
-        .and_then(|mappings| {
-            CompiledInputMappings::standard(bridge.direct_intents.clone(), mappings).map_err(|_| ())
-        });
-    match candidate {
-        Ok(candidate) => {
-            // A later valid request deliberately supersedes an earlier valid
-            // request in this one callback. Invalid requests do not erase it.
-            bridge.staged = Some(candidate);
-            unsafe { *outcome = NativeInputMappingReplacementOutcome::Staged };
-        }
-        Err(()) => unsafe { *outcome = NativeInputMappingReplacementOutcome::InvalidMappings },
-    }
-    ABI_OK
+    serve(
+        context,
+        outcome,
+        error,
+        |bridge: &mut RuntimeInputBridge| {
+            let mappings = borrowed_slice(mappings, mappings_len, "input mappings")?;
+            if !bridge.accepts_replacement {
+                return Ok(NativeInputMappingReplacementOutcome::Unavailable);
+            }
+            let candidate = mappings
+                .iter()
+                .map(decode_mapping)
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(|mappings| {
+                    CompiledInputMappings::standard(bridge.direct_intents.clone(), mappings)
+                        .map_err(|_| ())
+                });
+            Ok::<_, CsharpEngineServicesError>(match candidate {
+                Ok(candidate) => {
+                    // A later valid request deliberately supersedes an earlier valid
+                    // request in this one callback. Invalid requests do not erase it.
+                    bridge.staged = Some(candidate);
+                    NativeInputMappingReplacementOutcome::Staged
+                }
+                Err(()) => NativeInputMappingReplacementOutcome::InvalidMappings,
+            })
+        },
+    )
 }
 
 fn decode_mapping(value: &NativeInputMapping) -> Result<RuntimeInputMapping, ()> {
@@ -277,6 +276,7 @@ fn controller_axis(value: NativeControllerAxis) -> Option<ControllerAxis> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use runtime_input::IntentValueKind;
 
     fn mapping(

@@ -416,71 +416,79 @@ impl BundleState {
         Ok(None)
     }
 
-    fn next(&mut self) -> u64 {
+    fn insert(&mut self, bundle: OpenBundle) -> NativeContentBundleHandle {
         self.next += 1;
-        self.next
+        self.open.insert(self.next, bundle);
+        NativeContentBundleHandle { value: self.next }
+    }
+
+    fn open(
+        &self,
+        handle: NativeContentBundleHandle,
+    ) -> Result<&OpenBundle, CsharpEngineServicesError> {
+        self.open
+            .get(&handle.value)
+            .ok_or_else(|| not_live("bundle"))
     }
 }
 
 pub(super) unsafe extern "C" fn list_bundles(
     context: *mut c_void,
     result: *mut NativeContentBundleInfoResult,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let ids: Vec<String> = bridge
-        .bundles
-        .source
-        .bundles
-        .iter()
-        .map(|b| b.id.clone())
-        .collect();
-    let infos = ids
-        .iter()
-        .zip(&bridge.bundles.source.bundles)
-        .map(|(id, b)| NativeContentBundleInfo {
-            id: NativeUtf8Slice {
-                bytes: id.as_ptr(),
-                len: id.len(),
-            },
-            file_count: b.files.len() as u64,
-            byte_length: b.files.values().map(|f| f.byte_length).sum(),
-        })
-        .collect::<Vec<_>>();
-    unsafe {
-        *result = NativeContentBundleInfoResult {
-            bundles: infos.as_ptr(),
-            bundles_len: infos.len(),
-        };
-    }
-    bridge.borrowed.hold((ids, infos));
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let ids: Vec<String> = bridge
+                .bundles
+                .source
+                .bundles
+                .iter()
+                .map(|b| b.id.clone())
+                .collect();
+            let infos = ids
+                .iter()
+                .zip(&bridge.bundles.source.bundles)
+                .map(|(id, b)| NativeContentBundleInfo {
+                    id: NativeUtf8Slice {
+                        bytes: id.as_ptr(),
+                        len: id.len(),
+                    },
+                    file_count: b.files.len() as u64,
+                    byte_length: b.files.values().map(|f| f.byte_length).sum(),
+                })
+                .collect::<Vec<_>>();
+            let result = NativeContentBundleInfoResult {
+                bundles: infos.as_ptr(),
+                bundles_len: infos.len(),
+            };
+            bridge.borrowed.hold((ids, infos));
+            Ok::<_, CsharpEngineServicesError>(result)
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn open_bundle(
     context: *mut c_void,
     request: *const NativeContentBundleOpenRequest,
     result: *mut NativeContentBundleHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let Ok(id) = (unsafe { borrowed_utf8(request.id.bytes, request.id.len, "bundle ID") }) else {
-        return 0;
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let Some(bundle) = bridge.bundles.source.load(id) else {
-        return 0;
-    };
-    let value = bridge.bundles.next();
-    bridge.bundles.open.insert(value, bundle);
-    unsafe {
-        *result = NativeContentBundleHandle { value };
-    }
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let id = borrowed_utf8((*request).id.bytes, (*request).id.len, "bundle ID")?;
+            let bundle = bridge.bundles.source.load(id);
+            bundle
+                .map(|bundle| bridge.bundles.insert(bundle))
+                .ok_or_else(|| missing(format!("the product declares no bundle `{id}`")))
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn open_container(
@@ -489,35 +497,23 @@ pub(super) unsafe extern "C" fn open_container(
     result: *mut NativeContentBundleHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let path =
-        match unsafe { borrowed_utf8(request.path.bytes, request.path.len, "container path") } {
-            Ok(path) => path,
-            Err(refusal) => return refuse(&refusal, error),
-        };
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    // A relative path names a container installed beside the Product.
-    let path = match &bridge.installed {
-        Some(installed) => installed.join(path),
-        None => Path::new(path).to_owned(),
-    };
-    let bundle = Container::open(&path)
-        .map(OpenBundle::container)
-        .map_err(|failure| container_error(&failure));
-    let bundle = match bundle {
-        Ok(bundle) => bundle,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let value = bridge.bundles.next();
-    bridge.bundles.open.insert(value, bundle);
-    unsafe {
-        *result = NativeContentBundleHandle { value };
-    }
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let path = borrowed_utf8((*request).path.bytes, (*request).path.len, "container path")?;
+            // A relative path names a container installed beside the Product.
+            let path = match &bridge.installed {
+                Some(installed) => installed.join(path),
+                None => Path::new(path).to_owned(),
+            };
+            let container = Container::open(&path).map_err(|failure| container_error(&failure))?;
+            Ok::<_, CsharpEngineServicesError>(
+                bridge.bundles.insert(OpenBundle::container(container)),
+            )
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn pack_container(
@@ -525,28 +521,14 @@ pub(super) unsafe extern "C" fn pack_container(
     request: *const NativeContentContainerPackRequest,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let paths = unsafe {
-        borrowed_utf8(request.directory.bytes, request.directory.len, "directory").and_then(
-            |directory| {
-                borrowed_utf8(request.output.bytes, request.output.len, "output")
-                    .map(|output| (directory, output))
-            },
-        )
-    };
-    let (directory, output) = match paths {
-        Ok(paths) => paths,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    match product_container::pack_content(Path::new(directory), Path::new(output), request.compress)
-    {
-        Ok(_) => ABI_OK,
-        Err(failure) => refuse(&container_error(&failure), error),
-    }
+    serve(context, &mut (), error, |_: &mut RuntimeContentBridge| {
+        let request = &*request;
+        let directory = borrowed_utf8(request.directory.bytes, request.directory.len, "directory")?;
+        let output = borrowed_utf8(request.output.bytes, request.output.len, "output")?;
+        product_container::pack_content(Path::new(directory), Path::new(output), request.compress)
+            .map(drop)
+            .map_err(|failure| container_error(&failure))
+    })
 }
 
 pub(super) unsafe extern "C" fn read_bundle_identity(
@@ -555,60 +537,58 @@ pub(super) unsafe extern "C" fn read_bundle_identity(
     result: *mut NativeContentSha256,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let Some(bundle) = bridge.bundles.open.get(&bundle.value) else {
-        return 0;
-    };
-    let identity = match bundle.identity() {
-        Ok(identity) => identity,
-        Err(failure) => return refuse(&container_error(&failure), error),
-    };
-    unsafe { *result = identity };
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let identity = bridge.bundles.open(bundle)?.identity();
+            identity.map_err(|failure| container_error(&failure))
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn destroy_bundle(
     context: *mut c_void,
     handle: NativeContentBundleHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    if bridge.bundles.open.remove(&handle.value).is_some() {
-        ABI_OK
-    } else {
-        0
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            bridge
+                .bundles
+                .open
+                .remove(&handle.value)
+                .map(drop)
+                .ok_or_else(|| not_live("bundle"))
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn read_bundle_files(
     context: *mut c_void,
     bundle: NativeContentBundleHandle,
     result: *mut NativeContentReferenceInfoResult,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let Some(bundle) = bridge.bundles.open.get(&bundle.value) else {
-        return 0;
-    };
-    let entries = bundle
-        .entries()
-        .into_iter()
-        .map(|(path, sha256, length)| (path, Some(sha256), length))
-        .collect();
-    let Some(value) = bridge.retain_info(entries) else {
-        return 0;
-    };
-    unsafe {
-        *result = value;
-    }
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let entries = bridge
+                .bundles
+                .open(bundle)?
+                .entries()
+                .into_iter()
+                .map(|(path, sha256, length)| (path, Some(sha256), length))
+                .collect();
+            Ok::<_, CsharpEngineServicesError>(bridge.retain_info(entries))
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn open_bundle_reference(
@@ -617,28 +597,18 @@ pub(super) unsafe extern "C" fn open_bundle_reference(
     result: *mut NativeContentReferenceHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let Ok(path) = (unsafe { borrowed_utf8(request.path.bytes, request.path.len, "bundle file") })
-    else {
-        return 0;
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeContentBridge>() };
-    let Some(bundle) = bridge.bundles.open.get(&request.bundle.value) else {
-        return 0;
-    };
-    let file = match bundle.reference(path) {
-        Ok(Some(file)) => file,
-        Ok(None) => return 0,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    unsafe {
-        *result = bridge.retain(file);
-    }
-    ABI_OK
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeContentBridge| {
+            let request = &*request;
+            let path = borrowed_utf8(request.path.bytes, request.path.len, "bundle file")?;
+            let file = bridge.bundles.open(request.bundle)?.reference(path)?;
+            file.map(|file| bridge.retain(file))
+                .ok_or_else(|| missing(format!("the bundle has no file `{path}`")))
+        },
+    )
 }
 
 /// A container failure as a Content refusal: its `PRODUCT_*` code and a
@@ -650,6 +620,7 @@ fn container_error(failure: &product_container::Error) -> CsharpEngineServicesEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use std::{fs, path::Path};
 
     fn loose(root: &Path) -> ProductSource {
@@ -696,6 +667,7 @@ mod tests {
                     context,
                     &NativeContentBundleOpenRequest { id: text("rules") },
                     &mut bundle,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK
@@ -717,7 +689,10 @@ mod tests {
             ABI_OK
         );
         let weak = bridge.retained_bytes(reference).unwrap().downgrade();
-        assert_eq!(unsafe { destroy_bundle(context, bundle) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_bundle(context, bundle, std::ptr::null_mut()) },
+            ABI_OK
+        );
         assert!(bridge.bundles.open.is_empty());
         assert_eq!(
             bridge.retained_bytes(reference).unwrap().as_ref(),
@@ -725,7 +700,7 @@ mod tests {
         );
         assert!(weak.upgrade().is_some());
         assert_eq!(
-            unsafe { super::super::destroy_reference(context, reference) },
+            unsafe { super::super::destroy_reference(context, reference, std::ptr::null_mut()) },
             ABI_OK
         );
         assert!(weak.upgrade().is_none());
@@ -737,11 +712,15 @@ mod tests {
                     context,
                     &NativeContentBundleOpenRequest { id: text("rules") },
                     &mut bundle,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK
         );
-        assert_eq!(unsafe { destroy_bundle(context, bundle) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_bundle(context, bundle, std::ptr::null_mut()) },
+            ABI_OK
+        );
         assert!(bridge.bundles.open.is_empty());
     }
 
@@ -804,6 +783,7 @@ mod tests {
                     context,
                     &NativeContentBundleOpenRequest { id: text("world") },
                     &mut bundle,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK
@@ -1095,7 +1075,7 @@ mod tests {
                 references_len: 0,
             };
             assert_eq!(
-                unsafe { read_bundle_files(context, bundle, &mut files) },
+                unsafe { read_bundle_files(context, bundle, &mut files, std::ptr::null_mut()) },
                 ABI_OK
             );
             assert_eq!(files.references_len, 4);
@@ -1121,7 +1101,10 @@ mod tests {
             let manifest = reference("module.json");
             let general = reference("general.bin");
             let model = reference("models/character.glb");
-            assert_eq!(unsafe { destroy_bundle(context, bundle) }, ABI_OK);
+            assert_eq!(
+                unsafe { destroy_bundle(context, bundle, std::ptr::null_mut()) },
+                ABI_OK
+            );
             assert_eq!(
                 bridge.retained_bytes(manifest).unwrap().as_ref(),
                 b"{\"id\":\"walls\"}"
@@ -1163,7 +1146,10 @@ mod tests {
             ABI_OK
         );
         assert_eq!(diagnostic_code(receipt).0, "PRODUCT_CONTAINER_CORRUPT");
-        assert_eq!(unsafe { destroy_bundle(context, bundle) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_bundle(context, bundle, std::ptr::null_mut()) },
+            ABI_OK
+        );
         let truncated = directory.path().join("truncated.rpak");
         fs::write(&truncated, &packed[..packed.len() - 10]).unwrap();
         let corrupt = directory.path().join("corrupt.rpak");
@@ -1400,7 +1386,9 @@ mod tests {
                 max_bytes: u32::try_from(length).unwrap(),
             };
             assert_eq!(
-                unsafe { super::super::read_bytes(context, &request, &mut bytes) },
+                unsafe {
+                    super::super::read_bytes(context, &request, &mut bytes, std::ptr::null_mut())
+                },
                 ABI_OK
             );
             assert_eq!(bytes.len as u64, length);
@@ -1408,7 +1396,9 @@ mod tests {
             read.push((file, format!("{retained:?}"), retained.downgrade()));
             drop(retained);
             assert_eq!(
-                unsafe { super::super::destroy_reference(context, reference) },
+                unsafe {
+                    super::super::destroy_reference(context, reference, std::ptr::null_mut())
+                },
                 ABI_OK
             );
         }
@@ -1424,7 +1414,10 @@ mod tests {
                 assert!(bytes.upgrade().is_none(), "{file} outlived its reference");
             }
         }
-        assert_eq!(unsafe { destroy_bundle(context, bundle) }, ABI_OK);
+        assert_eq!(
+            unsafe { destroy_bundle(context, bundle, std::ptr::null_mut()) },
+            ABI_OK
+        );
         assert!(read.iter().all(|(_, _, bytes)| bytes.upgrade().is_none()));
     }
 }

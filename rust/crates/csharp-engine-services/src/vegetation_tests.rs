@@ -1,4 +1,5 @@
 use super::*;
+use crate::composition::ABI_OK;
 use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};

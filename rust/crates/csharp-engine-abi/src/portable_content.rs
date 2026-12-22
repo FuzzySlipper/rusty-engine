@@ -130,12 +130,16 @@ pub type NativeLoadPortableAsset = unsafe extern "C" fn(
     *mut NativePortableAssetHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeDestroyPortableAsset =
-    unsafe extern "C" fn(*mut c_void, NativePortableAssetHandle) -> i32;
+pub type NativeDestroyPortableAsset = unsafe extern "C" fn(
+    *mut c_void,
+    NativePortableAssetHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadPortableAsset = unsafe extern "C" fn(
     *mut c_void,
     NativePortableAssetHandle,
     *mut NativePortableAssetReadoutResult,
+    *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeOpenPortableAssetMember = unsafe extern "C" fn(
     *mut c_void,

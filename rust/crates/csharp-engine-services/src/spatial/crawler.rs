@@ -157,12 +157,9 @@ impl RuntimeSpatialBridge {
 }
 
 pub(super) unsafe extern "C" fn default_config(
-    context: *mut c_void,
+    _context: *mut c_void,
     config: *mut NativeCrawlerConfig,
 ) -> i32 {
-    if context.is_null() || config.is_null() {
-        return 0;
-    }
     unsafe { *config = native_config(CrawlerConfig::default()) };
     ABI_OK
 }
@@ -173,18 +170,15 @@ pub(super) unsafe extern "C" fn propose_step(
     receipt: *mut NativeCrawlerStepReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.propose_crawler(request) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let request = *request;
+            bridge.propose_crawler(request)
+        },
+    )
 }
 
 #[cfg(test)]

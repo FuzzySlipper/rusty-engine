@@ -613,34 +613,17 @@ impl RuntimeDynamicsBridge {
     }
 }
 
-pub(super) fn ragdoll_call<T>(
-    context: *mut c_void,
-    receipt: *mut NativeOperationErrorReceipt,
-    output: *mut T,
-    call: impl FnOnce(&mut RuntimeDynamicsBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    clear_receipt(receipt);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    match call(unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, receipt),
-    }
-}
-
 pub(super) unsafe extern "C" fn set_joint(
     context: *mut c_void,
     request: NativeDynamicsJointRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    ragdoll_call(context, receipt, &mut done, |bridge| {
-        bridge.set_joint(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_joint(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn remove_joint(
@@ -649,9 +632,12 @@ pub(super) unsafe extern "C" fn remove_joint(
     result: *mut NativeDynamicsJointReleaseReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    ragdoll_call(context, receipt, result, |bridge| {
-        bridge.remove_joint(request)
-    })
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.remove_joint(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn create_ragdoll(
@@ -660,13 +646,12 @@ pub(super) unsafe extern "C" fn create_ragdoll(
     handle: *mut NativeDynamicsRagdollHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        clear_receipt(receipt);
-        return 0;
-    }
-    ragdoll_call(context, receipt, handle, |bridge| {
-        bridge.create_ragdoll(unsafe { &*request })
-    })
+    serve(
+        context,
+        handle,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_ragdoll(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn destroy_ragdoll(
@@ -674,10 +659,12 @@ pub(super) unsafe extern "C" fn destroy_ragdoll(
     handle: NativeDynamicsRagdollHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    ragdoll_call(context, receipt, &mut done, |bridge| {
-        bridge.destroy_ragdoll(handle)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.destroy_ragdoll(handle),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_ragdoll_blend(
@@ -685,10 +672,12 @@ pub(super) unsafe extern "C" fn set_ragdoll_blend(
     request: NativeDynamicsRagdollBlendRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    ragdoll_call(context, receipt, &mut done, |bridge| {
-        bridge.set_ragdoll_blend(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_ragdoll_blend(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_ragdoll_wind(
@@ -696,10 +685,12 @@ pub(super) unsafe extern "C" fn set_ragdoll_wind(
     request: NativeDynamicsRagdollWindRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    ragdoll_call(context, receipt, &mut done, |bridge| {
-        bridge.set_ragdoll_wind(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_ragdoll_wind(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_ragdoll_drive(
@@ -707,14 +698,12 @@ pub(super) unsafe extern "C" fn set_ragdoll_drive(
     request: *const NativeDynamicsRagdollDriveRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        clear_receipt(receipt);
-        return 0;
-    }
-    let mut done = ();
-    ragdoll_call(context, receipt, &mut done, |bridge| {
-        bridge.set_ragdoll_drive(unsafe { &*request })
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_ragdoll_drive(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn apply_ragdoll_impulse(
@@ -722,10 +711,12 @@ pub(super) unsafe extern "C" fn apply_ragdoll_impulse(
     request: NativeDynamicsRagdollImpulseRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    ragdoll_call(context, receipt, &mut done, |bridge| {
-        bridge.apply_ragdoll_impulse(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.apply_ragdoll_impulse(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn apply_point_impulse(
@@ -733,10 +724,12 @@ pub(super) unsafe extern "C" fn apply_point_impulse(
     request: NativeDynamicsPointImpulseRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    ragdoll_call(context, receipt, &mut done, |bridge| {
-        bridge.apply_point_impulse(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.apply_point_impulse(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn read_ragdoll(
@@ -745,9 +738,12 @@ pub(super) unsafe extern "C" fn read_ragdoll(
     result: *mut NativeDynamicsRagdollResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    ragdoll_call(context, receipt, result, |bridge| {
-        bridge.read_ragdoll(handle)
-    })
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.read_ragdoll(handle),
+    )
 }
 
 #[cfg(test)]

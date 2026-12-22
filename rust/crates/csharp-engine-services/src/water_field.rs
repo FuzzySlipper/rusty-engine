@@ -19,8 +19,8 @@ use svc_water::{Boundary, FlowParams, Side, WaterGrid};
 
 use crate::{
     appearance::RuntimeAppearanceBridge,
-    composition::{borrowed_slice, ABI_OK},
-    operation_diagnostics::{clear_receipt, refuse, BorrowedResult, OperationDiagnostics},
+    composition::borrowed_slice,
+    operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
     CsharpEngineServicesError,
 };
@@ -269,7 +269,6 @@ pub(crate) struct RuntimeWaterFieldBridge {
     pub(crate) frames: Vec<RenderFrameDiff>,
     pub(crate) early: Vec<RenderDiff>,
     appearance: Option<*mut RuntimeAppearanceBridge>,
-    operation_diagnostics: OperationDiagnostics,
     borrowed: BorrowedResult,
 }
 
@@ -286,7 +285,6 @@ impl RuntimeWaterFieldBridge {
             frames: Vec::new(),
             early: Vec::new(),
             appearance: None,
-            operation_diagnostics: OperationDiagnostics::default(),
             borrowed: BorrowedResult::default(),
         }
     }
@@ -846,41 +844,18 @@ pub(crate) fn api(
     }
 }
 
-/// Runs one operation: clears the receipt, then writes the result or the
-/// refusal.
-unsafe fn operate<T>(
-    context: *mut c_void,
-    output: *mut T,
-    error: *mut NativeOperationErrorReceipt,
-    operation: impl FnOnce(&mut RuntimeWaterFieldBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeWaterFieldBridge>() };
-    match operation(bridge) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
-}
-
 unsafe extern "C" fn create(
     context: *mut c_void,
     request: *const NativeWaterFieldCreateRequest,
     result: *mut NativeWaterFieldHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe { operate(context, result, error, |bridge| bridge.create(&*request)) }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.create(&*request),
+    )
 }
 
 unsafe extern "C" fn destroy(
@@ -888,15 +863,12 @@ unsafe extern "C" fn destroy(
     field: NativeWaterFieldHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeWaterFieldBridge>() };
-    match bridge.destroy(field) {
-        Ok(()) => ABI_OK,
-        Err(failure) => refuse(&failure, error),
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.destroy(field),
+    )
 }
 
 unsafe extern "C" fn edit_bed(
@@ -905,10 +877,12 @@ unsafe extern "C" fn edit_bed(
     readout: *mut NativeWaterFieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe { operate(context, readout, error, |bridge| bridge.edit_bed(&*request)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.edit_bed(&*request),
+    )
 }
 
 unsafe extern "C" fn set_sources(
@@ -917,14 +891,12 @@ unsafe extern "C" fn set_sources(
     readout: *mut NativeWaterFieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe {
-        operate(context, readout, error, |bridge| {
-            bridge.set_sources(&*request)
-        })
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.set_sources(&*request),
+    )
 }
 
 unsafe extern "C" fn set_boundary(
@@ -933,11 +905,12 @@ unsafe extern "C" fn set_boundary(
     readout: *mut NativeWaterFieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe {
-        operate(context, readout, error, |bridge| {
-            bridge.set_boundary(request)
-        })
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.set_boundary(request),
+    )
 }
 
 unsafe extern "C" fn set_policy(
@@ -946,7 +919,12 @@ unsafe extern "C" fn set_policy(
     readout: *mut NativeWaterFieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.set_policy(request)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.set_policy(request),
+    )
 }
 
 unsafe extern "C" fn present(
@@ -955,7 +933,12 @@ unsafe extern "C" fn present(
     readout: *mut NativeWaterFieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.present(request)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.present(request),
+    )
 }
 
 unsafe extern "C" fn sample(
@@ -964,10 +947,12 @@ unsafe extern "C" fn sample(
     result: *mut NativeWaterFieldSamplesResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        return 0;
-    }
-    unsafe { operate(context, result, error, |bridge| bridge.sample(&*request)) }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.sample(&*request),
+    )
 }
 
 unsafe extern "C" fn read_cells(
@@ -976,7 +961,12 @@ unsafe extern "C" fn read_cells(
     result: *mut NativeWaterFieldCellsResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, result, error, |bridge| bridge.read_cells(field)) }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.read_cells(field),
+    )
 }
 
 unsafe extern "C" fn read(
@@ -985,7 +975,12 @@ unsafe extern "C" fn read(
     readout: *mut NativeWaterFieldReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    unsafe { operate(context, readout, error, |bridge| bridge.readout(field)) }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeWaterFieldBridge| bridge.readout(field),
+    )
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ use std::{
     time::Instant,
 };
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::{serve, Refusal, RefusalDiagnostic};
 use collision_navigation::{
     derive_collision_navigation, ChangesSince, CollisionNavigationCache, CollisionNavigationDelta,
     CollisionNavigationGraph, CollisionNavigationPolicy, ColumnBounds, Lane, SceneRevisions,
@@ -503,7 +503,6 @@ impl SpatialContentComposition {
 pub(crate) struct RuntimeSpatialBridge {
     pub(crate) sessions: BTreeMap<u64, SpatialSession>,
     /// The latest Spatial or Voxel refusal; both tables share this bridge.
-    pub(crate) operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     collision_source: SpatialCollisionSource,
     sibling_appearance: Option<*mut crate::appearance::RuntimeAppearanceBridge>,
     /// The ImplicitSurfaces owner a density stamp reads its field from.
@@ -1310,20 +1309,54 @@ pub(crate) struct VoxelAssetSpatialPublishFacts {
     pub(crate) mesh_revision: u64,
 }
 
-struct SpatialTriggerDiagnosticValue {
-    code: String,
-    message: String,
-    source: String,
-}
-
 enum SpatialTriggerOperationError {
     Service(CsharpEngineServicesError),
     Trigger(TriggerVolumeError),
 }
 
+impl From<SpatialTriggerOperationError> for Refusal {
+    fn from(error: SpatialTriggerOperationError) -> Self {
+        match error {
+            SpatialTriggerOperationError::Service(error) => error.into(),
+            SpatialTriggerOperationError::Trigger(error) => error
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| RefusalDiagnostic {
+                    code: diagnostic.code.code().to_owned(),
+                    message: diagnostic.message,
+                    source: diagnostic
+                        .entity
+                        .map(|entity| format!("entity:{}", entity.raw()))
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        }
+    }
+}
+
 enum SpatialCharacterValidationError {
     Service(CsharpEngineServicesError),
     Controller(CharacterControllerError),
+}
+
+impl From<SpatialCharacterValidationError> for Refusal {
+    fn from(error: SpatialCharacterValidationError) -> Self {
+        match error {
+            SpatialCharacterValidationError::Service(error) => error.into(),
+            SpatialCharacterValidationError::Controller(error) => {
+                std::iter::once(RefusalDiagnostic {
+                    code: error.code().to_owned(),
+                    message: error.to_string(),
+                    source: match &error {
+                        CharacterControllerError::InvalidConfig(error) => error.field.to_owned(),
+                        CharacterControllerError::InvalidCommand => "command".to_owned(),
+                        _ => String::new(),
+                    },
+                })
+                .collect()
+            }
+        }
+    }
 }
 
 /// A retained navigation source is Engine-owned state. C# only borrows typed
@@ -1830,7 +1863,6 @@ impl RuntimeSpatialBridge {
     pub(crate) fn new() -> Self {
         Self {
             sessions: BTreeMap::new(),
-            operation_diagnostics: Default::default(),
             collision_source: SpatialCollisionSource::new(),
             sibling_appearance: None,
             sibling_implicit: None,
@@ -4656,74 +4688,6 @@ impl RuntimeSpatialBridge {
         })
     }
 
-    fn retain_trigger_operation_diagnostic(
-        &mut self,
-        error: &SpatialTriggerOperationError,
-        receipt: *mut NativeOperationErrorReceipt,
-    ) {
-        let values = match error {
-            SpatialTriggerOperationError::Trigger(error) => error
-                .diagnostics
-                .iter()
-                .map(|diagnostic| SpatialTriggerDiagnosticValue {
-                    code: diagnostic.code.code().to_owned(),
-                    message: diagnostic.message.clone(),
-                    source: diagnostic
-                        .entity
-                        .map(|entity| format!("entity:{}", entity.raw()))
-                        .unwrap_or_default(),
-                })
-                .collect(),
-            SpatialTriggerOperationError::Service(error) => vec![SpatialTriggerDiagnosticValue {
-                code: error.code().to_owned(),
-                message: error.detail().to_owned(),
-                source: String::new(),
-            }],
-        };
-        self.retain_spatial_operation_diagnostic(&values, receipt);
-    }
-
-    fn retain_character_validation_diagnostic(
-        &mut self,
-        error: &SpatialCharacterValidationError,
-        receipt: *mut NativeOperationErrorReceipt,
-    ) {
-        let value = match error {
-            SpatialCharacterValidationError::Service(error) => SpatialTriggerDiagnosticValue {
-                code: error.code().to_owned(),
-                message: error.detail().to_owned(),
-                source: String::new(),
-            },
-            SpatialCharacterValidationError::Controller(error) => SpatialTriggerDiagnosticValue {
-                code: error.code().to_owned(),
-                message: error.to_string(),
-                source: match error {
-                    CharacterControllerError::InvalidConfig(error) => error.field.to_owned(),
-                    CharacterControllerError::InvalidCommand => "command".to_owned(),
-                    _ => String::new(),
-                },
-            },
-        };
-        self.retain_spatial_operation_diagnostic(&[value], receipt);
-    }
-
-    fn retain_spatial_operation_diagnostic(
-        &mut self,
-        values: &[SpatialTriggerDiagnosticValue],
-        receipt: *mut NativeOperationErrorReceipt,
-    ) {
-        self.operation_diagnostics.retain_all(
-            values.iter().map(|value| {
-                (
-                    value.code.as_str(),
-                    value.message.as_str(),
-                    value.source.as_str(),
-                )
-            }),
-            receipt,
-        );
-    }
-
     fn read_trigger(
         &mut self,
         request: NativeSpatialTriggerReadRequest,
@@ -5633,51 +5597,51 @@ unsafe extern "C" fn create_spatial_session(
     handle: *mut NativeSpatialSessionHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || handle.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.create(config) {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        handle,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.create(config),
+    )
 }
 
 unsafe extern "C" fn destroy_spatial_session(
     context: *mut c_void,
     handle: NativeSpatialSessionHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    if bridge.sessions.remove(&handle.value).is_some() {
-        bridge
-            .prepared_world_origins
-            .retain(|_, prepared| prepared.session != handle.value);
-        bridge
-            .collision_source
-            .scenes
-            .borrow_mut()
-            .remove(&handle.value);
-        bridge
-            .collision_source
-            .airs
-            .borrow_mut()
-            .remove(&handle.value);
-        bridge
-            .collision_source
-            .origins
-            .borrow_mut()
-            .remove(&handle.value);
-        ABI_OK
-    } else {
-        0
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            bridge.sessions.remove(&handle.value).ok_or_else(|| {
+                spatial_error(
+                    "CSHARP_SPATIAL_SESSION",
+                    "C# used an unknown or disposed spatial session",
+                )
+            })?;
+            bridge
+                .prepared_world_origins
+                .retain(|_, prepared| prepared.session != handle.value);
+            bridge
+                .collision_source
+                .scenes
+                .borrow_mut()
+                .remove(&handle.value);
+            bridge
+                .collision_source
+                .airs
+                .borrow_mut()
+                .remove(&handle.value);
+            bridge
+                .collision_source
+                .origins
+                .borrow_mut()
+                .remove(&handle.value);
+            Ok::<_, CsharpEngineServicesError>(())
+        },
+    )
 }
 
 unsafe extern "C" fn replace_spatial_collision(
@@ -5686,21 +5650,12 @@ unsafe extern "C" fn replace_spatial_collision(
     receipt: *mut NativeCollisionReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::operation_diagnostics::clear_receipt(error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.replace_collision(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => {
-            bridge.operation_diagnostics.retain(&refusal, error);
-            0
-        }
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.replace_collision(&*request),
+    )
 }
 
 unsafe extern "C" fn apply_collision_residency(
@@ -5709,21 +5664,12 @@ unsafe extern "C" fn apply_collision_residency(
     receipt: *mut NativeCollisionReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::operation_diagnostics::clear_receipt(error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.apply_collision_residency(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => {
-            bridge.operation_diagnostics.retain(&refusal, error);
-            0
-        }
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.apply_collision_residency(&*request),
+    )
 }
 
 unsafe extern "C" fn read_collision_residency(
@@ -5732,21 +5678,12 @@ unsafe extern "C" fn read_collision_residency(
     output: *mut NativeCollisionResidencyReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    crate::operation_diagnostics::clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.read_collision_residency(request) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(refusal) => {
-            bridge.operation_diagnostics.retain(&refusal, error);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_collision_residency(request),
+    )
 }
 
 unsafe extern "C" fn replace_spatial_content_artifact(
@@ -5755,30 +5692,12 @@ unsafe extern "C" fn replace_spatial_content_artifact(
     output: *mut NativeSpatialContentArtifactReplaceReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: the caller supplies a writable receipt for this direct call.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.replace_content_artifact(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            let diagnostic = SpatialTriggerDiagnosticValue {
-                code: error.code().to_owned(),
-                message: error.detail().to_owned(),
-                source: String::new(),
-            };
-            bridge.retain_spatial_operation_diagnostic(&[diagnostic], receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.replace_content_artifact(&*request),
+    )
 }
 
 unsafe extern "C" fn apply_spatial_content_artifact_residency(
@@ -5787,18 +5706,12 @@ unsafe extern "C" fn apply_spatial_content_artifact_residency(
     output: *mut NativeSpatialContentArtifactResidencyReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.apply_content_artifact_residency(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.apply_content_artifact_residency(&*request),
+    )
 }
 
 unsafe extern "C" fn read_spatial_content_artifact(
@@ -5807,18 +5720,12 @@ unsafe extern "C" fn read_spatial_content_artifact(
     readout: *mut NativeSpatialContentArtifactReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.read_content_artifact(request) {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_content_artifact(request),
+    )
 }
 
 unsafe extern "C" fn replace_spatial_navigation(
@@ -5827,18 +5734,12 @@ unsafe extern "C" fn replace_spatial_navigation(
     receipt: *mut NativeNavigationReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.replace_navigation(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.replace_navigation(&*request),
+    )
 }
 
 unsafe extern "C" fn replace_spatial_voxel_navigation(
@@ -5847,19 +5748,12 @@ unsafe extern "C" fn replace_spatial_voxel_navigation(
     receipt: *mut NativeNavigationReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .replace_voxel_navigation(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.replace_voxel_navigation(&*request),
+    )
 }
 
 unsafe extern "C" fn replace_spatial_collision_navigation(
@@ -5868,19 +5762,12 @@ unsafe extern "C" fn replace_spatial_collision_navigation(
     receipt: *mut NativeCollisionNavigationReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .replace_collision_navigation(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.replace_collision_navigation(&*request),
+    )
 }
 
 unsafe extern "C" fn read_spatial_collision_navigation(
@@ -5889,18 +5776,12 @@ unsafe extern "C" fn read_spatial_collision_navigation(
     output: *mut NativeCollisionNavigationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_collision_navigation(request)
-    {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_collision_navigation(request),
+    )
 }
 
 unsafe extern "C" fn replace_spatial_navigation_traversal(
@@ -5909,19 +5790,12 @@ unsafe extern "C" fn replace_spatial_navigation_traversal(
     receipt: *mut NativeNavigationTraversalReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .replace_navigation_traversal(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.replace_navigation_traversal(&*request),
+    )
 }
 
 unsafe extern "C" fn clear_spatial_navigation_traversal(
@@ -5930,19 +5804,12 @@ unsafe extern "C" fn clear_spatial_navigation_traversal(
     receipt: *mut NativeNavigationTraversalReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .clear_navigation_traversal(request)
-    {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.clear_navigation_traversal(request),
+    )
 }
 
 unsafe extern "C" fn replace_spatial_volumetric_navigation_traversal(
@@ -5951,19 +5818,14 @@ unsafe extern "C" fn replace_spatial_volumetric_navigation_traversal(
     receipt: *mut NativeNavigationVolumetricTraversalReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .replace_volumetric_navigation_traversal(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            bridge.replace_volumetric_navigation_traversal(&*request)
+        },
+    )
 }
 
 unsafe extern "C" fn clear_spatial_volumetric_navigation_traversal(
@@ -5972,19 +5834,12 @@ unsafe extern "C" fn clear_spatial_volumetric_navigation_traversal(
     receipt: *mut NativeNavigationVolumetricTraversalReplaceReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .clear_volumetric_navigation_traversal(request)
-    {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.clear_volumetric_navigation_traversal(request),
+    )
 }
 
 unsafe extern "C" fn read_navigation_grids(
@@ -5993,17 +5848,12 @@ unsafe extern "C" fn read_navigation_grids(
     result: *mut NativeNavigationGridsResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_navigation_grids(request) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_navigation_grids(request),
+    )
 }
 
 unsafe extern "C" fn read_navigation_projection(
@@ -6012,19 +5862,12 @@ unsafe extern "C" fn read_navigation_projection(
     readout: *mut NativeNavigationProjectionReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .read_navigation_projection(request)
-    {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_navigation_projection(request),
+    )
 }
 
 unsafe extern "C" fn request_navigation_path(
@@ -6033,17 +5876,12 @@ unsafe extern "C" fn request_navigation_path(
     readout: *mut NativeNavigationPathResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.request_navigation_path(request) {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.request_navigation_path(request),
+    )
 }
 
 unsafe extern "C" fn request_weighted_navigation_path(
@@ -6052,19 +5890,12 @@ unsafe extern "C" fn request_weighted_navigation_path(
     readout: *mut NativeNavigationWeightedPathResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .request_weighted_navigation_path(request)
-    {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.request_weighted_navigation_path(request),
+    )
 }
 
 unsafe extern "C" fn request_volumetric_navigation_path(
@@ -6073,19 +5904,12 @@ unsafe extern "C" fn request_volumetric_navigation_path(
     readout: *mut NativeNavigationPathResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .request_volumetric_navigation_path(request)
-    {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.request_volumetric_navigation_path(request),
+    )
 }
 
 unsafe extern "C" fn request_weighted_volumetric_navigation_path(
@@ -6094,19 +5918,14 @@ unsafe extern "C" fn request_weighted_volumetric_navigation_path(
     readout: *mut NativeNavigationVolumetricWeightedPathResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .request_weighted_volumetric_navigation_path(request)
-    {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| {
+            bridge.request_weighted_volumetric_navigation_path(request)
+        },
+    )
 }
 
 unsafe extern "C" fn clear_navigation(
@@ -6114,14 +5933,12 @@ unsafe extern "C" fn clear_navigation(
     request: NativeNavigationClearRequest,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.clear_navigation(request) {
-        Ok(()) => ABI_OK,
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.clear_navigation(request),
+    )
 }
 
 unsafe extern "C" fn propose_character_step(
@@ -6130,37 +5947,22 @@ unsafe extern "C" fn propose_character_step(
     receipt: *mut NativeCharacterStepReceipt,
     error_receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error_receipt.is_null() {
-        return 0;
-    }
-    unsafe { *error_receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    let request = unsafe { *request };
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    let started = Instant::now();
-    let result = bridge.propose_character(request);
-    let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-    let cast_count = result
-        .as_ref()
-        .map_or(0, |receipt| u64::from(receipt.cast_count));
-    let query_stats = bridge.take_character_query_stats();
-    bridge.record_character_step_attribution(duration_us, cast_count, query_stats);
-    match result {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(error) => {
-            retain_character_validation_error(
-                bridge,
-                &SpatialCharacterValidationError::Service(error),
-                error_receipt,
-            );
-            0
-        }
-    }
+    serve(
+        context,
+        receipt,
+        error_receipt,
+        |bridge: &mut RuntimeSpatialBridge| {
+            let started = Instant::now();
+            let result = bridge.propose_character(*request);
+            let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            let cast_count = result
+                .as_ref()
+                .map_or(0, |receipt| u64::from(receipt.cast_count));
+            let query_stats = bridge.take_character_query_stats();
+            bridge.record_character_step_attribution(duration_us, cast_count, query_stats);
+            result
+        },
+    )
 }
 
 unsafe extern "C" fn capture_character_continuation(
@@ -6169,28 +5971,18 @@ unsafe extern "C" fn capture_character_continuation(
     checkpoint: *mut NativeCharacterContinuationCheckpoint,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || checkpoint.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .capture_character_continuation(request)
-    {
-        Ok(value) => {
-            unsafe { *checkpoint = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        checkpoint,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.capture_character_continuation(request),
+    )
 }
 
 unsafe extern "C" fn default_character_controller_config(
     context: *mut c_void,
     config: *mut NativeCharacterControllerConfig,
 ) -> i32 {
-    if context.is_null() || config.is_null() {
-        return 0;
-    }
     let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
     unsafe { *config = bridge.default_character_controller_config() };
     ABI_OK
@@ -6201,24 +5993,12 @@ unsafe extern "C" fn validate_character_controller_config(
     config: *const NativeCharacterControllerConfig,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: the receipt is borrowed for this direct call and starts without
-    // a retained diagnostic on every observable path.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || config.is_null() {
-        return 0;
-    }
-    // SAFETY: context and config are borrowed only for this direct callback.
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.validate_character_controller_config(unsafe { *config }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            retain_character_validation_error(bridge, &error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.validate_character_controller_config(*config),
+    )
 }
 
 unsafe extern "C" fn validate_character_controller_command(
@@ -6226,32 +6006,12 @@ unsafe extern "C" fn validate_character_controller_command(
     request: *const NativeCharacterControllerValidationRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: the receipt is borrowed for this direct call and starts without
-    // a retained diagnostic on every observable path.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    // SAFETY: context and request are borrowed only for this direct callback.
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.validate_character_controller_command(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            retain_character_validation_error(bridge, &error, receipt);
-            0
-        }
-    }
-}
-
-fn retain_character_validation_error(
-    bridge: &mut RuntimeSpatialBridge,
-    error: &SpatialCharacterValidationError,
-    receipt: *mut NativeOperationErrorReceipt,
-) {
-    bridge.retain_character_validation_diagnostic(error, receipt);
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.validate_character_controller_command(*request),
+    )
 }
 
 unsafe extern "C" fn read_character_controller(
@@ -6260,18 +6020,12 @@ unsafe extern "C" fn read_character_controller(
     result: *mut NativeCharacterControllerResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_character_controller(request)
-    {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_character_controller(request),
+    )
 }
 
 unsafe extern "C" fn evaluate_navigation_step(
@@ -6280,18 +6034,12 @@ unsafe extern "C" fn evaluate_navigation_step(
     receipt: *mut NativeNavigationStepResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || receipt.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.evaluate_navigation(request) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.evaluate_navigation(request),
+    )
 }
 
 unsafe extern "C" fn read_projection(
@@ -6300,17 +6048,12 @@ unsafe extern "C" fn read_projection(
     readout: *mut NativeSpatialProjectionReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_projection(request) {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_projection(request),
+    )
 }
 
 unsafe extern "C" fn contains_point(
@@ -6319,17 +6062,12 @@ unsafe extern "C" fn contains_point(
     receipt: *mut NativeSpatialQueryReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.contains_point(request) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        receipt,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.contains_point(request),
+    )
 }
 
 macro_rules! spatial_request_with_output {
@@ -6338,19 +6076,14 @@ macro_rules! spatial_request_with_output {
             context: *mut c_void,
             request: *const $request,
             output: *mut $output,
+            error: *mut NativeOperationErrorReceipt,
         ) -> i32 {
-            if context.is_null() || request.is_null() || output.is_null() {
-                return 0;
-            }
-            match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-                .$method(unsafe { &*request })
-            {
-                Ok(value) => {
-                    unsafe { *output = value };
-                    ABI_OK
-                }
-                Err(_) => 0,
-            }
+            serve(
+                context,
+                output,
+                error,
+                |bridge: &mut RuntimeSpatialBridge| bridge.$method(&*request),
+            )
         }
     };
 }
@@ -6397,17 +6130,9 @@ unsafe extern "C" fn pick_voxel(
     hit: *mut NativeSpatialHit,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || hit.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.pick_voxel(request) {
-        Ok(value) => {
-            unsafe { *hit = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(context, hit, error, |bridge: &mut RuntimeSpatialBridge| {
+        bridge.pick_voxel(request)
+    })
 }
 
 unsafe extern "C" fn register_trigger(
@@ -6415,24 +6140,12 @@ unsafe extern "C" fn register_trigger(
     request: *const NativeSpatialTriggerRegisterRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: the receipt is borrowed for this direct call and starts without
-    // a retained diagnostic on every observable path.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    // SAFETY: bridge context and request are retained for this callback only.
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.register_trigger(unsafe { &*request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            retain_trigger_operation_error(bridge, &error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.register_trigger(&*request),
+    )
 }
 
 unsafe extern "C" fn reconcile_triggers(
@@ -6441,27 +6154,12 @@ unsafe extern "C" fn reconcile_triggers(
     output: *mut NativeSpatialTriggerReconcileResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    // SAFETY: the receipt is borrowed for this direct call and starts without
-    // a retained diagnostic on every observable path.
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    // SAFETY: bridge context/request/output are retained for this callback only.
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.reconcile_triggers(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            retain_trigger_operation_error(bridge, &error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.reconcile_triggers(&*request),
+    )
 }
 
 unsafe extern "C" fn set_trigger_active(
@@ -6470,24 +6168,12 @@ unsafe extern "C" fn set_trigger_active(
     output: *mut NativeSpatialTriggerLifecycleResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.set_trigger_active(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            retain_trigger_operation_error(bridge, &error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.set_trigger_active(&*request),
+    )
 }
 
 unsafe extern "C" fn restore_triggers(
@@ -6496,32 +6182,12 @@ unsafe extern "C" fn restore_triggers(
     output: *mut NativeSpatialTriggerRestoreReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeSpatialBridge>() };
-    match bridge.restore_triggers(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *output = value };
-            ABI_OK
-        }
-        Err(error) => {
-            retain_trigger_operation_error(bridge, &error, receipt);
-            0
-        }
-    }
-}
-
-fn retain_trigger_operation_error(
-    bridge: &mut RuntimeSpatialBridge,
-    error: &SpatialTriggerOperationError,
-    receipt: *mut NativeOperationErrorReceipt,
-) {
-    bridge.retain_trigger_operation_diagnostic(error, receipt);
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| bridge.restore_triggers(&*request),
+    )
 }
 
 unsafe extern "C" fn read_trigger(
@@ -6530,17 +6196,12 @@ unsafe extern "C" fn read_trigger(
     result: *mut NativeSpatialTriggerReadResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }.read_trigger(request) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_trigger(request),
+    )
 }
 
 unsafe extern "C" fn query_triggers_at_points(
@@ -6549,19 +6210,12 @@ unsafe extern "C" fn query_triggers_at_points(
     result: *mut NativeSpatialTriggerPointQueryResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeSpatialBridge>() }
-        .query_triggers_at_points(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.query_triggers_at_points(&*request),
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeSpatialApi {
@@ -8020,6 +7674,35 @@ mod tests {
     }
 
     #[test]
+    fn a_query_of_an_unknown_session_says_so() {
+        use crate::operation_diagnostics::{empty_receipt, receipt_codes};
+        let mut bridge = RuntimeSpatialBridge::new();
+        let api = api(&mut bridge);
+        let mut receipt = empty_receipt();
+        // SAFETY: a request whose session is not live is read no further; its
+        // slices are empty.
+        let status = unsafe {
+            (api.cast_ray)(
+                api.context,
+                &std::mem::zeroed(),
+                &mut NativeSpatialHit::default(),
+                &mut receipt,
+            )
+        };
+        assert_eq!(status, 0);
+        assert_eq!(receipt_codes(&receipt), ["CSHARP_SPATIAL_SESSION"]);
+        let status = unsafe {
+            (api.destroy_session)(
+                api.context,
+                NativeSpatialSessionHandle::default(),
+                &mut receipt,
+            )
+        };
+        assert_eq!(status, 0);
+        assert_eq!(receipt_codes(&receipt), ["CSHARP_SPATIAL_SESSION"]);
+    }
+
+    #[test]
     fn non_finite_capsule_queries_are_refused_and_rays_outside_their_rules_meet_nothing() {
         let mut bridge = RuntimeSpatialBridge::new();
         let api = api(&mut bridge);
@@ -8427,6 +8110,7 @@ mod tests {
                         hitbox_overrides_len: 0,
                     },
                     &mut hit,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK
@@ -9601,6 +9285,7 @@ mod tests {
                         hitbox_overrides_len: 0,
                     },
                     &mut cast,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK
@@ -11533,6 +11218,7 @@ mod tests {
                     api.context,
                     &csharp_engine_abi::NativeContentBundleOpenRequest { id: utf8("levels") },
                     &mut bundle,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK
@@ -13005,7 +12691,7 @@ mod tests {
         );
 
         assert_eq!(
-            unsafe { (api.destroy_session)(api.context, session) },
+            unsafe { (api.destroy_session)(api.context, session, std::ptr::null_mut()) },
             ABI_OK
         );
         assert_eq!(

@@ -3,6 +3,8 @@ use std::{
     ffi::c_void,
 };
 
+use crate::composition::borrowed_utf8;
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use render_host_contracts::{
     RendererCameraBasis, RendererCameraInterpolation, RendererCameraMotion, RendererCameraPose,
@@ -19,9 +21,7 @@ use render_model::{
 };
 
 use crate::{
-    appearance::RuntimeAppearanceCall,
-    composition::{borrowed_slice, ABI_OK},
-    CsharpEngineServicesError,
+    appearance::RuntimeAppearanceCall, composition::borrowed_slice, CsharpEngineServicesError,
 };
 
 /// The snow's colour when a request gives none: a slightly blue white,
@@ -354,7 +354,6 @@ pub(crate) struct RuntimeCameraViewBridge {
     /// The anchored UI rects of the same report as `surface`.
     viewport_anchors: render_host_contracts::RendererViewportAnchors,
     staged: Option<RuntimeCameraViewCall>,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     warnings: crate::diagnostics::RequestWarnings,
     /// The ids live among the scene's items the renderer draws a limited
     /// number of, by the code that warns of more.
@@ -389,7 +388,6 @@ impl RuntimeCameraViewBridge {
             },
             viewport_anchors: BTreeMap::new(),
             staged: None,
-            operation_diagnostics: Default::default(),
             warnings: Default::default(),
             limited: BTreeMap::new(),
             backdrop_links: BTreeMap::new(),
@@ -2701,23 +2699,12 @@ pub(crate) unsafe extern "C" fn create_camera(
     result: *mut NativeCameraHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.create(unsafe { *request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.create(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_camera(
@@ -2725,20 +2712,12 @@ pub(crate) unsafe extern "C" fn update_camera(
     request: *const NativeCameraUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.update(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.update(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_camera_sample(
@@ -2746,20 +2725,12 @@ pub(crate) unsafe extern "C" fn update_camera_sample(
     request: *const NativeCameraSampleRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.update_sample(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.update_sample(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn replace_camera(
@@ -2768,23 +2739,12 @@ pub(crate) unsafe extern "C" fn replace_camera(
     result: *mut NativeCameraHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.replace(unsafe { *request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.replace(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_camera(
@@ -2792,20 +2752,12 @@ pub(crate) unsafe extern "C" fn destroy_camera(
     camera: NativeCameraHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.destroy(camera) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.destroy(camera),
+    )
 }
 
 pub(crate) unsafe extern "C" fn create_camera_target(
@@ -2814,23 +2766,12 @@ pub(crate) unsafe extern "C" fn create_camera_target(
     result: *mut NativeCameraTargetHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.create_target(unsafe { *request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.create_target(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn update_camera_target(
@@ -2838,20 +2779,12 @@ pub(crate) unsafe extern "C" fn update_camera_target(
     request: *const NativeCameraTargetUpdateRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.update_target(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.update_target(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn replace_camera_target(
@@ -2860,23 +2793,12 @@ pub(crate) unsafe extern "C" fn replace_camera_target(
     result: *mut NativeCameraTargetHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.replace_target(unsafe { *request }) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.replace_target(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_camera_target(
@@ -2884,20 +2806,12 @@ pub(crate) unsafe extern "C" fn destroy_camera_target(
     target: NativeCameraTargetHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.destroy_target(target) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.destroy_target(target),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_camera_composition(
@@ -2905,20 +2819,12 @@ pub(crate) unsafe extern "C" fn set_camera_composition(
     request: *const NativeCameraCompositionRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match unsafe { bridge.set_composition(&*request) } {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_composition(&*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_active_camera(
@@ -2926,41 +2832,25 @@ pub(crate) unsafe extern "C" fn set_active_camera(
     camera: NativeCameraHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_active(camera) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_active(camera),
+    )
 }
 
 pub(crate) unsafe extern "C" fn clear_active_camera(
     context: *mut c_void,
-    request: *const NativeClearActiveCameraRequest,
+    _request: *const NativeClearActiveCameraRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.clear_active() {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.clear_active(),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_sky_background(
@@ -2968,41 +2858,25 @@ pub(crate) unsafe extern "C" fn set_sky_background(
     texture: NativeRenderResourceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_sky(texture) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_sky(texture),
+    )
 }
 
 pub(crate) unsafe extern "C" fn clear_sky_background(
     context: *mut c_void,
-    request: *const NativeClearSkyBackgroundRequest,
+    _request: *const NativeClearSkyBackgroundRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.clear_sky() {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.clear_sky(),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_background_color(
@@ -3010,20 +2884,12 @@ pub(crate) unsafe extern "C" fn set_background_color(
     request: *const NativeSetBackgroundColorRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_background_color(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_background_color(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_fog(
@@ -3031,20 +2897,12 @@ pub(crate) unsafe extern "C" fn set_fog(
     request: *const NativeFogRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_fog(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_fog(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_surface(
@@ -3052,15 +2910,12 @@ pub(crate) unsafe extern "C" fn read_surface(
     output: *mut NativeCameraSurfaceReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &*context.cast::<RuntimeCameraViewBridge>() };
-    unsafe { *output = bridge.surface };
-    ABI_OK
+    serve(
+        context,
+        output,
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| Ok::<_, CsharpEngineServicesError>(bridge.surface),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_viewport_anchor(
@@ -3069,26 +2924,16 @@ pub(crate) unsafe extern "C" fn read_viewport_anchor(
     output: *mut NativeCameraViewportAnchorReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    let request = unsafe { *request };
-    match unsafe {
-        crate::composition::borrowed_utf8(request.anchor.bytes, request.anchor.len, "anchor")
-    } {
-        Ok(anchor) => {
-            unsafe { *output = bridge.viewport_anchor(anchor) };
-            ABI_OK
-        }
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| {
+            let anchor = (*request).anchor;
+            borrowed_utf8(anchor.bytes, anchor.len, "anchor")
+                .map(|anchor| bridge.viewport_anchor(anchor))
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_viewport_anchor(
@@ -3096,25 +2941,16 @@ pub(crate) unsafe extern "C" fn set_viewport_anchor(
     request: *const NativeCameraViewportAnchorRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    let request = unsafe { *request };
-    let result = unsafe {
-        crate::composition::borrowed_utf8(request.anchor.bytes, request.anchor.len, "anchor")
-    }
-    .and_then(|anchor| bridge.set_viewport_anchor(request.camera, anchor));
-    match result {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| {
+            let request = *request;
+            borrowed_utf8(request.anchor.bytes, request.anchor.len, "anchor")
+                .and_then(|anchor| bridge.set_viewport_anchor(request.camera, anchor))
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_tone_mapping(
@@ -3122,20 +2958,12 @@ pub(crate) unsafe extern "C" fn set_tone_mapping(
     request: *const NativeToneMappingRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_tone_mapping(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_tone_mapping(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_bloom(
@@ -3143,20 +2971,12 @@ pub(crate) unsafe extern "C" fn set_bloom(
     request: *const NativeBloomRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_bloom(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_bloom(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_auto_exposure(
@@ -3164,20 +2984,12 @@ pub(crate) unsafe extern "C" fn set_auto_exposure(
     request: *const NativeAutoExposureRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_auto_exposure(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_auto_exposure(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_sky_light(
@@ -3185,20 +2997,12 @@ pub(crate) unsafe extern "C" fn set_sky_light(
     request: *const NativeSkyLightRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_sky_light(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_sky_light(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_sun_shafts(
@@ -3206,20 +3010,12 @@ pub(crate) unsafe extern "C" fn set_sun_shafts(
     request: *const NativeSunShaftsRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_sun_shafts(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_sun_shafts(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_moon(
@@ -3227,20 +3023,12 @@ pub(crate) unsafe extern "C" fn set_moon(
     request: *const NativeMoonRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_moon(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_moon(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_stars(
@@ -3248,20 +3036,12 @@ pub(crate) unsafe extern "C" fn set_stars(
     request: *const NativeStarsRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_stars(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_stars(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_wind(
@@ -3269,20 +3049,12 @@ pub(crate) unsafe extern "C" fn set_wind(
     request: *const NativeWindRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_wind(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_wind(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_image_effect(
@@ -3290,20 +3062,12 @@ pub(crate) unsafe extern "C" fn set_image_effect(
     request: *const NativeImageEffectRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_image_effect(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_image_effect(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_precipitation(
@@ -3311,20 +3075,12 @@ pub(crate) unsafe extern "C" fn set_precipitation(
     request: *const NativePrecipitationRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_precipitation(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_precipitation(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_wetness(
@@ -3332,20 +3088,12 @@ pub(crate) unsafe extern "C" fn set_wetness(
     request: *const NativeWetnessRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_wetness(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_wetness(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_wetness(
@@ -3353,15 +3101,14 @@ pub(crate) unsafe extern "C" fn read_wetness(
     output: *mut NativeWetnessReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &*context.cast::<RuntimeCameraViewBridge>() };
-    unsafe { *output = bridge.read_wetness() };
-    ABI_OK
+    serve(
+        context,
+        output,
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| {
+            Ok::<_, CsharpEngineServicesError>(bridge.read_wetness())
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_snow(
@@ -3369,20 +3116,12 @@ pub(crate) unsafe extern "C" fn set_snow(
     request: *const NativeSnowRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_snow(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_snow(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_snow(
@@ -3390,15 +3129,14 @@ pub(crate) unsafe extern "C" fn read_snow(
     output: *mut NativeSnowReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &*context.cast::<RuntimeCameraViewBridge>() };
-    unsafe { *output = bridge.read_snow() };
-    ABI_OK
+    serve(
+        context,
+        output,
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| {
+            Ok::<_, CsharpEngineServicesError>(bridge.read_snow())
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_backdrop(
@@ -3406,20 +3144,12 @@ pub(crate) unsafe extern "C" fn set_backdrop(
     request: *const NativeBackdropRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_backdrop(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_backdrop(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn clear_backdrop(
@@ -3427,20 +3157,12 @@ pub(crate) unsafe extern "C" fn clear_backdrop(
     request: *const NativeClearBackdropRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.clear_backdrop(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.clear_backdrop(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_cloud_region(
@@ -3448,20 +3170,12 @@ pub(crate) unsafe extern "C" fn set_cloud_region(
     request: *const NativeCloudRegionRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_cloud_region(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_cloud_region(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn remove_cloud_region(
@@ -3469,20 +3183,12 @@ pub(crate) unsafe extern "C" fn remove_cloud_region(
     request: *const NativeCloudRegionRemoval,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.remove_cloud_region(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.remove_cloud_region(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_volumetric_fog(
@@ -3490,20 +3196,12 @@ pub(crate) unsafe extern "C" fn set_volumetric_fog(
     request: *const NativeVolumetricFogRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_volumetric_fog(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_volumetric_fog(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_decal(
@@ -3511,20 +3209,12 @@ pub(crate) unsafe extern "C" fn set_decal(
     request: *const NativeDecalRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_decal(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_decal(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn remove_decal(
@@ -3532,20 +3222,12 @@ pub(crate) unsafe extern "C" fn remove_decal(
     request: *const NativeDecalRemoval,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.remove_decal(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.remove_decal(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_decal_atlas(
@@ -3553,20 +3235,12 @@ pub(crate) unsafe extern "C" fn set_decal_atlas(
     request: *const NativeDecalAtlasRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_decal_atlas(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_decal_atlas(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_decals(
@@ -3574,15 +3248,14 @@ pub(crate) unsafe extern "C" fn read_decals(
     output: *mut NativeDecalReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &*context.cast::<RuntimeCameraViewBridge>() };
-    unsafe { *output = bridge.read_decals() };
-    ABI_OK
+    serve(
+        context,
+        output,
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| {
+            Ok::<_, CsharpEngineServicesError>(bridge.read_decals())
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_fog_volume(
@@ -3590,20 +3263,12 @@ pub(crate) unsafe extern "C" fn set_fog_volume(
     request: *const NativeFogVolumeRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_fog_volume(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_fog_volume(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn remove_fog_volume(
@@ -3611,20 +3276,12 @@ pub(crate) unsafe extern "C" fn remove_fog_volume(
     request: *const NativeFogVolumeRemoval,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.remove_fog_volume(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.remove_fog_volume(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_fog_region(
@@ -3632,20 +3289,12 @@ pub(crate) unsafe extern "C" fn set_fog_region(
     request: *const NativeFogRegionRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_fog_region(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_fog_region(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn remove_fog_region(
@@ -3653,20 +3302,12 @@ pub(crate) unsafe extern "C" fn remove_fog_region(
     request: *const NativeFogRegionRemoval,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.remove_fog_region(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.remove_fog_region(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_fog_stirrer(
@@ -3674,20 +3315,12 @@ pub(crate) unsafe extern "C" fn set_fog_stirrer(
     request: *const NativeFogStirrerRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_fog_stirrer(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_fog_stirrer(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn remove_fog_stirrer(
@@ -3695,20 +3328,12 @@ pub(crate) unsafe extern "C" fn remove_fog_stirrer(
     request: *const NativeFogStirrerRemoval,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.remove_fog_stirrer(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.remove_fog_stirrer(*request),
+    )
 }
 
 fn cloud_kind(kind: NativeCloudKind) -> render_model::CloudKind {
@@ -3724,20 +3349,12 @@ pub(crate) unsafe extern "C" fn set_clouds(
     request: *const NativeCloudsRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_clouds(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_clouds(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_indirect_light(
@@ -3745,20 +3362,12 @@ pub(crate) unsafe extern "C" fn set_indirect_light(
     request: *const NativeIndirectLightRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_indirect_light(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_indirect_light(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_atmosphere(
@@ -3766,20 +3375,12 @@ pub(crate) unsafe extern "C" fn set_atmosphere(
     request: *const NativeAtmosphereRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_atmosphere(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_atmosphere(*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn set_color_grading(
@@ -3787,20 +3388,12 @@ pub(crate) unsafe extern "C" fn set_color_grading(
     request: *const NativeColorGradingRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    match bridge.set_color_grading(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_color_grading(*request),
+    )
 }
 
 impl RuntimeCameraViewCall {
@@ -3822,42 +3415,35 @@ pub(crate) unsafe extern "C" fn set_sky_background_blend(
     request: *const NativeSkyBackgroundBlendRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeCameraViewBridge>() };
-    let request = unsafe { *request };
-    let result = (|| {
-        if request.first.value == 0 || request.second.value == 0 || !request.amount.is_finite() {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_SKY_BLEND",
-                "sky blend requires two live textures and a finite amount",
-            ));
-        }
-        let staged = bridge.staged_mut()?;
-        staged.state.background = CameraBackground::Blend {
-            first: request.first.value,
-            second: request.second.value,
-            amount: request.amount.clamp(0.0, 1.0),
-        };
-        staged.background = Some(staged.state.background);
-        Ok(())
-    })();
-    match result {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| {
+            let request = *request;
+            if request.first.value == 0 || request.second.value == 0 || !request.amount.is_finite()
+            {
+                return Err(CsharpEngineServicesError::new(
+                    "CSHARP_SKY_BLEND",
+                    "sky blend requires two live textures and a finite amount",
+                ));
+            }
+            let staged = bridge.staged_mut()?;
+            staged.state.background = CameraBackground::Blend {
+                first: request.first.value,
+                second: request.second.value,
+                amount: request.amount.clamp(0.0, 1.0),
+            };
+            staged.background = Some(staged.state.background);
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     fn camera_descriptor(viewport: NativeCameraViewport) -> NativeCameraDescriptor {
         NativeCameraDescriptor {

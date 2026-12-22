@@ -677,28 +677,18 @@ impl RuntimeDynamicsBridge {
     }
 }
 
-fn soft_call<T>(
-    context: *mut c_void,
-    receipt: *mut NativeOperationErrorReceipt,
-    output: *mut T,
-    call: impl FnOnce(&mut RuntimeDynamicsBridge) -> Result<T, CsharpEngineServicesError>,
-) -> i32 {
-    super::ragdoll::ragdoll_call(context, receipt, output, call)
-}
-
 pub(super) unsafe extern "C" fn create_soft_body(
     context: *mut c_void,
     request: *const NativeDynamicsSoftBodyRequest,
     handle: *mut NativeDynamicsSoftBodyHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        clear_receipt(receipt);
-        return 0;
-    }
-    soft_call(context, receipt, handle, |bridge| {
-        bridge.create_soft_body(unsafe { &*request })
-    })
+    serve(
+        context,
+        handle,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_soft_body(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn destroy_soft_body(
@@ -706,12 +696,16 @@ pub(super) unsafe extern "C" fn destroy_soft_body(
     handle: NativeDynamicsSoftBodyHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.soft_bodies.lives(handle.value)?;
-        bridge.release_soft_body(handle.value);
-        Ok(())
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| {
+            bridge.soft_bodies.lives(handle.value)?;
+            bridge.release_soft_body(handle.value);
+            Ok::<_, CsharpEngineServicesError>(())
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn configure_soft_bodies(
@@ -719,10 +713,12 @@ pub(super) unsafe extern "C" fn configure_soft_bodies(
     request: NativeDynamicsSoftBodySettingsRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.configure_soft_bodies(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.configure_soft_bodies(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn update_soft_body_material(
@@ -730,10 +726,12 @@ pub(super) unsafe extern "C" fn update_soft_body_material(
     request: NativeDynamicsSoftBodyMaterialRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.update_soft_body_material(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.update_soft_body_material(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_soft_body_pins(
@@ -741,14 +739,12 @@ pub(super) unsafe extern "C" fn set_soft_body_pins(
     request: *const NativeDynamicsSoftBodyPinsRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        clear_receipt(receipt);
-        return 0;
-    }
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.set_soft_body_pins(unsafe { &*request })
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_soft_body_pins(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_soft_body_targets(
@@ -756,14 +752,12 @@ pub(super) unsafe extern "C" fn set_soft_body_targets(
     request: *const NativeDynamicsSoftBodyTargetsRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        clear_receipt(receipt);
-        return 0;
-    }
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.set_soft_body_targets(unsafe { &*request })
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_soft_body_targets(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_soft_body_body_attachments(
@@ -771,14 +765,12 @@ pub(super) unsafe extern "C" fn set_soft_body_body_attachments(
     request: *const NativeDynamicsSoftBodyBodyAttachmentsRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        clear_receipt(receipt);
-        return 0;
-    }
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.set_soft_body_body_attachments(unsafe { &*request })
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_soft_body_body_attachments(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_soft_body_joint_attachments(
@@ -786,14 +778,12 @@ pub(super) unsafe extern "C" fn set_soft_body_joint_attachments(
     request: *const NativeDynamicsSoftBodyJointAttachmentsRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if request.is_null() {
-        clear_receipt(receipt);
-        return 0;
-    }
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.set_soft_body_joint_attachments(unsafe { &*request })
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_soft_body_joint_attachments(&*request),
+    )
 }
 
 pub(super) unsafe extern "C" fn set_soft_body_forces(
@@ -801,10 +791,12 @@ pub(super) unsafe extern "C" fn set_soft_body_forces(
     request: NativeDynamicsSoftBodyForcesRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.set_soft_body_forces(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_soft_body_forces(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn apply_soft_body_velocity_change(
@@ -812,10 +804,12 @@ pub(super) unsafe extern "C" fn apply_soft_body_velocity_change(
     request: NativeDynamicsSoftBodyVelocityChangeRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.apply_soft_body_velocity_change(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.apply_soft_body_velocity_change(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn apply_soft_body_radial_velocity_change(
@@ -823,10 +817,12 @@ pub(super) unsafe extern "C" fn apply_soft_body_radial_velocity_change(
     request: NativeDynamicsSoftBodyRadialRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        bridge.apply_soft_body_radial_velocity_change(request)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.apply_soft_body_radial_velocity_change(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn read_soft_body(
@@ -835,9 +831,12 @@ pub(super) unsafe extern "C" fn read_soft_body(
     result: *mut NativeDynamicsSoftBodyReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    soft_call(context, receipt, result, |bridge| {
-        bridge.read_soft_body(handle)
-    })
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.read_soft_body(handle),
+    )
 }
 
 pub(super) unsafe extern "C" fn read_soft_body_particles(
@@ -846,9 +845,12 @@ pub(super) unsafe extern "C" fn read_soft_body_particles(
     result: *mut NativeDynamicsSoftBodyParticlesResult,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    soft_call(context, receipt, result, |bridge| {
-        bridge.read_soft_body_particles(handle)
-    })
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.read_soft_body_particles(handle),
+    )
 }
 
 pub(super) unsafe extern "C" fn create_soft_body_appearance(
@@ -857,9 +859,12 @@ pub(super) unsafe extern "C" fn create_soft_body_appearance(
     result: *mut NativeAppearanceHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    soft_call(context, receipt, result, |bridge| {
-        bridge.create_soft_body_appearance(request)
-    })
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_soft_body_appearance(request),
+    )
 }
 
 pub(super) unsafe extern "C" fn destroy_soft_body_appearance(
@@ -867,23 +872,26 @@ pub(super) unsafe extern "C" fn destroy_soft_body_appearance(
     appearance: NativeAppearanceHandle,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    let mut done = ();
-    soft_call(context, receipt, &mut done, |bridge| {
-        for body in bridge.soft_bodies.live.values_mut() {
-            body.appearances
-                .retain(|(drawn, _)| *drawn != appearance.value);
-        }
-        let graphics = bridge
-            .appearance
-            .ok_or_else(|| soft_error("soft body appearances need the Graphics service"))?;
-        // SAFETY: EngineServiceSet owns both bridges and refreshes this
-        // pointer whenever it hands out the function tables.
-        unsafe { &mut *graphics }.destroy_appearance(appearance)
-    })
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| {
+            for body in bridge.soft_bodies.live.values_mut() {
+                body.appearances
+                    .retain(|(drawn, _)| *drawn != appearance.value);
+            }
+            let graphics = bridge
+                .appearance
+                .ok_or_else(|| soft_error("soft body appearances need the Graphics service"))?;
+            unsafe { &mut *graphics }.destroy_appearance(appearance)
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::composition::ABI_OK;
     use std::collections::BTreeMap;
 
     use super::*;

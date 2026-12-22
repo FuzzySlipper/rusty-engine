@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, ffi::c_void};
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use svc_rng::{KeyedRngV1, RngSeed, ScopedRng};
 
-use crate::{composition::borrowed_utf8, composition::ABI_OK};
+use crate::{composition::borrowed_utf8, CsharpEngineServicesError};
 
 pub(crate) struct RuntimeRngBridge {
     streams: BTreeMap<u64, ScopedRng>,
@@ -26,9 +26,26 @@ impl RuntimeRngBridge {
         NativeRngHandle { value: handle }
     }
 
-    fn stream_mut(&mut self, handle: NativeRngHandle) -> Option<&mut ScopedRng> {
-        self.streams.get_mut(&handle.value)
+    fn stream(
+        &mut self,
+        handle: NativeRngHandle,
+    ) -> Result<&mut ScopedRng, CsharpEngineServicesError> {
+        self.streams
+            .get_mut(&handle.value)
+            .ok_or_else(unknown_stream)
     }
+}
+
+fn rng_error(code: &'static str, message: impl Into<String>) -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new(code, message)
+}
+
+fn unknown_stream() -> CsharpEngineServicesError {
+    rng_error("CSHARP_RNG_STREAM", "the random stream is not live")
+}
+
+fn empty_range() -> CsharpEngineServicesError {
+    rng_error("CSHARP_RNG_RANGE", "the draw's upper bound must be above 0")
 }
 
 pub(crate) fn api(bridge: &mut RuntimeRngBridge) -> NativeRngApi {
@@ -46,61 +63,44 @@ pub(crate) fn api(bridge: &mut RuntimeRngBridge) -> NativeRngApi {
 }
 
 unsafe extern "C" fn draw_keyed_rng(
-    _context: *mut c_void,
+    context: *mut c_void,
     request: *const NativeKeyedRngRequest,
     receipt: *mut NativeKeyedRngReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let scope = match unsafe { borrowed_utf8(request.scope.bytes, request.scope.len, "RNG scope") }
-    {
-        Ok(value) => value,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let key = match unsafe { borrowed_utf8(request.key.bytes, request.key.len, "RNG key") } {
-        Ok(value) => value,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    match KeyedRngV1::draw_i64_inclusive(
-        RngSeed::new(request.seed),
-        scope,
-        key.as_bytes(),
-        request.minimum,
-        request.maximum,
-    ) {
-        Ok(value) => {
-            unsafe { *receipt = NativeKeyedRngReceipt { value } };
-            ABI_OK
-        }
-        Err(_) => 0,
-    }
+    serve(context, receipt, error, |_: &mut RuntimeRngBridge| {
+        let request = &*request;
+        let scope = borrowed_utf8(request.scope.bytes, request.scope.len, "RNG scope")?;
+        let key = borrowed_utf8(request.key.bytes, request.key.len, "RNG key")?;
+        KeyedRngV1::draw_i64_inclusive(
+            RngSeed::new(request.seed),
+            scope,
+            key.as_bytes(),
+            request.minimum,
+            request.maximum,
+        )
+        .map(|value| NativeKeyedRngReceipt { value })
+        .map_err(|error| rng_error("CSHARP_RNG_RANGE", format!("{error:?}")))
+    })
 }
 
 unsafe extern "C" fn draw_lcg15(
-    _context: *mut c_void,
+    context: *mut c_void,
     request: NativeLcg15Request,
     receipt: *mut NativeLcg15Receipt,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() || request.upper_exclusive == 0 {
-        return 0;
-    }
-
-    let state = request
-        .state
-        .wrapping_mul(1_103_515_245)
-        .wrapping_add(12_345);
-    let sample = (state >> 16) & 0x7fff;
-    unsafe {
-        *receipt = NativeLcg15Receipt {
-            state,
-            value: sample % request.upper_exclusive,
-        }
-    };
-    ABI_OK
+    serve(context, receipt, error, |_: &mut RuntimeRngBridge| {
+        let state = request
+            .state
+            .wrapping_mul(1_103_515_245)
+            .wrapping_add(12_345);
+        let sample = (state >> 16) & 0x7fff;
+        sample
+            .checked_rem(request.upper_exclusive)
+            .map(|value| NativeLcg15Receipt { state, value })
+            .ok_or_else(empty_range)
+    })
 }
 
 unsafe extern "C" fn create_scoped_rng(
@@ -109,19 +109,11 @@ unsafe extern "C" fn create_scoped_rng(
     result: *mut NativeRngHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let scope = match unsafe { borrowed_utf8(request.scope.bytes, request.scope.len, "RNG scope") }
-    {
-        Ok(value) => value,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeRngBridge>() };
-    unsafe { *result = bridge.insert(ScopedRng::new(RngSeed::new(request.seed), scope)) };
-    ABI_OK
+    serve(context, result, error, |bridge: &mut RuntimeRngBridge| {
+        let request = &*request;
+        borrowed_utf8(request.scope.bytes, request.scope.len, "RNG scope")
+            .map(|scope| bridge.insert(ScopedRng::new(RngSeed::new(request.seed), scope)))
+    })
 }
 
 unsafe extern "C" fn fork_scoped_rng(
@@ -130,47 +122,38 @@ unsafe extern "C" fn fork_scoped_rng(
     result: *mut NativeRngHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    let request = unsafe { &*request };
-    let scope = match unsafe { borrowed_utf8(request.scope.bytes, request.scope.len, "RNG scope") }
-    {
-        Ok(value) => value,
-        Err(refusal) => return refuse(&refusal, error),
-    };
-    let bridge = unsafe { &mut *context.cast::<RuntimeRngBridge>() };
-    let Some(child) = bridge
-        .streams
-        .get(&request.parent.value)
-        .map(|parent| parent.fork(scope))
-    else {
-        return 0;
-    };
-    unsafe { *result = bridge.insert(child) };
-    ABI_OK
+    serve(context, result, error, |bridge: &mut RuntimeRngBridge| {
+        let request = &*request;
+        let scope = borrowed_utf8(request.scope.bytes, request.scope.len, "RNG scope")?;
+        let child = bridge.stream(request.parent)?.fork(scope);
+        Ok::<_, CsharpEngineServicesError>(bridge.insert(child))
+    })
 }
 
-unsafe extern "C" fn destroy_scoped_rng(context: *mut c_void, handle: NativeRngHandle) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeRngBridge>() };
-    if bridge.streams.remove(&handle.value).is_some() {
-        ABI_OK
-    } else {
-        0
-    }
+unsafe extern "C" fn destroy_scoped_rng(
+    context: *mut c_void,
+    handle: NativeRngHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, &mut (), error, |bridge: &mut RuntimeRngBridge| {
+        bridge
+            .streams
+            .remove(&handle.value)
+            .map(drop)
+            .ok_or_else(unknown_stream)
+    })
 }
 
 unsafe extern "C" fn next_scoped_rng_u64(
     context: *mut c_void,
     handle: NativeRngHandle,
     result: *mut NativeRngValue,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    next_rng_value(context, result, |bridge| {
-        bridge.stream_mut(handle).map(ScopedRng::next_u64)
+    serve(context, result, error, |bridge: &mut RuntimeRngBridge| {
+        bridge.stream(handle).map(|stream| NativeRngValue {
+            value: stream.next_u64(),
+        })
     })
 }
 
@@ -178,12 +161,16 @@ unsafe extern "C" fn next_scoped_rng_bounded(
     context: *mut c_void,
     request: NativeScopedRngBoundedRequest,
     result: *mut NativeRngValue,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    next_rng_value(context, result, |bridge| {
+    serve(context, result, error, |bridge: &mut RuntimeRngBridge| {
         bridge
-            .stream_mut(request.stream)?
+            .stream(request.stream)?
             .next_bounded_u32(request.upper)
-            .map(u64::from)
+            .map(|value| NativeRngValue {
+                value: value.into(),
+            })
+            .ok_or_else(empty_range)
     })
 }
 
@@ -191,35 +178,19 @@ unsafe extern "C" fn next_scoped_rng_bool(
     context: *mut c_void,
     handle: NativeRngHandle,
     result: *mut NativeRngValue,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    next_rng_value(context, result, |bridge| {
-        bridge
-            .stream_mut(handle)
-            .map(|stream| u64::from(stream.next_bool()))
+    serve(context, result, error, |bridge: &mut RuntimeRngBridge| {
+        bridge.stream(handle).map(|stream| NativeRngValue {
+            value: stream.next_bool().into(),
+        })
     })
-}
-
-fn next_rng_value(
-    context: *mut c_void,
-    result: *mut NativeRngValue,
-    action: impl FnOnce(&mut RuntimeRngBridge) -> Option<u64>,
-) -> i32 {
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeRngBridge>() };
-    match action(bridge) {
-        Some(value) => {
-            unsafe { *result = NativeRngValue { value } };
-            ABI_OK
-        }
-        None => 0,
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
 
     fn draw(api: &NativeRngApi, state: u32, upper_exclusive: u32) -> NativeLcg15Receipt {
         let mut receipt = NativeLcg15Receipt::default();
@@ -232,6 +203,7 @@ mod tests {
                         upper_exclusive,
                     },
                     &mut receipt,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK
@@ -340,6 +312,7 @@ mod tests {
                         upper_exclusive: 0,
                     },
                     &mut receipt,
+                    std::ptr::null_mut(),
                 )
             },
             ABI_OK

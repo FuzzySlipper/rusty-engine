@@ -1,16 +1,15 @@
 mod anchor;
 mod chain;
-mod errors;
 mod ragdoll;
 mod severed;
 mod soft_body;
-use errors::{clear_receipt, refuse};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::c_void,
 };
 
+use crate::operation_diagnostics::serve;
 use core_math::Vec3;
 use csharp_engine_abi::*;
 use engine_spatial::{
@@ -25,7 +24,7 @@ use entity_state::{
 
 use crate::composition::{
     borrowed_slice, native_quat, native_quat_value, native_vec3, native_vec3_value,
-    CsharpEngineServicesError, ABI_OK,
+    CsharpEngineServicesError,
 };
 use crate::spatial::SpatialCollisionSource;
 use runtime_diagnostics::RuntimeDiagnosticsSink;
@@ -42,7 +41,6 @@ pub(crate) struct RuntimeDynamicsBridge {
     /// pointers stay valid until the next call on this bridge.
     body_facts: Vec<NativeDynamicsBodyFact>,
     contacts: Vec<NativeDynamicsContact>,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     ragdolls: Handles<ragdoll::Ragdoll>,
     /// Ragdoll joint identities, counting down so they stay clear of the
     /// product's own.
@@ -330,7 +328,6 @@ impl RuntimeDynamicsBridge {
             collision_source,
             body_facts: Vec::new(),
             contacts: Vec::new(),
-            operation_diagnostics: Default::default(),
             ragdolls: Handles::new("ragdoll"),
             next_internal_joint: u64::MAX,
             ragdoll_bones: Box::new([]),
@@ -1461,18 +1458,12 @@ unsafe extern "C" fn create_world(
     handle: *mut NativeDynamicsWorldHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || handle.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() };
-    match bridge.create_world(config) {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_world(config),
+    )
 }
 
 unsafe extern "C" fn destroy_world(
@@ -1480,14 +1471,12 @@ unsafe extern "C" fn destroy_world(
     handle: NativeDynamicsWorldHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.destroy_world(handle) {
-        Ok(()) => ABI_OK,
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.destroy_world(handle),
+    )
 }
 
 unsafe extern "C" fn create_body(
@@ -1496,18 +1485,12 @@ unsafe extern "C" fn create_body(
     handle: *mut NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || request.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.create_body(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_body(&*request),
+    )
 }
 
 unsafe extern "C" fn create_sphere_body(
@@ -1516,19 +1499,12 @@ unsafe extern "C" fn create_sphere_body(
     handle: *mut NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || request.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-        .create_sphere_body(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_sphere_body(&*request),
+    )
 }
 
 unsafe extern "C" fn create_cuboid_body(
@@ -1537,19 +1513,12 @@ unsafe extern "C" fn create_cuboid_body(
     handle: *mut NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || request.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-        .create_cuboid_body(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_cuboid_body(&*request),
+    )
 }
 
 unsafe extern "C" fn create_sphere_body_with_properties(
@@ -1558,19 +1527,12 @@ unsafe extern "C" fn create_sphere_body_with_properties(
     handle: *mut NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || request.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-        .create_sphere_body_with_properties(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_sphere_body_with_properties(&*request),
+    )
 }
 
 unsafe extern "C" fn create_capsule_body(
@@ -1579,19 +1541,12 @@ unsafe extern "C" fn create_capsule_body(
     handle: *mut NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || request.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-        .create_capsule_body(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.create_capsule_body(&*request),
+    )
 }
 
 unsafe extern "C" fn bind_world_collision(
@@ -1599,14 +1554,12 @@ unsafe extern "C" fn bind_world_collision(
     request: NativeDynamicsWorldCollisionBindingRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.bind_world_collision(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.bind_world_collision(request),
+    )
 }
 
 unsafe extern "C" fn rebase_world_origin(
@@ -1614,14 +1567,12 @@ unsafe extern "C" fn rebase_world_origin(
     request: NativeDynamicsRebaseWorldOriginRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.rebase_world_origin(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.rebase_world_origin(request),
+    )
 }
 
 unsafe extern "C" fn destroy_body(
@@ -1629,14 +1580,12 @@ unsafe extern "C" fn destroy_body(
     handle: NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.destroy_body(handle) {
-        Ok(()) => ABI_OK,
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.destroy_body(handle),
+    )
 }
 
 unsafe extern "C" fn step(
@@ -1645,17 +1594,12 @@ unsafe extern "C" fn step(
     receipt: *mut NativeDynamicsStepReceipt,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.step(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        receipt,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.step(&*request),
+    )
 }
 
 unsafe extern "C" fn step_and_read(
@@ -1664,19 +1608,12 @@ unsafe extern "C" fn step_and_read(
     result: *mut NativeDynamicsStepAndReadResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || request.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-        .step_and_read(unsafe { &*request })
-    {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.step_and_read(&*request),
+    )
 }
 
 unsafe extern "C" fn read(
@@ -1685,17 +1622,12 @@ unsafe extern "C" fn read(
     readout: *mut NativeDynamicsReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.read(request) {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        readout,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.read(request),
+    )
 }
 
 unsafe extern "C" fn reset(
@@ -1703,14 +1635,12 @@ unsafe extern "C" fn reset(
     request: NativeDynamicsResetRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.reset(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.reset(request),
+    )
 }
 
 unsafe extern "C" fn move_body_kinematic(
@@ -1718,14 +1648,12 @@ unsafe extern "C" fn move_body_kinematic(
     request: NativeDynamicsBodyKinematicRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.move_body_kinematic(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.move_body_kinematic(request),
+    )
 }
 
 unsafe extern "C" fn release_body_kinematic(
@@ -1733,14 +1661,12 @@ unsafe extern "C" fn release_body_kinematic(
     body: NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.release_body_kinematic(body) {
-        Ok(()) => ABI_OK,
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.release_body_kinematic(body),
+    )
 }
 
 unsafe extern "C" fn update_body(
@@ -1748,14 +1674,12 @@ unsafe extern "C" fn update_body(
     request: NativeDynamicsUpdateBodyRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.update_body(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.update_body(request),
+    )
 }
 
 unsafe extern "C" fn read_world(
@@ -1764,17 +1688,12 @@ unsafe extern "C" fn read_world(
     readout: *mut NativeDynamicsWorldResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.read_world(request) {
-        Ok(value) => {
-            unsafe { *readout = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        readout,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.read_world(request),
+    )
 }
 
 unsafe extern "C" fn replace_body(
@@ -1783,17 +1702,12 @@ unsafe extern "C" fn replace_body(
     handle: *mut NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.replace_body(request) {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.replace_body(request),
+    )
 }
 
 unsafe extern "C" fn replace_cuboid_body(
@@ -1802,17 +1716,12 @@ unsafe extern "C" fn replace_cuboid_body(
     handle: *mut NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.replace_cuboid_body(request) {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.replace_cuboid_body(request),
+    )
 }
 
 unsafe extern "C" fn replace_sphere_body(
@@ -1821,17 +1730,12 @@ unsafe extern "C" fn replace_sphere_body(
     handle: *mut NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.replace_sphere_body(request) {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.replace_sphere_body(request),
+    )
 }
 
 unsafe extern "C" fn replace_capsule_body(
@@ -1840,17 +1744,12 @@ unsafe extern "C" fn replace_capsule_body(
     handle: *mut NativeDynamicsBodyHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || handle.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.replace_capsule_body(request) {
-        Ok(value) => {
-            unsafe { *handle = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        handle,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.replace_capsule_body(request),
+    )
 }
 
 pub(crate) fn api(bridge: &mut RuntimeDynamicsBridge) -> NativeDynamicsApi {
@@ -1929,17 +1828,12 @@ unsafe extern "C" fn set_water(
     receipt: *mut NativeDynamicsWaterReceipt,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(operation_error);
-    if context.is_null() || request.is_null() || receipt.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.set_water(unsafe { &*request }) {
-        Ok(value) => {
-            unsafe { *receipt = value };
-            ABI_OK
-        }
-        Err(error) => refuse(context, &error, operation_error),
-    }
+    serve(
+        context,
+        receipt,
+        operation_error,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_water(&*request),
+    )
 }
 
 unsafe extern "C" fn set_fixed_tether(
@@ -1947,44 +1841,24 @@ unsafe extern "C" fn set_fixed_tether(
     request: NativeDynamicsFixedTetherRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.set_fixed_tether(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_fixed_tether(request),
+    )
 }
 unsafe extern "C" fn set_body_tether(
     context: *mut c_void,
     request: NativeDynamicsBodyTetherRequest,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.set_body_tether(request) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.set_body_tether(request),
+    )
 }
 unsafe extern "C" fn remove_tether(
     context: *mut c_void,
@@ -1992,25 +1866,12 @@ unsafe extern "C" fn remove_tether(
     result: *mut NativeDynamicsTetherReleaseReceipt,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || result.is_null() {
-        return 0;
-    }
-    match unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }.remove_tether(request) {
-        Ok(value) => {
-            unsafe { *result = value };
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        result,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.remove_tether(request),
+    )
 }
 unsafe extern "C" fn read_tether(
     context: *mut c_void,
@@ -2018,31 +1879,17 @@ unsafe extern "C" fn read_tether(
     output: *mut NativeDynamicsTetherReadout,
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if receipt.is_null() {
-        return 0;
-    }
-    unsafe { *receipt = std::mem::zeroed() };
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    match unsafe { &*context.cast::<RuntimeDynamicsBridge>() }.read_tether(request) {
-        Ok(value) => {
-            unsafe {
-                *output = value;
-            }
-            ABI_OK
-        }
-        Err(error) => {
-            unsafe { &mut *context.cast::<RuntimeDynamicsBridge>() }
-                .operation_diagnostics
-                .retain(&error, receipt);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeDynamicsBridge| bridge.read_tether(request),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::composition::ABI_OK;
     use core_ids::EntityId;
     use entity_state::{EntityDefinition, EntityState};
 

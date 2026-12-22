@@ -3,12 +3,11 @@
 //! surfaces and spatial collision reach generated meshes here; the decoders
 //! and slot bookkeeping stay private.
 
-use crate::appearance::{
-    animation_result, appearance_operation, appearance_void, RuntimeAppearanceBridge,
-};
+use crate::appearance::RuntimeAppearanceBridge;
 use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 use crate::content::{ContentBytes, RetainedContent};
 use crate::diagnostics::{warn_on_admission, AdmissionWarning};
+use crate::operation_diagnostics::serve;
 use asset_import::{
     admit_glb_source, import_trusted_animated_glb, AnimatedGlbImportOutcome, GlbSourceClosure,
     GltfResource, ParsedGlb, ResourceUris, SourceUri,
@@ -2055,14 +2054,12 @@ pub(crate) unsafe extern "C" fn create_mesh_resource(
     result: *mut NativeMeshResourceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        if request.is_null() {
-            return 0;
-        }
-        animation_result(context, result, |bridge| unsafe {
-            create_generated_mesh(bridge, &*request)
-        })
-    })
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| create_generated_mesh(bridge, &*request),
+    )
 }
 
 pub(crate) unsafe extern "C" fn partition_mesh(
@@ -2071,8 +2068,11 @@ pub(crate) unsafe extern "C" fn partition_mesh(
     result: *mut NativeMeshPartitionHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
             if request.deferred {
                 return partition_deferred(bridge, request);
             }
@@ -2081,8 +2081,8 @@ pub(crate) unsafe extern "C" fn partition_mesh(
                 .state
                 .generated_meshes
                 .partition(request)
-        })
-    })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn read_mesh_partition(
@@ -2091,15 +2091,18 @@ pub(crate) unsafe extern "C" fn read_mesh_partition(
     result: *mut NativeMeshPartitionReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
             bridge
                 .staged_ref()?
                 .state
                 .generated_meshes
                 .read_partition(partition)
-        })
-    })
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn take_mesh_partition_part(
@@ -2108,8 +2111,11 @@ pub(crate) unsafe extern "C" fn take_mesh_partition_part(
     result: *mut NativeMeshResourceHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        animation_result(context, result, |bridge| {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
             let state = &mut *bridge.staged_mut()?.state;
             let (handle, definition) = state.generated_meshes.take_part(request)?;
             let deferred = definition.deferred;
@@ -2117,9 +2123,9 @@ pub(crate) unsafe extern "C" fn take_mesh_partition_part(
             if deferred {
                 defer_publication(bridge)?;
             }
-            Ok(handle)
-        })
-    })
+            Ok::<_, CsharpEngineServicesError>(handle)
+        },
+    )
 }
 
 pub(crate) unsafe extern "C" fn destroy_mesh_partition(
@@ -2127,16 +2133,19 @@ pub(crate) unsafe extern "C" fn destroy_mesh_partition(
     partition: NativeMeshPartitionHandle,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    appearance_operation(context, operation_error, || {
-        appearance_void(context, |bridge| {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
             bridge
                 .staged_mut()?
                 .state
                 .generated_meshes
                 .remove_partition(partition.value);
-            Ok(())
-        })
-    })
+            Ok::<_, CsharpEngineServicesError>(())
+        },
+    )
 }
 
 fn native_vec3_array(value: NativeVec3) -> [f32; 3] {

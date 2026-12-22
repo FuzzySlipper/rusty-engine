@@ -13,7 +13,7 @@ use std::{
     time::Instant,
 };
 
-use crate::operation_diagnostics::{clear_receipt, refuse};
+use crate::operation_diagnostics::serve;
 use core_space::Direction6;
 use csharp_engine_abi::*;
 use engine_spatial::VoxelCollisionScene;
@@ -26,10 +26,8 @@ use render_projection::{
 };
 
 use crate::{
-    appearance::RuntimeAppearanceBridge,
-    composition::{borrowed_slice, ABI_OK},
-    spatial::SpatialCollisionSource,
-    CsharpEngineServicesError,
+    appearance::RuntimeAppearanceBridge, composition::borrowed_slice,
+    spatial::SpatialCollisionSource, CsharpEngineServicesError,
 };
 
 #[derive(Debug, Clone)]
@@ -130,7 +128,6 @@ pub(crate) struct RuntimeVoxelScenePresentationBridge {
     /// while a presentation draws its distant chunks coarse.
     spatial_owner: Option<*mut crate::spatial::RuntimeSpatialBridge>,
     update_attribution: RuntimeUpdateAttribution,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     borrowed: crate::operation_diagnostics::BorrowedResult,
     warnings: crate::diagnostics::RequestWarnings,
 }
@@ -152,7 +149,6 @@ impl RuntimeVoxelScenePresentationBridge {
             appearance: None,
             spatial_owner: None,
             update_attribution: RuntimeUpdateAttribution::default(),
-            operation_diagnostics: Default::default(),
             borrowed: Default::default(),
             warnings: Default::default(),
         }
@@ -1492,20 +1488,35 @@ unsafe extern "C" fn set_layer(
     output: *mut NativeVoxelScenePresentationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    match bridge.set_layer(unsafe { *request }) {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeVoxelScenePresentationBridge| bridge.set_layer(*request),
+    )
+}
+
+/// `serve`, with the call's time added to the voxel presentation attribution.
+unsafe fn timed<Output>(
+    context: *mut c_void,
+    output: *mut Output,
+    receipt: *mut NativeOperationErrorReceipt,
+    operation: impl FnOnce(
+        &mut RuntimeVoxelScenePresentationBridge,
+    ) -> Result<Output, CsharpEngineServicesError>,
+) -> i32 {
+    serve(
+        context,
+        output,
+        receipt,
+        |bridge: &mut RuntimeVoxelScenePresentationBridge| {
+            let started = Instant::now();
+            let result = operation(bridge);
+            let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+            bridge.record_presentation_attribution(duration_us);
+            result
+        },
+    )
 }
 
 unsafe extern "C" fn set_scatter(
@@ -1514,24 +1525,9 @@ unsafe extern "C" fn set_scatter(
     output: *mut NativeVoxelScenePresentationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    let started = Instant::now();
-    let result = bridge.set_scatter(unsafe { &*request });
-    let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-    bridge.record_presentation_attribution(duration_us);
-    match result {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    timed(context, output, error, |bridge| {
+        bridge.set_scatter(&*request)
+    })
 }
 
 unsafe extern "C" fn set_scatter_exclusions(
@@ -1540,24 +1536,9 @@ unsafe extern "C" fn set_scatter_exclusions(
     output: *mut NativeVoxelScenePresentationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    let started = Instant::now();
-    let result = bridge.set_scatter_exclusions(unsafe { &*request });
-    let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-    bridge.record_presentation_attribution(duration_us);
-    match result {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    timed(context, output, error, |bridge| {
+        bridge.set_scatter_exclusions(&*request)
+    })
 }
 
 unsafe extern "C" fn remove_scatter(
@@ -1566,24 +1547,9 @@ unsafe extern "C" fn remove_scatter(
     output: *mut NativeVoxelScenePresentationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    let started = Instant::now();
-    let result = bridge.remove_scatter(unsafe { &*request });
-    let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-    bridge.record_presentation_attribution(duration_us);
-    match result {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    timed(context, output, error, |bridge| {
+        bridge.remove_scatter(&*request)
+    })
 }
 
 unsafe extern "C" fn set_level_of_detail(
@@ -1592,24 +1558,9 @@ unsafe extern "C" fn set_level_of_detail(
     output: *mut NativeVoxelScenePresentationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    let started = Instant::now();
-    let result = bridge.set_level_of_detail(unsafe { *request });
-    let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-    bridge.record_presentation_attribution(duration_us);
-    match result {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    timed(context, output, error, |bridge| {
+        bridge.set_level_of_detail(*request)
+    })
 }
 
 unsafe extern "C" fn project_scene(
@@ -1618,25 +1569,9 @@ unsafe extern "C" fn project_scene(
     output: *mut NativeVoxelScenePresentationHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    let started = Instant::now();
-    let result = bridge.project_scene(unsafe { *request });
-    bridge.record_presentation_attribution(
-        started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64
-    );
-    match result {
-        Ok(handle) => {
-            unsafe { *output = handle };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    timed(context, output, error, |bridge| {
+        bridge.project_scene(*request)
+    })
 }
 
 unsafe extern "C" fn project_scene_directional(
@@ -1645,25 +1580,9 @@ unsafe extern "C" fn project_scene_directional(
     output: *mut NativeVoxelScenePresentationHandle,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    let started = Instant::now();
-    let result = bridge.project_scene_directional(unsafe { *request });
-    bridge.record_presentation_attribution(
-        started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64
-    );
-    match result {
-        Ok(handle) => {
-            unsafe { *output = handle };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    timed(context, output, error, |bridge| {
+        bridge.project_scene_directional(*request)
+    })
 }
 
 unsafe extern "C" fn refresh_scene(
@@ -1672,24 +1591,7 @@ unsafe extern "C" fn refresh_scene(
     output: *mut NativeVoxelScenePresentationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    let started = Instant::now();
-    let result = bridge.refresh(handle);
-    let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-    bridge.record_presentation_attribution(duration_us);
-    match result {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    timed(context, output, error, |bridge| bridge.refresh(handle))
 }
 
 unsafe extern "C" fn update_scene(
@@ -1698,25 +1600,7 @@ unsafe extern "C" fn update_scene(
     output: *mut NativeVoxelScenePresentationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    let started = Instant::now();
-    let result = bridge.update(unsafe { *request });
-    bridge.record_presentation_attribution(
-        started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64
-    );
-    match result {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    timed(context, output, error, |bridge| bridge.update(*request))
 }
 
 unsafe extern "C" fn update_scene_directional(
@@ -1725,25 +1609,9 @@ unsafe extern "C" fn update_scene_directional(
     output: *mut NativeVoxelScenePresentationReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if error.is_null() || context.is_null() || request.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    let started = Instant::now();
-    let result = bridge.update_directional(unsafe { *request });
-    bridge.record_presentation_attribution(
-        started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64
-    );
-    match result {
-        Ok(readout) => {
-            unsafe { *output = readout };
-            ABI_OK
-        }
-        Err(failure) => {
-            bridge.operation_diagnostics.retain(&failure, error);
-            0
-        }
-    }
+    timed(context, output, error, |bridge| {
+        bridge.update_directional(*request)
+    })
 }
 
 unsafe extern "C" fn read_material_mapping(
@@ -1752,29 +1620,25 @@ unsafe extern "C" fn read_material_mapping(
     output: *mut NativeVoxelSceneMaterialMappingResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    match bridge.read_material_mapping(handle) {
-        Ok(backing) => {
-            unsafe { *output = backing };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeVoxelScenePresentationBridge| bridge.read_material_mapping(handle),
+    )
 }
 
 unsafe extern "C" fn destroy_scene(
     context: *mut c_void,
     handle: NativeVoxelScenePresentationHandle,
+    error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    bridge.destroy(handle).map_or(0, |_| ABI_OK)
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelScenePresentationBridge| bridge.destroy(handle),
+    )
 }
 
 unsafe extern "C" fn clear(
@@ -1782,23 +1646,18 @@ unsafe extern "C" fn clear(
     output: *mut NativeVoxelScenePresentationClearReceipt,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    clear_receipt(error);
-    if context.is_null() || output.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeVoxelScenePresentationBridge>() };
-    match bridge.clear() {
-        Ok(receipt) => {
-            unsafe { *output = receipt };
-            ABI_OK
-        }
-        Err(refusal) => refuse(&refusal, error),
-    }
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeVoxelScenePresentationBridge| bridge.clear(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::ABI_OK;
     use crate::{appearance::RuntimeAppearanceBridge, spatial::RuntimeSpatialBridge};
     use render_model::{MeshMaterialSlot, RenderDiff, ScatterFade, ScatterPatchDescriptor};
     use render_projection::RuntimeAppearanceCatalog;
@@ -2942,7 +2801,7 @@ mod tests {
         bridge.begin_call();
         let api = super::api(&mut bridge, &mut appearance);
         assert_eq!(
-            unsafe { (api.destroy_scene)(api.context, presentation) },
+            unsafe { (api.destroy_scene)(api.context, presentation, std::ptr::null_mut()) },
             ABI_OK
         );
         let staged = bridge.take_staged_call().expect("staged disposal");
@@ -3489,7 +3348,10 @@ mod tests {
         appearance.begin_call();
         bridge.begin_call();
         let api = super::api(&mut bridge, &mut appearance);
-        assert_eq!(unsafe { (api.destroy_scene)(api.context, first) }, ABI_OK);
+        assert_eq!(
+            unsafe { (api.destroy_scene)(api.context, first, std::ptr::null_mut()) },
+            ABI_OK
+        );
         let staged = bridge.take_staged_call().expect("first cleanup");
         let destroyed = staged.frames[0]
             .ops
@@ -3529,7 +3391,10 @@ mod tests {
         appearance.begin_call();
         bridge.begin_call();
         let api = super::api(&mut bridge, &mut appearance);
-        assert_eq!(unsafe { (api.destroy_scene)(api.context, second) }, ABI_OK);
+        assert_eq!(
+            unsafe { (api.destroy_scene)(api.context, second, std::ptr::null_mut()) },
+            ABI_OK
+        );
         let staged = bridge.take_staged_call().expect("second cleanup");
         assert!(staged.frames[0]
             .ops

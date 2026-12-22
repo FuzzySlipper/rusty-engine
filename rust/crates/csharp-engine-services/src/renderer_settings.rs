@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 
+use crate::operation_diagnostics::serve;
 use csharp_engine_abi::{
     NativeAmbientOcclusionMode, NativeAntialiasing, NativeGlobalIllumination,
     NativeOperationErrorReceipt, NativeRendererSettingChoiceReadout, NativeRendererSettingKind,
@@ -19,7 +20,6 @@ use render_model::{
     VolumetricCloudsQuality, VolumetricFogQuality, WindowMode, RENDERER_SETTING_OPTIONS,
 };
 
-use crate::composition::ABI_OK;
 use crate::CsharpEngineServicesError;
 
 /// The settings a product selected during one call, if it did.
@@ -36,7 +36,6 @@ pub(crate) struct RuntimeRendererSettingsBridge {
     /// The last catalogue described: its value texts and rows, kept until
     /// the next call so the borrowed result stays valid.
     catalogue: DescribedCatalogue,
-    operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
     warnings: crate::diagnostics::RequestWarnings,
 }
 
@@ -86,7 +85,6 @@ impl RuntimeRendererSettingsBridge {
                 global_illumination_refusal: NativeRendererSettingRefusal::None,
             },
             catalogue: DescribedCatalogue::default(),
-            operation_diagnostics: Default::default(),
             warnings: Default::default(),
         }
     }
@@ -381,17 +379,14 @@ unsafe extern "C" fn describe(
     catalogue: *mut NativeRendererSettingsCatalogueResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || catalogue.is_null() {
-        return 0;
-    }
-    // SAFETY: the function-table context is the live bridge; the result
-    // borrows the bridge's catalogue until the next call on it.
-    let bridge = unsafe { &mut *context.cast::<RuntimeRendererSettingsBridge>() };
-    unsafe { *catalogue = bridge.describe() };
-    ABI_OK
+    serve(
+        context,
+        catalogue,
+        operation_error,
+        |bridge: &mut RuntimeRendererSettingsBridge| {
+            Ok::<_, CsharpEngineServicesError>(bridge.describe())
+        },
+    )
 }
 
 unsafe extern "C" fn read(
@@ -399,17 +394,14 @@ unsafe extern "C" fn read(
     readout: *mut NativeRendererSettingsReadout,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || readout.is_null() {
-        return 0;
-    }
-    // SAFETY: the function-table context is the live bridge and the caller
-    // owns the output for this direct generated service call.
-    let bridge = unsafe { &*context.cast::<RuntimeRendererSettingsBridge>() };
-    unsafe { *readout = bridge.readout };
-    ABI_OK
+    serve(
+        context,
+        readout,
+        operation_error,
+        |bridge: &mut RuntimeRendererSettingsBridge| {
+            Ok::<_, CsharpEngineServicesError>(bridge.readout)
+        },
+    )
 }
 
 unsafe extern "C" fn set(
@@ -417,20 +409,12 @@ unsafe extern "C" fn set(
     request: *const NativeRendererSettingsRequest,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
-    if !operation_error.is_null() {
-        unsafe { *operation_error = std::mem::zeroed() };
-    }
-    if context.is_null() || request.is_null() {
-        return 0;
-    }
-    let bridge = unsafe { &mut *context.cast::<RuntimeRendererSettingsBridge>() };
-    match bridge.set(unsafe { *request }) {
-        Ok(()) => ABI_OK,
-        Err(error) => {
-            bridge.operation_diagnostics.retain(&error, operation_error);
-            0
-        }
-    }
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeRendererSettingsBridge| bridge.set(*request),
+    )
 }
 
 #[cfg(test)]

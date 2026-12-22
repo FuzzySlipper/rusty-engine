@@ -41,7 +41,11 @@ internal static class EngineTestHostChecks
 
         host.Call(engine =>
         {
-            ExpectRefusal(() => engine.Graphics.ReadTextureInfo(released), "CSHARP_GRAPHICS_OPERATION");
+            ExpectRefusal(() => engine.Graphics.ReadTextureInfo(released), "CSHARP_RENDER_RESOURCE_HANDLE");
+            SpatialSession closed = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
+            closed.Dispose();
+            ExpectRefusal(() => engine.Spatial.CastRay(new(closed, Vector3.Zero, Vector3.UnitX, 1, default, default, default, default)),
+                "CSHARP_SPATIAL_SESSION");
             // Only a `rusty dev` session has source content to read or edit.
             ExpectRefusal(() => engine.ContentSource.ReadDocument("textures/atlas.png"), "CONTENT_SOURCE_UNAVAILABLE");
             ExpectRefusal(() => engine.ContentSource.Edit(new ContentSourceDocument("meshes/triangle.json", default, default),
