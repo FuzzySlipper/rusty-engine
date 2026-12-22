@@ -16,8 +16,8 @@
 // fixed shadow layer, at its nearer-weighted level (an impostor's at the
 // last mesh level), whole.
 
-#import rusty::types::{Part, ScatterCopy}
-#import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index}
+#import rusty::types::{Part, ScatterCopy, kept_share}
+#import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index, hiz_box, hiz_hides}
 
 struct Params {
     // Inward-pointing frustum planes for wgpu clip space.
@@ -117,10 +117,6 @@ var<workgroup> part_bases: array<u32, 64>;
 
 // The largest scale-up an entry carries (`rusty::view::SELECTED_MAX_SCALE`).
 const MAX_SCALE: f32 = 4.0;
-// The most texels across an occlusion test reads at its level (up to one
-// more than this each way): the finer the level, the closer the farthest
-// depth follows the copy's outline.
-const OCCLUSION_SPAN: f32 = 4.0;
 // How far below its share a copy's rank fades it in.
 const THIN_SOFTNESS: f32 = 0.04;
 // A copy's decision: its scale-up (bits 0 to 11), its weight at its level
@@ -142,73 +138,22 @@ fn visible(center: vec3<f32>, radius: f32) -> bool {
     return true;
 }
 
-// A copy `radius` about `center` lies wholly behind the view's occluders:
-// its bounding box's nearest depth is farther than the farthest occluder
-// depth over the texels its projection covers, widened by one level-0
-// texel, at the level where it spans at most `OCCLUSION_SPAN` texels. Bounds crossing
-// the near plane, or wider than the pyramid's top level, are visible.
+// A copy `radius` about `center` whose bounding box lies wholly behind the
+// view's occluders (`rusty::hiz_common`).
 fn occluded(center: vec3<f32>, radius: f32) -> bool {
-    let levels = params.occlusion.z;
-    if levels == 0u {
+    let box = hiz_box(params.view_proj, params.occlusion, center - radius, center + radius);
+    if !box.tested {
         return false;
     }
-    var low = vec3<f32>(1e30);
-    var high = vec2<f32>(-1e30);
-    for (var corner = 0u; corner < 8u; corner++) {
-        let offset = vec3<f32>(
-            select(-radius, radius, (corner & 1u) != 0u),
-            select(-radius, radius, (corner & 2u) != 0u),
-            select(-radius, radius, (corner & 4u) != 0u),
-        );
-        let clip = params.view_proj * vec4<f32>(center + offset, 1.0);
-        if clip.w <= 1e-4 {
-            return false;
-        }
-        let ndc = clip.xyz / clip.w;
-        low = min(low, ndc);
-        high = max(high, ndc.xy);
-    }
-    if low.z <= 0.0 {
-        return false;
-    }
-    let size = vec2<f32>(params.occlusion.xy);
-    let top_left = vec2<f32>(low.x, -high.y) * 0.5 + 0.5;
-    let bottom_right = vec2<f32>(high.x, -low.y) * 0.5 + 0.5;
-    let a = clamp(top_left * size - 1.0, vec2<f32>(0.0), size - 1.0);
-    let b = clamp(bottom_right * size + 1.0, vec2<f32>(0.0), size - 1.0);
-    let level = u32(ceil(log2(max(max(b.x - a.x, b.y - a.y) / OCCLUSION_SPAN, 1.0))));
-    if level >= levels {
-        return false;
-    }
-    let texel_a = vec2<u32>(a) >> vec2<u32>(level);
-    let texel_b = vec2<u32>(b) >> vec2<u32>(level);
-    let start = occluders.starts[level];
-    let width = hiz_level_size(occluders.size, level).x;
+    let start = occluders.starts[box.level];
+    let width = hiz_level_size(occluders.size, box.level).x;
     var farthest = 0.0;
-    for (var y = texel_a.y; y <= texel_b.y; y++) {
-        for (var x = texel_a.x; x <= texel_b.x; x++) {
+    for (var y = box.first.y; y <= box.last.y; y++) {
+        for (var x = box.first.x; x <= box.last.x; x++) {
             farthest = max(farthest, occluders.depth[hiz_index(start, width, vec2<u32>(x, y))]);
         }
     }
-    return low.z > farthest;
-}
-
-// The share of copies kept `distance` from the camera.
-fn kept_share(run: Run, distance: f32, points: u32) -> f32 {
-    var share = run.thin_share[0];
-    if distance <= run.thin_distance[0] {
-        return share;
-    }
-    for (var index = 1u; index < points; index++) {
-        let near = run.thin_distance[index - 1u];
-        let far = run.thin_distance[index];
-        if distance <= far {
-            let t = (distance - near) / max(far - near, 1e-6);
-            return mix(run.thin_share[index - 1u], run.thin_share[index], t);
-        }
-        share = run.thin_share[index];
-    }
-    return share;
+    return hiz_hides(farthest, box.nearest);
 }
 
 // The lists a decision enters, a byte each: the camera's levels 0 to 3,
@@ -287,7 +232,7 @@ fn decide(chunk: vec2<u32>, lane: u32) -> u32 {
     var kept = 1.0;
     let points = u32(run.shape.w);
     if points > 0u {
-        let share = kept_share(run, distance, points);
+        let share = kept_share(run.thin_distance, run.thin_share, points, distance);
         let rank = scattered.detail.x;
         if rank >= share {
             atomicAdd(&stats[3], 1u);

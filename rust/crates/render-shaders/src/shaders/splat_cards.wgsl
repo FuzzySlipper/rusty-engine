@@ -29,7 +29,7 @@
 // The atlas holds display-referred colour and straight alpha, as a Gaussian's
 // colour is: the layer blends it as it is and only the composite decodes it.
 
-#import rusty::splat_layer::{srgb_to_linear, linear_to_srgb}
+#import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #import rusty::splat_common::{project, draw_args, skin_of, surface_of, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, keep, hidden}
 
 // One card of a card resource, two words of four:

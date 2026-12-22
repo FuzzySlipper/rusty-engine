@@ -56,7 +56,7 @@ pub(crate) const LIGHT_ROW_FLOATS: usize = 16;
 /// cluster grid and depth range.
 /// Each moon's four rows, then their light on the clouds.
 const MOON_ROWS_FLOATS: usize = render_model::MOON_SLOTS * 16 + 8;
-const FRAME_UNIFORM_BYTES: u64 = (16
+pub(crate) const FRAME_UNIFORM_BYTES: u64 = (16
     + 16
     + 4
     + 16

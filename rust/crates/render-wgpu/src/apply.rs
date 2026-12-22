@@ -52,7 +52,29 @@ pub struct ApplyIssue {
 /// product shader's eight parameter vectors; terrain layers 1 to 3's tilings, sample
 /// rects and normal scales, and the layer contrast; the wind; the water
 /// feature's six rows; whether the surface keeps dry.
-const MATERIAL_UNIFORM_BYTES: usize = 464;
+pub(crate) const MATERIAL_UNIFORM_BYTES: usize = 464;
+/// Where `MaterialUniform`'s members start, in floats.
+pub(crate) mod material_float {
+    pub const ROUGHNESS: usize = 0;
+    pub const ALPHA_CUTOFF: usize = 1;
+    pub const METALNESS: usize = 2;
+    pub const NORMAL_SCALE: usize = 3;
+    pub const TILE: usize = 4;
+    pub const SAMPLE_RECT: usize = 8;
+    /// Two rows a slot: base, emissive, normal, occlusion.
+    pub const UV_TRANSFORMS: usize = 12;
+    pub const FACTORS: usize = 44;
+    pub const TEX_COORDS: usize = 48;
+    pub const PARAMETERS: usize = 52;
+    pub const WIND: usize = 84;
+    pub const WATER_SHALLOW: usize = 88;
+    pub const WATER_DEEP: usize = 92;
+    pub const WATER_SCROLL: usize = 96;
+    pub const WATER_PARAMS: usize = 100;
+    pub const WATER_ABSORPTION: usize = 104;
+    pub const WATER_REFRACTION: usize = 108;
+    pub const WEATHER: usize = 112;
+}
 /// Anisotropic filtering of mipmapped material textures on a GPU. A software
 /// adapter samples them trilinear: the filter is a GPU look feature and
 /// costly there, and llvmpipe on Mesa 26.2 takes the footprint of a
@@ -3563,10 +3585,11 @@ pub(crate) fn material_bind_group(
     texture: &GpuTexture,
     maps: &MapTextures<'_>,
 ) -> wgpu::BindGroup {
+    use material_float::*;
     let mut floats = [0f32; MATERIAL_UNIFORM_BYTES / 4];
-    floats[0] = params.roughness;
-    floats[1] = params.alpha_cutoff.unwrap_or(0.0);
-    floats[2] = params.metalness;
+    floats[ROUGHNESS] = params.roughness;
+    floats[ALPHA_CUTOFF] = params.alpha_cutoff.unwrap_or(0.0);
+    floats[METALNESS] = params.metalness;
     // Under layers with normal maps, a material without its own reads a flat
     // normal from white at scale 0.
     let flat_scale = if params.terrain_layers.is_some() {
@@ -3574,16 +3597,16 @@ pub(crate) fn material_bind_group(
     } else {
         1.0
     };
-    floats[3] = params
+    floats[NORMAL_SCALE] = params
         .maps
         .normal
         .as_ref()
         .map_or(flat_scale, |(_, scale)| *scale);
     if let Some(surface) = &params.voxel_surface {
-        floats[4..6].copy_from_slice(&surface.tile_scale);
-        floats[6..8].copy_from_slice(&surface.tile_origin);
-        floats[8..10].copy_from_slice(&surface.uv_min);
-        floats[10..12].copy_from_slice(&surface.uv_max);
+        floats[TILE..TILE + 2].copy_from_slice(&surface.tile_scale);
+        floats[TILE + 2..TILE + 4].copy_from_slice(&surface.tile_origin);
+        floats[SAMPLE_RECT..SAMPLE_RECT + 2].copy_from_slice(&surface.uv_min);
+        floats[SAMPLE_RECT + 2..SAMPLE_RECT + 4].copy_from_slice(&surface.uv_max);
     }
     let transforms = [
         params.maps.base,
@@ -3593,7 +3616,7 @@ pub(crate) fn material_bind_group(
     ];
     for (slot, transform) in transforms.into_iter().enumerate() {
         let [a, b, c, d, e, f] = transform.unwrap_or(UvTransform::IDENTITY).0;
-        let start = 12 + slot * 8;
+        let start = UV_TRANSFORMS + slot * 8;
         floats[start..start + 3].copy_from_slice(&[a, b, c]);
         floats[start + 4..start + 7].copy_from_slice(&[d, e, f]);
     }
@@ -3612,21 +3635,21 @@ pub(crate) fn material_bind_group(
             .map_or(0, |(map, _)| map.tex_coord),
     ];
     for (slot, set) in sets.into_iter().enumerate() {
-        floats[48 + slot] = f32::from_bits(set);
+        floats[TEX_COORDS + slot] = f32::from_bits(set);
     }
-    floats[44] = params
+    floats[FACTORS] = params
         .maps
         .occlusion
         .as_ref()
         .map_or(0.0, |(_, strength)| *strength);
-    floats[45] = params.triplanar.unwrap_or(1.0);
-    floats[46] = params.stochastic_tiling.unwrap_or(1.0);
+    floats[FACTORS + 1] = params.triplanar.unwrap_or(1.0);
+    floats[FACTORS + 2] = params.stochastic_tiling.unwrap_or(1.0);
     for (row, values) in params.parameters.iter().enumerate() {
-        floats[52 + row * 4..56 + row * 4].copy_from_slice(values);
+        floats[PARAMETERS + row * 4..PARAMETERS + 4 + row * 4].copy_from_slice(values);
     }
     if let Some(wind) = &params.wind {
-        floats[84] = wind.bend;
-        floats[85] = wind.flutter;
+        floats[WIND] = wind.bend;
+        floats[WIND + 1] = wind.flutter;
     }
     if let Some(water) = &params.water {
         // Which maps the water reads: 1 foam (`product_map_a`), 2 a second
@@ -3634,25 +3657,25 @@ pub(crate) fn material_bind_group(
         let flags = u32::from(water.foam_texture.is_some())
             | (u32::from(water.ripple_texture.is_some()) << 1)
             | (u32::from(params.maps.normal.is_some()) << 2);
-        floats[47] = flags as f32;
-        floats[88..91].copy_from_slice(&water.shallow_color);
-        floats[91] = water.depth_scale;
-        floats[92..95].copy_from_slice(&water.deep_color);
-        floats[95] = water.shoreline_width;
-        floats[96..98].copy_from_slice(&water.foam_scroll);
-        floats[98..100].copy_from_slice(&water.normal_scroll_a);
-        floats[100..102].copy_from_slice(&water.normal_scroll_b);
-        floats[102] = water.foam_threshold;
-        floats[103] = water.wave_scale;
+        floats[FACTORS + 3] = flags as f32;
+        floats[WATER_SHALLOW..WATER_SHALLOW + 3].copy_from_slice(&water.shallow_color);
+        floats[WATER_SHALLOW + 3] = water.depth_scale;
+        floats[WATER_DEEP..WATER_DEEP + 3].copy_from_slice(&water.deep_color);
+        floats[WATER_DEEP + 3] = water.shoreline_width;
+        floats[WATER_SCROLL..WATER_SCROLL + 2].copy_from_slice(&water.foam_scroll);
+        floats[WATER_SCROLL + 2..WATER_SCROLL + 4].copy_from_slice(&water.normal_scroll_a);
+        floats[WATER_PARAMS..WATER_PARAMS + 2].copy_from_slice(&water.normal_scroll_b);
+        floats[WATER_PARAMS + 2] = water.foam_threshold;
+        floats[WATER_PARAMS + 3] = water.wave_scale;
         // The ripples' scale, with or without a normal map.
-        floats[3] = water.ripple_scale;
-        floats[104..107].copy_from_slice(&water.absorption_color);
-        floats[107] = water.absorption_distance;
-        floats[108] = water.refraction;
+        floats[NORMAL_SCALE] = water.ripple_scale;
+        floats[WATER_ABSORPTION..WATER_ABSORPTION + 3].copy_from_slice(&water.absorption_color);
+        floats[WATER_ABSORPTION + 3] = water.absorption_distance;
+        floats[WATER_REFRACTION] = water.refraction;
     }
-    floats[112] = if params.keep_dry { 1.0 } else { 0.0 };
-    floats[113] = if params.sinks_under_snow { 1.0 } else { 0.0 };
-    floats[114] = params.screen_reflection;
+    floats[WEATHER] = if params.keep_dry { 1.0 } else { 0.0 };
+    floats[WEATHER + 1] = if params.sinks_under_snow { 1.0 } else { 0.0 };
+    floats[WEATHER + 2] = params.screen_reflection;
     let uniform: &[u8] = bytemuck::cast_slice(&floats);
     let buffer = crate::gpu::buffer_init(
         device,

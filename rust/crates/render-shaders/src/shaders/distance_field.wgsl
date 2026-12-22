@@ -8,6 +8,8 @@
 // maps a world cell (one chunk's box) to its brick, or 0 for no field. A
 // point in a cell without a field reads as open space.
 
+#import rusty::depth_texels::{region_texel, region_position, reconstruct_normal}
+
 struct FieldParams {
     // View space from NDC, and world from view.
     inv_projection: mat4x4<f32>,
@@ -38,15 +40,11 @@ const STEPS: u32 = 6u;
 const WORKGROUP: u32 = 16u;
 
 fn view_position(texel: vec2<f32>, depth: f32) -> vec3<f32> {
-    let uv = (texel + 0.5 - vec2<f32>(params.region.xy)) / vec2<f32>(params.region.zw);
-    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let view = params.inv_projection * vec4<f32>(ndc, depth, 1.0);
-    return view.xyz / view.w;
+    return region_position(params.region, params.inv_projection, texel, depth);
 }
 
 fn load_depth(texel: vec2<i32>) -> f32 {
-    let clamped = clamp(texel, vec2<i32>(params.region.xy), vec2<i32>(params.region.xy + params.region.zw) - 1);
-    return textureLoad(depth_map, clamped, 0);
+    return textureLoad(depth_map, region_texel(params.region, texel), 0);
 }
 
 // The signed distance (world units) at a world point, from the field of the
@@ -78,21 +76,6 @@ fn field_distance(world: vec3<f32>) -> f32 {
     // `svc_mesh::distance_field`: bytes encode (distance / reach + 1) / 2
     // in cells; a cell is the chunk box over the brick's texels.
     return (encoded * 2.0 - 1.0) * params.tuning.x;
-}
-
-// Normal from the depth neighbours, in view space, facing the camera.
-fn reconstruct_normal(centre: vec3<f32>, left: vec3<f32>, right: vec3<f32>, up: vec3<f32>, down: vec3<f32>) -> vec3<f32> {
-    let to_right = right - centre;
-    let to_left = centre - left;
-    let dx = select(to_left, to_right, abs(to_right.z) < abs(to_left.z));
-    let to_down = down - centre;
-    let to_up = centre - up;
-    let dy = select(to_up, to_down, abs(to_down.z) < abs(to_up.z));
-    var normal = normalize(cross(dy, dx));
-    if normal.z < 0.0 {
-        normal = -normal;
-    }
-    return normal;
 }
 
 // Visibility along one cone from `start` toward `direction`: the smallest

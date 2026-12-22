@@ -27,7 +27,8 @@
 // and a temporal stage follows it; elsewhere under the layer it marks the
 // reactive mask.
 
-#import rusty::splat_layer::{layer, surface_layer, grid, srgb_to_linear, linear_to_srgb, block_sums, snapped, layer_opacity}
+#import rusty::srgb::{srgb_to_linear, linear_to_srgb}
+#import rusty::splat_layer::{layer, surface_layer, grid, block_sums, snapped, layer_opacity}
 #import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, color_set, keep, hidden}
 
 // One Gaussian of a splat resource, two words of four:

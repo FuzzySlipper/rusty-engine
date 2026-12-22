@@ -3,10 +3,11 @@
 // and particle bindings at 20, so the two layouts never collide in this
 // module.
 
-#import rusty::view::{frame, mask_coverage, wind_lean, upright_facing, shadow_views}
+#import rusty::view::{frame, world_fade, mask_coverage, wind_lean, upright_facing, shadow_views}
 #import rusty::lighting::standard_radiance
 #import rusty::finish::finish
 #import rusty::types::REACTIVE_OVERLAY
+#import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #ifdef MOTION
 #import rusty::motion::{previous_clip, target_pixel_of, previous_pixel, motion_output}
 #endif
@@ -436,18 +437,6 @@ struct PartsRigOut {
     @location(12) @interpolate(flat) dome: vec4<f32>,
 };
 
-fn srgb_linear(value: vec3<f32>) -> vec3<f32> {
-    let low = value / 12.92;
-    let high = pow((value + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(high, low, value <= vec3<f32>(0.04045));
-}
-
-fn linear_srgb(value: vec3<f32>) -> vec3<f32> {
-    let low = value * 12.92;
-    let high = 1.055 * pow(value, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(high, low, value <= vec3<f32>(0.0031308));
-}
-
 @vertex
 fn vs_parts_rig(in: PartsRigIn) -> PartsRigOut {
     let model = mat4x4<f32>(in.model0, in.model1, in.model2, in.model3);
@@ -462,8 +451,8 @@ fn vs_parts_rig(in: PartsRigIn) -> PartsRigOut {
     out.tint = in.tint;
     out.params = in.params;
     out.rig = position;
-    out.light = vec4<f32>(srgb_linear(in.light.rgb), in.light.a);
-    out.dark = vec4<f32>(srgb_linear(in.dark.rgb), in.dark.a);
+    out.light = vec4<f32>(srgb_to_linear(in.light.rgb), in.light.a);
+    out.dark = vec4<f32>(srgb_to_linear(in.dark.rgb), in.dark.a);
     out.region = in.region;
     out.emission = in.emission.xyz;
     out.snap = in.snap.xy;
@@ -526,7 +515,7 @@ fn shaded_parts_rig(in: PartsRigOut, masked: bool) -> vec4<f32> {
     // so it is divided there.
     var straight = texel.rgb;
     if (flags & 1u) != 0u {
-        straight = srgb_linear(min(linear_srgb(texel.rgb) / max(texel.a, 1e-6), vec3<f32>(1.0)));
+        straight = srgb_to_linear(min(linear_to_srgb(texel.rgb) / max(texel.a, 1e-6), vec3<f32>(1.0)));
     }
     let rgb = (1.0 - straight) * in.dark.rgb + straight * in.light.rgb;
     let color = vec4<f32>(max(rgb, vec3<f32>(0.0)) * in.tint.rgb, texel.a * in.light.a * in.tint.a);
@@ -686,7 +675,7 @@ fn grid_block(in: PartsRigGridOut) -> vec3<f32> {
     let colours = u32(in.shift.w);
     if colours > 0u {
         let first = u32(in.shift.z);
-        let seen = linear_srgb(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+        let seen = linear_to_srgb(rgb);
         var nearest = 1e30;
         for (var index = 0u; index < colours; index++) {
             let offset = seen - grid_palette[(first + index) * 2u + 1u].rgb;
@@ -923,29 +912,12 @@ fn fs_particle(in: ParticleOut) -> ParticleColor {
     return out;
 }
 
-// The world point at `depth` on the view's centre ray: the gap between two
-// such points is the view-space distance between two depths.
-fn depth_point(depth: f32) -> vec3<f32> {
-    let point = frame.inv_view_proj * vec4<f32>(0.0, 0.0, depth, 1.0);
-    return point.xyz / point.w;
-}
-
-// How far a soft billboard at `depth` is faded by the world at `scene`:
-// nothing where the world is in front of it (the depth test the world pass
-// would make), else by the gap, over `softness` metres.
-fn soft_fade(depth: f32, scene: f32, softness: f32) -> f32 {
-    if depth > scene {
-        return 0.0;
-    }
-    return saturate(distance(depth_point(scene), depth_point(depth)) / softness);
-}
-
 // A soft billboard against the world's depth at its pixel: hidden where the
 // world is in front of it, faded out over `params.x` metres as it nears the
 // world behind it.
 @fragment
 fn fs_particle_soft(in: ParticleOut) -> ParticleColor {
-    let fade = soft_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), in.params.x);
+    let fade = world_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), in.params.x);
     let color = particle_color(in, fade);
     if fade <= 0.0 || color.a <= 0.001 {
         discard;
@@ -984,7 +956,7 @@ fn fs_particle_soft_multisampled(in: ParticleOut) -> SoftParticleMultisampledOut
     var covered = 0.0;
     for (var sample = 0; sample < samples; sample++) {
         let scene = textureLoad(scene_depth_multisampled, vec2<i32>(in.clip.xy), sample);
-        let sample_fade = soft_fade(in.clip.z, scene, in.params.x);
+        let sample_fade = world_fade(in.clip.z, scene, in.params.x);
         if sample_fade > 0.0 {
             mask |= 1u << u32(sample);
             fade += sample_fade;
@@ -1011,7 +983,7 @@ fn fs_particle_soft_multisampled(in: ParticleOut) -> SoftParticleMultisampledOut
 // hidden where the world is in front, faded over `soft.x` metres toward it.
 @fragment
 fn fs_sprite_soft(in: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let fade = soft_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), in.soft.x);
+    let fade = world_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), in.soft.x);
     let color = faded_sprite(in, front, fade);
     if fade <= 0.0 || color.a <= 0.001 {
         discard;
@@ -1027,7 +999,7 @@ fn fs_sprite_soft_multisampled(in: SpriteOut, @builtin(front_facing) front: bool
     var covered = 0.0;
     for (var sample = 0; sample < samples; sample++) {
         let scene = textureLoad(scene_depth_multisampled, vec2<i32>(in.clip.xy), sample);
-        let sample_fade = soft_fade(in.clip.z, scene, in.soft.x);
+        let sample_fade = world_fade(in.clip.z, scene, in.soft.x);
         if sample_fade > 0.0 {
             mask |= 1u << u32(sample);
             fade += sample_fade;

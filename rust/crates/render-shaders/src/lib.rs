@@ -2,7 +2,7 @@
 //! naga_oil, the features a material compiles into its variant, and product
 //! shaders that take over its last stage.
 //!
-//! `types`, `view`, `motion`, `material`, `surface`, `lighting`, `decals`, `tonemap`, `finish`
+//! `types`, `srgb`, `view`, `motion`, `material`, `surface`, `lighting`, `decals`, `tonemap`, `finish`
 //! and `shade` are importable modules (`#import rusty::lighting::standard_radiance`);
 //! `world`, `sky`, `shadow`, `effects`, `ghost`, `compose`,
 //! `ambient_occlusion`, `finish_pass`, `post`, `sky_light`, `light_clusters`,
@@ -450,8 +450,13 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 19] = [
+const MODULES: [(&str, &str); 21] = [
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
+    ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
+    (
+        "shaders/depth_texels.wgsl",
+        include_str!("shaders/depth_texels.wgsl"),
+    ),
     (
         "shaders/hiz_common.wgsl",
         include_str!("shaders/hiz_common.wgsl"),

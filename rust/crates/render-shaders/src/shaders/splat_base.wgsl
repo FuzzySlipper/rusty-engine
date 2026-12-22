@@ -4,6 +4,8 @@
 // blocks average mesh and splats alike, light them once and snap them. It
 // writes the layer's own depth, which the Gaussians are tested against.
 
+#import rusty::srgb::linear_to_srgb
+
 struct Base {
     view_proj: mat4x4<f32>,
     view: mat4x4<f32>,
@@ -44,13 +46,6 @@ fn vs_base(
     out.uv = uv;
     out.color = color;
     return out;
-}
-
-fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped * 12.92;
-    let high = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(high, low, clamped <= vec3<f32>(0.0031308));
 }
 
 // Its colour in display space, as the Gaussians' layer holds theirs, wholly

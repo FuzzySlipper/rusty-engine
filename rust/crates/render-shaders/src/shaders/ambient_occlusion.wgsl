@@ -11,6 +11,7 @@
 // along each axis (`BLUR_AXIS`).
 
 #import rusty::types::PI
+#import rusty::depth_texels::{region_texel, region_position, reconstruct_normal}
 
 struct AoParams {
     // View space from NDC (depth 0..1), and back.
@@ -40,25 +41,16 @@ const BLUR_RADIUS: i32 = 2;
 // The axis one blur pass smooths along: 0 for x, 1 for y.
 override BLUR_AXIS: u32 = 0u;
 
-// The last texel of the region on each axis.
-fn region_max() -> vec2<i32> {
-    return vec2<i32>(params.region.xy + params.region.zw) - vec2<i32>(1);
-}
-
 fn clamp_texel(texel: vec2<i32>) -> vec2<i32> {
-    return clamp(texel, vec2<i32>(params.region.xy), region_max());
+    return region_texel(params.region, texel);
 }
 
 fn load_depth(texel: vec2<i32>) -> f32 {
     return textureLoad(depth_map, clamp_texel(texel), 0);
 }
 
-// View-space position of a texel centre of the region at `depth`.
 fn view_position(texel: vec2<f32>, depth: f32) -> vec3<f32> {
-    let uv = (texel + 0.5 - vec2<f32>(params.region.xy)) / vec2<f32>(params.region.zw);
-    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let view = params.inv_projection * vec4<f32>(ndc, depth, 1.0);
-    return view.xyz / view.w;
+    return region_position(params.region, params.inv_projection, texel, depth);
 }
 
 // View-space depth (negative z) at `depth`, without the x and y terms a
@@ -83,28 +75,6 @@ fn disc_radius(z: f32) -> f32 {
 // Per-texel rotation of the sample spiral (interleaved gradient noise).
 fn spiral_phase(texel: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(texel, vec2<f32>(0.06711056, 0.00583715)))) * 2.0 * PI;
-}
-
-// The view-space normal at `centre` from its depth neighbours, taking the
-// shallower difference on each axis so a depth edge does not tilt it.
-fn reconstruct_normal(
-    centre: vec3<f32>,
-    left: vec3<f32>,
-    right: vec3<f32>,
-    up: vec3<f32>,
-    down: vec3<f32>,
-) -> vec3<f32> {
-    let to_right = right - centre;
-    let to_left = centre - left;
-    let dx = select(to_left, to_right, abs(to_right.z) < abs(to_left.z));
-    let to_down = down - centre;
-    let to_up = centre - up;
-    let dy = select(to_up, to_down, abs(to_down.z) < abs(to_up.z));
-    var normal = normalize(cross(dy, dx));
-    if normal.z < 0.0 {
-        normal = -normal;
-    }
-    return normal;
 }
 
 // Occlusion of `centre` by the sample at `sample`: the cosine of the sample

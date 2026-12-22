@@ -11,7 +11,8 @@
 #import rusty::view::frame
 #import rusty::lighting::{standard_radiance, diffuse_wrap}
 #import rusty::types::REACTIVE_OVERLAY
-#import rusty::splat_layer::{layer, surface_layer, grid, srgb_to_linear, linear_to_srgb, normal_at, material_at, facing_normal, block_sums, snapped, layer_opacity}
+#import rusty::srgb::{srgb_to_linear, linear_to_srgb}
+#import rusty::splat_layer::{layer, surface_layer, grid, normal_at, material_at, facing_normal, block_sums, snapped, layer_opacity}
 
 struct CompositeVarying {
     @builtin(position) position: vec4<f32>,

@@ -13,7 +13,7 @@
 // the parts the last cull found visible (`cs_occluders`), so a part the
 // test drops is hidden behind geometry this frame draws.
 
-#import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index}
+#import rusty::hiz_common::{Hiz, hiz_level_size, hiz_index, hiz_box, hiz_hides}
 
 struct CullParams {
     // Inward-pointing frustum planes for wgpu clip space.
@@ -68,15 +68,6 @@ struct DrawArgs {
 
 const WORKGROUP: u32 = 64u;
 const NO_OCCLUDER: u32 = 0x80000000u;
-// The most texels across an occlusion test reads at its level (up to one
-// more than this each way), as the scatter selection's.
-const OCCLUSION_SPAN: f32 = 4.0;
-// How far behind the occluders, as a share of the distance, bounds must lie
-// (about 5 cm at 50 m). The occluder depth projects from world positions,
-// the world pass from camera-relative ones, so far from the origin a surface
-// flush with an occluder's face may round in front of or behind it; such a
-// surface stays drawn, as it is drawn without the test.
-const OCCLUSION_MARGIN: f32 = 1e-3;
 
 fn inside(bounds: Bounds) -> bool {
     if any(bounds.min.xyz > bounds.max.xyz) {
@@ -92,58 +83,21 @@ fn inside(bounds: Bounds) -> bool {
     return true;
 }
 
-// Bounds lying wholly behind the view's occluders: their nearest depth is
-// farther than the farthest occluder depth over the texels their
-// projection covers, widened by one level-0 texel, at the level where they
-// span at most `OCCLUSION_SPAN` texels, by `OCCLUSION_MARGIN` of the
-// distance. Bounds crossing the near plane, or wider than the pyramid's top
-// level, are visible.
+// Bounds lying wholly behind the view's occluders (`rusty::hiz_common`).
 fn occluded(bounds: Bounds) -> bool {
-    let levels = params.occlusion.z;
-    if levels == 0u {
+    let box = hiz_box(params.view_proj, params.occlusion, bounds.min.xyz, bounds.max.xyz);
+    if !box.tested {
         return false;
     }
-    var low = vec3<f32>(1e30);
-    var high = vec2<f32>(-1e30);
-    for (var corner = 0u; corner < 8u; corner++) {
-        let point = select(
-            bounds.min.xyz,
-            bounds.max.xyz,
-            vec3<bool>((corner & 1u) != 0u, (corner & 2u) != 0u, (corner & 4u) != 0u),
-        );
-        let clip = params.view_proj * vec4<f32>(point, 1.0);
-        if clip.w <= 1e-4 {
-            return false;
-        }
-        let ndc = clip.xyz / clip.w;
-        low = min(low, ndc);
-        high = max(high, ndc.xy);
-    }
-    if low.z <= 0.0 {
-        return false;
-    }
-    let size = vec2<f32>(params.occlusion.xy);
-    let top_left = vec2<f32>(low.x, -high.y) * 0.5 + 0.5;
-    let bottom_right = vec2<f32>(high.x, -low.y) * 0.5 + 0.5;
-    let a = clamp(top_left * size - 1.0, vec2<f32>(0.0), size - 1.0);
-    let b = clamp(bottom_right * size + 1.0, vec2<f32>(0.0), size - 1.0);
-    let level = u32(ceil(log2(max(max(b.x - a.x, b.y - a.y) / OCCLUSION_SPAN, 1.0))));
-    if level >= levels {
-        return false;
-    }
-    let texel_a = vec2<u32>(a) >> vec2<u32>(level);
-    let texel_b = vec2<u32>(b) >> vec2<u32>(level);
-    let start = occluders.starts[level];
-    let width = hiz_level_size(occluders.size, level).x;
+    let start = occluders.starts[box.level];
+    let width = hiz_level_size(occluders.size, box.level).x;
     var farthest = 0.0;
-    for (var y = texel_a.y; y <= texel_b.y; y++) {
-        for (var x = texel_a.x; x <= texel_b.x; x++) {
+    for (var y = box.first.y; y <= box.last.y; y++) {
+        for (var x = box.first.x; x <= box.last.x; x++) {
             farthest = max(farthest, occluders.depth[hiz_index(start, width, vec2<u32>(x, y))]);
         }
     }
-    // In wgpu's depth (0 near, 1 far, far beyond near), 1 - depth falls
-    // as one over the distance, so this margin is a share of it.
-    return low.z > farthest + OCCLUSION_MARGIN * (1.0 - farthest);
+    return hiz_hides(farthest, box.nearest);
 }
 
 // The parts the last cull found visible, inside the frustum, whose

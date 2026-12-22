@@ -9,7 +9,7 @@
 // Rows go after the parts' rows, which the CPU writes; a row past the
 // buffer is counted and dropped.
 
-#import rusty::types::{Part, ScatterCopy, copy_place}
+#import rusty::types::{Part, ScatterCopy, copy_place, kept_share}
 
 struct Params {
     // The eye the reach is measured from (xyz) and the reach (w).
@@ -70,23 +70,6 @@ const MAX_SCALE: f32 = 4.0;
 // The largest finite f32: a leant column past it is Inf or NaN.
 const F32_MAX: f32 = 3.40282347e38;
 
-fn kept_share(run: Run, distance: f32, points: u32) -> f32 {
-    var share = run.thin_share[0];
-    if distance <= run.thin_distance[0] {
-        return share;
-    }
-    for (var index = 1u; index < points; index++) {
-        let near = run.thin_distance[index - 1u];
-        let far = run.thin_distance[index];
-        if distance <= far {
-            let t = (distance - near) / max(far - near, 1e-6);
-            return mix(run.thin_share[index - 1u], run.thin_share[index], t);
-        }
-        share = run.thin_share[index];
-    }
-    return share;
-}
-
 // How much of a copy `away` from the eye its part's fade keeps
 // (`rusty::view::fade_toward_origin`).
 fn fade_keep(row: Part, away: f32) -> f32 {
@@ -129,7 +112,7 @@ fn cs_instances(
     var scale = 1.0;
     let points = u32(run.shape.w);
     if points > 0u {
-        let share = kept_share(run, distance, points);
+        let share = kept_share(run.thin_distance, run.thin_share, points, distance);
         if scattered.detail.x >= share {
             return;
         }

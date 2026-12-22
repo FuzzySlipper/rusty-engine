@@ -318,3 +318,21 @@ fn mask_coverage(alpha: f32, cutoff: f32) -> u32 {
     let covered = u32(round(sharpened * f32(samples)));
     return (1u << covered) - 1u;
 }
+
+// The world point at `depth` on the view's centre ray: the gap between two
+// such points is the view-space distance between two depths.
+fn depth_point(depth: f32) -> vec3<f32> {
+    let point = frame.inv_view_proj * vec4<f32>(0.0, 0.0, depth, 1.0);
+    return point.xyz / point.w;
+}
+
+// How far a fragment at `depth` that fades softly into the world is shown
+// where the world stands at `scene`: nothing where the world is in front of
+// it (the depth test the world pass would make), else by the gap, over
+// `softness` metres.
+fn world_fade(depth: f32, scene: f32, softness: f32) -> f32 {
+    if depth > scene {
+        return 0.0;
+    }
+    return saturate(distance(depth_point(scene), depth_point(depth)) / softness);
+}

@@ -175,6 +175,25 @@ fn copy_place(scattered: ScatterCopy) -> mat4x4<f32> {
     );
 }
 
+// The share of a patch's copies kept `distance` from the camera, by its
+// thinning's first `points` distances and the share kept at each.
+fn kept_share(distances: vec4<f32>, shares: vec4<f32>, points: u32, distance: f32) -> f32 {
+    var share = shares[0];
+    if distance <= distances[0] {
+        return share;
+    }
+    for (var index = 1u; index < points; index++) {
+        let near = distances[index - 1u];
+        let far = distances[index];
+        if distance <= far {
+            let t = (distance - near) / max(far - near, 1e-6);
+            return mix(shares[index - 1u], shares[index], t);
+        }
+        share = shares[index];
+    }
+    return share;
+}
+
 // Where a triplanar material projects a model-space position from: the
 // part's mesh texture space, or the model space itself.
 fn texture_space_position(row: Part, position: vec3<f32>) -> vec3<f32> {

@@ -10,7 +10,7 @@
 // closed overhead. With a block size (`Precipitation.grid`) a drop is hard
 // blocks on a screen grid instead (`block_drop`).
 
-#import rusty::view::{frame, projected}
+#import rusty::view::{frame, projected, world_fade}
 #import rusty::lighting::open_sky_filtered
 #ifdef MOTION
 #import rusty::motion::{previous_pixel, previous_time, motion_output, target_pixel_of}
@@ -271,20 +271,6 @@ fn drop_color(in: DropOut, fade: f32) -> vec4<f32> {
     return color;
 }
 
-// The world point at `depth` on the view's centre ray.
-fn depth_point(depth: f32) -> vec3<f32> {
-    let point = frame.inv_view_proj * vec4<f32>(0.0, 0.0, depth, 1.0);
-    return point.xyz / point.w;
-}
-
-// Hidden behind the world, faded as it nears it.
-fn world_fade(depth: f32, scene: f32) -> f32 {
-    if depth > scene {
-        return 0.0;
-    }
-    return saturate(distance(depth_point(scene), depth_point(depth)) / SOFTNESS_METRES);
-}
-
 // Under cover (an ambient light's sky layer closed overhead) no drop falls.
 fn sheltered(in: DropOut) -> bool {
     return open_sky_filtered(in.world_position, vec3<f32>(0.0, 1.0, 0.0), 0) < 0.5;
@@ -300,10 +286,10 @@ struct DropColor {
 
 @fragment
 fn fs_drop(in: DropOut) -> DropColor {
-    var fade = world_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0));
+    var fade = world_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), SOFTNESS_METRES);
     if blocks() && fade > 0.0 {
         // The world in front still cuts a block; only its fade is whole.
-        fade = world_fade(in.clip.z, textureLoad(scene_depth, fade_pixel(in, textureDimensions(scene_depth)), 0));
+        fade = world_fade(in.clip.z, textureLoad(scene_depth, fade_pixel(in, textureDimensions(scene_depth)), 0), SOFTNESS_METRES);
     }
     if fade <= 0.0 || in.fade <= 0.0 || off_line(in) || sheltered(in) {
         discard;
@@ -338,7 +324,7 @@ fn fs_drop_multisampled(in: DropOut) -> DropMultisampledOut {
     var fade = 0.0;
     var covered = 0.0;
     for (var sample = 0; sample < samples; sample++) {
-        let sample_fade = world_fade(in.clip.z, textureLoad(scene_depth_multisampled, vec2<i32>(in.clip.xy), sample));
+        let sample_fade = world_fade(in.clip.z, textureLoad(scene_depth_multisampled, vec2<i32>(in.clip.xy), sample), SOFTNESS_METRES);
         if sample_fade > 0.0 {
             mask |= 1u << u32(sample);
             fade += sample_fade;
@@ -350,7 +336,7 @@ fn fs_drop_multisampled(in: DropOut) -> DropMultisampledOut {
     }
     var shown = fade / covered;
     if blocks() {
-        shown = world_fade(in.clip.z, textureLoad(scene_depth_multisampled, fade_pixel(in, textureDimensions(scene_depth_multisampled)), 0));
+        shown = world_fade(in.clip.z, textureLoad(scene_depth_multisampled, fade_pixel(in, textureDimensions(scene_depth_multisampled)), 0), SOFTNESS_METRES);
     }
     let color = drop_color(in, shown);
     if color.a <= 0.001 {

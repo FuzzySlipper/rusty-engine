@@ -3,6 +3,7 @@
 // converting a linear capture into its encoded image, and showing the
 // motion target for inspection.
 
+#import rusty::srgb::srgb_to_linear
 #import rusty::tonemap::aces_filmic
 #import rusty::types::NO_MOTION_AT_LEAST
 
@@ -103,14 +104,9 @@ fn fs_motion(in: FullscreenOut) -> @location(0) vec4<f32> {
     return vec4<f32>(motion_shown(in.uv), 1.0);
 }
 
-// The sRGB transfer function's inverse, as an sRGB target decodes.
-fn srgb_decoded(value: vec3<f32>) -> vec3<f32> {
-    return select(pow((value + 0.055) / 1.055, vec3<f32>(2.4)), value / 12.92, value <= vec3<f32>(0.04045));
-}
-
 @fragment
 fn fs_motion_srgb(in: FullscreenOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(srgb_decoded(motion_shown(in.uv)), 1.0);
+    return vec4<f32>(srgb_to_linear(motion_shown(in.uv)), 1.0);
 }
 
 // The guide targets as inspection shows them (render-wgpu `motion.rs`): an
@@ -136,7 +132,7 @@ fn fs_guide_color(in: FullscreenOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_guide_color_srgb(in: FullscreenOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(srgb_decoded(guide_color(in.uv)), 1.0);
+    return vec4<f32>(srgb_to_linear(guide_color(in.uv)), 1.0);
 }
 
 @fragment
@@ -146,7 +142,7 @@ fn fs_guide_normal(in: FullscreenOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_guide_normal_srgb(in: FullscreenOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(srgb_decoded(guide_normal(in.uv)), 1.0);
+    return vec4<f32>(srgb_to_linear(guide_normal(in.uv)), 1.0);
 }
 
 @fragment
@@ -156,5 +152,5 @@ fn fs_guide_roughness(in: FullscreenOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_guide_roughness_srgb(in: FullscreenOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(srgb_decoded(guide_roughness(in.uv)), 1.0);
+    return vec4<f32>(srgb_to_linear(guide_roughness(in.uv)), 1.0);
 }
