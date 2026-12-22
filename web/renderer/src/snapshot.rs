@@ -73,8 +73,7 @@ impl Snapshot {
                 .and_then(|range| bytes.get(range.clone()))
                 .ok_or_else(|| format!("the snapshot has no {name}"))
         };
-        let metadata = serde_json::from_slice(json("scene.json")?)
-            .map_err(|error| format!("scene.json: {error}"))?;
+        let metadata = SceneSnapshotMetadata::read(json("scene.json")?)?;
         let changes = serde_json::from_slice(json("changes.json")?)
             .map_err(|error| format!("changes.json: {error}"))?;
         Ok(Self {

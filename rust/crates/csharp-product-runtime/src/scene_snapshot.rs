@@ -189,8 +189,7 @@ impl SceneSnapshot {
                 .get(name)
                 .map_err(|error| format!("{}: {error}", path.display()))
         };
-        let metadata: SceneSnapshotMetadata = serde_json::from_slice(&json(METADATA)?)
-            .map_err(|error| format!("{METADATA}: {error}"))?;
+        let metadata = SceneSnapshotMetadata::read(&json(METADATA)?)?;
         // The renderer takes its options and the player's choices as the
         // running app drew them: a reading never refuses what it accepted.
         let changes = serde_json::from_slice(&json(CHANGES)?)
@@ -399,5 +398,31 @@ mod tests {
         let read = SceneSnapshot::open(&path).expect("read as written");
         assert_eq!(read.metadata.player_settings.render_scale, Some(0.25));
         assert_eq!(read.metadata.options.ambient_occlusion.radius, 0.0);
+    }
+
+    #[test]
+    fn a_snapshot_without_a_field_this_engine_writes_names_its_writer() {
+        let metadata = SceneSnapshotMetadata {
+            product: None,
+            host: SceneSnapshotHost {
+                version: "0.1.0".into(),
+                abi_fingerprint: "older-abi".into(),
+            },
+            adapter: None,
+            written_at_unix_ms: 1,
+            state: SceneSnapshotState {
+                elapsed_seconds: 0.0,
+                world_revision: 0,
+                step: 0,
+                held: false,
+            },
+            options: render_wgpu::RendererOptions::default().into(),
+            player_settings: Default::default(),
+        };
+        let mut json = serde_json::to_value(&metadata).unwrap();
+        json["options"].as_object_mut().unwrap().remove("vsync");
+        let refusal = SceneSnapshotMetadata::read(&serde_json::to_vec(&json).unwrap()).unwrap_err();
+        assert!(refusal.contains("missing field `vsync`"), "{refusal}");
+        assert!(refusal.contains("ABI older-abi"), "{refusal}");
     }
 }

@@ -21,12 +21,28 @@ pub struct SceneSnapshotMetadata {
     pub state: SceneSnapshotState,
     pub options: SceneSnapshotOptions,
     /// The player's video-option choices, over the options and any product
-    /// request; snapshots written before video options had none.
-    #[serde(
-        default,
-        skip_serializing_if = "render_model::RendererSettingsOverrides::is_empty"
-    )]
+    /// request.
     pub player_settings: render_model::RendererSettingsOverrides,
+}
+
+impl SceneSnapshotMetadata {
+    /// Reads `scene.json`. A snapshot opens with the Engine that wrote it: one
+    /// without a field this Engine writes refuses, naming its writer.
+    pub fn read(json: &[u8]) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Writer {
+            host: SceneSnapshotHost,
+        }
+        serde_json::from_slice(json).map_err(|error| {
+            match serde_json::from_slice::<Writer>(json) {
+                Ok(Writer { host }) => format!(
+                    "scene.json: {error}; the snapshot was written by Engine {} with ABI {}: open it with that Engine, or capture it again",
+                    host.version, host.abi_fingerprint
+                ),
+                Err(_) => format!("scene.json: {error}"),
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,89 +99,26 @@ pub struct SceneSnapshotOptions {
     pub default_world_lights: bool,
     pub default_viewmodel_lights: bool,
     pub shadows: bool,
-    /// Snapshots written before backdrop shadows draw the backdrop without
-    /// them.
-    #[serde(default)]
     pub backdrop_shadows: bool,
-    #[serde(default)]
     pub shadow_budget: Option<u32>,
-    /// Snapshots written before ambient occlusion existed draw without it.
-    #[serde(default)]
     pub ambient_occlusion: SceneSnapshotAmbientOcclusion,
-    /// Snapshots written before clustered lighting existed loop over lights.
-    #[serde(default)]
     pub clustered_lighting: bool,
-    /// Snapshots written before GPU culling existed cull on the CPU.
-    #[serde(default)]
     pub gpu_culling: bool,
-    /// Snapshots written before occlusion culling existed draw every
-    /// selected copy.
-    #[serde(default)]
     pub occlusion_culling: bool,
-    /// Snapshots written before the sample count was a setting drew with 4.
-    #[serde(default = "default_samples")]
     pub samples: u32,
-    /// The temporal upscale stage; snapshots written before it draw
-    /// without it.
-    #[serde(default)]
+    /// The temporal upscale stage.
     pub temporal: bool,
-    /// With `temporal`, DLSS draws the stage; snapshots written before it
-    /// draw TAAU.
-    #[serde(default)]
+    /// With `temporal`, DLSS draws the stage; otherwise TAAU does.
     pub dlss: bool,
-    /// Snapshots written before vsync was a setting waited for the display.
-    #[serde(default = "default_vsync")]
     pub vsync: bool,
-    /// Snapshots written before the render scale was a setting drew at 1.
-    #[serde(default = "default_render_scale")]
     pub render_scale: f32,
-    /// Snapshots written before volumetric fog draw without it.
-    #[serde(default)]
     pub volumetric_fog: render_model::VolumetricFogQuality,
-    /// Snapshots written before volumetric clouds draw the flat layer.
-    #[serde(default)]
     pub volumetric_clouds: render_model::VolumetricCloudsQuality,
-    /// Snapshots written before screen reflections draw without them.
-    #[serde(default = "reflections_off")]
     pub screen_reflections: render_model::ScreenReflectionsQuality,
-    /// Snapshots written before ray-traced shadows draw the cascades.
-    #[serde(default)]
     pub ray_traced_shadows: bool,
-    /// Snapshots written before global illumination draw the probes.
-    #[serde(default)]
     pub global_illumination: render_model::GlobalIllumination,
-    /// Snapshots written before specular antialiasing draw without it.
-    #[serde(default)]
     pub specular_antialiasing: bool,
-    /// Snapshots written before it read their cards at the setting's default.
-    #[serde(default = "default_splat_card_level_bias")]
     pub splat_card_level_bias: f32,
-}
-
-fn reflections_off() -> render_model::ScreenReflectionsQuality {
-    render_model::ScreenReflectionsQuality::Off
-}
-
-fn default_splat_card_level_bias() -> f32 {
-    render_model::RendererSettingsDescriptor::DEFAULT.splat_card_level_bias
-}
-
-fn default_render_scale() -> f32 {
-    render_model::RendererSettingsDescriptor::DEFAULT.render_scale
-}
-
-fn default_samples() -> u32 {
-    render_model::RendererSettingsDescriptor::DEFAULT
-        .antialiasing
-        .samples()
-}
-
-fn default_vsync() -> bool {
-    render_model::RendererSettingsDescriptor::DEFAULT.vsync
-}
-
-fn default_radius() -> f32 {
-    render_model::AmbientOcclusionSettings::DEFAULT.radius
 }
 
 /// `RendererOptions::ambient_occlusion` as a snapshot keeps it.
@@ -174,8 +127,6 @@ fn default_radius() -> f32 {
 pub struct SceneSnapshotAmbientOcclusion {
     pub path: SceneSnapshotAmbientOcclusionPath,
     pub strength: f32,
-    /// Snapshots written before the radius was a setting drew with 0.75 m.
-    #[serde(default = "default_radius")]
     pub radius: f32,
 }
 
@@ -187,12 +138,6 @@ pub enum SceneSnapshotAmbientOcclusionPath {
     Raster,
     DistanceField,
     RayTraced,
-}
-
-impl Default for SceneSnapshotAmbientOcclusion {
-    fn default() -> Self {
-        render_wgpu::AmbientOcclusion::default().into()
-    }
 }
 
 impl From<SceneSnapshotAmbientOcclusion> for render_wgpu::AmbientOcclusion {
