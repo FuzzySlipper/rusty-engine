@@ -10,7 +10,6 @@ import {
   type ProductHostInputResult,
   type ProductHostLifecycleRequest,
   type ProductHostOperationResult,
-  type ProductHostRealtimeRequest,
   type ProductHostRuntimeOutput,
   type RuntimeInputWireEvent,
 } from './generated/contracts.js';
@@ -45,7 +44,6 @@ const ROUTES = Object.freeze({
     replace: 'control/replace',
   }),
   input: 'input',
-  advanceRealtime: 'advance-realtime',
   browserDiagnostics: 'browser-diagnostics',
   outputs: 'outputs',
   freshOutputs: 'outputs/fresh',
@@ -582,9 +580,6 @@ export function createProductBrowserLocalHttpAdapter(
       true,
     );
 
-  const advanceRealtime = (observedTimeNs: string): Promise<ProductHostOperationResult> =>
-    post<ProductHostRealtimeRequest, ProductHostOperationResult>(ROUTES.advanceRealtime, { observedTimeNs });
-
   const publishOutputBatch = (
     outputs: readonly ProductHostRuntimeOutput[],
     metadata: ProductBrowserRuntimeOutputBatchMetadata = {
@@ -1000,7 +995,6 @@ export function createProductBrowserLocalHttpAdapter(
     replaceControl,
     input,
     reportBrowserDiagnostics,
-    advanceRealtime,
     subscribeTerminalFailures,
     subscribeOutputs,
     subscribeOutputBatches,

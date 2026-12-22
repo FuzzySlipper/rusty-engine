@@ -2723,15 +2723,15 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
         }
     }
 
-    fn realtime_schedule_interval(&self) -> Option<std::time::Duration> {
+    fn realtime_schedule_interval(&self) -> std::time::Duration {
         let config = self.lifecycle.configuration();
         // The host cadence is derived from the admitted lifecycle setting. The
         // standard 60 Hz value belongs only to standard_realtime_config(); it
         // is not a second scheduler policy here. Round up so an observation
         // deadline never precedes the exact fixed-step boundary.
-        Some(std::time::Duration::from_nanos(
+        std::time::Duration::from_nanos(
             1_000_000_000_u64.div_ceil(u64::from(config.fixed_step_hz())),
-        ))
+        )
     }
 
     fn connect(
@@ -3115,10 +3115,7 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
 
     fn presentation_interval(&self) -> Option<std::time::Duration> {
         let presented = self.presentation_cadence.interval();
-        let shows_more = self
-            .realtime_schedule_interval()
-            .is_some_and(|step| presented < step);
-        (shows_more
+        (presented < self.realtime_schedule_interval()
             && self.lifecycle.state() == RuntimeState::Running
             && self.playtest_time == playtest::TimeMode::Realtime
             && self.services.tweens_playing())
@@ -8618,7 +8615,7 @@ mod tests {
         );
         assert_eq!(
             realtime.realtime_schedule_interval(),
-            Some(std::time::Duration::from_nanos(33_333_334))
+            std::time::Duration::from_nanos(33_333_334)
         );
 
         realtime

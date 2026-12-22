@@ -3,7 +3,6 @@ import test from 'node:test';
 import type { ProductHostRuntimeOutput, RuntimeInputWireEvent } from './generated/contracts.js';
 import {
   bufferProductBrowserPreMountOutput,
-  isDroppedClockRegression,
   mountProductBrowserHostWithApplication,
   syncProductBrowserHealthDatasets,
   type ProductBrowserRuntimeAdapter,
@@ -29,7 +28,6 @@ const adapter: ProductBrowserRuntimeAdapter = {
     acceptedCount: batch.length,
     droppedCount: 0,
   }),
-  advanceRealtime: async () => ({ accepted: true, ...ACCEPTED_FAULT, operation: 'advance-realtime' as const }),
   subscribeOutputs: () => () => undefined,
   dispose: () => undefined,
 };
@@ -65,7 +63,7 @@ async function withFakeRoot<T>(run: (root: HTMLElement) => Promise<T>): Promise<
 
 type PageCadence = (timeMs: number) => void;
 
-/** Runs one page cadence: under the rust-host owner it drains and sends page input. */
+/** Runs one page cadence: it drains and sends page input. */
 async function runCadence(cadence: PageCadence | undefined, timeMs: number): Promise<void> {
   assert.ok(cadence !== undefined, 'the host registered its page cadence');
   cadence(timeMs);
@@ -129,27 +127,13 @@ test('browser health datasets skip stable attributes', () => {
     },
   }) as DOMStringMap;
   const roots = [{ dataset }];
-  const health = { state: 'ready' as const, progress: '1', failure: null };
+  const health = { state: 'ready' as const, failure: null };
   syncProductBrowserHealthDatasets(roots, health);
-  assert.equal(writes, 2);
+  assert.equal(writes, 1);
   syncProductBrowserHealthDatasets(roots, health);
+  assert.equal(writes, 1);
+  syncProductBrowserHealthDatasets(roots, { ...health, state: 'degraded' });
   assert.equal(writes, 2);
-  syncProductBrowserHealthDatasets(roots, { ...health, progress: '2' });
-  assert.equal(writes, 3);
-});
-
-test('only the typed lifecycle clock regression is a dropped cadence observation', () => {
-  const dropped = {
-    accepted: false,
-    code: 'CSHARP_LIFECYCLE_CLOCK_REGRESSION',
-    disposition: 'rejected-recoverable' as const,
-    operation: 'advance-realtime' as const,
-    diagnostic: 'observed clock regressed',
-  };
-  assert.equal(isDroppedClockRegression(dropped), true);
-  assert.equal(isDroppedClockRegression({ ...dropped, code: 'CSHARP_LIFECYCLE_WRONG_STATE' }), false);
-  assert.equal(isDroppedClockRegression({ ...dropped, disposition: 'terminal' }), false);
-  assert.equal(isDroppedClockRegression({ ...dropped, operation: 'input' }), false);
 });
 
 test('a rebinding output rebinds input and the host stays ready', async () => {
@@ -166,7 +150,6 @@ test('a rebinding output rebinds input and the host stays ready', async () => {
           return () => { emit = null; };
         },
       },
-      realtimeAdvanceOwner: 'rust-host',
       mountUi: async () => undefined,
       autoStart: false,
     }, async () => fakeApplication({ bindRuntime: (binding: unknown) => { boundRuntimes.push(binding); } }) as never);
@@ -219,7 +202,6 @@ test('mounted UI pauses and resumes the runtime it is bound to and follows its r
           return () => { emit = null; };
         },
       },
-      realtimeAdvanceOwner: 'rust-host',
       mountUi: async () => undefined,
       autoStart: false,
     }, async (options) => {
@@ -307,7 +289,6 @@ test('a lifecycle response that settles after a newer published change does not 
           return () => { emit = null; };
         },
       },
-      realtimeAdvanceOwner: 'rust-host',
       mountUi: async () => undefined,
       autoStart: false,
     }, async (options) => {
@@ -352,7 +333,6 @@ test('while a harness holds input the page sends none and shows the claim', asyn
           return () => { emit = null; };
         },
       },
-      realtimeAdvanceOwner: 'rust-host',
       mountUi: async () => undefined,
       autoStart: false,
     }, async (options) => {
@@ -422,7 +402,6 @@ test('while the desktop window holds input the page sends only its controller an
           return () => { emit = null; };
         },
       },
-      realtimeAdvanceOwner: 'rust-host',
       mountUi: async () => undefined,
       autoStart: false,
     }, async (options) => {
@@ -491,7 +470,7 @@ test('a claimed binding that completes input recovery keeps the page from sendin
     });
     let cadence: PageCadence | undefined;
     const host = await mountProductBrowserHostWithApplication({
-      root, realtimeAdvanceOwner: 'rust-host', autoStart: false, mountUi: async () => undefined,
+      root, autoStart: false, mountUi: async () => undefined,
       transport: {
         ...adapter,
         input: async (batch) => { calls++; if (calls === 1) throw unknown(); return adapter.input(batch); },
@@ -614,7 +593,6 @@ test('host recovers an unknown input batch from a fresh binding after a lost con
           return () => { emitOutputs = null; };
         },
       },
-      realtimeAdvanceOwner: 'rust-host',
       mountUi: async () => undefined,
       autoStart: false,
     }, async (options) => {
@@ -698,8 +676,7 @@ for (const terminalFirst of [false, true]) {
           },
           dispose: () => { disposed += 1; },
         },
-        realtimeAdvanceOwner: 'rust-host',
-        mountUi: async () => undefined,
+          mountUi: async () => undefined,
         autoStart: false,
       }, async (options) => {
         cadence = options.onCadence;

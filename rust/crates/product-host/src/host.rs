@@ -19,9 +19,10 @@ use crate::{
     ProductHostBrowserDiagnosticsResult, ProductHostBrowserHostState, ProductHostBundle,
     ProductHostControlOperation, ProductHostError, ProductHostInputBatch, ProductHostInputResult,
     ProductHostLifecycleOperation, ProductHostLog, ProductHostLogDisposition, ProductHostLogEvent,
-    ProductHostLogSeverity, ProductHostOperationKind, ProductHostOperationResult,
-    ProductHostQueuedInput, ProductHostRuntime, ProductHostRuntimeError, ProductHostRuntimeOutput,
-    ProductHostRuntimeReceipt, ProductHostTelemetrySnapshot, ProductHostUpdateAttribution,
+    ProductHostLogSeverity, ProductHostObservation, ProductHostOperationKind,
+    ProductHostOperationResult, ProductHostQueuedInput, ProductHostRuntime,
+    ProductHostRuntimeError, ProductHostRuntimeOutput, ProductHostRuntimeReceipt,
+    ProductHostTelemetrySnapshot, ProductHostUpdateAttribution,
     ProductHostUpdateAttributionSnapshot, MAX_CONNECTIONS, MAX_REQUEST_BODY_BYTES,
     MAX_REQUEST_HEADER_BYTES, MAX_SSE_SUBSCRIBERS, MAX_SUBSCRIBER_QUEUE_EVENTS,
 };
@@ -206,14 +207,6 @@ impl ProductHost {
         let address = listener
             .local_addr()
             .map_err(|error| ProductHostError::io("PRODUCT_HOST_ADDRESS", error))?;
-        // Capture only the runtime's scheduler participation, not its
-        // mutable lifecycle state. Input admission must never reacquire the
-        // runtime owner behind a slow product update; Created/Paused realtime
-        // products still retain their bounded mailbox for the next boundary.
-        let realtime_scheduler_enabled = !matches!(
-            runtime.realtime_schedule_state(),
-            crate::ProductHostRuntimeScheduleState::Unsupported
-        );
         let shutdown = Arc::new(AtomicBool::new(false));
         let scheduler_wake = Arc::new(SchedulerWake::default());
         let output_wake = Arc::new(OutputWake::default());
@@ -224,7 +217,6 @@ impl ProductHost {
             runtime: Arc::new(ProductHostOperationOwner::new(runtime)),
             input_mailbox: Arc::new(HostInputMailbox::default()),
             telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
-            realtime_scheduler_enabled,
             outputs: Arc::clone(&outputs),
             output_wake: Arc::clone(&output_wake),
             shutdown: Arc::clone(&shutdown),
@@ -298,7 +290,6 @@ impl ProductHost {
             mailbox: Arc::clone(&state.input_mailbox),
             wake: Arc::clone(&scheduler_wake),
             diagnostics: config.diagnostics.clone(),
-            enabled: realtime_scheduler_enabled,
         };
         Ok(RunningProductHost {
             window_input,
@@ -339,9 +330,6 @@ pub struct ProductHostWindowInput {
     mailbox: Arc<HostInputMailbox>,
     wake: Arc<SchedulerWake>,
     diagnostics: ProductHostLog,
-    /// Only a realtime runtime drains the mailbox; a caller-driven one keeps
-    /// the page's input path.
-    enabled: bool,
 }
 
 impl ProductHostWindowInput {
@@ -359,9 +347,6 @@ impl ProductHostWindowInput {
     }
 
     fn enqueue(&self, entry: ProductHostQueuedInput) {
-        if !self.enabled {
-            return;
-        }
         // A full mailbox drops everything it held and the scheduler fences
         // input, which hands it back to the page as well.
         let _ = self
@@ -486,7 +471,6 @@ struct HostState<R> {
     runtime: Arc<ProductHostOperationOwner<R>>,
     input_mailbox: Arc<HostInputMailbox>,
     telemetry: Arc<Mutex<HostTelemetry>>,
-    realtime_scheduler_enabled: bool,
     outputs: Arc<Mutex<OutputBus>>,
     output_wake: Arc<OutputWake>,
     shutdown: Arc<AtomicBool>,
@@ -519,8 +503,8 @@ impl<R> HostState<R> {
     }
 }
 
-/// Routes a person or an agent drives. A page's own cadence (realtime
-/// advance, presentation, diagnostics, frames) is not activity.
+/// Routes a person or an agent drives. A page's own cadence (presentation,
+/// diagnostics, frames) is not activity.
 fn is_activity_route(path: &str) -> bool {
     path.strip_prefix(crate::PRODUCT_HOST_RUNTIME_BASE_PATH)
         .is_some_and(|route| {
@@ -904,13 +888,6 @@ impl HostInputMailbox {
             state.overflowed = false;
         }
     }
-
-    fn len(&self) -> usize {
-        self.state
-            .lock()
-            .map(|state| state.batches.len())
-            .unwrap_or_default()
-    }
 }
 
 /// This thread runs the product's updates. During a game start or travel the
@@ -948,166 +925,110 @@ fn scheduler_loop<R: ProductHostRuntime>(state: Arc<HostState<R>>, wake: Arc<Sch
         if state.shutdown.load(Ordering::Acquire) {
             break;
         }
-        let schedule_state = match state.runtime.realtime_schedule_state() {
-            Ok(value) => value,
-            Err(error) => {
-                publish_host_diagnostic(
-                    &state.diagnostics,
-                    ProductHostLogSeverity::Error,
-                    ProductHostLogDisposition::Terminal,
-                    error.code(),
-                    error.diagnostic(),
-                    [],
-                );
-                break;
-            }
-        };
-        match schedule_state {
-            crate::ProductHostRuntimeScheduleState::Unsupported => {
-                wake.wait_timeout(SCHEDULER_IDLE_WAIT);
-                continue;
-            }
-            crate::ProductHostRuntimeScheduleState::Shutdown => break,
-            // A paused runtime admits no step, but the claims its UI makes
-            // reach the product now rather than waiting in the mailbox.
-            crate::ProductHostRuntimeScheduleState::Paused if state.input_mailbox.len() > 0 => {
-                deliver_paused_input(&state);
-                continue;
-            }
-            crate::ProductHostRuntimeScheduleState::Created
-            | crate::ProductHostRuntimeScheduleState::Held
-            | crate::ProductHostRuntimeScheduleState::Paused
-            | crate::ProductHostRuntimeScheduleState::Faulted => {
-                // Resume from a lifecycle transition at the next admitted
-                // observation; this reset is only a phase marker, never a
-                // substitute for the runtime's fixed-step interval.
-                next_tick = Instant::now();
-                wake.wait_timeout(SCHEDULER_IDLE_WAIT);
-                continue;
-            }
-            crate::ProductHostRuntimeScheduleState::Running => {}
-        }
-
-        let Some(interval) = (match state.runtime.realtime_schedule_interval() {
-            Ok(interval) => interval,
-            Err(error) => {
-                publish_host_diagnostic(
-                    &state.diagnostics,
-                    ProductHostLogSeverity::Error,
-                    ProductHostLogDisposition::Terminal,
-                    error.code(),
-                    error.diagnostic(),
-                    [],
-                );
-                break;
-            }
-        }) else {
-            publish_host_diagnostic(
-                &state.diagnostics,
-                ProductHostLogSeverity::Error,
-                ProductHostLogDisposition::Terminal,
-                "PRODUCT_HOST_SCHEDULER_CONFIGURATION",
-                "realtime runtime did not provide an admitted observation interval",
-                [],
-            );
-            break;
-        };
-        let fixed_interval = interval.max(Duration::from_nanos(1));
-
-        let now = Instant::now();
-        if now < next_tick {
-            // Between observations the runtime may have Engine motion to show
-            // faster than its fixed steps (tweens on a faster display). None
-            // is shown so close to the next observation that it would repeat.
-            let present = state.runtime.presentation_interval().ok().flatten();
-            let wait_until = match present {
-                Some(present) if now >= shown_at + present => {
-                    if now + present / 2 < next_tick {
-                        present_between_observations(&state, clock);
-                    }
-                    shown_at = now;
-                    continue;
-                }
-                Some(present) => (shown_at + present).min(next_tick),
-                None => next_tick,
-            };
-            wake.wait_timeout(wait_until.saturating_duration_since(now));
-            continue;
-        }
-        let observed = clock.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-        let input_errors = crate::advance_realtime_with_input_and_publish(
+        let observation = crate::observe_and_publish(
             &state.runtime,
+            || (Instant::now() >= next_tick).then(|| observed_time(clock)),
             || state.input_mailbox.drain(),
-            CanonicalU64::new(observed),
             |receipt| publish_scheduled_input_receipt(&state, receipt),
             |receipt| publish_scheduled_receipt(&state, receipt),
-            || {
-                begin_telemetry(&state, ProductHostOperationKind::AdvanceRealtime);
-            },
-            || {
-                let finished_ns = state.diagnostics.now_monotonic_nanoseconds();
-                let oldest_ns = state.input_mailbox.take_last_drained_oldest_ns();
-                if let Ok(mut telemetry) = state.telemetry.lock() {
-                    if let Some(finished_ns) = finished_ns {
-                        telemetry.finish(finished_ns);
-                        if let Some(oldest_ns) = oldest_ns {
-                            telemetry.record_input_admission(
-                                finished_ns
-                                    .saturating_sub(oldest_ns)
-                                    .saturating_div(1_000_000),
-                            );
-                        }
-                    }
-                }
-            },
+            |operation| begin_telemetry(&state, operation),
+            || finish_observation_telemetry(&state),
         );
-        match input_errors {
-            Ok((errors, attribution)) => {
-                record_update_attribution(&state, attribution);
-                for error in errors {
-                    publish_host_diagnostic(
-                        &state.diagnostics,
-                        ProductHostLogSeverity::Warning,
-                        disposition_for_runtime_error(&error),
-                        error.code(),
-                        error.diagnostic(),
-                        [],
-                    );
+        match observation {
+            Ok(ProductHostObservation::Advanced {
+                input_errors,
+                update,
+            }) => {
+                warn_of_runtime_errors(&state, input_errors);
+                match update {
+                    Ok(attribution) => record_update_attribution(&state, attribution),
+                    Err(error) => warn_of_runtime_errors(&state, [error]),
+                }
+                let after = Instant::now();
+                shown_at = after;
+                // A poisoned runtime ends the loop at the next observation.
+                if let Ok(interval) = state.runtime.realtime_schedule_interval() {
+                    let interval = interval.max(Duration::from_nanos(1));
+                    next_tick = next_tick
+                        .checked_add(interval)
+                        .filter(|deadline| *deadline > after)
+                        .unwrap_or_else(|| after + interval);
                 }
             }
+            Ok(ProductHostObservation::NotDue) => {
+                // Between observations the runtime may have Engine motion to
+                // show faster than its fixed steps (tweens on a faster
+                // display). None is shown so close to the next observation
+                // that it would repeat.
+                let now = Instant::now();
+                let present = state.runtime.presentation_interval().ok().flatten();
+                let wait_until = match present {
+                    Some(present) if now >= shown_at + present => {
+                        if now + present / 2 < next_tick {
+                            present_between_observations(&state, clock);
+                        }
+                        shown_at = now;
+                        continue;
+                    }
+                    Some(present) => (shown_at + present).min(next_tick),
+                    None => next_tick,
+                };
+                wake.wait_timeout(wait_until.saturating_duration_since(now));
+            }
+            Ok(ProductHostObservation::Delivered { input_errors }) => {
+                warn_of_runtime_errors(&state, input_errors);
+            }
+            Ok(ProductHostObservation::Waiting | ProductHostObservation::Faulted) => {
+                // The first observation after a lifecycle call is due at
+                // once; this reset is only a phase marker, never a substitute
+                // for the runtime's fixed-step interval.
+                next_tick = Instant::now();
+                wake.wait_timeout(SCHEDULER_IDLE_WAIT);
+            }
+            Ok(ProductHostObservation::Shutdown) => break,
             Err(error) => {
                 publish_host_diagnostic(
                     &state.diagnostics,
-                    ProductHostLogSeverity::Warning,
-                    disposition_for_runtime_error(&error),
+                    ProductHostLogSeverity::Error,
+                    ProductHostLogDisposition::Terminal,
                     error.code(),
                     error.diagnostic(),
                     [],
                 );
+                break;
             }
         }
-        let after = Instant::now();
-        shown_at = after;
-        next_tick = next_tick
-            .checked_add(fixed_interval)
-            .filter(|deadline| *deadline > after)
-            .unwrap_or_else(|| after + fixed_interval);
     }
 }
 
+/// The scheduler's clock, as the runtime observes it.
+fn observed_time(clock: Instant) -> CanonicalU64 {
+    CanonicalU64::new(clock.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64)
+}
+
 fn present_between_observations<R: ProductHostRuntime>(state: &HostState<R>, clock: Instant) {
-    let observed = clock.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-    match state.runtime.present_realtime(CanonicalU64::new(observed)) {
+    match state.runtime.present_realtime(observed_time(clock)) {
         Ok(Some(receipt)) => publish_scheduled_receipt(state, receipt),
         Ok(None) => {}
-        Err(error) => publish_host_diagnostic(
+        Err(error) => warn_of_runtime_errors(state, [error]),
+    }
+}
+
+/// Puts what a runtime call refused or failed with in the host's log; the
+/// scheduler goes on.
+fn warn_of_runtime_errors<R: ProductHostRuntime>(
+    state: &HostState<R>,
+    errors: impl IntoIterator<Item = ProductHostRuntimeError>,
+) {
+    for error in errors {
+        publish_host_diagnostic(
             &state.diagnostics,
             ProductHostLogSeverity::Warning,
             disposition_for_runtime_error(&error),
             error.code(),
             error.diagnostic(),
             [],
-        ),
+        );
     }
 }
 
@@ -1125,25 +1046,22 @@ fn disposition_for_runtime_error(error: &ProductHostRuntimeError) -> ProductHost
     }
 }
 
-fn deliver_paused_input<R: ProductHostRuntime>(state: &HostState<R>) {
-    let errors = crate::deliver_input_and_publish(
-        &state.runtime,
-        || state.input_mailbox.drain(),
-        |receipt| publish_scheduled_input_receipt(state, receipt),
-        |receipt| publish_scheduled_receipt(state, receipt),
-        || begin_telemetry(state, ProductHostOperationKind::Input),
-        || finish_telemetry(state, ProductHostOperationKind::Input),
-    );
-    let errors = errors.unwrap_or_else(|error| vec![error]);
-    for error in errors {
-        publish_host_diagnostic(
-            &state.diagnostics,
-            ProductHostLogSeverity::Warning,
-            disposition_for_runtime_error(&error),
-            error.code(),
-            error.diagnostic(),
-            [],
-        );
+/// Ends an observation's telemetry: how long its calls took, and how long
+/// the oldest input it took had waited since the page's request queued it.
+fn finish_observation_telemetry<R: ProductHostRuntime>(state: &HostState<R>) {
+    let oldest_ns = state.input_mailbox.take_last_drained_oldest_ns();
+    let Some(finished_ns) = state.diagnostics.now_monotonic_nanoseconds() else {
+        return;
+    };
+    if let Ok(mut telemetry) = state.telemetry.lock() {
+        telemetry.finish(finished_ns);
+        if let Some(oldest_ns) = oldest_ns {
+            telemetry.record_input_admission(
+                finished_ns
+                    .saturating_sub(oldest_ns)
+                    .saturating_div(1_000_000),
+            );
+        }
     }
 }
 
@@ -1151,12 +1069,12 @@ fn publish_scheduled_input_receipt<R: ProductHostRuntime>(
     state: &HostState<R>,
     receipt: crate::ProductHostRuntimeReceipt<ProductHostInputResult>,
 ) {
-    let (result, mut outputs) = receipt.into_wire_parts();
     // Input is admitted by the Rust-host scheduler rather than by the HTTP
     // request thread. Carry the complete typed result through the same
     // ordered SSE output family so accepted/consumed cursors and recoverable
     // stale drops remain observable without delaying POST acknowledgement.
-    outputs.insert(0, ProductHostRuntimeOutput::runtime_input_result(result));
+    let (result, published) = receipt.into_parts();
+    let outputs = crate::input_page_outputs(result, published);
     if let Err(error) = push_host_outputs(state, outputs) {
         publish_host_diagnostic(
             &state.diagnostics,
@@ -1169,25 +1087,17 @@ fn publish_scheduled_input_receipt<R: ProductHostRuntime>(
     }
 }
 
-/// Returns a readout output when `readout` changes what a browser shows
-/// relative to the last published one, and records it as published.
-fn changed_readout<R: ProductHostRuntime>(
+/// What every attached page is shown of an operation or a debug command.
+fn page_outputs<R: ProductHostRuntime>(
     state: &HostState<R>,
     readout: Option<&crate::ProductHostRuntimeReadout>,
-) -> Option<ProductHostRuntimeOutput> {
-    let readout = readout?;
-    let mut published = state
+    published: Vec<crate::RuntimePublication>,
+) -> Vec<ProductHostRuntimeOutput> {
+    let mut shown = state
         .published_readout
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if published
-        .as_ref()
-        .is_some_and(|previous| !readout.changes_browser_view(previous))
-    {
-        return None;
-    }
-    *published = Some(readout.clone());
-    Some(ProductHostRuntimeOutput::runtime_readout(readout.clone()))
+    crate::operation_page_outputs(readout, published, &mut shown)
 }
 
 fn publish_scheduled_receipt<R: ProductHostRuntime>(
@@ -1200,10 +1110,8 @@ fn publish_scheduled_receipt<R: ProductHostRuntime>(
             telemetry.record_progress(progress_ns);
         }
     }
-    let (result, mut outputs) = receipt.into_wire_parts();
-    if let Some(readout) = changed_readout(state, result.readout()) {
-        outputs.push(readout);
-    }
+    let (result, published) = receipt.into_parts();
+    let outputs = page_outputs(state, result.readout(), published);
     if outputs.is_empty() {
         return;
     }
@@ -1582,7 +1490,6 @@ fn dispatch_request<R: ProductHostRuntime>(
         }
         "/__rusty/product/runtime/control/claim" => invoke_claim(state, &request.body),
         "/__rusty/product/runtime/input" => invoke_input(state, &request.body),
-        "/__rusty/product/runtime/advance-realtime" => invoke_realtime(state, &request.body),
         "/__rusty/product/runtime/diagnostics/read" => {
             invoke_diagnostics_read(state, &request.body)
         }
@@ -1632,7 +1539,8 @@ fn invoke_debug_catalog<R: ProductHostRuntime>(state: &HostState<R>) -> HttpResp
                         return Ok(HttpResponse::error(500, error.code(), error.diagnostic()));
                     }
                 };
-                let (catalog, outputs) = receipt.into_wire_parts();
+                let (catalog, published) = receipt.into_parts();
+                let outputs = page_outputs(state, None, published);
                 let output_through = match push_host_outputs(state, outputs) {
                     Ok(output_through) => output_through,
                     Err(error) => {
@@ -1669,29 +1577,14 @@ fn invoke_debug_execute<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8]
         .with_locked_timed(
             || begin_telemetry(state, ProductHostOperationKind::ExecuteDebug),
             |runtime| {
-                // A host without the realtime scheduler queues no input.
-                let queued = if state.realtime_scheduler_enabled {
-                    state.input_mailbox.drain()
-                } else {
-                    (Vec::new(), false)
-                };
                 let (errors, result) = crate::scheduler::execute_debug_after_input(
                     runtime,
-                    queued,
+                    state.input_mailbox.drain(),
                     command,
                     &mut |receipt| publish_scheduled_input_receipt(state, receipt),
                     &mut |receipt| publish_scheduled_receipt(state, receipt),
                 );
-                for error in errors {
-                    publish_host_diagnostic(
-                        &state.diagnostics,
-                        ProductHostLogSeverity::Warning,
-                        disposition_for_runtime_error(&error),
-                        error.code(),
-                        error.diagnostic(),
-                        [],
-                    );
-                }
+                warn_of_runtime_errors(state, errors);
                 let receipt = match result {
                     Ok(receipt) => receipt,
                     Err(error) => {
@@ -1701,10 +1594,8 @@ fn invoke_debug_execute<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8]
                         ));
                     }
                 };
-                let (result, mut outputs) = receipt.into_wire_parts();
-                if let Some(readout) = changed_readout(state, result.readout()) {
-                    outputs.push(readout);
-                }
+                let (result, published) = receipt.into_parts();
+                let outputs = page_outputs(state, result.readout(), published);
                 let output_through = match push_host_outputs(state, outputs) {
                     Ok(output_through) => output_through,
                     Err(error) => {
@@ -1815,31 +1706,20 @@ fn invoke_input<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8]) -> Htt
         },
         Err(_) => return recover_rejected_input_batch(state, body),
     };
-    // Realtime products enqueue at the host edge so a product callback cannot
-    // hold up browser input transport. The cached capability covers
-    // Created/Paused states as well; caller-driven runtimes retain their
-    // direct receipt semantics.
-    if state.realtime_scheduler_enabled {
-        let count = batch.events().len();
-        let enqueued_ns = state.diagnostics.now_monotonic_nanoseconds();
-        let admitted = state
-            .input_mailbox
-            .enqueue(ProductHostQueuedInput::Page(batch), enqueued_ns);
-        state.scheduler_wake.notify();
-        // Admission committed to the mailbox; runtime consumption and its
-        // output cursor arrive separately through SSE.
-        return if admitted {
-            json_response(200, &ProductHostInputResult::queued(count)).with_queued_input()
-        } else {
-            json_response(200, &ProductHostInputResult::mailbox_full(count)).with_resync_required()
-        };
+    // Input is queued at the host edge so a product callback cannot hold up
+    // the page's input transport. What the runtime makes of it, and its
+    // output cursor, arrive separately through SSE.
+    let count = batch.events().len();
+    let enqueued_ns = state.diagnostics.now_monotonic_nanoseconds();
+    let admitted = state
+        .input_mailbox
+        .enqueue(ProductHostQueuedInput::Page(batch), enqueued_ns);
+    state.scheduler_wake.notify();
+    if admitted {
+        json_response(200, &ProductHostInputResult::queued(count)).with_queued_input()
+    } else {
+        json_response(200, &ProductHostInputResult::mailbox_full(count)).with_resync_required()
     }
-    call_runtime(
-        state,
-        ProductHostOperationKind::Input,
-        |runtime| runtime.input(batch),
-        crate::ProductHostInputResult::rejected_runtime,
-    )
 }
 
 /// A request whose events are not a strict runtime-input wire batch
@@ -1883,24 +1763,6 @@ fn recover_rejected_input_batch<R: ProductHostRuntime>(
     );
     state.scheduler_wake.notify();
     response
-}
-
-fn invoke_realtime<R: ProductHostRuntime>(state: &HostState<R>, body: &[u8]) -> HttpResponse {
-    let request: ProductHostRealtimeRequest = match decode_json(body) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    call_runtime(
-        state,
-        ProductHostOperationKind::AdvanceRealtime,
-        |runtime| runtime.advance_realtime(request.observed_time_ns),
-        |error| {
-            ProductHostOperationResult::rejected_runtime(
-                ProductHostOperationKind::AdvanceRealtime,
-                error,
-            )
-        },
-    )
 }
 
 fn invoke_diagnostics_read<R: ProductHostRuntime>(
@@ -2061,10 +1923,6 @@ fn invoke_browser_diagnostics<R: ProductHostRuntime>(
             browser_host_state(report.host_state).to_owned(),
         ),
         (
-            "runtime-progress",
-            report.runtime_progress.get().to_string(),
-        ),
-        (
             "transport",
             browser_connection_state(report.transport_state).to_owned(),
         ),
@@ -2201,9 +2059,6 @@ fn record_update_attribution<R: ProductHostRuntime>(
     };
     if let Ok(mut telemetry) = state.telemetry.lock() {
         telemetry.record_update_attribution(completed_ns, attribution);
-        if !state.realtime_scheduler_enabled {
-            telemetry.record_progress(completed_ns);
-        }
     }
 }
 
@@ -2267,10 +2122,8 @@ where
                 ));
             }
         };
-        let (result, mut outputs) = receipt.into_wire_parts();
-        if let Some(readout) = changed_readout(state, result.route_readout()) {
-            outputs.push(readout);
-        }
+        let (result, published) = receipt.into_parts();
+        let outputs = page_outputs(state, result.route_readout(), published);
         let output_through = match push_host_outputs(state, outputs) {
             Ok(output_through) => output_through,
             Err(error) => {
@@ -2476,12 +2329,10 @@ fn handle_sse<R: ProductHostRuntime>(
             |runtime| {
                 let result = runtime.connect();
                 let receipt = result?;
-                let (result, mut outputs) = receipt.into_wire_parts();
-                // Readouts are published on change, so a fresh subscriber
-                // starts from the current one.
-                if let Some(readout) = result.readout() {
-                    outputs.push(ProductHostRuntimeOutput::runtime_readout(readout.clone()));
-                }
+                let (result, published) = receipt.into_parts();
+                // This page alone is sent the baseline, and has been sent no
+                // readout before.
+                let outputs = crate::operation_page_outputs(result.readout(), published, &mut None);
                 let (baseline, binding) = match encode_output_batches(None, outputs) {
                     Ok(encoded) => encoded,
                     Err(error) => {
@@ -2853,7 +2704,6 @@ mod tests {
     /// serves every route except the live-debug ones, so a new route joins
     /// one of these lists deliberately (see the crate doc).
     const SHIPPED_ROUTES: &[&str] = &[
-        "advance-realtime",
         "audio",
         "browser-diagnostics",
         "control/claim",
@@ -3016,8 +2866,8 @@ mod tests {
             crate::ProductHostRuntimeScheduleState::Running
         }
 
-        fn realtime_schedule_interval(&self) -> Option<Duration> {
-            Some(Duration::from_millis(1))
+        fn realtime_schedule_interval(&self) -> Duration {
+            Duration::from_millis(1)
         }
 
         fn lifecycle(
@@ -3068,7 +2918,7 @@ mod tests {
                 Some(0)
             ));
         }
-        assert_eq!(mailbox.len(), MAX_HOST_INPUT_BATCHES);
+        assert_eq!(mailbox.telemetry().batches, MAX_HOST_INPUT_BATCHES);
         assert!(!mailbox.enqueue(
             ProductHostQueuedInput::Page(ProductHostInputBatch::new(Vec::new())),
             Some(0)
@@ -3463,8 +3313,8 @@ mod tests {
             self.1
         }
 
-        fn realtime_schedule_interval(&self) -> Option<Duration> {
-            Some(Duration::from_millis(1))
+        fn realtime_schedule_interval(&self) -> Duration {
+            Duration::from_millis(1)
         }
 
         fn lifecycle(
@@ -3539,8 +3389,8 @@ mod tests {
             crate::ProductHostRuntimeScheduleState::Running
         }
 
-        fn realtime_schedule_interval(&self) -> Option<Duration> {
-            Some(Duration::from_millis(60))
+        fn realtime_schedule_interval(&self) -> Duration {
+            Duration::from_millis(60)
         }
 
         fn presentation_interval(&self) -> Option<Duration> {
@@ -3649,7 +3499,6 @@ mod tests {
             ))),
             input_mailbox: Arc::new(HostInputMailbox::default()),
             telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
-            realtime_scheduler_enabled: true,
             outputs: Arc::new(Mutex::new(OutputBus::default())),
             output_wake: Arc::new(OutputWake::default()),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -3674,10 +3523,10 @@ mod tests {
         // Held time: nothing ticks, so the key waits in the mailbox.
         let queued = invoke_input(&state, br#"{"batch":[{"runtime":{"instanceId":"41","generation":"1","controlRevision":"1"},"sequence":"14","context":"gameplay.default","fact":{"kind":"key","code":"key-w","edge":"pressed"}}]}"#);
         assert_eq!(queued.status, 200);
-        assert_eq!(state.input_mailbox.len(), 1);
+        assert_eq!(state.input_mailbox.telemetry().batches, 1);
 
         invoke_debug_execute(&state, b"engine.time.advance 500");
-        assert_eq!(state.input_mailbox.len(), 0);
+        assert_eq!(state.input_mailbox.telemetry().batches, 0);
         assert_eq!(
             *calls.lock().unwrap(),
             ["input 1", "engine.time.advance 500"],
@@ -3706,7 +3555,6 @@ mod tests {
             runtime: Arc::new(ProductHostOperationOwner::new(runtime)),
             input_mailbox: Arc::new(HostInputMailbox::default()),
             telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
-            realtime_scheduler_enabled: true,
             outputs: Arc::new(Mutex::new(OutputBus::default())),
             output_wake: Arc::new(OutputWake::default()),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -3746,12 +3594,16 @@ mod tests {
             let queued = invoke_input(&state, br#"{"batch":[{"runtime":{"instanceId":"41","generation":"1","controlRevision":"1"},"sequence":"1","context":"gameplay.default","intent":"menu.use","value":{"kind":"digital","active":true}}]}"#);
             assert_eq!(queued.status, 200);
             let deadline = Instant::now() + Duration::from_secs(2);
-            while state.input_mailbox.len() != expected && Instant::now() < deadline {
+            while state.input_mailbox.telemetry().batches != expected && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(5));
             }
             // Give a held scheduler time to (wrongly) drain it.
             thread::sleep(Duration::from_millis(50));
-            assert_eq!(state.input_mailbox.len(), expected, "{schedule:?}");
+            assert_eq!(
+                state.input_mailbox.telemetry().batches,
+                expected,
+                "{schedule:?}"
+            );
             assert_eq!(calls.lock().unwrap().len(), 1 - expected, "{schedule:?}");
             state.shutdown.store(true, Ordering::Release);
             state.scheduler_wake.notify();
@@ -3771,7 +3623,6 @@ mod tests {
         }
         // A watching page's own cadence keeps nothing alive.
         for path in [
-            "/__rusty/product/runtime/advance-realtime",
             "/__rusty/product/runtime/browser-diagnostics",
             crate::presentation::PRODUCT_HOST_PRESENTATION_PATH,
             "/__rusty/product/runtime/frames",
@@ -3798,7 +3649,6 @@ mod tests {
             ))),
             input_mailbox: Arc::new(HostInputMailbox::default()),
             telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
-            realtime_scheduler_enabled: true,
             outputs: Arc::new(Mutex::new(OutputBus::default())),
             output_wake: Arc::new(OutputWake::default()),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -3850,7 +3700,6 @@ mod tests {
             runtime: Arc::clone(&runtime),
             input_mailbox: Arc::new(HostInputMailbox::default()),
             telemetry: Arc::new(Mutex::new(HostTelemetry::default())),
-            realtime_scheduler_enabled: true,
             outputs: Arc::new(Mutex::new(OutputBus::default())),
             output_wake: Arc::new(OutputWake::default()),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -3910,7 +3759,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&input_response.body).unwrap();
         assert_eq!(body["accepted"], true);
         assert_eq!(body["acceptedCount"], 2);
-        assert_eq!(state.input_mailbox.len(), 1);
+        assert_eq!(state.input_mailbox.telemetry().batches, 1);
 
         release.send(()).expect("release runtime owner");
         input_thread.join().expect("input worker");
@@ -4424,13 +4273,6 @@ pub(crate) struct ProductHostInputRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProductHostInputRequestShape {
     batch: Vec<serde::de::IgnoredAny>,
-}
-
-/// `advance-realtime`: the page's monotonic clock, in nanoseconds.
-#[derive(Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ProductHostRealtimeRequest {
-    observed_time_ns: CanonicalU64,
 }
 
 /// The `rusty-output-baseline` event that ends a connection's baseline.

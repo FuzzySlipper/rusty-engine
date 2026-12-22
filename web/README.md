@@ -11,15 +11,16 @@ a Wasm toolchain; in CI only `pair-web`, which builds the web pack, has one.
 - [`host`](host) (`rusty-web-host`) is the browser driver. It supplies what a
   page has (the product's bound table, a clock, input) to
   [`csharp-product-core`](../rust/crates/csharp-product-core) through the same
-  scheduler step the desktop host loop calls
-  (`product_host::advance_realtime_with_input_and_publish`), and hands back
-  what those calls publish. It decides nothing about when a product updates,
-  settles, rebaselines or publishes. Its renderer output
-  (`host/src/renderer.rs`) is the renderer module. [`host/driver.mjs`](host/driver.mjs)
-  is the same exports as a worker's script calls them, with the frame loop,
-  and [`host/game.mjs`](host/game.mjs) is a product's game worker: both
-  modules, driven on the browser's clock for a page. [`host/saves.mjs`](host/saves.mjs)
-  keeps the product's saves ([below](#saves)).
+  observation the desktop host's loop makes
+  (`product_host::observe_and_publish`), and hands back what those calls
+  publish, in the order `product-host` gives a page on every host. It decides
+  nothing about when a product updates, settles, rebaselines or publishes. Its
+  renderer output (`host/src/renderer.rs`) is the renderer module.
+  [`host/driver.mjs`](host/driver.mjs) is the same exports as a worker's
+  script calls them, with the frame loop, and [`host/game.mjs`](host/game.mjs)
+  is a product's game worker: both modules, driven on the browser's clock for
+  a page. [`host/saves.mjs`](host/saves.mjs) keeps the product's saves
+  ([below](#saves)).
 - [`renderer`](renderer) (`rusty-web-renderer`) is
   [`render-wgpu`](../rust/crates/render-wgpu) on WebGPU, in a dedicated
   worker that owns an `OffscreenCanvas`. It draws a product's committed calls
@@ -77,7 +78,7 @@ calls:
 | `rusty_web_renderer_options(&bytes, &len)` | What the product's renderer starts from: the manifest's renderer settings and default light rigs, with the player's video options over them, for `Scene.start`. |
 | `rusty_web_start()` | Creates the product and attaches the page. |
 | `rusty_web_input(json, len)` | Queues input: the runtime-input wire array the desktop host's input route takes. |
-| `rusty_web_observe(ms)` | One observation of the page's clock, as the desktop host's loop takes one for the runtime's schedule state: a running product is handed its queued input and realtime advances; a paused one admits no step and is handed the input its UI queued; any other is left alone. Answers 2 for a product that faulted or was shut down: nothing changes until the page calls again. |
+| `rusty_web_observe(ms)` | One observation of the page's clock, as the desktop host's loop takes one (`product_host::observe_and_publish`): a running product is handed its queued input and realtime advances; a paused one admits no step and is handed the input its UI queued; any other is left alone. Answers 2 for a product that faulted or was shut down: nothing changes until the page calls again. |
 | `rusty_web_lifecycle(op)` | Pause (0), resume (1), shut down (2). |
 | `rusty_web_debug(command, len)` | Runs one debug command, the text the desktop host's `debug/execute` route takes, after the queued input ([below](#debug-commands)). Its answer is the last `debug` receipt of the next take. |
 | `rusty_web_presentation(json, len)` | How the page presents the product: the report the desktop host's presentation route takes (size, pixel ratio, UI scale, anchored rects). The renderer follows the anchors at once; the product reads the rest (`CameraView.ReadSurface`). |

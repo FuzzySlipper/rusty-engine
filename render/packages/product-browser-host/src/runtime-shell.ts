@@ -43,7 +43,6 @@ export async function mountProductPage(
   }
   await mountProductBrowserHost({
     ...host,
-    realtimeAdvanceOwner: 'rust-host',
     initialInteractionMode: 'gameplay',
     gameplayCursorMode: bootstrap.input.cursorMode,
     runtimeInput: {

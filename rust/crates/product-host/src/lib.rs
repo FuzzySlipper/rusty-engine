@@ -116,8 +116,8 @@ pub use presentation::{
 };
 pub use publication::{RuntimePublication, RuntimeReceipt};
 pub use scheduler::{
-    advance_realtime_with_input_and_publish, deliver_input_and_publish,
-    execute_debug_with_input_and_publish, ProductHostDebugAfterInput,
+    execute_debug_with_input_and_publish, input_page_outputs, observe_and_publish,
+    operation_page_outputs, ProductHostDebugAfterInput, ProductHostObservation,
 };
 pub use session::{ProductHostOperationOwner, RuntimeSession};
 pub use video_options::{

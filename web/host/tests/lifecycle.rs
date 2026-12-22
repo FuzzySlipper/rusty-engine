@@ -13,8 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use csharp_product_core::{
     LoadedProductApi, LoadedProductHost, NativeInputEvent, NativeProductApi,
     NativeProductCallError, NativeProductCreateArgs, NativeProductDebugResult,
-    NativeProductRuntimeFacts, NativeProductUpdateArgs,
-    NativeProductUpdateResult, NativeUtf8Slice,
+    NativeProductRuntimeFacts, NativeProductUpdateArgs, NativeProductUpdateResult, NativeUtf8Slice,
 };
 use product_host::{ProductHostInputBatch, ProductHostLifecycleOperation};
 use rusty_web_host::{StagedProduct, WebHost};

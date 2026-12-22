@@ -165,9 +165,9 @@ test('same-origin local transport uses fixed typed operation routes and SSE outp
         case `${RUNTIME_BASE_PATH}input`:
           batches.push([...(body?.['batch'] as readonly RuntimeInputWireEvent[])]);
           return response({ accepted: true, ...ACCEPTED_FAULT, count: (body?.['batch'] as readonly unknown[]).length, binding: RUNTIME, readout: READOUT });
-        case `${RUNTIME_BASE_PATH}advance-realtime`:
-          assert.equal(body?.['observedTimeNs'], '100');
-          return response(result('advance-realtime'));
+        case `${RUNTIME_BASE_PATH}lifecycle/pause`:
+          assert.deepEqual(body, { runtime: RUNTIME });
+          return response(result('pause'));
         default:
           return response({ error: 'missing route' }, 404);
       }
@@ -211,11 +211,11 @@ test('same-origin local transport uses fixed typed operation routes and SSE outp
   assert.deepEqual(lifecycle.binding, RUNTIME);
   assert.equal(lifecycle.nextInputSequence, '1');
   assert.equal((await adapter.input([])).count, 0);
-  assert.equal((await adapter.advanceRealtime('100')).operation, 'advance-realtime');
+  assert.equal((await adapter.lifecycle({ kind: 'pause', runtime: RUNTIME })).operation, 'pause');
   assert.deepEqual(routes, [
     'POST /__rusty/product/runtime/lifecycle/start',
     'POST /__rusty/product/runtime/input',
-    'POST /__rusty/product/runtime/advance-realtime',
+    'POST /__rusty/product/runtime/lifecycle/pause',
   ]);
   assert.equal(batches.length, 1);
   unsubscribe();
@@ -224,7 +224,7 @@ test('same-origin local transport uses fixed typed operation routes and SSE outp
   assert.equal(FakeEventSource.instances[0]!.closed, true);
   adapter.dispose();
   await assert.rejects(
-    adapter.advanceRealtime('101'),
+    adapter.input([]),
     (error: unknown) => error instanceof ProductBrowserLocalTransportError && error.code === 'disposed',
   );
 });
@@ -267,8 +267,8 @@ test('rejected runtime results remain decoded result facts rather than transport
     fetch: async (input) => {
       const pathname = new URL(String(input), 'http://product.local/').pathname;
       switch (pathname) {
-        case `${RUNTIME_BASE_PATH}advance-realtime`:
-          return response({ ...rejected, operation: 'advance-realtime' }, 200, { 'x-rusty-commit-disposition': 'not-applied' });
+        case `${RUNTIME_BASE_PATH}lifecycle/start`:
+          return response({ ...rejected, operation: 'start' }, 200, { 'x-rusty-commit-disposition': 'not-applied' });
         case `${RUNTIME_BASE_PATH}input`:
           return response({ ...rejected, count: 0, acceptedCount: 0, droppedCount: 0 }, 200, { 'x-rusty-commit-disposition': 'not-applied' });
         default:
@@ -278,7 +278,7 @@ test('rejected runtime results remain decoded result facts rather than transport
     eventSource: FakeEventSource,
   });
 
-  assert.equal((await adapter.advanceRealtime('1')).disposition, 'rejected-recoverable');
+  assert.equal((await adapter.lifecycle({ kind: 'start' })).disposition, 'rejected-recoverable');
   assert.equal((await adapter.input([])).disposition, 'rejected-recoverable');
   adapter.dispose();
 });
@@ -351,7 +351,7 @@ for (const cursor of ['', '5', '50000']) {
     let mutations = 0;
     let reloads = 0;
     const adapter = createProductBrowserLocalHttpAdapter({
-      fetch: async () => { mutations += 1; return response(result('advance-realtime')); },
+      fetch: async () => { mutations += 1; return response(result('start')); },
       eventSource: FakeEventSource,
       reloadPage: () => { reloads += 1; },
     });
@@ -802,7 +802,7 @@ test('a truncated committed resync response refreshes output before surfacing it
 test('concurrent resync-required receipts share one fresh output connection', async () => {
   FakeEventSource.instances.length = 0;
   const adapter = createProductBrowserLocalHttpAdapter({
-    fetch: async () => response(result('advance-realtime'), 200, {
+    fetch: async () => response(result('start'), 200, {
       'x-rusty-commit-disposition': 'resync-required',
       'x-rusty-resync-outputs': 'fresh',
     }),
@@ -811,8 +811,8 @@ test('concurrent resync-required receipts share one fresh output connection', as
   adapter.subscribeOutputs(() => undefined);
   completeConnectionBaseline(FakeEventSource.instances[0]!);
 
-  const first = adapter.advanceRealtime('1');
-  const second = adapter.advanceRealtime('2');
+  const first = adapter.lifecycle({ kind: 'start' });
+  const second = adapter.lifecycle({ kind: 'start' });
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(FakeEventSource.instances.length, 2);
   completeConnectionBaseline(FakeEventSource.instances[1]!);
@@ -831,7 +831,7 @@ test('incoherent commit headers remain outcome-unknown for recovery fencing', as
           'x-rusty-resync-outputs': 'fresh',
         });
       }
-      return response(result('advance-realtime'));
+      return response(result('start'));
     },
     eventSource: FakeEventSource,
   });
@@ -840,7 +840,7 @@ test('incoherent commit headers remain outcome-unknown for recovery fencing', as
     (error: unknown) => error instanceof ProductBrowserLocalTransportError
       && error.mutation.certainty === 'outcome-unknown',
   );
-  assert.equal((await adapter.advanceRealtime('1')).operation, 'advance-realtime');
+  assert.equal((await adapter.lifecycle({ kind: 'start' })).operation, 'start');
   adapter.dispose();
 });
 
@@ -914,7 +914,7 @@ test('a dropped output stream asks for one fresh baseline without closing the ru
     fetch: async (input, init) => {
       requestUrls.push(String(input));
       requestBodies.push(JSON.parse(String(init?.body)) as unknown);
-      if (String(input).endsWith('advance-realtime')) return response(result('advance-realtime'));
+      if (String(input).endsWith('lifecycle/start')) return response(result('start'));
       return response({ accepted: true, reported: 1 });
     },
     eventSource: FakeEventSource,
@@ -937,7 +937,6 @@ test('a dropped output stream asks for one fresh baseline without closing the ru
   // The bounded browser-health route stays usable during a projection swap.
   const terminalReport = {
     hostState: 'degraded' as const,
-    runtimeProgress: '9',
     transportState: 'open' as const,
     outputState: 'open' as const,
     firstTerminal: { code: 'BROWSER_HOST_TRANSPORT_FAILED', message: 'output stream lagged' },
@@ -950,7 +949,7 @@ test('a dropped output stream asks for one fresh baseline without closing the ru
   assert.equal(attachment.baseline, undefined);
   assert.deepEqual(requestBodies, [{ ...terminalReport, attachment }]);
 
-  await adapter.advanceRealtime('1');
+  await adapter.lifecycle({ kind: 'start' });
   unsubscribeFailure?.();
   unsubscribeOutput();
   adapter.dispose();
@@ -960,7 +959,7 @@ test('a served UI reload reloads the page, and only from the current stream', ()
   FakeEventSource.instances.length = 0;
   let reloads = 0;
   const adapter = createProductBrowserLocalHttpAdapter({
-    fetch: async () => response(result('advance-realtime')),
+    fetch: async () => response(result('start')),
     eventSource: FakeEventSource,
     reloadPage: () => { reloads += 1; },
   });
@@ -1080,9 +1079,9 @@ test('terminal browser diagnostics remain postable after the output transport cl
   });
   adapter.dispose();
   await adapter.reportBrowserDiagnostics?.({
-    hostState: 'failed', runtimeProgress: '9', transportState: 'closed', outputState: 'closed',
+    hostState: 'failed', transportState: 'closed', outputState: 'closed',
     firstTerminal: { code: 'BROWSER_HOST_TRANSPORT_FAILED', message: 'transport closed' },
-    recoverableEvent: { code: 'CSHARP_LIFECYCLE_CLOCK_REGRESSION', message: 'dropped clock observation' },
+    recoverableEvent: { code: 'BROWSER_LOCAL_REQUEST_UNAVAILABLE', message: 'a request had no answer' },
     pageEvents: [],
   });
   const attachment = (requestBodies[0] as { attachment: { id: string; baseline?: unknown } }).attachment;
@@ -1090,9 +1089,9 @@ test('terminal browser diagnostics remain postable after the output transport cl
   assert.equal(attachment.baseline, undefined);
   assert.deepEqual(requestBodies, [{
     attachment,
-    hostState: 'failed', runtimeProgress: '9', transportState: 'closed', outputState: 'closed',
+    hostState: 'failed', transportState: 'closed', outputState: 'closed',
     firstTerminal: { code: 'BROWSER_HOST_TRANSPORT_FAILED', message: 'transport closed' },
-    recoverableEvent: { code: 'CSHARP_LIFECYCLE_CLOCK_REGRESSION', message: 'dropped clock observation' },
+    recoverableEvent: { code: 'BROWSER_LOCAL_REQUEST_UNAVAILABLE', message: 'a request had no answer' },
     pageEvents: [],
   }]);
 });
@@ -1115,7 +1114,7 @@ test('browser diagnostics accepts the production committed response without reco
     eventSource: FakeEventSource,
   });
   const result = await adapter.reportBrowserDiagnostics?.({
-    hostState: 'ready', runtimeProgress: '1', transportState: 'open', outputState: 'open',
+    hostState: 'ready', transportState: 'open', outputState: 'open',
     pageEvents: [],
   });
   assert.deepEqual(result, { accepted: true, reported: 1 });
@@ -1136,7 +1135,7 @@ test('attachment health reports only page-confirmed baselines and correlates eac
   });
   adapter.subscribeOutputs(() => undefined);
   completeConnectionBaseline(FakeEventSource.instances[0]!);
-  const report = { hostState: 'ready' as const, runtimeProgress: '1',
+  const report = { hostState: 'ready' as const,
     transportState: 'open' as const, outputState: 'open' as const, pageEvents: [] };
   await adapter.reportBrowserDiagnostics?.(report);
   assert.equal(reports[0]!.attachment.baseline, undefined, 'delivery is not realization');

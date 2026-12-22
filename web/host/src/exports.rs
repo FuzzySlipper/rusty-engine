@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use csharp_product_core::NativeProductBindV1;
 use product_host::{
-    ProductHostInputBatch, ProductHostLifecycleOperation, ProductHostRuntimeOutput,
-    ProductHostRuntimeReadout, RuntimePublication,
+    input_page_outputs, operation_page_outputs, ProductHostInputBatch,
+    ProductHostLifecycleOperation, ProductHostRuntimeOutput, ProductHostRuntimeReadout,
+    RuntimePublication,
 };
 
 use crate::{Outcome, StagedProduct, WebHost};
@@ -293,6 +294,24 @@ pub extern "C" fn rusty_web_lifecycle(operation: i32) -> i32 {
     })
 }
 
+/// What [`rusty_web_take`] answers.
+#[derive(serde::Serialize)]
+struct Taken {
+    page: Vec<ProductHostRuntimeOutput>,
+    receipts: Vec<TakenReceipt>,
+    renderer: crate::renderer::Sent,
+    refused: Vec<String>,
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct TakenReceipt {
+    #[serde(flatten)]
+    outcome: Outcome,
+    /// The range of [`Taken::page`] that is this call's.
+    page: [usize; 2],
+}
+
 /// What the page reads of the runtime's calls since the last take, as JSON:
 ///
 /// - `page`: the outputs the desktop host's event stream carries, in order.
@@ -324,40 +343,28 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
     if let Some(host) = &mut session.host {
         for receipt in host.take_receipts() {
             let first = page.len();
-            if let Outcome::Input(result) = &receipt.outcome {
-                page.push(ProductHostRuntimeOutput::runtime_input_result(
-                    result.clone(),
-                ));
-            }
-            for publication in receipt.published {
-                match &publication {
+            for publication in &receipt.published {
+                match publication {
                     RuntimePublication::Frame(_) => renderer.frames += 1,
                     RuntimePublication::Presentation(_) => renderer.presentations += 1,
                     RuntimePublication::ViewComposition(_) => renderer.view_compositions += 1,
                     _ => {}
                 }
-                page.extend(ProductHostRuntimeOutput::from_publication(publication));
             }
-            // An operation's or a command's readout follows what it
-            // published when it changes what a page shows, as on desktop.
-            let readout = match &receipt.outcome {
-                Outcome::Operation(result) => result.readout(),
-                Outcome::Debug(result) => result.readout(),
-                Outcome::Input(_) => None,
-            };
-            let changed = readout.filter(|readout| {
-                session
-                    .readout
-                    .as_ref()
-                    .is_none_or(|sent| readout.changes_browser_view(sent))
+            let shown = &mut session.readout;
+            page.extend(match &receipt.outcome {
+                Outcome::Input(result) => input_page_outputs(result.clone(), receipt.published),
+                Outcome::Operation(result) => {
+                    operation_page_outputs(result.readout(), receipt.published, shown)
+                }
+                Outcome::Debug(result) => {
+                    operation_page_outputs(result.readout(), receipt.published, shown)
+                }
             });
-            if let Some(readout) = changed {
-                session.readout = Some(readout.clone());
-                page.push(ProductHostRuntimeOutput::runtime_readout(readout.clone()));
-            }
-            let mut entry = serde_json::to_value(&receipt.outcome).unwrap_or_default();
-            entry["page"] = serde_json::json!([first, page.len()]);
-            receipts.push(entry);
+            receipts.push(TakenReceipt {
+                outcome: receipt.outcome,
+                page: [first, page.len()],
+            });
         }
         refused = host
             .take_refused()
@@ -365,13 +372,13 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
             .map(|error| format!("{}: {}", error.code(), error.diagnostic()))
             .collect();
     }
-    let answer = serde_json::json!({
-        "page": page,
-        "receipts": receipts,
-        "renderer": renderer,
-        "refused": refused,
-        "error": session.error.take(),
-    });
+    let answer = Taken {
+        page,
+        receipts,
+        renderer,
+        refused,
+        error: session.error.take(),
+    };
     session.taken = serde_json::to_vec(&answer).unwrap_or_default();
     unsafe {
         *bytes = session.taken.as_ptr();

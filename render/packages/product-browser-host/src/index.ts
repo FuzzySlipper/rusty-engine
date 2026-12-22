@@ -16,7 +16,6 @@ export type {
   ProductBrowserHostReadout,
   ProductBrowserLifecycleOperation,
   ProductBrowserRuntimeAdapter,
-  ProductBrowserRealtimeAdvanceOwner,
   ProductBrowserRuntimeTerminalFailure,
   ProductBrowserRuntimeTerminalFailureListener,
   ProductBrowserUiProjectionOptions,

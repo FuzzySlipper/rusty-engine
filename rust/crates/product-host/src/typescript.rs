@@ -20,7 +20,6 @@ use crate::host::{
     ProductHostConnectionBaseline, ProductHostControlClaimRequest, ProductHostControlRequest,
     ProductHostDiagnosticsReadRequest, ProductHostDiagnosticsReadResponse,
     ProductHostErrorResponse, ProductHostInputRequest, ProductHostLifecycleRequest,
-    ProductHostRealtimeRequest,
 };
 use crate::model::ProductHostRuntimeOutputWire;
 use crate::{
@@ -160,7 +159,6 @@ fn packages() -> Vec<(&'static str, String)> {
                 .with::<ProductHostControlRequest>()
                 .with::<ProductHostControlClaimRequest>()
                 .with::<ProductHostInputRequest>()
-                .with::<ProductHostRealtimeRequest>()
                 .with::<ProductHostDebugCatalog>()
                 .with::<ProductHostRendererInspection>()
                 .with::<ProductHostTimeAnswer>()

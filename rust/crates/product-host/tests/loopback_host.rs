@@ -15,7 +15,8 @@ use product_host::{
     ProductHostDebugCatalog, ProductHostDebugResult, ProductHostInputBatch, ProductHostInputResult,
     ProductHostLifecycleOperation, ProductHostLog, ProductHostOperationKind,
     ProductHostOperationResult, ProductHostRuntime, ProductHostRuntimeBinding,
-    ProductHostRuntimeReadout, ProductHostRuntimeReceipt, ProductHostRuntimeState,
+    ProductHostRuntimeReadout, ProductHostRuntimeReceipt, ProductHostRuntimeScheduleState,
+    ProductHostRuntimeState,
 };
 use runtime_input::RuntimeInputBinding;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
@@ -31,10 +32,13 @@ struct ReconnectRuntime {
     starts: Arc<AtomicUsize>,
     attaches: Arc<AtomicUsize>,
     fail_connect: bool,
+    /// How often it is observed once started; without one its time is held.
+    interval: Option<Duration>,
+    advances: Arc<AtomicUsize>,
 }
 
 struct OutputFailureRuntime {
-    inputs: Arc<AtomicUsize>,
+    starts: Arc<AtomicUsize>,
 }
 
 struct GatedLifecycleRuntime {
@@ -116,6 +120,18 @@ impl ReconnectRuntime {
 }
 
 impl ProductHostRuntime for ReconnectRuntime {
+    fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState {
+        match self.interval {
+            _ if !self.started => ProductHostRuntimeScheduleState::Created,
+            Some(_) => ProductHostRuntimeScheduleState::Running,
+            None => ProductHostRuntimeScheduleState::Held,
+        }
+    }
+
+    fn realtime_schedule_interval(&self) -> Duration {
+        self.interval.unwrap_or(Duration::from_millis(1))
+    }
+
     fn connect(
         &mut self,
     ) -> Result<
@@ -169,11 +185,21 @@ impl ProductHostRuntime for ReconnectRuntime {
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
         product_host::ProductHostRuntimeError,
     > {
+        self.advances.fetch_add(1, Ordering::SeqCst);
         Ok(self.operation(ProductHostOperationKind::AdvanceRealtime, false))
     }
 }
 
 impl ProductHostRuntime for FixtureRuntime {
+    /// Its time is held: a request drives it, and no observation does.
+    fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState {
+        ProductHostRuntimeScheduleState::Held
+    }
+
+    fn realtime_schedule_interval(&self) -> Duration {
+        Duration::from_millis(1)
+    }
+
     fn lifecycle(
         &mut self,
         operation: ProductHostLifecycleOperation,
@@ -266,6 +292,15 @@ impl ProductHostRuntime for FixtureRuntime {
 }
 
 impl ProductHostRuntime for OutputFailureRuntime {
+    /// Its time is held: a request drives it, and no observation does.
+    fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState {
+        ProductHostRuntimeScheduleState::Held
+    }
+
+    fn realtime_schedule_interval(&self) -> Duration {
+        Duration::from_millis(1)
+    }
+
     fn connect(
         &mut self,
     ) -> Result<
@@ -282,7 +317,24 @@ impl ProductHostRuntime for OutputFailureRuntime {
         ProductHostRuntimeReceipt<ProductHostOperationResult>,
         product_host::ProductHostRuntimeError,
     > {
-        Ok(FixtureRuntime::operation(operation.operation_kind()))
+        let call = self.starts.fetch_add(1, Ordering::SeqCst);
+        if call > 0 {
+            return Ok(FixtureRuntime::operation(operation.operation_kind()));
+        }
+        // This receipt is valid, but its baseline never completes, so it
+        // cannot be published. It models publication failure after the
+        // authoritative call has been made once.
+        Ok(ProductHostRuntimeReceipt::new(
+            ProductHostOperationResult::accepted(
+                operation.operation_kind(),
+                CanonicalU64::new(0),
+                FixtureRuntime::readout(),
+            ),
+            vec![RuntimePublication::binding(
+                FixtureRuntime::publication_binding(),
+                0,
+            )],
+        ))
     }
 
     fn input(
@@ -292,21 +344,9 @@ impl ProductHostRuntime for OutputFailureRuntime {
         ProductHostRuntimeReceipt<ProductHostInputResult>,
         product_host::ProductHostRuntimeError,
     > {
-        let call = self.inputs.fetch_add(1, Ordering::SeqCst);
-        let outputs = if call == 0 {
-            // This receipt is valid, but its baseline never completes, so it
-            // cannot be published. It models publication failure after the
-            // authoritative input call has consumed once.
-            vec![RuntimePublication::binding(
-                FixtureRuntime::publication_binding(),
-                0,
-            )]
-        } else {
-            Vec::new()
-        };
         Ok(ProductHostRuntimeReceipt::new(
             ProductHostInputResult::accepted(batch.events().len(), FixtureRuntime::readout()),
-            outputs,
+            Vec::new(),
         ))
     }
 
@@ -324,6 +364,15 @@ impl ProductHostRuntime for OutputFailureRuntime {
 }
 
 impl ProductHostRuntime for GatedLifecycleRuntime {
+    /// Its time is held: a request drives it, and no observation does.
+    fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState {
+        ProductHostRuntimeScheduleState::Held
+    }
+
+    fn realtime_schedule_interval(&self) -> Duration {
+        Duration::from_millis(1)
+    }
+
     fn connect(
         &mut self,
     ) -> Result<
@@ -423,14 +472,17 @@ fn start_reconnect(
     starts: Arc<AtomicUsize>,
     attaches: Arc<AtomicUsize>,
 ) -> product_host::RunningProductHost {
-    start_reconnect_with_failure(starts, attaches, false)
+    start_reconnect_runtime(ReconnectRuntime {
+        started: false,
+        starts,
+        attaches,
+        fail_connect: false,
+        interval: None,
+        advances: Arc::default(),
+    })
 }
 
-fn start_reconnect_with_failure(
-    starts: Arc<AtomicUsize>,
-    attaches: Arc<AtomicUsize>,
-    fail_connect: bool,
-) -> product_host::RunningProductHost {
+fn start_reconnect_runtime(runtime: ReconnectRuntime) -> product_host::RunningProductHost {
     let bundle = ProductHostBundle::new(vec![ProductHostBundleEntry::new(
         "index.html",
         "text/html; charset=utf-8",
@@ -438,16 +490,7 @@ fn start_reconnect_with_failure(
     )
     .unwrap()])
     .unwrap();
-    ProductHost::start(
-        ReconnectRuntime {
-            started: false,
-            starts,
-            attaches,
-            fail_connect,
-        },
-        ProductHostConfig::new(0, bundle),
-    )
-    .unwrap()
+    ProductHost::start(runtime, ProductHostConfig::new(0, bundle)).unwrap()
 }
 
 fn open_sse(address: std::net::SocketAddr, path: &str) -> TcpStream {
@@ -561,7 +604,7 @@ fn retries_one_injected_listener_accept_error_then_serves_the_next_connection() 
 
 #[test]
 fn output_publication_failure_returns_the_consumed_receipt_for_resync_without_replay() {
-    let inputs = Arc::new(AtomicUsize::new(0));
+    let starts = Arc::new(AtomicUsize::new(0));
     let bundle = ProductHostBundle::new(vec![ProductHostBundleEntry::new(
         "index.html",
         "text/html; charset=utf-8",
@@ -571,33 +614,33 @@ fn output_publication_failure_returns_the_consumed_receipt_for_resync_without_re
     .unwrap();
     let host = ProductHost::start(
         OutputFailureRuntime {
-            inputs: Arc::clone(&inputs),
+            starts: Arc::clone(&starts),
         },
         ProductHostConfig::new(0, bundle),
     )
     .unwrap();
     let origin = host.origin();
-    let input = "POST /__rusty/product/runtime/input HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"batch\":[]}";
-    let first = request(&origin, input);
+    let start = "POST /__rusty/product/runtime/lifecycle/start HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+    let first = request(&origin, start);
     assert!(first.starts_with("HTTP/1.1 200 OK\r\n"), "{first}");
     assert!(first.contains("X-Rusty-Commit-Disposition: resync-required\r\n"));
     assert!(first.contains("X-Rusty-Resync-Outputs: fresh\r\n"));
     assert!(first.contains("\"accepted\":true"));
     assert!(first.contains("\"binding\":{\"instanceId\":\"7\""));
     assert!(first.contains("\"readout\":{\"runtime\":{"));
-    assert_eq!(inputs.load(Ordering::SeqCst), 1);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
 
     let mut fresh = open_sse(host.address(), "/__rusty/product/runtime/outputs/fresh");
     let baseline = read_until(&mut fresh, "event: rusty-output-baseline");
     assert!(baseline.contains("\"operation\":\"connect\""));
 
-    let second = request(&origin, input);
+    let second = request(&origin, start);
     assert!(second.starts_with("HTTP/1.1 200 OK\r\n"), "{second}");
     assert!(second.contains("X-Rusty-Commit-Disposition: committed\r\n"));
     assert_eq!(
-        inputs.load(Ordering::SeqCst),
+        starts.load(Ordering::SeqCst),
         2,
-        "resync readout did not replay the already-consumed input",
+        "resync readout did not replay the already-made call",
     );
     host.shutdown().unwrap();
 }
@@ -684,7 +727,7 @@ fn closed_response_socket_records_the_exact_settled_attachment_before_fresh_base
     );
     drop(fresh);
 
-    let replacement_report = r#"{"hostState":"ready","runtimeProgress":"1","transportState":"open","outputState":"open","pageEvents":[],"attachment":{"id":"attachment-replacement","replaces":"attachment-original","baseline":{"runtime":{"instanceId":"7","generation":"1","controlRevision":"2"},"nextInputSequence":"0"}}}"#;
+    let replacement_report = r#"{"hostState":"ready","transportState":"open","outputState":"open","pageEvents":[],"attachment":{"id":"attachment-replacement","replaces":"attachment-original","baseline":{"runtime":{"instanceId":"7","generation":"1","controlRevision":"2"},"nextInputSequence":"0"}}}"#;
     let replacement = request(
         &origin,
         &format!(
@@ -984,7 +1027,7 @@ fn a_large_batch_with_saturating_axes_is_admitted_and_a_malformed_one_resynchron
 fn browser_diagnostics_readback_preserves_closed_terminal_facts() {
     let host = start_debug();
     let origin = host.origin();
-    let report_body = r#"{"hostState":"failed","runtimeProgress":"9","transportState":"closed","outputState":"closed","firstTerminal":{"code":"BROWSER_HOST_TRANSPORT_FAILED","message":"transport closed"},"recoverableEvent":{"code":"CSHARP_LIFECYCLE_CLOCK_REGRESSION","message":"dropped clock observation"},"pageEvents":[]}"#;
+    let report_body = r#"{"hostState":"failed","transportState":"closed","outputState":"closed","firstTerminal":{"code":"BROWSER_HOST_TRANSPORT_FAILED","message":"transport closed"},"recoverableEvent":{"code":"BROWSER_LOCAL_REQUEST_UNAVAILABLE","message":"a request had no answer"},"pageEvents":[]}"#;
     let reported = request(
         &origin,
         &format!(
@@ -1000,7 +1043,7 @@ fn browser_diagnostics_readback_preserves_closed_terminal_facts() {
     assert!(read.starts_with("HTTP/1.1 200 OK\r\n"), "{read}");
     assert!(read.contains("\"BROWSER_HOST_TRANSPORT_FAILED\""), "{read}");
     assert!(
-        read.contains("\"CSHARP_LIFECYCLE_CLOCK_REGRESSION\""),
+        read.contains("\"BROWSER_LOCAL_REQUEST_UNAVAILABLE\""),
         "{read}"
     );
     assert!(read.contains("\"rejected-recoverable\""), "{read}");
@@ -1033,7 +1076,7 @@ fn browser_diagnostics_readback_preserves_closed_terminal_facts() {
 fn browser_diagnostics_establishes_a_typed_attachment_baseline() {
     let host = start_debug();
     let origin = host.origin();
-    let report_body = r#"{"hostState":"ready","runtimeProgress":"9","transportState":"open","outputState":"open","pageEvents":[],"attachment":{"id":"attachment-2","replaces":"attachment-1","baseline":{"runtime":{"instanceId":"7","generation":"3","controlRevision":"12"},"nextInputSequence":"14"}}}"#;
+    let report_body = r#"{"hostState":"ready","transportState":"open","outputState":"open","pageEvents":[],"attachment":{"id":"attachment-2","replaces":"attachment-1","baseline":{"runtime":{"instanceId":"7","generation":"3","controlRevision":"12"},"nextInputSequence":"14"}}}"#;
     let reported = request(
         &origin,
         &format!(
@@ -1084,7 +1127,6 @@ fn browser_diagnostics_keeps_a_large_report_whole() {
         .collect();
     let report_body = serde_json::json!({
         "hostState": "degraded",
-        "runtimeProgress": "9",
         "transportState": "open",
         "outputState": "open",
         "recoverableEvent": { "code": "BROWSER_NEW_RECOVERABLE", "message": "a later shell code" },
@@ -1138,7 +1180,7 @@ fn browser_diagnostics_keeps_a_large_report_whole() {
 fn browser_diagnostics_preserves_a_degraded_local_request_observation() {
     let host = start_debug();
     let origin = host.origin();
-    let report_body = r#"{"hostState":"degraded","runtimeProgress":"9","transportState":"open","outputState":"open","recoverableEvent":{"code":"BROWSER_LOCAL_REQUEST_UNAVAILABLE","message":"Product Browser local runtime request failed for input: Failed to fetch"},"pageEvents":[]}"#;
+    let report_body = r#"{"hostState":"degraded","transportState":"open","outputState":"open","recoverableEvent":{"code":"BROWSER_LOCAL_REQUEST_UNAVAILABLE","message":"Product Browser local runtime request failed for input: Failed to fetch"},"pageEvents":[]}"#;
     let reported = request(
         &origin,
         &format!(
@@ -1169,8 +1211,16 @@ fn rejects_nonclosed_routes_headers_bodies_and_canonical_integers() {
     let origin = host.origin();
     let generic = request(&origin, "POST /__rusty/product/runtime/call HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
     assert!(generic.starts_with("HTTP/1.1 404 Not Found\r\n"));
-    let bad_realtime = request(&origin, "POST /__rusty/product/runtime/advance-realtime HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 24\r\n\r\n{\"observedTimeNs\":\"01\"}");
-    assert!(bad_realtime.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+    let clock = request(&origin, "POST /__rusty/product/runtime/advance-realtime HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 22\r\n\r\n{\"observedTimeNs\":\"1\"}");
+    assert!(
+        clock.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "no page advances the product's clock: {clock}"
+    );
+    let bad_lease = request(&origin, "POST /__rusty/product/runtime/control/claim HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{\"runtime\":{\"instanceId\":\"7\",\"generation\":\"1\",\"controlRevision\":\"1\"},\"label\":\"crew\",\"leaseMs\":\"01\"}");
+    assert!(
+        bad_lease.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{bad_lease}"
+    );
     let oversized = request(&origin, "POST /__rusty/product/runtime/input HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 999999999\r\n\r\n");
     assert!(oversized.starts_with("HTTP/1.1 413 Payload Too Large\r\n"));
     host.shutdown().unwrap();
@@ -1203,7 +1253,14 @@ fn sse_receives_runtime_receipt_outputs_without_blocking_post() {
 
 #[test]
 fn sse_delivers_realtime_publications_at_publication_cadence() {
-    let host = start_reconnect(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let host = start_reconnect_runtime(ReconnectRuntime {
+        started: false,
+        starts: Arc::default(),
+        attaches: Arc::default(),
+        fail_connect: false,
+        interval: Some(Duration::from_nanos(16_666_667)),
+        advances: Arc::default(),
+    });
     let mut stream = open_sse(host.address(), "/__rusty/product/runtime/outputs/fresh");
     let baseline = read_until(&mut stream, "\"operation\":\"start\"");
     assert!(baseline.contains("HTTP/1.1 200 OK\r\n"), "{baseline}");
@@ -1211,21 +1268,6 @@ fn sse_delivers_realtime_publications_at_publication_cadence() {
     stream
         .set_read_timeout(Some(Duration::from_millis(250)))
         .unwrap();
-    let origin = host.origin();
-    let publisher = thread::spawn(move || {
-        for observed_time in 1..=7 {
-            thread::sleep(Duration::from_micros(16_667));
-            let body = format!("{{\"observedTimeNs\":\"{observed_time}\"}}");
-            let response = request(
-                &origin,
-                &format!(
-                    "POST /__rusty/product/runtime/advance-realtime HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                ),
-            );
-            assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-        }
-    });
     let mut pending = String::new();
     let mut arrivals = Vec::new();
     while arrivals.len() < 7 {
@@ -1241,7 +1283,6 @@ fn sse_delivers_realtime_publications_at_publication_cadence() {
             }
         }
     }
-    publisher.join().unwrap();
 
     let mut intervals = arrivals
         .windows(2)
@@ -1261,21 +1302,25 @@ fn sse_delivers_realtime_publications_at_publication_cadence() {
 fn fresh_sse_connects_once_then_attaches_after_retained_outputs_are_evicted() {
     let starts = Arc::new(AtomicUsize::new(0));
     let attaches = Arc::new(AtomicUsize::new(0));
-    let host = start_reconnect(Arc::clone(&starts), Arc::clone(&attaches));
-    let origin = host.origin();
+    let advances = Arc::new(AtomicUsize::new(0));
+    let host = start_reconnect_runtime(ReconnectRuntime {
+        started: false,
+        starts: Arc::clone(&starts),
+        attaches: Arc::clone(&attaches),
+        fail_connect: false,
+        interval: Some(Duration::from_micros(100)),
+        advances: Arc::clone(&advances),
+    });
 
     let mut first = open_sse(host.address(), "/__rusty/product/runtime/outputs/fresh");
     let first_baseline = read_until(&mut first, "\"operation\":\"start\"");
     assert!(first_baseline.contains("\"operation\":\"start\""));
     drop(first);
 
-    for index in 0..=product_host::MAX_SUBSCRIBER_QUEUE_EVENTS {
-        let body = format!("{{\"observedTimeNs\":\"{}\"}}", index + 1);
-        let response = request(
-            &origin,
-            &format!("POST /__rusty/product/runtime/advance-realtime HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
-        );
-        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while advances.load(Ordering::SeqCst) <= product_host::MAX_SUBSCRIBER_QUEUE_EVENTS {
+        assert!(Instant::now() < deadline, "the product stopped advancing");
+        thread::sleep(Duration::from_millis(5));
     }
 
     let mut second = open_sse(host.address(), "/__rusty/product/runtime/outputs/fresh");
@@ -1318,11 +1363,14 @@ fn partial_fresh_baseline_reconnects_without_a_cursor_or_second_start() {
 
 #[test]
 fn fresh_sse_connect_runtime_error_is_reported_and_the_host_keeps_serving() {
-    let host = start_reconnect_with_failure(
-        Arc::new(AtomicUsize::new(0)),
-        Arc::new(AtomicUsize::new(0)),
-        true,
-    );
+    let host = start_reconnect_runtime(ReconnectRuntime {
+        started: false,
+        starts: Arc::default(),
+        attaches: Arc::default(),
+        fail_connect: true,
+        interval: None,
+        advances: Arc::default(),
+    });
     let origin = host.origin();
     let response = request(
         &origin,

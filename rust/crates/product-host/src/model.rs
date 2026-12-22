@@ -165,7 +165,6 @@ fn runtime_fault_fields(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProductHostBrowserDiagnosticsReport {
     pub host_state: ProductHostBrowserHostState,
-    pub runtime_progress: CanonicalU64,
     pub transport_state: ProductHostBrowserConnectionState,
     pub output_state: ProductHostBrowserConnectionState,
     #[ts(optional)]
@@ -448,9 +447,6 @@ pub enum ProductHostRuntimeState {
 /// lifecycle state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProductHostRuntimeScheduleState {
-    /// This runtime is caller driven and does not opt into the standard
-    /// Rust-host realtime scheduler.
-    Unsupported,
     Created,
     Running,
     /// Running, with playtest time held: only debug commands advance it, and
@@ -1261,7 +1257,7 @@ impl ProductHostRuntimeOutput {
     /// The browser shell's share of one Engine publication. Graphics,
     /// presentation and animation cue publications stay in the runtime,
     /// whose renderer applies them.
-    pub fn from_publication(publication: RuntimePublication) -> Option<Self> {
+    fn from_publication(publication: RuntimePublication) -> Option<Self> {
         let wire = match publication {
             RuntimePublication::Binding {
                 runtime,
@@ -1322,7 +1318,7 @@ impl ProductHostRuntimeOutput {
         }
     }
 
-    pub fn runtime_readout(readout: ProductHostRuntimeReadout) -> Self {
+    pub(crate) fn runtime_readout(readout: ProductHostRuntimeReadout) -> Self {
         Self {
             wire: ProductHostRuntimeOutputWire::RuntimeReadout { readout },
         }
@@ -1331,7 +1327,7 @@ impl ProductHostRuntimeOutput {
     /// Publishes one scheduled input admission result through the ordered
     /// runtime output stream. The HTTP input route only acknowledges mailbox
     /// admission; this is the later runtime-owned receipt.
-    pub fn runtime_input_result(result: ProductHostInputResult) -> Self {
+    pub(crate) fn runtime_input_result(result: ProductHostInputResult) -> Self {
         Self {
             wire: ProductHostRuntimeOutputWire::RuntimeInputResult { result },
         }
@@ -1390,13 +1386,6 @@ impl<T> ProductHostRuntimeReceipt<T> {
     pub fn into_parts(self) -> (T, Vec<RuntimePublication>) {
         self.receipt.into_parts()
     }
-
-    /// Encode only at the serving edge. Runtime receipts retain typed
-    /// Engine facts; the browser shell's share is converted here.
-    pub fn into_wire_parts(self) -> (T, Vec<ProductHostRuntimeOutput>) {
-        let (result, publications) = self.receipt.into_parts();
-        (result, wire_outputs(publications))
-    }
 }
 
 /// A receipt's publications as the browser shell's outputs. Binding and
@@ -1434,19 +1423,14 @@ pub trait ProductHostRuntime: Send + 'static {
     fn take_update_attribution(&mut self) -> Option<ProductHostUpdateAttribution> {
         None
     }
-    /// Reports whether the runtime participates in the standard Rust-host
-    /// realtime scheduler. Caller-driven runtimes return `Unsupported` by
-    /// default.
-    fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState {
-        ProductHostRuntimeScheduleState::Unsupported
-    }
+
+    /// What an observation of the host's clock does with the runtime now.
+    fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState;
 
     /// Returns the admitted realtime observation interval. A standard host
     /// must derive cadence from the runtime's own fixed-step configuration;
     /// it must not duplicate a product-specific hertz constant.
-    fn realtime_schedule_interval(&self) -> Option<std::time::Duration> {
-        None
-    }
+    fn realtime_schedule_interval(&self) -> std::time::Duration;
 
     /// How often the host should present between realtime observations, when
     /// the runtime has Engine-owned motion to show faster than its fixed
@@ -1619,7 +1603,6 @@ mod tests {
         let report: ProductHostBrowserDiagnosticsReport = serde_json::from_str(
             r#"{
                 "hostState":"ready",
-                "runtimeProgress":"9",
                 "transportState":"open",
                 "outputState":"open",
                 "pageEvents":[],

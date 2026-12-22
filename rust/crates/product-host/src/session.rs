@@ -1,10 +1,9 @@
 use std::sync::{LockResult, Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    CanonicalU64, ProductHostDebugResult, ProductHostError, ProductHostInputBatch,
-    ProductHostLifecycleOperation, ProductHostOperationResult, ProductHostRuntime,
-    ProductHostRuntimeBinding, ProductHostRuntimeError, ProductHostRuntimeReceipt,
-    ProductHostRuntimeScheduleState, ProductHostUpdateAttribution,
+    CanonicalU64, ProductHostDebugResult, ProductHostLifecycleOperation,
+    ProductHostOperationResult, ProductHostRuntime, ProductHostRuntimeBinding,
+    ProductHostRuntimeError, ProductHostRuntimeReceipt, ProductHostUpdateAttribution,
 };
 
 /// One serialized owner for a concrete runtime instance.
@@ -116,21 +115,11 @@ impl<R: ProductHostRuntime> ProductHostOperationOwner<R> {
             .map_err(|_| runtime_poisoned())
     }
 
-    /// Reads the runtime's explicit scheduler posture while holding the same
-    /// serialization guard as every mutating operation.
-    pub fn realtime_schedule_state(
-        &self,
-    ) -> Result<ProductHostRuntimeScheduleState, ProductHostRuntimeError> {
-        self.session
-            .with_locked(|runtime| runtime.realtime_schedule_state())
-            .map_err(|_| runtime_poisoned())
-    }
-
     /// Reads the runtime's admitted realtime observation interval under the
     /// same owner lock used by lifecycle and update operations.
     pub fn realtime_schedule_interval(
         &self,
-    ) -> Result<Option<std::time::Duration>, ProductHostRuntimeError> {
+    ) -> Result<std::time::Duration, ProductHostRuntimeError> {
         self.session
             .with_locked(|runtime| runtime.realtime_schedule_interval())
             .map_err(|_| runtime_poisoned())
@@ -235,15 +224,6 @@ impl<R: ProductHostRuntime> ProductHostOperationOwner<R> {
         self.with_runtime(|runtime| runtime.recover_input_overflow())
     }
 
-    /// Admits one already validated input batch through the runtime owner.
-    pub fn input(
-        &self,
-        batch: ProductHostInputBatch,
-    ) -> Result<ProductHostRuntimeReceipt<crate::ProductHostInputResult>, ProductHostRuntimeError>
-    {
-        self.with_runtime(|runtime| runtime.input(batch))
-    }
-
     /// Executes a product-owned generated debug command under the same mutex
     /// as lifecycle and update work. This is the initial direct safe point;
     /// no separate debug runtime or scheduler is introduced.
@@ -259,36 +239,6 @@ impl<R: ProductHostRuntime> ProductHostOperationOwner<R> {
     ) -> Result<ProductHostRuntimeReceipt<crate::ProductHostDebugCatalog>, ProductHostRuntimeError>
     {
         self.with_runtime(|runtime| runtime.describe_debug())
-    }
-
-    /// Strictly admits an input wire array, then forwards the validated batch
-    /// through the same direct owner path as [`Self::input`].
-    pub fn input_json(
-        &self,
-        bytes: &[u8],
-    ) -> Result<ProductHostRuntimeReceipt<crate::ProductHostInputResult>, ProductHostRuntimeError>
-    {
-        let batch = ProductHostInputBatch::decode_json(bytes).map_err(host_error_to_runtime)?;
-        self.input(batch)
-    }
-
-    /// Advances the realtime lane with one canonical host time.
-    pub fn advance_realtime(
-        &self,
-        observed_time_ns: CanonicalU64,
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
-    {
-        self.with_runtime(|runtime| runtime.advance_realtime(observed_time_ns))
-    }
-
-    /// Strictly admits a canonical JSON u64 and advances the realtime lane.
-    pub fn advance_realtime_json(
-        &self,
-        bytes: &[u8],
-    ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
-    {
-        let observed_time_ns = decode_canonical_u64(bytes)?;
-        self.advance_realtime(observed_time_ns)
     }
 
     pub(crate) fn with_runtime<T, F>(
@@ -312,28 +262,10 @@ pub(crate) fn runtime_poisoned() -> ProductHostRuntimeError {
     )
 }
 
-fn decode_canonical_u64(bytes: &[u8]) -> Result<CanonicalU64, ProductHostRuntimeError> {
-    CanonicalU64::decode_json(bytes)
-        .map_err(|_| {
-            ProductHostError::new(
-                "PRODUCT_HOST_CANONICAL_U64",
-                "canonical u64 JSON is invalid",
-            )
-        })
-        .map_err(host_error_to_runtime)
-}
-
-fn host_error_to_runtime(error: ProductHostError) -> ProductHostRuntimeError {
-    ProductHostRuntimeError::new(error.code(), error.detail())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::publication::RuntimePublication;
     use crate::ProductHostOperationKind;
-    use runtime_input::RuntimeInputBinding;
-    use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 
     struct FixtureRuntime;
 
@@ -343,7 +275,7 @@ mod tests {
         ) -> ProductHostRuntimeReceipt<ProductHostOperationResult> {
             ProductHostRuntimeReceipt::new(
                 ProductHostOperationResult::rejected(operation, "fixture"),
-                publications(),
+                Vec::new(),
             )
         }
     }
@@ -356,22 +288,15 @@ mod tests {
         }
     }
 
-    fn publications() -> Vec<RuntimePublication> {
-        vec![RuntimePublication::binding(
-            RuntimeInputBinding::new(
-                RuntimeInstanceId::new(1),
-                RuntimeGeneration::new(1),
-                RuntimeControlRevision::new(1),
-            ),
-            0,
-        )]
-    }
-
-    fn readout() -> crate::ProductHostRuntimeReadout {
-        crate::ProductHostRuntimeReadout::new(binding(), crate::ProductHostRuntimeState::Running)
-    }
-
     impl ProductHostRuntime for FixtureRuntime {
+        fn realtime_schedule_state(&self) -> crate::ProductHostRuntimeScheduleState {
+            crate::ProductHostRuntimeScheduleState::Created
+        }
+
+        fn realtime_schedule_interval(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(1)
+        }
+
         fn lifecycle(
             &mut self,
             operation: ProductHostLifecycleOperation,
@@ -382,24 +307,12 @@ mod tests {
 
         fn input(
             &mut self,
-            batch: ProductHostInputBatch,
+            _batch: crate::ProductHostInputBatch,
         ) -> Result<ProductHostRuntimeReceipt<crate::ProductHostInputResult>, ProductHostRuntimeError>
         {
-            let accepted_through = batch
-                .events()
-                .last()
-                .map(|event| CanonicalU64::new(event.sequence()));
             Ok(ProductHostRuntimeReceipt::new(
-                crate::ProductHostInputResult::with_progress(
-                    batch.events().len(),
-                    batch.events().len(),
-                    0,
-                    accepted_through,
-                    accepted_through,
-                    CanonicalU64::new(2),
-                    readout(),
-                ),
-                publications(),
+                crate::ProductHostInputResult::rejected("fixture"),
+                Vec::new(),
             ))
         }
 
@@ -431,39 +344,6 @@ mod tests {
             || cleared.set(true),
         );
         assert!(!cleared.get());
-    }
-
-    #[test]
-    fn direct_and_json_operations_return_owner_receipts() {
-        let session = ProductHostOperationOwner::new(FixtureRuntime);
-        assert_eq!(
-            session
-                .lifecycle(ProductHostLifecycleOperation::Start)
-                .unwrap()
-                .into_parts()
-                .1
-                .len(),
-            1
-        );
-        assert_eq!(session.input_json(b"[]").unwrap().into_parts().1.len(), 1);
-        assert_eq!(
-            session
-                .advance_realtime_json(br#""2""#)
-                .unwrap()
-                .into_parts()
-                .1
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn json_admission_rejects_malformed_and_trailing_payloads() {
-        let session = ProductHostOperationOwner::new(FixtureRuntime);
-        let input = session.input_json(br#"[] trailing"#).unwrap_err();
-        assert_eq!(input.code(), "PRODUCT_HOST_INPUT_DECODE");
-        let time = session.advance_realtime_json(br#"01"#).unwrap_err();
-        assert_eq!(time.code(), "PRODUCT_HOST_CANONICAL_U64");
     }
 }
 

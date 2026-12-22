@@ -25,7 +25,7 @@ import type {
   RuntimeInputWireEvent,
   RuntimeUiProjectionEnvelope,
 } from './generated/contracts.js';
-import { createProductBrowserCadence, type ProductBrowserCadence } from './realtime-cadence.js';
+import { createProductBrowserInputCadence, type ProductBrowserInputCadence } from './input-cadence.js';
 
 /** Fixed current artifact identity; compatibility follows actual code changes. */
 
@@ -37,15 +37,6 @@ const isControllerFact = (event: RuntimeInputWireEvent): boolean =>
     || event.fact.kind === 'controller-button-value');
 
 export const PRODUCT_BROWSER_HOST_ARTIFACT = 'rusty.product.browser-host' as const;
-
-/**
- * Selects the owner that admits fixed-step realtime work.
- *
- * `rust-host` is the product host's scheduler: the page still drains typed
- * input on each animation frame, but it never asks the runtime to advance
- * from its own clock. `browser` advances realtime from the page cadence.
- */
-export type ProductBrowserRealtimeAdvanceOwner = 'browser' | 'rust-host';
 
 /**
  * The fixed lifecycle operation vocabulary carried by the local bridge. The
@@ -115,9 +106,6 @@ export interface ProductBrowserRuntimeAdapter {
   readonly reportBrowserDiagnostics?: (
     report: ProductHostBrowserDiagnosticsReport,
   ) => Promise<ProductHostBrowserDiagnosticsResult>;
-  readonly advanceRealtime: (
-    observedTimeNs: string,
-  ) => Promise<ProductHostOperationResult>;
   readonly subscribeTerminalFailures?: (
     listener: ProductBrowserRuntimeTerminalFailureListener,
   ) => () => void;
@@ -141,8 +129,6 @@ export interface ProductBrowserRuntimeAdapter {
 export interface ProductBrowserHostOptions {
   readonly root: HTMLElement;
   readonly transport: ProductBrowserRuntimeAdapter;
-  /** Owner of realtime simulation admission. Defaults to `browser`. */
-  readonly realtimeAdvanceOwner?: ProductBrowserRealtimeAdvanceOwner;
   /** Where the runtime draws the world: streamed to this page (the default) or to the desktop window. */
   readonly output?: ProductHostRenderOutput;
   readonly mountUi: RustyApplicationUiMount;
@@ -174,7 +160,6 @@ export interface ProductBrowserUiProjectionOptions {
 export interface ProductBrowserHostReadout {
   readonly artifact: typeof PRODUCT_BROWSER_HOST_ARTIFACT;
   readonly state: 'starting' | 'ready' | 'degraded' | 'failed' | 'disposed';
-  readonly realtimeAdvanceOwner: ProductBrowserRealtimeAdvanceOwner;
   readonly host: RustyApplicationHostReadout | null;
   readonly runtime: ProductHostRuntimeReadout | null;
   readonly lastFailure: string | null;
@@ -214,14 +199,6 @@ interface ProductBrowserOperationQueue {
 
 const MAXIMUM_PENDING_OUTPUTS = 64;
 
-/** This is the sole browser cadence observation that can be safely dropped. */
-export function isDroppedClockRegression(result: ProductHostOperationResult): boolean {
-  return !result.accepted
-    && result.disposition === 'rejected-recoverable'
-    && result.code === 'CSHARP_LIFECYCLE_CLOCK_REGRESSION'
-    && result.operation === 'advance-realtime';
-}
-
 /**
  * Buffers runtime outputs that arrive before the application has mounted.
  * Readouts are snapshots and UI projections replace their stream's previous
@@ -253,16 +230,12 @@ export function syncProductBrowserHealthDatasets(
   roots: readonly Pick<HTMLElement, 'dataset'>[],
   values: {
     readonly state: ProductBrowserHostReadout['state'];
-    readonly progress: string;
     readonly failure: string | null;
   },
 ): void {
   for (const root of roots) {
     if (root.dataset['rustyProductHostState'] !== values.state) {
       root.dataset['rustyProductHostState'] = values.state;
-    }
-    if (root.dataset['rustyProductRuntimeProgress'] !== values.progress) {
-      root.dataset['rustyProductRuntimeProgress'] = values.progress;
     }
     if (values.failure === null) {
       if (root.dataset['rustyProductRuntimeFailure'] !== undefined) {
@@ -286,7 +259,6 @@ export async function mountProductBrowserHostWithApplication(
   mountApplication: typeof mountRustyApplication,
 ): Promise<ProductBrowserHost> {
   validateOptions(options);
-  const realtimeAdvanceOwner = options.realtimeAdvanceOwner ?? 'browser';
   const transport = options.transport;
   const queue = createOperationQueue();
   let state: ProductBrowserHostReadout['state'] = 'starting';
@@ -355,17 +327,14 @@ export async function mountProductBrowserHostWithApplication(
   let browserDiagnosticsReportInFlight = false;
   let pendingHealthTransition = false;
   let transportClosed = false;
-  let runtimeProgress = 0;
   let lastDiagnosticsStatusKey: string | null = null;
   let baselineConfirmationRevision = 0;
   let terminalDiagnosticsReported = false;
-  let recoverableClockDiagnosticPending = false;
-  let recoverableClockDiagnosticReported = false;
   const pendingOutputs: ProductHostRuntimeOutput[] = [];
 
   // These are deliberately small, product-neutral observation markers. They
-  // let an outer host prove that a mounted runtime is still making accepted
-  // progress without inspecting a product's UI, facts, or content vocabulary.
+  // let an outer host see whether a mounted page is ready, and why it failed,
+  // without inspecting a product's UI, facts, or content vocabulary.
   const publishHealth = (
     reportToTransport = true,
     pageEvents: readonly { readonly kind: 'error' | 'unhandled-rejection'; readonly code: string; readonly message: string }[] = [],
@@ -374,7 +343,6 @@ export async function mountProductBrowserHostWithApplication(
     const roots = [options.root, document.body].filter((root): root is HTMLElement => root !== null);
     syncProductBrowserHealthDatasets(roots, {
       state,
-      progress: String(runtimeProgress),
       failure: (failure ?? recoveryFailure)?.message ?? null,
     });
     if (!reportToTransport && pageEvents.length === 0) return;
@@ -388,17 +356,12 @@ export async function mountProductBrowserHostWithApplication(
     const hostState = state === 'starting' ? 'loading' : state;
     const connection = transportClosed ? 'closed' : 'open';
     const statusKey = `${hostState}/${connection}/${baselineConfirmationRevision}`;
-    const recoverableEvent = recoverableClockDiagnosticPending && !recoverableClockDiagnosticReported
+    const recoverableEvent = recoveryFailure !== null && !recoveryDiagnosticReported
       ? Object.freeze({
-          code: 'CSHARP_LIFECYCLE_CLOCK_REGRESSION' as const,
-          message: 'dropped a regressing browser realtime observation; awaiting a later monotonic observation',
+          code: 'BROWSER_LOCAL_REQUEST_UNAVAILABLE',
+          message: recoveryFailure.message,
         })
-      : recoveryFailure !== null && !recoveryDiagnosticReported
-        ? Object.freeze({
-            code: 'BROWSER_LOCAL_REQUEST_UNAVAILABLE' as const,
-            message: recoveryFailure.message,
-          })
-        : undefined;
+      : undefined;
     const shouldReport = reportToTransport && transport.reportBrowserDiagnostics !== undefined
       && (includeTerminal || recoverableEvent !== undefined || pageEvents.length > 0 || statusKey !== lastDiagnosticsStatusKey);
     if (!shouldReport) return;
@@ -411,7 +374,6 @@ export async function mountProductBrowserHostWithApplication(
     }
     const report = Object.freeze({
       hostState,
-      runtimeProgress: String(runtimeProgress),
       transportState: connection,
       outputState: connection,
       ...(includeTerminal ? { firstTerminal: terminal } : {}),
@@ -429,13 +391,7 @@ export async function mountProductBrowserHostWithApplication(
       () => {
         lastDiagnosticsStatusKey = statusKey;
         if (includeTerminal) terminalDiagnosticsReported = true;
-        if (recoverableEvent?.code === 'CSHARP_LIFECYCLE_CLOCK_REGRESSION') {
-          recoverableClockDiagnosticPending = false;
-          recoverableClockDiagnosticReported = true;
-        }
-        if (recoverableEvent?.code === 'BROWSER_LOCAL_REQUEST_UNAVAILABLE') {
-          recoveryDiagnosticReported = true;
-        }
+        if (recoverableEvent !== undefined) recoveryDiagnosticReported = true;
         followUp();
       },
       followUp,
@@ -494,7 +450,7 @@ export async function mountProductBrowserHostWithApplication(
     return failure;
   };
 
-  let cadence: ProductBrowserCadence | null = null;
+  let cadence: ProductBrowserInputCadence | null = null;
   let removePageDiagnosticListeners: (() => void) | null = null;
   const closeTransport = (cause?: string): void => {
     if (transportClosed) return;
@@ -592,7 +548,7 @@ export async function mountProductBrowserHostWithApplication(
     host.uiProjection?.bindRuntime(runtime);
     inputRecovery = null;
     restoreReadyAfterHealthyTransport();
-    cadence?.pulseInput(globalThis.performance?.now() ?? Date.now());
+    cadence?.deliver();
     return true;
   };
 
@@ -805,13 +761,7 @@ export async function mountProductBrowserHostWithApplication(
   const applyOperationResult = (
     result: ProductHostOperationResult,
     rejectedCode: ProductBrowserHostError['code'] = 'transport_failed',
-    allowDroppedClockRegression = false,
   ): boolean => {
-    if (allowDroppedClockRegression && isDroppedClockRegression(result)) {
-      recoverableClockDiagnosticPending = true;
-      publishHealth();
-      return false;
-    }
     applyOutputBatch(operationOutputs(result));
     if (!result.accepted) {
       // A typed recoverable or resync receipt is a completed operation. The
@@ -877,8 +827,7 @@ export async function mountProductBrowserHostWithApplication(
     }
   };
 
-  cadence = createProductBrowserCadence({
-    realtimeAdvanceOwner,
+  cadence = createProductBrowserInputCadence({
     isReady: () => inputRecovery === null
       && started
       && (state === 'ready' || state === 'degraded'),
@@ -890,26 +839,7 @@ export async function mountProductBrowserHostWithApplication(
       return host.input?.drain() ?? [];
     },
     sendInput,
-    advanceRealtime: async (observedTimeNs) => {
-      requireReady();
-      const accepted = applyOperationResult(
-        await transport.advanceRealtime(observedTimeNs),
-        'transport_failed',
-        true,
-      );
-      if (accepted) {
-        recoverableClockDiagnosticPending = false;
-        recoverableClockDiagnosticReported = false;
-      }
-      if (accepted && realtimeAdvanceOwner === 'browser') {
-        runtimeProgress += 1;
-        publishHealth();
-      }
-    },
-    onFailure: (cause) => {
-      if (isRecoveryGateError(cause)) return;
-      recoverOrClose(cause, 'transport_failed');
-    },
+    onFailure: (cause) => { recoverOrClose(cause, 'transport_failed'); },
   });
 
   let runtimeInput: RustyApplicationRuntimeInputOptions | undefined;
@@ -919,7 +849,7 @@ export async function mountProductBrowserHostWithApplication(
       ...runtimeInputOptions,
       onAvailable: () => {
         if (inputRecovery !== null) requestInputRecovery();
-        else cadence?.pulseInput(globalThis.performance?.now() ?? Date.now());
+        else cadence?.deliver();
       },
       ...(binding === undefined
         ? {}
@@ -978,7 +908,7 @@ export async function mountProductBrowserHostWithApplication(
       mountUi: options.mountUi,
       lifecycle,
       ...(options.output === undefined ? {} : { output: options.output }),
-      onCadence: (timeMs) => cadence?.enqueue(timeMs),
+      onCadence: () => cadence?.deliver(),
       ...(options.presentationAspectBounds === undefined
         ? {}
         : { presentationAspectBounds: options.presentationAspectBounds }),
@@ -1063,7 +993,6 @@ export async function mountProductBrowserHostWithApplication(
   const readout = (): ProductBrowserHostReadout => Object.freeze({
     artifact: PRODUCT_BROWSER_HOST_ARTIFACT,
     state,
-    realtimeAdvanceOwner,
     host: application?.readout() ?? null,
     runtime: runtimeReadout,
     lastFailure: (failure ?? recoveryFailure)?.message ?? null,
@@ -1157,11 +1086,6 @@ function validateOptions(options: ProductBrowserHostOptions): void {
   }
   if (options.root.childNodes.length > 0) {
     throw new ProductBrowserHostError('invalid_options', 'Product Browser Host root must be empty');
-  }
-  if (options.realtimeAdvanceOwner !== undefined
-    && options.realtimeAdvanceOwner !== 'browser'
-    && options.realtimeAdvanceOwner !== 'rust-host') {
-    throw new ProductBrowserHostError('invalid_options', 'Product Browser Host realtime advance owner is invalid');
   }
   if (typeof options.mountUi !== 'function') {
     throw new ProductBrowserHostError('invalid_options', 'Product Browser Host mountUi must be a function');

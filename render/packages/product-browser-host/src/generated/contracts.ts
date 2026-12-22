@@ -96,7 +96,7 @@ export type ProductHostBrowserConnectionState = "open" | "closed";
  * The browser host's typed observation report: a health report, not a
  * browser console or generic diagnostic transport.
  */
-export type ProductHostBrowserDiagnosticsReport = { hostState: ProductHostBrowserHostState, runtimeProgress: CanonicalU64, transportState: ProductHostBrowserConnectionState, outputState: ProductHostBrowserConnectionState, firstTerminal?: ProductHostBrowserTerminalDiagnostic, recoverableEvent?: ProductHostBrowserTerminalDiagnostic, pageEvents: Array<ProductHostBrowserPageDiagnostic>, attachment?: ProductHostBrowserAttachment, };
+export type ProductHostBrowserDiagnosticsReport = { hostState: ProductHostBrowserHostState, transportState: ProductHostBrowserConnectionState, outputState: ProductHostBrowserConnectionState, firstTerminal?: ProductHostBrowserTerminalDiagnostic, recoverableEvent?: ProductHostBrowserTerminalDiagnostic, pageEvents: Array<ProductHostBrowserPageDiagnostic>, attachment?: ProductHostBrowserAttachment, };
 
 export type ProductHostBrowserDiagnosticsResult = { accepted: boolean, reported: number, };
 
@@ -219,11 +219,6 @@ admittedThrough?: CanonicalU64, readout?: ProductHostRuntimeReadout, diagnostic?
  * An inclusive width-to-height range.
  */
 export type ProductHostPresentationAspect = { minimum: number, maximum: number, };
-
-/**
- * `advance-realtime`: the page's monotonic clock, in nanoseconds.
- */
-export type ProductHostRealtimeRequest = { observedTimeNs: CanonicalU64, };
 
 /**
  * Where the runtime presents the frames it renders.

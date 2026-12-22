@@ -76,7 +76,6 @@ export function gameWorker(worker, surface) {
             },
             lifecycle: (operation) => call({ lifecycle: operation.kind }),
             input: (batch) => call({ input: batch }),
-            advanceRealtime: () => Promise.reject(new Error('the game worker advances realtime on its own clock')),
             subscribeTerminalFailures(listener) {
                 failures.add(listener);
                 return () => failures.delete(listener);
