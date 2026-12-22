@@ -33,27 +33,24 @@ use runtime_diagnostics::RuntimeDiagnosticsSink;
 /// Engine-owned Dynamics worlds. Each world keeps one live solver; C# holds
 /// typed world and body handles, and a body handle is also its solver identity.
 pub(crate) struct RuntimeDynamicsBridge {
-    worlds: BTreeMap<u64, WorldSlot>,
-    bodies: BTreeMap<u64, BodySlot>,
+    worlds: Handles<DynamicsWorld>,
+    /// Each body's world. Ragdoll bones and severed parts take body handles
+    /// too, which their owners keep.
+    bodies: Handles<u64>,
     collision_source: SpatialCollisionSource,
-    next_world: u64,
-    next_body: u64,
     /// Backing for the latest borrowed step/read or world result. Returned
     /// pointers stay valid until the next call on this bridge.
     body_facts: Vec<NativeDynamicsBodyFact>,
     contacts: Vec<NativeDynamicsContact>,
     operation_diagnostics: crate::operation_diagnostics::OperationDiagnostics,
-    ragdolls: BTreeMap<u64, ragdoll::RagdollSlot>,
-    next_ragdoll: u64,
+    ragdolls: Handles<ragdoll::Ragdoll>,
     /// Ragdoll joint identities, counting down so they stay clear of the
     /// product's own.
     next_internal_joint: u64,
     /// Backing for the latest borrowed ragdoll result.
     ragdoll_bones: Box<[NativeTransform]>,
-    severed_parts: BTreeMap<u64, severed::SeveredSlot>,
-    next_severed_part: u64,
-    soft_bodies: BTreeMap<u64, soft_body::SoftBodySlot>,
-    next_soft_body: u64,
+    severed_parts: Handles<severed::SeveredPart>,
+    soft_bodies: Handles<soft_body::SoftBody>,
     /// Backing for the latest borrowed soft-body particles result.
     soft_particles: Vec<NativeDynamicsSoftBodyParticle>,
     /// The sibling Animation bridge ragdolls pose (`bind_appearance`).
@@ -65,13 +62,60 @@ pub(crate) struct RuntimeDynamicsBridge {
     warnings: crate::diagnostics::RequestWarnings,
 }
 
-#[allow(
-    clippy::large_enum_variant,
-    reason = "world slots retain live Engine world state inline so lifecycle transitions do not add allocation ownership"
-)]
-enum WorldSlot {
-    Active(DynamicsWorld),
-    Tombstoned,
+/// What the product's handles of one kind name. Handles count up from 1 and
+/// none is given twice, so one already given that names nothing was
+/// destroyed.
+struct Handles<T> {
+    kind: &'static str,
+    next: u64,
+    live: BTreeMap<u64, T>,
+}
+
+impl<T> Handles<T> {
+    fn new(kind: &'static str) -> Self {
+        Self {
+            kind,
+            next: 1,
+            live: BTreeMap::new(),
+        }
+    }
+
+    fn allocate(&mut self) -> u64 {
+        let handle = self.next;
+        self.next += 1;
+        handle
+    }
+
+    /// Whether `handle` still names something; refuses one never given.
+    fn lives(&self, handle: u64) -> Result<bool, CsharpEngineServicesError> {
+        let live = self.live.contains_key(&handle);
+        if live || (1..self.next).contains(&handle) {
+            Ok(live)
+        } else {
+            Err(unknown(self.kind, handle))
+        }
+    }
+
+    fn get(&self, handle: u64) -> Result<&T, CsharpEngineServicesError> {
+        self.live
+            .get(&handle)
+            .ok_or_else(|| names_nothing(self.kind, self.next, handle))
+    }
+
+    fn get_mut(&mut self, handle: u64) -> Result<&mut T, CsharpEngineServicesError> {
+        self.live
+            .get_mut(&handle)
+            .ok_or_else(|| names_nothing(self.kind, self.next, handle))
+    }
+
+    /// The live handles whose entry `keep` picks.
+    fn of(&self, keep: impl Fn(&T) -> bool) -> Vec<u64> {
+        self.live
+            .iter()
+            .filter(|(_, entry)| keep(entry))
+            .map(|(handle, _)| *handle)
+            .collect()
+    }
 }
 
 struct DynamicsWorld {
@@ -100,11 +144,6 @@ struct BodyContactSummary {
     latest: NativeDynamicsContactFact,
 }
 
-enum BodySlot {
-    Active { world: u64 },
-    Tombstoned,
-}
-
 fn solver_error(code: &'static str) -> impl Fn(DynamicsError) -> CsharpEngineServicesError {
     move |error| CsharpEngineServicesError::new(code, error.code())
 }
@@ -118,10 +157,7 @@ impl RuntimeDynamicsBridge {
         wires: &mut crate::collision_inspection::Wires,
     ) {
         use crate::collision_inspection::{turned_bounds, CollisionLineKind, CollisionSource};
-        for (&world_id, slot) in &self.worlds {
-            let WorldSlot::Active(world) = slot else {
-                continue;
-            };
+        for (&world_id, world) in &self.worlds.live {
             for (&body, component) in &world.bodies {
                 let Some(pose) = world.solver.body(DynamicsBodyId(body)) else {
                     continue;
@@ -289,22 +325,17 @@ impl RuntimeDynamicsBridge {
 
     pub(crate) fn new(collision_source: SpatialCollisionSource) -> Self {
         Self {
-            worlds: BTreeMap::new(),
-            bodies: BTreeMap::new(),
+            worlds: Handles::new("world"),
+            bodies: Handles::new("body"),
             collision_source,
-            next_world: 1,
-            next_body: 1,
             body_facts: Vec::new(),
             contacts: Vec::new(),
             operation_diagnostics: Default::default(),
-            ragdolls: BTreeMap::new(),
-            next_ragdoll: 1,
+            ragdolls: Handles::new("ragdoll"),
             next_internal_joint: u64::MAX,
             ragdoll_bones: Box::new([]),
-            severed_parts: BTreeMap::new(),
-            next_severed_part: 1,
-            soft_bodies: BTreeMap::new(),
-            next_soft_body: 1,
+            severed_parts: Handles::new("severed part"),
+            soft_bodies: Handles::new("soft body"),
             soft_particles: Vec::new(),
             appearance: None,
             water_fields: None,
@@ -336,12 +367,6 @@ impl RuntimeDynamicsBridge {
         }
     }
 
-    fn allocate(counter: &mut u64) -> u64 {
-        let value = *counter;
-        *counter += 1;
-        value
-    }
-
     fn create_world(
         &mut self,
         config: NativeDynamicsWorldConfig,
@@ -353,10 +378,10 @@ impl RuntimeDynamicsBridge {
                 "gravity was not finite",
             ));
         }
-        let value = Self::allocate(&mut self.next_world);
-        self.worlds.insert(
+        let value = self.worlds.allocate();
+        self.worlds.live.insert(
             value,
-            WorldSlot::Active(DynamicsWorld {
+            DynamicsWorld {
                 solver: DynamicsSolver::new(vec3_f64(gravity)),
                 bound_scene: None,
                 bodies: BTreeMap::new(),
@@ -367,7 +392,7 @@ impl RuntimeDynamicsBridge {
                 water_planes: Vec::new(),
                 water_fields: Vec::new(),
                 floating: Vec::new(),
-            }),
+            },
         );
         Ok(NativeDynamicsWorldHandle { value })
     }
@@ -376,22 +401,10 @@ impl RuntimeDynamicsBridge {
         &mut self,
         handle: NativeDynamicsWorldHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let bodies = match self.worlds.get(&handle.value) {
-            Some(WorldSlot::Active(world)) => world.bodies.keys().copied().collect::<Vec<_>>(),
-            Some(WorldSlot::Tombstoned) => return Ok(()),
-            None => return Err(unknown("world", handle.value)),
-        };
-        let ragdolls: Vec<u64> = self
-            .ragdolls
-            .iter()
-            .filter_map(|(ragdoll, slot)| match slot {
-                ragdoll::RagdollSlot::Active(active) if active.world == handle.value => {
-                    Some(*ragdoll)
-                }
-                _ => None,
-            })
-            .collect();
-        for ragdoll in ragdolls {
+        if !self.worlds.lives(handle.value)? {
+            return Ok(());
+        }
+        for ragdoll in self.ragdolls.of(|ragdoll| ragdoll.world == handle.value) {
             self.release_ragdoll(ragdoll)?;
         }
         for part in self.severed_parts_of(handle.value) {
@@ -400,9 +413,10 @@ impl RuntimeDynamicsBridge {
         for soft_body in self.soft_bodies_of(handle.value) {
             self.release_soft_body(soft_body);
         }
-        self.worlds.insert(handle.value, WorldSlot::Tombstoned);
-        for body in bodies {
-            self.bodies.insert(body, BodySlot::Tombstoned);
+        if let Some(world) = self.worlds.live.remove(&handle.value) {
+            for body in world.bodies.keys() {
+                self.bodies.live.remove(body);
+            }
         }
         Ok(())
     }
@@ -498,7 +512,7 @@ impl RuntimeDynamicsBridge {
         config: BodyConfig,
     ) -> Result<NativeDynamicsBodyHandle, CsharpEngineServicesError> {
         self.active_world(world_handle)?;
-        let handle = Self::allocate(&mut self.next_body);
+        let handle = self.bodies.allocate();
         let world = self.active_world_mut(world_handle)?;
         let perceived = world
             .solver
@@ -510,12 +524,7 @@ impl RuntimeDynamicsBridge {
             ))
             .map_err(solver_error("CSHARP_DYNAMICS_BODY"))?;
         world.bodies.insert(handle, config.body);
-        self.bodies.insert(
-            handle,
-            BodySlot::Active {
-                world: world_handle,
-            },
-        );
+        self.bodies.live.insert(handle, world_handle);
         self.warn("CSHARP_DYNAMICS_BODY", perceived);
         self.warn_scale(&config.transform);
         Ok(NativeDynamicsBodyHandle { value: handle })
@@ -525,12 +534,10 @@ impl RuntimeDynamicsBridge {
         &mut self,
         handle: NativeDynamicsBodyHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let world = match self.bodies.get(&handle.value) {
-            Some(BodySlot::Active { world }) => *world,
-            Some(BodySlot::Tombstoned) => return Ok(()),
-            None => return Err(unknown("body", handle.value)),
-        };
-        self.remove_body(world, handle.value)
+        if !self.bodies.lives(handle.value)? {
+            return Ok(());
+        }
+        self.remove_body(self.active_body(handle.value)?, handle.value)
     }
 
     /// Remove a body, the ropes attached to it and any chain anchored on it.
@@ -559,7 +566,7 @@ impl RuntimeDynamicsBridge {
         world.contacts.remove(&handle);
         released.push(handle);
         for handle in released {
-            self.bodies.insert(handle, BodySlot::Tombstoned);
+            self.bodies.live.remove(&handle);
         }
         Ok(())
     }
@@ -609,10 +616,7 @@ impl RuntimeDynamicsBridge {
             request.steps,
             &actions,
         )?;
-        let world = match self.worlds.get(&request.world.value) {
-            Some(WorldSlot::Active(world)) => world,
-            _ => return Err(unknown("world", request.world.value)),
-        };
+        let world = self.worlds.get(request.world.value)?;
         self.body_facts.clear();
         self.body_facts
             .extend(bodies.iter().map(|body| NativeDynamicsBodyFact {
@@ -969,11 +973,7 @@ impl RuntimeDynamicsBridge {
         &mut self,
         request: NativeDynamicsWorldReadRequest,
     ) -> Result<NativeDynamicsWorldResult, CsharpEngineServicesError> {
-        let world = match self.worlds.get(&request.world.value) {
-            Some(WorldSlot::Active(world)) => world,
-            Some(WorldSlot::Tombstoned) => return Err(tombstoned("world")),
-            None => return Err(unknown("world", request.world.value)),
-        };
+        let world = self.worlds.get(request.world.value)?;
         self.body_facts.clear();
         self.body_facts
             .extend(world.bodies.keys().map(|&body| NativeDynamicsBodyFact {
@@ -1011,28 +1011,16 @@ impl RuntimeDynamicsBridge {
         &mut self,
         handle: u64,
     ) -> Result<&mut DynamicsWorld, CsharpEngineServicesError> {
-        match self.worlds.get_mut(&handle) {
-            Some(WorldSlot::Active(world)) => Ok(world),
-            Some(WorldSlot::Tombstoned) => Err(tombstoned("world")),
-            None => Err(unknown("world", handle)),
-        }
+        self.worlds.get_mut(handle)
     }
 
     fn active_world(&self, handle: u64) -> Result<&DynamicsWorld, CsharpEngineServicesError> {
-        match self.worlds.get(&handle) {
-            Some(WorldSlot::Active(world)) => Ok(world),
-            Some(WorldSlot::Tombstoned) => Err(tombstoned("world")),
-            None => Err(unknown("world", handle)),
-        }
+        self.worlds.get(handle)
     }
 
     /// The world owning a live body handle.
     fn active_body(&self, handle: u64) -> Result<u64, CsharpEngineServicesError> {
-        match self.bodies.get(&handle) {
-            Some(BodySlot::Active { world }) => Ok(*world),
-            Some(BodySlot::Tombstoned) => Err(tombstoned("body")),
-            None => Err(unknown("body", handle)),
-        }
+        self.bodies.get(handle).copied()
     }
 
     /// Require a live body in `world`.
@@ -1208,7 +1196,11 @@ fn unknown(kind: &str, value: u64) -> CsharpEngineServicesError {
     )
 }
 
-fn tombstoned(kind: &str) -> CsharpEngineServicesError {
+/// Why `handle` names nothing: destroyed, or never given (`next` is).
+fn names_nothing(kind: &str, next: u64, handle: u64) -> CsharpEngineServicesError {
+    if !(1..next).contains(&handle) {
+        return unknown(kind, handle);
+    }
     CsharpEngineServicesError::new(
         "CSHARP_DYNAMICS_HANDLE",
         format!("{kind} handle was destroyed"),
@@ -3777,6 +3769,51 @@ mod tests {
             .unwrap();
         bridge.destroy_world(parent_first_world).unwrap();
         bridge.destroy_body(parent_first_body).unwrap();
+    }
+
+    /// Nothing is kept of what was destroyed: its handle, below the next one
+    /// given, says so.
+    #[test]
+    fn destroyed_worlds_and_bodies_leave_nothing_behind_and_still_refuse() {
+        let spatial = crate::spatial::RuntimeSpatialBridge::new();
+        let mut bridge = RuntimeDynamicsBridge::new(spatial.collision_source());
+        let config = NativeDynamicsWorldConfig {
+            gravity: NativeVec3::default(),
+        };
+        let mut last = None;
+        for _ in 0..8 {
+            let world = bridge.create_world(config).unwrap();
+            let bodies = [0; 16].map(|_| {
+                bridge
+                    .create_body(&NativeDynamicsCreateBodyRequest {
+                        world,
+                        body: body_config(NativeVec3::default()),
+                    })
+                    .unwrap()
+            });
+            // Half go on their own, half with their world.
+            for body in &bodies[..8] {
+                bridge.destroy_body(*body).unwrap();
+            }
+            bridge.destroy_world(world).unwrap();
+            last = Some((world, bodies));
+        }
+        assert!(bridge.worlds.live.is_empty() && bridge.bodies.live.is_empty());
+        let (world, bodies) = last.unwrap();
+        for body in [bodies[0], bodies[15]] {
+            let refused = bridge.read(NativeDynamicsReadRequest { body }).unwrap_err();
+            assert!(refused.to_string().contains("body handle was destroyed"));
+            bridge.destroy_body(body).unwrap();
+        }
+        let refused = bridge.active_world(world.value).err().unwrap();
+        assert!(refused.to_string().contains("world handle was destroyed"));
+        // A handle never given is a mistake, not a destroyed one.
+        for value in [0, world.value + 1] {
+            let refused = bridge
+                .destroy_world(NativeDynamicsWorldHandle { value })
+                .unwrap_err();
+            assert!(refused.to_string().contains("unknown world handle"));
+        }
     }
 
     /// Copies one borrowed world result, as the generated managed caller does.

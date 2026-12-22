@@ -25,7 +25,6 @@ fn floor() -> CollisionProjection {
         }
     }
     world.insert(ChunkCoord::new(0, -1, 0), chunk);
-    world.drain_dirty();
     CollisionProjection::build(&world)
 }
 

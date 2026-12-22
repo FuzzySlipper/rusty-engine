@@ -20,11 +20,6 @@ pub(super) struct SeveredPart {
     scale: [f32; 3],
 }
 
-pub(super) enum SeveredSlot {
-    Active(SeveredPart),
-    Tombstoned,
-}
-
 fn severed_error(message: impl Into<String>) -> CsharpEngineServicesError {
     CsharpEngineServicesError::new("CSHARP_SEVERED_PART", message)
 }
@@ -55,7 +50,7 @@ impl RuntimeDynamicsBridge {
             }),
         };
         let bone = RagdollBone {
-            body: DynamicsBodyId(Self::allocate(&mut self.next_body)),
+            body: DynamicsBodyId(self.bodies.allocate()),
             tip,
             shape,
             mass,
@@ -90,10 +85,10 @@ impl RuntimeDynamicsBridge {
             solver.remove_body(bone.body);
             return Err(solver_error("CSHARP_SEVERED_PART")(error));
         }
-        let handle = Self::allocate(&mut self.next_severed_part);
-        self.severed_parts.insert(
+        let handle = self.severed_parts.allocate();
+        self.severed_parts.live.insert(
             handle,
-            SeveredSlot::Active(SeveredPart {
+            SeveredPart {
                 world: request.world.value,
                 instance: request.instance.value,
                 joint,
@@ -105,7 +100,7 @@ impl RuntimeDynamicsBridge {
                     .map(|joint| joint.model)
                     .collect(),
                 scale: source.latest.joints[joint as usize].world.scale,
-            }),
+            },
         );
         self.place_severed_part(handle)?;
         self.warn("CSHARP_SEVERED_PART", perceived);
@@ -113,11 +108,7 @@ impl RuntimeDynamicsBridge {
     }
 
     fn active_severed_part(&self, handle: u64) -> Result<&SeveredPart, CsharpEngineServicesError> {
-        match self.severed_parts.get(&handle) {
-            Some(SeveredSlot::Active(part)) => Ok(part),
-            Some(SeveredSlot::Tombstoned) => Err(tombstoned("severed part")),
-            None => Err(unknown("severed part", handle)),
-        }
+        self.severed_parts.get(handle)
     }
 
     /// Cut the part's joint off its instance and place the piece at its
@@ -156,10 +147,7 @@ impl RuntimeDynamicsBridge {
             return Ok(());
         }
         for handle in self.severed_parts_of(world) {
-            let SeveredSlot::Active(part) = &self.severed_parts[&handle] else {
-                continue;
-            };
-            let instance = part.instance;
+            let instance = self.active_severed_part(handle)?.instance;
             if !self.appearance()?.animation_instance_lives(instance)? {
                 self.release_severed_part(handle)?;
             }
@@ -179,13 +167,7 @@ impl RuntimeDynamicsBridge {
     }
 
     pub(super) fn severed_parts_of(&self, world: u64) -> Vec<u64> {
-        self.severed_parts
-            .iter()
-            .filter_map(|(handle, slot)| match slot {
-                SeveredSlot::Active(part) if part.world == world => Some(*handle),
-                _ => None,
-            })
-            .collect()
+        self.severed_parts.of(|part| part.world == world)
     }
 
     /// Remove a part's body and give its joint back to the instance.
@@ -193,12 +175,10 @@ impl RuntimeDynamicsBridge {
         &mut self,
         handle: u64,
     ) -> Result<(), CsharpEngineServicesError> {
-        let Some(SeveredSlot::Active(part)) =
-            self.severed_parts.insert(handle, SeveredSlot::Tombstoned)
-        else {
+        let Some(part) = self.severed_parts.live.remove(&handle) else {
             return Ok(());
         };
-        if let Some(WorldSlot::Active(world)) = self.worlds.get_mut(&part.world) {
+        if let Some(world) = self.worlds.live.get_mut(&part.world) {
             world.solver.remove_body(part.bone.body);
         }
         if self.appearance.is_some() {
@@ -212,11 +192,8 @@ impl RuntimeDynamicsBridge {
         &mut self,
         handle: NativeDynamicsSeveredPartHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        match self.severed_parts.get(&handle.value) {
-            Some(SeveredSlot::Active(_)) => self.release_severed_part(handle.value),
-            Some(SeveredSlot::Tombstoned) => Ok(()),
-            None => Err(unknown("severed part", handle.value)),
-        }
+        self.severed_parts.lives(handle.value)?;
+        self.release_severed_part(handle.value)
     }
 
     fn read_severed_part(
@@ -387,9 +364,7 @@ mod tests {
             (joints["Head"], joints.len())
         );
         assert!((cuts[0].placement.translation[1] - drawn.translation[1]).abs() < 1e-5);
-        let SeveredSlot::Active(part) = &dynamics.severed_parts[&head.value] else {
-            unreachable!()
-        };
+        let part = dynamics.severed_parts.get(head.value).unwrap();
         let velocity = dynamics
             .active_world(world.value)
             .unwrap()

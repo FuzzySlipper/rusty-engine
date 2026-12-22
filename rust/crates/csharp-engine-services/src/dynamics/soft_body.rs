@@ -15,11 +15,6 @@ use engine_spatial::{
 use super::*;
 use crate::appearance::DeformedShape;
 
-pub(super) enum SoftBodySlot {
-    Active(SoftBody),
-    Tombstoned,
-}
-
 pub(super) struct SoftBody {
     world: u64,
     joints: Option<JointAttachments>,
@@ -135,22 +130,14 @@ fn local(joint: &render_model::Transform, point: [f64; 3]) -> [f64; 3] {
 
 impl RuntimeDynamicsBridge {
     fn active_soft_body(&self, handle: u64) -> Result<&SoftBody, CsharpEngineServicesError> {
-        match self.soft_bodies.get(&handle) {
-            Some(SoftBodySlot::Active(body)) => Ok(body),
-            Some(SoftBodySlot::Tombstoned) => Err(tombstoned("soft body")),
-            None => Err(unknown("soft body", handle)),
-        }
+        self.soft_bodies.get(handle)
     }
 
     fn active_soft_body_mut(
         &mut self,
         handle: u64,
     ) -> Result<&mut SoftBody, CsharpEngineServicesError> {
-        match self.soft_bodies.get_mut(&handle) {
-            Some(SoftBodySlot::Active(body)) => Ok(body),
-            Some(SoftBodySlot::Tombstoned) => Err(tombstoned("soft body")),
-            None => Err(unknown("soft body", handle)),
-        }
+        self.soft_bodies.get_mut(handle)
     }
 
     /// The soft body's world solver.
@@ -252,7 +239,7 @@ impl RuntimeDynamicsBridge {
                 mesh_collision: request.mesh_collision,
             },
         };
-        let handle = Self::allocate(&mut self.next_soft_body);
+        let handle = self.soft_bodies.allocate();
         let input = DynamicsSoftBodyInput {
             id: DynamicsSoftBodyId(handle),
             shape,
@@ -292,37 +279,29 @@ impl RuntimeDynamicsBridge {
             .solver
             .insert_soft_body(input)
             .map_err(soft_solver_error)?;
-        self.soft_bodies.insert(
+        self.soft_bodies.live.insert(
             handle,
-            SoftBodySlot::Active(SoftBody {
+            SoftBody {
                 world: request.world.value,
                 joints: None,
                 appearances: Vec::new(),
-            }),
+            },
         );
         Ok(NativeDynamicsSoftBodyHandle { value: handle })
     }
 
     /// Remove a soft body; its appearances keep the last shape drawn.
     pub(super) fn release_soft_body(&mut self, handle: u64) {
-        let Some(SoftBodySlot::Active(body)) =
-            self.soft_bodies.insert(handle, SoftBodySlot::Tombstoned)
-        else {
+        let Some(body) = self.soft_bodies.live.remove(&handle) else {
             return;
         };
-        if let Some(WorldSlot::Active(world)) = self.worlds.get_mut(&body.world) {
+        if let Some(world) = self.worlds.live.get_mut(&body.world) {
             world.solver.remove_soft_body(DynamicsSoftBodyId(handle));
         }
     }
 
     pub(super) fn soft_bodies_of(&self, world: u64) -> Vec<u64> {
-        self.soft_bodies
-            .iter()
-            .filter_map(|(handle, slot)| match slot {
-                SoftBodySlot::Active(body) if body.world == world => Some(*handle),
-                _ => None,
-            })
-            .collect()
+        self.soft_bodies.of(|body| body.world == world)
     }
 
     fn configure_soft_bodies(
@@ -729,11 +708,7 @@ pub(super) unsafe extern "C" fn destroy_soft_body(
 ) -> i32 {
     let mut done = ();
     soft_call(context, receipt, &mut done, |bridge| {
-        match bridge.soft_bodies.get(&handle.value) {
-            None => return Err(unknown("soft body", handle.value)),
-            Some(SoftBodySlot::Tombstoned) => return Ok(()),
-            Some(SoftBodySlot::Active(_)) => {}
-        }
+        bridge.soft_bodies.lives(handle.value)?;
         bridge.release_soft_body(handle.value);
         Ok(())
     })
@@ -894,11 +869,9 @@ pub(super) unsafe extern "C" fn destroy_soft_body_appearance(
 ) -> i32 {
     let mut done = ();
     soft_call(context, receipt, &mut done, |bridge| {
-        for slot in bridge.soft_bodies.values_mut() {
-            if let SoftBodySlot::Active(body) = slot {
-                body.appearances
-                    .retain(|(drawn, _)| *drawn != appearance.value);
-            }
+        for body in bridge.soft_bodies.live.values_mut() {
+            body.appearances
+                .retain(|(drawn, _)| *drawn != appearance.value);
         }
         let graphics = bridge
             .appearance

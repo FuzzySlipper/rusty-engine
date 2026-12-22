@@ -44,11 +44,6 @@ impl Ragdoll {
     }
 }
 
-pub(super) enum RagdollSlot {
-    Active(Ragdoll),
-    Tombstoned,
-}
-
 fn ragdoll_error(message: impl Into<String>) -> CsharpEngineServicesError {
     CsharpEngineServicesError::new("CSHARP_RAGDOLL", message)
 }
@@ -223,7 +218,7 @@ impl RuntimeDynamicsBridge {
         let mut solver_bones = Vec::with_capacity(bones.len());
         for (bone, (tip, shape, mass)) in bones.iter().zip(specs) {
             solver_bones.push(RagdollBone {
-                body: DynamicsBodyId(Self::allocate(&mut self.next_body)),
+                body: DynamicsBodyId(self.bodies.allocate()),
                 tip,
                 shape,
                 mass,
@@ -256,10 +251,10 @@ impl RuntimeDynamicsBridge {
             .solver
             .insert_ragdoll(&solver_bones, &solver_links, material, &spawn)
             .map_err(solver_error("CSHARP_RAGDOLL"))?;
-        let handle = Self::allocate(&mut self.next_ragdoll);
-        self.ragdolls.insert(
+        let handle = self.ragdolls.allocate();
+        self.ragdolls.live.insert(
             handle,
-            RagdollSlot::Active(Ragdoll {
+            Ragdoll {
                 world: request.world.value,
                 instance: request.instance.value,
                 bones: solver_bones,
@@ -267,7 +262,7 @@ impl RuntimeDynamicsBridge {
                 links: solver_links,
                 blend,
                 drive: None,
-            }),
+            },
         );
         self.place_ragdoll(handle)?;
         self.warn("CSHARP_RAGDOLL", perceived);
@@ -275,11 +270,7 @@ impl RuntimeDynamicsBridge {
     }
 
     fn active_ragdoll(&self, handle: u64) -> Result<&Ragdoll, CsharpEngineServicesError> {
-        match self.ragdolls.get(&handle) {
-            Some(RagdollSlot::Active(ragdoll)) => Ok(ragdoll),
-            Some(RagdollSlot::Tombstoned) => Err(tombstoned("ragdoll")),
-            None => Err(unknown("ragdoll", handle)),
-        }
+        self.ragdolls.get(handle)
     }
 
     /// Place the ragdoll's simulated bones from their bodies, as one layer
@@ -317,15 +308,7 @@ impl RuntimeDynamicsBridge {
         &mut self,
         world: u64,
     ) -> Result<(), CsharpEngineServicesError> {
-        let handles: Vec<u64> = self
-            .ragdolls
-            .iter()
-            .filter_map(|(handle, slot)| match slot {
-                RagdollSlot::Active(ragdoll) if ragdoll.world == world => Some(*handle),
-                _ => None,
-            })
-            .collect();
-        for handle in handles {
+        for handle in self.ragdolls.of(|ragdoll| ragdoll.world == world) {
             self.place_ragdoll(handle)?;
         }
         Ok(())
@@ -334,12 +317,10 @@ impl RuntimeDynamicsBridge {
     /// Remove a ragdoll's bodies and joints and release its bones to the
     /// clips. A ragdoll of a destroyed world only releases its bones.
     pub(super) fn release_ragdoll(&mut self, handle: u64) -> Result<(), CsharpEngineServicesError> {
-        let Some(RagdollSlot::Active(ragdoll)) =
-            self.ragdolls.insert(handle, RagdollSlot::Tombstoned)
-        else {
+        let Some(ragdoll) = self.ragdolls.live.remove(&handle) else {
             return Ok(());
         };
-        if let Some(WorldSlot::Active(world)) = self.worlds.get_mut(&ragdoll.world) {
+        if let Some(world) = self.worlds.live.get_mut(&ragdoll.world) {
             for link in &ragdoll.links {
                 world.solver.remove_joint(link.joint);
             }
@@ -358,11 +339,8 @@ impl RuntimeDynamicsBridge {
         &mut self,
         handle: NativeDynamicsRagdollHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        match self.ragdolls.get(&handle.value) {
-            Some(RagdollSlot::Active(_)) => self.release_ragdoll(handle.value),
-            Some(RagdollSlot::Tombstoned) => Ok(()),
-            None => Err(unknown("ragdoll", handle.value)),
-        }
+        self.ragdolls.lives(handle.value)?;
+        self.release_ragdoll(handle.value)
     }
 
     fn set_ragdoll_blend(
@@ -370,10 +348,7 @@ impl RuntimeDynamicsBridge {
         request: NativeDynamicsRagdollBlendRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let value = blend(request.blend);
-        self.active_ragdoll(request.ragdoll.value)?;
-        if let Some(RagdollSlot::Active(ragdoll)) = self.ragdolls.get_mut(&request.ragdoll.value) {
-            ragdoll.blend = value;
-        }
+        self.ragdolls.get_mut(request.ragdoll.value)?.blend = value;
         self.place_ragdoll(request.ragdoll.value)
     }
 
@@ -474,9 +449,7 @@ impl RuntimeDynamicsBridge {
                 .map_err(solver_error("CSHARP_RAGDOLL"))?;
             self.warn("CSHARP_RAGDOLL", perceived);
         }
-        if let Some(RagdollSlot::Active(ragdoll)) = self.ragdolls.get_mut(&handle) {
-            ragdoll.drive = drive;
-        }
+        self.ragdolls.get_mut(handle)?.drive = drive;
         self.warn("CSHARP_RAGDOLL", perceived.then_some("drive"));
         Ok(())
     }
@@ -491,20 +464,10 @@ impl RuntimeDynamicsBridge {
         world: u64,
         seconds: f64,
     ) -> Result<(), CsharpEngineServicesError> {
-        let driven: Vec<u64> = self
-            .ragdolls
-            .iter()
-            .filter_map(|(handle, slot)| match slot {
-                RagdollSlot::Active(ragdoll)
-                    if ragdoll.world == world
-                        && (ragdoll.drive.is_some()
-                            || ragdoll.bones.iter().any(|bone| bone.animated)) =>
-                {
-                    Some(*handle)
-                }
-                _ => None,
-            })
-            .collect();
+        let driven = self.ragdolls.of(|ragdoll| {
+            ragdoll.world == world
+                && (ragdoll.drive.is_some() || ragdoll.bones.iter().any(|bone| bone.animated))
+        });
         for handle in driven {
             let ragdoll = self.active_ragdoll(handle)?;
             let instance = ragdoll.instance;
@@ -914,9 +877,7 @@ mod tests {
             "{hips:?} {drawn:?}"
         );
         let solver = &dynamics.active_world(world.value).unwrap().solver;
-        let RagdollSlot::Active(spawned) = &dynamics.ragdolls[&ragdoll.value] else {
-            unreachable!()
-        };
+        let spawned = dynamics.ragdolls.get(ragdoll.value).unwrap();
         let velocity = solver.body(spawned.bones[0].body).unwrap().linear_velocity;
         assert!((velocity[1] + 1.2).abs() < 1e-3, "{velocity:?}");
 
@@ -1169,9 +1130,7 @@ mod tests {
             assert!(off < 0.05, "{joint} is {off} m from its pose");
         }
         let solver = &dynamics.active_world(world.value).unwrap().solver;
-        let RagdollSlot::Active(driven) = &dynamics.ragdolls[&ragdoll.value] else {
-            unreachable!()
-        };
+        let driven = dynamics.ragdolls.get(ragdoll.value).unwrap();
         let hips = driven.bones[0].body;
         assert!(solver.body_is_kinematic(hips));
         let standing = solver.body(hips).unwrap().translation[1];
@@ -1179,9 +1138,7 @@ mod tests {
         // Knocked aside, the leg's motors keep aiming at the pose: what the
         // bones do never moves their targets, one step a call or several.
         let motors = |dynamics: &RuntimeDynamicsBridge| {
-            let RagdollSlot::Active(driven) = &dynamics.ragdolls[&ragdoll.value] else {
-                unreachable!()
-            };
+            let driven = dynamics.ragdolls.get(ragdoll.value).unwrap();
             let solver = &dynamics.active_world(world.value).unwrap().solver;
             driven
                 .links
@@ -1345,9 +1302,7 @@ mod tests {
             "{hips:?} {want:?}"
         );
         let solver = &dynamics.active_world(world.value).unwrap().solver;
-        let RagdollSlot::Active(spawned) = &dynamics.ragdolls[&ragdoll.value] else {
-            unreachable!()
-        };
+        let spawned = dynamics.ragdolls.get(ragdoll.value).unwrap();
         assert!(solver.body_is_kinematic(spawned.bones[0].body));
         assert!(!solver.body_is_kinematic(spawned.bones[1].body));
         assert_eq!(

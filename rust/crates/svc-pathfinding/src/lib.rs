@@ -2164,7 +2164,6 @@ mod tests {
                 }
             }
         }
-        chunk.mark_clean();
         let mut world = VoxelWorld::new(grid);
         world.insert(ChunkCoord::ORIGIN, chunk);
         world

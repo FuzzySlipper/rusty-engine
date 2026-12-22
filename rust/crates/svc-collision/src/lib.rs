@@ -2147,7 +2147,6 @@ mod tests {
             chunk.set(l, VoxelValue::solid_raw(1)).unwrap();
         }
         w.insert(coord, chunk);
-        w.drain_dirty();
         w
     }
 
@@ -2160,7 +2159,6 @@ mod tests {
             }
             world.insert(*coord, chunk);
         }
-        world.drain_dirty();
         world
     }
 
@@ -2710,7 +2708,7 @@ mod tests {
         assert!(proj.version() > before);
         assert!(proj.contains_point(WorldPos::new(1.5, 1.5, 1.5)));
 
-        world.unload(chunk).unwrap();
+        world.remove(chunk).unwrap();
         proj.rebuild_chunk(&world, chunk);
         assert!(!proj.has_collider(chunk));
     }
@@ -2720,7 +2718,6 @@ mod tests {
         let mut world = VoxelWorld::new(spec());
         let chunk = ChunkCoord::new(2, 0, 0);
         world.insert(chunk, VoxelChunk::from_spec(&spec()));
-        world.drain_dirty();
         let mut proj = CollisionProjection::build(&world);
         assert!(!proj.has_collider(chunk));
         world
@@ -2877,7 +2874,6 @@ mod tests {
             .unwrap(); // world (7,0,0)
         world.insert(ChunkCoord::new(0, 0, 0), c1);
         world.insert(ChunkCoord::new(1, 0, 0), VoxelChunk::from_spec(&spec()));
-        world.drain_dirty();
         let proj = CollisionProjection::build(&world);
         // AABB straddling the chunk-0/chunk-1 boundary still finds the solid in chunk 0.
         assert!(

@@ -1798,7 +1798,6 @@ mod tests {
             }
             world.insert(ChunkCoord::new(column, -1, 0), chunk);
         }
-        world.drain_dirty();
         world
     }
 

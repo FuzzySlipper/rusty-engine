@@ -341,7 +341,6 @@ mod tests {
             chunk.set(local, VoxelValue::solid_raw(1)).unwrap();
             world.insert(coord, chunk);
         }
-        world.drain_dirty();
         let mut projection = CollisionProjection::build(&world);
         let asset = StaticMeshColliderAsset::new(
             StaticMeshAssetId(41),

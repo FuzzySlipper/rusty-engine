@@ -2210,9 +2210,7 @@ mod tests {
 
     #[test]
     fn full_solid_chunk_emits_only_the_exterior_shell() {
-        let mut c = VoxelChunk::from_spec(&spec());
-        c.fill_region(l(0, 0, 0), l(4, 4, 4), VoxelValue::solid_raw(1))
-            .unwrap();
+        let c = VoxelChunk::filled(spec().id(), spec().chunk_dims(), VoxelValue::solid_raw(1));
         let m = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
         assert_eq!(m.stats.quads, 6);
         assert_eq!(m.stats.source_faces, 6 * 4 * 4);
@@ -2258,7 +2256,6 @@ mod tests {
         c1.set(l(0, 0, 0), VoxelValue::solid_raw(1)).unwrap(); // -X border of chunk 1
         world.insert(ChunkCoord::new(0, 0, 0), c0);
         world.insert(ChunkCoord::new(1, 0, 0), c1);
-        world.drain_dirty();
 
         let with_neighbor = mesh_chunk_in_world(&world, ChunkCoord::new(0, 0, 0))
             .unwrap()
@@ -2785,7 +2782,6 @@ mod tests {
         right.set(l(0, 1, 1), VoxelValue::solid_raw(1)).unwrap();
         world.insert(ChunkCoord::new(0, 0, 0), left);
         world.insert(ChunkCoord::new(1, 0, 0), right);
-        world.drain_dirty();
 
         let global_cells = [
             MeshVoxelCell {
@@ -3124,13 +3120,10 @@ mod tests {
 
         let mut world = VoxelWorld::new(spec());
         for x in 0..2 {
-            let mut chunk = VoxelChunk::from_spec(&spec());
-            chunk
-                .fill_region(l(0, 0, 0), l(4, 4, 4), VoxelValue::solid_raw(1))
-                .unwrap();
+            let chunk =
+                VoxelChunk::filled(spec().id(), spec().chunk_dims(), VoxelValue::solid_raw(1));
             world.insert(ChunkCoord::new(x, 0, 0), chunk);
         }
-        world.drain_dirty();
         let multi = (0..2)
             .map(|x| {
                 mesh_chunk_in_world(&world, ChunkCoord::new(x, 0, 0))

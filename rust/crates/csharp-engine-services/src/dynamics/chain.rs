@@ -143,7 +143,7 @@ impl RuntimeDynamicsBridge {
         if let Err(failure) = built {
             let released = world.remove_chain_bodies(&chain);
             for handle in released {
-                self.bodies.insert(handle, BodySlot::Tombstoned);
+                self.bodies.live.remove(&handle);
             }
             return Err(failure);
         }
@@ -290,7 +290,7 @@ impl RuntimeDynamicsBridge {
         let released = world.remove_chain_bodies(&chain);
         let removed_bodies = released.len() as u32;
         for handle in released {
-            self.bodies.insert(handle, BodySlot::Tombstoned);
+            self.bodies.live.remove(&handle);
         }
         Ok(NativeDynamicsChainReleaseReceipt {
             released: true,

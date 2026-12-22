@@ -814,7 +814,7 @@ mod tests {
             held,
             scene.voxel_world.get_shared(chunk).unwrap()
         ));
-        let before = held.content_hash();
+        let before = held.clone();
         // An edit while the worker holds the chunk copies that chunk alone.
         crate::VoxelEditService::apply(
             &mut scene,
@@ -825,8 +825,8 @@ mod tests {
             held,
             scene.voxel_world.get_shared(chunk).unwrap()
         ));
-        assert_eq!(held.content_hash(), before);
-        assert_ne!(scene.voxel_world.get(chunk).unwrap().content_hash(), before);
+        assert!(held.same_content(&before));
+        assert!(!scene.voxel_world.get(chunk).unwrap().same_content(&before));
         let untouched = ChunkCoord::new(0, 0, 0);
         assert!(Arc::ptr_eq(
             snapshot.world.get_shared(untouched).unwrap(),

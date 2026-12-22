@@ -531,7 +531,6 @@ mod tests {
             }
         }
         world.insert(ChunkCoord::new(0, 0, 0), chunk);
-        world.drain_dirty();
         CollisionProjection::build(&world)
     }
 

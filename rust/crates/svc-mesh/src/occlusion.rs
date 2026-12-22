@@ -276,7 +276,6 @@ mod tests {
                 }
                 world.insert(ChunkCoord::new(cx, 0, 0), chunk);
             }
-            world.drain_dirty();
             let render = |strength: f32| {
                 let options = SurfaceMeshOptions {
                     mode,
@@ -395,7 +394,6 @@ mod tests {
             .set(LocalVoxelCoord::new(2, 1, 2), VoxelValue::solid_raw(1))
             .unwrap();
         world.insert(ChunkCoord::new(0, 0, 0), chunk);
-        world.drain_dirty();
         let field =
             OcclusionField::around_chunk(&world, &spec(), &BTreeSet::new(), [0; 3], [8; 3], 1.0);
         // The top face (+y): u is z, v is x (`in_plane_axes`), corners in
