@@ -130,14 +130,13 @@ fn texture_mapping(legacy_uv_scale: f32, mapping: NativeImplicitTextureMapping) 
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct RuntimeImplicitCall {
+pub(crate) struct ImplicitState {
     fields: BTreeMap<u64, RetainedField>,
     audits: BTreeMap<u64, AuditCollection>,
     volumes: BTreeMap<u64, RetainedVolume>,
 }
 pub(crate) struct RuntimeImplicitBridge {
-    state: RuntimeImplicitCall,
-    staged: Option<RuntimeImplicitCall>,
+    state: ImplicitState,
     next_field: u64,
     // Public node identities are not the local svc-implicit arena indices.
     next_node: u64,
@@ -150,8 +149,7 @@ pub(crate) struct RuntimeImplicitBridge {
 impl RuntimeImplicitBridge {
     pub(crate) fn new() -> Self {
         Self {
-            state: RuntimeImplicitCall::default(),
-            staged: None,
+            state: ImplicitState::default(),
             next_field: 1,
             next_node: 1,
             next_volume: 1,
@@ -160,31 +158,8 @@ impl RuntimeImplicitBridge {
             borrowed: Default::default(),
         }
     }
-    pub(crate) fn begin_call(&mut self) {
-        // The call owns the state until it finishes; nothing is copied.
-        self.staged = Some(std::mem::take(&mut self.state));
-    }
-    pub(crate) fn take_call(&mut self) -> Result<RuntimeImplicitCall> {
-        self.staged
-            .take()
-            .ok_or_else(|| error("implicit call was not staged"))
-    }
-    pub(crate) fn commit_call(&mut self, call: RuntimeImplicitCall) {
-        self.state = call;
-    }
-    /// Ends the open call, keeping its state.
-    #[cfg(test)]
-    pub(crate) fn end_call(&mut self) {
-        let call = self.take_call().expect("an open implicit call");
-        self.commit_call(call);
-    }
-    fn stage(&mut self) -> Result<&mut RuntimeImplicitCall> {
-        self.staged
-            .as_mut()
-            .ok_or_else(|| error("implicit operations require an active product call"))
-    }
     fn retained(&mut self, handle: NativeImplicitFieldHandle) -> Result<&mut RetainedField> {
-        self.stage()?
+        self.state
             .fields
             .get_mut(&handle.value)
             .ok_or_else(|| error("unknown implicit field"))
@@ -203,7 +178,7 @@ impl RuntimeImplicitBridge {
         &mut self,
         handle: NativeSampledVolumeHandle,
     ) -> Result<&mut RetainedVolume> {
-        self.stage()?
+        self.state
             .volumes
             .get_mut(&handle.value)
             .ok_or_else(|| error("unknown sampled volume"))
@@ -662,7 +637,7 @@ unsafe extern "C" fn create_field(
     call(context, result, operation_error, |b| {
         let value = b.next_field;
         b.next_field = value + 1;
-        b.stage()?.fields.insert(
+        b.state.fields.insert(
             value,
             RetainedField {
                 field: Arc::new(Field::new()),
@@ -679,7 +654,7 @@ unsafe extern "C" fn destroy_field(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
     call(context, &mut (), operation_error, |b| {
-        b.stage()?
+        b.state
             .fields
             .remove(&field.value)
             .ok_or_else(|| error("unknown implicit field"))?;
@@ -706,7 +681,7 @@ unsafe extern "C" fn create_sampled_volume(
         )
         .map_err(kernel)?;
         let value = b.allocate_volume()?;
-        b.stage()?.volumes.insert(
+        b.state.volumes.insert(
             value,
             RetainedVolume {
                 volume: Arc::new(volume),
@@ -722,7 +697,7 @@ unsafe extern "C" fn destroy_sampled_volume(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
     call(context, &mut (), operation_error, |b| {
-        b.stage()?
+        b.state
             .volumes
             .remove(&volume.value)
             .ok_or_else(|| error("unknown sampled volume"))?;

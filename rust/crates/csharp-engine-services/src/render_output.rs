@@ -88,13 +88,12 @@ impl Drop for RenderOutputWork {
     }
 }
 #[derive(Clone, Default)]
-pub(crate) struct RuntimeRenderOutputCall {
+pub(crate) struct RenderOutputState {
     entries: BTreeMap<u64, Entry>,
 }
 
 pub(crate) struct RuntimeRenderOutputBridge {
-    state: RuntimeRenderOutputCall,
-    staged: Option<RuntimeRenderOutputCall>,
+    state: RenderOutputState,
     next: u64,
     /// Results delivered since the last call began.
     results: Results,
@@ -107,7 +106,6 @@ impl RuntimeRenderOutputBridge {
     pub(crate) fn new() -> Self {
         Self {
             state: Default::default(),
-            staged: None,
             next: 1,
             results: Default::default(),
             borrowed: Default::default(),
@@ -119,29 +117,6 @@ impl RuntimeRenderOutputBridge {
         for (id, result) in results {
             self.complete(id, result);
         }
-        // The call owns the state until it finishes; nothing is copied.
-        self.staged = Some(std::mem::take(&mut self.state));
-    }
-    pub(crate) fn take_call(
-        &mut self,
-    ) -> Result<RuntimeRenderOutputCall, CsharpEngineServicesError> {
-        self.staged
-            .take()
-            .ok_or_else(|| error("output called outside product callback"))
-    }
-    /// Ends the open call, keeping its state.
-    #[cfg(test)]
-    pub(crate) fn end_call(&mut self) {
-        let call = self.take_call().expect("an open render output call");
-        self.commit(call);
-    }
-    pub(crate) fn commit(&mut self, call: RuntimeRenderOutputCall) {
-        self.state = call;
-    }
-    fn staged(&mut self) -> Result<&mut RuntimeRenderOutputCall, CsharpEngineServicesError> {
-        self.staged
-            .as_mut()
-            .ok_or_else(|| error("output called outside product callback"))
     }
     fn request(
         &mut self,
@@ -149,7 +124,7 @@ impl RuntimeRenderOutputBridge {
     ) -> Result<NativeRenderOutputHandle, CsharpEngineServicesError> {
         let id = self.next;
         self.next = id + 1;
-        self.staged()?.entries.insert(
+        self.state.entries.insert(
             id,
             Entry {
                 state: NativeRenderOutputState::Pending,
@@ -218,7 +193,7 @@ impl RuntimeRenderOutputBridge {
         h: NativeRenderOutputHandle,
     ) -> Result<NativeRenderOutputReadout, CsharpEngineServicesError> {
         let e = self
-            .staged()?
+            .state
             .entries
             .get(&h.value)
             .ok_or_else(|| error("unknown output"))?;
@@ -237,7 +212,7 @@ impl RuntimeRenderOutputBridge {
         diagnostic: bool,
     ) -> Result<NativeByteResult, CsharpEngineServicesError> {
         let e = self
-            .staged()?
+            .state
             .entries
             .get(&h.value)
             .ok_or_else(|| error("unknown output"))?;
@@ -258,7 +233,7 @@ impl RuntimeRenderOutputBridge {
     }
     fn cancel(&mut self, h: NativeRenderOutputHandle) -> Result<(), CsharpEngineServicesError> {
         let e = self
-            .staged()?
+            .state
             .entries
             .get_mut(&h.value)
             .ok_or_else(|| error("unknown output"))?;
@@ -269,7 +244,7 @@ impl RuntimeRenderOutputBridge {
         Ok(())
     }
     fn destroy(&mut self, h: NativeRenderOutputHandle) -> Result<(), CsharpEngineServicesError> {
-        self.staged()?
+        self.state
             .entries
             .remove(&h.value)
             .ok_or_else(|| error("unknown output"))?;
@@ -278,14 +253,13 @@ impl RuntimeRenderOutputBridge {
     /// Freeze each new request's scene into a job, for the executor. A
     /// request that cannot settle fails with its diagnostic.
     pub(crate) fn settle(
-        &self,
-        call: &mut RuntimeRenderOutputCall,
+        &mut self,
         world: &render_presentation::PresentationWorld,
         cameras: &RuntimeCameraViewCall,
         appearance: &crate::appearance::RuntimeAppearanceState,
     ) -> Vec<RenderOutputWork> {
         let mut work = Vec::new();
-        for (&id, e) in &mut call.entries {
+        for (&id, e) in &mut self.state.entries {
             let Some(request) = e.request.take() else {
                 continue;
             };
@@ -530,8 +504,6 @@ mod tests {
             request(&mut bridge),
         );
         bridge.cancel(cancelled).unwrap();
-        let call = bridge.take_call().unwrap();
-        bridge.commit(call);
 
         work(&bridge, done.value).complete(Ok(vec![1, 2, 3]));
         work(&bridge, failed.value).complete(Err("no source".to_owned()));
@@ -563,6 +535,5 @@ mod tests {
         );
         bridge.destroy(done).unwrap();
         assert!(bridge.read(done).is_err(), "a destroy is final");
-        bridge.end_call();
     }
 }

@@ -262,7 +262,6 @@ pub(crate) struct RuntimeWaterFieldBridge {
     next: u64,
     worker: Option<Worker>,
     projector: WaterSurfaceProjector,
-    in_call: bool,
     admitted_seconds: f64,
     /// The call's drawn-surface work: removals of what was made before the
     /// call go ahead of its Graphics work (`early`), the rest after.
@@ -280,7 +279,6 @@ impl RuntimeWaterFieldBridge {
             next: 1,
             worker: None,
             projector: WaterSurfaceProjector::default(),
-            in_call: false,
             admitted_seconds: 0.0,
             frames: Vec::new(),
             early: Vec::new(),
@@ -299,7 +297,8 @@ impl RuntimeWaterFieldBridge {
     /// A call begins: it admits `update`'s steps (none without an update),
     /// and reads the snapshots the worker has published since the last.
     pub(crate) fn begin_call(&mut self, update: Option<NativeProductUpdateFacts>) {
-        self.in_call = true;
+        self.frames.clear();
+        self.early.clear();
         self.admitted_seconds = update.map_or(0.0, |facts| {
             facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
         });
@@ -324,7 +323,6 @@ impl RuntimeWaterFieldBridge {
     /// As a call finishes: hand every field the time the call admitted, and
     /// draw the presented fields' latest snapshots.
     pub(crate) fn settle(&mut self) -> Result<(), CsharpEngineServicesError> {
-        self.in_call = false;
         let seconds = std::mem::take(&mut self.admitted_seconds);
         let mut operations = Vec::new();
         for (&handle, field) in &mut self.fields {
@@ -415,14 +413,6 @@ impl RuntimeWaterFieldBridge {
         sample.inside.then_some(sample)
     }
 
-    fn require_call(&self) -> Result<(), CsharpEngineServicesError> {
-        if self.in_call {
-            Ok(())
-        } else {
-            Err(refused("water fields were called outside a product call"))
-        }
-    }
-
     fn appearance_mut(
         &mut self,
     ) -> Result<&mut RuntimeAppearanceBridge, CsharpEngineServicesError> {
@@ -442,7 +432,6 @@ impl RuntimeWaterFieldBridge {
     }
 
     fn field(&self, handle: NativeWaterFieldHandle) -> Result<&Field, CsharpEngineServicesError> {
-        self.require_call()?;
         self.fields
             .get(&handle.value)
             .ok_or_else(|| refused("the water field does not live"))
@@ -452,7 +441,6 @@ impl RuntimeWaterFieldBridge {
         &mut self,
         handle: NativeWaterFieldHandle,
     ) -> Result<&mut Field, CsharpEngineServicesError> {
-        self.require_call()?;
         self.fields
             .get_mut(&handle.value)
             .ok_or_else(|| refused("the water field does not live"))
@@ -470,7 +458,6 @@ impl RuntimeWaterFieldBridge {
         &mut self,
         request: &NativeWaterFieldCreateRequest,
     ) -> Result<NativeWaterFieldHandle, CsharpEngineServicesError> {
-        self.require_call()?;
         let bed = unsafe { borrowed_slice(request.bed, request.bed_len, "water field bed")? };
         let depth =
             unsafe { borrowed_slice(request.depth, request.depth_len, "water field depth")? };
@@ -566,7 +553,6 @@ impl RuntimeWaterFieldBridge {
     }
 
     fn destroy(&mut self, handle: NativeWaterFieldHandle) -> Result<(), CsharpEngineServicesError> {
-        self.require_call()?;
         let Some(field) = self.fields.remove(&handle.value) else {
             return Ok(());
         };

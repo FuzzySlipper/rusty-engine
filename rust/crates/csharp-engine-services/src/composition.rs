@@ -12,7 +12,7 @@ use runtime_diagnostics::{RuntimeDiagnosticsSink, RuntimeUpdateAttribution};
 
 use crate::tween::TweenTime;
 use crate::{
-    audio::{AudioRealizationFact, RuntimeAudioBridge, RuntimeAudioCall},
+    audio::{AudioRealizationFact, RuntimeAudioBridge},
     authored_content::RuntimeAuthoredContentBridge,
     camera_view::RuntimeCameraViewBridge,
     content::RuntimeContentBridge,
@@ -21,7 +21,7 @@ use crate::{
     rng::RuntimeRngBridge,
     spatial::RuntimeSpatialBridge,
     ui::RuntimeUiBridge,
-    video::{RuntimeVideoBridge, RuntimeVideoCall},
+    video::RuntimeVideoBridge,
     voxel_content::RuntimeVoxelContentBridge,
     voxel_scene_presentation::RuntimeVoxelScenePresentationBridge,
 };
@@ -367,21 +367,11 @@ pub struct CsharpEngineCall {
     output: CsharpEngineCallOutput,
 }
 
-/// Each service's state for the duration of one call. Services own their
-/// state again when the call finishes, whether or not the call succeeded.
+/// The state of the services that stage a call, while it settles. They own it
+/// again when the call finishes, whether or not the call succeeded.
 struct ServiceCalls {
-    implicit: crate::implicit_surfaces::RuntimeImplicitCall,
-    presentation_world: render_presentation::PresentationWorld,
     appearance: RuntimeAppearanceCall,
-    audio: RuntimeAudioCall,
-    video: RuntimeVideoCall,
-    render_output: crate::render_output::RuntimeRenderOutputCall,
     camera_view: crate::camera_view::RuntimeCameraViewCall,
-    renderer_settings: crate::renderer_settings::RuntimeRendererSettingsCall,
-    ui: Vec<RuntimeUiProjectionEnvelope>,
-    voxel_scene_presentation: crate::voxel_scene_presentation::RuntimeVoxelScenePresentationCall,
-    heightfield: crate::heightfield::RuntimeHeightfieldCall,
-    vegetation: crate::vegetation::RuntimeVegetationCall,
 }
 
 /// Engine observations from one product call.
@@ -836,7 +826,6 @@ impl EngineServiceSet {
         self.heightfield.begin_call();
         self.vegetation.begin_call();
         self.water_field.begin_call(update);
-        self.implicit.begin_call();
     }
 
     /// Copies audio output realization facts while C# is not executing. The
@@ -924,31 +913,12 @@ impl EngineServiceSet {
         }
         let input_mapping_replacement = self.input.take_call();
         let mut calls = ServiceCalls {
-            implicit: self.implicit.take_call()?,
-            presentation_world: std::mem::take(&mut self.presentation_world),
             appearance: self.appearance.take_staged_call(),
-            audio: self.audio.take_staged_call()?,
-            video: self.video.take_staged_call()?,
-            render_output: self.render_output.take_call()?,
             camera_view: self.camera_view.take_staged_call()?,
-            renderer_settings: self.renderer_settings.take_staged_call()?,
-            ui: self.ui.finish_call(),
-            voxel_scene_presentation: self.voxel_scene_presentation.take_staged_call()?,
-            heightfield: self.heightfield.take_staged_call()?,
-            vegetation: self.vegetation.take_staged_call()?,
         };
         let output = self.settle_call(&mut calls);
-        self.presentation_world = calls.presentation_world;
         self.appearance.commit(calls.appearance);
-        self.implicit.commit_call(calls.implicit);
-        self.audio.commit(calls.audio);
-        self.video.commit(calls.video);
-        self.render_output.commit(calls.render_output);
         self.camera_view.commit(calls.camera_view);
-        self.voxel_scene_presentation
-            .commit_call(calls.voxel_scene_presentation);
-        self.heightfield.commit_call(calls.heightfield);
-        self.vegetation.commit_call(calls.vegetation);
         Ok(CsharpEngineCall {
             input_mapping_replacement,
             output: output?,
@@ -983,7 +953,7 @@ impl EngineServiceSet {
         let mut sky_frame = crate::camera_view::environment_frame(
             &mut calls.camera_view,
             &mut calls.appearance,
-            calls.renderer_settings.settings,
+            self.renderer_settings.selected,
         )?;
         if let Some(handle) = calls.camera_view.unresolved_effect_shader.take() {
             self.camera_view.warn_unresolved_effect_shader(handle);
@@ -996,7 +966,7 @@ impl EngineServiceSet {
         scene.extend(crate::camera_view::decal_operations(
             &mut calls.camera_view,
             &mut calls.appearance,
-            calls.presentation_world.elapsed_seconds() + self.call_elapsed_seconds,
+            self.presentation_world.elapsed_seconds() + self.call_elapsed_seconds,
         )?);
         if !scene.is_empty() {
             match &mut sky_frame {
@@ -1006,14 +976,13 @@ impl EngineServiceSet {
         }
         // A selection this call builds or drops the sessions' fields now; the
         // device's answer arrives with the next report.
-        if let Some(settings) = calls.renderer_settings.settings {
+        if let Some(settings) = self.renderer_settings.selected {
             let traced = settings.ambient_occlusion.mode
                 == render_model::AmbientOcclusionMode::DistanceField;
             self.fields_changed |= self.spatial.set_distance_fields(traced);
         }
         if std::mem::take(&mut self.fields_changed) {
-            self.voxel_scene_presentation
-                .refresh_all(&mut calls.voxel_scene_presentation)?;
+            self.voxel_scene_presentation.refresh_all()?;
         }
         // Backdrop presentations measure from where the camera stands in
         // the backdrop, under the links resolved above.
@@ -1024,7 +993,7 @@ impl EngineServiceSet {
             }
         });
         self.voxel_scene_presentation
-            .settle_level_of_detail(&mut calls.voxel_scene_presentation, viewer)?;
+            .settle_level_of_detail(viewer)?;
         // Heightfields and vegetation fields focused on a camera measure
         // from where it stands now, in the backdrop under its link for one
         // drawn there. Vegetation takes in what its workers placed and
@@ -1039,16 +1008,15 @@ impl EngineServiceSet {
                 Some(world)
             }
         };
-        self.heightfield.settle(&mut calls.heightfield, eye)?;
-        self.vegetation.settle(&mut calls.vegetation, eye)?;
+        self.heightfield.settle(eye)?;
+        self.vegetation.settle(eye)?;
         // Copies that collide stand in their sessions as their placements
         // land and their tiles come within reach.
-        self.vegetation
-            .settle_colliders(&mut calls.vegetation, &mut self.spatial);
+        self.vegetation.settle_colliders(&mut self.spatial);
         // Water fields take the time this call admitted and draw what their
         // workers last published.
         self.water_field.settle()?;
-        let mut output = Self::take_raw_outputs(calls, sky_frame);
+        let mut output = self.take_raw_outputs(calls, sky_frame);
         // Water surfaces made before this call are removed ahead of its
         // Graphics work, which may release a material they drew with.
         let early = std::mem::take(&mut self.water_field.early);
@@ -1074,13 +1042,13 @@ impl EngineServiceSet {
         for item in &mut output.appearance {
             match item {
                 CsharpAppearanceCallOutput::Frame(frame) => {
-                    *frame = calls
+                    *frame = self
                         .presentation_world
                         .apply(std::mem::take(frame))
                         .map_err(presentation_world_error)?;
                 }
                 CsharpAppearanceCallOutput::Presentation(frame) => {
-                    *frame = calls
+                    *frame = self
                         .presentation_world
                         .apply_presentation(std::mem::take(frame))
                         .map_err(presentation_world_error)?;
@@ -1088,13 +1056,13 @@ impl EngineServiceSet {
             }
         }
         for frame in &mut output.frames {
-            *frame = calls
+            *frame = self
                 .presentation_world
                 .apply(std::mem::take(frame))
                 .map_err(presentation_world_error)?;
         }
         for frame in &mut output.presentation {
-            *frame = calls
+            *frame = self
                 .presentation_world
                 .apply_presentation(std::mem::take(frame))
                 .map_err(presentation_world_error)?;
@@ -1102,16 +1070,15 @@ impl EngineServiceSet {
         // A call's outputs take effect at the time the call starts and its
         // poses are evaluated at its end, so playback the call starts is
         // anchored at its start here too.
-        calls
-            .presentation_world
+        self.presentation_world
             .advance_elapsed(self.call_elapsed_seconds);
         // Every realizer draws the poses evaluated here, once, after the
         // call's other changes; output jobs below take them, and the ghost
         // plates this call captured take them too.
         let settled =
-            crate::appearance::evaluate_poses(&mut calls.appearance, &calls.presentation_world);
+            crate::appearance::evaluate_poses(&mut calls.appearance, &self.presentation_world);
         if !settled.poses.is_empty() {
-            let poses = calls
+            let poses = self
                 .presentation_world
                 .apply(settled.poses)
                 .map_err(presentation_world_error)?;
@@ -1126,7 +1093,7 @@ impl EngineServiceSet {
             })
             .chain(&mut output.presentation);
         for frame in presentation {
-            calls.presentation_world.pose_captures(frame);
+            self.presentation_world.pose_captures(frame);
         }
         self.appearance.ingest_animation_realization_feedback(
             false,
@@ -1140,8 +1107,7 @@ impl EngineServiceSet {
             }),
         );
         output.render_output = self.render_output.settle(
-            &mut calls.render_output,
-            &calls.presentation_world,
+            &self.presentation_world,
             &calls.camera_view,
             &calls.appearance.state,
         );
@@ -1309,6 +1275,7 @@ impl EngineServiceSet {
     }
 
     fn take_raw_outputs(
+        &mut self,
         call: &mut ServiceCalls,
         sky_frame: Option<render_model::RenderFrameDiff>,
     ) -> CsharpEngineCallOutput {
@@ -1325,8 +1292,8 @@ impl EngineServiceSet {
             .collect::<Vec<_>>();
         // Heightfield nodes made before this call go ahead of its Graphics
         // work, which may release a material they drew with.
-        let mut early = std::mem::take(&mut call.heightfield.early);
-        early.append(&mut call.vegetation.early);
+        let mut early = std::mem::take(&mut self.heightfield.early);
+        early.append(&mut self.vegetation.early);
         let appearance = if early.is_empty() {
             appearance
         } else {
@@ -1338,21 +1305,21 @@ impl EngineServiceSet {
         };
         let mut frames = Vec::new();
         frames.extend(sky_frame);
-        frames.append(&mut call.voxel_scene_presentation.frames);
-        frames.append(&mut call.heightfield.frames);
-        frames.append(&mut call.vegetation.frames);
+        frames.append(&mut self.voxel_scene_presentation.frames);
+        frames.append(&mut self.heightfield.frames);
+        frames.append(&mut self.vegetation.frames);
         CsharpEngineCallOutput {
             render_output: Vec::new(),
             appearance,
             frames,
             view_composition: call.camera_view.take_composition(),
-            ui: std::mem::take(&mut call.ui),
-            presentation: call
+            ui: self.ui.finish_call(),
+            presentation: self
                 .audio
                 .frame
                 .take()
                 .into_iter()
-                .chain(call.video.frame.take())
+                .chain(self.video.frame.take())
                 .collect(),
         }
     }

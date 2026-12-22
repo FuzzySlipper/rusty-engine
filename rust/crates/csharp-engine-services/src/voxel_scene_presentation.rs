@@ -111,18 +111,14 @@ pub(crate) struct PresentationViewer {
     pub backdrop: Option<[f64; 3]>,
 }
 
-pub(crate) struct RuntimeVoxelScenePresentationCall {
-    state: VoxelScenePresentationState,
-    pub(crate) frames: Vec<RenderFrameDiff>,
-}
-
 /// The Engine retains only presentation identity and copied material
 /// descriptors.  The canonical scene stays owned by Spatial and is resolved
 /// synchronously for each explicit projection update.
 pub(crate) struct RuntimeVoxelScenePresentationBridge {
     spatial: SpatialCollisionSource,
     state: VoxelScenePresentationState,
-    staged: Option<RuntimeVoxelScenePresentationCall>,
+    /// What the call draws, applied after its Graphics work.
+    pub(crate) frames: Vec<RenderFrameDiff>,
     appearance: Option<*mut RuntimeAppearanceBridge>,
     /// The sibling Spatial owner, which keeps a session's coarse meshes
     /// while a presentation draws its distant chunks coarse.
@@ -145,7 +141,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 projection_microseconds: 0,
                 diagnostics: None,
             },
-            staged: None,
+            frames: Vec::new(),
             appearance: None,
             spatial_owner: None,
             update_attribution: RuntimeUpdateAttribution::default(),
@@ -178,14 +174,9 @@ impl RuntimeVoxelScenePresentationBridge {
         &mut self,
         session: NativeSpatialSessionHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let keep = self
-            .staged_mut()?
-            .state
-            .presentations
-            .values()
-            .any(|presentation| {
-                presentation.session.value == session.value && presentation.coarse_distance > 0.0
-            });
+        let keep = self.state.presentations.values().any(|presentation| {
+            presentation.session.value == session.value && presentation.coarse_distance > 0.0
+        });
         let Some(spatial) = self.spatial_owner else {
             return Ok(());
         };
@@ -214,37 +205,7 @@ impl RuntimeVoxelScenePresentationBridge {
     }
 
     pub(crate) fn begin_call(&mut self) {
-        // The call owns the state until it finishes; nothing is copied.
-        self.staged = Some(RuntimeVoxelScenePresentationCall {
-            state: std::mem::take(&mut self.state),
-            frames: Vec::new(),
-        });
-    }
-
-    pub(crate) fn take_staged_call(
-        &mut self,
-    ) -> Result<RuntimeVoxelScenePresentationCall, CsharpEngineServicesError> {
-        self.staged.take().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_VOXEL_SCENE_PRESENTATION_CALL",
-                "voxel scene presentation was read outside a product call",
-            )
-        })
-    }
-
-    pub(crate) fn commit_call(&mut self, call: RuntimeVoxelScenePresentationCall) {
-        self.state = call.state;
-    }
-
-    fn staged_mut(
-        &mut self,
-    ) -> Result<&mut RuntimeVoxelScenePresentationCall, CsharpEngineServicesError> {
-        self.staged.as_mut().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_VOXEL_SCENE_PRESENTATION_CALL",
-                "voxel scene presentation was called outside a product call",
-            )
-        })
+        self.frames.clear();
     }
 
     fn appearance_mut(
@@ -284,30 +245,24 @@ impl RuntimeVoxelScenePresentationBridge {
             request.face_materials,
             request.face_materials_len,
         )?;
-        let staged = self.staged_mut()?;
-        let value = staged.state.next_presentation;
-        staged.state.next_presentation = value + 1;
+        let value = self.state.next_presentation;
+        self.state.next_presentation = value + 1;
         let renderer_slots = allocate_renderer_slots(
             resolved.base_materials.keys().map(|slot| (*slot, *slot)),
-            staged
-                .state
-                .presentations
-                .values()
-                .flat_map(|presentation| {
-                    presentation
-                        .base_renderer_slots
-                        .values()
-                        .chain(presentation.face_renderer_slots.values())
-                        .copied()
-                }),
+            self.state.presentations.values().flat_map(|presentation| {
+                presentation
+                    .base_renderer_slots
+                    .values()
+                    .chain(presentation.face_renderer_slots.values())
+                    .copied()
+            }),
         )?;
         let face_renderer_slots = allocate_renderer_slots(
             resolved
                 .face_materials
                 .keys()
                 .map(|(slot, variant, direction)| ((*slot, *variant, *direction), *slot)),
-            staged
-                .state
+            self.state
                 .presentations
                 .values()
                 .flat_map(|presentation| {
@@ -319,7 +274,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 })
                 .chain(renderer_slots.values().copied()),
         )?;
-        staged.state.presentations.insert(
+        self.state.presentations.insert(
             value,
             RetainedVoxelScenePresentation {
                 session: request.session,
@@ -341,9 +296,8 @@ impl RuntimeVoxelScenePresentationBridge {
             },
         );
         if let Err(error) = self.refresh(NativeVoxelScenePresentationHandle { value }) {
-            let staged = self.staged_mut()?;
-            staged.state.presentations.remove(&value);
-            staged.state.next_presentation = value;
+            self.state.presentations.remove(&value);
+            self.state.next_presentation = value;
             return Err(error);
         }
         Ok(NativeVoxelScenePresentationHandle { value })
@@ -354,21 +308,16 @@ impl RuntimeVoxelScenePresentationBridge {
         handle: NativeVoxelScenePresentationHandle,
     ) -> Result<NativeVoxelScenePresentationReadout, CsharpEngineServicesError> {
         let spatial = self.spatial.clone();
-        let staged = self.staged_mut()?;
-        let presentation = staged
-            .state
-            .presentations
-            .get(&handle.value)
-            .ok_or_else(|| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_VOXEL_SCENE_PRESENTATION_HANDLE",
-                    "voxel scene presentation handle is not retained",
-                )
-            })?;
+        let presentation = self.state.presentations.get(&handle.value).ok_or_else(|| {
+            CsharpEngineServicesError::new(
+                "CSHARP_VOXEL_SCENE_PRESENTATION_HANDLE",
+                "voxel scene presentation handle is not retained",
+            )
+        })?;
         let session = presentation.session;
-        let frame = project_all_presentations(&mut staged.state, &spatial)?;
-        staged.frames.push(frame);
-        presentation_readout(handle, session, &staged.state, &spatial)
+        let frame = project_all_presentations(&mut self.state, &spatial)?;
+        self.frames.push(frame);
+        presentation_readout(handle, session, &self.state, &spatial)
     }
 
     fn set_level_of_detail(
@@ -376,8 +325,7 @@ impl RuntimeVoxelScenePresentationBridge {
         request: NativeVoxelSceneLevelOfDetailRequest,
     ) -> Result<NativeVoxelScenePresentationReadout, CsharpEngineServicesError> {
         let spatial = self.spatial.clone();
-        let staged = self.staged_mut()?;
-        let presentation = staged
+        let presentation = self
             .state
             .presentations
             .get_mut(&request.presentation.value)
@@ -392,11 +340,10 @@ impl RuntimeVoxelScenePresentationBridge {
         // update: only chunks that change level are projected again.
         presentation.coarse_distance = request.coarse_distance;
         self.keep_coarse_meshes(session)?;
-        let staged = self.staged_mut()?;
-        if let Some(frame) = project_level_changes(&mut staged.state, &spatial)? {
-            staged.frames.push(frame);
+        if let Some(frame) = project_level_changes(&mut self.state, &spatial)? {
+            self.frames.push(frame);
         }
-        presentation_readout(request.presentation, session, &staged.state, &spatial)
+        presentation_readout(request.presentation, session, &self.state, &spatial)
     }
 
     /// Draw a presentation in the scene's layer or the backdrop's
@@ -416,8 +363,7 @@ impl RuntimeVoxelScenePresentationBridge {
             }
         };
         let spatial = self.spatial.clone();
-        let staged = self.staged_mut()?;
-        let presentation = staged
+        let presentation = self
             .state
             .presentations
             .get_mut(&request.presentation.value)
@@ -430,10 +376,10 @@ impl RuntimeVoxelScenePresentationBridge {
         let session = presentation.session;
         if presentation.layer != layer {
             presentation.layer = layer;
-            let frame = project_all_presentations(&mut staged.state, &spatial)?;
-            staged.frames.push(frame);
+            let frame = project_all_presentations(&mut self.state, &spatial)?;
+            self.frames.push(frame);
         }
-        presentation_readout(request.presentation, session, &staged.state, &spatial)
+        presentation_readout(request.presentation, session, &self.state, &spatial)
     }
 
     /// Draws each presentation's chunks at the level of detail the camera
@@ -442,15 +388,12 @@ impl RuntimeVoxelScenePresentationBridge {
     /// Project every presentation again: the scenes' chunk distance fields
     /// were built or dropped (`RendererSettings`), and the projector
     /// republishes the chunks whose fields changed.
-    pub(crate) fn refresh_all(
-        &mut self,
-        call: &mut RuntimeVoxelScenePresentationCall,
-    ) -> Result<(), CsharpEngineServicesError> {
-        if call.state.presentations.is_empty() {
+    pub(crate) fn refresh_all(&mut self) -> Result<(), CsharpEngineServicesError> {
+        if self.state.presentations.is_empty() {
             return Ok(());
         }
-        let frame = project_all_presentations(&mut call.state, &self.spatial)?;
-        call.frames.push(frame);
+        let frame = project_all_presentations(&mut self.state, &self.spatial)?;
+        self.frames.push(frame);
         Ok(())
     }
 
@@ -462,10 +405,9 @@ impl RuntimeVoxelScenePresentationBridge {
 
     pub(crate) fn settle_level_of_detail(
         &mut self,
-        call: &mut RuntimeVoxelScenePresentationCall,
         viewer: Option<PresentationViewer>,
     ) -> Result<(), CsharpEngineServicesError> {
-        let state = &mut call.state;
+        let state = &mut self.state;
         if viewer.is_some() {
             state.viewer = viewer;
         }
@@ -476,7 +418,7 @@ impl RuntimeVoxelScenePresentationBridge {
         }
         let started = Instant::now();
         if let Some(frame) = project_level_changes(state, &self.spatial)? {
-            call.frames.push(frame);
+            self.frames.push(frame);
         }
         let duration_us = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
         self.record_presentation_attribution(duration_us);
@@ -551,8 +493,7 @@ impl RuntimeVoxelScenePresentationBridge {
         let appearance = self.appearance_mut()?;
         appearance.hold_for_scatter(request.appearance.value, true)?;
         let spatial = self.spatial.clone();
-        let staged = self.staged_mut()?;
-        let presentation = staged
+        let presentation = self
             .state
             .presentations
             .get_mut(&request.presentation.value)
@@ -577,10 +518,10 @@ impl RuntimeVoxelScenePresentationBridge {
             },
         );
         let session = presentation.session;
-        staged.frames.push(RenderFrameDiff::from_ops(operations));
-        let frame = project_all_presentations(&mut staged.state, &spatial)?;
-        staged.frames.push(frame);
-        let readout = presentation_readout(request.presentation, session, &staged.state, &spatial)?;
+        self.frames.push(RenderFrameDiff::from_ops(operations));
+        let frame = project_all_presentations(&mut self.state, &spatial)?;
+        self.frames.push(frame);
+        let readout = presentation_readout(request.presentation, session, &self.state, &spatial)?;
         if let Some(replaced) = replaced {
             self.appearance_mut()?
                 .hold_for_scatter(replaced.appearance, false)?;
@@ -598,17 +539,16 @@ impl RuntimeVoxelScenePresentationBridge {
     ) -> Result<NativeVoxelScenePresentationReadout, CsharpEngineServicesError> {
         let session = self.retained_session(request.presentation)?;
         let spatial = self.spatial.clone();
-        let staged = self.staged_mut()?;
-        let removed = staged
+        let removed = self
             .state
             .presentations
             .get_mut(&request.presentation.value)
             .expect("presentation existence was checked above")
             .scatters
             .remove(&request.scatter);
-        let frame = project_all_presentations(&mut staged.state, &spatial)?;
-        staged.frames.push(frame);
-        let readout = presentation_readout(request.presentation, session, &staged.state, &spatial)?;
+        let frame = project_all_presentations(&mut self.state, &spatial)?;
+        self.frames.push(frame);
+        let readout = presentation_readout(request.presentation, session, &self.state, &spatial)?;
         if let Some(removed) = removed {
             self.appearance_mut()?
                 .hold_for_scatter(removed.appearance, false)?;
@@ -650,26 +590,24 @@ impl RuntimeVoxelScenePresentationBridge {
             })
             .collect();
         let spatial = self.spatial.clone();
-        let staged = self.staged_mut()?;
-        let presentation = staged
+        let presentation = self
             .state
             .presentations
             .get_mut(&request.presentation.value)
             .expect("presentation existence was checked above");
         presentation.scatter_exclusions = exclusions;
         if !presentation.scatters.is_empty() {
-            let frame = project_all_presentations(&mut staged.state, &spatial)?;
-            staged.frames.push(frame);
+            let frame = project_all_presentations(&mut self.state, &spatial)?;
+            self.frames.push(frame);
         }
-        presentation_readout(request.presentation, session, &staged.state, &spatial)
+        presentation_readout(request.presentation, session, &self.state, &spatial)
     }
 
     fn retained_session(
         &mut self,
         presentation: NativeVoxelScenePresentationHandle,
     ) -> Result<NativeSpatialSessionHandle, CsharpEngineServicesError> {
-        self.staged_mut()?
-            .state
+        self.state
             .presentations
             .get(&presentation.value)
             .map(|retained| retained.session)
@@ -705,11 +643,11 @@ impl RuntimeVoxelScenePresentationBridge {
         &mut self,
         request: NativeUpdateVoxelScenePresentationDirectionalRequest,
     ) -> Result<NativeVoxelScenePresentationReadout, CsharpEngineServicesError> {
-        if !self.staged.as_ref().is_some_and(|call| {
-            call.state
-                .presentations
-                .contains_key(&request.presentation.value)
-        }) {
+        if !self
+            .state
+            .presentations
+            .contains_key(&request.presentation.value)
+        {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_VOXEL_SCENE_PRESENTATION_HANDLE",
                 "voxel scene presentation handle is not retained",
@@ -721,8 +659,7 @@ impl RuntimeVoxelScenePresentationBridge {
             request.face_materials,
             request.face_materials_len,
         )?;
-        let staged = self.staged_mut()?;
-        let retained_base_slots = staged
+        let retained_base_slots = self
             .state
             .presentations
             .get(&request.presentation.value)
@@ -738,7 +675,7 @@ impl RuntimeVoxelScenePresentationBridge {
             .copied()
             .filter(|slot| !retained_base_slots.contains_key(slot))
             .collect::<Vec<_>>();
-        let retained_face_slots = staged
+        let retained_face_slots = self
             .state
             .presentations
             .get(&request.presentation.value)
@@ -748,7 +685,7 @@ impl RuntimeVoxelScenePresentationBridge {
             .filter(|(key, _)| resolved.face_materials.contains_key(key))
             .map(|(key, renderer_slot)| (*key, *renderer_slot))
             .collect::<BTreeMap<_, _>>();
-        let occupied = staged
+        let occupied = self
             .state
             .presentations
             .iter()
@@ -772,7 +709,7 @@ impl RuntimeVoxelScenePresentationBridge {
             .keys()
             .copied()
             .filter(|key| !retained_face_slots.contains_key(key));
-        let occupied_faces = staged
+        let occupied_faces = self
             .state
             .presentations
             .iter()
@@ -791,7 +728,7 @@ impl RuntimeVoxelScenePresentationBridge {
             missing_face_slots.map(|(slot, variant, direction)| ((slot, variant, direction), slot)),
             occupied_faces,
         )?;
-        let presentation = staged
+        let presentation = self
             .state
             .presentations
             .get_mut(&request.presentation.value)
@@ -812,8 +749,7 @@ impl RuntimeVoxelScenePresentationBridge {
         match self.refresh(request.presentation) {
             Ok(readout) => Ok(readout),
             Err(error) => {
-                self.staged_mut()?
-                    .state
+                self.state
                     .presentations
                     .insert(request.presentation.value, previous);
                 Err(error)
@@ -826,8 +762,7 @@ impl RuntimeVoxelScenePresentationBridge {
         handle: NativeVoxelScenePresentationHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let spatial = self.spatial.clone();
-        let staged = self.staged_mut()?;
-        let removed = staged
+        let removed = self
             .state
             .presentations
             .remove(&handle.value)
@@ -837,8 +772,8 @@ impl RuntimeVoxelScenePresentationBridge {
                     "voxel scene presentation handle is not retained",
                 )
             })?;
-        let frame = project_all_presentations(&mut staged.state, &spatial)?;
-        staged.frames.push(frame);
+        let frame = project_all_presentations(&mut self.state, &spatial)?;
+        self.frames.push(frame);
         // The session may already be gone.
         let _ = self.keep_coarse_meshes(removed.session);
         self.release_scatters([removed])
@@ -849,17 +784,12 @@ impl RuntimeVoxelScenePresentationBridge {
         handle: NativeVoxelScenePresentationHandle,
     ) -> Result<NativeVoxelSceneMaterialMappingResult, CsharpEngineServicesError> {
         let spatial = self.spatial.clone();
-        let staged = self.staged_mut()?;
-        let presentation = staged
-            .state
-            .presentations
-            .get(&handle.value)
-            .ok_or_else(|| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_VOXEL_SCENE_PRESENTATION_HANDLE",
-                    "voxel scene presentation handle is not retained",
-                )
-            })?;
+        let presentation = self.state.presentations.get(&handle.value).ok_or_else(|| {
+            CsharpEngineServicesError::new(
+                "CSHARP_VOXEL_SCENE_PRESENTATION_HANDLE",
+                "voxel scene presentation handle is not retained",
+            )
+        })?;
         let scene = spatial.scene(presentation.session)?;
         let mut keys = BTreeSet::new();
         for source_slot in presentation.base_materials.keys() {
@@ -923,12 +853,10 @@ impl RuntimeVoxelScenePresentationBridge {
         &mut self,
     ) -> Result<NativeVoxelScenePresentationClearReceipt, CsharpEngineServicesError> {
         let spatial = self.spatial.clone();
-        let staged = self.staged_mut()?;
-        let cleared_count = staged.state.presentations.len() as u32;
-        let removed = std::mem::take(&mut staged.state.presentations);
-        staged
-            .frames
-            .push(project_all_presentations(&mut staged.state, &spatial)?);
+        let cleared_count = self.state.presentations.len() as u32;
+        let removed = std::mem::take(&mut self.state.presentations);
+        self.frames
+            .push(project_all_presentations(&mut self.state, &spatial)?);
         for presentation in removed.values() {
             let _ = self.keep_coarse_meshes(presentation.session);
         }
@@ -1841,28 +1769,22 @@ mod tests {
                 .filter(|operation| matches!(operation, RenderDiff::ReplaceMeshPayload { .. }))
                 .count()
         };
-        let mut call = bridge.take_staged_call().unwrap();
-        let before = call.frames.len();
+        let before = bridge.frames.len();
         bridge
-            .settle_level_of_detail(&mut call, standing([0.0, 4.0, 4.0]))
+            .settle_level_of_detail(standing([0.0, 4.0, 4.0]))
             .unwrap();
         // Chunks 2 and 3 lie beyond 10 × 1.1.
-        assert_eq!(replaced(&call.frames[before..]), 2);
-        bridge.commit_call(call);
+        assert_eq!(replaced(&bridge.frames[before..]), 2);
 
         // The same viewer, or a call without a primary camera, changes nothing.
         for viewer in [standing([0.0, 4.0, 4.0]), None] {
             bridge.begin_call();
-            let mut call = bridge.take_staged_call().unwrap();
-            bridge.settle_level_of_detail(&mut call, viewer).unwrap();
-            assert!(call.frames.is_empty());
-            bridge.commit_call(call);
+            bridge.settle_level_of_detail(viewer).unwrap();
+            assert!(bridge.frames.is_empty());
         }
 
         bridge.begin_call();
         assert_eq!(bridge.refresh(presentation).unwrap().coarse_chunk_count, 2);
-        let call = bridge.take_staged_call().unwrap();
-        bridge.commit_call(call);
         // Setting the distance again, or to one that moves no chunk, projects
         // nothing.
         bridge.begin_call();
@@ -1875,14 +1797,11 @@ mod tests {
                 2
             );
         }
-        let call = bridge.take_staged_call().unwrap();
-        assert!(call.frames.is_empty());
-        bridge.commit_call(call);
+        assert!(bridge.frames.is_empty());
         bridge.begin_call();
         let off = bridge.set_level_of_detail(lod(0.0)).unwrap();
         assert_eq!(off.coarse_chunk_count, 0);
-        let call = bridge.take_staged_call().unwrap();
-        assert_eq!(replaced(&call.frames), 2);
+        assert_eq!(replaced(&bridge.frames), 2);
         // The scene keeps coarse meshes only while a presentation draws
         // them.
         assert!(!spatial
@@ -1921,8 +1840,6 @@ mod tests {
         let unchanged = bridge.refresh(presentation).unwrap();
         assert!(!unchanged.projected_every_chunk);
         assert_eq!(unchanged.projected_chunk_count, 0);
-        let call = bridge.take_staged_call().unwrap();
-        bridge.commit_call(call);
 
         // Two edits inside chunk 0 before the next refresh.
         let voxel = crate::voxel::api(&mut spatial);
@@ -2005,24 +1922,18 @@ mod tests {
                 coarse_distance: 10.0,
             })
             .unwrap();
-        let call = bridge.take_staged_call().unwrap();
-        bridge.commit_call(call);
         // The chunks a settle projects again, and how many are coarse after.
         let settle = |bridge: &mut RuntimeVoxelScenePresentationBridge, viewer| {
             bridge.begin_call();
-            let mut call = bridge.take_staged_call().unwrap();
-            bridge.settle_level_of_detail(&mut call, viewer).unwrap();
-            let replaced = call
+            bridge.settle_level_of_detail(viewer).unwrap();
+            let replaced = bridge
                 .frames
                 .iter()
                 .flat_map(|frame| &frame.ops)
                 .filter(|operation| matches!(operation, RenderDiff::ReplaceMeshPayload { .. }))
                 .count();
-            bridge.commit_call(call);
             bridge.begin_call();
             let coarse = bridge.refresh(presentation).unwrap().coarse_chunk_count;
-            let call = bridge.take_staged_call().unwrap();
-            bridge.commit_call(call);
             (replaced, coarse)
         };
         // Without a link the world camera's place says nothing about the
@@ -2236,16 +2147,15 @@ mod tests {
                 })
                 .collect()
         };
-        let mut call = bridge.take_staged_call().unwrap();
-        assert!(call.frames.iter().flat_map(|frame| &frame.ops).any(|operation| matches!(
+        assert!(bridge.frames.iter().flat_map(|frame| &frame.ops).any(|operation| matches!(
             operation,
             RenderDiff::DefineMaterial { material } if material.id == "material/voxel-scatter-1-3"
         )));
-        let before = call.frames.len();
+        let before = bridge.frames.len();
         bridge
-            .settle_level_of_detail(&mut call, standing([4.0, 3.0, 4.0]))
+            .settle_level_of_detail(standing([4.0, 3.0, 4.0]))
             .unwrap();
-        let grown = patches(&call.frames[before..]);
+        let grown = patches(&bridge.frames[before..]);
         // Chunks 0 and 1 lie within 10 m.
         assert_eq!(grown.len(), 2);
         assert!(grown.iter().all(|patch| patch.material_overrides
@@ -2261,7 +2171,6 @@ mod tests {
                 }
             && patch.shadow_casting == render_model::ShadowCasting::None
             && !patch.instances.is_empty()));
-        bridge.commit_call(call);
 
         // The readout counts them; the appearance is held while they grow.
         bridge.begin_call();
@@ -2274,8 +2183,6 @@ mod tests {
                 .map(|patch| patch.instances.len() as u64)
                 .sum::<u64>()
         );
-        let call = bridge.take_staged_call().unwrap();
-        bridge.commit_call(call);
 
         // A box over chunk 0's ground keeps it bare; clearing it grows it
         // again.
@@ -2290,8 +2197,6 @@ mod tests {
                     exclusions_len: boxes.len(),
                 })
                 .unwrap();
-            let call = bridge.take_staged_call().unwrap();
-            bridge.commit_call(call);
             readout.scatter_instance_count
         };
         let floor = NativeVoxelSceneScatterExclusion {
@@ -2317,12 +2222,10 @@ mod tests {
 
         // Walking to the far end places ahead and removes behind.
         bridge.begin_call();
-        let mut call = bridge.take_staged_call().unwrap();
         bridge
-            .settle_level_of_detail(&mut call, standing([28.0, 3.0, 4.0]))
+            .settle_level_of_detail(standing([28.0, 3.0, 4.0]))
             .unwrap();
-        assert_eq!(patches(&call.frames).len(), 2);
-        bridge.commit_call(call);
+        assert_eq!(patches(&bridge.frames).len(), 2);
 
         // Removing the scatter removes its copies and lets the appearance go.
         bridge.begin_call();
@@ -2333,16 +2236,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(readout.scatter_patch_count, 0);
-        let call = bridge.take_staged_call().unwrap();
         assert_eq!(
-            call.frames
+            bridge
+                .frames
                 .iter()
                 .flat_map(|frame| &frame.ops)
                 .filter(|operation| matches!(operation, RenderDiff::Destroy { .. }))
                 .count(),
             2
         );
-        bridge.commit_call(call);
 
         // A scatter naming only slots past the limit grows nothing, and is
         // warned of once.
@@ -2359,12 +2261,10 @@ mod tests {
         for _ in 0..2 {
             bridge.set_scatter(&nowhere).unwrap();
         }
-        let mut call = bridge.take_staged_call().unwrap();
         bridge
-            .settle_level_of_detail(&mut call, standing([28.0, 3.0, 4.0]))
+            .settle_level_of_detail(standing([28.0, 3.0, 4.0]))
             .unwrap();
-        assert!(patches(&call.frames).is_empty());
-        bridge.commit_call(call);
+        assert!(patches(&bridge.frames).is_empty());
         bridge.begin_call();
         bridge
             .remove_scatter(&NativeVoxelSceneScatterRemoval {
@@ -2372,8 +2272,6 @@ mod tests {
                 scatter: 3,
             })
             .unwrap();
-        let call = bridge.take_staged_call().unwrap();
-        bridge.commit_call(call);
         assert_eq!(
             sink.snapshot()
                 .events
@@ -2525,13 +2423,7 @@ mod tests {
             );
         }
         assert_eq!(rejected.value, 0);
-        assert!(bridge
-            .staged
-            .as_ref()
-            .unwrap()
-            .state
-            .presentations
-            .is_empty());
+        assert!(bridge.state.presentations.is_empty());
         let bindings = [NativeVoxelSceneMaterialBinding {
             material_slot: 1,
             material,
@@ -2686,8 +2578,7 @@ mod tests {
             },
             ABI_OK
         );
-        let staged = bridge.take_staged_call().expect("staged projection");
-        let defined = staged
+        let defined = bridge
             .frames
             .iter()
             .flat_map(|frame| frame.ops.iter())
@@ -2735,10 +2626,7 @@ mod tests {
         );
         let attribution = bridge.update_attribution();
         assert_eq!(attribution.voxel_scene_presentation_calls, 1);
-        let staged = bridge
-            .take_staged_call()
-            .expect("staged voxel scene projection");
-        assert!(staged.frames.iter().any(|frame| {
+        assert!(bridge.frames.iter().any(|frame| {
             frame
                 .ops
                 .iter()
@@ -2749,7 +2637,7 @@ mod tests {
                     .any(|operation| matches!(operation, RenderDiff::ReplaceMeshPayload { .. }))
         }));
         assert_eq!(
-            staged
+            bridge
                 .frames
                 .iter()
                 .flat_map(|frame| frame.ops.iter())
@@ -2758,7 +2646,6 @@ mod tests {
             1,
             "base-only projection retains one material definition"
         );
-        bridge.commit_call(staged);
         let staged_appearance = appearance.take_staged_call();
         appearance.commit(staged_appearance);
 
@@ -2779,11 +2666,7 @@ mod tests {
         );
         assert!(readout.present);
         assert_eq!(readout.material_count, 1);
-        let staged = bridge
-            .take_staged_call()
-            .expect("staged incremental refresh");
-        assert!(staged.frames.iter().all(|frame| frame.ops.is_empty()));
-        bridge.commit_call(staged);
+        assert!(bridge.frames.iter().all(|frame| frame.ops.is_empty()));
         let staged_appearance = appearance.take_staged_call();
         appearance.commit(staged_appearance);
 
@@ -2794,8 +2677,7 @@ mod tests {
             unsafe { (api.destroy_scene)(api.context, presentation, std::ptr::null_mut()) },
             ABI_OK
         );
-        let staged = bridge.take_staged_call().expect("staged disposal");
-        assert!(staged.frames.iter().any(|frame| {
+        assert!(bridge.frames.iter().any(|frame| {
             frame
                 .ops
                 .iter()
@@ -2863,9 +2745,6 @@ mod tests {
             ABI_OK
         );
         let directional_material_count = bridge
-            .staged
-            .as_ref()
-            .unwrap()
             .frames
             .iter()
             .flat_map(|frame| frame.ops.iter())
@@ -2912,9 +2791,6 @@ mod tests {
         // slot of a newly used, valid source slot. This exercises the update
         // allocator's base-before-face collision path directly.
         bridge
-            .staged
-            .as_mut()
-            .unwrap()
             .state
             .presentations
             .get_mut(&presentation.value)
@@ -3007,9 +2883,6 @@ mod tests {
         );
         assert_eq!(new_base.material_value, zero.value);
         assert!(bridge
-            .staged
-            .as_ref()
-            .unwrap()
             .frames
             .iter()
             .flat_map(|frame| frame.ops.iter())
@@ -3174,11 +3047,7 @@ mod tests {
                 ABI_OK
             );
         }
-        let staged = bridge
-            .staged
-            .as_ref()
-            .expect("reconstructed projections are staged");
-        let slots = staged
+        let slots = bridge
             .frames
             .iter()
             .flat_map(|frame| frame.ops.iter())
@@ -3285,8 +3154,7 @@ mod tests {
                 ABI_OK
             );
         }
-        let staged = bridge.take_staged_call().expect("overlapping projections");
-        let create_handles = staged
+        let create_handles = bridge
             .frames
             .iter()
             .flat_map(|frame| frame.ops.iter())
@@ -3300,7 +3168,7 @@ mod tests {
             4,
             "two roots and two chunks are distinct"
         );
-        let material_ids = staged
+        let material_ids = bridge
             .frames
             .iter()
             .flat_map(|frame| frame.ops.iter())
@@ -3314,7 +3182,7 @@ mod tests {
             2,
             "base-only presentations retain one renderer material per source slot"
         );
-        let payload_slots = staged
+        let payload_slots = bridge
             .frames
             .iter()
             .flat_map(|frame| frame.ops.iter())
@@ -3326,7 +3194,6 @@ mod tests {
             })
             .collect::<BTreeSet<_>>();
         assert_eq!(payload_slots, BTreeSet::from([0, 1]));
-        bridge.commit_call(staged);
         let staged_appearance = appearance.take_staged_call();
         appearance.commit(staged_appearance);
 
@@ -3348,8 +3215,7 @@ mod tests {
             unsafe { (api.destroy_scene)(api.context, first, std::ptr::null_mut()) },
             ABI_OK
         );
-        let staged = bridge.take_staged_call().expect("first cleanup");
-        let destroyed = staged.frames[0]
+        let destroyed = bridge.frames[0]
             .ops
             .iter()
             .filter_map(|operation| match operation {
@@ -3359,7 +3225,6 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert!(destroyed.contains(&first_root));
         assert!(!destroyed.contains(&second_root));
-        bridge.commit_call(staged);
         let staged_appearance = appearance.take_staged_call();
         appearance.commit(staged_appearance);
 
@@ -3378,9 +3243,7 @@ mod tests {
             },
             ABI_OK
         );
-        let staged = bridge.take_staged_call().expect("survivor refresh");
-        assert!(staged.frames[0].ops.is_empty());
-        bridge.commit_call(staged);
+        assert!(bridge.frames[0].ops.is_empty());
         let staged_appearance = appearance.take_staged_call();
         appearance.commit(staged_appearance);
 
@@ -3391,8 +3254,7 @@ mod tests {
             unsafe { (api.destroy_scene)(api.context, second, std::ptr::null_mut()) },
             ABI_OK
         );
-        let staged = bridge.take_staged_call().expect("second cleanup");
-        assert!(staged.frames[0]
+        assert!(bridge.frames[0]
             .ops
             .iter()
             .any(|operation| matches!(operation, RenderDiff::Destroy { handle } if *handle == second_root)));
@@ -3612,8 +3474,7 @@ mod tests {
             },
             ABI_OK
         );
-        let staged = bridge.take_staged_call().expect("textured projection");
-        let frame = staged
+        let frame = bridge
             .frames
             .iter()
             .find(|frame| {
@@ -3786,16 +3647,12 @@ mod tests {
                 (WIDE / 2 * EDGE) as f64,
             ])
         };
-        let mut call = bridge.take_staged_call().unwrap();
-        bridge.settle_level_of_detail(&mut call, viewer(0)).unwrap();
-        bridge.commit_call(call);
+        bridge.settle_level_of_detail(viewer(0)).unwrap();
         // Settle the coarse meshes.
         for _ in 0..4 {
             bridge.begin_call();
             bridge.refresh(presentation).unwrap();
-            let mut call = bridge.take_staged_call().unwrap();
-            bridge.settle_level_of_detail(&mut call, viewer(0)).unwrap();
-            bridge.commit_call(call);
+            bridge.settle_level_of_detail(viewer(0)).unwrap();
         }
 
         let mut queue_in: std::collections::VecDeque<[i64; 3]> = Default::default();
@@ -3838,13 +3695,9 @@ mod tests {
             let readout = bridge.refresh(presentation).unwrap();
             let refresh = t1.elapsed().as_secs_f64() * 1e3;
             let t2 = Instant::now();
-            let mut call = bridge.take_staged_call().unwrap();
-            bridge
-                .settle_level_of_detail(&mut call, viewer(x0))
-                .unwrap();
+            bridge.settle_level_of_detail(viewer(x0)).unwrap();
             let lod = t2.elapsed().as_secs_f64() * 1e3;
-            let ops: usize = call.frames.iter().map(|f| f.ops.len()).sum();
-            bridge.commit_call(call);
+            let ops: usize = bridge.frames.iter().map(|f| f.ops.len()).sum();
             rows.push((settle, apply_ms, refresh, lod));
             if update % 10 == 0 {
                 eprintln!(
@@ -3991,16 +3844,12 @@ mod tests {
                 (SIDE / 2 * EDGE) as f64,
             ])
         };
-        let mut call = bridge.take_staged_call().unwrap();
-        bridge.settle_level_of_detail(&mut call, viewer(0)).unwrap();
-        bridge.commit_call(call);
+        bridge.settle_level_of_detail(viewer(0)).unwrap();
         for _ in 0..4 {
             spatial.settle_deferred_residency();
             bridge.begin_call();
             bridge.refresh(presentation).unwrap();
-            let mut call = bridge.take_staged_call().unwrap();
-            bridge.settle_level_of_detail(&mut call, viewer(0)).unwrap();
-            bridge.commit_call(call);
+            bridge.settle_level_of_detail(viewer(0)).unwrap();
         }
 
         let world_origin = crate::world_origin::api(&mut spatial);
@@ -4102,13 +3951,9 @@ mod tests {
                 let readout = bridge.refresh(presentation).unwrap();
                 let refresh = t1.elapsed().as_secs_f64() * 1e3;
                 let t2 = Instant::now();
-                let mut call = bridge.take_staged_call().unwrap();
-                bridge
-                    .settle_level_of_detail(&mut call, viewer(origin_x))
-                    .unwrap();
+                bridge.settle_level_of_detail(viewer(origin_x)).unwrap();
                 let lod = t2.elapsed().as_secs_f64() * 1e3;
-                let ops: usize = call.frames.iter().map(|f| f.ops.len()).sum();
-                bridge.commit_call(call);
+                let ops: usize = bridge.frames.iter().map(|f| f.ops.len()).sum();
                 eprintln!(
                     "  after {update}: settle={settle:.2} refresh={refresh:.2} lod={lod:.2} ops={ops} chunks={} published={} coarse={}",
                     readout.chunk_count,

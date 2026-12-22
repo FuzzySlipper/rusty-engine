@@ -22,13 +22,9 @@ use render_model::{
 
 use crate::CsharpEngineServicesError;
 
-/// The settings a product selected during one call, if it did.
-pub(crate) struct RuntimeRendererSettingsCall {
-    pub(crate) settings: Option<RendererSettingsDescriptor>,
-}
-
 pub(crate) struct RuntimeRendererSettingsBridge {
-    staged: Option<RuntimeRendererSettingsCall>,
+    /// The settings the product selected during this call, if it did.
+    pub(crate) selected: Option<RendererSettingsDescriptor>,
     /// What the renderer last reported: the manifest's values until the
     /// product sets others, and the Engine defaults until the renderer
     /// reports.
@@ -67,7 +63,7 @@ impl RuntimeRendererSettingsBridge {
     pub(crate) fn new() -> Self {
         let defaults = renderer_settings_request(&RendererSettingsDescriptor::DEFAULT);
         Self {
-            staged: None,
+            selected: None,
             readout: NativeRendererSettingsReadout {
                 requested: defaults,
                 effective: defaults,
@@ -186,18 +182,7 @@ impl RuntimeRendererSettingsBridge {
     }
 
     pub(crate) fn begin_call(&mut self) {
-        self.staged = Some(RuntimeRendererSettingsCall { settings: None });
-    }
-
-    pub(crate) fn take_staged_call(
-        &mut self,
-    ) -> Result<RuntimeRendererSettingsCall, CsharpEngineServicesError> {
-        self.staged.take().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_RENDERER_SETTINGS_CALL",
-                "renderer settings service was called outside a product call",
-            )
-        })
+        self.selected = None;
     }
 
     /// The renderer's report of what it draws with, between calls.
@@ -226,13 +211,7 @@ impl RuntimeRendererSettingsBridge {
                 "ambient occlusion strength and radius, the render scale and the splat card level bias must be finite",
             ));
         }
-        let staged = self.staged.as_mut().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_RENDERER_SETTINGS_CALL",
-                "renderer settings service was called outside a product call",
-            )
-        })?;
-        staged.settings = Some(settings);
+        self.selected = Some(settings);
         // Requests are trusted: the renderer draws a render scale outside
         // 0.33 to 1 clamped to it, and an occlusion radius as given.
         if !settings.valid() {

@@ -199,17 +199,13 @@ impl AudioRealizationFact {
     }
 }
 
-pub(crate) struct RuntimeAudioCall {
-    state: AudioState,
-    pub(crate) frame: Option<render_presentation::PresentationFrameDiff>,
-}
-
 /// Engine-owned audio admission and projector bridge. WAV resources are
 /// admitted from immutable Engine content and realized only by the product
 /// runtime's audio output; post-Create admission retains the selected body in this owner.
 pub(crate) struct RuntimeAudioBridge {
     state: AudioState,
-    staged: Option<RuntimeAudioCall>,
+    /// What the call plays.
+    pub(crate) frame: Option<render_presentation::PresentationFrameDiff>,
     realized_facts: VecDeque<AudioRealizationFact>,
     renderer_evicted_fact_count: u64,
     local_evicted_fact_count: u64,
@@ -251,7 +247,7 @@ impl RuntimeAudioBridge {
                 next_signal: 1,
                 acoustic_space: None,
             },
-            staged: None,
+            frame: None,
             realized_facts: VecDeque::new(),
             renderer_evicted_fact_count: 0,
             local_evicted_fact_count: 0,
@@ -337,46 +333,18 @@ impl RuntimeAudioBridge {
     }
 
     pub(crate) fn begin_call(&mut self) {
-        // The call owns the state until it finishes; nothing is copied.
-        self.staged = Some(RuntimeAudioCall {
-            state: std::mem::take(&mut self.state),
-            frame: None,
-        });
+        self.frame = None;
     }
 
     /// Advances retained playback by the update interval the runtime
     /// admitted: `World` buses by its world seconds, `Host` buses by its
     /// host seconds.
     pub(crate) fn advance_elapsed(&mut self, world_seconds: f64, host_seconds: f64) {
-        if let Some(staged) = self.staged.as_mut() {
-            staged
-                .state
-                .projector
-                .advance_elapsed(world_seconds, host_seconds);
-        }
+        self.state
+            .projector
+            .advance_elapsed(world_seconds, host_seconds);
     }
 
-    pub(crate) fn take_staged_call(
-        &mut self,
-    ) -> Result<RuntimeAudioCall, CsharpEngineServicesError> {
-        self.staged.take().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_AUDIO_CALL",
-                "audio service was called outside a product call",
-            )
-        })
-    }
-
-    pub(crate) fn commit(&mut self, call: RuntimeAudioCall) {
-        self.state = call.state;
-    }
-
-    /// Ends the open call, keeping its state.
-    #[cfg(test)]
-    pub(crate) fn end_call(&mut self) {
-        let call = self.take_staged_call().expect("an open audio call");
-        self.commit(call);
-    }
     pub(crate) fn render_resources(&self) -> impl Iterator<Item = &CsharpRenderResource> {
         self.state.clips.values().map(|clip| &clip.resource)
     }
@@ -445,25 +413,6 @@ impl RuntimeAudioBridge {
             });
         }
         PresentationFrameDiff::from_ops(ops)
-    }
-
-    fn staged_mut(&mut self) -> Result<&mut RuntimeAudioCall, CsharpEngineServicesError> {
-        self.staged.as_mut().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_AUDIO_CALL",
-                "audio service was called outside a product call",
-            )
-        })
-    }
-
-    #[cfg(test)]
-    fn staged_ref(&self) -> Result<&RuntimeAudioCall, CsharpEngineServicesError> {
-        self.staged.as_ref().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_AUDIO_CALL",
-                "audio service was called outside a product call",
-            )
-        })
     }
 
     fn optional_preload_receipt(
@@ -542,15 +491,14 @@ impl RuntimeAudioBridge {
         &mut self,
         resource_identity: &str,
     ) -> Result<Option<NativeAudioClipHandle>, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
         let Some(handle) = resource_identity
             .strip_prefix("audio-resource/")
-            .and_then(|name| staged.state.names.get(name))
+            .and_then(|name| self.state.names.get(name))
             .copied()
         else {
             return Ok(None);
         };
-        let clip = staged
+        let clip = self
             .state
             .clips
             .get_mut(&handle)
@@ -582,11 +530,10 @@ impl RuntimeAudioBridge {
             .flatten();
         let identity = resource.identity().to_owned();
         let asset = format!("audio/{}", render_model::content_name(&identity));
-        let staged = self.staged_mut()?;
-        let handle = staged.state.next_clip;
-        staged.state.next_clip = handle + 1;
-        staged.state.names.insert(clip_name(&identity), handle);
-        staged.state.clips.insert(
+        let handle = self.state.next_clip;
+        self.state.next_clip = handle + 1;
+        self.state.names.insert(clip_name(&identity), handle);
+        self.state.clips.insert(
             handle,
             AudioClip {
                 asset,
@@ -648,8 +595,7 @@ impl RuntimeAudioBridge {
         &mut self,
         value: NativeAudioSourceDescriptor,
     ) -> Result<AudioSourceDescriptor, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let clip = staged.state.clips.get(&value.clip.value).ok_or_else(|| {
+        let clip = self.state.clips.get(&value.clip.value).ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_AUDIO_CLIP_HANDLE",
                 "audio clip handle is not admitted",
@@ -709,19 +655,17 @@ impl RuntimeAudioBridge {
     /// Projects the operation and stages it; a refusal changes neither
     /// projector nor frame.
     fn stage_op(&mut self, op: AudioProjectionOp) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let sequence = staged.frame.as_ref().map_or(0, |frame| frame.ops.len());
-        let projected = staged
+        let sequence = self.frame.as_ref().map_or(0, |frame| frame.ops.len());
+        let projected = self
             .state
             .projector
             .project(
-                &ClipAssets(&staged.state.names),
+                &ClipAssets(&self.state.names),
                 PresentationOpMeta::new(sequence as u32),
                 op,
             )
             .map_err(audio_error)?;
-        staged
-            .frame
+        self.frame
             .get_or_insert_with(render_presentation::PresentationFrameDiff::new)
             .ops
             .push(projected);
@@ -742,9 +686,8 @@ impl RuntimeAudioBridge {
         .to_owned();
         let descriptor = self.descriptor(request.descriptor)?;
         let signal_handle = {
-            let staged = self.staged_mut()?;
-            let value = staged.state.next_signal;
-            staged.state.next_signal = value + 1;
+            let value = self.state.next_signal;
+            self.state.next_signal = value + 1;
             NativeAudioSignalHandle { value }
         };
         self.stage_op(AudioProjectionOp::Emit {
@@ -752,7 +695,7 @@ impl RuntimeAudioBridge {
             signal_id,
             descriptor,
         })?;
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.state;
         let clip = request.descriptor.clip.value;
         state.one_shot_clips.insert(signal_handle.value, clip);
         count_clip_user(&mut state.clip_one_shots, clip, true);
@@ -763,11 +706,7 @@ impl RuntimeAudioBridge {
         &mut self,
         signal_handle: NativeAudioSignalHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let pending = self
-            .staged_mut()?
-            .state
-            .one_shot_clips
-            .contains_key(&signal_handle.value);
+        let pending = self.state.one_shot_clips.contains_key(&signal_handle.value);
         if !pending {
             // Natural completion, a terminal diagnostic, and repeated
             // retirement all leave no pending Engine owner. Keep the safe
@@ -777,7 +716,7 @@ impl RuntimeAudioBridge {
         self.stage_op(AudioProjectionOp::Retire {
             signal_handle: render_presentation::AudioSignalHandle::new(signal_handle.value),
         })?;
-        self.staged_mut()?.state.end_one_shot(signal_handle.value);
+        self.state.end_one_shot(signal_handle.value);
         Ok(())
     }
 
@@ -794,7 +733,7 @@ impl RuntimeAudioBridge {
         &mut self,
         request: NativeAudioVoiceUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let state = &self.staged_mut()?.state;
+        let state = &self.state;
         let handle = state
             .voices
             .get(&request.voice.value)
@@ -857,7 +796,7 @@ impl RuntimeAudioBridge {
             descriptor,
         })?;
         self.stage_op(AudioProjectionOp::Destroy { handle: old })?;
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.state;
         state.voices.remove(&request.voice.value);
         state.release_voice_clip(request.voice.value);
         Ok(Self::retain_voice(state, voice, replacement_clip))
@@ -873,15 +812,11 @@ impl RuntimeAudioBridge {
             handle: AudioHandle::new(voice),
             descriptor,
         })?;
-        Ok(Self::retain_voice(
-            &mut self.staged_mut()?.state,
-            voice,
-            clip,
-        ))
+        Ok(Self::retain_voice(&mut self.state, voice, clip))
     }
 
     fn next_voice_handle(&mut self) -> Result<u64, CsharpEngineServicesError> {
-        Ok(self.staged_mut()?.state.next_voice)
+        Ok(self.state.next_voice)
     }
 
     fn retain_voice(state: &mut AudioState, voice: u64, clip: u64) -> NativeAudioVoiceHandle {
@@ -893,28 +828,23 @@ impl RuntimeAudioBridge {
     }
 
     fn live_voice(&mut self, voice: u64) -> Result<AudioHandle, CsharpEngineServicesError> {
-        self.staged_mut()?
-            .state
-            .voices
-            .get(&voice)
-            .copied()
-            .ok_or_else(|| {
-                CsharpEngineServicesError::new(
-                    "CSHARP_AUDIO_VOICE_HANDLE",
-                    "audio voice handle is not live",
-                )
-            })
+        self.state.voices.get(&voice).copied().ok_or_else(|| {
+            CsharpEngineServicesError::new(
+                "CSHARP_AUDIO_VOICE_HANDLE",
+                "audio voice handle is not live",
+            )
+        })
     }
 
     fn destroy_voice(
         &mut self,
         voice: NativeAudioVoiceHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let Some(handle) = self.staged_mut()?.state.voices.get(&voice.value).copied() else {
+        let Some(handle) = self.state.voices.get(&voice.value).copied() else {
             return Ok(());
         };
         self.stage_op(AudioProjectionOp::Destroy { handle })?;
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.state;
         state.voices.remove(&voice.value);
         state.release_voice_clip(voice.value);
         Ok(())
@@ -925,20 +855,18 @@ impl RuntimeAudioBridge {
         clip: NativeAudioClipHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let sink = self.diagnostics_sink.clone();
-        let staged = self.staged_mut()?;
-        let Some(current) = staged.state.clips.get(&clip.value) else {
+        let Some(current) = self.state.clips.get(&clip.value) else {
             return Ok(());
         };
         if current.owners > 1 {
-            staged
-                .state
+            self.state
                 .clips
                 .get_mut(&clip.value)
                 .expect("checked clip")
                 .owners -= 1;
             return Ok(());
         }
-        if let Some(voices) = staged.state.clip_voices.get(&clip.value) {
+        if let Some(voices) = self.state.clip_voices.get(&clip.value) {
             // The mixer holds the decoded clip by `Arc` while a voice plays
             // it, so the voices go on and their updates still move them and
             // set their levels; playing the released clip anew refuses, and a
@@ -954,8 +882,8 @@ impl RuntimeAudioBridge {
                 ),
             );
         }
-        if staged.state.clip_one_shots.contains_key(&clip.value) {
-            let (code, detail) = if staged.state.one_shot_feedback_lost {
+        if self.state.clip_one_shots.contains_key(&clip.value) {
+            let (code, detail) = if self.state.one_shot_feedback_lost {
                 (
                     "CSHARP_AUDIO_CLIP_FEEDBACK_LOST",
                     "one-shot feedback overflowed; reset the runtime audio owner before disposing its clip",
@@ -968,12 +896,8 @@ impl RuntimeAudioBridge {
             };
             return Err(CsharpEngineServicesError::new(code, detail));
         }
-        let clip = staged
-            .state
-            .clips
-            .remove(&clip.value)
-            .expect("checked clip");
-        staged.state.names.remove(&clip_name(&clip.identity));
+        let clip = self.state.clips.remove(&clip.value).expect("checked clip");
+        self.state.names.remove(&clip_name(&clip.identity));
         Ok(())
     }
 
@@ -983,7 +907,6 @@ impl RuntimeAudioBridge {
         control: NativeAudioVoiceControl,
     ) -> Result<(), CsharpEngineServicesError> {
         let handle = self
-            .staged_mut()?
             .state
             .voices
             .get(&voice.value)
@@ -1040,13 +963,7 @@ impl RuntimeAudioBridge {
     }
 
     fn read(&mut self) -> Result<NativeAudioResult, CsharpEngineServicesError> {
-        let staged = self.staged.as_ref().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_AUDIO_CALL",
-                "audio service was called outside a product call",
-            )
-        })?;
-        let readout = staged.state.projector.readout();
+        let readout = self.state.projector.readout();
         let diagnostics = readout
             .diagnostics
             .iter()
@@ -1061,7 +978,7 @@ impl RuntimeAudioBridge {
             diagnostics_len: diagnostics.len(),
             active_voices: readout.active_sources,
             paused_voices: readout.paused_sources,
-            admitted_clips: staged.state.clips.len() as u32,
+            admitted_clips: self.state.clips.len() as u32,
             emitted_signals: readout.emitted_signals,
             evicted_diagnostic_count: readout.evicted_diagnostic_count,
         };
@@ -1072,12 +989,6 @@ impl RuntimeAudioBridge {
     fn read_realization(
         &mut self,
     ) -> Result<NativeAudioRealizationResult, CsharpEngineServicesError> {
-        self.staged.as_ref().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_AUDIO_CALL",
-                "audio service was called outside a product call",
-            )
-        })?;
         let facts = self
             .realized_facts
             .iter()
@@ -1098,13 +1009,7 @@ impl RuntimeAudioBridge {
         &mut self,
         voice: NativeAudioVoiceHandle,
     ) -> Result<NativeAudioVoiceReadout, CsharpEngineServicesError> {
-        let staged = self.staged.as_ref().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_AUDIO_CALL",
-                "audio service was called outside a product call",
-            )
-        })?;
-        Ok(staged
+        Ok(self
             .state
             .projector
             .voice(AudioHandle::new(voice.value))
@@ -1123,13 +1028,7 @@ impl RuntimeAudioBridge {
         &mut self,
         bus: NativeAudioBus,
     ) -> Result<NativeAudioBusReadout, CsharpEngineServicesError> {
-        let staged = self.staged.as_ref().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_AUDIO_CALL",
-                "audio service was called outside a product call",
-            )
-        })?;
-        let readout = staged.state.projector.bus(audio_bus(bus));
+        let readout = self.state.projector.bus(audio_bus(bus));
         Ok(NativeAudioBusReadout {
             volume: readout.volume,
             muted: readout.muted,
@@ -1173,7 +1072,7 @@ impl RuntimeAudioBridge {
         } else {
             1.0
         };
-        self.staged_mut()?.state.acoustic_space = Some(AcousticSpace {
+        self.state.acoustic_space = Some(AcousticSpace {
             session: request.session.value,
             reverb_level,
         });
@@ -1181,7 +1080,7 @@ impl RuntimeAudioBridge {
     }
 
     fn clear_acoustic_space(&mut self) -> Result<(), CsharpEngineServicesError> {
-        self.staged_mut()?.state.acoustic_space = None;
+        self.state.acoustic_space = None;
         Ok(())
     }
 
@@ -1702,7 +1601,6 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        bridge.end_call();
         let resource = bridge.state.clips[&handles[7].value].resource.clone();
         let found = |bridge: &RuntimeAudioBridge| {
             (
@@ -1733,11 +1631,9 @@ mod tests {
             .unwrap();
         assert_eq!(shared, handles[7]);
         bridge.destroy_clip(shared).unwrap();
-        bridge.end_call();
         assert_eq!(found(&bridge).0.as_deref(), Some(resource.resource()));
         bridge.begin_call();
         bridge.destroy_clip(handles[7]).unwrap();
-        bridge.end_call();
         assert_eq!(found(&bridge), (None, None));
         assert!(bridge
             .clip_by_identity(bridge.state.clips[&handles[8].value].resource.identity())
@@ -1783,7 +1679,7 @@ mod tests {
                 first.value
             );
         }
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.state;
         assert_eq!(state.clips.len(), 5);
         assert_eq!(
             state
@@ -1814,8 +1710,8 @@ mod tests {
                 ))
                 .unwrap();
         }
-        assert_eq!(bridge.staged_ref().unwrap().state.clips.len(), 74);
-        let state = &bridge.staged_ref().unwrap().state;
+        assert_eq!(bridge.state.clips.len(), 74);
+        let state = &bridge.state;
         for (extension, _) in samples {
             let clip = state
                 .clips
@@ -1836,7 +1732,7 @@ mod tests {
                 crate::ContentBytes::from(b"not audio".as_slice()),
             ))
             .unwrap();
-        let clip = &bridge.staged_ref().unwrap().state.clips[&unknown.value];
+        let clip = &bridge.state.clips[&unknown.value];
         assert_eq!((clip.container, clip.duration_seconds), (None, None));
     }
 
@@ -1915,9 +1811,7 @@ mod tests {
         assert_eq!(readout.admitted_clips, 1);
         assert_eq!(readout.active_voices, 1);
         assert_eq!(readout.emitted_signals, 2);
-        let staged = bridge.take_staged_call().expect("staged call");
-        assert_eq!(staged.frame.as_ref().expect("audio frame").ops.len(), 6);
-        bridge.commit(staged);
+        assert_eq!(bridge.frame.as_ref().expect("audio frame").ops.len(), 6);
         assert_eq!(bridge.render_resources().count(), 1);
         bridge.begin_call();
         bridge
@@ -1978,9 +1872,6 @@ mod tests {
             NativeAudioOptionalPreloadOutcome::Admitted
         );
         assert_ne!(admitted.clip.value, 0);
-        bridge
-            .take_staged_call()
-            .expect("recoverable preload outcomes do not abort the callback");
         let codes = sink
             .snapshot()
             .events
@@ -2119,8 +2010,7 @@ mod tests {
             NativeAudioDiagnosticCode::InvalidControl
         );
 
-        let staged = bridge.take_staged_call().expect("staged controls");
-        assert_eq!(staged.frame.expect("audio frame").ops.len(), 6);
+        assert_eq!(bridge.frame.take().expect("audio frame").ops.len(), 6);
     }
 
     #[test]
@@ -2158,11 +2048,7 @@ mod tests {
 
         assert_eq!(bridge.read().expect("readout").active_voices, 1);
         assert!(bridge.read_voice(voice).expect("prior voice").present);
-        let call = bridge
-            .take_staged_call()
-            .expect("refusals do not fail the call");
-        assert_eq!(call.frame.as_ref().expect("audio frame").ops.len(), 1);
-        bridge.commit(call);
+        assert_eq!(bridge.frame.as_ref().expect("audio frame").ops.len(), 1);
 
         bridge.begin_call();
         bridge.destroy_voice(voice).expect("prior voice destroys");
@@ -2193,7 +2079,7 @@ mod tests {
             .create_voice(descriptor(first, NativeAudioBus::Sfx))
             .expect("voice b");
         let voices = |bridge: &RuntimeAudioBridge, clip: NativeAudioClipHandle| {
-            let state = &bridge.staged_ref().expect("audio call").state;
+            let state = &bridge.state;
             state.clip_voices.get(&clip.value).copied()
         };
         assert_eq!(voices(&bridge, first), Some(2));
@@ -2215,7 +2101,7 @@ mod tests {
         bridge
             .destroy_clip(second)
             .expect("no voice plays the second clip");
-        let state = &bridge.staged_ref().expect("audio call").state;
+        let state = &bridge.state;
         assert!(state.clip_voices.is_empty() && state.clips.is_empty());
     }
 
@@ -2267,8 +2153,7 @@ mod tests {
             assert_eq!(refused.code(), "CSHARP_AUDIO_PROJECTION");
         }
 
-        let staged = bridge.take_staged_call().expect("staged voice");
-        let ops = staged.frame.expect("audio frame").ops;
+        let ops = bridge.frame.take().expect("audio frame").ops;
         let audio = ops
             .iter()
             .filter_map(|op| match op {
@@ -2315,7 +2200,6 @@ mod tests {
                 ..descriptor(clip, NativeAudioBus::Sfx)
             })
             .expect("retained voice");
-        let call = bridge.take_staged_call().expect("audio call");
         let created = |frame: &PresentationFrameDiff| {
             frame.ops.iter().any(|op| {
                 matches!(
@@ -2333,8 +2217,7 @@ mod tests {
                 )
             })
         };
-        assert!(created(call.frame.as_ref().expect("audio frame")));
-        bridge.commit(call);
+        assert!(created(bridge.frame.as_ref().expect("audio frame")));
         assert!(created(&bridge.snapshot_frame()));
     }
 
@@ -2371,8 +2254,6 @@ mod tests {
                 descriptor: descriptor(clip, NativeAudioBus::Ui),
             })
             .expect("one-shot remains historical");
-        let call = bridge.take_staged_call().expect("committed audio call");
-        bridge.commit(call);
 
         let before = bridge.state.projector.readout();
         let baseline = bridge.snapshot_frame();
@@ -2416,13 +2297,9 @@ mod tests {
         let voice = bridge
             .create_voice(descriptor(clip, NativeAudioBus::Sfx))
             .expect("retained one-shot voice");
-        let initial = bridge.take_staged_call().expect("initial call");
-        bridge.commit(initial);
 
         bridge.begin_call();
         bridge.advance_elapsed(0.75, 0.0);
-        let staged = bridge.take_staged_call().expect("staged elapsed state");
-        bridge.commit(staged);
         let baseline = bridge.snapshot_frame();
         assert!(matches!(
             &baseline.ops[0],
@@ -2433,8 +2310,6 @@ mod tests {
 
         bridge.begin_call();
         bridge.advance_elapsed(0.5, 0.0);
-        let staged = bridge.take_staged_call().expect("completed elapsed state");
-        bridge.commit(staged);
         let baseline = bridge.snapshot_frame();
         assert!(matches!(
             &baseline.ops[0],
@@ -2482,8 +2357,6 @@ mod tests {
         let music = bridge
             .create_voice(descriptor(clip, NativeAudioBus::Music))
             .expect("music voice");
-        let call = bridge.take_staged_call().expect("first call");
-        bridge.commit(call);
         let cursor = |bridge: &RuntimeAudioBridge, voice: NativeAudioVoiceHandle| {
             bridge
                 .state
@@ -2496,16 +2369,12 @@ mod tests {
         // A held update: no world time, a quarter second of host time.
         bridge.begin_call();
         bridge.advance_elapsed(0.0, 0.25);
-        let call = bridge.take_staged_call().expect("held update");
-        bridge.commit(call);
         assert_eq!(cursor(&bridge, effect), 0.0, "the effect holds");
         assert_eq!(cursor(&bridge, music), 0.25, "the music plays on");
 
         // Slow motion: world time at half the host's.
         bridge.begin_call();
         bridge.advance_elapsed(0.125, 0.25);
-        let call = bridge.take_staged_call().expect("slow update");
-        bridge.commit(call);
         assert_eq!(cursor(&bridge, effect), 0.125);
         assert_eq!(cursor(&bridge, music), 0.5);
 
@@ -2519,8 +2388,6 @@ mod tests {
             NativeAudioClock::World
         );
         bridge.advance_elapsed(0.0, 0.25);
-        let call = bridge.take_staged_call().expect("override call");
-        bridge.commit(call);
         assert_eq!(
             cursor(&bridge, music),
             0.5,
@@ -2567,7 +2434,6 @@ mod tests {
             ),
             (128, 3, 130, 2)
         );
-        bridge.end_call();
     }
 
     #[test]
@@ -2609,7 +2475,6 @@ mod tests {
                 code: NativeAudioDiagnosticCode::None,
             }
         );
-        bridge.end_call();
         // A retry is deduplicated, while a newer reported cumulative eviction
         // count remains visible independently of local store evictions.
         bridge
@@ -2631,7 +2496,6 @@ mod tests {
                 .evicted_fact_count,
             5
         );
-        bridge.end_call();
         bridge.reset_realized_feedback();
         bridge.begin_call();
         let replaced = bridge
@@ -2657,7 +2521,7 @@ mod tests {
         let second = bridge.open_clip(&request).unwrap();
         let preloaded = bridge.preload_optional(&request).unwrap();
         assert_eq!([second, preloaded.clip], [first; 2]);
-        let state = &bridge.staged_ref().unwrap().state;
+        let state = &bridge.state;
         let clip = &state.clips[&first.value];
         assert_eq!(clip.owners, 3);
         assert_eq!(clip.resource.path(), format!("content/{PATH}"));
@@ -2749,8 +2613,6 @@ mod tests {
             "CSHARP_AUDIO_CLIP_HANDLE"
         );
         bridge.destroy_voice(voice).expect("voice release");
-        let call = bridge.take_staged_call().expect("staged resource release");
-        bridge.commit(call);
         assert_eq!(bridge.render_resources().count(), 0);
     }
 
@@ -2778,14 +2640,11 @@ mod tests {
                 descriptor: descriptor(clip, NativeAudioBus::Ui),
             })
             .expect("one-shot");
-        let call = bridge.take_staged_call().expect("initial call");
-        bridge.commit(call);
         bridge.begin_call();
         assert!(
             bridge.destroy_clip(clip).is_err(),
             "pending one-shot owns final clip"
         );
-        bridge.end_call();
         bridge
             .ingest_realized_feedback(
                 false,
@@ -2801,8 +2660,6 @@ mod tests {
         bridge
             .destroy_clip(clip)
             .expect("completed signal releases clip");
-        let call = bridge.take_staged_call().expect("release call");
-        bridge.commit(call);
         assert_eq!(bridge.render_resources().count(), 0);
     }
 
@@ -2830,7 +2687,6 @@ mod tests {
                 descriptor: descriptor(clip, NativeAudioBus::Ui),
             })
             .expect("one-shot");
-        bridge.end_call();
 
         bridge.begin_call();
         bridge
@@ -2842,8 +2698,7 @@ mod tests {
         bridge
             .destroy_clip(clip)
             .expect("retirement releases the pending clip owner");
-        let call = bridge.take_staged_call().expect("retirement call");
-        let frame = call.frame.as_ref().expect("retirement projection");
+        let frame = bridge.frame.as_ref().expect("retirement projection");
         assert!(matches!(
             frame.ops.as_slice(),
             [PresentationOp::Audio {
@@ -2851,7 +2706,6 @@ mod tests {
                 ..
             }] if signal_handle.raw() == signal.value
         ));
-        bridge.commit(call);
         assert_eq!(bridge.render_resources().count(), 0);
     }
 
@@ -2879,7 +2733,6 @@ mod tests {
                 descriptor: descriptor(clip, NativeAudioBus::Ui),
             })
             .expect("one-shot");
-        bridge.end_call();
         bridge
             .ingest_realized_feedback(
                 false,
@@ -2898,12 +2751,10 @@ mod tests {
         bridge
             .destroy_clip(clip)
             .expect("completed signal releases clip");
-        let call = bridge.take_staged_call().expect("release call");
         assert!(
-            call.frame.is_none(),
+            bridge.frame.is_none(),
             "no operation is needed after completion"
         );
-        bridge.commit(call);
         assert_eq!(bridge.render_resources().count(), 0);
     }
 
@@ -2931,8 +2782,6 @@ mod tests {
                 descriptor: descriptor(clip, NativeAudioBus::Ui),
             })
             .expect("one-shot");
-        let call = bridge.take_staged_call().expect("initial call");
-        bridge.commit(call);
         bridge
             .ingest_realized_feedback(
                 false,
@@ -2978,7 +2827,7 @@ mod tests {
             first, second,
             "path does not alias immutable content versions"
         );
-        let state = &bridge.staged_ref().expect("audio call").state;
+        let state = &bridge.state;
         assert_eq!(state.names.len(), 2);
         assert_ne!(
             state.clips[&first.value].asset, state.clips[&second.value].asset,
@@ -3010,8 +2859,6 @@ mod tests {
                 descriptor: descriptor(clip, NativeAudioBus::Ui),
             })
             .expect("one-shot");
-        let call = bridge.take_staged_call().expect("initial call");
-        bridge.commit(call);
         bridge
             .ingest_realized_feedback(false, 1, [])
             .expect("host feedback overflow observation");
@@ -3020,7 +2867,6 @@ mod tests {
             .destroy_clip(clip)
             .expect_err("unknown terminal fact stays live");
         assert_eq!(error.code(), "CSHARP_AUDIO_CLIP_FEEDBACK_LOST");
-        bridge.end_call();
         bridge.reset_realized_feedback();
         bridge.begin_call();
         bridge
@@ -3118,7 +2964,6 @@ mod tests {
             unsafe { (audio.query_arrival)(audio.context, &too_many, &mut result, &mut error) },
             0
         );
-        bridge.end_call();
         assert_eq!(
             bridge.acoustic_space(),
             Some(AcousticSpace {
@@ -3137,7 +2982,6 @@ mod tests {
             },
             ABI_OK
         );
-        bridge.end_call();
         assert_eq!(bridge.acoustic_space(), None);
     }
 }

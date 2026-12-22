@@ -209,6 +209,7 @@ impl RuntimeUiBridge {
 
     pub(crate) fn begin_call(&mut self, binding: RuntimeUiRuntimeBinding) {
         self.published.clear();
+        self.published.clear();
         self.binding = Some(binding);
     }
 

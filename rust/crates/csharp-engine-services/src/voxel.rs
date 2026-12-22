@@ -1805,7 +1805,6 @@ mod tests {
             crate::StagedContent::default(),
         );
         let mut implicit = crate::implicit_surfaces::RuntimeImplicitBridge::new();
-        implicit.begin_call();
         let surfaces = crate::implicit_surfaces::api(&mut implicit, &mut appearance);
         let mut error: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
         let mut field = NativeImplicitFieldHandle { value: 0 };

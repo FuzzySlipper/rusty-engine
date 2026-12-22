@@ -85,7 +85,6 @@ fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() 
     let mut implicit = RuntimeImplicitBridge::new();
 
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let appearance_context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
 
@@ -348,26 +347,20 @@ fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() 
         !initial_appearance.render_frames().is_empty(),
         "facts emit a retained frame"
     );
-    let initial_implicit = implicit.take_call().expect("initial implicit call");
     appearance.commit(initial_appearance);
-    implicit.commit_call(initial_implicit);
 
     // Removing the authoring field is independent from the copied, retained
     // mesh resource and its two consumer appearances.
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     assert_eq!(
         unsafe { (api.destroy_field)(api.context, field, std::ptr::null_mut()) },
         ABI_OK
     );
     let after_field_appearance = appearance.take_staged_call();
-    let after_field_implicit = implicit.take_call().expect("field destruction commits");
     appearance.commit(after_field_appearance);
-    implicit.commit_call(after_field_implicit);
 
     appearance.begin_call();
-    implicit.begin_call();
     let appearance_context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
     assert_eq!(
         unsafe {
@@ -399,9 +392,7 @@ fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() 
         ABI_OK
     );
     let cleanup_appearance = appearance.take_staged_call();
-    let cleanup_implicit = implicit.take_call().expect("cleanup implicit call");
     appearance.commit(cleanup_appearance);
-    implicit.commit_call(cleanup_implicit);
 }
 
 #[test]
@@ -411,7 +402,6 @@ fn generation_takes_any_region_count_and_samples_spacing_only_for_interpolated_b
         RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let appearance_context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
     let mut field = NativeImplicitFieldHandle { value: 0 };
@@ -584,7 +574,6 @@ fn generation_takes_any_region_count_and_samples_spacing_only_for_interpolated_b
         );
     }
     appearance.end_call();
-    implicit.end_call();
 }
 
 #[test]
@@ -594,7 +583,6 @@ fn native_sampled_volume_copies_snapshots_and_invalidates_stale_generation() {
     let mut implicit = RuntimeImplicitBridge::new();
 
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let appearance_context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
 
@@ -771,10 +759,6 @@ fn native_sampled_volume_copies_snapshots_and_invalidates_stale_generation() {
         0
     );
     assert_ne!(receipt.diagnostics_len, 0);
-    let retained = implicit
-        .take_call()
-        .expect("expected generation readout rejection leaves the call usable");
-    implicit.commit_call(retained);
     appearance.end_call();
 }
 
@@ -815,7 +799,6 @@ fn native_sampled_volume_blocks_carry_sample_materials_and_regenerate_only_dirty
         RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let appearance_context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
     let material = |appearance_context| {
@@ -1168,8 +1151,6 @@ fn native_sampled_volume_blocks_carry_sample_materials_and_regenerate_only_dirty
             0
         );
     }
-    let retained = implicit.take_call().expect("the call stays usable");
-    implicit.commit_call(retained);
     appearance.end_call();
 }
 
@@ -1180,7 +1161,6 @@ fn native_implicit_nodes_reject_foreign_tokens() {
     let mut implicit = RuntimeImplicitBridge::new();
 
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let mut first_field = NativeImplicitFieldHandle { value: 0 };
     let mut second_field = NativeImplicitFieldHandle { value: 0 };
@@ -1233,12 +1213,9 @@ fn native_implicit_nodes_reject_foreign_tokens() {
         ABI_OK
     );
     let setup_appearance = appearance.take_staged_call();
-    let setup_implicit = implicit.take_call().expect("setup implicit call");
     appearance.commit(setup_appearance);
-    implicit.commit_call(setup_implicit);
 
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let mut sample = NativeImplicitSample { value: 0.0 };
     assert_eq!(
@@ -1257,10 +1234,8 @@ fn native_implicit_nodes_reject_foreign_tokens() {
         0
     );
     appearance.end_call();
-    implicit.end_call();
 
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let mut combined = NativeImplicitNode { value: 0 };
     assert_eq!(
@@ -1279,7 +1254,6 @@ fn native_implicit_nodes_reject_foreign_tokens() {
         0
     );
     appearance.end_call();
-    implicit.end_call();
 
     let generate_request = |source, regions, regions_len| NativeImplicitGenerateRequest {
         field: second_field,
@@ -1307,7 +1281,6 @@ fn native_implicit_nodes_reject_foreign_tokens() {
         max_extraction_triangles: 0,
     };
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let malformed_request = generate_request(second_node, std::ptr::null(), 1);
     let mut malformed_error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
@@ -1336,10 +1309,8 @@ fn native_implicit_nodes_reject_foreign_tokens() {
     assert_eq!(code, "CSHARP_SPATIAL_POINTER");
     assert!(diagnostic.message.len > 0);
     appearance.end_call();
-    implicit.end_call();
 
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let mut mesh = NativeMeshResourceHandle::default();
     let mut foreign_node_error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
@@ -1356,14 +1327,12 @@ fn native_implicit_nodes_reject_foreign_tokens() {
     );
     assert_ne!(foreign_node_error.diagnostics_len, 0);
     appearance.end_call();
-    implicit.end_call();
 
     let regions = [NativeImplicitMaterialRegion {
         node: first_node,
         material: NativeMaterialHandle::default(),
     }];
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let mut foreign_region_error = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
     assert_eq!(
@@ -1379,7 +1348,6 @@ fn native_implicit_nodes_reject_foreign_tokens() {
     );
     assert_ne!(foreign_region_error.diagnostics_len, 0);
     appearance.end_call();
-    implicit.end_call();
 }
 
 #[test]
@@ -1389,7 +1357,6 @@ fn native_implicit_frustum_samples_taper_with_start_to_end_orientation() {
     let mut implicit = RuntimeImplicitBridge::new();
 
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
 
     let mut field = NativeImplicitFieldHandle { value: 0 };
@@ -1474,7 +1441,6 @@ fn native_implicit_frustum_samples_taper_with_start_to_end_orientation() {
 #[test]
 fn implicit_backend_panics_return_their_diagnostic() {
     let mut bridge = RuntimeImplicitBridge::new();
-    bridge.begin_call();
     let mut receipt = empty_receipt();
     let status = unsafe {
         super::call(
@@ -1486,7 +1452,6 @@ fn implicit_backend_panics_return_their_diagnostic() {
     };
     assert_eq!(status, 0);
     assert_eq!(receipt_codes(&receipt), ["CSHARP_IMPLICIT_SURFACE"]);
-    bridge.end_call();
 }
 
 #[test]
@@ -1495,7 +1460,6 @@ fn capturing_an_audit_piece_id_again_replaces_the_earlier_capture() {
         RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
     appearance.begin_call();
-    implicit.begin_call();
     let api = implicit_api(&mut implicit, &mut appearance);
     let appearance_context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
     let mut material = NativeMaterialHandle::default();

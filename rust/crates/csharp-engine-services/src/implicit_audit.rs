@@ -15,7 +15,7 @@ pub(super) unsafe extern "C" fn create_audit(
     call(context, result, operation_error, |b| {
         let value = b.next_audit;
         b.next_audit = value + 1;
-        b.stage()?.audits.insert(value, AuditCollection::default());
+        b.state.audits.insert(value, AuditCollection::default());
         Ok(NativeImplicitAuditHandle { value })
     })
 }
@@ -26,7 +26,7 @@ pub(super) unsafe extern "C" fn destroy_audit(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
     call(context, &mut (), operation_error, |b| {
-        b.stage()?
+        b.state
             .audits
             .remove(&handle.value)
             .ok_or_else(|| error("unknown implicit audit"))?;
@@ -40,7 +40,7 @@ pub(super) unsafe extern "C" fn capture_audit_piece(
     receipt: *mut NativeOperationErrorReceipt,
 ) -> i32 {
     call(context, &mut (), receipt, |b| {
-        if !b.stage()?.audits.contains_key(&request.audit.value) {
+        if !b.state.audits.contains_key(&request.audit.value) {
             return Err(error("unknown implicit audit"));
         }
         let retained = b.retained(request.field)?;
@@ -68,7 +68,7 @@ pub(super) unsafe extern "C" fn capture_audit_piece(
             request.sample_spacing,
         )
         .map_err(kernel)?;
-        b.stage()?
+        b.state
             .audits
             .get_mut(&request.audit.value)
             .expect("validated audit")
@@ -87,7 +87,7 @@ pub(super) unsafe extern "C" fn read_audit(
 ) -> i32 {
     call(context, result, receipt, |b| {
         let pieces = b
-            .stage()?
+            .state
             .audits
             .get(&request.audit.value)
             .ok_or_else(|| error("unknown implicit audit"))?
@@ -133,7 +133,7 @@ fn pieces(
     b: &mut RuntimeImplicitBridge,
     audit: NativeImplicitAuditHandle,
 ) -> Result<Vec<Arc<Piece>>> {
-    Ok(b.stage()?
+    Ok(b.state
         .audits
         .get(&audit.value)
         .ok_or_else(|| error("unknown implicit audit"))?

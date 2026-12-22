@@ -19,11 +19,6 @@ struct VideoState {
     next_handle: u64,
 }
 
-pub(crate) struct RuntimeVideoCall {
-    state: VideoState,
-    pub(crate) frame: Option<render_presentation::PresentationFrameDiff>,
-}
-
 /// Renderer realization observations are copied into this Engine owner between
 /// admitted product calls. Renderer timing never mutates product policy.
 #[derive(Clone, Copy)]
@@ -55,7 +50,8 @@ impl VideoRealizationFact {
 
 pub(crate) struct RuntimeVideoBridge {
     state: VideoState,
-    staged: Option<RuntimeVideoCall>,
+    /// What the call plays.
+    pub(crate) frame: Option<render_presentation::PresentationFrameDiff>,
     facts: VecDeque<VideoRealizationFact>,
     evicted: u64,
     renderer_evicted: u64,
@@ -83,7 +79,7 @@ impl RuntimeVideoBridge {
                 active: None,
                 next_handle: 1,
             },
-            staged: None,
+            frame: None,
             facts: VecDeque::new(),
             evicted: 0,
             renderer_evicted: 0,
@@ -97,30 +93,7 @@ impl RuntimeVideoBridge {
         self.content = Some(content as *const RuntimeContentBridge);
     }
     pub(crate) fn begin_call(&mut self) {
-        // The call owns the state until it finishes; nothing is copied.
-        self.staged = Some(RuntimeVideoCall {
-            state: std::mem::take(&mut self.state),
-            frame: None,
-        });
-    }
-    pub(crate) fn take_staged_call(
-        &mut self,
-    ) -> Result<RuntimeVideoCall, CsharpEngineServicesError> {
-        self.staged.take().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_VIDEO_CALL",
-                "video service was called outside a product call",
-            )
-        })
-    }
-    pub(crate) fn commit(&mut self, call: RuntimeVideoCall) {
-        self.state = call.state;
-    }
-    /// Ends the open call, keeping its state.
-    #[cfg(test)]
-    pub(crate) fn end_call(&mut self) {
-        let call = self.take_staged_call().expect("an open video call");
-        self.commit(call);
+        self.frame = None;
     }
     pub(crate) fn render_resources(&self) -> impl Iterator<Item = &CsharpRenderResource> {
         self.state.active.iter().map(|(_, resource)| resource)
@@ -160,14 +133,6 @@ impl RuntimeVideoBridge {
     pub(crate) fn reset_realized_feedback(&mut self) {
         let _ = self.ingest_realized_feedback(true, 0, []);
     }
-    fn staged(&mut self) -> Result<&mut RuntimeVideoCall, CsharpEngineServicesError> {
-        self.staged.as_mut().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_VIDEO_CALL",
-                "video service was called outside a product call",
-            )
-        })
-    }
     fn play_selected(
         &mut self,
         path: &str,
@@ -177,21 +142,20 @@ impl RuntimeVideoBridge {
         let identity = identity.render_identity();
         let resource =
             CsharpRenderResource::admit_video(format!("content/{path}"), bytes, identity);
-        let staged = self.staged()?;
-        let handle = staged.state.next_handle;
-        staged.state.next_handle = handle + 1;
+        let handle = self.state.next_handle;
+        self.state.next_handle = handle + 1;
         let clip = VideoClipRef {
             asset: resource.resource().to_owned(),
             identity: resource.identity().to_owned(),
             media_type: "video/webm".to_owned(),
         };
-        let op = staged
+        let op = self
             .state
             .projector
             .play(VideoPlaybackHandle::new(handle), clip)
             .map_err(|detail| CsharpEngineServicesError::new("CSHARP_VIDEO_PLAY", detail))?;
-        staged.state.active = Some((handle, resource));
-        staged.frame = Some(video_frame([op]));
+        self.state.active = Some((handle, resource));
+        self.frame = Some(video_frame([op]));
         Ok(NativeVideoPlaybackHandle { value: handle })
     }
     fn play_from_content(
@@ -215,15 +179,12 @@ impl RuntimeVideoBridge {
         handle: NativeVideoPlaybackHandle,
         skip: bool,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged()?;
         let op = if skip {
-            staged
-                .state
+            self.state
                 .projector
                 .skip(VideoPlaybackHandle::new(handle.value))
         } else {
-            staged
-                .state
+            self.state
                 .projector
                 .stop(VideoPlaybackHandle::new(handle.value))
         }
@@ -233,17 +194,12 @@ impl RuntimeVideoBridge {
                 "video operation does not name active playback",
             )
         })?;
-        staged.state.active = None;
-        staged.frame = Some(video_frame([op]));
+        self.state.active = None;
+        self.frame = Some(video_frame([op]));
         Ok(())
     }
     fn read(&mut self) -> Result<NativeVideoReadout, CsharpEngineServicesError> {
-        let active = self
-            .staged()?
-            .state
-            .active
-            .as_ref()
-            .map(|(handle, _)| *handle);
+        let active = self.state.active.as_ref().map(|(handle, _)| *handle);
         Ok(NativeVideoReadout {
             active: active.is_some(),
             active_handle: NativeVideoPlaybackHandle {
@@ -254,7 +210,6 @@ impl RuntimeVideoBridge {
     fn read_realization(
         &mut self,
     ) -> Result<NativeVideoRealizationResult, CsharpEngineServicesError> {
-        let _ = self.staged()?;
         let facts = self
             .facts
             .iter()
@@ -400,13 +355,6 @@ mod tests {
             .play_from_content(NativePlayVideoFromContentRequest { content: reference })
             .expect("retained video content plays");
         assert_ne!(handle.value, 0);
-        assert_eq!(
-            bridge.render_resources().count(),
-            0,
-            "uncommitted calls do not publish resources"
-        );
-        let call = bridge.take_staged_call().expect("staged video call");
-        bridge.commit(call);
         assert_eq!(bridge.render_resources().count(), 1);
     }
 
@@ -426,7 +374,6 @@ mod tests {
         bridge.ingest_realized_feedback(false, 4, []).unwrap();
         bridge.begin_call();
         assert_eq!(bridge.read_realization().unwrap().evicted_fact_count, 5);
-        bridge.end_call();
         bridge.ingest_realized_feedback(false, 4, []).unwrap();
         bridge.begin_call();
         assert_eq!(bridge.read_realization().unwrap().evicted_fact_count, 5);
@@ -451,7 +398,6 @@ mod tests {
         let fact = unsafe { *readout.facts };
         assert_eq!(fact.fact_id, 7);
         assert_eq!(readout.evicted_fact_count, 3);
-        bridge.end_call();
 
         bridge.reset_realized_feedback();
         bridge.begin_call();

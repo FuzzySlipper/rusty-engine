@@ -112,19 +112,15 @@ struct VegetationState {
     colliding: BTreeMap<u64, (u64, VegetationColliderStamp)>,
 }
 
-pub(crate) struct RuntimeVegetationCall {
+pub(crate) struct RuntimeVegetationBridge {
+    spatial: SpatialCollisionSource,
     state: VegetationState,
+    /// What the call draws, applied after its Graphics work.
     pub(crate) frames: Vec<RenderFrameDiff>,
     /// Removals of patches made before this call, applied ahead of the
     /// call's Graphics work: the appearance a removed layer held may be
     /// disposed in the same call.
     pub(crate) early: Vec<RenderDiff>,
-}
-
-pub(crate) struct RuntimeVegetationBridge {
-    spatial: SpatialCollisionSource,
-    state: VegetationState,
-    staged: Option<RuntimeVegetationCall>,
     appearance: Option<*mut RuntimeAppearanceBridge>,
     borrowed: BorrowedResult,
     warnings: crate::diagnostics::RequestWarnings,
@@ -138,7 +134,8 @@ impl RuntimeVegetationBridge {
                 next: 1,
                 ..VegetationState::default()
             },
-            staged: None,
+            frames: Vec::new(),
+            early: Vec::new(),
             appearance: None,
             borrowed: Default::default(),
             warnings: Default::default(),
@@ -160,29 +157,8 @@ impl RuntimeVegetationBridge {
     }
 
     pub(crate) fn begin_call(&mut self) {
-        self.staged = Some(RuntimeVegetationCall {
-            state: std::mem::take(&mut self.state),
-            frames: Vec::new(),
-            early: Vec::new(),
-        });
-    }
-
-    pub(crate) fn take_staged_call(
-        &mut self,
-    ) -> Result<RuntimeVegetationCall, CsharpEngineServicesError> {
-        self.staged
-            .take()
-            .ok_or_else(|| refused("vegetation was read outside a product call"))
-    }
-
-    pub(crate) fn commit_call(&mut self, call: RuntimeVegetationCall) {
-        self.state = call.state;
-    }
-
-    fn staged_mut(&mut self) -> Result<&mut RuntimeVegetationCall, CsharpEngineServicesError> {
-        self.staged
-            .as_mut()
-            .ok_or_else(|| refused("vegetation was called outside a product call"))
+        self.frames.clear();
+        self.early.clear();
     }
 
     fn appearance_mut(
@@ -200,7 +176,7 @@ impl RuntimeVegetationBridge {
         &mut self,
         handle: NativeVegetationFieldHandle,
     ) -> Result<(&mut RetainedField, &mut VegetationFields), CsharpEngineServicesError> {
-        let state = &mut self.staged_mut()?.state;
+        let state = &mut self.state;
         let field = state
             .fields
             .get_mut(&handle.value)
@@ -256,9 +232,8 @@ impl RuntimeVegetationBridge {
         }
         let scale = f64::from(request.scale);
         let focus = focus_of(request.focus)?;
-        let staged = self.staged_mut()?;
-        let value = staged.state.next;
-        let perceived = staged
+        let value = self.state.next;
+        let perceived = self
             .state
             .tiles
             .create(
@@ -276,8 +251,8 @@ impl RuntimeVegetationBridge {
                     "a vegetation field's tile is finite and above 0, with 1 to 256 cells a side, and its scale finite",
                 )
             })?;
-        staged.state.next += 1;
-        staged.state.fields.insert(
+        self.state.next += 1;
+        self.state.fields.insert(
             value,
             RetainedField {
                 session: session.value,
@@ -304,12 +279,11 @@ impl RuntimeVegetationBridge {
         &mut self,
         handle: NativeVegetationFieldHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let Some(retained) = staged.state.fields.remove(&handle.value) else {
+        let Some(retained) = self.state.fields.remove(&handle.value) else {
             return Ok(());
         };
-        let removals = staged.state.tiles.destroy(handle.value);
-        staged.early.extend(removals);
+        let removals = self.state.tiles.destroy(handle.value);
+        self.early.extend(removals);
         let appearance = self.appearance_mut()?;
         for held in retained.layers.values().flat_map(RetainedLayer::held) {
             appearance.hold_for_scatter(held, false)?;
@@ -391,16 +365,15 @@ impl RuntimeVegetationBridge {
         for held in retained_layer.held() {
             appearance.hold_for_scatter(held, true)?;
         }
-        let staged = self.staged_mut()?;
         if !operations.is_empty() {
-            staged.frames.push(RenderFrameDiff::from_ops(operations));
+            self.frames.push(RenderFrameDiff::from_ops(operations));
         }
-        let bounded = staged
+        let bounded = self
             .state
             .tiles
             .set_layer(field.value, key, layer)
             .map_err(vegetation_refusal)?;
-        let replaced = staged
+        let replaced = self
             .state
             .fields
             .get_mut(&field.value)
@@ -559,7 +532,7 @@ impl RuntimeVegetationBridge {
         let removals = tiles
             .remove_layer(request.field.value, request.layer)
             .map_err(vegetation_refusal)?;
-        self.staged_mut()?.early.extend(removals);
+        self.early.extend(removals);
         if let Some(removed) = removed {
             let appearance = self.appearance_mut()?;
             for held in removed.held() {
@@ -692,10 +665,9 @@ impl RuntimeVegetationBridge {
     /// project.
     pub(crate) fn settle(
         &mut self,
-        call: &mut RuntimeVegetationCall,
         camera: impl Fn(u64, bool) -> Option<[f64; 3]>,
     ) -> Result<(), CsharpEngineServicesError> {
-        let state = &mut call.state;
+        let state = &mut self.state;
         let mut operations = Vec::new();
         for (handle, retained) in &state.fields {
             let placement = retained.placement(&self.spatial);
@@ -714,19 +686,15 @@ impl RuntimeVegetationBridge {
             );
         }
         if !operations.is_empty() {
-            call.frames.push(RenderFrameDiff::from_ops(operations));
+            self.frames.push(RenderFrameDiff::from_ops(operations));
         }
         Ok(())
     }
 
     /// After [`Self::settle`]: each field's copies wanted as colliders stand
     /// in its session, and those of fields gone or hidden leave it.
-    pub(crate) fn settle_colliders(
-        &self,
-        call: &mut RuntimeVegetationCall,
-        spatial: &mut RuntimeSpatialBridge,
-    ) {
-        let state = &mut call.state;
+    pub(crate) fn settle_colliders(&mut self, spatial: &mut RuntimeSpatialBridge) {
+        let state = &mut self.state;
         for (handle, retained) in &state.fields {
             if !retained.collides() {
                 continue;

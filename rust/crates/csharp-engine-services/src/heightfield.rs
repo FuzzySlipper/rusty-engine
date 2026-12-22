@@ -96,19 +96,15 @@ struct HeightfieldState {
     next: u64,
 }
 
-pub(crate) struct RuntimeHeightfieldCall {
+pub(crate) struct RuntimeHeightfieldBridge {
+    spatial: SpatialCollisionSource,
     state: HeightfieldState,
+    /// What the call draws, applied after its Graphics work.
     pub(crate) frames: Vec<RenderFrameDiff>,
     /// Removals of nodes and meshes made before this call, applied ahead of
     /// the call's Graphics work: a material a heightfield held may be
     /// released in the same call.
     pub(crate) early: Vec<render_model::RenderDiff>,
-}
-
-pub(crate) struct RuntimeHeightfieldBridge {
-    spatial: SpatialCollisionSource,
-    state: HeightfieldState,
-    staged: Option<RuntimeHeightfieldCall>,
     appearance: Option<*mut RuntimeAppearanceBridge>,
     borrowed: BorrowedResult,
 }
@@ -121,7 +117,8 @@ impl RuntimeHeightfieldBridge {
                 next: 1,
                 ..HeightfieldState::default()
             },
-            staged: None,
+            frames: Vec::new(),
+            early: Vec::new(),
             appearance: None,
             borrowed: Default::default(),
         }
@@ -135,31 +132,9 @@ impl RuntimeHeightfieldBridge {
     }
 
     pub(crate) fn begin_call(&mut self) {
-        let mut state = std::mem::take(&mut self.state);
-        state.projector.begin_call();
-        self.staged = Some(RuntimeHeightfieldCall {
-            state,
-            frames: Vec::new(),
-            early: Vec::new(),
-        });
-    }
-
-    pub(crate) fn take_staged_call(
-        &mut self,
-    ) -> Result<RuntimeHeightfieldCall, CsharpEngineServicesError> {
-        self.staged
-            .take()
-            .ok_or_else(|| refused("heightfields were read outside a product call"))
-    }
-
-    pub(crate) fn commit_call(&mut self, call: RuntimeHeightfieldCall) {
-        self.state = call.state;
-    }
-
-    fn staged_mut(&mut self) -> Result<&mut RuntimeHeightfieldCall, CsharpEngineServicesError> {
-        self.staged
-            .as_mut()
-            .ok_or_else(|| refused("heightfields were called outside a product call"))
+        self.frames.clear();
+        self.early.clear();
+        self.state.projector.begin_call();
     }
 
     fn appearance_mut(
@@ -177,8 +152,7 @@ impl RuntimeHeightfieldBridge {
         &mut self,
         handle: NativeHeightfieldHandle,
     ) -> Result<&mut RetainedHeightfield, CsharpEngineServicesError> {
-        self.staged_mut()?
-            .state
+        self.state
             .heightfields
             .get_mut(&handle.value)
             .ok_or_else(|| refused("the heightfield does not live"))
@@ -296,15 +270,14 @@ impl RuntimeHeightfieldBridge {
         if let Focus::Point(point) = focus {
             retained.tiles.set_focus(Some(point));
         }
-        let staged = self.staged_mut()?;
-        let value = staged.state.next;
-        staged.state.next += 1;
-        let operations = staged
+        let value = self.state.next;
+        self.state.next += 1;
+        let operations = self
             .state
             .projector
             .place(value, render_placement(&retained, placement));
-        push_frame(&mut staged.frames, operations)?;
-        staged.state.heightfields.insert(value, retained);
+        push_frame(&mut self.frames, operations)?;
+        self.state.heightfields.insert(value, retained);
         Ok(NativeHeightfieldHandle { value })
     }
 
@@ -312,13 +285,12 @@ impl RuntimeHeightfieldBridge {
         &mut self,
         handle: NativeHeightfieldHandle,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let Some(retained) = staged.state.heightfields.remove(&handle.value) else {
+        let Some(retained) = self.state.heightfields.remove(&handle.value) else {
             return Ok(());
         };
-        let removals = staged.state.projector.remove(handle.value);
-        staged.early.extend(removals.early);
-        push_frame(&mut staged.frames, removals.late)?;
+        let removals = self.state.projector.remove(handle.value);
+        self.early.extend(removals.early);
+        push_frame(&mut self.frames, removals.late)?;
         let appearance = self.appearance_mut()?;
         for (material, _) in retained.materials.values().chain(&retained.water) {
             appearance.release_for_engine_surface(*material)?;
@@ -558,12 +530,11 @@ impl RuntimeHeightfieldBridge {
     /// project the changes.
     pub(crate) fn settle(
         &mut self,
-        call: &mut RuntimeHeightfieldCall,
         camera: impl Fn(u64, bool) -> Option<[f64; 3]>,
     ) -> Result<(), CsharpEngineServicesError> {
-        let state = &mut call.state;
+        let state = &mut self.state;
         let mut operations = Vec::new();
-        let early = &mut call.early;
+        let early = &mut self.early;
         for (handle, retained) in &mut state.heightfields {
             let placement = retained.placement(&self.spatial);
             if let (Focus::Camera(camera_handle), true) = (retained.focus, retained.visible) {
@@ -606,7 +577,7 @@ impl RuntimeHeightfieldBridge {
                 operations.extend(projector.show(*handle, key, retained.tiles.is_drawn(key)));
             }
         }
-        push_frame(&mut call.frames, operations)
+        push_frame(&mut self.frames, operations)
     }
 }
 
