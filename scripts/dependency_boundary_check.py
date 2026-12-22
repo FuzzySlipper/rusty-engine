@@ -21,7 +21,6 @@ ENTITY_SPATIAL_CONTENT_ASSET_VOXEL_OWNERS = frozenset(
         "content-store",
         "engine-spatial",
         "voxel-asset",
-        "voxel-convert",
     }
 )
 # The renderer and its hosts consume the retained model, never the reverse.

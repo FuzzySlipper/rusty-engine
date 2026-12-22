@@ -576,7 +576,7 @@ impl CsharpRenderResource {
         }
         #[cfg(test)]
         crate::appearance::MODEL_SURFACE_BUILDS.with(|count| count.set(count.get() + 1));
-        let model = asset_import::glb_model_triangles(&self.bytes, &self.identity)
+        let model = asset_import::glb_model_triangles(&self.bytes)
             .map_err(|error| format!("the model's triangles could not be read: {error}"))?;
         let surface = ModelSurface::new(&model.positions, model.triangles)
             .map_err(|error| format!("the model is not a surface: {error:?}"))?;
@@ -2757,7 +2757,7 @@ pub(crate) mod tests {
             )
             .map(|imported| imported.resource)
         };
-        let triangles = |bytes: &[u8]| asset_import::glb_model_triangles(bytes, "sha256:0");
+        let triangles = |bytes: &[u8]| asset_import::glb_model_triangles(bytes);
 
         let mut longer = bin.clone();
         longer.extend_from_slice(b"appended, unread");

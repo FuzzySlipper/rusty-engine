@@ -8,8 +8,9 @@
 //! skin. The renderer reads the bytes as admitted (`render-wgpu` `glb.rs`);
 //! admission measures the bounds.
 
-use voxel_convert::{ImportMode, MeshSourceBounds, ParsedGltf};
-
+use crate::glb_document::ParsedGltf;
+use crate::glb_mesh::MeshBounds;
+use crate::import_mode::ImportMode;
 use crate::{ImportCode, ImportDiagnostic};
 
 /// How far past its centre a Gaussian's bounds reach, in standard
@@ -77,8 +78,8 @@ fn extras(primitive: &gltf::Primitive<'_>) -> Option<serde_json::Value> {
 /// `checks` warns of what it perceives and measures what it can.
 pub(crate) fn measure(
     parsed: &ParsedGltf<'_>,
-    checks: &mut ImportMode<ImportDiagnostic>,
-) -> Option<Result<MeshSourceBounds, ImportDiagnostic>> {
+    checks: &mut ImportMode,
+) -> Option<Result<MeshBounds, ImportDiagnostic>> {
     let document = &parsed.document;
     let splats = document
         .meshes()
@@ -92,8 +93,8 @@ pub(crate) fn measure(
 
 fn measure_splats(
     parsed: &ParsedGltf<'_>,
-    checks: &mut ImportMode<ImportDiagnostic>,
-) -> Result<MeshSourceBounds, ImportDiagnostic> {
+    checks: &mut ImportMode,
+) -> Result<MeshBounds, ImportDiagnostic> {
     let document = &parsed.document;
     if document.animations().next().is_some() {
         // A trusted import lists no clips for the splats.
@@ -282,12 +283,12 @@ fn measure_splats(
             "no node draws the GLB's splat primitives",
             "place the splat mesh on a node of the scene",
         ))?;
-        return Ok(MeshSourceBounds {
+        return Ok(MeshBounds {
             min: [0.0; 3],
             max: [0.0; 3],
         });
     }
-    Ok(MeshSourceBounds { min, max })
+    Ok(MeshBounds { min, max })
 }
 
 /// A tool refuses a value that is not finite in any float stream the
@@ -296,7 +297,7 @@ fn measure_splats(
 fn check_finite<'a, 's>(
     document: &'a gltf::Document,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
-    checks: &ImportMode<ImportDiagnostic>,
+    checks: &ImportMode,
 ) -> Result<(), ImportDiagnostic> {
     if !checks.checks_each_value() {
         return Ok(());
@@ -433,7 +434,7 @@ fn check_drawn_primitive<'a, 's>(
     path: &str,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
     core: bool,
-    checks: &mut ImportMode<ImportDiagnostic>,
+    checks: &mut ImportMode,
 ) -> Result<(), ImportDiagnostic> {
     if primitive.mode() != gltf::mesh::Mode::Triangles {
         // The renderer leaves it out.
@@ -620,7 +621,7 @@ fn check_card_primitive(
     document: &gltf::Document,
     primitive: &gltf::Primitive<'_>,
     path: &str,
-    checks: &mut ImportMode<ImportDiagnostic>,
+    checks: &mut ImportMode,
 ) -> Result<Option<(usize, Option<usize>)>, ImportDiagnostic> {
     let remedy = "write POSITION, _ROTATION, _SCALE and _TILE_ORIGIN for every card";
     let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
@@ -746,7 +747,7 @@ fn check_splat_primitive<'a, 's>(
     primitive: &'a gltf::Primitive<'a>,
     path: &str,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
-    checks: &mut ImportMode<ImportDiagnostic>,
+    checks: &mut ImportMode,
 ) -> Result<(), ImportDiagnostic> {
     let Some(positions) = primitive.get(&gltf::Semantic::Positions) else {
         return checks.perceived(ImportDiagnostic::error(
@@ -907,7 +908,7 @@ fn check_color_sets<'a, 's>(
     primitive: &'a gltf::Primitive<'a>,
     path: &str,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
-    checks: &mut ImportMode<ImportDiagnostic>,
+    checks: &mut ImportMode,
 ) -> Result<(), ImportDiagnostic> {
     let sets = primitive_color_sets(document, mesh, primitive.index());
     let gaussians = primitive
@@ -968,7 +969,7 @@ fn check_color_sets<'a, 's>(
 fn check_groups(
     primitive: &gltf::Primitive<'_>,
     path: &str,
-    checks: &mut ImportMode<ImportDiagnostic>,
+    checks: &mut ImportMode,
 ) -> Result<(), ImportDiagnostic> {
     if let Some(groups) = primitive.get(&gltf::Semantic::Extras("GROUP".to_owned())) {
         if groups.dimensions() != gltf::accessor::Dimensions::Scalar
@@ -1069,7 +1070,7 @@ fn max_axis_scale(matrix: &[f64; 16]) -> f64 {
 fn floats<'a, 's, const N: usize>(
     accessor: gltf::Accessor<'a>,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
-    checks: &mut ImportMode<ImportDiagnostic>,
+    checks: &mut ImportMode,
 ) -> Result<Option<Vec<[f64; N]>>, ImportDiagnostic>
 where
     [f32; N]: gltf::accessor::Item,

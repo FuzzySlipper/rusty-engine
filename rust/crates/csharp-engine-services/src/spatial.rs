@@ -66,7 +66,7 @@ use svc_pathfinding::{
     VolumetricVerticalPolicy, WeightedNavPathError, WeightedNavPathOutcome,
     WeightedVolumetricNavPathError,
 };
-use voxel_asset::{resolve_voxel_asset, VoxelAsset};
+use voxel_asset::VoxelAsset;
 
 use crate::composition::{
     borrowed_slice, borrowed_utf8, native_quat, native_quat_value, native_vec3, native_vec3_value,
@@ -2244,7 +2244,7 @@ impl RuntimeSpatialBridge {
             Arc::clone(&session.scene)
         };
 
-        let cells = resolve_voxel_asset(asset);
+        let cells = asset.cells();
         let mut candidate = VoxelCollisionScene::from_material_voxels_with_mesh_options(
             asset.grid.cell_size,
             asset.grid.chunk_size,

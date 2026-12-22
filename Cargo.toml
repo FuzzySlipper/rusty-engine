@@ -37,7 +37,6 @@ members = [
     "rust/crates/desktop-shell",
     "rust/crates/engine-spatial",
     "rust/crates/voxel-asset",
-    "rust/crates/voxel-convert",
     "rust/crates/core-assets",
     "rust/crates/core-ids",
     "rust/crates/core-math",
@@ -72,7 +71,6 @@ runtime-input = { path = "rust/crates/runtime-input" }
 runtime-ui = { path = "rust/crates/runtime-ui" }
 render-host-contracts = { path = "rust/crates/render-host-contracts" }
 asset-import = { path = "rust/crates/asset-import" }
-voxel-convert = { path = "rust/crates/voxel-convert" }
 asset-catalog = { path = "rust/crates/asset-catalog" }
 engine-spatial = { path = "rust/crates/engine-spatial" }
 render-model = { path = "rust/crates/render-model" }

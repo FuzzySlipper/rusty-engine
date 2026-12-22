@@ -5,8 +5,8 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use gltf::{buffer::Source as BufferSource, image::Source as ImageSource};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use voxel_convert::ParsedGltf;
 
+use crate::glb_document::{decode_glb_document, parse_gltf_document, ParsedGltf};
 use crate::{ImportCode, ImportDiagnostic};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +60,7 @@ impl ResourceUris {
 #[derive(Debug, Clone)]
 pub struct ParsedGlb<'a> {
     bytes: &'a [u8],
-    pub(crate) gltf: voxel_convert::ParsedGltf<'a>,
+    pub(crate) gltf: ParsedGltf<'a>,
 }
 
 impl<'a> ParsedGlb<'a> {
@@ -77,7 +77,7 @@ impl<'a> ParsedGlb<'a> {
     /// itself, such as a character body, without the checks [`Self::parse`]
     /// makes: only what decoding itself refuses is refused.
     pub fn decode(bytes: &'a [u8]) -> Result<Self, ImportDiagnostic> {
-        let gltf = voxel_convert::decode_glb_document(bytes).map_err(|failure| {
+        let gltf = decode_glb_document(bytes).map_err(|failure| {
             error(
                 ImportCode::InvalidContainer,
                 "source",
@@ -460,7 +460,7 @@ fn require_exact_resources(
 }
 
 fn parse_root(root_json: &[u8]) -> Result<ParsedGltf<'_>, ImportDiagnostic> {
-    let parsed = voxel_convert::parse_gltf_document(root_json).map_err(|failure| {
+    let parsed = parse_gltf_document(root_json).map_err(|failure| {
         error(
             ImportCode::InvalidContainer,
             "source",
@@ -494,7 +494,7 @@ fn parse_glb_root(root_glb: &[u8]) -> Result<ParsedGltf<'_>, ImportDiagnostic> {
             ));
         }
     }
-    let parsed = voxel_convert::parse_gltf_document(root_glb).map_err(|failure| {
+    let parsed = parse_gltf_document(root_glb).map_err(|failure| {
         error(
             ImportCode::InvalidContainer,
             "source",

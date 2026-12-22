@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
 use crate::composition::borrowed_slice;
 use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
-use voxel_asset::{decode_trusted_voxel_asset, represented_voxel_count, VoxelAsset, VoxelFrame};
+use voxel_asset::{decode_voxel_asset, VoxelAsset};
 
 use crate::{
     content::{RetainedContent, RuntimeContentBridge},
@@ -183,7 +183,7 @@ fn asset_error(message: impl Into<String>) -> CsharpEngineServicesError {
 
 fn decode(body: &[u8]) -> Result<VoxelAsset, CsharpEngineServicesError> {
     let text = std::str::from_utf8(body).map_err(|error| asset_error(error.to_string()))?;
-    decode_trusted_voxel_asset(text).map_err(|error| asset_error(error.to_string()))
+    decode_voxel_asset(text).map_err(asset_error)
 }
 
 unsafe extern "C" fn admit_asset(
@@ -299,7 +299,7 @@ fn native_asset_readout(
 ) -> Result<NativeVoxelAssetReadout, CsharpEngineServicesError> {
     Ok(NativeVoxelAssetReadout {
         schema_version: asset.schema_version,
-        represented_voxel_count: represented_voxel_count(&VoxelFrame::from(asset)) as u64,
+        represented_voxel_count: asset.voxel_count() as u64,
         material_palette_count: asset.material_palette.len() as u32,
         material_mapping_count: asset.material_map.len() as u32,
         voxel_data_hash: hash(&asset.voxel_data_hash),
@@ -332,17 +332,14 @@ mod tests {
 
     use std::collections::BTreeMap;
     use voxel_asset::{
-        encode_voxel_asset, with_computed_content_hash, VoxelAssetBounds, VoxelAssetGrid,
-        VoxelAssetMaterialBinding, VoxelAssetMaterialMapping, VoxelAssetProvenance,
-        VoxelAssetProvenanceKind, VoxelCoordinateSystem, VoxelRepresentation,
+        VoxelAssetBounds, VoxelAssetGrid, VoxelAssetMaterialBinding, VoxelAssetMaterialMapping,
+        VoxelAssetProvenance, VoxelAssetProvenanceKind, VoxelCoordinateSystem, VoxelRepresentation,
         VoxelRepresentationKind, VoxelSparseRun, VOXEL_ASSET_SCHEMA_VERSION,
     };
 
     #[test]
     fn a_content_admitted_asset_outlives_its_reference() {
-        let asset_body = encode_voxel_asset(&asset())
-            .expect("canonical asset")
-            .into_bytes();
+        let asset_body = serde_json::to_vec(&asset()).expect("voxel asset");
         let mut catalog = BTreeMap::new();
         catalog.insert(
             "bundle/asset.json".to_owned(),
@@ -456,9 +453,7 @@ mod tests {
 
         let mut bridge = RuntimeVoxelContentBridge::new();
         let api = super::api(&mut bridge);
-        let mut asset_body = encode_voxel_asset(&asset())
-            .expect("canonical asset")
-            .into_bytes();
+        let mut asset_body = serde_json::to_vec(&asset()).expect("voxel asset");
         let asset_request = NativeAdmitVoxelAssetRequest {
             bytes: NativeByteSlice {
                 bytes: asset_body.as_ptr(),
@@ -571,9 +566,7 @@ mod tests {
 
         let mut bridge = RuntimeVoxelContentBridge::new();
         let api = super::api_with_spatial(&mut bridge, &mut spatial);
-        let body = encode_voxel_asset(&asset())
-            .expect("canonical asset")
-            .into_bytes();
+        let body = serde_json::to_vec(&asset()).expect("voxel asset");
         let mut asset_handle = NativeVoxelAssetHandle::default();
         assert_eq!(
             unsafe {
@@ -774,7 +767,7 @@ mod tests {
     }
 
     fn asset() -> VoxelAsset {
-        with_computed_content_hash(VoxelAsset {
+        VoxelAsset {
             schema_version: VOXEL_ASSET_SCHEMA_VERSION,
             asset_id: "voxel-volume/bridge-test".to_owned(),
             grid: VoxelAssetGrid {
@@ -791,10 +784,9 @@ mod tests {
             material_palette: palette(),
             material_map: mapping(),
             provenance: asset_provenance(),
-            voxel_data_hash: String::new(),
-            content_hash: String::new(),
-        })
-        .expect("valid asset")
+            voxel_data_hash: format!("sha256:{:064x}", 1),
+            content_hash: format!("sha256:{:064x}", 2),
+        }
     }
 
     fn representation(start: [i64; 3]) -> VoxelRepresentation {

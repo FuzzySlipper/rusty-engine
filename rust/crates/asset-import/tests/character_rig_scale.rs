@@ -238,7 +238,7 @@ fn a_trusted_clip_pack_is_neither_validated_nor_hashed_again() {
         json.replacen('{', "{\"samplers\":[{\"magFilter\":1}],", 1)
     });
     assert!(
-        voxel_convert::import_animated_glb(&pack).is_err(),
+        admit("orc.clips1", &pack).assets.is_none(),
         "the checked import validates"
     );
     let identity = "ab".repeat(32);

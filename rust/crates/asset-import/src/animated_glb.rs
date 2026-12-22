@@ -15,15 +15,14 @@ use render_model::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use voxel_convert::{
-    import_animated_mesh_source_for_visual_metadata, import_parsed_mesh_source,
-    AnimationChannelValues, AnimationProperty, ImportMode, MeshSourceFormat,
-    MeshSourceImportRequest, ParsedGltf,
-};
 
 use crate::{
-    gltf_package::glb_json_document, ImportCode, ImportContext, ImportDiagnostic, ImportSeverity,
-    ParsedGlb, SourceUri,
+    glb_clips::{read_clips, Clip},
+    glb_document::{decode_glb_document, parse_gltf_document, ParsedGltf},
+    glb_mesh::{flatten, inverse_bind_matrices, read_scene, Degenerate, MeshBounds},
+    gltf_package::glb_json_document,
+    import_mode::ImportMode,
+    ImportCode, ImportContext, ImportDiagnostic, ImportSeverity, ParsedGlb, SourceUri,
 };
 
 pub const SUPPORTED_ANIMATED_GLB_VERSION: u32 = 2;
@@ -101,98 +100,22 @@ pub struct GlbModelTriangles {
 /// The triangles an admitted GLB draws at rest, in its own model space: each
 /// mesh node's primitives under the node's model transform (an animated or
 /// skinned model in its bind pose), as a surface query builds them into a
-/// placed mesh. `source_hash` is the admitted body's content identity
-/// (`sha256:<hex>`).
-pub fn glb_model_triangles(source: &[u8], source_hash: &str) -> Result<GlbModelTriangles, String> {
+/// placed mesh.
+pub fn glb_model_triangles(source: &[u8]) -> Result<GlbModelTriangles, String> {
     // Admitted content is decoded without validation; a document the gltf
     // crate cannot walk is an error, not a panic.
-    std::panic::catch_unwind(|| model_triangles(source, source_hash))
-        .unwrap_or_else(|_| Err("the GLB document could not be decoded".to_owned()))
-}
-
-fn model_triangles(source: &[u8], source_hash: &str) -> Result<GlbModelTriangles, String> {
-    let parsed = voxel_convert::decode_glb_document(source)
-        .map_err(|error| format!("undecodable GLB 2.0 source: {error}"))?;
-    let request = MeshSourceImportRequest {
-        source_asset_id: "mesh/model-surface".to_owned(),
-        asset_version: 1,
-        source_path: "model.glb".to_owned(),
-        format: MeshSourceFormat::Glb,
-        source_bytes: source.into(),
-        expected_source_sha256: None,
-        mesh_primitive: None,
-    };
-    // The static importer refuses skins, animations and morph targets; the
-    // animated one gives those models' bind pose.
-    let source_hash = source_hash.to_owned();
-    let imported = match import_parsed_mesh_source(
-        &request,
-        source_hash.clone(),
-        &parsed,
-        &mut ImportMode::trusted(),
-    ) {
-        Ok(imported) => imported,
-        Err(_) => {
-            let request = MeshSourceImportRequest {
-                source_asset_id: "mesh-animation/model-surface".to_owned(),
-                ..request
-            };
-            import_animated_mesh_source_for_visual_metadata(
-                &request,
-                source_hash,
-                &parsed,
-                &mut ImportMode::trusted(),
-            )
-            .map(|imported| imported.source)
-            .map_err(|error| error.to_string())?
-        }
-    };
-    let (scene, mesh) = (imported.scene, imported.mesh);
-    let mut triangles: Vec<[u32; 3]> = mesh
-        .triangles
-        .iter()
-        .map(|triangle| triangle.indices)
-        .collect();
-    // Flattening keeps each primitive's winding; under a node that mirrors it
-    // (a negative determinant) that winding faces inward, so turn it back
-    // out, as the renderer draws such a node.
-    let mirrored: BTreeSet<u32> = scene
-        .nodes
-        .iter()
-        .filter(|node| mirrors(&node.model_transform))
-        .map(|node| node.source_node_index)
-        .collect();
-    for group in &mesh.primitive_groups {
-        if mirrored.contains(&group.source_node_index) {
-            let start = group.triangle_start as usize;
-            let end = start + group.triangle_count as usize;
-            for triangle in triangles.get_mut(start..end).into_iter().flatten() {
-                triangle.swap(1, 2);
-            }
-        }
-    }
-    Ok(GlbModelTriangles {
-        positions: mesh.positions,
-        triangles,
+    std::panic::catch_unwind(|| {
+        let parsed = decode_glb_document(source)
+            .map_err(|error| format!("undecodable GLB 2.0 source: {error}"))?;
+        let mesh = read_scene(&parsed, true, &mut ImportMode::new(true))
+            .and_then(|scene| flatten(&scene, Degenerate::Drop))
+            .map_err(|fault| format!("{}: {}", fault.locus, fault.message))?;
+        Ok(GlbModelTriangles {
+            positions: mesh.positions,
+            triangles: mesh.triangles,
+        })
     })
-}
-
-/// Whether a column-major transform turns space inside out.
-fn mirrors(transform: &[f64; 16]) -> bool {
-    let column = |index: usize| {
-        [
-            transform[index * 4],
-            transform[index * 4 + 1],
-            transform[index * 4 + 2],
-        ]
-    };
-    let [x, y, z] = [column(0), column(1), column(2)];
-    let cross = [
-        y[1] * z[2] - y[2] * z[1],
-        y[2] * z[0] - y[0] * z[2],
-        y[0] * z[1] - y[1] * z[0],
-    ];
-    x[0] * cross[0] + x[1] * cross[1] + x[2] * cross[2] < 0.0
+    .unwrap_or_else(|_| Err("the GLB document could not be decoded".to_owned()))
 }
 
 pub fn import_animated_glb_asset(
@@ -304,280 +227,57 @@ fn import_glb(
         }
     };
     let source_hash = format!("sha256:{source_hash_hex}");
-    // What the import does with a fault it perceives: the conversion's
-    // (`mode`) and this crate's own (`checks`, splats and rigs).
+    // What the import does with a fault it perceives.
     let mut mode = ImportMode::new(trusted);
-    let mut checks = ImportMode::<ImportDiagnostic>::new(trusted);
-    let animated_request = MeshSourceImportRequest {
-        source_asset_id: asset_id.as_str().to_owned(),
-        asset_version: 1,
-        source_path: source_uri.value().to_owned(),
-        format: MeshSourceFormat::Glb,
-        source_bytes: source.into(),
-        expected_source_sha256: None,
-        mesh_primitive: None,
-    };
-    let (
-        animation_kind,
-        source_bounds,
-        source_material_slots,
-        clips,
-        rig,
-        channel_count,
-        keyframe_count,
-    ) = if let Some(measured) = crate::splat_glb::measure(parsed, &mut checks) {
-        // Gaussian splats: no triangles to measure or voxelize, no materials.
-        // A skinned one names its rig, for clip packs and joint reads; a
-        // refused one has none to read.
-        let rig = match measured
-            .as_ref()
-            .map(|_| derive_clipless_rig_signature(&json_document, parsed, &mut checks))
-        {
-            Err(_) => None,
-            Ok(Ok(rig)) => rig,
-            Ok(Err(message)) => {
-                diagnostics.push(ImportDiagnostic::warning(
-                    ImportCode::InvalidAnimation,
-                    asset_id.as_str(),
-                    message,
-                    "export one named skin joint forest before associating clip packs",
-                ));
-                None
-            }
-        };
-        match measured {
-            Ok(bounds) => (
-                GlbAnimationKind::Static,
-                bounds,
-                Vec::new(),
-                Vec::new(),
-                rig,
-                0,
-                0,
-            ),
-            Err(diagnostic) => {
-                diagnostics.push(diagnostic);
-                return failed(diagnostics);
-            }
+    let measured = match measure(
+        &json_document,
+        parsed,
+        &asset_id,
+        &mut mode,
+        &mut diagnostics,
+    ) {
+        Ok(measured) => measured,
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            return failed(diagnostics);
         }
-    } else if parsed.document.animations().next().is_some() || skinned_meshes(parsed) {
-        // A GLB with a skeleton and clips but no geometry is a clip pack: it
-        // has no bind-pose mesh to measure, no materials and empty bounds.
-        // A skinned mesh without clips of its own is measured as an animated
-        // one and named by its rig, as a skinned splat GLB is, so a clip pack
-        // can drive it.
-        let clipless = parsed.document.animations().next().is_none();
-        let skeleton_only = parsed.document.meshes().next().is_none();
-        let conversion_failed = |error: voxel_convert::ConversionError| {
-            error
-                .diagnostics()
-                .iter()
-                .map(|item| {
-                    ImportDiagnostic::error(
-                        map_conversion_code(item.code, &item.message),
-                        item.path.clone(),
-                        item.message.clone(),
-                        conversion_remedy(item.code),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let (model, source_bounds, source_material_slots) = if skeleton_only {
-            // The document is already decoded and the source named: neither
-            // is done again.
-            match voxel_convert::import_parsed_animated_glb(
-                parsed,
-                source_hash.clone(),
-                true,
-                &mut mode,
-            ) {
-                Ok(model) => (
-                    model,
-                    voxel_convert::MeshSourceBounds {
-                        min: [0.0; 3],
-                        max: [0.0; 3],
-                    },
-                    Vec::new(),
-                ),
-                Err(error) => {
-                    diagnostics.extend(conversion_failed(error));
-                    return failed(diagnostics);
-                }
-            }
-        } else {
-            match import_animated_mesh_source_for_visual_metadata(
-                &animated_request,
-                source_hash.clone(),
-                parsed,
-                &mut mode,
-            ) {
-                Ok(imported) => {
-                    let slots = imported
-                        .source
-                        .receipt
-                        .metadata
-                        .material_slots
-                        .iter()
-                        .map(|material| material.source_material_slot)
-                        .collect::<Vec<_>>();
-                    (
-                        imported.model,
-                        imported.source.receipt.metadata.source_bounds,
-                        slots,
-                    )
-                }
-                Err(error) => {
-                    diagnostics.extend(conversion_failed(error));
-                    return failed(diagnostics);
-                }
-            }
-        };
-        let clips = model
-            .clips
-            .iter()
-            .map(|clip| AnimationClipDescriptor {
-                id: clip.name.clone(),
-                name: Some(clip.name.clone()),
-                duration_seconds: Some(
-                    clip.duration_microseconds as f32
-                        / voxel_convert::ANIMATION_TIMESTAMP_TICKS_PER_SECOND as f32,
-                ),
-            })
-            .collect::<Vec<_>>();
-        let channel_count = model
-            .clips
-            .iter()
-            .map(|clip| clip.channels.len())
-            .sum::<usize>();
-        let keyframe_count = model
-            .clips
-            .iter()
-            .flat_map(|clip| &clip.channels)
-            .map(|channel| channel.timestamps_microseconds.len() as u64)
-            .sum::<u64>();
-        let rig = if clipless {
-            derive_clipless_rig_signature(&json_document, parsed, &mut checks)
-        } else {
-            derive_animation_rig_signature(&model, &json_document, &mut checks)
-        };
-        // A trusted clip pack without a rig is admitted with none, as a
-        // primary is; associating it with a primary needs one.
-        let rig = match rig {
-            Ok(Some(rig)) => Some(rig),
-            Ok(None) if skeleton_only => {
-                if let Err(diagnostic) = checks.perceived(ImportDiagnostic::error(
-                    ImportCode::InvalidAnimation,
-                    asset_id.as_str(),
-                    "a GLB without meshes is an animation clip pack and needs one named skin",
-                    "export the skeleton as one named skin joint forest with the clips",
-                )) {
-                    diagnostics.push(diagnostic);
-                    return failed(diagnostics);
-                }
-                None
-            }
-            Ok(None) => None,
-            Err(message) if skeleton_only => {
-                if let Err(diagnostic) = checks.perceived(ImportDiagnostic::error(
-                    ImportCode::InvalidAnimation,
-                    asset_id.as_str(),
-                    message,
-                    "export one named skin joint forest with a supported designated root-motion policy",
-                )) {
-                    diagnostics.push(diagnostic);
-                    return failed(diagnostics);
-                }
-                None
-            }
-            Err(message) => {
-                // Embedded clips remain independently usable. We retain no
-                // approximate signature, so a later clip-pack association
-                // fails closed while this primary resource can still serve
-                // its own decoded animations.
-                diagnostics.push(ImportDiagnostic::warning(
-                    ImportCode::InvalidAnimation,
-                    asset_id.as_str(),
-                    message,
-                    "export one named skin joint forest with a supported designated root-motion policy before using this GLB as a clip-pack endpoint",
-                ));
-                None
-            }
-        };
-        (
-            // `Static` is a GLB without clips of its own.
-            if clipless {
-                GlbAnimationKind::Static
-            } else {
-                GlbAnimationKind::Animated
-            },
-            source_bounds,
-            source_material_slots,
-            clips,
-            rig,
-            channel_count,
-            keyframe_count,
-        )
-    } else {
-        // `voxel-convert` retains separate static and animated source parsers.
-        // This uses the existing bounded static scene parser only to validate
-        // and measure a zero-clip GLB without skinned meshes; publication
-        // remains the same GLB mesh
-        // descriptor/resource lifecycle below.
-        let static_request = MeshSourceImportRequest {
-            source_asset_id: format!("mesh/{source_hash_hex}"),
-            ..animated_request
-        };
-        let imported = match import_parsed_mesh_source(
-            &static_request,
-            source_hash.clone(),
-            parsed,
-            &mut mode,
-        ) {
-            Ok(imported) => imported,
-            Err(error) => {
-                diagnostics.extend(error.diagnostics().iter().map(|item| {
-                    ImportDiagnostic::error(
-                        map_conversion_code(item.code, &item.message),
-                        item.path.clone(),
-                        item.message.clone(),
-                        conversion_remedy(item.code),
-                    )
-                }));
-                return failed(diagnostics);
-            }
-        };
-        (
-            GlbAnimationKind::Static,
-            imported.receipt.metadata.source_bounds,
-            imported
-                .receipt
-                .metadata
-                .material_slots
-                .iter()
-                .map(|material| material.source_material_slot)
-                .collect::<Vec<_>>(),
-            Vec::new(),
-            None,
-            0,
-            0,
-        )
     };
-    let bounds = match render_bounds(source_bounds) {
+    let bounds = match render_bounds(measured.bounds) {
         Ok(bounds) => bounds,
         Err(diagnostic) => {
             diagnostics.push(diagnostic);
             return failed(diagnostics);
         }
     };
-    let clip_count = clips.len();
-    let embedded_material_slots =
-        match embedded_material_slots(source_material_slots, parsed.document.materials().count()) {
-            Ok(slots) => slots,
-            Err(diagnostic) => {
-                diagnostics.push(diagnostic);
-                return failed(diagnostics);
-            }
-        };
+    let embedded_material_slots = match embedded_material_slots(measured.material_slots) {
+        Ok(slots) => slots,
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            return failed(diagnostics);
+        }
+    };
+    // `Static` is a GLB without clips of its own.
+    let animation_kind = if parsed.document.animations().next().is_none() || measured.splats {
+        GlbAnimationKind::Static
+    } else {
+        GlbAnimationKind::Animated
+    };
+    let clip_count = measured.clips.len();
+    let channel_count = measured.clips.iter().map(|clip| clip.channels).sum();
+    let keyframe_count = measured
+        .clips
+        .iter()
+        .map(|clip| clip.keyframes as u64)
+        .sum();
+    let clips: Vec<_> = measured
+        .clips
+        .into_iter()
+        .map(|clip| AnimationClipDescriptor {
+            id: clip.name.clone(),
+            name: Some(clip.name),
+            duration_seconds: Some(clip.duration_seconds),
+        })
+        .collect();
     let default_clip = clips
         .iter()
         .find(|clip| clip.id == "idle")
@@ -588,7 +288,7 @@ fn import_glb(
         runtime_format: AnimatedMeshRuntimeFormat::Glb,
         identity: Some(source_hash.clone()),
         clips,
-        rig,
+        rig: measured.rig,
         clip_packs: Vec::new(),
         default_clip,
         embedded_material_slots,
@@ -634,20 +334,6 @@ fn import_glb(
     // What a trusted import perceived and went on past.
     diagnostics.extend(
         mode.into_warnings()
-            .iter()
-            .flat_map(voxel_convert::ConversionError::diagnostics)
-            .map(|item| {
-                ImportDiagnostic::warning(
-                    map_conversion_code(item.code, &item.message),
-                    item.path.clone(),
-                    item.message.clone(),
-                    conversion_remedy(item.code),
-                )
-            }),
-    );
-    diagnostics.extend(
-        checks
-            .into_warnings()
             .into_iter()
             .map(|diagnostic| ImportDiagnostic {
                 severity: ImportSeverity::Warning,
@@ -680,230 +366,267 @@ fn import_glb(
     }
 }
 
-/// Whether a node of the GLB draws a mesh through a skin.
-fn skinned_meshes(parsed: &ParsedGltf<'_>) -> bool {
-    parsed
-        .document
-        .nodes()
-        .any(|node| node.mesh().is_some() && node.skin().is_some())
+/// What a GLB's descriptor states of its content.
+struct Measured {
+    bounds: MeshBounds,
+    material_slots: BTreeSet<usize>,
+    clips: Vec<Clip>,
+    rig: Option<AnimationRigSignature>,
+    splats: bool,
 }
 
-/// Derives the exact renderer compatibility signature from the already
-/// bounded voxel-convert model. Only named skin joints participate: container
-/// ancestry stays out of the skeleton and is never promoted into a joint.
-fn derive_animation_rig_signature(
-    model: &voxel_convert::ImportedAnimatedModel,
+fn measure(
+    json_document: &serde_json::Value,
+    parsed: &ParsedGltf<'_>,
+    asset_id: &AssetId,
+    mode: &mut ImportMode,
+    diagnostics: &mut Vec<ImportDiagnostic>,
+) -> Result<Measured, ImportDiagnostic> {
+    let document = &parsed.document;
+    let has_clips = document.animations().next().is_some();
+    if let Some(bounds) = crate::splat_glb::measure(parsed, mode) {
+        // Gaussian splats: no triangles to measure, no materials. A skinned
+        // one names its rig, for clip packs and joint reads.
+        let bounds = bounds?;
+        let rig = match derive_rig_signature(json_document, parsed, &[], mode) {
+            Ok(rig) => rig,
+            Err(message) => {
+                diagnostics.push(ImportDiagnostic::warning(
+                    ImportCode::InvalidAnimation,
+                    asset_id.as_str(),
+                    message,
+                    "export one named skin joint forest before associating clip packs",
+                ));
+                None
+            }
+        };
+        return Ok(Measured {
+            bounds,
+            material_slots: BTreeSet::new(),
+            clips: Vec::new(),
+            rig,
+            splats: true,
+        });
+    }
+    // A skinned mesh without clips of its own is measured as an animated one
+    // and named by its rig, as a skinned splat GLB is, so a clip pack can
+    // drive it.
+    let animated = has_clips
+        || document
+            .nodes()
+            .any(|node| node.mesh().is_some() && node.skin().is_some());
+    // A GLB with a skeleton and clips but no geometry is a clip pack: it has
+    // no bind-pose mesh to measure, no materials and empty bounds.
+    let clip_pack = animated && document.meshes().next().is_none();
+    let scene = read_scene(parsed, animated, mode)?;
+    let clips = read_clips(parsed, &scene.nodes, clip_pack, mode)?;
+    let (bounds, material_slots) = if clip_pack {
+        let empty = MeshBounds {
+            min: [0.0; 3],
+            max: [0.0; 3],
+        };
+        (empty, BTreeSet::new())
+    } else {
+        // A tool refuses a static mesh with a triangle that has no area.
+        let degenerate = if animated || mode.is_trusted() {
+            Degenerate::Drop
+        } else {
+            Degenerate::Refuse
+        };
+        let mesh = flatten(&scene, degenerate)?;
+        (mesh.bounds(), mesh.material_slots)
+    };
+    let rig = if animated {
+        match derive_rig_signature(json_document, parsed, &clips, mode) {
+            Ok(None) if clip_pack => {
+                // A trusted clip pack without a rig is admitted with none, as
+                // a primary is; associating it with a primary needs one.
+                mode.perceived(ImportDiagnostic::error(
+                    ImportCode::InvalidAnimation,
+                    asset_id.as_str(),
+                    "a GLB without meshes is an animation clip pack and needs one named skin",
+                    "export the skeleton as one named skin joint forest with the clips",
+                ))?;
+                None
+            }
+            Ok(rig) => rig,
+            Err(message) if clip_pack => {
+                mode.perceived(ImportDiagnostic::error(
+                    ImportCode::InvalidAnimation,
+                    asset_id.as_str(),
+                    message,
+                    "export one named skin joint forest with a supported designated root-motion policy",
+                ))?;
+                None
+            }
+            Err(message) => {
+                // Embedded clips remain independently usable. We retain no
+                // approximate signature, so a later clip-pack association
+                // fails closed while this primary resource can still serve
+                // its own decoded animations.
+                diagnostics.push(ImportDiagnostic::warning(
+                    ImportCode::InvalidAnimation,
+                    asset_id.as_str(),
+                    message,
+                    "export one named skin joint forest with a supported designated root-motion policy before using this GLB as a clip-pack endpoint",
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    Ok(Measured {
+        bounds,
+        material_slots,
+        clips,
+        rig,
+        splats: false,
+    })
+}
+
+/// The rig signature clip packs are matched by and joints are read and posed
+/// through: the named joints of the skins the GLB's mesh nodes use, or of
+/// every skin when no node uses one. Container ancestry stays out of the
+/// skeleton and is never promoted into a joint. `None` without a skin.
+fn derive_rig_signature(
     root: &serde_json::Value,
-    checks: &mut ImportMode<ImportDiagnostic>,
+    parsed: &ParsedGltf<'_>,
+    clips: &[Clip],
+    mode: &mut ImportMode,
 ) -> Result<Option<AnimationRigSignature>, String> {
-    if model.skins.is_empty() {
+    let document = &parsed.document;
+    let nodes: Vec<_> = document.nodes().collect();
+    let used: BTreeSet<usize> = nodes
+        .iter()
+        .filter(|node| node.mesh().is_some())
+        .filter_map(|node| node.skin().map(|skin| skin.index()))
+        .collect();
+    if document.skins().next().is_none() {
         return Ok(None);
     }
-    let scene_nodes = model
-        .scene
-        .nodes
-        .iter()
-        .map(|node| (node.source_node_index, node))
-        .collect::<BTreeMap<_, _>>();
-    let mut inverse_binds = BTreeMap::<u32, [f64; 16]>::new();
     let raw_nodes = root
         .get("nodes")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| "GLB has no node table for its rig signature".to_owned())?;
-    let local_rests = raw_nodes
-        .iter()
-        .enumerate()
-        .map(|(index, node)| {
-            let index = u32::try_from(index)
-                .map_err(|_| "GLB node index exceeds the renderer identity range".to_owned())?;
-            Ok((index, three_local_rest_matrix(node)?))
-        })
-        .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let mut joint_nodes = BTreeSet::new();
-    for skin in &model.skins {
-        for (node_index, inverse_bind) in skin
-            .joint_node_indices
-            .iter()
-            .copied()
-            .zip(skin.inverse_bind_matrices.iter().copied())
-        {
-            joint_nodes.insert(node_index);
-            if let Some(prior) = inverse_binds.insert(node_index, inverse_bind) {
-                if prior != inverse_bind {
-                    // A trusted import keeps the first skin's matrix.
-                    checks
-                        .perceived(rig_fault(format!(
-                            "named skin joint node {node_index} has conflicting inverse-bind matrices"
-                        )))
-                        .map_err(|fault| fault.message)?;
-                    inverse_binds.insert(node_index, prior);
-                }
+    let mut inverse_binds = BTreeMap::<usize, [f64; 16]>::new();
+    for skin in document.skins() {
+        if !used.is_empty() && !used.contains(&skin.index()) {
+            continue;
+        }
+        let matrices = inverse_bind_matrices(&skin, parsed.blob.as_deref());
+        for (joint, inverse_bind) in skin.joints().zip(matrices) {
+            // A trusted import keeps the first skin's matrix.
+            if *inverse_binds.entry(joint.index()).or_insert(inverse_bind) != inverse_bind {
+                mode.perceived(rig_fault(format!(
+                    "named skin joint node {} has conflicting inverse-bind matrices",
+                    joint.index()
+                )))
+                .map_err(|fault| fault.message)?;
             }
         }
     }
     // A trusted import leaves out of the rig a joint without a name of its
     // own, which no clip could name.
     let mut names = BTreeMap::new();
-    for node_index in &joint_nodes {
-        let node = scene_nodes.get(node_index).ok_or_else(|| {
-            format!("skin joint node {node_index} is absent from the imported scene")
-        })?;
-        let Some(name) = node.source_node_name.clone() else {
-            checks
-                .perceived(rig_fault(format!(
-                    "skin joint node {node_index} has no name; joint identities are never synthesized"
-                )))
-                .map_err(|fault| fault.message)?;
+    for &node in inverse_binds.keys() {
+        let Some(name) = nodes[node].name() else {
+            mode.perceived(rig_fault(format!(
+                "skin joint node {node} has no name; joint identities are never synthesized"
+            )))
+            .map_err(|fault| fault.message)?;
             continue;
         };
-        if let Some(prior) = names.get(&name) {
-            checks
-                .perceived(rig_fault(format!(
-                    "named skin joints {prior} and {node_index} both use the identity `{name}`"
-                )))
-                .map_err(|fault| fault.message)?;
+        if let Some(prior) = names.get(name) {
+            mode.perceived(rig_fault(format!(
+                "named skin joints {prior} and {node} both use the identity `{name}`"
+            )))
+            .map_err(|fault| fault.message)?;
             continue;
         }
-        names.insert(name, *node_index);
+        names.insert(name.to_owned(), node);
     }
-    let ids_by_node = names
-        .iter()
-        .map(|(name, node)| (*node, name.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let mut rest_joints = Vec::with_capacity(ids_by_node.len());
-    let mut joints = Vec::with_capacity(ids_by_node.len());
-    for node_index in ids_by_node.keys() {
-        let node = scene_nodes[node_index];
-        let id = ids_by_node[node_index].clone();
-        let parent = node
-            .parent_node_index
-            .filter(|parent| ids_by_node.contains_key(parent))
-            .map(|parent| ids_by_node[&parent].clone());
-        let inverse_bind = inverse_binds
-            .get(node_index)
-            .copied()
-            .ok_or_else(|| format!("skin joint node {node_index} has no inverse-bind matrix"))?;
+    let ids: BTreeMap<usize, String> = names.into_iter().map(|(name, node)| (node, name)).collect();
+    let mut parents = BTreeMap::new();
+    for node in &nodes {
+        if let Some(id) = ids.get(&node.index()) {
+            parents.extend(node.children().map(|child| (child.index(), id.clone())));
+        }
+    }
+    let mut rest_joints = Vec::with_capacity(ids.len());
+    let mut joints = Vec::with_capacity(ids.len());
+    for (node, id) in &ids {
         rest_joints.push(AnimationRigRestJoint {
             id: id.clone(),
-            local_rest_matrix: *local_rests.get(node_index).ok_or_else(|| {
-                format!("skin joint node {node_index} is absent from the GLB transform table")
-            })?,
-            inverse_bind_matrix: inverse_bind,
+            local_rest_matrix: three_local_rest_matrix(&raw_nodes[*node])?,
+            inverse_bind_matrix: inverse_binds[node],
         });
-        joints.push(AnimationRigJoint { id, parent });
+        joints.push(AnimationRigJoint {
+            id: id.clone(),
+            parent: parents.get(node).cloned(),
+        });
     }
     joints.sort_by(|left, right| left.id.cmp(&right.id));
-    let roots = joints
+    let roots: Vec<String> = joints
         .iter()
         .filter(|joint| joint.parent.is_none())
         .map(|joint| joint.id.clone())
-        .collect::<Vec<_>>();
+        .collect();
     let default_root = roots
         .first()
         .cloned()
         .ok_or_else(|| "the named skin joint forest has no structural root".to_owned())?;
 
     // Root motion is a product meaning, not something an importer can infer
-    // from a node name or from the fact that a node happens to be a root.  A
-    // single unambiguous changing root retains the historical authored-motion
-    // convention.  As soon as more than one root changes (or clips disagree),
-    // retain every joint translation as authored pose and leave selection to a
-    // future explicit product policy.
-    let mut changing_horizontal_roots = BTreeSet::new();
-    let mut translated_joints = BTreeSet::new();
-    let mut every_clip_has_changing_root = true;
-    for clip in &model.clips {
-        let mut clip_changing_roots = BTreeSet::new();
-        for channel in &clip.channels {
-            if channel.property != AnimationProperty::Translation {
-                continue;
-            }
-            let Some(joint_id) = ids_by_node.get(&channel.target_node_index) else {
-                // Animation channels outside a named skin joint are ordinary
-                // GLB animation data, not a root-motion declaration.
+    // from a node name or from the fact that a node happens to be a root. A
+    // single root that changes in every clip keeps the authored-motion
+    // convention. As soon as more than one root changes (or clips disagree),
+    // every joint translation is authored pose.
+    let mut moving_roots = BTreeSet::new();
+    let mut translated = BTreeSet::new();
+    let mut every_clip_moves_a_root = true;
+    for clip in clips {
+        let mut moves_a_root = false;
+        for (node, values) in &clip.translations {
+            // A channel outside the joints, or without values, says nothing
+            // of root motion.
+            let (Some(id), Some(origin)) = (ids.get(node), values.first()) else {
                 continue;
             };
-            let AnimationChannelValues::Translations(values) = &channel.values else {
-                return Err(format!(
-                    "clip `{}` has malformed translation values",
-                    clip.name
-                ));
-            };
-            // `values[0]` is read below. A trusted import does not read each
-            // value for being finite, and a channel without values says
-            // nothing of root motion.
-            if values.is_empty()
-                || (checks.checks_each_value()
-                    && values
-                        .iter()
-                        .any(|value| !value.iter().all(|item| item.is_finite())))
+            translated.insert(id.clone());
+            if roots.contains(id)
+                && values.iter().any(|value| {
+                    (value[0] - origin[0]).abs() > 1e-6 || (value[2] - origin[2]).abs() > 1e-6
+                })
             {
-                checks
-                    .perceived(rig_fault(format!(
-                        "clip `{}` has non-finite joint translation values",
-                        clip.name
-                    )))
-                    .map_err(|fault| fault.message)?;
-                continue;
-            }
-            translated_joints.insert(joint_id.clone());
-            if !roots.contains(joint_id) {
-                // Child translation is always authored pose data. The
-                // renderer validates the eventual clip pack independently;
-                // deriving metadata must not reduce primary compatibility.
-                continue;
-            }
-            let origin = values[0];
-            if values.iter().any(|value| {
-                (value[0] - origin[0]).abs() > 1e-6 || (value[2] - origin[2]).abs() > 1e-6
-            }) {
-                clip_changing_roots.insert(joint_id.clone());
+                moves_a_root = true;
+                moving_roots.insert(id.clone());
             }
         }
-        // A clip may contain several structural-root translations. They are
-        // still valid authored pose channels; only one changing root across
-        // every clip is sufficiently unambiguous for the legacy motion mode.
-        every_clip_has_changing_root &= !clip_changing_roots.is_empty();
-        changing_horizontal_roots.extend(clip_changing_roots);
+        every_clip_moves_a_root &= moves_a_root;
     }
-    let designated_motion_root_ids =
-        if changing_horizontal_roots.len() == 1 && every_clip_has_changing_root {
-            changing_horizontal_roots
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-    let designated_motion_roots = designated_motion_root_ids
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let authored_pose_translation_joint_ids = translated_joints
-        .difference(&designated_motion_roots)
-        .cloned()
-        .collect::<Vec<_>>();
-    let root_joint_id = designated_motion_root_ids
-        .first()
-        .cloned()
-        .unwrap_or(default_root);
-    let root_convention = if designated_motion_root_ids.is_empty() {
-        AnimationRootConvention::InPlace
-    } else {
-        AnimationRootConvention::AuthoredRootTranslation
-    };
+    if moving_roots.len() != 1 || !every_clip_moves_a_root {
+        moving_roots.clear();
+    }
     let signature = AnimationRigSignature {
         joints,
         bind_rest: animation_rig_bind_rest(&rest_joints),
         bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
-        root_convention,
-        root_joint_id,
+        root_convention: if moving_roots.is_empty() {
+            AnimationRootConvention::InPlace
+        } else {
+            AnimationRootConvention::AuthoredRootTranslation
+        },
+        root_joint_id: moving_roots.first().cloned().unwrap_or(default_root),
         structural_root_ids: roots,
-        designated_motion_root_ids,
-        authored_pose_translation_joint_ids,
+        authored_pose_translation_joint_ids: translated
+            .difference(&moving_roots)
+            .cloned()
+            .collect(),
+        designated_motion_root_ids: moving_roots.into_iter().collect(),
     };
     // A trusted GLB's derived signature is not checked.
-    if !checks.is_trusted() {
+    if !mode.is_trusted() {
         signature.validate().map_err(|_| {
             "derived named skin joint forest is not a valid renderer rig signature".to_owned()
         })?;
@@ -919,135 +642,6 @@ fn rig_fault(message: String) -> ImportDiagnostic {
         message,
         "export one named skin joint forest",
     )
-}
-
-/// The rig signature of a skinned GLB without clips of its own: its named
-/// skin joints, held in place (`InPlace`, no designated motion root), so
-/// clip packs can bind to it and its joints can be read and posed. `None`
-/// without a skin.
-fn derive_clipless_rig_signature(
-    root: &serde_json::Value,
-    parsed: &ParsedGltf<'_>,
-    checks: &mut ImportMode<ImportDiagnostic>,
-) -> Result<Option<AnimationRigSignature>, String> {
-    let document = &parsed.document;
-    if document.skins().next().is_none() {
-        return Ok(None);
-    }
-    let raw_nodes = root
-        .get("nodes")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "GLB has no node table for its rig signature".to_owned())?;
-    let mut parents = vec![None; document.nodes().count()];
-    for node in document.nodes() {
-        for child in node.children() {
-            parents[child.index()] = Some(node.index());
-        }
-    }
-    let blob = parsed.blob.as_deref();
-    let mut inverse_binds = BTreeMap::<usize, [f64; 16]>::new();
-    for skin in document.skins() {
-        let matrices: Vec<[f64; 16]> = match skin
-            .reader(|buffer| match buffer.source() {
-                BufferSource::Bin => blob,
-                BufferSource::Uri(_) => None,
-            })
-            .read_inverse_bind_matrices()
-        {
-            Some(matrices) => matrices
-                .map(|matrix| std::array::from_fn(|index| f64::from(matrix[index / 4][index % 4])))
-                .collect(),
-            None => vec![
-                [
-                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-                ];
-                skin.joints().count()
-            ],
-        };
-        for (joint, inverse_bind) in skin.joints().zip(matrices) {
-            if let Some(prior) = inverse_binds.insert(joint.index(), inverse_bind) {
-                if prior != inverse_bind {
-                    // A trusted import keeps the first skin's matrix.
-                    checks
-                        .perceived(rig_fault(format!(
-                            "named skin joint node {} has conflicting inverse-bind matrices",
-                            joint.index()
-                        )))
-                        .map_err(|fault| fault.message)?;
-                    inverse_binds.insert(joint.index(), prior);
-                }
-            }
-        }
-    }
-    // A trusted import leaves out of the rig a joint without a name of its
-    // own, which no clip could name.
-    let mut ids = BTreeMap::new();
-    for &node in inverse_binds.keys() {
-        let Some(name) = document
-            .nodes()
-            .nth(node)
-            .and_then(|node| node.name().map(str::to_owned))
-        else {
-            checks
-                .perceived(rig_fault(format!(
-                    "skin joint node {node} has no name; joint identities are never synthesized"
-                )))
-                .map_err(|fault| fault.message)?;
-            continue;
-        };
-        if ids.values().any(|existing| *existing == name) {
-            checks
-                .perceived(rig_fault(format!(
-                    "two skin joints both use the identity `{name}`"
-                )))
-                .map_err(|fault| fault.message)?;
-            continue;
-        }
-        ids.insert(node, name);
-    }
-    let mut rest_joints = Vec::with_capacity(ids.len());
-    let mut joints = Vec::with_capacity(ids.len());
-    for (&node, id) in &ids {
-        let parent = parents[node]
-            .filter(|parent| ids.contains_key(parent))
-            .map(|parent| ids[&parent].clone());
-        rest_joints.push(AnimationRigRestJoint {
-            id: id.clone(),
-            local_rest_matrix: three_local_rest_matrix(&raw_nodes[node])?,
-            inverse_bind_matrix: inverse_binds[&node],
-        });
-        joints.push(AnimationRigJoint {
-            id: id.clone(),
-            parent,
-        });
-    }
-    joints.sort_by(|left, right| left.id.cmp(&right.id));
-    let roots: Vec<String> = joints
-        .iter()
-        .filter(|joint| joint.parent.is_none())
-        .map(|joint| joint.id.clone())
-        .collect();
-    let root_joint_id = roots
-        .first()
-        .cloned()
-        .ok_or_else(|| "the named skin joint forest has no structural root".to_owned())?;
-    let signature = AnimationRigSignature {
-        joints,
-        bind_rest: animation_rig_bind_rest(&rest_joints),
-        bind_rest_convention: AnimationBindRestConvention::LocalMatrixV1,
-        root_convention: AnimationRootConvention::InPlace,
-        root_joint_id,
-        structural_root_ids: roots,
-        designated_motion_root_ids: Vec::new(),
-        authored_pose_translation_joint_ids: Vec::new(),
-    };
-    // A trusted GLB's derived signature is not checked.
-    if !checks.is_trusted() {
-        signature.validate().map_err(|_| {
-            "derived named skin joint forest is not a valid renderer rig signature".to_owned()
-        })?;
-    }
-    Ok(Some(signature))
 }
 
 /// A joint node's local rest matrix, in the form the rig signature
@@ -1217,34 +811,27 @@ fn three_quaternion_from_rotation_matrix(matrix: [f64; 16]) -> [f64; 4] {
     }
 }
 
-/// Derive dense Engine-facing slots from the admitted source parser's used
-/// material slots. Only explicit GLB material indices participate: primitives
-/// without a `material` property draw with the renderer's default material and
-/// have no source material index suitable for an Engine override slot.
+/// Dense Engine-facing slots of the materials the GLB's triangles name.
+/// Primitives without a `material` property draw with the renderer's default
+/// material and have no slot to override.
 fn embedded_material_slots(
-    source_material_slots: Vec<u32>,
-    glb_material_count: usize,
+    source_material_slots: BTreeSet<usize>,
 ) -> Result<Vec<AnimatedMeshEmbeddedMaterialSlot>, ImportDiagnostic> {
     source_material_slots
         .into_iter()
-        .filter(|source_material_slot| u64::from(*source_material_slot) < glb_material_count as u64)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
         .enumerate()
         .map(|(slot, source_material_slot)| {
+            let slot_index = |index: usize| {
+                u16::try_from(index).map_err(|_| {
+                    resource_limit(
+                        "source.materials",
+                        "used material index exceeds renderer u16 representation",
+                    )
+                })
+            };
             Ok(AnimatedMeshEmbeddedMaterialSlot {
-                slot: u16::try_from(slot).map_err(|_| {
-                    resource_limit(
-                        "source.materials",
-                        "used material slot exceeds renderer u16 representation",
-                    )
-                })?,
-                source_material_slot: u16::try_from(source_material_slot).map_err(|_| {
-                    resource_limit(
-                        "source.materials",
-                        "used source material index exceeds renderer u16 representation",
-                    )
-                })?,
+                slot: slot_index(slot)?,
+                source_material_slot: slot_index(source_material_slot)?,
             })
         })
         .collect()
@@ -1258,7 +845,7 @@ fn parse_and_preflight<'a>(
     locus: &str,
 ) -> Result<(serde_json::Value, ParsedGltf<'a>), ImportDiagnostic> {
     let json_document = preflight_json(source, locus)?;
-    let parsed = voxel_convert::parse_gltf_document(source).map_err(|error| {
+    let parsed = parse_gltf_document(source).map_err(|error| {
         ImportDiagnostic::error(
             ImportCode::InvalidContainer,
             locus,
@@ -1685,9 +1272,7 @@ fn source_identity(
     }
 }
 
-fn render_bounds(
-    bounds: voxel_convert::MeshSourceBounds,
-) -> Result<MeshBoundsDescriptor, ImportDiagnostic> {
+fn render_bounds(bounds: MeshBounds) -> Result<MeshBoundsDescriptor, ImportDiagnostic> {
     let min = bounds.min.map(|value| value as f32);
     let max = bounds.max.map(|value| value as f32);
     if !min.iter().chain(max.iter()).all(|value| value.is_finite()) {
@@ -1708,38 +1293,6 @@ fn resource_limit(path: &str, message: &str) -> ImportDiagnostic {
         message,
         "reduce the authored resource below the documented animated GLB limit",
     )
-}
-
-fn map_conversion_code(code: &str, message: &str) -> ImportCode {
-    match code {
-        "conversion.resourceLimit" => ImportCode::ResourceLimit,
-        "conversion.unsupportedFeature" | "conversion.unsupportedSource" => {
-            ImportCode::UnsupportedFeature
-        }
-        "conversion.invalidAnimation"
-        | "conversion.invalidSkin"
-        | "conversion.invalidMorphTarget"
-        | "conversion.invalidDeformation" => ImportCode::InvalidAnimation,
-        "conversion.invalidGeometry" if message.contains("finite") => ImportCode::NonFiniteValue,
-        "conversion.invalidSource" => ImportCode::InvalidContainer,
-        _ => ImportCode::MalformedSource,
-    }
-}
-
-fn conversion_remedy(code: &str) -> &'static str {
-    match code {
-        "conversion.resourceLimit" => "reduce the GLB below the documented import limits",
-        "conversion.unsupportedFeature" | "conversion.unsupportedSource" => {
-            "remove unsupported GLB features and embed every resource"
-        }
-        "conversion.invalidAnimation"
-        | "conversion.invalidSkin"
-        | "conversion.invalidMorphTarget"
-        | "conversion.invalidDeformation" => {
-            "repair animation channels, skin bindings, or morph targets"
-        }
-        _ => "repair the GLB container, hierarchy, geometry, or transforms",
-    }
 }
 
 fn count_u32(value: usize) -> u32 {
@@ -1764,11 +1317,11 @@ mod tests {
     #[test]
     fn embedded_material_slots_check_used_indices_at_renderer_representation() {
         // Unused materials beyond u16 do not consume renderer override slots.
-        let slots = embedded_material_slots(vec![0, 65_535], 65_537).unwrap();
+        let slots = embedded_material_slots([0, 65_535].into()).unwrap();
         assert_eq!(slots.len(), 2);
         assert_eq!(slots[1].slot, 1);
         assert_eq!(slots[1].source_material_slot, u16::MAX);
-        let error = embedded_material_slots(vec![65_536], 65_537).unwrap_err();
+        let error = embedded_material_slots([65_536].into()).unwrap_err();
         assert_eq!(error.code, ImportCode::ResourceLimit);
         assert!(error.message.contains("u16 representation"));
     }

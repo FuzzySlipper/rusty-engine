@@ -491,7 +491,6 @@ dependencies = [
  "serde_path_to_error",
  "sha2 0.10.9",
  "svc-collision",
- "voxel-convert",
 ]
 
 [[package]]
@@ -12854,26 +12853,9 @@ checksum = "6a02e4885ed3bc0f2de90ea6dd45ebcbb66dacffe03547fadbb0eeae2770887d"
 name = "voxel-asset"
 version = "0.1.0"
 dependencies = [
- "core-assets",
- "core-space",
  "serde",
  "serde_json",
  "serde_path_to_error",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "voxel-convert"
-version = "0.1.0"
-dependencies = [
- "core-assets",
- "core-space",
- "gltf",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "sha2 0.10.9",
- "voxel-asset",
 ]
 
 [[package]]

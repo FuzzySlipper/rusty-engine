@@ -15,7 +15,6 @@ use svc_collision::{
     Ray, StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance,
     StaticMeshCollisionProjection, StaticMeshInstanceId, StaticMeshTransform,
 };
-use voxel_convert::{import_mesh_source, MeshSourceFormat, MeshSourceImportRequest};
 
 const VALID: &str = r#"{
   "schemaVersion": 1,
@@ -833,7 +832,7 @@ fn a_trusted_closure_packs_a_longer_buffer_and_pads_a_shorter_one() {
         .map(|(packed, warnings)| (packed.into_owned(), warnings))
     };
     let views = |packed: &[u8]| {
-        let gltf = voxel_convert::decode_glb_document(packed).unwrap();
+        let gltf = gltf::Gltf::from_slice_without_validation(packed).unwrap();
         let blob = gltf.blob.unwrap();
         gltf.document
             .views()
@@ -1008,8 +1007,7 @@ fn without_clips(source: &[u8]) -> Vec<u8> {
 /// A skinned triangle mesh without clips of its own admits, measured as an
 /// animated mesh in its bind pose, with the rig its skin names: the same
 /// joints the GLB with its clips names, so a clip pack binds to it by joint
-/// names. Static mesh import still refuses a skin, and converting an animated
-/// object still needs clips (#11009).
+/// names (#11009).
 #[test]
 fn a_skinned_mesh_without_clips_admits_with_the_rig_its_skin_names() {
     let uri = SourceUri::RelativePath("content/actors/character-medium-clipless.glb".to_owned());
@@ -1041,22 +1039,6 @@ fn a_skinned_mesh_without_clips_admits_with_the_rig_its_skin_names() {
     };
     assert_eq!(ids(rig), ids(clipped.animated_mesh.rig.as_ref().unwrap()));
     assert_eq!(descriptor.bounds, clipped.animated_mesh.bounds);
-
-    // Only the visual resource may lack clips.
-    let static_mesh = import_mesh_source(&MeshSourceImportRequest {
-        source_asset_id: "mesh/clipless".to_owned(),
-        asset_version: 1,
-        source_path: uri.value().to_owned(),
-        format: MeshSourceFormat::Glb,
-        source_bytes: clipless.as_slice().into(),
-        expected_source_sha256: None,
-        mesh_primitive: None,
-    });
-    assert!(static_mesh.is_err(), "static mesh import refuses a skin");
-    assert!(
-        voxel_convert::import_animated_glb(&clipless).is_err(),
-        "an animated object to convert needs clips"
-    );
 }
 
 #[test]
@@ -1064,18 +1046,9 @@ fn gltf_closure_converges_with_glb_for_static_and_animated_sources() {
     let static_glb = static_triangle_glb();
     let static_source = external_gltf(&static_glb, "geometry.bin", None);
     let packed = admit_gltf_source(&static_source).unwrap();
-    let static_import = import_mesh_source(&MeshSourceImportRequest {
-        source_asset_id: "mesh/static-triangle".to_owned(),
-        asset_version: 1,
-        source_path: "static-triangle.gltf".to_owned(),
-        format: MeshSourceFormat::Glb,
-        source_bytes: packed.glb_bytes.into(),
-        expected_source_sha256: None,
-        mesh_primitive: None,
-    })
-    .unwrap();
-    assert_eq!(static_import.mesh.positions.len(), 3);
-    assert_eq!(static_import.mesh.triangles[0].indices, [0, 1, 2]);
+    let model = glb_model_triangles(&packed.glb_bytes).unwrap();
+    assert_eq!(model.positions.len(), 3);
+    assert_eq!(model.triangles, [[0, 1, 2]]);
 
     let animated_source = external_gltf(ANIMATED_GLB, "actor.bin", Some("textures/actor.png"));
     let uri = SourceUri::RelativePath("content/actors/actor-external.gltf".to_owned());
@@ -2455,12 +2428,98 @@ fn relative_uris(root: &[u8]) -> Result<Vec<String>, ImportDiagnostic> {
 
 #[test]
 fn a_skinned_animated_glb_gives_its_bind_pose_triangles() {
-    let hash = format!("sha256:{:x}", sha2::Sha256::digest(ANIMATED_GLB));
-    let model = glb_model_triangles(ANIMATED_GLB, &hash).expect("bind-pose triangles");
+    let model = glb_model_triangles(ANIMATED_GLB).expect("bind-pose triangles");
     assert!(!model.triangles.is_empty());
     assert!(model
         .triangles
         .iter()
         .flatten()
         .all(|index| (*index as usize) < model.positions.len()));
+}
+
+fn import_rewritten(
+    source: &[u8],
+    mutate: impl FnOnce(&mut serde_json::Value),
+) -> AnimatedGlbImportOutcome {
+    import_animated_glb_asset(
+        &SourceUri::RelativePath("fixture.glb".to_owned()),
+        &rewrite_glb_json(source, mutate),
+        &ImportContext::default(),
+    )
+}
+
+/// A scene the import cannot read names the place at fault.
+#[test]
+fn hierarchy_primitive_and_skin_refusals_are_source_locatable() {
+    let refusal = |source: &[u8], mutate: &dyn Fn(&mut serde_json::Value)| {
+        let outcome = import_rewritten(source, mutate);
+        assert!(outcome.assets.is_none());
+        let refusal = &outcome.diagnostics[0];
+        (refusal.code, refusal.locus.clone())
+    };
+    let triangle = static_triangle_glb();
+    assert_eq!(
+        refusal(&triangle, &|json| json["nodes"][0]["children"] =
+            serde_json::json!([0])),
+        (ImportCode::MalformedSource, "source.nodes[0]".to_owned()),
+        "a cycle"
+    );
+    assert_eq!(
+        refusal(&triangle, &|json| {
+            json["nodes"] = serde_json::json!([{"mesh": 0, "children": [1]}, {"mesh": 0}]);
+            json["scenes"][0]["nodes"] = serde_json::json!([0, 1]);
+        }),
+        (ImportCode::MalformedSource, "source.nodes[1]".to_owned()),
+        "a node under two parents"
+    );
+    assert_eq!(
+        refusal(&triangle, &|json| json["meshes"][0]["primitives"][0]
+            ["mode"] = 1.into()),
+        (
+            ImportCode::MalformedSource,
+            "source.meshes[0].primitives[0].mode".to_owned()
+        )
+    );
+    assert_eq!(
+        refusal(&triangle, &|json| json["nodes"][0]["scale"] =
+            serde_json::json!([1.0, 0.0, 0.0])),
+        (
+            ImportCode::MalformedSource,
+            "source.triangles[0]".to_owned()
+        ),
+        "a flattened triangle"
+    );
+    assert_eq!(
+        refusal(ANIMATED_GLB, &|json| {
+            let joints = json["skins"][0]["joints"].as_array_mut().unwrap();
+            joints.truncate(1);
+            json["skins"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("inverseBindMatrices");
+        })
+        .0,
+        ImportCode::InvalidAnimation,
+        "a vertex names a joint its skin does not have"
+    );
+}
+
+/// Nodes place, morph targets move and a mirroring node turns the triangles
+/// it draws, so they still face out.
+#[test]
+fn a_scene_at_rest_is_placed_morphed_and_faces_out() {
+    let source = rewrite_glb_json(&static_triangle_glb(), |json| {
+        json["meshes"][0]["primitives"][0]["targets"] = serde_json::json!([{"POSITION": 0}]);
+        json["meshes"][0]["weights"] = serde_json::json!([1.0]);
+        json["nodes"] = serde_json::json!([
+            {"translation": [10.0, 0.0, 0.0], "children": [1]},
+            {"mesh": 0, "scale": [-1.0, 1.0, 1.0]}
+        ]);
+    });
+    let model = glb_model_triangles(&source).unwrap();
+    assert_eq!(
+        model.positions,
+        [[10.0, 0.0, 0.0], [8.0, 0.0, 0.0], [10.0, 2.0, 0.0]]
+    );
+    assert_eq!(model.triangles, [[0, 2, 1]]);
 }
