@@ -806,7 +806,7 @@ later product call, so the window, the stream and a capture all show them from
 the same call on.
 
 Until then, whatever draws them draws nothing. An object whose static mesh is
-being prepared is not drawn, and neither is an object with a material that
+being prepared is not drawn, and neither is an object with a new material that
 samples a texture being prepared, nor an instance of an animated mesh being
 prepared. A material updated to sample a texture being prepared stays as it
 was until the texture is in, for every object drawing it, new ones too. The

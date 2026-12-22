@@ -722,6 +722,42 @@ fn is_zero(value: &f32) -> bool {
 }
 
 impl RenderMaterialDescriptor {
+    /// A white, fully rough, opaque material with nothing else to it: what
+    /// a definition names its own fields over.
+    pub fn plain(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            color: [1.0; 4],
+            texture: None,
+            roughness: 1.0,
+            metalness: 0.0,
+            texture_tint: [1.0; 4],
+            emission_color: [0.0; 3],
+            emission_intensity: 0.0,
+            uv_strategy: MaterialUvStrategy::Flat,
+            alpha_mode: MaterialAlphaModeDescriptor::Opaque,
+            double_sided: false,
+            voxel_surface: None,
+            normal_map: None,
+            unlit: false,
+            flat_shading: false,
+            keep_dry: false,
+            sinks_under_snow: false,
+            billboard: None,
+            wind: None,
+            water: None,
+            translucent_shadow: false,
+            screen_reflection: 0.0,
+            emission_map: None,
+            occlusion_map: None,
+            triplanar: None,
+            texture_transform: None,
+            stochastic_tiling: None,
+            shader: None,
+            terrain_layers: None,
+        }
+    }
+
     /// Every texture the material reads: its base texture, then its normal
     /// map's, a product shader's and its terrain layers'.
     pub fn textures(&self) -> impl Iterator<Item = &String> {
@@ -1980,35 +2016,11 @@ mod tests {
             );
         }
         let material = RenderMaterialDescriptor {
-            texture_transform: None,
-            stochastic_tiling: None,
-            terrain_layers: None,
-            shader: None,
-            id: "material/stone".to_string(),
-            color: [1.0; 4],
             texture: Some("texture/voxel-surfaces".to_string()),
-            roughness: 1.0,
-            metalness: 0.0,
-            texture_tint: [1.0; 4],
-            emission_color: [0.0; 3],
-            emission_intensity: 0.0,
             uv_strategy: MaterialUvStrategy::Atlas,
             alpha_mode: Default::default(),
-            double_sided: false,
             voxel_surface: Some(surface.clone()),
-            normal_map: None,
-            triplanar: None,
-            emission_map: Default::default(),
-            occlusion_map: Default::default(),
-            unlit: false,
-            flat_shading: false,
-            keep_dry: false,
-            sinks_under_snow: false,
-            billboard: Default::default(),
-            wind: None,
-            water: None,
-            translucent_shadow: false,
-            screen_reflection: 0.0,
+            ..RenderMaterialDescriptor::plain("material/stone")
         };
         assert_eq!(material.validate(), Ok(None));
         let material_json = serde_json::to_string(&material).unwrap();
@@ -2105,35 +2117,9 @@ mod tests {
     #[test]
     fn generic_material_alpha_and_sidedness_are_explicit_and_bounded() {
         let material = RenderMaterialDescriptor {
-            texture_transform: None,
-            stochastic_tiling: None,
-            terrain_layers: None,
-            shader: None,
-            id: "material/generic-alpha-test".to_string(),
-            color: [1.0; 4],
-            texture: None,
-            roughness: 1.0,
-            metalness: 0.0,
-            texture_tint: [1.0; 4],
-            emission_color: [0.0; 3],
-            emission_intensity: 0.0,
-            uv_strategy: MaterialUvStrategy::Flat,
             alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
             double_sided: true,
-            voxel_surface: None,
-            normal_map: None,
-            triplanar: None,
-            emission_map: Default::default(),
-            occlusion_map: Default::default(),
-            unlit: false,
-            flat_shading: false,
-            keep_dry: false,
-            sinks_under_snow: false,
-            billboard: Default::default(),
-            wind: None,
-            water: None,
-            translucent_shadow: false,
-            screen_reflection: 0.0,
+            ..RenderMaterialDescriptor::plain("material/generic-alpha-test")
         };
         assert_eq!(material.validate(), Ok(None));
         let encoded = serde_json::to_string(&material).unwrap();

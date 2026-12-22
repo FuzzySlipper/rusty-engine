@@ -35,7 +35,7 @@ use crate::mesh_pool::MeshPool;
 use crate::occlusion::Occluders;
 use crate::shaders::Features;
 use crate::shadows::CopyReach;
-use crate::tables::{GpuMesh, MaterialRef, MeshRef};
+use crate::tables::{GpuMesh, MeshRef};
 use crate::tables::{PartId, Tables};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
@@ -84,7 +84,7 @@ pub(crate) struct SelectedDraw {
     base_vertex: u32,
     pub pooled: bool,
     /// What draws of one command share: pass, features and material.
-    merge: (Pass, Features, (u8, u32)),
+    merge: (Pass, Features, (u32, usize)),
     /// Its run: the draws after it in the same run, pooled, draw in one
     /// multi-draw with it.
     pub run: u32,
@@ -406,7 +406,7 @@ impl ScatterSelect {
         gpu.queue.submit([encoder.finish()]);
         let mut run = 0;
         let mut commands = 0;
-        let mut previous: Option<(Pass, Features, (u8, u32))> = None;
+        let mut previous: Option<(Pass, Features, (u32, usize))> = None;
         for draw in &mut self.draws {
             if !draw.pooled || previous != Some(draw.merge) {
                 run += 1;
@@ -511,11 +511,6 @@ impl ScatterSelect {
                         ))
                         .or_insert_with(|| {
                             let meta = parts.meta[id as usize].as_ref().expect("a live part");
-                            let material = match &meta.material {
-                                MaterialRef::Retained(id) => (0, *id),
-                                MaterialRef::Unlit => (1, 0),
-                                MaterialRef::LitFallback => (2, 0),
-                            };
                             draws.push(SelectedDraw {
                                 part: id,
                                 camera: 0,
@@ -531,7 +526,7 @@ impl ScatterSelect {
                                 merge: (
                                     Pass::of(state.class, state.mirrored),
                                     state.class.features,
-                                    material,
+                                    meta.material.bound(),
                                 ),
                                 run: 0,
                             });

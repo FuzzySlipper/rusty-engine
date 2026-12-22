@@ -258,35 +258,10 @@ fn cube() -> MeshPayloadDescriptor {
 
 fn material(id: &str, color: [f32; 4], texture: Option<&str>) -> RenderMaterialDescriptor {
     RenderMaterialDescriptor {
-        texture_transform: None,
-        stochastic_tiling: None,
-        terrain_layers: None,
-        shader: None,
-        id: id.to_owned(),
         color,
         texture: texture.map(str::to_owned),
         roughness: 0.9,
-        metalness: 0.0,
-        texture_tint: [1.0; 4],
-        emission_color: [0.0; 3],
-        emission_intensity: 0.0,
-        uv_strategy: MaterialUvStrategy::Flat,
-        alpha_mode: MaterialAlphaModeDescriptor::Opaque,
-        double_sided: false,
-        voxel_surface: None,
-        normal_map: None,
-        triplanar: None,
-        emission_map: Default::default(),
-        occlusion_map: Default::default(),
-        unlit: false,
-        flat_shading: false,
-        keep_dry: false,
-        sinks_under_snow: false,
-        billboard: Default::default(),
-        wind: None,
-        water: None,
-        translucent_shadow: false,
-        screen_reflection: 0.0,
+        ..RenderMaterialDescriptor::plain(id)
     }
 }
 

@@ -132,7 +132,7 @@ impl Renderer {
             self.tables.textures.remove(&format!("{key}/colour"));
             self.tables.textures.remove(&format!("{key}/normals"));
             if let Some(id) = self.tables.names.get(&key) {
-                if self.tables.materials.remove(id).is_some() {
+                if self.tables.materials.remove(id) {
                     released.push(id);
                 }
             }
@@ -143,7 +143,7 @@ impl Renderer {
     /// The material an impostor of static mesh `asset` draws with, its
     /// slots bound as `overrides` say (its own bindings otherwise): baked
     /// now if it was not. None while the mesh or a material it draws is
-    /// not defined; a part asks again when they are.
+    /// not defined, or waits to be; a part asks again when they are.
     pub(crate) fn impostor_material(
         &mut self,
         asset: &str,
@@ -390,54 +390,27 @@ impl Renderer {
             );
         }
         let descriptor = RenderMaterialDescriptor {
-            texture_transform: None,
-            stochastic_tiling: None,
-            terrain_layers: None,
-            shader: None,
-            id: key.clone(),
-            color: [1.0; 4],
             texture: Some(albedo_id),
             roughness: 0.9,
-            metalness: 0.0,
-            texture_tint: [1.0; 4],
-            emission_color: [0.0; 3],
-            emission_intensity: 0.0,
-            uv_strategy: render_model::MaterialUvStrategy::Flat,
             alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
             double_sided: true,
-            voxel_surface: None,
             normal_map: Some(MaterialNormalMapDescriptor {
                 texture: normal_id,
                 scale: 1.0,
             }),
-            triplanar: None,
-            emission_map: Default::default(),
-            occlusion_map: Default::default(),
-            unlit: false,
-            flat_shading: false,
-            keep_dry: false,
             sinks_under_snow,
-            billboard: None,
-            wind: None,
-            water: None,
-            translucent_shadow: false,
-            screen_reflection: 0.0,
+            ..RenderMaterialDescriptor::plain(key.clone())
         };
         let mut params = MaterialParams::of(&descriptor, Some((side, side)));
         params.parameters[0] = [center.x, center.y, center.z, radius];
         params.parameters[1] = [VIEWS as f32, 0.0, 0.0, 0.0];
+        params.card_normals = true;
         // Recorded first: the parts drawing an earlier bake of it are rebuilt
         // as its material is inserted, and ask for it again.
         self.impostors.baked.insert(key.clone(), sources);
         if self.insert_material(descriptor, &params).is_err() {
             self.impostors.baked.remove(&key);
             return None;
-        }
-        // The normal atlas is the card's normals (IMPOSTOR), not a tangent
-        // space map.
-        let id = self.tables.names.id(&key);
-        if let Some(row) = self.tables.materials.get_mut(id) {
-            row.features = row.features.without(Features::NORMAL_MAP);
         }
         let readout = &mut self.impostors.readout;
         readout.impostors += 1;

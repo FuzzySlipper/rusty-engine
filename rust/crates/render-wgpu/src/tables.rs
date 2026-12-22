@@ -3,7 +3,7 @@
 //! | Table | Key | Row | Filled by |
 //! |---|---|---|---|
 //! | `textures` | texture id | GPU texture view, sampler and pixel size | `DefineTexture` / `ReleaseTexture` |
-//! | `materials` | material id | descriptor and bind group | `DefineMaterial` / `ReleaseMaterial` |
+//! | `materials` | material id | descriptor and bind group, shared with the parts drawing them; a definition waiting for what it draws with | `DefineMaterial` / `ReleaseMaterial` |
 //! | `static_meshes` | static mesh asset id | vertex/index buffers, groups, default slots, local bounds | `DefineStaticMesh` / `ReleaseStaticMesh` |
 //! | `payload_meshes` | node handle | vertex/index buffers of a primitive's replaced payload or line | `ReplaceMeshPayload`, `Create` (line) |
 //! | `nodes` | `RenderHandle` | parent, children, local and world transform, visibility, layer, kind, owned parts | `Create*`, `Update`, `Destroy`, `SetParentJoint`, `UpdateLight`, `SetMaterialInstanceParameters` |
@@ -47,6 +47,7 @@
 //! it (`users`). Nothing is re-derived for unchanged nodes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 use render_model::{
@@ -86,6 +87,9 @@ impl GpuTexture {
     }
 }
 
+/// A material as it was realized, never changed: a definition makes a new
+/// one. The parts drawing it share it with the table, so a part kept while
+/// its node's new ones wait draws the definition it drew with.
 pub(crate) struct MaterialRow {
     pub descriptor: RenderMaterialDescriptor,
     pub bind_group: wgpu::BindGroup,
@@ -417,11 +421,11 @@ pub enum Builtin {
     Point,
 }
 
-/// Which material bind group a part uses (a retained material by its
-/// `names` id).
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// Which material bind group a part uses.
+#[derive(Clone)]
 pub(crate) enum MaterialRef {
-    Retained(u32),
+    /// A retained material's `names` id and the realization the part draws.
+    Retained(u32, Arc<MaterialRow>),
     /// Primitive nodes: flat colour, no lighting (a basic material).
     Unlit,
     /// Payload groups with no `voxel-material/<slot>` descriptor: lit, untextured.
@@ -429,13 +433,34 @@ pub(crate) enum MaterialRef {
 }
 
 impl MaterialRef {
-    /// One number per material bind group, for ordering draws by material.
+    /// One number per material, for ordering draws by material.
     pub fn order(&self) -> u32 {
+        self.bound().0
+    }
+
+    /// What tells one material bind group from another: its material, then
+    /// its realization.
+    pub fn bound(&self) -> (u32, usize) {
         match self {
-            Self::Retained(id) => *id,
-            Self::Unlit => u32::MAX,
-            Self::LitFallback => u32::MAX - 1,
+            Self::Retained(id, row) => (*id, Arc::as_ptr(row) as usize),
+            Self::Unlit => (u32::MAX, 0),
+            Self::LitFallback => (u32::MAX - 1, 0),
         }
+    }
+}
+
+/// Two parts draw one material when they share its realization.
+impl PartialEq for MaterialRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.bound() == other.bound()
+    }
+}
+
+impl Eq for MaterialRef {}
+
+impl std::hash::Hash for MaterialRef {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.bound().hash(state);
     }
 }
 
@@ -514,10 +539,6 @@ impl<T> Slots<T> {
         self.rows.get(id as usize)?.as_ref()
     }
 
-    pub fn get_mut(&mut self, id: u32) -> Option<&mut T> {
-        self.rows.get_mut(id as usize)?.as_mut()
-    }
-
     /// Insert or replace the row, returning the one it replaced.
     pub fn insert(&mut self, id: u32, row: T) -> Option<T> {
         let index = id as usize;
@@ -553,13 +574,18 @@ impl<T> Slots<T> {
 /// a row for every name the renderer has ever seen.
 #[derive(Default)]
 pub(crate) struct Materials {
-    rows: Slots<MaterialRow>,
+    rows: Slots<Arc<MaterialRow>>,
     sampling: HashMap<String, BTreeSet<u32>>,
+    /// Materials whose last definition waits for a texture it samples or
+    /// its product shader's variant to be prepared, and the features that
+    /// variant compiles: what names one draws its row meanwhile, the
+    /// definition before, and waits itself without one.
+    waiting: BTreeMap<u32, (RenderMaterialDescriptor, crate::shaders::Features)>,
 }
 
 /// Reads go to the rows; writes go through `Materials`, which keeps the index.
 impl std::ops::Deref for Materials {
-    type Target = Slots<MaterialRow>;
+    type Target = Slots<Arc<MaterialRow>>;
 
     fn deref(&self) -> &Self::Target {
         &self.rows
@@ -567,41 +593,22 @@ impl std::ops::Deref for Materials {
 }
 
 impl Materials {
-    /// The row to change in place; its descriptor's textures stay as they were inserted.
-    pub fn get_mut(&mut self, id: u32) -> Option<&mut MaterialRow> {
-        self.rows.get_mut(id)
-    }
-
-    /// Insert or replace the row, returning the one it replaced.
-    pub fn insert(&mut self, id: u32, row: MaterialRow) -> Option<MaterialRow> {
-        let textures: Vec<String> = row.descriptor.textures().cloned().collect();
-        let replaced = self.rows.insert(id, row);
-        if let Some(old) = &replaced {
-            self.forget(id, &old.descriptor);
+    /// Insert or replace the row: its last definition waits no more.
+    pub fn insert(&mut self, id: u32, row: MaterialRow) {
+        self.remove(id);
+        for texture in row.descriptor.textures() {
+            self.sampling.entry(texture.clone()).or_default().insert(id);
         }
-        for texture in textures {
-            self.sampling.entry(texture).or_default().insert(id);
-        }
-        replaced
+        self.rows.insert(id, Arc::new(row));
     }
 
-    pub fn remove(&mut self, id: u32) -> Option<MaterialRow> {
-        let removed = self.rows.remove(id)?;
-        self.forget(id, &removed.descriptor);
-        Some(removed)
-    }
-
-    /// The materials sampling `texture`, in id order.
-    pub fn sampling<'a>(&'a self, texture: &str) -> impl Iterator<Item = &'a MaterialRow> + 'a {
-        self.sampling
-            .get(texture)
-            .into_iter()
-            .flatten()
-            .filter_map(|id| self.rows.get(*id))
-    }
-
-    fn forget(&mut self, id: u32, descriptor: &RenderMaterialDescriptor) {
-        for texture in descriptor.textures() {
+    /// Whether there was one, a row or a definition waiting to be one.
+    pub fn remove(&mut self, id: u32) -> bool {
+        let waited = self.waiting.remove(&id).is_some();
+        let Some(removed) = self.rows.remove(id) else {
+            return waited;
+        };
+        for texture in removed.descriptor.textures() {
             if let Some(materials) = self.sampling.get_mut(texture) {
                 materials.remove(&id);
                 if materials.is_empty() {
@@ -609,6 +616,49 @@ impl Materials {
                 }
             }
         }
+        true
+    }
+
+    /// `descriptor` waits to be material `id`'s row.
+    pub fn wait(
+        &mut self,
+        id: u32,
+        descriptor: RenderMaterialDescriptor,
+        features: crate::shaders::Features,
+    ) {
+        self.waiting.insert(id, (descriptor, features));
+    }
+
+    pub fn waiting(&self) -> &BTreeMap<u32, (RenderMaterialDescriptor, crate::shaders::Features)> {
+        &self.waiting
+    }
+
+    /// The materials drawn as last defined that `matching` accepts, for
+    /// defining them again.
+    pub fn current(
+        &self,
+        matching: impl Fn(&MaterialRow) -> bool,
+    ) -> Vec<RenderMaterialDescriptor> {
+        self.rows
+            .ids()
+            .filter(|id| !self.waiting.contains_key(id))
+            .filter_map(|id| self.rows.get(id))
+            .filter(|row| matching(row))
+            .map(|row| row.descriptor.clone())
+            .collect()
+    }
+
+    /// The materials drawn as last defined that sample `texture`, in id
+    /// order.
+    pub fn sampling(&self, texture: &str) -> Vec<RenderMaterialDescriptor> {
+        self.sampling
+            .get(texture)
+            .into_iter()
+            .flatten()
+            .filter(|id| !self.waiting.contains_key(id))
+            .filter_map(|id| self.rows.get(*id))
+            .map(|row| row.descriptor.clone())
+            .collect()
     }
 }
 
@@ -1069,7 +1119,7 @@ impl Parts {
         let (albedo, emission) = match part.material {
             MaterialRef::Unlit => (Vec3::ZERO, color),
             MaterialRef::LitFallback => (color, emission),
-            MaterialRef::Retained(_) => (color * surface.mean, emission * surface.glow),
+            MaterialRef::Retained(..) => (color * surface.mean, emission * surface.glow),
         };
         Some(Reading {
             geometry: surface.geometry.clone(),

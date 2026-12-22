@@ -1640,15 +1640,13 @@ fn a_part_kept_while_another_slots_texture_is_made_draws_with_the_definition_it_
     }
 }
 
-/// A material defined again while a box drawing it with a texture being
-/// made waits, as does a second box drawing it alone. The first box's
-/// entity given a new node in place of the material, which keeps the
-/// parts that drew while its own wait for the texture; another material of
-/// the box then moved to a texture already in. The new node draws its own
-/// parts and names the waiting material no more, and the second box draws
-/// it as defined in the next frame, the texture still being made.
+/// A material defined again draws at once, in a box drawing it alone and
+/// in one whose other material samples a texture being made again. That
+/// box's entity given a new node with another material, and the texture's
+/// material then moved to a texture already in: each draws in the next
+/// frame, the texture still being made.
 #[test]
-fn a_material_waiting_with_a_box_made_again_draws_once_the_box_names_it_no_more() {
+fn a_material_defined_again_waits_for_no_other_material_of_a_box() {
     const ENTITY: u64 = 78;
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: true,
@@ -1740,7 +1738,7 @@ fn a_material_waiting_with_a_box_made_again_draws_once_the_box_names_it_no_more(
     assert!(!red(before) && before[0] > 40, "a lit grey box: {before:?}");
 
     // The rear face's texture replaced, deferred, and the material defined
-    // again red: it waits with the right box.
+    // again red.
     harness.settle = false;
     let mut blue = harness.resources.texture(
         "texture/back",
@@ -1756,11 +1754,14 @@ fn a_material_waiting_with_a_box_made_again_draws_once_the_box_names_it_no_more(
             material: material("material/right", [0.8, 0.1, 0.1, 1.0], None),
         },
     ]);
-    let at = pixel(&harness.render(&view).1, left.0, left.1);
-    assert_eq!(at, before, "grey while it waits");
-    // The right box's entity given a node drawing green in its place,
-    // which keeps the parts that drew; then its rear face moved to a
-    // texture in, before any take-in.
+    let right = (WIDTH * 3 / 4 - 25, HEIGHT / 2);
+    let frame = harness.render(&view).1;
+    for (x, y) in [left, right] {
+        let at = pixel(&frame, x, y);
+        assert!(red(at), "red while the texture is made: {at:?}");
+    }
+    // The right box's entity given a node drawing green in its place; then
+    // its rear face moved to a texture in, before any take-in.
     harness.apply(vec![
         RenderDiff::Destroy {
             handle: RenderHandle::new(30),
@@ -1780,5 +1781,7 @@ fn a_material_waiting_with_a_box_made_again_draws_once_the_box_names_it_no_more(
     assert_eq!(stats.pipelines_created, 0);
     let at = pixel(&frame, left.0, left.1);
     assert!(red(at), "red while the old texture is made: {at:?}");
+    let [r, g, ..] = pixel(&frame, right.0, right.1);
+    assert!(u32::from(g) > 2 * u32::from(r.max(10)), "green: {r} {g}");
     assert!(harness.renderer.preparation_readout().pending > 0);
 }

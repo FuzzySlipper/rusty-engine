@@ -47,15 +47,9 @@ pub fn project_catalog_material(
         .map(project_surface)
         .transpose()?;
     let mut descriptor = RenderMaterialDescriptor {
-        texture_transform: None,
-        stochastic_tiling: None,
-        terrain_layers: None,
-        shader: None,
-        id: entry.0.id.as_str().to_string(),
         color: rgba(entry.1.style.color),
         texture,
         roughness: entry.1.style.roughness,
-        metalness: 0.0,
         texture_tint: rgba(entry.1.style.texture_tint),
         emission_color: [
             entry.1.style.emission_color.r,
@@ -69,21 +63,8 @@ pub fn project_catalog_material(
             asset_catalog::UvStrategy::Atlas => MaterialUvStrategy::Atlas,
         },
         alpha_mode: Default::default(),
-        double_sided: false,
         voxel_surface,
-        normal_map: None,
-        triplanar: None,
-        emission_map: None,
-        occlusion_map: None,
-        unlit: false,
-        flat_shading: false,
-        keep_dry: false,
-        sinks_under_snow: false,
-        billboard: Default::default(),
-        wind: None,
-        water: None,
-        translucent_shadow: false,
-        screen_reflection: 0.0,
+        ..RenderMaterialDescriptor::plain(entry.0.id.as_str())
     };
     // Keep the resolved texture identity as the only renderer dependency even
     // when a legacy texture field differs in an invalid candidate.

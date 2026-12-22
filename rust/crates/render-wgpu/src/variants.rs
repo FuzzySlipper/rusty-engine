@@ -527,37 +527,11 @@ mod tests {
     fn material(
         alpha_mode: render_model::MaterialAlphaModeDescriptor,
     ) -> render_model::RenderMaterialDescriptor {
-        use render_model::{MaterialUvStrategy, RenderMaterialDescriptor};
+        use render_model::RenderMaterialDescriptor;
         RenderMaterialDescriptor {
-            texture_transform: None,
-            stochastic_tiling: None,
-            terrain_layers: None,
-            shader: None,
-            id: "material".to_owned(),
-            color: [1.0; 4],
-            texture: None,
             roughness: 0.5,
-            metalness: 0.0,
-            texture_tint: [1.0; 4],
-            emission_color: [0.0; 3],
-            emission_intensity: 0.0,
-            uv_strategy: MaterialUvStrategy::Flat,
             alpha_mode,
-            double_sided: false,
-            voxel_surface: None,
-            normal_map: None,
-            triplanar: None,
-            emission_map: Default::default(),
-            occlusion_map: Default::default(),
-            unlit: false,
-            flat_shading: false,
-            keep_dry: false,
-            sinks_under_snow: false,
-            billboard: Default::default(),
-            wind: None,
-            water: None,
-            translucent_shadow: false,
-            screen_reflection: 0.0,
+            ..RenderMaterialDescriptor::plain("material")
         }
     }
 

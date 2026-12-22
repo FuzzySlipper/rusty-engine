@@ -1056,12 +1056,7 @@ impl Renderer {
             return 0.0;
         }
         match material {
-            MaterialRef::Retained(id) => self
-                .tables
-                .materials
-                .get(*id)
-                .and_then(|row| row.descriptor.wind)
-                .map_or(0.0, |wind| wind.bend),
+            MaterialRef::Retained(_, row) => row.descriptor.wind.map_or(0.0, |wind| wind.bend),
             _ => 0.0,
         }
     }

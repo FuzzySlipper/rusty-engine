@@ -602,24 +602,6 @@ pub struct Renderer {
     /// Nodes drawing nothing until a product shader variant one of their
     /// parts draws with is taken in (`variants.rs`).
     waiting_for_variants: std::collections::BTreeSet<render_model::RenderHandle>,
-    /// Materials defined again while a texture they sample or their
-    /// variant is being prepared: each draws as it was defined until then
-    /// (`Renderer::insert_material`).
-    redefining: std::collections::BTreeMap<u32, render_model::RenderMaterialDescriptor>,
-    /// What a material defined again waits for: its own textures and
-    /// variant being prepared, and what its users' new parts wait for (a
-    /// part variant of their own, a texture another of their materials
-    /// samples) while they keep the parts that drew, which would draw the
-    /// new definition with their old shader (`Renderer::place_material`).
-    /// A take-in defines it again once none of these is still prepared
-    /// (`Renderer::redefine_ready_materials`). A user's other material
-    /// placed meanwhile (not one put back to wait) drops the entry, so
-    /// the call's end, or the pass placing it, looks again at what its
-    /// users wait for now.
-    redefining_waits: std::collections::BTreeMap<u32, Vec<String>>,
-    /// What the parts of users kept as they were wait for, while a
-    /// material's users are rebuilt with it (`Renderer::rebuild_node`).
-    kept_waits: Option<Vec<String>>,
     /// How many material bind groups were made (`material_bind_group`).
     #[cfg(test)]
     materials_realized: std::cell::Cell<u32>,
@@ -631,7 +613,7 @@ pub struct Renderer {
     /// Nodes drawing the parts they kept while their own wait
     /// (`Renderer::rebuild_node`).
     holding: std::collections::BTreeSet<render_model::RenderHandle>,
-    /// Releases of meshes and materials those parts draw with, put off
+    /// Releases of meshes those parts draw with, put off
     /// until none does (`Renderer::put_off_release`).
     releasing: Vec<apply::Release>,
     /// Material features whose product shader did not compose, and why:
@@ -897,9 +879,6 @@ impl Renderer {
             ray_sun_toward: None,
             preparation: prepare::Preparation::default(),
             waiting_for_variants: std::collections::BTreeSet::new(),
-            redefining: std::collections::BTreeMap::new(),
-            redefining_waits: std::collections::BTreeMap::new(),
-            kept_waits: None,
             #[cfg(test)]
             materials_realized: Default::default(),
             replaced: HashMap::new(),

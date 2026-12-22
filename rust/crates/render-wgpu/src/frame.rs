@@ -2372,8 +2372,8 @@ impl Renderer {
     }
 
     /// A listed part, its mesh, its material's bind group and the features
-    /// it draws with. A listed part is live, and its mesh and material are
-    /// defined: their release re-derives the part (`Tables::users`).
+    /// it draws with. A listed part is live, and its mesh is defined: its
+    /// release re-derives the part (`Tables::users`).
     fn drawn_part(&self, part: PartId) -> (&Part, &GpuMesh, &wgpu::BindGroup, Features) {
         let meta = self.tables.parts.meta[part as usize]
             .as_ref()
@@ -2382,14 +2382,7 @@ impl Renderer {
             .mesh(&meta.mesh)
             .expect("a part's mesh is defined while it draws");
         let material = match &meta.material {
-            MaterialRef::Retained(id) => {
-                &self
-                    .tables
-                    .materials
-                    .get(*id)
-                    .expect("a part's material is defined while it draws")
-                    .bind_group
-            }
+            MaterialRef::Retained(_, row) => &row.bind_group,
             MaterialRef::Unlit => &self.unlit_material,
             MaterialRef::LitFallback => &self.lit_fallback_material,
         };

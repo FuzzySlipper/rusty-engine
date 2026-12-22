@@ -718,39 +718,13 @@ mod tests {
         MaterialVoxel, SurfaceMeshOptions, SurfaceMode, VoxelEdit, VoxelEditService, WorldOrigin,
         WorldOriginRebaseRequest, WorldOriginRebaseService, WorldOriginState,
     };
-    use render_model::{MaterialUvStrategy, RenderFrameDiff, RenderMaterialDescriptor, Transform};
+    use render_model::{RenderFrameDiff, RenderMaterialDescriptor, Transform};
 
     fn material(slot: u16) -> RenderMaterialDescriptor {
         RenderMaterialDescriptor {
-            texture_transform: None,
-            stochastic_tiling: None,
-            terrain_layers: None,
-            shader: None,
-            id: voxel_material_id(slot),
             color: [0.4, 0.5, 0.6, 1.0],
-            texture: None,
-            roughness: 1.0,
-            metalness: 0.0,
-            texture_tint: [1.0; 4],
-            emission_color: [0.0; 3],
-            emission_intensity: 0.0,
-            uv_strategy: MaterialUvStrategy::Flat,
             alpha_mode: Default::default(),
-            double_sided: false,
-            voxel_surface: None,
-            normal_map: None,
-            triplanar: None,
-            emission_map: Default::default(),
-            occlusion_map: Default::default(),
-            unlit: false,
-            flat_shading: false,
-            keep_dry: false,
-            sinks_under_snow: false,
-            billboard: Default::default(),
-            wind: None,
-            water: None,
-            translucent_shadow: false,
-            screen_reflection: 0.0,
+            ..RenderMaterialDescriptor::plain(voxel_material_id(slot))
         }
     }
 

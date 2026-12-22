@@ -665,10 +665,7 @@ impl Renderer {
             let colour = &parts.gpu[at + 28..at + 32];
             let emission = &parts.gpu[at + 32..at + 35];
             let (mut row, mean) = match &part.material {
-                MaterialRef::Retained(material) => {
-                    let Some(row) = self.tables.materials.get(*material) else {
-                        continue;
-                    };
+                MaterialRef::Retained(_, row) => {
                     let size = row
                         .descriptor
                         .texture

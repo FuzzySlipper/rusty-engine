@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use glam::{Mat4, Vec3};
 use render_model::{
     AnimatedMeshAsset, AnimatedMeshInspection, AnimatedMeshInstanceDescriptor, EvaluatedPose,
-    MaterialAlphaModeDescriptor, MaterialInstanceParameters, MaterialUvStrategy, RenderHandle,
+    MaterialAlphaModeDescriptor, MaterialInstanceParameters, RenderHandle,
     RenderMaterialDescriptor,
 };
 
@@ -36,7 +36,7 @@ use crate::apply::{MapSlot, MaterialMaps, MaterialParams};
 use crate::glb::{self, GlbAlpha, GlbClip, GlbModel, Trs};
 use crate::pipelines::{EXTRA_VERTEX_FLOATS, VERTEX_FLOATS};
 use crate::resources::ResourceSource;
-use crate::tables::{Aabb, GpuMesh, MaterialRef, NodeKind, SkinnedHistory, Topology};
+use crate::tables::{Aabb, GpuMesh, NodeKind, SkinnedHistory, Topology};
 use crate::Renderer;
 
 /// What the runtime reads back from animated meshes (animation feedback
@@ -537,39 +537,19 @@ impl Renderer {
                 occlusion_roughness_metalness: false,
             };
             let descriptor = RenderMaterialDescriptor {
-                texture_transform: None,
-                stochastic_tiling: None,
-                terrain_layers: None,
-                id: id.clone(),
                 color: material.base_color,
                 texture,
                 roughness: material.roughness,
                 metalness: material.metallic,
-                texture_tint: [1.0; 4],
                 emission_color: material.emissive,
                 emission_intensity: 1.0,
-                uv_strategy: MaterialUvStrategy::Flat,
                 alpha_mode: match material.alpha {
                     GlbAlpha::Opaque => MaterialAlphaModeDescriptor::Opaque,
                     GlbAlpha::Mask(cutoff) => MaterialAlphaModeDescriptor::Mask { cutoff },
                     GlbAlpha::Blend => MaterialAlphaModeDescriptor::Blend,
                 },
                 double_sided: material.double_sided,
-                voxel_surface: None,
-                normal_map: None,
-                triplanar: None,
-                shader: None,
-                emission_map: Default::default(),
-                occlusion_map: Default::default(),
-                unlit: false,
-                flat_shading: false,
-                keep_dry: false,
-                sinks_under_snow: false,
-                billboard: Default::default(),
-                wind: None,
-                water: None,
-                translucent_shadow: false,
-                screen_reflection: 0.0,
+                ..RenderMaterialDescriptor::plain(id.clone())
             };
             self.define_material_with(descriptor, material.unlit, maps);
         }
@@ -842,7 +822,7 @@ impl Renderer {
                 .materials
                 .iter()
                 .filter_map(|id| self.tables.names.get(id))
-                .filter(|id| self.tables.materials.remove(*id).is_some())
+                .filter(|id| self.tables.materials.remove(*id))
                 .collect();
             for id in row.textures.into_iter().chain(row.linear_textures) {
                 self.tables.textures.remove(&id);
@@ -2425,22 +2405,24 @@ impl Renderer {
                 ) {
                     // Lit, the core takes the world's light, roughness 1 and
                     // no metal; unlit, its colour as it is.
-                    (Some(true), _) => MaterialRef::LitFallback,
-                    (Some(false), _) => MaterialRef::Unlit,
+                    (Some(true), _) => AnimatedMaterial::LitFallback,
+                    (Some(false), _) => AnimatedMaterial::Unlit,
                     (None, material) => match material {
                         Some(glb_material) => {
                             let id = material_of(asset, &overrides, glb_material);
-                            used.push(self.tables.names.id(&id));
-                            if matte {
+                            let name = self.tables.names.id(&id);
+                            used.push(name);
+                            // Made below of the material's row, once it has one.
+                            if matte && self.tables.materials.get(name).is_some() {
                                 let matte_id = self.tables.names.id(&format!("{id}#matte"));
                                 used.push(matte_id);
                                 mattes.push(id);
-                                MaterialRef::Retained(matte_id)
+                                AnimatedMaterial::Named(matte_id)
                             } else {
-                                MaterialRef::Retained(self.tables.names.id(&id))
+                                AnimatedMaterial::Named(name)
                             }
                         }
-                        None => MaterialRef::LitFallback,
+                        None => AnimatedMaterial::LitFallback,
                     },
                 };
                 let index_count = match &mesh_ref {
@@ -3020,14 +3002,19 @@ fn extra_stream(
     Some(extra)
 }
 
-/// Interleave a primitive's streams into the renderer's vertex layout; each
-/// output vertex takes the other streams of its `source` vertex, its
-/// colour from `colors`.
+/// What an animated instance's part draws with: the material of a `names`
+/// id, or one of the renderer's own.
+pub(crate) enum AnimatedMaterial {
+    Named(u32),
+    Unlit,
+    LitFallback,
+}
+
 /// An animated instance's part (`animated_parts`).
 pub(crate) type AnimatedPart = (
     crate::tables::MeshRef,
     u32,
-    MaterialRef,
+    AnimatedMaterial,
     Option<u16>,
     Option<([f32; 3], bool)>,
     Option<[f32; 3]>,
@@ -3134,8 +3121,8 @@ fn material_of(
 /// each skinned in its instance, with its
 /// material's colour, texture tint, colour texture, roughness, metalness
 /// and occlusion map, the figure's colour multiplier on its colour. A base
-/// mesh not yet skinned draws nothing; one whose material is not defined
-/// draws white, rough and dull, as a part does.
+/// mesh not yet skinned, or whose material waits for what it draws with,
+/// draws nothing; one whose material is not defined draws white, rough and dull, as a part does.
 pub(crate) fn base_draws<'a>(
     tables: &'a crate::tables::Tables,
     handle: RenderHandle,
@@ -3162,11 +3149,14 @@ pub(crate) fn base_draws<'a>(
                     .rigid
                     .get(&base.key)?
             };
-            let row = base
-                .material
-                .as_deref()
-                .and_then(|id| crate::tables::named(&tables.names, &tables.materials, id))
-                .map(|(_, row)| &row.descriptor);
+            let material = (base.material.as_deref()).and_then(|id| tables.names.get(id));
+            let row = material.and_then(|id| tables.materials.get(id));
+            if row.is_none()
+                && material.is_some_and(|id| tables.materials.waiting().contains_key(&id))
+            {
+                return None;
+            }
+            let row = row.map(|row| &row.descriptor);
             let colour = row.map_or([1.0; 4], |material| {
                 std::array::from_fn(|i| material.color[i] * material.texture_tint[i])
             });
