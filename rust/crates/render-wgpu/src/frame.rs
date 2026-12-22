@@ -937,10 +937,17 @@ impl Renderer {
         let left = budget.saturating_sub(u64::from(self.scatter_select.entries));
         self.backdrop_select.build(&self.gpu, &self.tables, left);
         let (tables, builtins) = (&self.tables, &self.builtins);
-        let mesh_of = |mesh: &MeshRef| match mesh {
-            MeshRef::Static(asset) => (tables.static_meshes.get(*asset)).map(|row| &*row.mesh),
-            MeshRef::Builtin(kind) => builtins.get(kind),
-            _ => None,
+        // The pool holds each name's present mesh (as `pooled`): a patch still
+        // drawing one since defined again draws from that mesh's own buffers.
+        let mesh_of = |part: PartId| {
+            let part = tables.parts.meta[part as usize].as_ref()?;
+            match (&part.mesh, &part.held) {
+                (MeshRef::Static(asset), Some(held)) => (tables.static_meshes.get(*asset))
+                    .filter(|row| Arc::ptr_eq(&row.mesh, held))
+                    .map(|row| &*row.mesh),
+                (MeshRef::Builtin(kind), _) => builtins.get(kind),
+                _ => None,
+            }
         };
         self.mesh_pool.begin();
         self.scatter_select

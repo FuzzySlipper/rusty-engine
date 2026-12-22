@@ -377,7 +377,7 @@ impl ScatterSelect {
         self.pipelines.is_some()
     }
 
-    /// Place the draws' meshes in `pool` (each found by `mesh_of`) and
+    /// Place the draws' meshes in `pool` (each its part's, by `mesh_of`) and
     /// number their runs: a run of draws sharing pass, features and
     /// material, all pooled, is one command. After [`Self::build`], between
     /// the pool's `begin` and `finish`, which every selection shares.
@@ -385,7 +385,7 @@ impl ScatterSelect {
         &mut self,
         gpu: &Gpu,
         pool: &mut MeshPool,
-        mesh_of: impl Fn(&MeshRef) -> Option<&'a GpuMesh>,
+        mesh_of: impl Fn(PartId) -> Option<&'a GpuMesh>,
     ) {
         let mut encoder = gpu
             .device
@@ -393,8 +393,8 @@ impl ScatterSelect {
                 label: Some("render-wgpu scatter mesh pool"),
             });
         for draw in &mut self.draws {
-            let placed = mesh_of(&draw.mesh)
-                .and_then(|mesh| pool.place(gpu, &mut encoder, &draw.mesh, mesh));
+            let placed =
+                mesh_of(draw.part).and_then(|mesh| pool.place(gpu, &mut encoder, &draw.mesh, mesh));
             draw.pooled = placed.is_some();
             if let Some((base_vertex, first_index)) = placed {
                 draw.base_vertex = base_vertex;

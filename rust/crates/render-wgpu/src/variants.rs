@@ -1803,4 +1803,205 @@ mod tests {
         assert_eq!(first.instances, whole, "nothing is missing");
         assert_eq!(driver.preparation_readout().pending, 0);
     }
+
+    /// A scatter patch that draws goes on drawing, with its copies and
+    /// levels, while what it draws with after a change is made: a material
+    /// given a product shader waits for its own variant, then the patch for
+    /// its copies', whose mesh defined again meanwhile leaves it the one it
+    /// drew; a mesh given product data waits for the copies' alone. On the
+    /// selection's path and on the CPU lists'.
+    #[test]
+    fn a_patch_that_draws_goes_on_drawing_while_what_it_changes_to_is_made() {
+        use render_model::{
+            MaterialAlphaModeDescriptor, MaterialShaderDescriptor, MeshCollisionPolicy,
+            MeshMaterialSlot, MeshPayloadDescriptor, MeshPayloadSource, RenderMaterialDescriptor,
+            ScatterFade, ScatterInstance, ScatterLod, ScatterPatchDescriptor, ShaderDescriptor,
+            ShadowCasting, StaticMeshAsset,
+        };
+        // Bars side by side, `half` a bar's half height; with product data
+        // they draw a product shader's variant of its own.
+        fn bars(count: usize, half: f32, product_data: bool) -> MeshPayloadDescriptor {
+            let mut mesh = card(false);
+            let mut points = Vec::new();
+            let mut corners = Vec::new();
+            for bar in 0..count {
+                let left = bar as f32 / count as f32 - 0.5;
+                let right = left + 0.5 / count as f32;
+                points.extend([
+                    [left, -half, 0.0],
+                    [right, -half, 0.0],
+                    [right, half, 0.0],
+                    [left, half, 0.0],
+                ]);
+                corners.extend([0, 1, 2, 0, 2, 3].map(|corner| bar as u32 * 4 + corner));
+            }
+            mesh.layout.vertex_count = points.len() as u32;
+            mesh.layout.index_count = corners.len() as u32;
+            mesh.groups[0].count = corners.len() as u32;
+            mesh.bounds.min = [-0.5, -half, 0.0];
+            mesh.bounds.max = [0.5, half, 0.0];
+            mesh.source = MeshPayloadSource::Inline {
+                positions: points.concat().into(),
+                normals: [0.0, 0.0, 1.0].repeat(points.len()).into(),
+                uvs: None,
+                colors: None,
+                indices: corners.into(),
+            };
+            mesh.product_data = product_data.then(|| vec![0.0; points.len() * 4].into());
+            mesh
+        }
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let shaded = |shader: Option<&str>| RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                shader: shader.map(|shader| MaterialShaderDescriptor {
+                    shader: shader.to_owned(),
+                    parameters: Default::default(),
+                    textures: [None, None],
+                    displacement_bound: 0.0,
+                    skinned: false,
+                }),
+                ..material(MaterialAlphaModeDescriptor::Opaque)
+            },
+        };
+        let mesh = |payload| RenderDiff::DefineStaticMesh {
+            asset: StaticMeshAsset {
+                asset: "mesh/bars".to_owned(),
+                payload,
+                material_slots: vec![MeshMaterialSlot {
+                    slot: 0,
+                    material: "material".to_owned(),
+                }],
+                collision: MeshCollisionPolicy::VisualOnly,
+                deferred: false,
+            },
+        };
+        for (selecting, change) in [
+            (true, "material"),
+            (true, "mesh"),
+            (false, "material"),
+            (false, "mesh"),
+        ] {
+            let case = format!("{change}, selecting {selecting}");
+            let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+            if selecting && !renderer.tables.parts.selecting {
+                continue;
+            }
+            renderer.tables.parts.selecting = selecting;
+            renderer.name_world_targets();
+            let apply = |renderer: &mut Renderer, ops| {
+                let issues = renderer.apply(&RenderFrameDiff { ops }, &NoResources);
+                assert!(issues.is_empty(), "{case}: {issues:?}");
+            };
+            let first = (change == "mesh").then_some("shader/green");
+            let mut behind = RenderNode::new(Geometry::Cube);
+            behind.transform.translation = [0.0, 0.0, 50.0];
+            apply(
+                &mut renderer,
+                vec![
+                    RenderDiff::DefineShader {
+                        shader: ShaderDescriptor {
+                            id: "shader/green".to_owned(),
+                            path: "shaders/green.wgsl".to_owned(),
+                            source: "#import rusty::types::Surface
+#import rusty::finish::finish
+
+fn shade(surface: Surface) -> vec4<f32> {
+    return finish(vec4<f32>(0.0, 1.0, 0.0, 1.0), surface.world_position);
+}
+"
+                            .to_owned(),
+                            keywords: Vec::new(),
+                        },
+                    },
+                    RenderDiff::Create {
+                        handle: RenderHandle::new(2),
+                        parent: None,
+                        node: behind,
+                    },
+                    shaded(first),
+                    mesh(bars(5, 0.4, false)),
+                    RenderDiff::CreateScatterPatch {
+                        handle: RenderHandle::new(1),
+                        parent: None,
+                        patch: ScatterPatchDescriptor {
+                            asset: "mesh/bars".to_owned(),
+                            material_overrides: Vec::new(),
+                            instances: [-1.2, 0.0, 1.2]
+                                .map(|x| ScatterInstance {
+                                    translation: [x, 0.0, 0.0],
+                                    rotation: [0.0, 0.0, 0.0, 1.0],
+                                    scale: 1.0,
+                                    tint: [1.0; 3],
+                                    rank: 0.5,
+                                })
+                                .to_vec(),
+                            fade: ScatterFade::default(),
+                            shadow_casting: ShadowCasting::Cast,
+                            lods: vec![ScatterLod {
+                                asset: "mesh/bars".to_owned(),
+                                material_overrides: Vec::new(),
+                                start: 20.0,
+                                impostor: false,
+                            }],
+                            lod_band: 0.0,
+                            thinning: Default::default(),
+                        },
+                    },
+                ],
+            );
+            assert!(renderer.settle_prepared().is_empty());
+            let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+            let draw = |renderer: &mut Renderer| {
+                renderer.render_offscreen(&camera(), &target);
+                target.read_rgba(&gpu)
+            };
+            let before = draw(&mut renderer);
+            let drawn = |frame: &[u8]| {
+                let background = &frame[..4];
+                (frame.as_chunks::<4>().0.iter())
+                    .filter(|pixel| pixel[..] != *background)
+                    .count()
+            };
+            assert!(drawn(&before) > 100, "{case}: the patch draws");
+
+            apply(
+                &mut renderer,
+                vec![match change {
+                    "material" => shaded(Some("shader/green")),
+                    _ => mesh(bars(1, 0.2, true)),
+                }],
+            );
+            // Its own variants are asked for once the material's is in.
+            let mut waited = false;
+            while renderer.preparation_readout().pending > 0 {
+                if !waited && !renderer.waiting_for_variants.is_empty() {
+                    waited = true;
+                    // Something else goes, out of view, so the selection is
+                    // gathered again, and the mesh is defined again under
+                    // the patch waiting for its material.
+                    let mut ops = vec![RenderDiff::Destroy {
+                        handle: RenderHandle::new(2),
+                    }];
+                    if change == "material" {
+                        ops.push(mesh(bars(1, 0.2, false)));
+                    }
+                    apply(&mut renderer, ops);
+                }
+                let frame = draw(&mut renderer);
+                assert_eq!(
+                    drawn(&frame),
+                    drawn(&before),
+                    "{case}: the patch as it drew (its variants wait: {waited})"
+                );
+                assert!(frame == before, "{case}: the patch as it drew");
+                std::thread::yield_now();
+                assert!(renderer.take_prepared().is_empty());
+            }
+            assert!(waited, "{case}: a frame between was drawn");
+            let after = draw(&mut renderer);
+            assert!(drawn(&after) > 100 && after != before, "{case}: it changed");
+            assert_eq!(renderer.tables.scatter_runs.len(), 1, "{case}");
+            assert_eq!(renderer.scatter_copies.held, 3, "{case}: old rows go");
+        }
+    }
 }

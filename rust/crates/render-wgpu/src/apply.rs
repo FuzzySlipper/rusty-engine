@@ -1009,9 +1009,6 @@ impl Renderer {
         } else {
             Vec::new()
         };
-        if self.tables.scatter_runs.remove(&handle).is_some() {
-            self.tables.scatter_runs_changed = true;
-        }
         // A scatter patch's impostor levels, baked before its parts are
         // made (a level whose mesh or materials are not defined waits).
         let impostor_levels: Vec<Option<String>> =
@@ -1044,16 +1041,12 @@ impl Renderer {
         // draws with (below), and so does one made in place of one that
         // drew.
         let drew = !node.parts.is_empty() || node.succeeds_drawn;
-        // A primitive or a mesh instance whose new parts wait (below) goes
-        // on drawing with the parts it had, then swaps: they hold the mesh
-        // and material they drew. A scatter patch gives its copies' rows
-        // back first, for its new parts.
-        let keeping = matches!(
-            node.kind,
-            NodeKind::Primitive { .. } | NodeKind::StaticMesh { .. }
-        );
+        // One whose new parts wait (below) goes on drawing with the parts it
+        // had, then swaps: they hold the mesh and material they drew, and a
+        // scatter patch's its copies' rows. An animated instance's hold no
+        // mesh.
         let mut kept = std::mem::take(&mut node.parts);
-        if !keeping {
+        if animated {
             for part in kept.drain(..) {
                 self.tables.parts.remove(part);
             }
@@ -1410,7 +1403,7 @@ impl Renderer {
         }
         let (world, shown, layer) = (node.world, node.world_visible, node.world_layer);
         let casts = node.shadow_casting.is_cast();
-        let mut ids = Vec::with_capacity(parts.len());
+        let mut made = Vec::with_capacity(parts.len());
         // A scattered node's copies' bounds under it, by mesh, and how far a
         // copy reaches from its origin.
         let mut scattered_bounds: Vec<(MeshRef, Aabb)> = Vec::new();
@@ -1563,6 +1556,29 @@ impl Renderer {
                 // Its selected copies draw with their own pipelines.
                 self.prepare_part(selected_class, view_layer, selected_may_cast);
             }
+            made.push((part, row, bounds, displacement, class, surface));
+        }
+        // Rebuilt when a variant is taken in (`install_prepared`).
+        if waiting {
+            made.clear();
+            scattered = None;
+            self.waiting_for_variants.insert(handle);
+        }
+        // What drew goes on drawing while the new parts wait; otherwise it
+        // goes first, so a patch's rows are free for its new parts.
+        let held = (waits || waiting) && !kept.is_empty();
+        if !held {
+            for part in kept.drain(..) {
+                self.tables.parts.remove(part);
+            }
+            if self.tables.scatter_runs.remove(&handle).is_some() {
+                self.tables.scatter_runs_changed = true;
+            }
+        }
+        let mut ids = Vec::with_capacity(made.len());
+        for (index, (part, row, bounds, displacement, class, surface)) in
+            made.into_iter().enumerate()
+        {
             let id = self
                 .tables
                 .parts
@@ -1589,14 +1605,6 @@ impl Renderer {
             }
             self.tables.parts.write(id, &world, shown, layer, casts);
             ids.push(id);
-        }
-        // Rebuilt when a variant is taken in (`install_prepared`).
-        if waiting {
-            for id in ids.drain(..) {
-                self.tables.parts.remove(id);
-            }
-            scattered = None;
-            self.waiting_for_variants.insert(handle);
         }
         if scattered.is_some() {
             // A patch is refused whole: when one part's rows did not fit,
@@ -1657,13 +1665,6 @@ impl Renderer {
                 for id in ids.drain(..) {
                     self.tables.parts.remove(id);
                 }
-            }
-        }
-        // What drew goes on drawing while the new parts wait.
-        let held = (waits || waiting) && !kept.is_empty();
-        if !held {
-            for part in kept.drain(..) {
-                self.tables.parts.remove(part);
             }
         }
         used.sort_unstable();
