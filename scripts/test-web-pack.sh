@@ -26,6 +26,8 @@ trap 'rm -rf -- "$work"' EXIT
 release="$work/releases/download/csharp-sdk-v$version"
 mkdir -p "$release" "$work/cache/rusty-engine" "$work/dotnet-home"
 cp "$web" "$web.sha256" "$release/"
+# Playwright's browsers stay where they were installed.
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright}"
 export XDG_CACHE_HOME="$work/cache" DOTNET_CLI_HOME="$work/dotnet-home" NUGET_PACKAGES="$work/nuget"
 printf '{"releases": "file://%s/releases"}\n' "$work" > "$XDG_CACHE_HOME/rusty-engine/config.json"
 tar -xzf "$pair" -C "$work" --strip-components=3 "rusty-engine-csharp-pair-$version-linux-x64/runtime-pack/bin/rusty"
