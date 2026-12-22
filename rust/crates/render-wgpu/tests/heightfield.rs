@@ -29,7 +29,7 @@ fn scene() -> Harness {
         ..RendererOptions::default()
     });
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor { color: BACKGROUND },
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor { color: BACKGROUND }),
         RenderDiff::DefineMaterial {
             material: material("material/ground", [0.8, 0.8, 0.8, 1.0], None),
         },
@@ -153,7 +153,7 @@ fn layered_scene() -> Harness {
         ..RendererOptions::default()
     });
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor { color: BACKGROUND },
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor { color: BACKGROUND }),
         RenderDiff::CreateLight {
             handle: RenderHandle::new(901),
             parent: None,

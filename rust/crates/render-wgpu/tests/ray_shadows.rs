@@ -391,20 +391,20 @@ fn a_temporal_stage_gathers_a_penumbra(gpu: &Gpu) {
         let mut harness = Harness::on(gpu.clone(), options(true));
         scene(&mut harness, None);
         harness.apply(vec![
-            RenderDiff::SetAtmosphere {
+            RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
                 atmosphere: Some(AtmosphereDescriptor {
                     sun_radius_degrees: WIDE_SUN_DEGREES,
                     ..AtmosphereDescriptor::default()
                 }),
-            },
-            RenderDiff::SetRendererSettings {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
                 settings: RendererSettingsDescriptor {
                     antialiasing,
                     shadows: true,
                     ray_traced_shadows: true,
                     ..RendererSettingsDescriptor::DEFAULT
                 },
-            },
+            }),
         ]);
         let samples = harness.renderer.samples();
         harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);

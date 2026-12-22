@@ -1097,13 +1097,15 @@ fn a_lit_splat_takes_the_suns_light_at_its_normal_down_to_its_floor() {
     let temporal = |sun| {
         let mut harness = Harness::new(options);
         lit_disc(&mut harness, true, 0.25, sun, None);
-        harness.apply(vec![RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor {
-                antialiasing: Antialiasing::Temporal,
-                render_scale: 1.0,
-                ..RendererSettingsDescriptor::DEFAULT
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Temporal,
+                    render_scale: 1.0,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
             },
-        }]);
+        )]);
         let samples = harness.renderer.samples();
         harness.target = render_wgpu::OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
         let mut rgba = Vec::new();
@@ -1324,13 +1326,15 @@ fn overlapping_lit_gaussians_light_alike_with_and_without_motion() {
             },
         });
         if temporal {
-            ops.push(RenderDiff::SetRendererSettings {
-                settings: RendererSettingsDescriptor {
-                    antialiasing: Antialiasing::Temporal,
-                    render_scale: 1.0,
-                    ..RendererSettingsDescriptor::DEFAULT
+            ops.push(RenderDiff::Environment(
+                EnvironmentOp::SetRendererSettings {
+                    settings: RendererSettingsDescriptor {
+                        antialiasing: Antialiasing::Temporal,
+                        render_scale: 1.0,
+                        ..RendererSettingsDescriptor::DEFAULT
+                    },
                 },
-            });
+            ));
         }
         harness.apply(ops);
         let samples = harness.renderer.samples();
@@ -1811,13 +1815,13 @@ fn splats_are_fogged_at_their_own_distance() {
         &[Gaussian::round([0.0; 3], 0.4, color)],
         [1.5, 0.0, -8.0],
     ));
-    ops.push(RenderDiff::SetFog {
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetFog {
         fog: Some(FogDescriptor::Linear {
             color: fog,
             start: 0.0,
             end: 10.0,
         }),
-    });
+    }));
     harness.apply(ops);
     let (_, rgba) = harness.render(&front());
     let fogged = |visibility: f32| -> [i32; 3] {
@@ -1846,9 +1850,9 @@ fn splat_instances_and_a_blended_sprite_turn_their_order_with_the_camera() {
         .resources
         .texture("texture/white", 1, 1, &[255; 4], TextureWrap::Clamp);
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         RenderDiff::DefineTexture { texture },
         RenderDiff::DefineSpriteAtlas {
             atlas: SpriteAtlasDescriptor {
@@ -2481,13 +2485,13 @@ fn cards_and_gaussians_draw_in_runs_of_their_own_fogged_at_their_distance() {
         &[Gaussian::round([0.0; 3], 0.4, color)],
         [1.5, 0.0, -8.0],
     ));
-    ops.push(RenderDiff::SetFog {
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetFog {
         fog: Some(FogDescriptor::Linear {
             color: fog,
             start: 0.0,
             end: 10.0,
         }),
-    });
+    }));
     harness.apply(ops);
     let (_, rgba) = harness.render(&front());
     let fogged = |color: [u8; 4], distance: f32| -> [i32; 3] {
@@ -3278,13 +3282,15 @@ fn culled_and_not(
     let frame = |occlusion_culling: bool| {
         let mut harness = Harness::new(RendererOptions::default());
         let mut diffs = ops(&mut harness);
-        diffs.push(RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor {
-                antialiasing,
-                occlusion_culling,
-                ..RendererSettingsDescriptor::DEFAULT
+        diffs.push(RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing,
+                    occlusion_culling,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
             },
-        });
+        ));
         harness.apply(diffs);
         let mut rgba = Vec::new();
         for _ in 0..4 {
@@ -3518,13 +3524,15 @@ fn a_lit_card_takes_the_suns_light_at_its_normal_down_to_its_floor() {
     let temporal = |sun| {
         let mut harness = Harness::new(options);
         lit_card(&mut harness, true, 0.25, sun, Some([0.0, 0.0, 1.0]), None);
-        harness.apply(vec![RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor {
-                antialiasing: Antialiasing::Temporal,
-                render_scale: 1.0,
-                ..RendererSettingsDescriptor::DEFAULT
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Temporal,
+                    render_scale: 1.0,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
             },
-        }]);
+        )]);
         let samples = harness.renderer.samples();
         harness.target = render_wgpu::OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
         let mut rgba = Vec::new();
@@ -3630,12 +3638,14 @@ fn card_frame_at(
     bias: f32,
 ) -> Vec<u8> {
     let mut harness = Harness::new(RendererOptions::default());
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            splat_card_level_bias: bias,
-            ..harness.renderer.options().settings()
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                splat_card_level_bias: bias,
+                ..harness.renderer.options().settings()
+            },
         },
-    }]);
+    )]);
     let mut cards = vec![Card {
         rotation,
         ..Card::facing([0.0; 3], half, tile)
@@ -3955,12 +3965,14 @@ fn the_card_level_bias_setting_moves_the_level_a_card_reads() {
         "a bias of 3 draws as 1: {past:.1} against {soft:.1}"
     );
     let mut harness = Harness::new(RendererOptions::default());
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            splat_card_level_bias: 3.0,
-            ..RendererSettingsDescriptor::DEFAULT
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                splat_card_level_bias: 3.0,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
         },
-    }]);
+    )]);
     assert_eq!(harness.renderer.options().splat_card_level_bias, 1.0);
     // And as a renderer is made with it (`splat_capture --card-level-bias`).
     let made = Harness::new(RendererOptions {

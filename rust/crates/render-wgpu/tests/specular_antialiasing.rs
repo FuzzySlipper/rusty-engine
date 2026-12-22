@@ -85,12 +85,14 @@ fn on_and_off(rippled: bool) -> (Vec<u8>, Vec<u8>) {
         "on by default"
     );
     let on = harness.single(&eye);
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            specular_antialiasing: false,
-            ..RendererSettingsDescriptor::DEFAULT
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                specular_antialiasing: false,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
         },
-    }]);
+    )]);
     assert!(
         !harness
             .renderer

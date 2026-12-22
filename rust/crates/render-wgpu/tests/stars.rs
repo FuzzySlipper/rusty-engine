@@ -89,18 +89,18 @@ fn scene(stars: &[Star]) -> Harness {
     harness.apply(vec![
         RenderDiff::DefineTexture { texture: panorama },
         RenderDiff::DefineTexture { texture: band },
-        RenderDiff::SetSkyBackground {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
             background: Some(SkyBackgroundDescriptor {
                 texture: "texture/sky".to_owned(),
                 blend: None,
             }),
-        },
+        }),
     ]);
     harness
 }
 
 fn field(orientation: [f32; 4], limit: f32, band: f32) -> RenderDiff {
-    RenderDiff::SetStars {
+    RenderDiff::Environment(EnvironmentOp::SetStars {
         stars: Some(StarsDescriptor {
             catalogue: CATALOGUE.to_owned(),
             band: Some(BAND.to_owned()),
@@ -110,7 +110,7 @@ fn field(orientation: [f32; 4], limit: f32, band: f32) -> RenderDiff {
             band_strength: band,
             twinkle: 0.0,
         }),
-    }
+    })
 }
 
 const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -237,7 +237,9 @@ fn a_star_keeps_its_light_as_it_moves_and_across_resolutions() {
         harness.apply(vec![field(quaternion([0.0, 1.0, 0.0], degrees), 6.0, 0.0)]);
         harness.renderer.render_offscreen(&view, &harness.target);
         let lit = harness.target.read_rgba(&harness.gpu);
-        harness.apply(vec![RenderDiff::SetStars { stars: None }]);
+        harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetStars {
+            stars: None,
+        })]);
         lit.iter()
             .zip(&sky)
             .skip(1)
@@ -284,7 +286,7 @@ fn clouds_cover_the_field_and_the_world_hides_it() {
         let sky = up(&mut harness, 60.0);
         harness.apply(vec![field(IDENTITY, 6.0, 0.0)]);
         if overcast {
-            harness.apply(vec![RenderDiff::SetClouds {
+            harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
                 clouds: Some(CloudsDescriptor {
                     coverage: 1.0,
                     drift: [0.0, 0.0],
@@ -299,7 +301,7 @@ fn clouds_cover_the_field_and_the_world_hides_it() {
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
                 }),
-            }]);
+            })]);
         }
         let image = up(&mut harness, 60.0);
         lit(&image, &sky).len()
@@ -365,7 +367,9 @@ fn the_band_adds_over_the_sky_and_off_draws_nothing() {
         row(&sky, 10),
         "away from the band the sky is as it was"
     );
-    harness.apply(vec![RenderDiff::SetStars { stars: None }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetStars {
+        stars: None,
+    })]);
     assert_eq!(up(&mut harness, 5.0), sky);
 }
 
@@ -391,15 +395,15 @@ fn the_moons_whole_disc_hides_the_stars_and_band_behind_it() {
         harness.apply(vec![
             // The sky's sun to the left, so a crescent's lit limb is away
             // from the star to the right.
-            RenderDiff::SetAtmosphere {
+            RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
                 atmosphere: Some(AtmosphereDescriptor {
                     sky_sun_direction: [-1.0, -0.3, 0.0],
                     sky_sun_color: [1.0; 3],
                     sky_sun_intensity: 1.0,
                     ..Default::default()
                 }),
-            },
-            RenderDiff::SetMoon {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetMoon {
                 slot: 0,
                 moon: Some(MoonDescriptor {
                     direction: [0.0, 0.0, -1.0],
@@ -412,7 +416,7 @@ fn the_moons_whole_disc_hides_the_stars_and_band_behind_it() {
                     light_intensity: 0.0,
                     ..Default::default()
                 }),
-            },
+            }),
         ]);
         if field_on {
             harness.apply(vec![field(IDENTITY, 6.0, 1.0)]);

@@ -9,6 +9,7 @@
 mod assets;
 mod audio_resource;
 mod core;
+mod environment;
 mod lighting;
 mod mesh;
 mod mesh_partition;
@@ -28,6 +29,7 @@ mod texture_period;
 pub use assets::*;
 pub use audio_resource::*;
 pub use core::*;
+pub use environment::*;
 pub use lighting::*;
 pub use mesh::*;
 pub use mesh_partition::*;

@@ -32,15 +32,15 @@ fn scene() -> Harness {
         ..RendererOptions::default()
     });
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.45, 0.6, 0.85, 1.0],
-        },
-        RenderDiff::SetFog {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetFog {
             fog: Some(FogDescriptor::Exponential {
                 color: [0.6, 0.7, 0.85],
                 density: 1.0 / 4000.0,
             }),
-        },
+        }),
         RenderDiff::CreateLight {
             handle: RenderHandle::new(10),
             parent: None,
@@ -74,14 +74,14 @@ fn scene() -> Harness {
 }
 
 fn link(anchor: [f64; 3]) -> RenderDiff {
-    RenderDiff::SetBackdrop {
+    RenderDiff::Environment(EnvironmentOp::SetBackdrop {
         camera: None,
         backdrop: Some(BackdropDescriptor {
             anchor,
             origin: [0.0; 3],
             scale: SCALE,
         }),
-    }
+    })
 }
 
 fn placed(handle: u64, asset: &str, layer: RenderLayer) -> RenderDiff {
@@ -332,10 +332,10 @@ fn removing_the_link_removes_the_backdrop() {
     harness.apply(range(RenderLayer::Backdrop));
     harness.apply(vec![link([0.0; 3])]);
     assert_ne!(look(&mut harness, [0.0, 1.0, 0.0], 0.0, NEAR_FIELD), bare);
-    harness.apply(vec![RenderDiff::SetBackdrop {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBackdrop {
         camera: None,
         backdrop: None,
-    }]);
+    })]);
     assert_eq!(look(&mut harness, [0.0, 1.0, 0.0], 0.0, NEAR_FIELD), bare);
 }
 
@@ -378,14 +378,14 @@ fn each_view_takes_its_own_cameras_link() {
         harness.target.read_rgba(&harness.gpu)
     };
     let bare = draw(&mut harness);
-    harness.apply(vec![RenderDiff::SetBackdrop {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBackdrop {
         camera: Some("left".to_owned()),
         backdrop: Some(BackdropDescriptor {
             anchor: [0.0; 3],
             origin: [0.0; 3],
             scale: SCALE,
         }),
-    }]);
+    })]);
     let linked = draw(&mut harness);
     keep("views", &linked);
     let half = |rgba: &[u8], right: bool| -> Vec<u8> {
@@ -408,14 +408,14 @@ fn each_view_takes_its_own_cameras_link() {
     );
     // Every view's link (no camera) reaches the right view too; the left
     // keeps its own, so a link at another scale moves only the right.
-    harness.apply(vec![RenderDiff::SetBackdrop {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBackdrop {
         camera: None,
         backdrop: Some(BackdropDescriptor {
             anchor: [0.0; 3],
             origin: [0.0; 3],
             scale: SCALE * 2.0,
         }),
-    }]);
+    })]);
     let both = draw(&mut harness);
     assert_eq!(
         half(&both, false),
@@ -563,9 +563,9 @@ fn ridge(scale: f32, layer: RenderLayer, options: RendererOptions) -> Harness {
         1000.0
     };
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.45, 0.6, 0.85, 1.0],
-        },
+        }),
         RenderDiff::CreateLight {
             handle: RenderHandle::new(10),
             parent: None,
@@ -617,14 +617,14 @@ fn ridge(scale: f32, layer: RenderLayer, options: RendererOptions) -> Harness {
         ops.push(placed(50 + index as u64, &asset, layer));
     }
     if layer == RenderLayer::Backdrop {
-        ops.push(RenderDiff::SetBackdrop {
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetBackdrop {
             camera: None,
             backdrop: Some(BackdropDescriptor {
                 anchor: [0.0; 3],
                 origin: [0.0; 3],
                 scale: f64::from(scale),
             }),
-        });
+        }));
     }
     harness.apply(ops);
     harness
@@ -734,20 +734,20 @@ fn the_sun_casts_in_the_backdrop_only_while_one_is_linked() {
     );
     let linked = overlook(&mut harness, NEAR_FIELD);
     assert_eq!(harness.renderer.shadow_report().layers, 8);
-    harness.apply(vec![RenderDiff::SetBackdrop {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBackdrop {
         camera: None,
         backdrop: None,
-    }]);
+    })]);
     overlook(&mut harness, NEAR_FIELD);
     assert_eq!(harness.renderer.shadow_report().layers, 4);
-    harness.apply(vec![RenderDiff::SetBackdrop {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBackdrop {
         camera: None,
         backdrop: Some(BackdropDescriptor {
             anchor: [0.0; 3],
             origin: [0.0; 3],
             scale: 1000.0,
         }),
-    }]);
+    })]);
     assert_eq!(
         overlook(&mut harness, NEAR_FIELD),
         linked,
@@ -763,7 +763,7 @@ fn a_sun_behind_the_backdrop_does_not_bloom_through_it() {
         let mut harness = scene();
         let radians = elevation.to_radians();
         harness.apply(vec![
-            RenderDiff::SetAtmosphere {
+            RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
                 atmosphere: Some(AtmosphereDescriptor {
                     sun_radius_degrees: 1.5,
                     sun_radiance: radiance,
@@ -772,13 +772,13 @@ fn a_sun_behind_the_backdrop_does_not_bloom_through_it() {
                     sky_sun_intensity: 1.0,
                     ..Default::default()
                 }),
-            },
-            RenderDiff::SetBloom {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetBloom {
                 bloom: Some(BloomDescriptor {
                     threshold: 1.0,
                     intensity: 1.0,
                 }),
-            },
+            }),
         ]);
         let far = match layer {
             Some(layer) => {

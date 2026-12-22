@@ -80,9 +80,9 @@ fn shore_textured(water: Option<MaterialWaterDescriptor>, texture: Option<&str>)
         default_world_lights: false,
         ..RendererOptions::default()
     });
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     if let Some(texture) = texture {
         // A solid red base texture, 2 x 2.
         let (define, _) = harness.resources.texture(
@@ -225,9 +225,9 @@ fn blended_parts_cast_no_shadow_unless_they_ask() {
             shadows: true,
             ..RendererOptions::default()
         });
-        let mut ops = vec![RenderDiff::SetBackgroundColor {
+        let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        }];
+        })];
         ops.extend(coloured_mesh("floor", floor(12.0), [0.7, 0.7, 0.7, 1.0]));
         let mut glass = coloured_mesh("glass", cube(), [1.0, 1.0, 1.0, 0.4]);
         if let RenderDiff::DefineMaterial { material } = &mut glass[0] {
@@ -326,9 +326,9 @@ fn water_reflects_ambient_and_hemisphere_light_by_fresnel() {
             ..RendererOptions::default()
         });
         let mut ops = vec![
-            RenderDiff::SetBackgroundColor {
+            RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
                 color: [0.0, 0.0, 0.0, 1.0],
-            },
+            }),
             RenderDiff::CreateLight {
                 handle: RenderHandle::new(78),
                 parent: None,
@@ -472,9 +472,9 @@ fn refracting_water_shifts_the_bed_by_its_ripples() {
             default_world_lights: false,
             ..RendererOptions::default()
         });
-        let mut ops = vec![RenderDiff::SetBackgroundColor {
+        let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        }];
+        })];
         // A dark bed studded with a grid of white blocks, their edges a
         // quarter metre apart.
         ops.extend(coloured_mesh("floor", floor(8.0), [0.05, 0.05, 0.05, 1.0]));
@@ -549,9 +549,9 @@ fn wall_over_water(reflections: ScreenReflectionsQuality) -> Harness {
         screen_reflections: reflections,
         ..RendererOptions::default()
     });
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(coloured_mesh("floor", floor(12.0), [0.2, 0.2, 0.2, 1.0]));
     let mut wall = coloured_mesh("wall", cube(), [1.0, 0.1, 0.1, 1.0]);
     if let RenderDiff::DefineMaterial { material } = &mut wall[0] {
@@ -654,9 +654,9 @@ fn reflections_never_find_what_lies_under_the_surface() {
             screen_reflections: reflections,
             ..RendererOptions::default()
         });
-        let mut ops = vec![RenderDiff::SetBackgroundColor {
+        let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        }];
+        })];
         ops.extend(coloured_mesh("floor", floor(12.0), [0.9, 0.9, 0.9, 1.0]));
         ops.extend(sheet(
             Some(MaterialWaterDescriptor {

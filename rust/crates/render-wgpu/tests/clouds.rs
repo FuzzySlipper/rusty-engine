@@ -65,12 +65,12 @@ fn panorama(clouds: VolumetricCloudsQuality, color: [u8; 4]) -> Harness {
             .texture("texture/sky", width, height, &rgba, TextureWrap::Clamp);
     harness.apply(vec![
         RenderDiff::DefineTexture { texture },
-        RenderDiff::SetSkyBackground {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
             background: Some(SkyBackgroundDescriptor {
                 texture: "texture/sky".to_owned(),
                 blend: None,
             }),
-        },
+        }),
     ]);
     harness
 }
@@ -80,7 +80,7 @@ fn clouds(coverage: f32) -> RenderDiff {
 }
 
 fn clouds_sized(coverage: f32, scale: f32) -> RenderDiff {
-    RenderDiff::SetClouds {
+    RenderDiff::Environment(EnvironmentOp::SetClouds {
         clouds: Some(CloudsDescriptor {
             coverage,
             drift: [12.0, 4.0],
@@ -95,7 +95,7 @@ fn clouds_sized(coverage: f32, scale: f32) -> RenderDiff {
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
         }),
-    }
+    })
 }
 
 /// Clouds small enough that several cast shade within the view of the ground.
@@ -137,7 +137,9 @@ fn coverage_zero_draws_the_sky_as_without_clouds() {
     let bare = look_up(&mut harness, 2.0);
     harness.apply(vec![clouds(0.0)]);
     assert_eq!(look_up(&mut harness, 2.0), bare);
-    harness.apply(vec![RenderDiff::SetClouds { clouds: None }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
+        clouds: None,
+    })]);
     assert_eq!(look_up(&mut harness, 2.0), bare);
 }
 
@@ -384,18 +386,18 @@ fn the_cloud_toward_the_sun_is_the_cloud_that_shades_an_elevated_point() {
 /// light: the scene has none, so nothing on the ground is lit by it.
 fn sky_sun(elevation: f32) -> RenderDiff {
     let radians = elevation.to_radians();
-    RenderDiff::SetAtmosphere {
+    RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
         atmosphere: Some(AtmosphereDescriptor {
             sky_sun_direction: [0.0, radians.sin(), -radians.cos()],
             sky_sun_color: [1.0, 0.75, 0.5],
             sky_sun_intensity: 1.0,
             ..Default::default()
         }),
-    }
+    })
 }
 
 fn twilight_clouds(twilight_degrees: f32) -> RenderDiff {
-    RenderDiff::SetClouds {
+    RenderDiff::Environment(EnvironmentOp::SetClouds {
         clouds: Some(CloudsDescriptor {
             coverage: 0.55,
             drift: [0.0, 0.0],
@@ -410,7 +412,7 @@ fn twilight_clouds(twilight_degrees: f32) -> RenderDiff {
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
         }),
-    }
+    })
 }
 
 #[test]
@@ -487,17 +489,19 @@ fn the_sky_sun_lights_no_ground() {
 /// goes, as in a renderer built afresh from what is then set.
 #[test]
 fn a_cloud_region_past_the_limit_draws_once_an_earlier_one_goes() {
-    let region = |id, center: [f32; 2]| RenderDiff::SetCloudRegion {
-        id,
-        region: CloudRegionDescriptor {
-            center,
-            radius: 5000.0,
-            coverage: 1.0,
-            darkness: 0.0,
-            drift: [0.0, 0.0],
-            kind: CloudKind::Cumulus,
-            thickness: 0.0,
-        },
+    let region = |id, center: [f32; 2]| {
+        RenderDiff::Environment(EnvironmentOp::SetCloudRegion {
+            id,
+            region: CloudRegionDescriptor {
+                center,
+                radius: 5000.0,
+                coverage: 1.0,
+                darkness: 0.0,
+                drift: [0.0, 0.0],
+                kind: CloudKind::Cumulus,
+                thickness: 0.0,
+            },
+        })
     };
     let limit = CloudRegionDescriptor::MAX_REGIONS as u32;
     // Every region but the last stands far out of the view.
@@ -509,7 +513,9 @@ fn a_cloud_region_past_the_limit_draws_once_an_earlier_one_goes() {
     let without = look_up(&mut harness, 2.0);
     harness.apply(vec![last.clone()]);
     assert_eq!(look_up(&mut harness, 2.0), without, "one too many to draw");
-    harness.apply(vec![RenderDiff::RemoveCloudRegion { id: 0 }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::RemoveCloudRegion { id: 0 },
+    )]);
     let with = look_up(&mut harness, 2.0);
     assert!(clouded(&without, &with).1 > 100, "the last region is seen");
 
@@ -527,7 +533,7 @@ fn a_cloud_region_under_a_clear_twilight_layer_catches_the_sunset_as_under_a_bro
         harness.renderer.set_animation_time(2.0);
         let mut ops = vec![
             sky_sun(elevation),
-            RenderDiff::SetCloudRegion {
+            RenderDiff::Environment(EnvironmentOp::SetCloudRegion {
                 id: 1,
                 region: CloudRegionDescriptor {
                     center: [0.0, -6000.0],
@@ -538,20 +544,20 @@ fn a_cloud_region_under_a_clear_twilight_layer_catches_the_sunset_as_under_a_bro
                     kind: CloudKind::Cumulus,
                     thickness: 0.0,
                 },
-            },
+            }),
         ];
         if let Some(coverage) = coverage {
-            ops.push(RenderDiff::SetClouds {
+            ops.push(RenderDiff::Environment(EnvironmentOp::SetClouds {
                 clouds: Some(CloudsDescriptor {
                     coverage,
                     ..match twilight_clouds(8.0) {
-                        RenderDiff::SetClouds {
+                        EnvironmentOp::SetClouds {
                             clouds: Some(clouds),
                         } => clouds,
                         _ => unreachable!(),
                     }
                 }),
-            });
+            }));
         }
         harness.apply(ops);
         let view = camera([0.0, 1.0, 0.0], 0.0, 25.0);
@@ -627,7 +633,7 @@ fn motion_up(harness: &mut Harness, yaw: f64, time: f64) -> Vec<[f32; 2]> {
 
 /// A layer 300 m up drifting 12 m/s east (right of a camera looking north).
 fn low_drifting(coverage: f32) -> RenderDiff {
-    RenderDiff::SetClouds {
+    RenderDiff::Environment(EnvironmentOp::SetClouds {
         clouds: Some(CloudsDescriptor {
             coverage,
             drift: [12.0, 0.0],
@@ -642,7 +648,7 @@ fn low_drifting(coverage: f32) -> RenderDiff {
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
         }),
-    }
+    })
 }
 
 #[test]
@@ -727,15 +733,15 @@ fn distance(a: [i32; 3], b: [i32; 3]) -> i32 {
 fn pixel_sky(pixel_metres: f32, shade_steps: u32) -> Harness {
     let mut harness = panorama(VolumetricCloudsQuality::Off, NOON_SKY);
     harness.apply(vec![
-        RenderDiff::SetAtmosphere {
+        RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
             atmosphere: Some(AtmosphereDescriptor {
                 sky_sun_direction: NOON,
                 sky_sun_color: NOON_COLOR,
                 sky_sun_intensity: 1.5,
                 ..Default::default()
             }),
-        },
-        RenderDiff::SetClouds {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetClouds {
             clouds: Some(CloudsDescriptor {
                 coverage: 0.6,
                 drift: [12.0, 4.0],
@@ -750,7 +756,7 @@ fn pixel_sky(pixel_metres: f32, shade_steps: u32) -> Harness {
                 edge_sharpness: 0.0,
                 detail_erosion: 0.0,
             }),
-        },
+        }),
     ]);
     harness
 }
@@ -926,7 +932,9 @@ fn clear_sky(color: [f32; 4]) -> Harness {
         default_world_lights: false,
         ..RendererOptions::default()
     });
-    harness.apply(vec![RenderDiff::SetBackgroundColor { color }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetBackgroundColor { color },
+    )]);
     harness
 }
 
@@ -994,6 +1002,8 @@ fn no_clouds_leave_a_clear_colour_as_it_was() {
     assert_eq!(look_up(&mut harness, 2.0), bare, "coverage 0");
     harness.apply(vec![clouds(0.8)]);
     assert_ne!(look_up(&mut harness, 2.0), bare);
-    harness.apply(vec![RenderDiff::SetClouds { clouds: None }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
+        clouds: None,
+    })]);
     assert_eq!(look_up(&mut harness, 2.0), bare, "cleared");
 }

@@ -73,9 +73,9 @@ fn an_emissive_disc_holds_over_a_wall_just_behind_it_far_from_the_origin() {
             default_world_lights: false,
             ..RendererOptions::default()
         });
-        let mut ops = vec![RenderDiff::SetBackgroundColor {
+        let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        }];
+        })];
         let mut glow = coloured_mesh("disc", disc(0.0, DISC_RADIUS, 48), [0.0, 0.0, 0.0, 1.0]);
         material(&mut glow, [0.3, 0.9, 1.0]);
         ops.extend(glow);

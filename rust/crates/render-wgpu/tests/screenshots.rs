@@ -398,9 +398,9 @@ fn assert_screenshot_within(name: &str, rgba: &[u8], limit: f64) {
 fn primitives_draw_unlit_over_the_background_colour() {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.02, 0.05, 0.12, 1.0],
-        },
+        }),
         primitive(
             1,
             Geometry::Cube,
@@ -688,7 +688,7 @@ fn equirectangular_sky_blends_two_panoramas() {
     harness.apply(vec![
         day,
         night,
-        RenderDiff::SetSkyBackground {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
             background: Some(SkyBackgroundDescriptor {
                 texture: "texture/day".to_owned(),
                 blend: Some(SkyBackgroundBlend {
@@ -696,7 +696,7 @@ fn equirectangular_sky_blends_two_panoramas() {
                     amount: 0.25,
                 }),
             }),
-        },
+        }),
     ]);
     // Yaw 180 faces +Z, where the marker stripe (u ≈ 0.75) sits.
     let (_, pixels) = harness.render(&camera([0.0, 0.0, 0.0], 180.0, 10.0));
@@ -706,9 +706,11 @@ fn equirectangular_sky_blends_two_panoramas() {
 #[test]
 fn resize_changes_the_readback_size() {
     let mut harness = Harness::new(RendererOptions::default());
-    harness.apply(vec![RenderDiff::SetBackgroundColor {
-        color: [1.0, 0.0, 0.0, 1.0],
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetBackgroundColor {
+            color: [1.0, 0.0, 0.0, 1.0],
+        },
+    )]);
     harness.target.resize(&harness.gpu, 64, 48, 4);
     let (_, pixels) = harness.render(&camera([0.0; 3], 0.0, 0.0));
     assert_eq!(pixels.len(), 64 * 48 * 4);
@@ -783,9 +785,9 @@ fn transparent_parts_sort_by_distance_whatever_their_face_culling() {
 fn primary_targets_antialias_triangle_edges() {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [1.0, 1.0, 1.0, 1.0],
-        },
+        }),
         primitive(
             1,
             Geometry::Cube,
@@ -819,9 +821,9 @@ fn wireframe_primitives_draw_their_triangle_edges() {
         };
         cube.transform = transform([0.0, 0.0, -3.0], 30.0, [1.0; 3]);
         harness.apply(vec![
-            RenderDiff::SetBackgroundColor {
+            RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
                 color: [0.0, 0.0, 0.0, 1.0],
-            },
+            }),
             RenderDiff::Create {
                 handle: RenderHandle::new(1),
                 parent: None,

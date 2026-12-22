@@ -1323,7 +1323,11 @@ impl Renderer {
     pub(crate) fn probe_batch(&mut self) -> Poll<Option<Batch>> {
         // A batch of some bricks lights them by the sky the others have.
         if (self.probes.volume.as_ref()).is_some_and(Volume::all_dirty) {
-            let lit = self.tables.sky_light.filter(|light| light.intensity > 0.0);
+            let lit = self
+                .tables
+                .environment
+                .sky_light
+                .filter(|light| light.intensity > 0.0);
             let read = match lit {
                 Some(_) => match self.sky_light.read_irradiance(&self.gpu) {
                     Poll::Ready(read) => read,
@@ -1356,6 +1360,7 @@ impl Renderer {
     fn baked_sky_of(&self, source: SkySource) -> Option<BakedSky> {
         let light = self
             .tables
+            .environment
             .sky_light
             .filter(|light| light.intensity > 0.0)?;
         let mean = |id| Some(self.tables.texture_thumbs.get(id)?.mean_all());
@@ -1418,7 +1423,7 @@ impl Renderer {
     /// The batch under a sky light of this intensity and these irradiance
     /// coefficients, if one is lit.
     fn probe_batch_under(&mut self, sky_light: Option<(f32, [[f32; 4]; 9])>) -> Option<Batch> {
-        let descriptor = self.tables.indirect_light?;
+        let descriptor = self.tables.environment.indirect_light?;
         let started = Instant::now();
         let bake = self.probes.volume.as_mut()?.take_work()?;
         let sources = self.probe_sources();

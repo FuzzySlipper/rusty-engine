@@ -903,12 +903,14 @@ fn labels_under(
             ..Default::default()
         });
     let settings = |harness: &mut Harness, antialiasing| {
-        harness.apply(vec![RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor {
-                antialiasing,
-                ..RendererSettingsDescriptor::DEFAULT
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
             },
-        }]);
+        )]);
         let samples = harness.renderer.samples();
         harness.target = OffscreenTarget::new(&harness.gpu, LABEL_WIDTH, LABEL_HEIGHT, samples);
     };
@@ -1066,12 +1068,14 @@ fn an_inspection_capture_leaves_the_primary_motion_target_alone() {
         )],
     );
     assert!(issues.is_empty(), "{issues:?}");
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            antialiasing: Antialiasing::Temporal,
-            ..RendererSettingsDescriptor::DEFAULT
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                antialiasing: Antialiasing::Temporal,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
         },
-    }]);
+    )]);
     // The motion view draws the same single-sample motion target where a
     // software adapter refuses the temporal stage.
     harness
@@ -1163,12 +1167,14 @@ fn an_anchored_inspection_views_labels_hold_under_a_temporal_stage() {
             .collect(),
     );
     let settings = |harness: &mut Harness, antialiasing| {
-        harness.apply(vec![RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor {
-                antialiasing,
-                ..RendererSettingsDescriptor::DEFAULT
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
             },
-        }]);
+        )]);
         let samples = harness.renderer.samples();
         harness.target = OffscreenTarget::new(&harness.gpu, LABEL_WIDTH, LABEL_HEIGHT, samples);
     };

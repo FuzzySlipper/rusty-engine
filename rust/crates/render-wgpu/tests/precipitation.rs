@@ -20,9 +20,9 @@ fn scene() -> Harness {
         ..RendererOptions::default()
     });
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.05, 0.05, 0.07, 1.0],
-        },
+        }),
         RenderDiff::DefineMaterial {
             material: material("material/ground", [0.2, 0.2, 0.2, 1.0], None),
         },
@@ -59,7 +59,7 @@ fn scene() -> Harness {
 }
 
 fn rain(drops: u32) -> RenderDiff {
-    RenderDiff::SetPrecipitation {
+    RenderDiff::Environment(EnvironmentOp::SetPrecipitation {
         precipitation: Some(PrecipitationDescriptor {
             drops,
             shape: PrecipitationShape::Streak,
@@ -72,7 +72,7 @@ fn rain(drops: u32) -> RenderDiff {
             height: 10.0,
             pixel_size: 0.0,
         }),
-    }
+    })
 }
 
 /// From head height, looking out across the ground, at time `time`.
@@ -102,9 +102,11 @@ fn no_drops_draw_as_without_precipitation() {
     let bare = look(&mut harness, 3.0);
     harness.apply(vec![rain(0)]);
     assert_eq!(look(&mut harness, 3.0), bare);
-    harness.apply(vec![RenderDiff::SetPrecipitation {
-        precipitation: None,
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetPrecipitation {
+            precipitation: None,
+        },
+    )]);
     assert_eq!(look(&mut harness, 3.0), bare);
 }
 
@@ -175,9 +177,11 @@ fn block_scene(options: RendererOptions) -> Harness {
         default_world_lights: false,
         ..options
     });
-    harness.apply(vec![RenderDiff::SetBackgroundColor {
-        color: [0.0, 0.0, 0.0, 1.0],
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetBackgroundColor {
+            color: [0.0, 0.0, 0.0, 1.0],
+        },
+    )]);
     harness
 }
 
@@ -187,7 +191,7 @@ fn blocks(
     velocity: [f32; 3],
     pixel_size: f32,
 ) -> RenderDiff {
-    RenderDiff::SetPrecipitation {
+    RenderDiff::Environment(EnvironmentOp::SetPrecipitation {
         precipitation: Some(PrecipitationDescriptor {
             drops,
             shape,
@@ -200,7 +204,7 @@ fn blocks(
             height: 8.0,
             pixel_size,
         }),
-    }
+    })
 }
 
 fn pixel(frame: &[u8], x: usize, y: usize) -> [u8; 4] {
@@ -322,21 +326,23 @@ fn pixel_drops_are_whole_blocks_where_smooth_ones_are_not() {
 #[test]
 fn a_pixel_flake_stays_a_few_blocks_near_the_eye() {
     let mut harness = block_scene(RendererOptions::default());
-    harness.apply(vec![RenderDiff::SetPrecipitation {
-        precipitation: Some(PrecipitationDescriptor {
-            drops: 40,
-            shape: PrecipitationShape::Flake,
-            velocity: [0.0, -1.0, 0.0],
-            // Tens of pixels across at a metre, as a smooth flake.
-            size: 0.3,
-            streak_seconds: 0.0,
-            color: [1.0, 1.0, 1.0, 1.0],
-            additive: false,
-            radius: 4.0,
-            height: 3.0,
-            pixel_size: BLOCK as f32,
-        }),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetPrecipitation {
+            precipitation: Some(PrecipitationDescriptor {
+                drops: 40,
+                shape: PrecipitationShape::Flake,
+                velocity: [0.0, -1.0, 0.0],
+                // Tens of pixels across at a metre, as a smooth flake.
+                size: 0.3,
+                streak_seconds: 0.0,
+                color: [1.0, 1.0, 1.0, 1.0],
+                additive: false,
+                radius: 4.0,
+                height: 3.0,
+                pixel_size: BLOCK as f32,
+            }),
+        },
+    )]);
     let clumps = clumps(lit_cells(&level(&mut harness, 3.0)));
     assert!(clumps.len() > 3, "flakes show: {}", clumps.len());
     let widest = clumps.iter().map(|clump| spans(clump).0).min();
@@ -426,13 +432,13 @@ fn scaled_frame(render_scale: f32, composition: &RendererViewComposition) -> Vec
         ..RendererOptions::default()
     });
     harness.apply(vec![
-        RenderDiff::SetRendererSettings {
+        RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
                 render_scale,
                 antialiasing: Antialiasing::Off,
                 ..RendererSettingsDescriptor::DEFAULT
             },
-        },
+        }),
         blocks(
             6_000,
             PrecipitationShape::Flake,
@@ -573,13 +579,13 @@ fn anchored_frame(render_scale: f32) -> Vec<[u8; 4]> {
         ..RendererOptions::default()
     });
     harness.apply(vec![
-        RenderDiff::SetRendererSettings {
+        RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
                 render_scale,
                 antialiasing: Antialiasing::Off,
                 ..RendererSettingsDescriptor::DEFAULT
             },
-        },
+        }),
         blocks(
             6_000,
             PrecipitationShape::Flake,

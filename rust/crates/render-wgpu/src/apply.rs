@@ -7,9 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{Mat4, Vec3};
 use render_model::{
-    Geometry, LightDescriptor, MaterialAlphaModeDescriptor, RenderDiff, RenderHandle, RenderLayer,
-    RenderMaterialDescriptor, ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor,
-    TextureFilter, TextureWrap, VoxelSurfaceAlphaModeDescriptor, PAYLOAD_SLOT_MATERIAL_PREFIX,
+    EnvironmentOp, Geometry, LightDescriptor, MaterialAlphaModeDescriptor, RenderDiff,
+    RenderHandle, RenderLayer, RenderMaterialDescriptor, SceneBackground, SceneEnvironment,
+    ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor, TextureFilter,
+    TextureWrap, VoxelSurfaceAlphaModeDescriptor, PAYLOAD_SLOT_MATERIAL_PREFIX,
 };
 use wgpu::util::DeviceExt;
 
@@ -20,8 +21,8 @@ use crate::pipelines::VERTEX_FLOATS;
 use crate::resources::{self, ResourceSource};
 use crate::shaders::Features;
 use crate::tables::{
-    Aabb, Builtin, Environment, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshRef, NodeKind,
-    NodeRow, Part, PartClass, PartRow, SkinnedHistory, Surface, Topology,
+    Aabb, Builtin, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshRef, NodeKind, NodeRow, Part,
+    PartClass, PartRow, SkinnedHistory, Surface, Topology,
 };
 use crate::voxel::VoxelSurfaceUniform;
 use crate::Renderer;
@@ -136,6 +137,99 @@ impl Renderer {
         issues
     }
 
+    /// Changes the environment, and what the renderer keeps ready for it.
+    fn change_environment(
+        &mut self,
+        change: &EnvironmentOp,
+        resources: &dyn ResourceSource,
+    ) -> Result<(), String> {
+        let environment = &mut self.tables.environment;
+        match change {
+            EnvironmentOp::SetDecal { id, decal } => self.decals.set(*id, decal.clone()),
+            EnvironmentOp::RemoveDecal { id } => self.decals.remove(*id),
+            EnvironmentOp::SetDecalAtlas { atlas } => self.decals.set_atlas(atlas.clone()),
+            EnvironmentOp::SetRendererSettings { settings } => self.set_settings(settings),
+            EnvironmentOp::SetIndirectLight { indirect_light } => {
+                self.set_indirect_light(*indirect_light);
+            }
+            EnvironmentOp::SetSkyBackground { .. } | EnvironmentOp::SetBackgroundColor { .. } => {
+                environment.apply(change);
+                self.tables.environment_dirty = true;
+                self.touch_sky();
+            }
+            EnvironmentOp::SetSkyLight { .. } => {
+                environment.apply(change);
+                self.touch_sky();
+            }
+            // The cloud layer's parameters live in the sky's uniform.
+            EnvironmentOp::SetClouds { .. }
+            | EnvironmentOp::SetCloudRegion { .. }
+            | EnvironmentOp::RemoveCloudRegion { .. } => {
+                environment.apply(change);
+                self.tables.environment_dirty = true;
+            }
+            EnvironmentOp::SetMoon { slot, .. } => {
+                let texture = |environment: &SceneEnvironment| {
+                    let moon = environment.moons.get(*slot as usize)?.as_ref()?;
+                    Some(moon.texture.clone())
+                };
+                let before = texture(environment);
+                environment.apply(change);
+                // A moon moves every update; its binding goes with its texture.
+                if texture(environment) != before {
+                    self.rebuild_moons();
+                }
+            }
+            EnvironmentOp::SetStars { stars } => {
+                if let Some(stars) = stars {
+                    self.star_field.load(&self.gpu, stars, resources)?;
+                }
+                environment.apply(change);
+            }
+            EnvironmentOp::SetSnow { .. } => {
+                // Copies that sink under snow cast at the snow's amount
+                // (`shadow.wgsl`), so a change of amount redraws every
+                // shadow layer, static caches included.
+                let amount = |environment: &SceneEnvironment| {
+                    environment.snow.map_or(0.0, |snow| snow.amount)
+                };
+                let before = amount(environment);
+                environment.apply(change);
+                if amount(environment) != before
+                    && self
+                        .tables
+                        .materials
+                        .values()
+                        .any(|row| row.descriptor.sinks_under_snow)
+                {
+                    for layer in &mut self.shadows.layers {
+                        layer.stale = true;
+                        layer.cached = None;
+                    }
+                }
+            }
+            EnvironmentOp::SetBackdrop { .. } => {
+                let linked = !environment.backdrops.is_empty();
+                environment.apply(change);
+                // The sun casts in the backdrop only while one is linked.
+                if linked == environment.backdrops.is_empty() {
+                    self.tables.lights_dirty = true;
+                }
+            }
+            EnvironmentOp::SetImageEffect { .. } => {
+                environment.apply(change);
+                self.compose_image_effect(false)?;
+            }
+            // Read where they draw. The renderer keeps every fog volume,
+            // region and stirrer; the uploads take the first of them up to
+            // the shaders' limits, in id order.
+            _ => {
+                environment.apply(change);
+            }
+        }
+        Ok(())
+    }
+
     fn apply_op(&mut self, op: &RenderDiff, resources: &dyn ResourceSource) -> Result<(), String> {
         match op {
             RenderDiff::DefineTexture { texture } => self.define_texture(texture, resources)?,
@@ -191,149 +285,8 @@ impl Renderer {
                     self.tables.parts_rigs.remove(id);
                 }
             }
-            RenderDiff::SetBackgroundColor { color } => {
-                self.tables.environment = Environment::Color(*color);
-                self.tables.environment_dirty = true;
-                self.touch_sky();
-            }
-            RenderDiff::SetFog { fog } => self.tables.fog = *fog,
-            RenderDiff::SetBloom { bloom } => self.tables.bloom = *bloom,
-            RenderDiff::SetAutoExposure { auto_exposure } => {
-                self.tables.auto_exposure = *auto_exposure;
-            }
-            RenderDiff::SetColorGrading { color_grading } => {
-                self.tables.color_grading = *color_grading;
-            }
-            RenderDiff::SetAtmosphere { atmosphere } => {
-                self.tables.atmosphere = *atmosphere;
-            }
-            RenderDiff::SetSunShafts { sun_shafts } => {
-                self.tables.sun_shafts = *sun_shafts;
-            }
-            RenderDiff::SetMoon { slot, moon } => {
-                let retained = self
-                    .tables
-                    .moons
-                    .get_mut(*slot as usize)
-                    .ok_or_else(|| format!("no moon slot {slot}"))?;
-                let same_texture = retained.as_ref().map(|moon| &moon.texture)
-                    == moon.as_ref().map(|moon| &moon.texture);
-                retained.clone_from(moon);
-                // A moon moves every update; its binding goes with its texture.
-                if !same_texture {
-                    self.rebuild_moons();
-                }
-            }
-            RenderDiff::SetStars { stars } => {
-                if let Some(stars) = stars {
-                    self.star_field.load(&self.gpu, stars, resources)?;
-                }
-                self.tables.stars = stars.clone();
-            }
-            RenderDiff::SetWind { wind } => self.tables.wind = *wind,
-            RenderDiff::SetWetness { wetness } => self.tables.wetness = *wetness,
-            RenderDiff::SetSnow { snow } => {
-                // Copies that sink under snow cast at the snow's amount
-                // (`shadow.wgsl`), so a change of amount redraws every
-                // shadow layer, static caches included.
-                let amount = |snow: &Option<render_model::SnowDescriptor>| {
-                    snow.map_or(0.0, |snow| snow.amount)
-                };
-                if amount(&self.tables.snow) != amount(snow)
-                    && self
-                        .tables
-                        .materials
-                        .values()
-                        .any(|row| row.descriptor.sinks_under_snow)
-                {
-                    for layer in &mut self.shadows.layers {
-                        layer.stale = true;
-                        layer.cached = None;
-                    }
-                }
-                self.tables.snow = *snow;
-            }
-            RenderDiff::SetBackdrop { camera, backdrop } => {
-                let linked = !self.tables.backdrops.is_empty();
-                match backdrop {
-                    Some(backdrop) => {
-                        self.tables.backdrops.insert(camera.clone(), *backdrop);
-                    }
-                    None => {
-                        self.tables.backdrops.remove(camera);
-                    }
-                }
-                // The sun casts in the backdrop only while one is linked.
-                if linked == self.tables.backdrops.is_empty() {
-                    self.tables.lights_dirty = true;
-                }
-            }
-            // The four tables below hold every item the world does; the
-            // uploads take the first of them up to the shaders' limits, in
-            // id order.
-            RenderDiff::SetCloudRegion { id, region } => {
-                self.tables.cloud_regions.insert(*id, *region);
-                // The sky's uniform holds the layer regions draw under.
-                self.tables.environment_dirty = true;
-            }
-            RenderDiff::RemoveCloudRegion { id } => {
-                self.tables.cloud_regions.remove(id);
-                self.tables.environment_dirty = true;
-            }
-            RenderDiff::SetVolumetricFog { fog } => self.tables.volumetric_fog = *fog,
-            RenderDiff::SetFogVolume { id, volume } => {
-                self.tables.fog_volumes.insert(*id, *volume);
-            }
-            RenderDiff::RemoveFogVolume { id } => {
-                self.tables.fog_volumes.remove(id);
-            }
-            RenderDiff::SetFogRegion { id, region } => {
-                self.tables.fog_regions.insert(*id, *region);
-            }
-            RenderDiff::RemoveFogRegion { id } => {
-                self.tables.fog_regions.remove(id);
-            }
-            RenderDiff::SetFogStirrer { id, stirrer } => {
-                self.tables.fog_stirrers.insert(*id, *stirrer);
-            }
-            RenderDiff::RemoveFogStirrer { id } => {
-                self.tables.fog_stirrers.remove(id);
-            }
-            RenderDiff::SetDecal { id, decal } => self.decals.set(*id, decal.clone()),
-            RenderDiff::RemoveDecal { id } => self.decals.remove(*id),
-            RenderDiff::SetDecalAtlas { atlas } => self.decals.set_atlas(atlas.clone()),
-            RenderDiff::SetPrecipitation { precipitation } => {
-                self.tables.precipitation = *precipitation;
-            }
-            RenderDiff::SetImageEffect { effect } => {
-                self.tables.image_effect = effect.clone();
-                self.compose_image_effect(false)?;
-            }
-            RenderDiff::SetClouds { clouds } => {
-                self.tables.clouds = *clouds;
-                // The cloud layer's parameters live in the sky's uniform.
-                self.tables.environment_dirty = true;
-            }
-            RenderDiff::SetIndirectLight { indirect_light } => {
-                self.set_indirect_light(*indirect_light);
-            }
-            RenderDiff::SetSkyLight { sky_light } => {
-                self.tables.sky_light = *sky_light;
-                self.touch_sky();
-            }
-            RenderDiff::SetRendererSettings { settings } => self.set_settings(settings),
+            RenderDiff::Environment(change) => self.change_environment(change, resources)?,
             RenderDiff::SetOverlaySet { name, set } => self.overlays.set(name, set),
-            RenderDiff::SetToneMapping { tone_mapping } => {
-                self.tables.tone_mapping = *tone_mapping;
-            }
-            RenderDiff::SetSkyBackground { background } => {
-                self.tables.environment = match background {
-                    Some(sky) => Environment::Sky(sky.clone()),
-                    None => Environment::Default,
-                };
-                self.tables.environment_dirty = true;
-                self.touch_sky();
-            }
             RenderDiff::Create {
                 handle,
                 parent,
@@ -2001,8 +1954,8 @@ impl Renderer {
         // The materials sampling it are defined again below, which rebakes
         // their parts' bricks; a sky showing it lights every brick while its
         // light is on.
-        let lit = (self.tables.sky_light).is_some_and(|light| light.intensity > 0.0);
-        if let (true, Environment::Sky(sky)) = (lit, &self.tables.environment) {
+        let lit = (self.tables.environment.sky_light).is_some_and(|light| light.intensity > 0.0);
+        if let (true, SceneBackground::Sky(sky)) = (lit, &self.tables.environment.background) {
             let shown = std::iter::once(&sky.texture)
                 .chain(sky.blend.as_ref().map(|blend| &blend.texture))
                 .any(|shown| *shown == texture.id);
@@ -2233,12 +2186,17 @@ impl Renderer {
     /// compose, leaves it off; the latter is an error naming its file and
     /// line.
     pub(crate) fn compose_image_effect(&mut self, recompose: bool) -> Result<(), String> {
-        let product = self.tables.image_effect.as_ref().and_then(|effect| {
-            self.tables
-                .shaders
-                .get(&effect.shader)
-                .map(|(_, product)| *product)
-        });
+        let product = self
+            .tables
+            .environment
+            .image_effect
+            .as_ref()
+            .and_then(|effect| {
+                self.tables
+                    .shaders
+                    .get(&effect.shader)
+                    .map(|(_, product)| *product)
+            });
         let device = self.gpu.device.clone();
         self.image_effect
             .set(&device, &mut self.layouts.shaders, product, recompose)
@@ -2258,6 +2216,7 @@ impl Renderer {
             .insert(shader.id.clone(), (shader.clone(), product));
         if self
             .tables
+            .environment
             .image_effect
             .as_ref()
             .is_some_and(|effect| effect.shader == shader.id)
@@ -4093,40 +4052,11 @@ fn op_name(op: &RenderDiff) -> &'static str {
         RenderDiff::DefineShader { .. } => "defineShader",
         RenderDiff::ReleaseShader { .. } => "releaseShader",
         RenderDiff::ReleaseTexture { .. } => "releaseTexture",
-        RenderDiff::SetSkyBackground { .. } => "setSkyBackground",
-        RenderDiff::SetBackgroundColor { .. } => "setBackgroundColor",
-        RenderDiff::SetFog { .. } => "setFog",
-        RenderDiff::SetBloom { .. } => "setBloom",
-        RenderDiff::SetAutoExposure { .. } => "setAutoExposure",
-        RenderDiff::SetColorGrading { .. } => "setColorGrading",
-        RenderDiff::SetAtmosphere { .. } => "setAtmosphere",
-        RenderDiff::SetSunShafts { .. } => "setSunShafts",
-        RenderDiff::SetMoon { .. } => "setMoon",
-        RenderDiff::SetStars { .. } => "setStars",
-        RenderDiff::SetWind { .. } => "setWind",
-        RenderDiff::SetClouds { .. } => "setClouds",
-        RenderDiff::SetWetness { .. } => "setWetness",
-        RenderDiff::SetSnow { .. } => "setSnow",
-        RenderDiff::SetBackdrop { .. } => "setBackdrop",
-        RenderDiff::SetCloudRegion { .. } => "setCloudRegion",
-        RenderDiff::RemoveCloudRegion { .. } => "removeCloudRegion",
-        RenderDiff::SetVolumetricFog { .. } => "setVolumetricFog",
-        RenderDiff::SetFogVolume { .. } => "setFogVolume",
-        RenderDiff::RemoveFogVolume { .. } => "removeFogVolume",
-        RenderDiff::SetFogRegion { .. } => "setFogRegion",
-        RenderDiff::RemoveFogRegion { .. } => "removeFogRegion",
-        RenderDiff::SetFogStirrer { .. } => "setFogStirrer",
-        RenderDiff::RemoveFogStirrer { .. } => "removeFogStirrer",
-        RenderDiff::SetDecal { .. } => "setDecal",
-        RenderDiff::RemoveDecal { .. } => "removeDecal",
-        RenderDiff::SetDecalAtlas { .. } => "setDecalAtlas",
-        RenderDiff::SetPrecipitation { .. } => "setPrecipitation",
-        RenderDiff::SetImageEffect { .. } => "setImageEffect",
-        RenderDiff::SetIndirectLight { .. } => "setIndirectLight",
-        RenderDiff::SetSkyLight { .. } => "setSkyLight",
-        RenderDiff::SetRendererSettings { .. } => "setRendererSettings",
+        RenderDiff::Environment(EnvironmentOp::SetStars { .. }) => "setStars",
+        RenderDiff::Environment(EnvironmentOp::SetImageEffect { .. }) => "setImageEffect",
+        // No other change of the environment can fail.
+        RenderDiff::Environment(_) => "environment",
         RenderDiff::SetOverlaySet { .. } => "setOverlaySet",
-        RenderDiff::SetToneMapping { .. } => "setToneMapping",
         RenderDiff::DefineSpriteAtlas { .. } => "defineSpriteAtlas",
         RenderDiff::ReleaseSpriteAtlas { .. } => "releaseSpriteAtlas",
         RenderDiff::DefineStaticMesh { .. } => "defineStaticMesh",

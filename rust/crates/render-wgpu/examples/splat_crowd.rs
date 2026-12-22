@@ -325,12 +325,12 @@ fn figure(arguments: &Arguments) -> (AnimatedMeshAsset, Vec<u8>, String, Vec<u8>
 /// light among the front row (`--lights`).
 fn lights() -> Vec<RenderDiff> {
     vec![
-        RenderDiff::SetRendererSettings {
+        RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
                 shadows: true,
                 ..RendererSettingsDescriptor::DEFAULT
             },
-        },
+        }),
         RenderDiff::CreateLight {
             handle: RenderHandle::new(60),
             parent: None,

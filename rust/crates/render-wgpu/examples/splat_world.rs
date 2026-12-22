@@ -344,15 +344,15 @@ fn world(harness: &mut Harness, fog: bool) -> Vec<RenderDiff> {
         .resources
         .texture("texture/white", 1, 1, &[255; 4], TextureWrap::Clamp);
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 1.0],
-        },
-        RenderDiff::SetFog {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetFog {
             fog: fog.then_some(FogDescriptor::Exponential {
                 color: FOG_COLOR,
                 density: FOG_DENSITY,
             }),
-        },
+        }),
         RenderDiff::DefineMaterial {
             material: material("material/floor", [0.42, 0.4, 0.36, 1.0], None),
         },
@@ -450,9 +450,11 @@ fn fresh_msaa(harness: &Harness, view: &RendererCompositionCamera, size: (u32, u
     let issues = renderer.apply(&harness.world.snapshot().frame, &harness.resources);
     assert!(issues.is_empty(), "{issues:?}");
     let msaa = RenderFrameDiff {
-        ops: vec![RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor::DEFAULT,
-        }],
+        ops: vec![RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor::DEFAULT,
+            },
+        )],
     };
     assert!(renderer.apply(&msaa, &harness.resources).is_empty());
     let target = OffscreenTarget::new(&harness.gpu, size.0, size.1, 4);
@@ -534,7 +536,9 @@ fn main() {
             None => RendererSettingsDescriptor::DEFAULT,
         }
     };
-    ops.push(RenderDiff::SetRendererSettings { settings });
+    ops.push(RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings { settings },
+    ));
     harness.apply(ops);
     if arguments.motion_view {
         harness.renderer.set_overlay_shown(OverlayShown {

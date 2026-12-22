@@ -24,9 +24,9 @@ fn wall_over_floor(
         gpu_culling,
         ..RendererOptions::default()
     });
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     let mut glossy = coloured_mesh("floor", floor(12.0), [0.05, 0.05, 0.05, 1.0]);
     if let RenderDiff::DefineMaterial { material } = &mut glossy[0] {
         material.roughness = roughness;
@@ -157,9 +157,9 @@ fn a_reflecting_surface_never_finds_itself() {
             screen_reflections: reflections,
             ..RendererOptions::default()
         });
-        let mut ops = vec![RenderDiff::SetBackgroundColor {
+        let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        }];
+        })];
         let mut glossy = coloured_mesh("floor", floor(12.0), [0.8, 0.8, 0.8, 1.0]);
         if let RenderDiff::DefineMaterial { material } = &mut glossy[0] {
             material.roughness = 0.05;

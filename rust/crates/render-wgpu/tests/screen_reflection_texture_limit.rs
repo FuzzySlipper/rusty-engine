@@ -21,9 +21,9 @@ fn scene(gpu: &Gpu, reflections: ScreenReflectionsQuality) -> Harness {
             ..RendererOptions::default()
         },
     );
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     let mut glossy = coloured_mesh("floor", floor(12.0), [0.05, 0.05, 0.05, 1.0]);
     if let RenderDiff::DefineMaterial { material } = &mut glossy[0] {
         material.roughness = 0.05;

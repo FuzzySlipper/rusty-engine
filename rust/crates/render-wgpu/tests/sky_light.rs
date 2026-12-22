@@ -32,9 +32,9 @@ fn srgb(linear: f32) -> i32 {
 }
 
 fn sky_light(intensity: f32) -> RenderDiff {
-    RenderDiff::SetSkyLight {
+    RenderDiff::Environment(EnvironmentOp::SetSkyLight {
         sky_light: (intensity > 0.0).then_some(SkyLightDescriptor { intensity }),
-    }
+    })
 }
 
 /// A wide slab whose top is the floor at y = 0, with `material` (rough
@@ -73,9 +73,11 @@ fn a_clear_colour_lights_the_world_as_a_uniform_sky_and_off_changes_nothing() {
     let albedo = 0.8;
     let render = |intensity: f32| {
         let mut harness = unlit_world();
-        harness.apply(vec![RenderDiff::SetBackgroundColor {
-            color: [sky[0], sky[1], sky[2], 1.0],
-        }]);
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetBackgroundColor {
+                color: [sky[0], sky[1], sky[2], 1.0],
+            },
+        )]);
         slab(&mut harness, [albedo, albedo, albedo, 1.0], 0.9, 0.0);
         harness.apply(vec![sky_light(intensity)]);
         pixel(&harness.render(&over_the_floor()).1, FLOOR)
@@ -98,9 +100,11 @@ fn a_clear_colour_lights_the_world_as_a_uniform_sky_and_off_changes_nothing() {
 
     // Turning it off returns the plain image exactly.
     let mut harness = unlit_world();
-    harness.apply(vec![RenderDiff::SetBackgroundColor {
-        color: [sky[0], sky[1], sky[2], 1.0],
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetBackgroundColor {
+            color: [sky[0], sky[1], sky[2], 1.0],
+        },
+    )]);
     slab(&mut harness, [albedo, albedo, albedo, 1.0], 0.9, 0.0);
     let plain = harness.render(&over_the_floor()).1;
     harness.apply(vec![sky_light(1.0)]);
@@ -132,12 +136,12 @@ fn panorama(harness: &mut Harness) {
     let texture = red_sky_blue_ground(harness, "texture/panorama");
     harness.apply(vec![
         texture,
-        RenderDiff::SetSkyBackground {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
             background: Some(SkyBackgroundDescriptor {
                 texture: "texture/panorama".to_owned(),
                 blend: None,
             }),
-        },
+        }),
     ]);
 }
 
@@ -170,14 +174,16 @@ fn a_blend_reaches_the_light_over_a_few_frames() {
     };
     let red = solid(&mut harness, "texture/red", [220, 30, 30, 255]);
     let blue = solid(&mut harness, "texture/blue", [30, 30, 220, 255]);
-    let blend = |amount: f32| RenderDiff::SetSkyBackground {
-        background: Some(SkyBackgroundDescriptor {
-            texture: "texture/red".to_owned(),
-            blend: Some(SkyBackgroundBlend {
-                texture: "texture/blue".to_owned(),
-                amount,
+    let blend = |amount: f32| {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
+            background: Some(SkyBackgroundDescriptor {
+                texture: "texture/red".to_owned(),
+                blend: Some(SkyBackgroundBlend {
+                    texture: "texture/blue".to_owned(),
+                    amount,
+                }),
             }),
-        }),
+        })
     };
     harness.apply(vec![
         RenderDiff::DefineTexture { texture: red },
@@ -208,9 +214,11 @@ fn an_ambient_lights_sky_layer_shades_the_sky_light_under_a_roof() {
             shadows: true,
             ..RendererOptions::default()
         });
-        harness.apply(vec![RenderDiff::SetBackgroundColor {
-            color: [0.5, 0.5, 0.5, 1.0],
-        }]);
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetBackgroundColor {
+                color: [0.5, 0.5, 0.5, 1.0],
+            },
+        )]);
         slab(&mut harness, [0.8, 0.8, 0.8, 1.0], 0.9, 0.0);
         // A faint ambient light whose sky layer says where the sky is open.
         harness.apply(vec![RenderDiff::CreateLight {
@@ -280,12 +288,12 @@ fn a_mirror_reflects_the_part_of_the_sky_it_faces() {
                 .texture("texture/quarters", width, height, &rgba, TextureWrap::Clamp);
         harness.apply(vec![
             RenderDiff::DefineTexture { texture },
-            RenderDiff::SetSkyBackground {
+            RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
                 background: Some(SkyBackgroundDescriptor {
                     texture: "texture/quarters".to_owned(),
                     blend: None,
                 }),
-            },
+            }),
         ]);
         slab(&mut harness, [0.8, 0.8, 0.8, 1.0], 0.0, 1.0);
         harness.apply(vec![sky_light(1.0)]);
@@ -346,15 +354,17 @@ fn fixture_sky(harness: &mut Harness, amount: f32) {
             .texture(id, width, height, &rgba, TextureWrap::Clamp);
         harness.apply(vec![RenderDiff::DefineTexture { texture }]);
     }
-    harness.apply(vec![RenderDiff::SetSkyBackground {
-        background: Some(SkyBackgroundDescriptor {
-            texture: "texture/day".to_owned(),
-            blend: Some(SkyBackgroundBlend {
-                texture: "texture/night".to_owned(),
-                amount,
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetSkyBackground {
+            background: Some(SkyBackgroundDescriptor {
+                texture: "texture/day".to_owned(),
+                blend: Some(SkyBackgroundBlend {
+                    texture: "texture/night".to_owned(),
+                    amount,
+                }),
             }),
-        }),
-    }]);
+        },
+    )]);
 }
 
 /// A mirror metal sphere on the left and a rough dielectric on the right,
@@ -449,15 +459,17 @@ fn the_sky_light_build_is_timed_whole_and_spread_over_frames() {
     );
     // A blend moving every frame keeps a build going.
     for frame in 0..60 {
-        harness.apply(vec![RenderDiff::SetSkyBackground {
-            background: Some(SkyBackgroundDescriptor {
-                texture: "texture/day".to_owned(),
-                blend: Some(SkyBackgroundBlend {
-                    texture: "texture/night".to_owned(),
-                    amount: (frame as f32 / 60.0).fract(),
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetSkyBackground {
+                background: Some(SkyBackgroundDescriptor {
+                    texture: "texture/day".to_owned(),
+                    blend: Some(SkyBackgroundBlend {
+                        texture: "texture/night".to_owned(),
+                        amount: (frame as f32 / 60.0).fract(),
+                    }),
                 }),
-            }),
-        }]);
+            },
+        )]);
         harness.render(&over_the_floor());
     }
     let readout = harness.renderer.gpu_readout();
@@ -496,12 +508,12 @@ fn mirrored(sun: bool) -> Harness {
             .texture("texture/blue", width, height, &rgba, TextureWrap::Clamp);
     harness.apply(vec![
         RenderDiff::DefineTexture { texture },
-        RenderDiff::SetSkyBackground {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
             background: Some(SkyBackgroundDescriptor {
                 texture: "texture/blue".to_owned(),
                 blend: None,
             }),
-        },
+        }),
         sky_light(1.0),
     ]);
     if sun {
@@ -547,14 +559,14 @@ fn backdrop_range() -> Vec<RenderDiff> {
                 shadow_casting: Default::default(),
             },
         },
-        RenderDiff::SetBackdrop {
+        RenderDiff::Environment(EnvironmentOp::SetBackdrop {
             camera: None,
             backdrop: Some(BackdropDescriptor {
                 anchor: [0.0; 3],
                 origin: [0.0; 3],
                 scale: 1000.0,
             }),
-        },
+        }),
     ]
 }
 
@@ -612,7 +624,7 @@ fn a_mirror_floor_reflects_the_backdrop_on_the_horizon_and_the_clouds_overhead()
     let blue = settle(&mut clear, &down);
     let mut clouded = mirrored(true);
     slab(&mut clouded, [1.0; 4], 0.0, 1.0);
-    clouded.apply(vec![RenderDiff::SetClouds {
+    clouded.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
         clouds: Some(CloudsDescriptor {
             coverage: 0.9,
             drift: [0.0, 0.0],
@@ -627,7 +639,7 @@ fn a_mirror_floor_reflects_the_backdrop_on_the_horizon_and_the_clouds_overhead()
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
         }),
-    }]);
+    })]);
     let overcast = settle(&mut clouded, &down);
     let share = changed_in(&blue, &overcast, HEIGHT / 4..HEIGHT);
     assert!(
@@ -644,18 +656,20 @@ fn a_storm_overhead_darkens_the_sky_light_on_the_ground() {
         let mut harness = mirrored(false);
         slab(&mut harness, [0.8, 0.8, 0.8, 1.0], 1.0, 0.0);
         if storm {
-            harness.apply(vec![RenderDiff::SetCloudRegion {
-                id: 1,
-                region: CloudRegionDescriptor {
-                    center: [0.0, 0.0],
-                    radius: 20_000.0,
-                    coverage: 1.0,
-                    darkness: 1.0,
-                    drift: [0.0, 0.0],
-                    kind: CloudKind::Cumulonimbus,
-                    thickness: 0.0,
+            harness.apply(vec![RenderDiff::Environment(
+                EnvironmentOp::SetCloudRegion {
+                    id: 1,
+                    region: CloudRegionDescriptor {
+                        center: [0.0, 0.0],
+                        radius: 20_000.0,
+                        coverage: 1.0,
+                        darkness: 1.0,
+                        drift: [0.0, 0.0],
+                        kind: CloudKind::Cumulonimbus,
+                        thickness: 0.0,
+                    },
                 },
-            }]);
+            )]);
         }
         pixel(&settle(&mut harness, &over_the_floor()), FLOOR)
     };
@@ -709,16 +723,16 @@ fn the_backdrop_stays_in_the_sky_light_when_the_camera_turns_away_from_it() {
 fn floor_under_a_sun(color: f32) -> [i32; 3] {
     let mut harness = unlit_world();
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.2, 0.4, 0.8, 1.0],
-        },
-        RenderDiff::SetToneMapping {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetToneMapping {
             tone_mapping: ToneMappingDescriptor {
                 operator: ToneMappingOperator::None,
                 exposure: 1.0e-6,
             },
-        },
-        RenderDiff::SetAtmosphere {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
             atmosphere: Some(AtmosphereDescriptor {
                 sun_radius_degrees: 5.0,
                 sun_halo: 1.0e20,
@@ -727,7 +741,7 @@ fn floor_under_a_sun(color: f32) -> [i32; 3] {
                 sky_sun_intensity: 1.0,
                 ..Default::default()
             }),
-        },
+        }),
     ]);
     slab(&mut harness, [0.8, 0.8, 0.8, 1.0], 1.0, 0.0);
     harness.apply(backdrop_range());

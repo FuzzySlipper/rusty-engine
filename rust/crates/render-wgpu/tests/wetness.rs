@@ -61,13 +61,13 @@ fn scene() -> Harness {
 }
 
 fn wet(wetness: f32, puddles: f32) -> RenderDiff {
-    RenderDiff::SetWetness {
+    RenderDiff::Environment(EnvironmentOp::SetWetness {
         wetness: Some(WetnessDescriptor {
             wetness,
             puddles,
             frozen: 0.0,
         }),
-    }
+    })
 }
 
 /// Toward the wall across the ground, from a little above it.
@@ -115,7 +115,9 @@ fn zero_wetness_draws_as_dry() {
     let dry = look(&mut harness);
     harness.apply(vec![wet(0.0, 1.0)]);
     assert_eq!(look(&mut harness), dry);
-    harness.apply(vec![RenderDiff::SetWetness { wetness: None }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetWetness {
+        wetness: None,
+    })]);
     assert_eq!(look(&mut harness), dry);
 }
 
@@ -223,13 +225,13 @@ fn wetting_does_not_raise_an_already_smooth_materials_roughness() {
     ]);
     let view = camera([0.0, 3.0, 6.0], 0.0, -30.0);
     let dry = harness.render(&view).1;
-    harness.apply(vec![RenderDiff::SetWetness {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetWetness {
         wetness: Some(WetnessDescriptor {
             wetness: 1.0,
             puddles: 0.0,
             frozen: 0.0,
         }),
-    }]);
+    })]);
     let wet = harness.render(&view).1;
     let at = (((HEIGHT - 10) * WIDTH + WIDTH / 2) * 4) as usize;
     assert!(wet[at] <= dry[at], "dry {} wet {}", dry[at], wet[at]);
@@ -309,13 +311,13 @@ fn a_material_that_keeps_dry_stays_dry_beside_one_that_wets() {
 }
 
 fn frozen(puddles: f32, frozen: f32) -> RenderDiff {
-    RenderDiff::SetWetness {
+    RenderDiff::Environment(EnvironmentOp::SetWetness {
         wetness: Some(WetnessDescriptor {
             wetness: 1.0,
             puddles,
             frozen,
         }),
-    }
+    })
 }
 
 /// Pixels whose brightness differs between two renders by more than 3.
@@ -447,12 +449,14 @@ fn puddles_freeze_from_their_edges_in_and_thaw_back() {
 #[test]
 fn snow_lies_over_ice_as_over_water() {
     let mut harness = scene();
-    let snow = |amount: f32| RenderDiff::SetSnow {
-        snow: Some(SnowDescriptor {
-            amount,
-            color: [0.82, 0.86, 0.92],
-            texels_per_metre: 0.0,
-        }),
+    let snow = |amount: f32| {
+        RenderDiff::Environment(EnvironmentOp::SetSnow {
+            snow: Some(SnowDescriptor {
+                amount,
+                color: [0.82, 0.86, 0.92],
+                texels_per_metre: 0.0,
+            }),
+        })
     };
     harness.apply(vec![frozen(1.0, 0.0), snow(1.0)]);
     let over_water = look(&mut harness);

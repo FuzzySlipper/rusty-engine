@@ -14,10 +14,10 @@ use render_host_contracts::{
 };
 use render_model::{
     AtmosphereDescriptor, AutoExposureDescriptor, BloomDescriptor, CloudsDescriptor,
-    ColorGradingDescriptor, FogDescriptor, IndirectAmbient, IndirectLightDescriptor,
-    PrecipitationDescriptor, PrecipitationShape, RenderDiff, RenderFrameDiff,
-    SkyBackgroundDescriptor, SkyLightDescriptor, SnowDescriptor, SunShaftsDescriptor,
-    ToneMappingDescriptor, ToneMappingOperator, WetnessDescriptor, WindDescriptor,
+    ColorGradingDescriptor, EnvironmentOp, FogDescriptor, IndirectAmbient, IndirectLightDescriptor,
+    PrecipitationDescriptor, PrecipitationShape, RenderDiff, SkyBackgroundDescriptor,
+    SkyLightDescriptor, SnowDescriptor, SunShaftsDescriptor, ToneMappingDescriptor,
+    ToneMappingOperator, WetnessDescriptor, WindDescriptor,
 };
 
 use crate::{
@@ -104,110 +104,6 @@ struct CameraTargetState {
     revision: u64,
 }
 
-/// The last moon set in a slot this call: its texture resolves when the call
-/// finishes. An earlier request's texture may be released by then, so only
-/// the last is kept.
-pub(crate) struct StagedMoon {
-    slot: u32,
-    moon: Option<render_model::MoonDescriptor>,
-    texture: NativeRenderResourceReference,
-}
-
-impl StagedMoon {
-    fn off(slot: u32) -> Self {
-        Self {
-            slot,
-            moon: None,
-            texture: NativeRenderResourceReference::default(),
-        }
-    }
-
-    /// Stage `moon` in place of any earlier request for its slot.
-    fn stage(moons: &mut Vec<Self>, moon: Self) {
-        match moons.iter_mut().find(|staged| staged.slot == moon.slot) {
-            Some(staged) => *staged = moon,
-            None => moons.push(moon),
-        }
-    }
-}
-
-impl RuntimeCameraViewCall {
-    /// Republishes, as they are, the sky background, moons, star field,
-    /// decal atlas and image effect that name a caller handle released this
-    /// call; an image effect whose shader was released is turned off. Each
-    /// resolves the released texture to none, so the committed sky never
-    /// names a texture the Engine let go.
-    pub(crate) fn restage_released_textures(&mut self, released: &[u64]) {
-        if released.is_empty() {
-            return;
-        }
-        let names = |handle: u64| released.contains(&handle);
-        let state = &self.state;
-        let background = match state.background {
-            CameraBackground::Sky(id) => names(id),
-            CameraBackground::Blend { first, second, .. } => names(first) || names(second),
-            _ => false,
-        };
-        if background && self.background.is_none() {
-            self.background = Some(state.background);
-        }
-        if let Some(stars) = state.stars {
-            if (names(stars.catalogue.value) || names(stars.band.value)) && self.stars.is_none() {
-                self.stars = Some(Some(stars));
-            }
-        }
-        if let Some(atlas) = state.decal_atlas {
-            if decal_atlas_names(&atlas, names) && self.decal_atlas.is_none() {
-                self.decal_atlas = Some(Some(atlas));
-            }
-        }
-        // A decal naming a released texture goes out again as it was
-        // published, its fade kept; its atlas resolves without the texture.
-        for (id, placed) in &state.decals {
-            let named = placed
-                .atlas
-                .is_some_and(|atlas| decal_atlas_names(&atlas, names));
-            if named && !self.decals.iter().any(|(pending, _)| pending == id) {
-                self.decals.push((
-                    *id,
-                    Some(PendingDecal {
-                        decal: placed.decal.clone(),
-                        atlas: placed.atlas,
-                        life: 0.0,
-                        fade: 0.0,
-                    }),
-                ));
-            }
-        }
-        for (slot, moon) in state.moons.iter().enumerate() {
-            let Some(request) = moon else {
-                continue;
-            };
-            if names(request.texture.value)
-                && !self.moons.iter().any(|staged| staged.slot as usize == slot)
-            {
-                self.moons.push(StagedMoon {
-                    slot: request.slot,
-                    moon: Some(moon_descriptor(request)),
-                    texture: request.texture,
-                });
-            }
-        }
-        // An effect whose shader was released goes, so no later republish
-        // names that shader; one that only lost a texture is republished.
-        if let Some(effect) = self.state.image_effect {
-            if names(effect.shader.value) {
-                self.state.image_effect = None;
-                self.image_effect = Some(None);
-            } else if (names(effect.texture_a.value) || names(effect.texture_b.value))
-                && self.image_effect.is_none()
-            {
-                self.image_effect = Some(Some(effect));
-            }
-        }
-    }
-}
-
 /// What an environment value's check found
 /// (`render_model::EnvironmentCheck`): a refusal with its setter's code, or
 /// what it perceived and draws as given.
@@ -240,92 +136,33 @@ fn moon_descriptor(request: &NativeMoonRequest) -> render_model::MoonDescriptor 
     }
 }
 
-pub(crate) struct RuntimeCameraViewCall {
-    state: CameraState,
-    /// Whether a camera change this call publishes the composition.
-    composition_changed: bool,
-    pub(crate) background: Option<CameraBackground>,
-    /// Fog selected during the call (`Some(None)` turns it off). The
-    /// presentation world retains the selection.
-    pub(crate) fog: Option<Option<FogDescriptor>>,
-    pub(crate) tone_mapping: Option<ToneMappingDescriptor>,
-    /// Bloom, auto exposure, colour grading, the atmosphere, sun shafts and
-    /// the sky's light selected during the call, as fog is.
-    pub(crate) bloom: Option<Option<BloomDescriptor>>,
-    pub(crate) auto_exposure: Option<Option<AutoExposureDescriptor>>,
-    pub(crate) color_grading: Option<Option<ColorGradingDescriptor>>,
-    pub(crate) atmosphere: Option<Option<AtmosphereDescriptor>>,
-    pub(crate) sun_shafts: Option<Option<SunShaftsDescriptor>>,
-    pub(crate) moons: Vec<StagedMoon>,
-    /// The star field as the product asked for it; its resources are
-    /// resolved when the frame is built.
-    pub(crate) stars: Option<Option<NativeStarsRequest>>,
-    pub(crate) wind: Option<Option<WindDescriptor>>,
-    pub(crate) clouds: Option<Option<CloudsDescriptor>>,
-    pub(crate) wetness: Option<Option<WetnessDescriptor>>,
-    pub(crate) snow: Option<Option<SnowDescriptor>>,
-    /// Backdrop links set (Some) or cleared (None) this call, by camera
-    /// handle (0: every view's).
-    pub(crate) backdrops: Vec<(u64, Option<BackdropLink>)>,
-    /// The volumetric fog medium, and fog volumes placed (`Some`) or removed
-    /// (`None`) in call order.
-    pub(crate) volumetric_fog: Option<render_model::VolumetricFogDescriptor>,
-    /// Cloud regions placed (`Some`) or removed (`None`) in call order.
-    pub(crate) cloud_regions: Vec<(u32, Option<render_model::CloudRegionDescriptor>)>,
-    pub(crate) fog_volumes: Vec<(u32, Option<render_model::FogVolumeDescriptor>)>,
-    /// Fog regions and stirrers placed (`Some`) or removed (`None`) in call
-    /// order.
-    pub(crate) fog_regions: Vec<(u32, Option<render_model::FogRegionDescriptor>)>,
-    pub(crate) fog_stirrers: Vec<(u32, Option<render_model::FogStirrerDescriptor>)>,
-    pub(crate) precipitation: Option<Option<PrecipitationDescriptor>>,
-    /// The image effect as the product asked for it; its resources are
-    /// resolved when the frame is built.
-    pub(crate) image_effect: Option<Option<NativeImageEffectRequest>>,
-    /// The shader handle of an effect the frame turned off because the
-    /// product holds no resource under it, to warn of.
-    pub(crate) unresolved_effect_shader: Option<u64>,
-    /// Decals placed (`Some`) or removed (`None`) in call order; their fade
-    /// is stamped when the call is published.
-    pub(crate) decals: Vec<(u64, Option<PendingDecal>)>,
-    pub(crate) decal_atlas: Option<Option<NativeDecalAtlasRequest>>,
-    pub(crate) indirect_light: Option<Option<IndirectLightDescriptor>>,
-    pub(crate) sky_light: Option<Option<SkyLightDescriptor>>,
+/// A part of the environment that names the product's textures, or a shader.
+/// The camera state keeps the request by handle, and its descriptor is
+/// resolved as a call finishes, once for all the call did to it: a texture
+/// released by then resolves to none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Textured {
+    Moon(usize),
+    Stars,
+    DecalAtlas,
+    ImageEffect,
+    Background,
+    Decal(u64),
 }
 
-impl RuntimeCameraViewCall {
-    /// The composition the call leaves, when a camera change published it.
-    pub(crate) fn take_composition(&mut self) -> Option<RendererViewComposition> {
-        std::mem::take(&mut self.composition_changed).then(|| self.state.composition.renderer())
-    }
-
-    /// Where a live camera stands, as the call leaves it.
-    pub(crate) fn camera_position(&self, camera: u64) -> Option<[f64; 3]> {
-        let position = self.state.cameras.get(&camera)?.descriptor.pose.position;
-        Some([position.x, position.y, position.z].map(f64::from))
-    }
-
-    /// The camera of the lowest-ordered primary view and where it stands,
-    /// as the call leaves it.
-    pub(crate) fn primary_camera(&self) -> Option<(u64, [f64; 3])> {
-        let (_, view) = self
-            .state
-            .views
-            .iter()
-            .enumerate()
-            .filter(|(_, view)| view.target.value == 0)
-            .min_by_key(|(index, view)| (view.order, *index))?;
-        let position = self
-            .state
-            .cameras
-            .get(&view.camera.value)?
-            .descriptor
-            .pose
-            .position;
-        Some((
-            view.camera.value,
-            [position.x, position.y, position.z].map(f64::from),
-        ))
-    }
+/// What the open call changed, for its frame.
+#[derive(Default)]
+struct CameraChanges {
+    /// Whether a camera change this call publishes the composition.
+    composition: bool,
+    environment: Vec<EnvironmentOp>,
+    textured: BTreeSet<Textured>,
+    /// Backdrop links set (Some) or cleared (None) this call, by camera
+    /// handle (0: every view's).
+    backdrops: Vec<(u64, Option<BackdropLink>)>,
+    /// How long each decal placed this call shows and fades, stamped when
+    /// the call is published.
+    decal_lives: BTreeMap<u64, DecalLife>,
 }
 
 /// Engine-owned typed camera/view projection. Product facts are copied at the
@@ -353,7 +190,8 @@ pub(crate) struct RuntimeCameraViewBridge {
     surface: NativeCameraSurfaceReadout,
     /// The anchored UI rects of the same report as `surface`.
     viewport_anchors: render_host_contracts::RendererViewportAnchors,
-    staged: Option<RuntimeCameraViewCall>,
+    /// What the open call changed.
+    changes: CameraChanges,
     warnings: crate::diagnostics::RequestWarnings,
     /// The ids live among the scene's items the renderer draws a limited
     /// number of, by the code that warns of more.
@@ -387,7 +225,7 @@ impl RuntimeCameraViewBridge {
                 ..Default::default()
             },
             viewport_anchors: BTreeMap::new(),
-            staged: None,
+            changes: CameraChanges::default(),
             warnings: Default::default(),
             limited: BTreeMap::new(),
             backdrop_links: BTreeMap::new(),
@@ -407,15 +245,9 @@ impl RuntimeCameraViewBridge {
         self.warnings.bind(sink);
     }
 
-    /// Warns, once per handle, that an image effect was turned off because
-    /// the product holds no resource under its shader handle.
-    pub(crate) fn warn_unresolved_effect_shader(&mut self, handle: u64) {
-        self.warnings.warn_for("CSHARP_IMAGE_EFFECT", handle, || {
-            format!(
-                "image effect shader handle {handle} names no resource the product holds \
-                 (released or never opened); the effect is off"
-            )
-        });
+    /// Makes one change to the environment.
+    fn change(&mut self, change: EnvironmentOp) {
+        self.changes.environment.push(change);
     }
 
     /// Warns of what a change's checks perceived, once that change is
@@ -458,8 +290,8 @@ impl RuntimeCameraViewBridge {
     /// each whose descriptor changed (a new link, or its session's origin
     /// moved) and a removal for each that went. A link whose session ended
     /// is dropped.
-    pub(crate) fn backdrop_operations(&mut self, call: &RuntimeCameraViewCall) -> Vec<RenderDiff> {
-        for (camera, link) in &call.backdrops {
+    fn backdrop_operations(&mut self) -> Vec<RenderDiff> {
+        for (camera, link) in &std::mem::take(&mut self.changes.backdrops) {
             match link {
                 Some(link) => {
                     self.backdrop_links.insert(*camera, *link);
@@ -500,18 +332,18 @@ impl RuntimeCameraViewBridge {
         let mut operations = Vec::new();
         for (camera, backdrop) in &desired {
             if self.backdrop_emitted.get(camera) != Some(backdrop) {
-                operations.push(RenderDiff::SetBackdrop {
+                operations.push(RenderDiff::Environment(EnvironmentOp::SetBackdrop {
                     camera: camera_id(*camera),
                     backdrop: Some(*backdrop),
-                });
+                }));
             }
         }
         for camera in self.backdrop_emitted.keys() {
             if !desired.contains_key(camera) {
-                operations.push(RenderDiff::SetBackdrop {
+                operations.push(RenderDiff::Environment(EnvironmentOp::SetBackdrop {
                     camera: camera_id(*camera),
                     backdrop: None,
-                });
+                }));
             }
         }
         self.backdrop_emitted = desired;
@@ -529,131 +361,112 @@ impl RuntimeCameraViewBridge {
     }
 
     pub(crate) fn begin_call(&mut self) {
-        // The call owns the state until it finishes; nothing is copied.
-        self.staged = Some(RuntimeCameraViewCall {
-            state: std::mem::take(&mut self.state),
-            composition_changed: false,
-            background: None,
-            fog: None,
-            tone_mapping: None,
-            bloom: None,
-            auto_exposure: None,
-            color_grading: None,
-            atmosphere: None,
-            sun_shafts: None,
-            moons: Vec::new(),
-            stars: None,
-            wind: None,
-            clouds: None,
-            wetness: None,
-            snow: None,
-            backdrops: Vec::new(),
-            volumetric_fog: None,
-            cloud_regions: Vec::new(),
-            fog_volumes: Vec::new(),
-            fog_regions: Vec::new(),
-            fog_stirrers: Vec::new(),
-            precipitation: None,
-            image_effect: None,
-            unresolved_effect_shader: None,
-            decals: Vec::new(),
-            decal_atlas: None,
-            indirect_light: None,
-            sky_light: None,
-        });
+        self.changes = CameraChanges::default();
     }
 
-    pub(crate) fn take_staged_call(
-        &mut self,
-    ) -> Result<RuntimeCameraViewCall, CsharpEngineServicesError> {
-        self.staged.take().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_CAMERA_VIEW_CALL",
-                "camera/view service was called outside a product call",
-            )
-        })
+    /// The composition the call leaves, when a camera change published it.
+    pub(crate) fn take_composition(&mut self) -> Option<RendererViewComposition> {
+        std::mem::take(&mut self.changes.composition).then(|| self.state.composition.renderer())
     }
 
-    pub(crate) fn commit(&mut self, staged: RuntimeCameraViewCall) {
-        self.state = staged.state;
+    /// Where a live camera stands.
+    pub(crate) fn camera_position(&self, camera: u64) -> Option<[f64; 3]> {
+        let position = self.state.cameras.get(&camera)?.descriptor.pose.position;
+        Some([position.x, position.y, position.z].map(f64::from))
     }
 
-    /// Clears the sky, star field, decal atlas and image effect, the camera
-    /// view's uses of renderer resources, so product shutdown can release
-    /// them in any order.
-    pub(crate) fn retire_textures(&mut self) -> Result<(), CsharpEngineServicesError> {
-        self.clear_sky()?;
-        let staged = self.staged_mut()?;
-        staged.stars = Some(None);
-        staged.state.stars = None;
-        for slot in 0..render_model::MOON_SLOTS {
-            if staged.state.moons[slot].take().is_some() {
-                StagedMoon::stage(&mut staged.moons, StagedMoon::off(slot as u32));
-            }
-        }
-        staged.decal_atlas = Some(None);
-        staged.state.decal_atlas = None;
-        if staged.state.image_effect.take().is_some() {
-            staged.image_effect = Some(None);
-        }
-        Ok(())
+    /// The camera of the lowest-ordered primary view and where it stands.
+    pub(crate) fn primary_camera(&self) -> Option<(u64, [f64; 3])> {
+        let (_, view) = self
+            .state
+            .views
+            .iter()
+            .enumerate()
+            .filter(|(_, view)| view.target.value == 0)
+            .min_by_key(|(index, view)| (view.order, *index))?;
+        let camera = view.camera.value;
+        Some((camera, self.camera_position(camera)?))
     }
 
-    /// A live camera as the call leaves it, as realizers are given it.
+    /// Clears the sky, moons, star field, decal atlas and image effect, the
+    /// camera view's uses of renderer resources, so product shutdown can
+    /// release them in any order.
+    pub(crate) fn retire_textures(&mut self) {
+        self.clear_sky();
+        self.state.moons = Default::default();
+        self.state.stars = None;
+        self.state.decal_atlas = None;
+        self.state.image_effect = None;
+        self.changes
+            .textured
+            .extend((0..render_model::MOON_SLOTS).map(Textured::Moon));
+        self.changes.textured.extend([
+            Textured::Stars,
+            Textured::DecalAtlas,
+            Textured::ImageEffect,
+        ]);
+    }
+
+    /// A live camera, as realizers are given it.
     pub(crate) fn renderer_camera(&self, camera: u64) -> Option<RendererCompositionCamera> {
-        let state = self
-            .staged
-            .as_ref()
-            .map(|staged| &staged.state)
-            .unwrap_or(&self.state);
-        let entry = state.cameras.get(&camera)?;
+        let entry = self.state.cameras.get(&camera)?;
         Some(composition_camera(String::new(), entry))
     }
 
-    /// Whether the sky, a moon, the star field, a decal atlas or the image
-    /// effect, as staged in this call or retained, names `resource`, so its
-    /// release warns and republishes what named it.
-    pub(crate) fn uses_sky_texture(&self, resource: u64) -> bool {
-        let state = self
-            .staged
-            .as_ref()
-            .map(|staged| &staged.state)
-            .unwrap_or(&self.state);
-        let stars = state
-            .stars
-            .is_some_and(|stars| stars.catalogue.value == resource || stars.band.value == resource);
-        let moons = state
-            .moons
-            .iter()
-            .flatten()
-            .any(|moon| moon.texture.value == resource);
-        let names = |texture: u64| texture == resource;
-        let decals = state
-            .decal_atlas
-            .iter()
-            .chain(
-                state
-                    .decals
-                    .values()
-                    .filter_map(|placed| placed.atlas.as_ref()),
-            )
-            .any(|atlas| decal_atlas_names(atlas, names));
-        let effect = state.image_effect.is_some_and(|effect| {
-            [effect.shader, effect.texture_a, effect.texture_b]
+    /// The product released `resource`: what of the environment names it is
+    /// drawn without it from this call on. Whether anything does.
+    pub(crate) fn resource_released(&mut self, resource: u64) -> bool {
+        let state = &mut self.state;
+        let atlas = |atlas: &NativeDecalAtlasRequest| {
+            [atlas.color, atlas.normals, atlas.emission]
                 .iter()
-                .any(|used| used.value == resource)
-        });
-        stars
-            || moons
-            || decals
-            || effect
-            || match state.background {
-                CameraBackground::Sky(id) => id == resource,
-                CameraBackground::Blend { first, second, .. } => {
-                    first == resource || second == resource
-                }
-                _ => false,
+                .any(|texture| texture.value == resource)
+        };
+        let mut named = Vec::new();
+        let background = match state.background {
+            CameraBackground::Sky(sky) => sky == resource,
+            CameraBackground::Blend { first, second, .. } => {
+                first == resource || second == resource
             }
+            CameraBackground::Default | CameraBackground::Color(_) => false,
+        };
+        if background {
+            named.push(Textured::Background);
+        }
+        for (slot, moon) in state.moons.iter().enumerate() {
+            if moon.is_some_and(|moon| moon.texture.value == resource) {
+                named.push(Textured::Moon(slot));
+            }
+        }
+        if state
+            .stars
+            .is_some_and(|stars| stars.catalogue.value == resource || stars.band.value == resource)
+        {
+            named.push(Textured::Stars);
+        }
+        if state.decal_atlas.as_ref().is_some_and(atlas) {
+            named.push(Textured::DecalAtlas);
+        }
+        for (id, placed) in &state.decals {
+            if placed.atlas.as_ref().is_some_and(atlas) {
+                named.push(Textured::Decal(*id));
+            }
+        }
+        if let Some(effect) = state.image_effect {
+            // An effect whose shader went goes with it.
+            if effect.shader.value == resource {
+                state.image_effect = None;
+                named.push(Textured::ImageEffect);
+            } else if [effect.texture_a, effect.texture_b]
+                .iter()
+                .any(|texture| texture.value == resource)
+            {
+                named.push(Textured::ImageEffect);
+            }
+        }
+        let any = !named.is_empty();
+        self.changes.textured.extend(named);
+        any
     }
 
     /// The committed camera composition, without entering a product
@@ -663,28 +476,14 @@ impl RuntimeCameraViewBridge {
         self.state.composition.renderer()
     }
 
-    fn staged_mut(&mut self) -> Result<&mut RuntimeCameraViewCall, CsharpEngineServicesError> {
-        self.staged.as_mut().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_CAMERA_VIEW_CALL",
-                "camera/view service was called outside a product call",
-            )
-        })
-    }
-
-    // Each change below checks everything that can refuse it before it
-    // changes anything, so a refused change leaves the call's cameras,
-    // targets and composition as they were.
-
     fn create(
         &mut self,
         descriptor: NativeCameraDescriptor,
     ) -> Result<NativeCameraHandle, CsharpEngineServicesError> {
         let perceived = validate_descriptor(&descriptor)?;
-        let staged = self.staged_mut()?;
-        let handle = staged.state.next_camera;
-        staged.state.next_camera = handle + 1;
-        staged.state.cameras.insert(
+        let handle = self.state.next_camera;
+        self.state.next_camera = handle + 1;
+        self.state.cameras.insert(
             handle,
             CameraEntry {
                 descriptor,
@@ -703,8 +502,7 @@ impl RuntimeCameraViewBridge {
         request: NativeCameraUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let perceived = validate_descriptor(&request.descriptor)?;
-        let staged = self.staged_mut()?;
-        let camera = staged
+        let camera = self
             .state
             .cameras
             .get_mut(&request.camera.value)
@@ -715,8 +513,8 @@ impl RuntimeCameraViewBridge {
         // The established immediate update path explicitly drops retained
         // sampling state, so it cannot accidentally keep smoothing a new pose.
         camera.motion = None;
-        staged.state.patch_camera(request.camera.value);
-        staged.composition_changed = true;
+        self.state.patch_camera(request.camera.value);
+        self.changes.composition = true;
         self.warn_perceived(perceived);
         Ok(())
     }
@@ -727,8 +525,7 @@ impl RuntimeCameraViewBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let mut perceived = validate_descriptor(&request.descriptor)?;
         let motion = sample_motion(request, &mut perceived)?;
-        let staged = self.staged_mut()?;
-        let camera = staged
+        let camera = self
             .state
             .cameras
             .get_mut(&request.camera.value)
@@ -744,8 +541,8 @@ impl RuntimeCameraViewBridge {
             camera.motion = None;
         }
         camera.descriptor = request.descriptor;
-        staged.state.patch_camera(request.camera.value);
-        staged.composition_changed = true;
+        self.state.patch_camera(request.camera.value);
+        self.changes.composition = true;
         self.warn_perceived(perceived);
         Ok(())
     }
@@ -755,8 +552,7 @@ impl RuntimeCameraViewBridge {
         request: NativeCameraReplaceRequest,
     ) -> Result<NativeCameraHandle, CsharpEngineServicesError> {
         let perceived = validate_descriptor(&request.replacement)?;
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let state = &mut self.state;
         if !state.cameras.contains_key(&request.camera.value) {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_CAMERA_HANDLE",
@@ -787,7 +583,7 @@ impl RuntimeCameraViewBridge {
             }
         }
         state.rebuild_composition();
-        staged.composition_changed = true;
+        self.changes.composition = true;
         self.warn_perceived(perceived);
         Ok(NativeCameraHandle { value: replacement })
     }
@@ -796,8 +592,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         descriptor: NativeCameraTargetDescriptor,
     ) -> Result<NativeCameraTargetHandle, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let handle = staged.state.next_target;
+        let handle = self.state.next_target;
         let next_target = handle + 1;
         let target = CameraTargetState {
             descriptor,
@@ -807,9 +602,9 @@ impl RuntimeCameraViewBridge {
         composition_target(handle, target)
             .validate()
             .map_err(target_descriptor_error)?;
-        staged.state.next_target = next_target;
+        self.state.next_target = next_target;
         // Nor does any view name the new target.
-        staged.state.targets.insert(handle, target);
+        self.state.targets.insert(handle, target);
         Ok(NativeCameraTargetHandle { value: handle })
     }
 
@@ -817,8 +612,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeCameraTargetUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let state = &mut self.state;
         let handle = request.target.value;
         let current = state.targets.get(&handle).ok_or_else(|| {
             CsharpEngineServicesError::new(
@@ -835,7 +629,7 @@ impl RuntimeCameraViewBridge {
         let over_budget = state.composition.over_target_budget(handle, &rendered);
         state.targets.insert(handle, target);
         state.patch_target(handle, rendered);
-        staged.composition_changed = true;
+        self.changes.composition = true;
         if let Some(error) = over_budget {
             self.warnings
                 .warn("CSHARP_CAMERA_COMPOSITION", || composition_warning(error));
@@ -853,15 +647,14 @@ impl RuntimeCameraViewBridge {
                 "the primary surface is not an owned camera target",
             ));
         }
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let state = &mut self.state;
         state.targets.remove(&target.value);
         state.views.retain(|view| view.target.value != target.value);
         state
             .presentations
             .retain(|presentation| presentation.source_target != target);
         state.rebuild_composition();
-        staged.composition_changed = true;
+        self.changes.composition = true;
         Ok(())
     }
 
@@ -875,8 +668,7 @@ impl RuntimeCameraViewBridge {
             request.presentations_len,
             "camera composition presentations",
         )?;
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let state = &mut self.state;
         let target_refused = |detail: &str| {
             CsharpEngineServicesError::new("CSHARP_CAMERA_COMPOSITION_TARGET", detail)
         };
@@ -937,7 +729,7 @@ impl RuntimeCameraViewBridge {
         state.presentations = presentations.to_vec();
         state.active_camera = None;
         state.composition = composition;
-        staged.composition_changed = true;
+        self.changes.composition = true;
         if let Some(error) = perceived {
             self.warnings
                 .warn("CSHARP_CAMERA_COMPOSITION", || composition_warning(error));
@@ -946,8 +738,7 @@ impl RuntimeCameraViewBridge {
     }
 
     fn destroy(&mut self, camera: NativeCameraHandle) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let state = &mut self.state;
         // Replacement turns the prior owner into a tombstone. Its generated
         // IDisposable must remain safe to release in normal owner-first or
         // replacement-first teardown order.
@@ -957,13 +748,12 @@ impl RuntimeCameraViewBridge {
             state.active_camera = None;
         }
         state.rebuild_composition();
-        staged.composition_changed = true;
+        self.changes.composition = true;
         Ok(())
     }
 
     fn set_active(&mut self, camera: NativeCameraHandle) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let state = &mut self.state;
         let entry = state.cameras.get(&camera.value).ok_or_else(|| {
             CsharpEngineServicesError::new("CSHARP_CAMERA_HANDLE", "camera handle is not live")
         })?;
@@ -976,18 +766,17 @@ impl RuntimeCameraViewBridge {
         state.presentations.clear();
         state.active_camera = Some(camera.value);
         state.rebuild_composition();
-        staged.composition_changed = true;
+        self.changes.composition = true;
         Ok(())
     }
 
     fn clear_active(&mut self) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
+        let state = &mut self.state;
         state.views.clear();
         state.presentations.clear();
         state.active_camera = None;
         state.composition = RetainedComposition::default();
-        staged.composition_changed = true;
+        self.changes.composition = true;
         Ok(())
     }
 
@@ -1001,17 +790,14 @@ impl RuntimeCameraViewBridge {
                 "sky texture handle must be non-zero",
             ));
         }
-        let staged = self.staged_mut()?;
-        staged.state.background = CameraBackground::Sky(texture.value);
-        staged.background = Some(staged.state.background);
+        self.state.background = CameraBackground::Sky(texture.value);
+        self.changes.textured.insert(Textured::Background);
         Ok(())
     }
 
-    fn clear_sky(&mut self) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        staged.state.background = CameraBackground::Default;
-        staged.background = Some(staged.state.background);
-        Ok(())
+    fn clear_sky(&mut self) {
+        self.state.background = CameraBackground::Default;
+        self.changes.textured.insert(Textured::Background);
     }
 
     fn set_background_color(
@@ -1034,9 +820,8 @@ impl RuntimeCameraViewBridge {
                 "background color must be finite",
             ));
         }
-        let staged = self.staged_mut()?;
-        staged.state.background = CameraBackground::Color(color);
-        staged.background = Some(staged.state.background);
+        self.state.background = CameraBackground::Color(color);
+        self.changes.textured.insert(Textured::Background);
         let perceived = (color[..3].iter().any(|component| *component < 0.0)
             || request.color.a != 1.0)
             .then_some("the background colour is negative or not opaque");
@@ -1066,7 +851,7 @@ impl RuntimeCameraViewBridge {
             Some(fog) => environment_checked("CSHARP_FOG", fog.check())?,
             None => None,
         };
-        self.staged_mut()?.fog = Some(fog);
+        self.change(EnvironmentOp::SetFog { fog });
         self.warn_drawn("CSHARP_FOG", perceived);
         Ok(())
     }
@@ -1101,13 +886,12 @@ impl RuntimeCameraViewBridge {
         camera: NativeCameraHandle,
         anchor: &str,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let entry = staged.state.cameras.get_mut(&camera.value).ok_or_else(|| {
+        let entry = self.state.cameras.get_mut(&camera.value).ok_or_else(|| {
             CsharpEngineServicesError::new("CSHARP_CAMERA_HANDLE", "camera handle is not live")
         })?;
         entry.viewport_anchor = (!anchor.is_empty()).then(|| anchor.to_owned());
-        staged.state.rebuild_composition();
-        staged.composition_changed = true;
+        self.state.rebuild_composition();
+        self.changes.composition = true;
         Ok(())
     }
 
@@ -1124,14 +908,16 @@ impl RuntimeCameraViewBridge {
             ));
         }
         let perceived = request.exposure < 0.0;
-        self.staged_mut()?.tone_mapping = Some(ToneMappingDescriptor {
-            operator: match request.operator {
-                NativeToneMappingOperator::None => ToneMappingOperator::None,
-                NativeToneMappingOperator::Neutral => ToneMappingOperator::Neutral,
-                NativeToneMappingOperator::AcesFilmic => ToneMappingOperator::AcesFilmic,
-                NativeToneMappingOperator::Rolloff => ToneMappingOperator::Rolloff,
+        self.change(EnvironmentOp::SetToneMapping {
+            tone_mapping: ToneMappingDescriptor {
+                operator: match request.operator {
+                    NativeToneMappingOperator::None => ToneMappingOperator::None,
+                    NativeToneMappingOperator::Neutral => ToneMappingOperator::Neutral,
+                    NativeToneMappingOperator::AcesFilmic => ToneMappingOperator::AcesFilmic,
+                    NativeToneMappingOperator::Rolloff => ToneMappingOperator::Rolloff,
+                },
+                exposure: request.exposure,
             },
-            exposure: request.exposure,
         });
         self.warn_drawn(
             "CSHARP_TONE_MAPPING",
@@ -1148,7 +934,9 @@ impl RuntimeCameraViewBridge {
             intensity: request.intensity,
         };
         let perceived = environment_checked("CSHARP_BLOOM", bloom.check())?;
-        self.staged_mut()?.bloom = Some((request.intensity > 0.0).then_some(bloom));
+        self.change(EnvironmentOp::SetBloom {
+            bloom: (request.intensity > 0.0).then_some(bloom),
+        });
         self.warn_drawn("CSHARP_BLOOM", perceived);
         Ok(())
     }
@@ -1168,7 +956,9 @@ impl RuntimeCameraViewBridge {
         } else {
             None
         };
-        self.staged_mut()?.auto_exposure = Some(request.enabled.then_some(auto_exposure));
+        self.change(EnvironmentOp::SetAutoExposure {
+            auto_exposure: request.enabled.then_some(auto_exposure),
+        });
         self.warn_drawn("CSHARP_AUTO_EXPOSURE", perceived);
         Ok(())
     }
@@ -1186,7 +976,9 @@ impl RuntimeCameraViewBridge {
         let perceived = environment_checked("CSHARP_COLOR_GRADING", grading.check())?;
         // All zero grades nothing: the finish skips grading.
         let graded = grading != ColorGradingDescriptor::default();
-        self.staged_mut()?.color_grading = Some(graded.then_some(grading));
+        self.change(EnvironmentOp::SetColorGrading {
+            color_grading: graded.then_some(grading),
+        });
         self.warn_drawn("CSHARP_COLOR_GRADING", perceived);
         Ok(())
     }
@@ -1222,7 +1014,9 @@ impl RuntimeCameraViewBridge {
         let perceived = environment_checked("CSHARP_ATMOSPHERE", atmosphere.check())?;
         // All zero is no atmosphere.
         let set = atmosphere != AtmosphereDescriptor::default();
-        self.staged_mut()?.atmosphere = Some(set.then_some(atmosphere));
+        self.change(EnvironmentOp::SetAtmosphere {
+            atmosphere: set.then_some(atmosphere),
+        });
         self.warn_drawn("CSHARP_ATMOSPHERE", perceived);
         Ok(())
     }
@@ -1236,7 +1030,9 @@ impl RuntimeCameraViewBridge {
             length: request.length.clamp(0.0, 1.0),
         };
         environment_checked("CSHARP_SUN_SHAFTS", shafts.check())?;
-        self.staged_mut()?.sun_shafts = Some((request.intensity > 0.0).then_some(shafts));
+        self.change(EnvironmentOp::SetSunShafts {
+            sun_shafts: (request.intensity > 0.0).then_some(shafts),
+        });
         Ok(())
     }
 
@@ -1251,22 +1047,13 @@ impl RuntimeCameraViewBridge {
         }
         // Radiance 0 (the default request) takes the moon away, whatever else.
         if request.radiance == 0.0 {
-            let staged = self.staged_mut()?;
-            staged.state.moons[slot] = None;
-            StagedMoon::stage(&mut staged.moons, StagedMoon::off(request.slot));
+            self.state.moons[slot] = None;
+            self.changes.textured.insert(Textured::Moon(slot));
             return Ok(());
         }
         let perceived = environment_checked("CSHARP_MOON", moon.check())?;
-        let staged = self.staged_mut()?;
-        staged.state.moons[slot] = Some(request);
-        StagedMoon::stage(
-            &mut staged.moons,
-            StagedMoon {
-                slot: request.slot,
-                moon: Some(moon),
-                texture: request.texture,
-            },
-        );
+        self.state.moons[slot] = Some(request);
+        self.changes.textured.insert(Textured::Moon(slot));
         self.warn_drawn("CSHARP_MOON", perceived);
         Ok(())
     }
@@ -1274,9 +1061,8 @@ impl RuntimeCameraViewBridge {
     fn set_stars(&mut self, request: NativeStarsRequest) -> Result<(), CsharpEngineServicesError> {
         // Catalogue 0 (the default request) takes the field away.
         if request.catalogue.value == 0 {
-            let staged = self.staged_mut()?;
-            staged.stars = Some(None);
-            staged.state.stars = None;
+            self.changes.textured.insert(Textured::Stars);
+            self.state.stars = None;
             return Ok(());
         }
         let [x, y, z, w] = [
@@ -1320,9 +1106,8 @@ impl RuntimeCameraViewBridge {
             && request.brightness >= 0.0
             && request.band_strength >= 0.0
             && request.twinkle >= 0.0;
-        let staged = self.staged_mut()?;
-        staged.stars = Some(Some(request));
-        staged.state.stars = Some(request);
+        self.changes.textured.insert(Textured::Stars);
+        self.state.stars = Some(request);
         self.warn_drawn(
             "CSHARP_STARS",
             (!in_range).then_some("a star field's limiting magnitude is outside -30 to 30, or its brightness, band strength or twinkle negative"),
@@ -1337,7 +1122,9 @@ impl RuntimeCameraViewBridge {
             gust: request.gust.clamp(0.0, 1.0),
         };
         environment_checked("CSHARP_WIND", wind.check())?;
-        self.staged_mut()?.wind = Some((request.strength > 0.0).then_some(wind));
+        self.change(EnvironmentOp::SetWind {
+            wind: (request.strength > 0.0).then_some(wind),
+        });
         Ok(())
     }
 
@@ -1362,7 +1149,9 @@ impl RuntimeCameraViewBridge {
         let perceived = environment_checked("CSHARP_CLOUDS", clouds.check())?;
         // Coverage 0 draws no layer, but its altitude, scale, drift, kind and
         // twilight still shape the cloud regions under it.
-        self.staged_mut()?.clouds = Some(Some(clouds));
+        self.change(EnvironmentOp::SetClouds {
+            clouds: Some(clouds),
+        });
         self.warn_drawn("CSHARP_CLOUDS", perceived);
         Ok(())
     }
@@ -1378,19 +1167,14 @@ impl RuntimeCameraViewBridge {
         };
         environment_checked("CSHARP_WETNESS", wetness.check())?;
         let wetness = (wetness.wetness > 0.0).then_some(wetness);
-        let staged = self.staged_mut()?;
-        staged.state.wetness = wetness;
-        staged.wetness = Some(wetness);
+        self.state.wetness = wetness;
+        self.change(EnvironmentOp::SetWetness { wetness });
         Ok(())
     }
 
     /// The wetness in force as this call leaves it.
     fn read_wetness(&self) -> NativeWetnessReadout {
-        let state = self
-            .staged
-            .as_ref()
-            .map(|staged| &staged.state)
-            .unwrap_or(&self.state);
+        let state = &self.state;
         state
             .wetness
             .map_or_else(Default::default, |wetness| NativeWetnessReadout {
@@ -1428,20 +1212,15 @@ impl RuntimeCameraViewBridge {
             .any(|value| *value < 0.0)
             .then_some("the snow's colour is negative");
         let snow = (snow.amount > 0.0).then_some(snow);
-        let staged = self.staged_mut()?;
-        staged.state.snow = snow;
-        staged.snow = Some(snow);
+        self.state.snow = snow;
+        self.change(EnvironmentOp::SetSnow { snow });
         self.warn_drawn("CSHARP_SNOW", snow.and(perceived));
         Ok(())
     }
 
     /// The snow in force as this call leaves it.
     fn read_snow(&self) -> NativeSnowReadout {
-        let state = self
-            .staged
-            .as_ref()
-            .map(|staged| &staged.state)
-            .unwrap_or(&self.state);
+        let state = &self.state;
         state
             .snow
             .map_or_else(Default::default, |snow| NativeSnowReadout {
@@ -1493,11 +1272,10 @@ impl RuntimeCameraViewBridge {
             ));
         }
         let camera = request.camera.camera.value;
-        let staged = self.staged_mut()?;
-        if camera != 0 && !staged.state.cameras.contains_key(&camera) {
+        if camera != 0 && !self.state.cameras.contains_key(&camera) {
             return Err(refused("the backdrop names a camera that does not live"));
         }
-        staged.backdrops.push((
+        self.changes.backdrops.push((
             camera,
             Some(BackdropLink {
                 session: session.value,
@@ -1513,7 +1291,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeClearBackdropRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        self.staged_mut()?
+        self.changes
             .backdrops
             .push((request.camera.camera.value, None));
         Ok(())
@@ -1533,9 +1311,10 @@ impl RuntimeCameraViewBridge {
             thickness: request.thickness,
         };
         let perceived = environment_checked("CSHARP_CLOUD_REGION", region.check())?;
-        self.staged_mut()?
-            .cloud_regions
-            .push((request.id, Some(region)));
+        self.change(EnvironmentOp::SetCloudRegion {
+            id: request.id,
+            region,
+        });
         self.hold_limited(
             "CSHARP_CLOUD_REGION_LIMIT",
             "cloud regions",
@@ -1550,7 +1329,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeCloudRegionRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
-        self.staged_mut()?.cloud_regions.push((request.id, None));
+        self.change(EnvironmentOp::RemoveCloudRegion { id: request.id });
         self.release_limited("CSHARP_CLOUD_REGION_LIMIT", request.id);
         Ok(())
     }
@@ -1572,7 +1351,7 @@ impl RuntimeCameraViewBridge {
         // Past ±1 the Henyey–Greenstein phase is negative, and its square
         // overflows for a huge anisotropy.
         fog.anisotropy = fog.anisotropy.clamp(-1.0, 1.0);
-        self.staged_mut()?.volumetric_fog = Some(fog);
+        self.change(EnvironmentOp::SetVolumetricFog { fog });
         self.warn_drawn("CSHARP_VOLUMETRIC_FOG", perceived);
         Ok(())
     }
@@ -1599,9 +1378,10 @@ impl RuntimeCameraViewBridge {
             noise_velocity: vec3(request.noise_velocity),
         };
         let perceived = environment_checked("CSHARP_FOG_VOLUME", volume.check())?;
-        self.staged_mut()?
-            .fog_volumes
-            .push((request.id, Some(volume)));
+        self.change(EnvironmentOp::SetFogVolume {
+            id: request.id,
+            volume,
+        });
         self.hold_limited(
             "CSHARP_FOG_VOLUME_LIMIT",
             "fog volumes",
@@ -1667,9 +1447,8 @@ impl RuntimeCameraViewBridge {
         }
         let in_range =
             size.iter().all(|value| *value > 0.0) && emission.iter().all(|value| *value >= 0.0);
-        let staged = self.staged_mut()?;
-        if !staged.state.decals.contains_key(&request.id)
-            && staged.state.decals.len() >= render_model::DecalDescriptor::MAX_DECALS
+        if !self.state.decals.contains_key(&request.id)
+            && self.state.decals.len() >= render_model::DecalDescriptor::MAX_DECALS
         {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_DECAL_BUDGET",
@@ -1693,24 +1472,22 @@ impl RuntimeCameraViewBridge {
             fade_end: 0.0,
             atlas: None,
         };
-        staged.state.decals.insert(
+        self.state.decals.insert(
             request.id,
             PlacedDecal {
-                end: 0.0,
                 emissive: emission != [0.0; 3],
                 atlas,
-                decal: decal.clone(),
+                decal,
             },
         );
-        staged.decals.push((
+        self.changes.textured.insert(Textured::Decal(request.id));
+        self.changes.decal_lives.insert(
             request.id,
-            Some(PendingDecal {
-                decal,
-                atlas,
-                life: f64::from(request.life_seconds),
+            DecalLife {
+                shown: f64::from(request.life_seconds),
                 fade: f64::from(request.fade_seconds),
-            }),
-        ));
+            },
+        );
         self.warn_drawn(
             "CSHARP_DECAL",
             (!in_range).then_some("a decal's size is not above 0, or its emission negative"),
@@ -1722,9 +1499,8 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeDecalRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        if staged.state.decals.remove(&request.id).is_some() {
-            staged.decals.push((request.id, None));
+        if self.state.decals.remove(&request.id).is_some() {
+            self.changes.textured.insert(Textured::Decal(request.id));
         }
         Ok(())
     }
@@ -1734,19 +1510,14 @@ impl RuntimeCameraViewBridge {
         request: NativeDecalAtlasRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let atlas = (request.color.value != 0).then_some(request);
-        let staged = self.staged_mut()?;
-        staged.decal_atlas = Some(atlas);
-        staged.state.decal_atlas = atlas;
+        self.changes.textured.insert(Textured::DecalAtlas);
+        self.state.decal_atlas = atlas;
         Ok(())
     }
 
     /// The decals placed as this call leaves them.
     fn read_decals(&self) -> NativeDecalReadout {
-        let state = self
-            .staged
-            .as_ref()
-            .map(|staged| &staged.state)
-            .unwrap_or(&self.state);
+        let state = &self.state;
         NativeDecalReadout {
             decals: state.decals.len() as u32,
             budget: render_model::DecalDescriptor::MAX_DECALS as u32,
@@ -1762,7 +1533,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeFogVolumeRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
-        self.staged_mut()?.fog_volumes.push((request.id, None));
+        self.change(EnvironmentOp::RemoveFogVolume { id: request.id });
         self.release_limited("CSHARP_FOG_VOLUME_LIMIT", request.id);
         Ok(())
     }
@@ -1787,9 +1558,10 @@ impl RuntimeCameraViewBridge {
             settle_seconds: request.settle_seconds,
         };
         let perceived = environment_checked("CSHARP_FOG_REGION", region.check())?;
-        self.staged_mut()?
-            .fog_regions
-            .push((request.id, Some(region)));
+        self.change(EnvironmentOp::SetFogRegion {
+            id: request.id,
+            region,
+        });
         self.hold_limited(
             "CSHARP_FOG_REGION_LIMIT",
             "fog regions",
@@ -1804,7 +1576,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeFogRegionRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
-        self.staged_mut()?.fog_regions.push((request.id, None));
+        self.change(EnvironmentOp::RemoveFogRegion { id: request.id });
         self.release_limited("CSHARP_FOG_REGION_LIMIT", request.id);
         Ok(())
     }
@@ -1822,9 +1594,10 @@ impl RuntimeCameraViewBridge {
             clear: request.clear.clamp(0.0, 1.0),
         };
         environment_checked("CSHARP_FOG_STIRRER", stirrer.check())?;
-        self.staged_mut()?
-            .fog_stirrers
-            .push((request.id, Some(stirrer)));
+        self.change(EnvironmentOp::SetFogStirrer {
+            id: request.id,
+            stirrer,
+        });
         self.hold_limited(
             "CSHARP_FOG_STIRRER_LIMIT",
             "fog stirrers",
@@ -1838,7 +1611,7 @@ impl RuntimeCameraViewBridge {
         &mut self,
         request: NativeFogStirrerRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
-        self.staged_mut()?.fog_stirrers.push((request.id, None));
+        self.change(EnvironmentOp::RemoveFogStirrer { id: request.id });
         self.release_limited("CSHARP_FOG_STIRRER_LIMIT", request.id);
         Ok(())
     }
@@ -1867,9 +1640,8 @@ impl RuntimeCameraViewBridge {
                 "image effect parameters must be finite",
             ));
         }
-        let staged = self.staged_mut()?;
-        staged.image_effect = Some(effect);
-        staged.state.image_effect = effect;
+        self.changes.textured.insert(Textured::ImageEffect);
+        self.state.image_effect = effect;
         Ok(())
     }
 
@@ -1899,7 +1671,7 @@ impl RuntimeCameraViewBridge {
         };
         let perceived = environment_checked("CSHARP_PRECIPITATION", precipitation.check())?;
         let precipitation = (request.drops > 0).then_some(precipitation);
-        self.staged_mut()?.precipitation = Some(precipitation);
+        self.change(EnvironmentOp::SetPrecipitation { precipitation });
         self.warn_drawn("CSHARP_PRECIPITATION", precipitation.and(perceived));
         Ok(())
     }
@@ -1924,7 +1696,9 @@ impl RuntimeCameraViewBridge {
         } else {
             environment_checked("CSHARP_INDIRECT_LIGHT", descriptor.check())?
         };
-        self.staged_mut()?.indirect_light = Some((!off).then_some(descriptor));
+        self.change(EnvironmentOp::SetIndirectLight {
+            indirect_light: (!off).then_some(descriptor),
+        });
         self.warn_drawn("CSHARP_INDIRECT_LIGHT", perceived);
         Ok(())
     }
@@ -1937,7 +1711,9 @@ impl RuntimeCameraViewBridge {
             intensity: request.intensity,
         };
         environment_checked("CSHARP_SKY_LIGHT", sky_light.check())?;
-        self.staged_mut()?.sky_light = Some((request.intensity > 0.0).then_some(sky_light));
+        self.change(EnvironmentOp::SetSkyLight {
+            sky_light: (request.intensity > 0.0).then_some(sky_light),
+        });
         Ok(())
     }
 }
@@ -2307,294 +2083,189 @@ fn composition_warning(error: render_host_contracts::RendererHostContractError) 
     format!("camera composition is drawn clamped or over budget: {error:?}")
 }
 
-/// The call's background, fog, tone mapping, bloom, auto exposure, colour
-/// grading, atmosphere, sun shaft and sky light selections as one frame, or
-/// None when the call selected none of them.
-/// A placed decal: the presentation seconds it is gone at (0: it stays; a
-/// decal placed this call has 0 until it is published, `decal_operations`),
-/// and whether it emits light (`ReadDecals`); its own atlas, whose textures
-/// may not be released while it samples them, and the decal as last
-/// published, so a release republishes it unchanged but for the texture.
+/// A placed decal: whether it emits light (`ReadDecals`), its own atlas as
+/// the product asked for it, and the decal as last published. Its fade is
+/// stamped when the call that placed it is published.
 #[derive(Debug, Clone)]
 pub(crate) struct PlacedDecal {
-    end: f64,
     emissive: bool,
     atlas: Option<NativeDecalAtlasRequest>,
     decal: render_model::DecalDescriptor,
 }
 
-/// A decal as the product placed it: its fade is stamped on the
-/// presentation timeline when the call is published, and its own atlas
-/// resolved to the textures it names.
-#[derive(Debug, Clone)]
-pub(crate) struct PendingDecal {
-    decal: render_model::DecalDescriptor,
-    atlas: Option<NativeDecalAtlasRequest>,
-    life: f64,
+/// How long a decal shows, 0 for good, and then fades, seconds.
+#[derive(Debug, Clone, Copy)]
+struct DecalLife {
+    shown: f64,
     fade: f64,
-}
-
-/// Whether a decal atlas names a texture `names` picks.
-fn decal_atlas_names(atlas: &NativeDecalAtlasRequest, names: impl Fn(u64) -> bool) -> bool {
-    [atlas.color, atlas.normals, atlas.emission]
-        .iter()
-        .any(|texture| names(texture.value))
 }
 
 /// The shortest fade, presentation seconds: a decal with a life and no fade
 /// goes at once, not by a division by zero.
 const DECAL_SHORTEST_FADE: f64 = 1e-3;
 
-/// The decals this call placed and removed, stamped at presentation second
-/// `now` (the call's published time): a decal with a life shows until `now`
-/// plus it, then fades out. Then every decal whose fade has ended by `now`
-/// is removed. A decal's own atlas names its textures by id, each defined
-/// through the projector as the camera's atlas's are.
-pub(crate) fn decal_operations(
-    call: &mut RuntimeCameraViewCall,
-    appearance: &mut RuntimeAppearanceCall,
-    now: f64,
-) -> Result<Vec<RenderDiff>, CsharpEngineServicesError> {
-    let mut operations = Vec::new();
-    // Each atlas resolves once a call, however many decals name it.
-    let mut resolved: Vec<(
-        NativeDecalAtlasRequest,
-        Option<render_model::DecalAtlasDescriptor>,
-    )> = Vec::new();
-    for (id, change) in std::mem::take(&mut call.decals) {
-        match change {
-            Some(PendingDecal {
-                mut decal,
-                atlas,
-                life,
-                fade,
-            }) => {
-                if life > 0.0 {
-                    decal.fade_start = now + life;
-                    decal.fade_end = decal.fade_start + fade.max(DECAL_SHORTEST_FADE);
+impl RuntimeCameraViewBridge {
+    /// The environment as the call changed it, at presentation second `now`
+    /// (the call's published time). Each texture and shader it names is
+    /// defined through the projector, so it is released with its resource.
+    pub(crate) fn environment_operations(
+        &mut self,
+        appearance: &mut RuntimeAppearanceCall,
+        now: f64,
+    ) -> Result<Vec<RenderDiff>, CsharpEngineServicesError> {
+        let mut operations: Vec<RenderDiff> = std::mem::take(&mut self.changes.environment)
+            .into_iter()
+            .map(RenderDiff::Environment)
+            .collect();
+        // Each decal's atlas resolves once a call, however many name it.
+        let mut atlases = Vec::new();
+        for textured in std::mem::take(&mut self.changes.textured) {
+            let change = match textured {
+                Textured::Background => {
+                    background_operation(self.state.background, appearance, &mut operations)?
                 }
-                // A decal placed and removed in the call is not published.
-                let Some(placed) = call.state.decals.get_mut(&id) else {
-                    continue;
-                };
-                decal.atlas = match atlas {
-                    Some(request) => {
-                        let same = |known: &NativeDecalAtlasRequest| {
-                            [known.color, known.normals, known.emission]
-                                .map(|texture| texture.value)
-                                == [request.color, request.normals, request.emission]
-                                    .map(|texture| texture.value)
-                        };
-                        match resolved.iter().find(|(known, _)| same(known)) {
-                            Some((_, atlas)) => atlas.clone(),
-                            // The decal keeps its own atlas when a texture
-                            // in it is released, drawing without it rather
-                            // than the camera's.
-                            None => {
-                                let (textures, atlas) = appearance.decal_atlas(request)?;
-                                for texture in textures {
-                                    appearance.define_view_texture(texture, &mut operations);
-                                }
-                                resolved.push((request, Some(atlas.clone())));
-                                Some(atlas)
+                Textured::Moon(slot) => {
+                    let mut moon = None;
+                    if let Some(request) = &self.state.moons[slot] {
+                        let mut drawn = moon_descriptor(request);
+                        if let Some(texture) = appearance.moon_texture(request.texture)? {
+                            drawn.texture = Some(texture.id.clone());
+                            appearance.define_view_texture(texture, &mut operations);
+                        }
+                        moon = Some(drawn);
+                    }
+                    EnvironmentOp::SetMoon {
+                        slot: slot as u32,
+                        moon,
+                    }
+                }
+                Textured::Stars => {
+                    let mut stars = None;
+                    if let Some(request) = self.state.stars {
+                        if let Some((band, field)) = appearance.star_field(request)? {
+                            if let Some(texture) = band {
+                                appearance.define_view_texture(texture, &mut operations);
                             }
+                            stars = Some(field);
                         }
                     }
-                    None => None,
-                };
-                placed.end = decal.fade_end;
-                placed.decal = decal.clone();
-                operations.push(RenderDiff::SetDecal { id, decal });
-            }
-            None => operations.push(RenderDiff::RemoveDecal { id }),
+                    EnvironmentOp::SetStars { stars }
+                }
+                Textured::DecalAtlas => {
+                    // Without its colour texture the atlas goes.
+                    let mut atlas = None;
+                    if let Some(request) = self.state.decal_atlas {
+                        let (textures, resolved) = appearance.decal_atlas(request)?;
+                        if resolved.color.is_some() {
+                            for texture in textures {
+                                appearance.define_view_texture(texture, &mut operations);
+                            }
+                            atlas = Some(resolved);
+                        }
+                    }
+                    EnvironmentOp::SetDecalAtlas { atlas }
+                }
+                Textured::ImageEffect => {
+                    let mut effect = None;
+                    if let Some(request) = self.state.image_effect {
+                        if let Some((shader, textures, resolved)) =
+                            appearance.image_effect(request)?
+                        {
+                            appearance.define_view_shader(shader, &mut operations);
+                            for texture in textures {
+                                appearance.define_view_texture(texture, &mut operations);
+                            }
+                            effect = Some(resolved);
+                        } else {
+                            // No later change names the shader again.
+                            self.state.image_effect = None;
+                            let handle = request.shader.value;
+                            self.warnings.warn_for("CSHARP_IMAGE_EFFECT", handle, || {
+                                format!(
+                                    "image effect shader handle {handle} names no resource the \
+                                     product holds (released or never opened); the effect is off"
+                                )
+                            });
+                        }
+                    }
+                    EnvironmentOp::SetImageEffect { effect }
+                }
+                Textured::Decal(id) => {
+                    self.decal_operation(id, appearance, now, &mut atlases, &mut operations)?
+                }
+            };
+            operations.push(RenderDiff::Environment(change));
         }
+        // Backdrop links resolve into their sessions' current frames every
+        // call, so a world-origin rebase re-anchors them with no product call.
+        operations.extend(self.backdrop_operations());
+        // Decals whose fade has ended go.
+        self.state.decals.retain(|id, placed| {
+            let gone = placed.decal.fade_end > 0.0 && placed.decal.fade_end <= now;
+            if gone {
+                operations.push(RenderDiff::Environment(EnvironmentOp::RemoveDecal {
+                    id: *id,
+                }));
+            }
+            !gone
+        });
+        Ok(operations)
     }
-    let gone: Vec<u64> = call
-        .state
-        .decals
-        .iter()
-        .filter(|(_, placed)| placed.end > 0.0 && placed.end <= now)
-        .map(|(id, _)| *id)
-        .collect();
-    for id in gone {
-        call.state.decals.remove(&id);
-        operations.push(RenderDiff::RemoveDecal { id });
-    }
-    Ok(operations)
-}
 
-/// The camera view's environment as the call changed it. Each texture and
-/// shader it names is defined through the projector, so it is released with
-/// its resource.
-pub(crate) fn environment_frame(
-    call: &mut RuntimeCameraViewCall,
-    appearance: &mut RuntimeAppearanceCall,
-    renderer_settings: Option<render_model::RendererSettingsDescriptor>,
-) -> Result<Option<RenderFrameDiff>, CsharpEngineServicesError> {
-    let mut operations = Vec::with_capacity(4);
-    if let Some(settings) = renderer_settings {
-        operations.push(RenderDiff::SetRendererSettings { settings });
-    }
-    if let Some(fog) = call.fog {
-        operations.push(RenderDiff::SetFog { fog });
-    }
-    if let Some(tone_mapping) = call.tone_mapping {
-        operations.push(RenderDiff::SetToneMapping { tone_mapping });
-    }
-    if let Some(bloom) = call.bloom {
-        operations.push(RenderDiff::SetBloom { bloom });
-    }
-    if let Some(auto_exposure) = call.auto_exposure {
-        operations.push(RenderDiff::SetAutoExposure { auto_exposure });
-    }
-    if let Some(color_grading) = call.color_grading {
-        operations.push(RenderDiff::SetColorGrading { color_grading });
-    }
-    if let Some(atmosphere) = call.atmosphere {
-        operations.push(RenderDiff::SetAtmosphere { atmosphere });
-    }
-    if let Some(sun_shafts) = call.sun_shafts {
-        operations.push(RenderDiff::SetSunShafts { sun_shafts });
-    }
-    for staged in &call.moons {
-        let mut moon = staged.moon.clone();
-        if let (Some(moon), Some(texture)) = (&mut moon, appearance.moon_texture(staged.texture)?) {
-            moon.texture = Some(texture.id.clone());
-            appearance.define_view_texture(texture, &mut operations);
+    /// Decal `id` as the call left it. One placed this call shows from `now`
+    /// for its life, then fades out; another keeps its fade. A decal keeps
+    /// its own atlas when a texture in it is released, drawing without that
+    /// texture rather than with the camera's atlas.
+    fn decal_operation(
+        &mut self,
+        id: u64,
+        appearance: &mut RuntimeAppearanceCall,
+        now: f64,
+        atlases: &mut Vec<(NativeDecalAtlasRequest, render_model::DecalAtlasDescriptor)>,
+        operations: &mut Vec<RenderDiff>,
+    ) -> Result<EnvironmentOp, CsharpEngineServicesError> {
+        let life = self.changes.decal_lives.remove(&id);
+        let Some(placed) = self.state.decals.get_mut(&id) else {
+            return Ok(EnvironmentOp::RemoveDecal { id });
+        };
+        if let Some(life) = life.filter(|life| life.shown > 0.0) {
+            placed.decal.fade_start = now + life.shown;
+            placed.decal.fade_end = placed.decal.fade_start + life.fade.max(DECAL_SHORTEST_FADE);
         }
-        operations.push(RenderDiff::SetMoon {
-            slot: staged.slot,
-            moon,
-        });
-    }
-    if let Some(request) = call.stars {
-        let stars = match request {
-            Some(request) => match appearance.star_field(request)? {
-                Some((band, stars)) => {
-                    if let Some(texture) = band {
-                        appearance.define_view_texture(texture, &mut operations);
-                    }
-                    Some(stars)
-                }
-                None => None,
-            },
-            None => None,
-        };
-        operations.push(RenderDiff::SetStars { stars });
-    }
-    if let Some(wind) = call.wind {
-        operations.push(RenderDiff::SetWind { wind });
-    }
-    if let Some(clouds) = call.clouds {
-        operations.push(RenderDiff::SetClouds { clouds });
-    }
-    if let Some(wetness) = call.wetness {
-        operations.push(RenderDiff::SetWetness { wetness });
-    }
-    if let Some(snow) = call.snow {
-        operations.push(RenderDiff::SetSnow { snow });
-    }
-    for (id, region) in &call.cloud_regions {
-        operations.push(match region {
-            Some(region) => RenderDiff::SetCloudRegion {
-                id: *id,
-                region: *region,
-            },
-            None => RenderDiff::RemoveCloudRegion { id: *id },
-        });
-    }
-    if let Some(fog) = call.volumetric_fog {
-        operations.push(RenderDiff::SetVolumetricFog { fog });
-    }
-    for (id, volume) in &call.fog_volumes {
-        operations.push(match volume {
-            Some(volume) => RenderDiff::SetFogVolume {
-                id: *id,
-                volume: *volume,
-            },
-            None => RenderDiff::RemoveFogVolume { id: *id },
-        });
-    }
-    for (id, region) in &call.fog_regions {
-        operations.push(match region {
-            Some(region) => RenderDiff::SetFogRegion {
-                id: *id,
-                region: *region,
-            },
-            None => RenderDiff::RemoveFogRegion { id: *id },
-        });
-    }
-    for (id, stirrer) in &call.fog_stirrers {
-        operations.push(match stirrer {
-            Some(stirrer) => RenderDiff::SetFogStirrer {
-                id: *id,
-                stirrer: *stirrer,
-            },
-            None => RenderDiff::RemoveFogStirrer { id: *id },
-        });
-    }
-    if let Some(request) = call.decal_atlas {
-        let atlas = match request {
-            // Without its colour texture the camera's atlas goes, as it
-            // always did.
-            Some(request) => {
-                let (textures, atlas) = appearance.decal_atlas(request)?;
-                if atlas.color.is_some() {
-                    for texture in textures {
-                        appearance.define_view_texture(texture, &mut operations);
-                    }
-                }
-                atlas.color.is_some().then_some(atlas)
-            }
-            None => None,
-        };
-        operations.push(RenderDiff::SetDecalAtlas { atlas });
-    }
-    if let Some(precipitation) = call.precipitation {
-        operations.push(RenderDiff::SetPrecipitation { precipitation });
-    }
-    if let Some(request) = call.image_effect {
-        let effect = match request {
-            Some(request) => match appearance.image_effect(request)? {
-                Some((shader, textures, effect)) => {
-                    appearance.define_view_shader(shader, &mut operations);
-                    for texture in textures {
-                        appearance.define_view_texture(texture, &mut operations);
-                    }
-                    Some(effect)
-                }
-                // No shader the product holds: the effect is off, and no
-                // later republish names the handle.
+        placed.decal.atlas = None;
+        if let Some(request) = placed.atlas {
+            let textures = |atlas: &NativeDecalAtlasRequest| {
+                [atlas.color, atlas.normals, atlas.emission].map(|texture| texture.value)
+            };
+            let known = atlases
+                .iter()
+                .find(|(known, _)| textures(known) == textures(&request));
+            let atlas = match known {
+                Some((_, atlas)) => atlas.clone(),
                 None => {
-                    call.state.image_effect = None;
-                    call.unresolved_effect_shader = Some(request.shader.value);
-                    None
+                    let (textures, atlas) = appearance.decal_atlas(request)?;
+                    for texture in textures {
+                        appearance.define_view_texture(texture, operations);
+                    }
+                    atlases.push((request, atlas.clone()));
+                    atlas
                 }
-            },
-            None => None,
-        };
-        operations.push(RenderDiff::SetImageEffect { effect });
+            };
+            placed.decal.atlas = Some(atlas);
+        }
+        Ok(EnvironmentOp::SetDecal {
+            id,
+            decal: placed.decal.clone(),
+        })
     }
-    if let Some(indirect_light) = call.indirect_light {
-        operations.push(RenderDiff::SetIndirectLight { indirect_light });
-    }
-    if let Some(sky_light) = call.sky_light {
-        operations.push(RenderDiff::SetSkyLight { sky_light });
-    }
-    if let Some(change) = call.background {
-        background_operations(change, appearance, &mut operations)?;
-    }
-    if operations.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(RenderFrameDiff::from_ops(operations)))
 }
 
-fn background_operations(
+/// What `change` draws behind the scene.
+fn background_operation(
     change: CameraBackground,
     appearance: &mut RuntimeAppearanceCall,
     operations: &mut Vec<RenderDiff>,
-) -> Result<(), CsharpEngineServicesError> {
+) -> Result<EnvironmentOp, CsharpEngineServicesError> {
     // A panorama released under the sky resolves to none: a blend shows
     // the one left, and with neither the default sky draws.
     let panorama = |texture: render_model::TextureDescriptor,
@@ -2604,7 +2275,7 @@ fn background_operations(
         appearance.define_view_texture(texture, operations);
         identity
     };
-    match change {
+    Ok(match change {
         CameraBackground::Sky(handle) => {
             let background =
                 appearance
@@ -2613,7 +2284,7 @@ fn background_operations(
                         texture: panorama(texture, appearance, operations),
                         blend: None,
                     });
-            operations.push(RenderDiff::SetSkyBackground { background });
+            EnvironmentOp::SetSkyBackground { background }
         }
         CameraBackground::Blend {
             first,
@@ -2636,14 +2307,11 @@ fn background_operations(
                 }),
                 (None, None) => None,
             };
-            operations.push(RenderDiff::SetSkyBackground { background });
+            EnvironmentOp::SetSkyBackground { background }
         }
-        CameraBackground::Color(color) => operations.push(RenderDiff::SetBackgroundColor { color }),
-        CameraBackground::Default => {
-            operations.push(RenderDiff::SetSkyBackground { background: None })
-        }
-    }
-    Ok(())
+        CameraBackground::Color(color) => EnvironmentOp::SetBackgroundColor { color },
+        CameraBackground::Default => EnvironmentOp::SetSkyBackground { background: None },
+    })
 }
 
 pub(crate) unsafe extern "C" fn create_camera(
@@ -2814,7 +2482,10 @@ pub(crate) unsafe extern "C" fn clear_sky_background(
         context,
         &mut (),
         operation_error,
-        |bridge: &mut RuntimeCameraViewBridge| bridge.clear_sky(),
+        |bridge: &mut RuntimeCameraViewBridge| {
+            bridge.clear_sky();
+            Ok::<_, CsharpEngineServicesError>(())
+        },
     )
 }
 
@@ -3335,7 +3006,7 @@ pub(crate) unsafe extern "C" fn set_color_grading(
     )
 }
 
-impl RuntimeCameraViewCall {
+impl RuntimeCameraViewBridge {
     pub(crate) fn output_camera(
         &self,
         id: u64,
@@ -3367,13 +3038,12 @@ pub(crate) unsafe extern "C" fn set_sky_background_blend(
                     "sky blend requires two live textures and a finite amount",
                 ));
             }
-            let staged = bridge.staged_mut()?;
-            staged.state.background = CameraBackground::Blend {
+            bridge.state.background = CameraBackground::Blend {
                 first: request.first.value,
                 second: request.second.value,
                 amount: request.amount.clamp(0.0, 1.0),
             };
-            staged.background = Some(staged.state.background);
+            bridge.changes.textured.insert(Textured::Background);
             Ok(())
         },
     )
@@ -3497,8 +3167,6 @@ mod tests {
                 })
                 .expect("split composition");
         }
-        let call = bridge.take_staged_call().expect("scene call");
-        bridge.commit(call);
         (cameras, targets)
     }
 
@@ -3514,8 +3182,13 @@ mod tests {
         .renderer()
     }
 
-    fn staged_state(bridge: &RuntimeCameraViewBridge) -> &CameraState {
-        &bridge.staged.as_ref().expect("inside a call").state
+    /// What the open call's changes make of a default environment.
+    pub(super) fn environment(bridge: &RuntimeCameraViewBridge) -> render_model::SceneEnvironment {
+        let mut environment = render_model::SceneEnvironment::default();
+        for change in &bridge.changes.environment {
+            environment.apply(change);
+        }
+        environment
     }
 
     /// Environment values that reach only one frame, or that the renderer
@@ -3634,14 +3307,9 @@ mod tests {
         bridge
             .set_volumetric_fog(fog(1.5, -50.0))
             .expect("an anisotropy past 1 is drawn clamped");
-        let staged = |bridge: &RuntimeCameraViewBridge| {
-            bridge
-                .staged
-                .as_ref()
-                .expect("inside a call")
-                .volumetric_fog
-        };
-        assert_eq!(staged(&bridge).map(|fog| fog.anisotropy), Some(1.0));
+        let anisotropy =
+            |bridge: &RuntimeCameraViewBridge| environment(bridge).volumetric_fog.anisotropy;
+        assert_eq!(anisotropy(&bridge), 1.0);
         bridge
             .set_volumetric_fog(fog(-1e20, 50.0))
             .expect("one past -1 too");
@@ -3657,9 +3325,8 @@ mod tests {
         bridge
             .set_decal(NativeDecalRequest { id: 4, ..decal })
             .expect("warned once");
-        let call = bridge.take_staged_call().expect("inside a call");
-        assert_eq!(call.volumetric_fog.map(|fog| fog.anisotropy), Some(-1.0));
-        assert_eq!(call.decals.len(), 2);
+        assert_eq!(anisotropy(&bridge), -1.0);
+        assert_eq!(bridge.state.decals.len(), 2);
         assert_eq!(
             codes(&sink),
             [
@@ -3717,12 +3384,10 @@ mod tests {
                     })
                     .expect("sample");
             }
-            let mut call = bridge.take_staged_call().expect("sample call");
-            let published = call.take_composition().expect("a sample publishes");
-            assert_eq!(published, rebuilt(&call.state));
+            let published = bridge.take_composition().expect("a sample publishes");
+            assert_eq!(published, rebuilt(&bridge.state));
             assert_eq!(published.cameras[0].pose.position[0], f64::from(frame));
             assert_eq!(untouched(&published), unchanged);
-            bridge.commit(call);
             assert_eq!(
                 identifier_addresses(&bridge.state.composition),
                 addresses,
@@ -3739,14 +3404,14 @@ mod tests {
                 descriptor: resized,
             })
             .expect("target update");
-        let mut call = bridge.take_staged_call().expect("target call");
-        let published = call.take_composition().expect("a target change publishes");
-        assert_eq!(published, rebuilt(&call.state));
+        let published = bridge
+            .take_composition()
+            .expect("a target change publishes");
+        assert_eq!(published, rebuilt(&bridge.state));
         assert_eq!(published.targets[1].width, 640);
         assert_eq!(published.targets[1].revision, 2);
         assert_eq!(published.presentations[1].source_target_revision, 2);
         assert_eq!(published.targets[0], unchanged.1[0]);
-        bridge.commit(call);
         // Only the changed target is made again.
         let mut kept = addresses.clone();
         kept[cameras.len() + 1] = bridge.state.composition.targets[&targets[1].value]
@@ -3760,12 +3425,10 @@ mod tests {
 
         bridge.begin_call();
         bridge.destroy(cameras[2]).expect("composition change");
-        let mut call = bridge.take_staged_call().expect("destroy call");
-        let published = call.take_composition().expect("a removal publishes");
-        assert_eq!(published, rebuilt(&call.state));
+        let published = bridge.take_composition().expect("a removal publishes");
+        assert_eq!(published, rebuilt(&bridge.state));
         assert_eq!(published.cameras.len(), 3);
         assert_eq!(published.views.len(), 3);
-        bridge.commit(call);
     }
 
     #[test]
@@ -3774,9 +3437,7 @@ mod tests {
         bridge.begin_call();
         bridge.create(camera_descriptor(FULL)).expect("camera");
         bridge.create_target(target_descriptor()).expect("target");
-        let mut call = bridge.take_staged_call().expect("create call");
-        assert_eq!(call.take_composition(), None);
-        bridge.commit(call);
+        assert_eq!(bridge.take_composition(), None);
         let composition = bridge.snapshot_composition();
         assert!(composition.cameras.is_empty() && composition.targets.is_empty());
     }
@@ -3796,7 +3457,7 @@ mod tests {
             ))
             .expect("accepted sample");
         let facts = |bridge: &RuntimeCameraViewBridge| {
-            let state = staged_state(bridge);
+            let state = &bridge.state;
             format!(
                 "{:?}",
                 (
@@ -3824,10 +3485,10 @@ mod tests {
                 )
             )
         };
-        let before = (facts(&bridge), staged_state(&bridge).composition.renderer());
+        let before = (facts(&bridge), bridge.state.composition.renderer());
         let unchanged = |bridge: &RuntimeCameraViewBridge, refused: &str| {
             assert_eq!(
-                (facts(bridge), staged_state(bridge).composition.renderer()),
+                (facts(bridge), bridge.state.composition.renderer()),
                 before,
                 "{refused}"
             );
@@ -3920,14 +3581,11 @@ mod tests {
             .set_active(NativeCameraHandle { value: 99 })
             .expect_err("a dead camera");
         unchanged(&bridge, "a dead active camera");
-
-        let mut call = bridge.take_staged_call().expect("refusals keep the call");
         assert_eq!(
-            call.take_composition(),
+            bridge.take_composition(),
             Some(before.1.clone()),
             "the call publishes what its accepted sample left"
         );
-        bridge.commit(call);
         assert_eq!(bridge.snapshot_composition(), before.1);
 
         bridge.begin_call();
@@ -3937,9 +3595,11 @@ mod tests {
                 descriptor: invalid,
             })
             .expect_err("refused");
-        let mut call = bridge.take_staged_call().expect("refusal keeps the call");
-        assert_eq!(call.take_composition(), None, "a refusal publishes nothing");
-        bridge.commit(call);
+        assert_eq!(
+            bridge.take_composition(),
+            None,
+            "a refusal publishes nothing"
+        );
     }
 
     #[test]
@@ -3968,7 +3628,7 @@ mod tests {
                 .expect("a viewport off the surface is drawn clamped");
         }
         assert_eq!(
-            staged_state(&bridge).cameras[&cameras[1].value]
+            bridge.state.cameras[&cameras[1].value]
                 .descriptor
                 .viewport
                 .x,
@@ -3981,7 +3641,7 @@ mod tests {
             })
             .expect("a second target at the largest size is allocated over the budget");
         assert_eq!(
-            staged_state(&bridge).composition.renderer().targets[1].width,
+            bridge.state.composition.renderer().targets[1].width,
             largest.width
         );
         bridge
@@ -3990,7 +3650,7 @@ mod tests {
                 descriptor: largest,
             })
             .expect("and a third");
-        let state = staged_state(&bridge);
+        let state = &bridge.state;
         assert_eq!(
             state
                 .targets
@@ -4016,7 +3676,7 @@ mod tests {
                 })
                 .expect("an empty view is drawn a pixel wide");
         }
-        assert_eq!(staged_state(&bridge).views[0].viewport.width, 0.0);
+        assert_eq!(bridge.state.views[0].viewport.width, 0.0);
         let codes = sink
             .snapshot()
             .events
@@ -4043,8 +3703,6 @@ mod tests {
             }))
             .expect("camera");
         bridge.set_active(camera).expect("active camera");
-        let initial = bridge.take_staged_call().expect("initial camera");
-        bridge.commit(initial);
 
         bridge.begin_call();
         bridge
@@ -4060,8 +3718,7 @@ mod tests {
                 false,
             ))
             .expect("position sample");
-        let mut first = bridge.take_staged_call().expect("first sample");
-        let first_motion = first.take_composition().unwrap().cameras[0]
+        let first_motion = bridge.take_composition().unwrap().cameras[0]
             .motion
             .as_ref()
             .expect("position metadata")
@@ -4072,7 +3729,6 @@ mod tests {
             RendererCameraInterpolation::Position
         );
         assert!(!first_motion.cut);
-        bridge.commit(first);
 
         let snapshot = bridge.snapshot_composition();
         assert_eq!(snapshot.cameras[0].motion.as_ref(), Some(&first_motion));
@@ -4091,8 +3747,7 @@ mod tests {
                 true,
             ))
             .expect("pose sample");
-        let mut second = bridge.take_staged_call().expect("second sample");
-        let second_motion = second.take_composition().unwrap().cameras[0]
+        let second_motion = bridge.take_composition().unwrap().cameras[0]
             .motion
             .clone()
             .expect("pose metadata");
@@ -4102,7 +3757,6 @@ mod tests {
             RendererCameraInterpolation::Pose
         );
         assert!(second_motion.cut);
-        bridge.commit(second);
 
         bridge.begin_call();
         bridge
@@ -4116,8 +3770,7 @@ mod tests {
                 }),
             })
             .expect("immediate update");
-        let mut immediate = bridge.take_staged_call().expect("immediate composition");
-        assert!(immediate.take_composition().unwrap().cameras[0]
+        assert!(bridge.take_composition().unwrap().cameras[0]
             .motion
             .is_none());
     }
@@ -4167,9 +3820,7 @@ mod tests {
             bridge.update_sample(dead).expect_err("dead camera").code(),
             "CSHARP_CAMERA_HANDLE"
         );
-        assert!(staged_state(&bridge).cameras[&camera.value]
-            .motion
-            .is_none());
+        assert!(bridge.state.cameras[&camera.value].motion.is_none());
         assert!(
             sink.snapshot().events.is_empty(),
             "a refusal warns of nothing"
@@ -4180,7 +3831,7 @@ mod tests {
             sample_request(camera, descriptor, NativeCameraInterpolation::Pose, false);
         invalid_delay.delay_seconds = 0.0;
         bridge.update_sample(invalid_delay).expect("zero delay");
-        let motion = staged_state(&bridge).cameras[&camera.value]
+        let motion = bridge.state.cameras[&camera.value]
             .motion
             .clone()
             .expect("motion");
@@ -4211,9 +3862,6 @@ mod tests {
         bridge.set_active(camera).expect("active");
         let anchors = |bridge: &RuntimeCameraViewBridge| {
             bridge
-                .staged
-                .as_ref()
-                .unwrap()
                 .state
                 .composition
                 .views
@@ -4312,7 +3960,7 @@ mod tests {
             }))
             .expect("camera");
         bridge.set_active(camera).expect("active convenience");
-        assert_eq!(bridge.staged.as_ref().unwrap().state.views.len(), 1);
+        assert_eq!(bridge.state.views.len(), 1);
         let mut updated_camera = camera_descriptor(NativeCameraViewport {
             x: 0.0,
             y: 0.0,
@@ -4326,13 +3974,10 @@ mod tests {
                 descriptor: updated_camera,
             })
             .expect("active camera update");
+        assert_eq!(bridge.state.views[0].viewport.x, 0.25);
         assert_eq!(
-            bridge.staged.as_ref().unwrap().state.views[0].viewport.x,
-            0.25
-        );
-        assert_eq!(
-            staged_state(&bridge).composition.renderer(),
-            rebuilt(staged_state(&bridge)),
+            bridge.state.composition.renderer(),
+            rebuilt(&bridge.state),
             "the active view follows its camera's viewport"
         );
         let explicit = [NativeCameraCompositionView {
@@ -4368,10 +4013,7 @@ mod tests {
                 descriptor: updated_camera,
             })
             .expect("explicit camera update");
-        assert_eq!(
-            bridge.staged.as_ref().unwrap().state.views[0].viewport.x,
-            0.1
-        );
+        assert_eq!(bridge.state.views[0].viewport.x, 0.1);
         assert_eq!(
             bridge
                 .destroy_target(NativeCameraTargetHandle::default())
@@ -4404,10 +4046,7 @@ mod tests {
             "CSHARP_CAMERA_COMPOSITION_CAMERA"
         );
         // The failed staging attempt must not overwrite the active-camera view.
-        assert_eq!(
-            bridge.staged.as_ref().unwrap().state.views[0].camera,
-            camera
-        );
+        assert_eq!(bridge.state.views[0].camera, camera);
     }
 
     #[test]
@@ -4479,8 +4118,7 @@ mod tests {
                 })
                 .expect("split and inset composition");
         }
-        let mut staged = bridge.take_staged_call().expect("staged composition");
-        let composition = staged.take_composition().expect("composition output");
+        let composition = bridge.take_composition().expect("composition output");
         assert_eq!(composition.cameras.len(), 2);
         assert_eq!(composition.targets.len(), 1);
         assert_eq!(composition.views.len(), 2);
@@ -4489,7 +4127,6 @@ mod tests {
         assert!(serde_json::to_string(&composition)
             .expect("serializable composition")
             .contains("csharp-target-1"));
-        bridge.commit(staged);
 
         assert_eq!(bridge.snapshot_composition(), composition);
 
@@ -4502,8 +4139,7 @@ mod tests {
                 descriptor: updated,
             })
             .expect("target update");
-        let mut update = bridge.take_staged_call().expect("updated composition");
-        let composition = update.take_composition().unwrap();
+        let composition = bridge.take_composition().unwrap();
         assert_eq!(composition.targets[0].revision, 2);
         assert_eq!(
             composition.views[1].target,
@@ -4513,7 +4149,6 @@ mod tests {
             }
         );
         assert_eq!(composition.presentations[0].source_target_revision, 2);
-        bridge.commit(update);
 
         bridge.begin_call();
         let replacement_camera = bridge
@@ -4527,8 +4162,7 @@ mod tests {
                 }),
             })
             .expect("camera replacement");
-        let mut replacement = bridge.take_staged_call().expect("replacement composition");
-        let composition = replacement.take_composition().unwrap();
+        let composition = bridge.take_composition().unwrap();
         assert!(composition
             .views
             .iter()
@@ -4537,14 +4171,12 @@ mod tests {
             composition.targets[0].id,
             format!("csharp-target-{}", target.value)
         );
-        bridge.commit(replacement);
 
         bridge.begin_call();
         bridge
             .destroy_target(target)
             .expect("target destroys dependent composition facts");
-        let mut removal = bridge.take_staged_call().expect("target removal");
-        let composition = removal.take_composition().unwrap();
+        let composition = bridge.take_composition().unwrap();
         assert_eq!(composition.targets.len(), 0);
         assert_eq!(composition.presentations.len(), 0);
         assert_eq!(composition.views.len(), 1);
@@ -4643,18 +4275,16 @@ mod viewmodel_field_of_view {
         bridge
             .set_indirect_light(request)
             .expect("a valid volume is staged");
-        let call = bridge.take_staged_call().expect("inside a call");
         assert_eq!(
-            call.indirect_light,
-            Some(Some(IndirectLightDescriptor {
+            super::tests::environment(&bridge).indirect_light,
+            Some(IndirectLightDescriptor {
                 center: [1.0, 2.0, 3.0],
                 extent: [8.0, 4.0, 8.0],
                 spacing: 1.0,
                 bounces: 2,
                 ambient: IndirectAmbient::Floor,
-            }))
+            })
         );
-        bridge.commit(call);
 
         bridge.begin_call();
         for spacing in [0.0, -1.0, f32::NAN] {
@@ -4710,7 +4340,6 @@ mod viewmodel_field_of_view {
                 ..request
             })
             .expect("a zero extent turns the volume off");
-        let call = bridge.take_staged_call().expect("inside a call");
-        assert_eq!(call.indirect_light, Some(None));
+        assert_eq!(super::tests::environment(&bridge).indirect_light, None);
     }
 }

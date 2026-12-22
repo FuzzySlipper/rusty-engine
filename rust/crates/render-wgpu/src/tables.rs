@@ -50,10 +50,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use glam::{Mat4, Vec3};
 use render_model::{
-    AnimatedMeshInstanceDescriptor, FogDescriptor, Geometry, LightDescriptor, Material,
-    MaterialInstanceParameters, RenderHandle, RenderLayer, RenderMaterialDescriptor, ShadowCasting,
-    SkyBackgroundDescriptor, SpriteAtlasDescriptor, SpriteInstanceDescriptor,
-    ToneMappingDescriptor,
+    AnimatedMeshInstanceDescriptor, Geometry, LightDescriptor, Material,
+    MaterialInstanceParameters, RenderHandle, RenderLayer, RenderMaterialDescriptor,
+    SceneEnvironment, ShadowCasting, SpriteAtlasDescriptor, SpriteInstanceDescriptor,
 };
 
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
@@ -1245,13 +1244,6 @@ impl Parts {
     }
 }
 
-pub(crate) enum Environment {
-    /// Nothing selected: the Engine default clear colour.
-    Default,
-    Color([f32; 4]),
-    Sky(SkyBackgroundDescriptor),
-}
-
 pub(crate) struct Tables {
     pub textures: HashMap<String, GpuTexture>,
     /// Each texture's colour reduced to a small grid, for the probe bake's
@@ -1280,45 +1272,9 @@ pub(crate) struct Tables {
     /// whether it is defined or not: defining, redefining or releasing it
     /// re-derives these nodes and no others.
     pub users: HashMap<u32, BTreeSet<RenderHandle>>,
-    pub environment: Environment,
-    pub fog: Option<FogDescriptor>,
-    pub tone_mapping: ToneMappingDescriptor,
-    pub bloom: Option<render_model::BloomDescriptor>,
-    pub auto_exposure: Option<render_model::AutoExposureDescriptor>,
-    pub color_grading: Option<render_model::ColorGradingDescriptor>,
-    pub atmosphere: Option<render_model::AtmosphereDescriptor>,
-    pub sun_shafts: Option<render_model::SunShaftsDescriptor>,
-    /// The moons in the sky by slot (`sky.wgsl` `fs_moon`).
-    pub moons: [Option<render_model::MoonDescriptor>; render_model::MOON_SLOTS],
-    /// The star field in the sky (`stars.rs`).
-    pub stars: Option<render_model::StarsDescriptor>,
-    pub wind: Option<render_model::WindDescriptor>,
-    /// The sky's cloud layer (`sky.wgsl` `fs_clouds`).
-    pub clouds: Option<render_model::CloudsDescriptor>,
-    /// How wet the scene's surfaces are (`lighting.wgsl` `wetted`).
-    pub wetness: Option<render_model::WetnessDescriptor>,
-    /// The snow lying on the scene's surfaces (`lighting.wgsl` `snowed`).
-    pub snow: Option<render_model::SnowDescriptor>,
-    /// The backdrop layer's links to the world's cameras (`frame.rs`
-    /// `backdrop_camera`): every view's (None) and each camera's own, by id.
-    pub backdrops: std::collections::BTreeMap<Option<String>, render_model::BackdropDescriptor>,
-    /// The cloud regions over the cloud layer (`clouds.wgsl`).
-    pub cloud_regions: std::collections::BTreeMap<u32, render_model::CloudRegionDescriptor>,
-    /// The volumetric fog's medium and its fog volumes
-    /// (`volumetric_fog.rs`).
-    pub volumetric_fog: render_model::VolumetricFogDescriptor,
-    pub fog_volumes: std::collections::BTreeMap<u32, render_model::FogVolumeDescriptor>,
-    /// The fog regions the volumetric fog moves, and the stirrers moving
-    /// them (`fog_regions.rs`).
-    pub fog_regions: std::collections::BTreeMap<u32, render_model::FogRegionDescriptor>,
-    pub fog_stirrers: std::collections::BTreeMap<u32, render_model::FogStirrerDescriptor>,
-    /// The precipitation around the camera (`precipitation.rs`).
-    pub precipitation: Option<render_model::PrecipitationDescriptor>,
-    /// The image effect over each primary view (`image_effect.rs`).
-    pub image_effect: Option<render_model::ImageEffectDescriptor>,
-    /// The indirect light volume requested (`probes.rs`).
-    pub indirect_light: Option<render_model::IndirectLightDescriptor>,
-    pub sky_light: Option<render_model::SkyLightDescriptor>,
+    /// What the scene is drawn under, but for its decals (`decals.rs`) and
+    /// the renderer's settings, which the renderer keeps as it uses them.
+    pub environment: SceneEnvironment,
     /// Nodes whose transform, visibility or parent changed since `prepare`.
     pub dirty_nodes: HashSet<RenderHandle>,
     /// Light nodes; the light rows are rebuilt when any of them changes.
@@ -1376,30 +1332,7 @@ impl Tables {
             parts_rigs: Slots::default(),
             animated: HashMap::new(),
             users: HashMap::new(),
-            environment: Environment::Default,
-            fog: None,
-            tone_mapping: ToneMappingDescriptor::NONE,
-            bloom: None,
-            auto_exposure: None,
-            color_grading: None,
-            atmosphere: None,
-            sun_shafts: None,
-            moons: Default::default(),
-            stars: None,
-            wind: None,
-            clouds: None,
-            wetness: None,
-            snow: None,
-            backdrops: Default::default(),
-            cloud_regions: std::collections::BTreeMap::new(),
-            volumetric_fog: render_model::VolumetricFogDescriptor::DEFAULT,
-            fog_volumes: std::collections::BTreeMap::new(),
-            fog_regions: std::collections::BTreeMap::new(),
-            fog_stirrers: std::collections::BTreeMap::new(),
-            precipitation: None,
-            image_effect: None,
-            indirect_light: None,
-            sky_light: None,
+            environment: SceneEnvironment::default(),
             dirty_nodes: HashSet::new(),
             lights: HashSet::new(),
             lights_dirty: true,

@@ -45,9 +45,9 @@ fn scene() -> Harness {
             MATERIAL,
         ),
         instance(10, None, FLOOR, transform([0.0; 3], 0.0, [1.0; 3])),
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.05, 0.1, 0.3, 1.0],
-        },
+        }),
     ];
     for index in 0..6_u64 {
         ops.push(instance(
@@ -77,13 +77,15 @@ fn settle(
     render_scale: f32,
     frames: usize,
 ) -> (FrameStats, Vec<u8>) {
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            antialiasing,
-            render_scale,
-            ..RendererSettingsDescriptor::DEFAULT
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                antialiasing,
+                render_scale,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
         },
-    }]);
+    )]);
     let samples = harness.renderer.samples();
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
     let mut last = harness.render(&view());
@@ -406,13 +408,15 @@ fn runner_against_a_fresh_frame(antialiasing: Antialiasing) -> (Option<UpscaleMe
     ]);
     const STEP: f64 = 1.0 / 60.0;
     const SPEED: f32 = 1.5;
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            antialiasing,
-            render_scale: 0.67,
-            ..RendererSettingsDescriptor::DEFAULT
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                antialiasing,
+                render_scale: 0.67,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
         },
-    }]);
+    )]);
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, harness.renderer.samples());
     let view = runner_view();
     let (mut stage, mut last) = (None, Vec::new());
@@ -432,9 +436,11 @@ fn fresh_msaa_frame(harness: &Harness, view: &RendererCompositionCamera) -> Vec<
     let issues = renderer.apply(&harness.world.snapshot().frame, &harness.resources);
     assert!(issues.is_empty(), "{issues:?}");
     let msaa = RenderFrameDiff {
-        ops: vec![RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor::DEFAULT,
-        }],
+        ops: vec![RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor::DEFAULT,
+            },
+        )],
     };
     assert!(renderer.apply(&msaa, &harness.resources).is_empty());
     let target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 4);
@@ -533,13 +539,13 @@ fn splat_figure_against_a_fresh_frame(speed: f32) -> (f64, usize) {
                 shadow_casting: Default::default(),
             },
         },
-        RenderDiff::SetRendererSettings {
+        RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
                 antialiasing: Antialiasing::Temporal,
                 render_scale: 0.67,
                 ..RendererSettingsDescriptor::DEFAULT
             },
-        },
+        }),
     ]);
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, harness.renderer.samples());
     let view = runner_view();
@@ -669,13 +675,13 @@ fn flag_against_a_fresh_frame(
         },
         static_mesh(FLAG_MESH, flag_at(0.0, flapping), FLAG_MATERIAL),
         instance(FLAG, None, FLAG_MESH, Transform::IDENTITY),
-        RenderDiff::SetRendererSettings {
+        RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
                 antialiasing,
                 render_scale: 0.67,
                 ..RendererSettingsDescriptor::DEFAULT
             },
-        },
+        }),
     ]);
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, harness.renderer.samples());
     let (mut stage, mut last) = (None, Vec::new());
@@ -751,13 +757,13 @@ fn crate_before_a_sliding_wall(
                 shadow_casting: Default::default(),
             },
         },
-        RenderDiff::SetRendererSettings {
+        RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
                 antialiasing,
                 render_scale: 0.67,
                 ..RendererSettingsDescriptor::DEFAULT
             },
-        },
+        }),
     ];
     for stripe in 0..24_u64 {
         ops.push(instance(
@@ -900,13 +906,15 @@ fn crate_frames_around_captures(
     captured: Option<(u32, u32)>,
 ) -> (Vec<(FrameStats, Vec<u8>)>, Vec<FrameStats>) {
     let mut harness = scene();
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            antialiasing,
-            render_scale,
-            ..RendererSettingsDescriptor::DEFAULT
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                antialiasing,
+                render_scale,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
         },
-    }]);
+    )]);
     harness.renderer.set_overlay_shown(OverlayShown {
         motion: shown,
         ..OverlayShown::default()

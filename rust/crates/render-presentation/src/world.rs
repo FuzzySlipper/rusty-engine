@@ -131,37 +131,7 @@ struct RetainedGraphics {
     static_meshes: BTreeMap<String, Arc<StaticMeshAsset>>,
     animated_meshes: BTreeMap<String, Arc<AnimatedMeshAsset>>,
     parts_rigs: BTreeMap<String, Arc<PartsRigAsset>>,
-    sky: Option<SkyBackgroundDescriptor>,
-    background_color: Option<[f32; 4]>,
-    fog: Option<FogDescriptor>,
-    tone_mapping: ToneMappingDescriptor,
-    bloom: Option<BloomDescriptor>,
-    auto_exposure: Option<AutoExposureDescriptor>,
-    color_grading: Option<ColorGradingDescriptor>,
-    atmosphere: Option<AtmosphereDescriptor>,
-    sun_shafts: Option<SunShaftsDescriptor>,
-    moons: [Option<MoonDescriptor>; render_model::MOON_SLOTS],
-    stars: Option<StarsDescriptor>,
-    wind: Option<WindDescriptor>,
-    clouds: Option<CloudsDescriptor>,
-    wetness: Option<WetnessDescriptor>,
-    snow: Option<render_model::SnowDescriptor>,
-    /// The backdrop's links: every view's (None) and each camera's own.
-    backdrops: BTreeMap<Option<String>, render_model::BackdropDescriptor>,
-    volumetric_fog: Option<VolumetricFogDescriptor>,
-    cloud_regions: BTreeMap<u32, CloudRegionDescriptor>,
-    fog_volumes: BTreeMap<u32, FogVolumeDescriptor>,
-    fog_regions: BTreeMap<u32, render_model::FogRegionDescriptor>,
-    fog_stirrers: BTreeMap<u32, render_model::FogStirrerDescriptor>,
-    decals: BTreeMap<u64, render_model::DecalDescriptor>,
-    decal_atlas: Option<render_model::DecalAtlasDescriptor>,
-    precipitation: Option<PrecipitationDescriptor>,
-    image_effect: Option<ImageEffectDescriptor>,
-    indirect_light: Option<IndirectLightDescriptor>,
-    sky_light: Option<SkyLightDescriptor>,
-    /// The renderer settings the product selected at runtime; `None` while
-    /// its manifest's initial values stand.
-    renderer_settings: Option<RendererSettingsDescriptor>,
+    environment: SceneEnvironment,
     /// The named overlay sets (`SetOverlaySet`), none of them empty.
     overlays: BTreeMap<String, Arc<OverlaySetDescriptor>>,
     controllers: BTreeMap<crate::AnimationProjectionHandle, crate::AnimationProjectionDescriptor>,
@@ -347,8 +317,8 @@ fn slot_uses(slots: &[MeshMaterialSlot], use_: &mut dyn FnMut(Resource, &str)) {
     }
 }
 
-fn sky_uses(sky: &Option<SkyBackgroundDescriptor>, use_: &mut dyn FnMut(Resource, &str)) {
-    if let Some(sky) = sky {
+fn background_uses(background: &SceneBackground, use_: &mut dyn FnMut(Resource, &str)) {
+    if let SceneBackground::Sky(sky) = background {
         use_(Resource::Texture, &sky.texture);
         if let Some(blend) = &sky.blend {
             use_(Resource::Texture, &blend.texture);
@@ -513,6 +483,23 @@ impl PresentationWorld {
         }
     }
 
+    /// Changes the environment; whether that changed anything.
+    fn apply_environment(&mut self, change: &EnvironmentOp) -> bool {
+        let retained = &mut *self.retained;
+        let previous = matches!(
+            change,
+            EnvironmentOp::SetSkyBackground { .. } | EnvironmentOp::SetBackgroundColor { .. }
+        )
+        .then(|| retained.environment.background.clone());
+        let changed = retained.environment.apply(change);
+        if let Some(previous) = previous {
+            let background = retained.environment.background.clone();
+            retained.count(true, |use_| background_uses(&background, use_));
+            retained.count(false, |use_| background_uses(&previous, use_));
+        }
+        changed
+    }
+
     /// Apply admitted graphics in order to the caller-owned candidate.
     /// Failure invalidates the candidate; only the call owner commits it.
     /// Upstream projector frontiers are internal to this world.
@@ -529,6 +516,12 @@ impl PresentationWorld {
             .ok_or(PresentationWorldError::RevisionExhausted)?;
         let mut operations = Vec::with_capacity(frame.ops.len());
         for op in frame.ops {
+            if let RenderDiff::Environment(change) = &op {
+                if self.apply_environment(change) {
+                    operations.push(op);
+                }
+                continue;
+            }
             // Named services may select the same immutable texture repeatedly
             // (for example, the active sky). Retain that fact once rather than
             // publishing a stale texture-version update to the realization.
@@ -536,39 +529,6 @@ impl PresentationWorld {
                 || matches!(&op, RenderDiff::SetMorphFocus { handle, focus } if self.retained.nodes.get(handle).is_some_and(|node| &node.morph_focus == focus))
                 || matches!(&op, RenderDiff::DefineTexture { texture }
                 if self.retained.textures.get(&texture.id).is_some_and(|current| current.as_ref() == texture))
-                || matches!(&op, RenderDiff::SetSkyBackground { background } if &self.retained.sky == background && self.retained.background_color.is_none())
-                || matches!(&op, RenderDiff::SetBackgroundColor { color } if self.retained.background_color == Some(*color) && self.retained.sky.is_none())
-                || matches!(&op, RenderDiff::SetFog { fog } if &self.retained.fog == fog)
-                || matches!(&op, RenderDiff::SetToneMapping { tone_mapping } if &self.retained.tone_mapping == tone_mapping)
-                || matches!(&op, RenderDiff::SetBloom { bloom } if &self.retained.bloom == bloom)
-                || matches!(&op, RenderDiff::SetAutoExposure { auto_exposure } if &self.retained.auto_exposure == auto_exposure)
-                || matches!(&op, RenderDiff::SetColorGrading { color_grading } if &self.retained.color_grading == color_grading)
-                || matches!(&op, RenderDiff::SetAtmosphere { atmosphere } if &self.retained.atmosphere == atmosphere)
-                || matches!(&op, RenderDiff::SetSunShafts { sun_shafts } if &self.retained.sun_shafts == sun_shafts)
-                || matches!(&op, RenderDiff::SetMoon { slot, moon } if self.retained.moons.get(*slot as usize) == Some(moon))
-                || matches!(&op, RenderDiff::SetStars { stars } if &self.retained.stars == stars)
-                || matches!(&op, RenderDiff::SetWind { wind } if &self.retained.wind == wind)
-                || matches!(&op, RenderDiff::SetClouds { clouds } if &self.retained.clouds == clouds)
-                || matches!(&op, RenderDiff::SetWetness { wetness } if &self.retained.wetness == wetness)
-                || matches!(&op, RenderDiff::SetSnow { snow } if &self.retained.snow == snow)
-                || matches!(&op, RenderDiff::SetBackdrop { camera, backdrop } if self.retained.backdrops.get(camera) == backdrop.as_ref())
-                || matches!(&op, RenderDiff::SetCloudRegion { id, region } if self.retained.cloud_regions.get(id) == Some(region))
-                || matches!(&op, RenderDiff::RemoveCloudRegion { id } if !self.retained.cloud_regions.contains_key(id))
-                || matches!(&op, RenderDiff::SetVolumetricFog { fog } if self.retained.volumetric_fog.as_ref() == Some(fog))
-                || matches!(&op, RenderDiff::SetFogVolume { id, volume } if self.retained.fog_volumes.get(id) == Some(volume))
-                || matches!(&op, RenderDiff::RemoveFogVolume { id } if !self.retained.fog_volumes.contains_key(id))
-                || matches!(&op, RenderDiff::SetFogRegion { id, region } if self.retained.fog_regions.get(id) == Some(region))
-                || matches!(&op, RenderDiff::RemoveFogRegion { id } if !self.retained.fog_regions.contains_key(id))
-                || matches!(&op, RenderDiff::SetFogStirrer { id, stirrer } if self.retained.fog_stirrers.get(id) == Some(stirrer))
-                || matches!(&op, RenderDiff::RemoveFogStirrer { id } if !self.retained.fog_stirrers.contains_key(id))
-                || matches!(&op, RenderDiff::SetDecal { id, decal } if self.retained.decals.get(id) == Some(decal))
-                || matches!(&op, RenderDiff::RemoveDecal { id } if !self.retained.decals.contains_key(id))
-                || matches!(&op, RenderDiff::SetDecalAtlas { atlas } if &self.retained.decal_atlas == atlas)
-                || matches!(&op, RenderDiff::SetPrecipitation { precipitation } if &self.retained.precipitation == precipitation)
-                || matches!(&op, RenderDiff::SetImageEffect { effect } if &self.retained.image_effect == effect)
-                || matches!(&op, RenderDiff::SetIndirectLight { indirect_light } if &self.retained.indirect_light == indirect_light)
-                || matches!(&op, RenderDiff::SetSkyLight { sky_light } if &self.retained.sky_light == sky_light)
-                || matches!(&op, RenderDiff::SetRendererSettings { settings } if self.retained.renderer_settings.as_ref() == Some(settings))
                 || matches!(&op, RenderDiff::SetOverlaySet { name, set } if self.retained.overlays.get(name).map_or(set.is_empty(), |current| current.as_ref() == set))
             {
                 continue;
@@ -806,34 +766,7 @@ impl PresentationWorld {
             static_meshes: live_static_meshes,
             animated_meshes: live_animated_meshes,
             parts_rigs: live_parts_rigs,
-            sky,
-            background_color,
-            fog,
-            tone_mapping,
-            bloom,
-            auto_exposure,
-            color_grading,
-            atmosphere,
-            sun_shafts,
-            moons,
-            stars,
-            wind,
-            clouds,
-            wetness,
-            snow,
-            backdrops,
-            volumetric_fog,
-            cloud_regions,
-            fog_volumes,
-            fog_regions,
-            fog_stirrers,
-            decals,
-            decal_atlas,
-            precipitation,
-            image_effect,
-            indirect_light,
-            sky_light,
-            renderer_settings,
+            environment,
             // Overlays are inspection drawing, not part of a captured scene.
             overlays: _,
             controllers,
@@ -937,25 +870,11 @@ impl PresentationWorld {
                 std::iter::once(page.texture.as_str()).chain(page.detail.as_deref())
             })
         }));
-        let (sky, background_color) = if retain_background {
-            (sky.clone(), *background_color)
-        } else {
-            (None, None)
-        };
-        for atlas in decal_atlas
-            .iter()
-            .chain(decals.values().filter_map(|decal| decal.atlas.as_ref()))
-        {
-            textures.extend(atlas.color.as_deref());
-            textures.extend(atlas.normals.as_deref());
-            textures.extend(atlas.emission.as_deref());
+        let mut environment = environment.clone();
+        if !retain_background {
+            environment.background = SceneBackground::Default;
         }
-        if let Some(sky) = &sky {
-            textures.insert(sky.texture.as_str());
-            if let Some(blend) = &sky.blend {
-                textures.insert(blend.texture.as_str());
-            }
-        }
+        textures.extend(environment.textures().map(String::as_str));
         let textures = pick(live_textures, &textures);
 
         let captured = PresentationWorld {
@@ -970,34 +889,7 @@ impl PresentationWorld {
                 static_meshes,
                 animated_meshes,
                 parts_rigs,
-                sky,
-                background_color,
-                fog: *fog,
-                tone_mapping: *tone_mapping,
-                bloom: *bloom,
-                auto_exposure: *auto_exposure,
-                color_grading: *color_grading,
-                atmosphere: *atmosphere,
-                sun_shafts: *sun_shafts,
-                moons: moons.clone(),
-                stars: stars.clone(),
-                wind: *wind,
-                clouds: *clouds,
-                wetness: *wetness,
-                snow: *snow,
-                backdrops: backdrops.clone(),
-                volumetric_fog: *volumetric_fog,
-                cloud_regions: cloud_regions.clone(),
-                fog_volumes: fog_volumes.clone(),
-                fog_regions: fog_regions.clone(),
-                fog_stirrers: fog_stirrers.clone(),
-                decals: decals.clone(),
-                decal_atlas: decal_atlas.clone(),
-                precipitation: *precipitation,
-                image_effect: image_effect.clone(),
-                indirect_light: *indirect_light,
-                sky_light: *sky_light,
-                renderer_settings: *renderer_settings,
+                environment,
                 ..RetainedGraphics::default()
             })),
         };
@@ -1066,148 +958,13 @@ impl PresentationWorld {
                 .map(|value| value.as_ref().clone())
                 .map(|asset| RenderDiff::DefinePartsRig { asset }),
         );
-        if let Some(color) = self.retained.background_color {
-            ops.push(RenderDiff::SetBackgroundColor { color });
-        } else {
-            ops.push(RenderDiff::SetSkyBackground {
-                background: self.retained.sky.clone(),
-            });
-        }
-        if self.retained.fog.is_some() {
-            ops.push(RenderDiff::SetFog {
-                fog: self.retained.fog,
-            });
-        }
-        if self.retained.tone_mapping != ToneMappingDescriptor::NONE {
-            ops.push(RenderDiff::SetToneMapping {
-                tone_mapping: self.retained.tone_mapping,
-            });
-        }
-        if self.retained.bloom.is_some() {
-            ops.push(RenderDiff::SetBloom {
-                bloom: self.retained.bloom,
-            });
-        }
-        if self.retained.auto_exposure.is_some() {
-            ops.push(RenderDiff::SetAutoExposure {
-                auto_exposure: self.retained.auto_exposure,
-            });
-        }
-        if self.retained.color_grading.is_some() {
-            ops.push(RenderDiff::SetColorGrading {
-                color_grading: self.retained.color_grading,
-            });
-        }
-        if self.retained.atmosphere.is_some() {
-            ops.push(RenderDiff::SetAtmosphere {
-                atmosphere: self.retained.atmosphere,
-            });
-        }
-        if self.retained.sun_shafts.is_some() {
-            ops.push(RenderDiff::SetSunShafts {
-                sun_shafts: self.retained.sun_shafts,
-            });
-        }
-        for (slot, moon) in self.retained.moons.iter().enumerate() {
-            if moon.is_some() {
-                ops.push(RenderDiff::SetMoon {
-                    slot: slot as u32,
-                    moon: moon.clone(),
-                });
-            }
-        }
-        if self.retained.stars.is_some() {
-            ops.push(RenderDiff::SetStars {
-                stars: self.retained.stars.clone(),
-            });
-        }
-        if self.retained.wind.is_some() {
-            ops.push(RenderDiff::SetWind {
-                wind: self.retained.wind,
-            });
-        }
-        if self.retained.clouds.is_some() {
-            ops.push(RenderDiff::SetClouds {
-                clouds: self.retained.clouds,
-            });
-        }
-        if self.retained.wetness.is_some() {
-            ops.push(RenderDiff::SetWetness {
-                wetness: self.retained.wetness,
-            });
-        }
-        if self.retained.snow.is_some() {
-            ops.push(RenderDiff::SetSnow {
-                snow: self.retained.snow,
-            });
-        }
-        for (camera, backdrop) in &self.retained.backdrops {
-            ops.push(RenderDiff::SetBackdrop {
-                camera: camera.clone(),
-                backdrop: Some(*backdrop),
-            });
-        }
-        for (id, region) in &self.retained.cloud_regions {
-            ops.push(RenderDiff::SetCloudRegion {
-                id: *id,
-                region: *region,
-            });
-        }
-        if let Some(fog) = self.retained.volumetric_fog {
-            ops.push(RenderDiff::SetVolumetricFog { fog });
-        }
-        for (id, volume) in &self.retained.fog_volumes {
-            ops.push(RenderDiff::SetFogVolume {
-                id: *id,
-                volume: *volume,
-            });
-        }
-        for (id, region) in &self.retained.fog_regions {
-            ops.push(RenderDiff::SetFogRegion {
-                id: *id,
-                region: *region,
-            });
-        }
-        for (id, stirrer) in &self.retained.fog_stirrers {
-            ops.push(RenderDiff::SetFogStirrer {
-                id: *id,
-                stirrer: *stirrer,
-            });
-        }
-        if self.retained.decal_atlas.is_some() {
-            ops.push(RenderDiff::SetDecalAtlas {
-                atlas: self.retained.decal_atlas.clone(),
-            });
-        }
-        for (id, decal) in &self.retained.decals {
-            ops.push(RenderDiff::SetDecal {
-                id: *id,
-                decal: decal.clone(),
-            });
-        }
-        if self.retained.precipitation.is_some() {
-            ops.push(RenderDiff::SetPrecipitation {
-                precipitation: self.retained.precipitation,
-            });
-        }
-        if self.retained.image_effect.is_some() {
-            ops.push(RenderDiff::SetImageEffect {
-                effect: self.retained.image_effect.clone(),
-            });
-        }
-        if self.retained.indirect_light.is_some() {
-            ops.push(RenderDiff::SetIndirectLight {
-                indirect_light: self.retained.indirect_light,
-            });
-        }
-        if self.retained.sky_light.is_some() {
-            ops.push(RenderDiff::SetSkyLight {
-                sky_light: self.retained.sky_light,
-            });
-        }
-        if let Some(settings) = self.retained.renderer_settings {
-            ops.push(RenderDiff::SetRendererSettings { settings });
-        }
+        ops.extend(
+            self.retained
+                .environment
+                .operations()
+                .into_iter()
+                .map(RenderDiff::Environment),
+        );
         for (name, set) in &self.retained.overlays {
             ops.push(RenderDiff::SetOverlaySet {
                 name: name.clone(),
@@ -1793,114 +1550,8 @@ impl PresentationWorld {
                     retained.count(false, |use_| slot_uses(&previous.material_slots, use_));
                 }
             }
-            RenderDiff::SetSkyBackground { background } => {
-                let retained = &mut *self.retained;
-                retained.count(true, |use_| sky_uses(background, use_));
-                let previous = std::mem::replace(&mut retained.sky, background.clone());
-                retained.count(false, |use_| sky_uses(&previous, use_));
-                retained.background_color = None;
-            }
-            RenderDiff::SetBackgroundColor { color } => {
-                let retained = &mut *self.retained;
-                let previous = retained.sky.take();
-                retained.count(false, |use_| sky_uses(&previous, use_));
-                retained.background_color = Some(*color);
-            }
-            RenderDiff::SetFog { fog } => self.retained.fog = *fog,
-            RenderDiff::SetToneMapping { tone_mapping } => {
-                self.retained.tone_mapping = *tone_mapping;
-            }
-            RenderDiff::SetBloom { bloom } => self.retained.bloom = *bloom,
-            RenderDiff::SetAutoExposure { auto_exposure } => {
-                self.retained.auto_exposure = *auto_exposure;
-            }
-            RenderDiff::SetColorGrading { color_grading } => {
-                self.retained.color_grading = *color_grading;
-            }
-            RenderDiff::SetAtmosphere { atmosphere } => {
-                self.retained.atmosphere = *atmosphere;
-            }
-            RenderDiff::SetSunShafts { sun_shafts } => {
-                self.retained.sun_shafts = *sun_shafts;
-            }
-            RenderDiff::SetMoon { slot, moon } => {
-                if let Some(retained) = self.retained.moons.get_mut(*slot as usize) {
-                    retained.clone_from(moon);
-                }
-            }
-            RenderDiff::SetStars { stars } => {
-                self.retained.stars = stars.clone();
-            }
-            RenderDiff::SetWind { wind } => {
-                self.retained.wind = *wind;
-            }
-            RenderDiff::SetClouds { clouds } => {
-                self.retained.clouds = *clouds;
-            }
-            RenderDiff::SetWetness { wetness } => {
-                self.retained.wetness = *wetness;
-            }
-            RenderDiff::SetSnow { snow } => {
-                self.retained.snow = *snow;
-            }
-            RenderDiff::SetBackdrop { camera, backdrop } => match backdrop {
-                Some(backdrop) => {
-                    self.retained.backdrops.insert(camera.clone(), *backdrop);
-                }
-                None => {
-                    self.retained.backdrops.remove(camera);
-                }
-            },
-            RenderDiff::SetCloudRegion { id, region } => {
-                self.retained.cloud_regions.insert(*id, *region);
-            }
-            RenderDiff::RemoveCloudRegion { id } => {
-                self.retained.cloud_regions.remove(id);
-            }
-            RenderDiff::SetVolumetricFog { fog } => {
-                self.retained.volumetric_fog = Some(*fog);
-            }
-            RenderDiff::SetFogVolume { id, volume } => {
-                self.retained.fog_volumes.insert(*id, *volume);
-            }
-            RenderDiff::RemoveFogVolume { id } => {
-                self.retained.fog_volumes.remove(id);
-            }
-            RenderDiff::SetFogRegion { id, region } => {
-                self.retained.fog_regions.insert(*id, *region);
-            }
-            RenderDiff::RemoveFogRegion { id } => {
-                self.retained.fog_regions.remove(id);
-            }
-            RenderDiff::SetFogStirrer { id, stirrer } => {
-                self.retained.fog_stirrers.insert(*id, *stirrer);
-            }
-            RenderDiff::RemoveFogStirrer { id } => {
-                self.retained.fog_stirrers.remove(id);
-            }
-            RenderDiff::SetDecal { id, decal } => {
-                self.retained.decals.insert(*id, decal.clone());
-            }
-            RenderDiff::RemoveDecal { id } => {
-                self.retained.decals.remove(id);
-            }
-            RenderDiff::SetDecalAtlas { atlas } => {
-                self.retained.decal_atlas = atlas.clone();
-            }
-            RenderDiff::SetPrecipitation { precipitation } => {
-                self.retained.precipitation = *precipitation;
-            }
-            RenderDiff::SetImageEffect { effect } => {
-                self.retained.image_effect = effect.clone();
-            }
-            RenderDiff::SetIndirectLight { indirect_light } => {
-                self.retained.indirect_light = *indirect_light;
-            }
-            RenderDiff::SetSkyLight { sky_light } => {
-                self.retained.sky_light = *sky_light;
-            }
-            RenderDiff::SetRendererSettings { settings } => {
-                self.retained.renderer_settings = Some(*settings);
+            RenderDiff::Environment(change) => {
+                self.apply_environment(change);
             }
             RenderDiff::SetOverlaySet { name, set } => {
                 if set.is_empty() {
@@ -2741,7 +2392,7 @@ mod tests {
             },
             atlas("sprite/atlas", "texture/atlas"),
             atlas("sprite/unrelated", "texture/unrelated-atlas"),
-            RenderDiff::SetSkyBackground {
+            RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
                 background: Some(SkyBackgroundDescriptor {
                     texture: "texture/sky".to_owned(),
                     blend: Some(SkyBackgroundBlend {
@@ -2749,7 +2400,7 @@ mod tests {
                         amount: 0.5,
                     }),
                 }),
-            },
+            }),
             RenderDiff::Create {
                 handle: RenderHandle::new(100),
                 parent: None,
@@ -2879,7 +2530,9 @@ mod tests {
             .any(|op| matches!(op, RenderDiff::Update { .. })));
         assert!(captured
             .ops
-            .contains(&RenderDiff::SetSkyBackground { background: None }));
+            .contains(&RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
+                background: None
+            })));
 
         // With its background, the capture keeps the sky and its textures.
         let backed = world
@@ -2891,7 +2544,7 @@ mod tests {
         assert_eq!(definitions(&backed), expected);
         assert_eq!(nodes(&backed), nodes(&captured));
         assert!(backed.ops.iter().any(|op| matches!(op,
-            RenderDiff::SetSkyBackground { background: Some(sky) } if sky.texture == "texture/sky")));
+            RenderDiff::Environment(EnvironmentOp::SetSkyBackground { background: Some(sky) }) if sky.texture == "texture/sky")));
     }
 
     /// A capture visits its subtree, the lights and the resources they
@@ -3099,22 +2752,26 @@ mod tests {
     fn background_color_and_sky_clear_replace_one_retained_background() {
         let mut world = PresentationWorld::default();
         world
-            .apply(frame(vec![RenderDiff::SetBackgroundColor {
-                color: [0.0, 0.0, 0.0, 1.0],
-            }]))
+            .apply(frame(vec![RenderDiff::Environment(
+                EnvironmentOp::SetBackgroundColor {
+                    color: [0.0, 0.0, 0.0, 1.0],
+                },
+            )]))
             .unwrap();
         assert!(matches!(
             world.snapshot().frame.ops.as_slice(),
-            [RenderDiff::SetBackgroundColor { color }] if *color == [0.0, 0.0, 0.0, 1.0]
+            [RenderDiff::Environment(EnvironmentOp::SetBackgroundColor { color })] if *color == [0.0, 0.0, 0.0, 1.0]
         ));
         world
-            .apply(frame(vec![RenderDiff::SetSkyBackground {
-                background: None,
-            }]))
+            .apply(frame(vec![RenderDiff::Environment(
+                EnvironmentOp::SetSkyBackground { background: None },
+            )]))
             .unwrap();
         assert!(matches!(
             world.snapshot().frame.ops.as_slice(),
-            [RenderDiff::SetSkyBackground { background: None }]
+            [RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
+                background: None
+            })]
         ));
     }
 }

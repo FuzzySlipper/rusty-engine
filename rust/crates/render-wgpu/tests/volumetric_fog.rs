@@ -25,9 +25,9 @@ fn options(quality: VolumetricFogQuality) -> RendererOptions {
 fn scene(quality: VolumetricFogQuality) -> Harness {
     let mut harness = Harness::new(options(quality));
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.02, 0.03, 0.05, 1.0],
-        },
+        }),
         RenderDiff::DefineMaterial {
             material: material("material/ground", [0.4, 0.4, 0.4, 1.0], None),
         },
@@ -85,7 +85,7 @@ fn refused_on_software(harness: &mut Harness, fog: Vec<RenderDiff>) -> bool {
 }
 
 fn medium(density: f32) -> RenderDiff {
-    RenderDiff::SetVolumetricFog {
+    RenderDiff::Environment(EnvironmentOp::SetVolumetricFog {
         fog: VolumetricFogDescriptor {
             density,
             albedo: [0.9, 0.9, 0.9],
@@ -95,7 +95,7 @@ fn medium(density: f32) -> RenderDiff {
             distance: 60.0,
             ambient: 1.0,
         },
-    }
+    })
 }
 
 /// From head height looking toward the low sun (yaw 0 faces -Z, where it
@@ -223,7 +223,7 @@ fn a_glowing_fog_volume_brightens_where_it_stands_and_goes_when_removed() {
         return;
     }
     let bare = look(&mut harness);
-    harness.apply(vec![RenderDiff::SetFogVolume {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetFogVolume {
         id: 1,
         volume: FogVolumeDescriptor {
             shape: FogVolumeShape::Ellipsoid,
@@ -238,7 +238,7 @@ fn a_glowing_fog_volume_brightens_where_it_stands_and_goes_when_removed() {
             noise_strength: 0.0,
             noise_velocity: [0.0; 3],
         },
-    }]);
+    })]);
     let glowing = look(&mut harness);
     keep("bare", &bare);
     keep("glowing", &glowing);
@@ -249,28 +249,32 @@ fn a_glowing_fog_volume_brightens_where_it_stands_and_goes_when_removed() {
         "the volume glows in the middle of the view"
     );
     assert_eq!(harness.renderer.gpu_readout().volumetric_fog.volumes, 1);
-    harness.apply(vec![RenderDiff::RemoveFogVolume { id: 1 }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::RemoveFogVolume { id: 1 },
+    )]);
     assert_eq!(look(&mut harness), bare, "removed, nothing remains");
 }
 
 /// More volumes than draw: the one left out glows once an earlier one goes.
 #[test]
 fn a_fog_volume_past_the_limit_draws_once_an_earlier_one_goes() {
-    let volume = |id, center: [f32; 3]| RenderDiff::SetFogVolume {
-        id,
-        volume: FogVolumeDescriptor {
-            shape: FogVolumeShape::Ellipsoid,
-            center,
-            half_extents: [3.0, 2.0, 3.0],
-            yaw_degrees: 0.0,
-            density: 0.6,
-            albedo: [0.8, 0.8, 0.8],
-            emission: [2.0, 0.4, 1.2],
-            edge: 0.3,
-            noise_scale: 0.0,
-            noise_strength: 0.0,
-            noise_velocity: [0.0; 3],
-        },
+    let volume = |id, center: [f32; 3]| {
+        RenderDiff::Environment(EnvironmentOp::SetFogVolume {
+            id,
+            volume: FogVolumeDescriptor {
+                shape: FogVolumeShape::Ellipsoid,
+                center,
+                half_extents: [3.0, 2.0, 3.0],
+                yaw_degrees: 0.0,
+                density: 0.6,
+                albedo: [0.8, 0.8, 0.8],
+                emission: [2.0, 0.4, 1.2],
+                edge: 0.3,
+                noise_scale: 0.0,
+                noise_strength: 0.0,
+                noise_velocity: [0.0; 3],
+            },
+        })
     };
     let limit = FogVolumeDescriptor::MAX_VOLUMES as u32;
     let mut harness = scene(VolumetricFogQuality::Low);
@@ -285,7 +289,9 @@ fn a_fog_volume_past_the_limit_draws_once_an_earlier_one_goes() {
     let without = look(&mut harness);
     harness.apply(vec![volume(limit, [0.0, 1.5, -8.0])]);
     assert_eq!(look(&mut harness), without, "one too many to draw");
-    harness.apply(vec![RenderDiff::RemoveFogVolume { id: 0 }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::RemoveFogVolume { id: 0 },
+    )]);
     let with = look(&mut harness);
     let middle = (60..120, 120..200);
     assert!(
@@ -318,13 +324,13 @@ fn volumetric_fog_replaces_the_analytic_fog_as_far_as_it_reaches() {
         instance(30, None, "mesh/near", transform([0.0; 3], 0.0, [1.0; 3])),
         instance(31, None, "mesh/far", transform([0.0; 3], 0.0, [1.0; 3])),
     ];
-    let analytic = RenderDiff::SetFog {
+    let analytic = RenderDiff::Environment(EnvironmentOp::SetFog {
         // Red, to tell it from the volumetric fog's grey.
         fog: Some(FogDescriptor::Exponential {
             color: [0.9, 0.1, 0.1],
             density: 0.03,
         }),
-    };
+    });
     let render = |fog: Vec<RenderDiff>| {
         let mut harness = scene(VolumetricFogQuality::Low);
         harness.apply(walls.clone());
@@ -399,14 +405,14 @@ fn look_from(harness: &mut Harness, position: [f64; 3]) -> Vec<u8> {
 fn a_capture_leaves_the_outputs_fog_and_exposure_alone() {
     let fog = vec![
         medium(0.08),
-        RenderDiff::SetAutoExposure {
+        RenderDiff::Environment(EnvironmentOp::SetAutoExposure {
             auto_exposure: Some(AutoExposureDescriptor {
                 speed: 1.5,
                 min_exposure: 0.25,
                 max_exposure: 4.0,
                 target_luminance: AutoExposureDescriptor::MIDDLE_GREY,
             }),
-        },
+        }),
     ];
     let mut alone = scene(VolumetricFogQuality::Low);
     // Auto exposure draws on a software adapter too: only the fog is refused.

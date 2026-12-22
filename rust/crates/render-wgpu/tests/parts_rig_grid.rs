@@ -169,7 +169,9 @@ fn scene(rig: PartsRigInstanceDescriptor, background: [f32; 4], more: Vec<Render
         default_world_lights: false,
         ..RendererOptions::default()
     });
-    let mut ops = vec![RenderDiff::SetBackgroundColor { color: background }];
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+        color: background,
+    })];
     ops.extend(define(&mut harness));
     ops.extend(create(10, rig));
     ops.extend(more);
@@ -582,12 +584,14 @@ fn grid_rigs_draw_under_a_temporal_stage() {
     let mut harness = scene(
         rig(BLOCK, unlit(), [ORIGIN[0], ORIGIN[1], 0.0]),
         BACKGROUND,
-        vec![RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor {
-                antialiasing: Antialiasing::Temporal,
-                ..RendererSettingsDescriptor::DEFAULT
+        vec![RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Temporal,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
             },
-        }],
+        )],
     );
     let samples = harness.renderer.samples();
     harness.target = render_wgpu::OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);

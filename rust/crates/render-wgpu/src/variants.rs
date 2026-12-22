@@ -460,6 +460,7 @@ mod tests {
     use render_host_contracts::{
         RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
     };
+    use render_model::EnvironmentOp;
     use render_model::{
         Antialiasing, Geometry, Material, RenderDiff, RenderFrameDiff, RenderHandle, RenderLayer,
         RenderMetadata, RenderNode, RendererSettingsDescriptor, ScreenReflectionsQuality,
@@ -514,9 +515,9 @@ mod tests {
                     node(4, None, RenderLayer::Scene, line),
                     cube(2, None, RenderLayer::Backdrop),
                     cube(3, Some(2), RenderLayer::Scene),
-                    RenderDiff::SetSkyLight {
+                    RenderDiff::Environment(EnvironmentOp::SetSkyLight {
                         sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
-                    },
+                    }),
                 ],
             })
             .expect("the fixture is admitted")
@@ -728,17 +729,22 @@ mod tests {
         renderer.name_world_targets();
         renderer.set_preparation_batch(1);
         let mut dark = level();
-        dark.ops
-            .retain(|op| !matches!(op, RenderDiff::SetSkyLight { .. }));
-        // The backdrop shows in every world view.
-        dark.ops.push(RenderDiff::SetBackdrop {
-            camera: None,
-            backdrop: Some(render_model::BackdropDescriptor {
-                anchor: [0.0; 3],
-                origin: [0.0; 3],
-                scale: 1000.0,
-            }),
+        dark.ops.retain(|op| {
+            !matches!(
+                op,
+                RenderDiff::Environment(EnvironmentOp::SetSkyLight { .. })
+            )
         });
+        // The backdrop shows in every world view.
+        dark.ops
+            .push(RenderDiff::Environment(EnvironmentOp::SetBackdrop {
+                camera: None,
+                backdrop: Some(render_model::BackdropDescriptor {
+                    anchor: [0.0; 3],
+                    origin: [0.0; 3],
+                    scale: 1000.0,
+                }),
+            }));
         assert!(renderer.apply(&dark, &NoResources).is_empty());
         renderer.name_world_targets();
         assert!(renderer.settle_prepared().is_empty());
@@ -747,9 +753,9 @@ mod tests {
 
         renderer.set_preparation_batch(2);
         let light = RenderFrameDiff {
-            ops: vec![RenderDiff::SetSkyLight {
+            ops: vec![RenderDiff::Environment(EnvironmentOp::SetSkyLight {
                 sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
-            }],
+            })],
         };
         assert!(renderer.apply(&light, &NoResources).is_empty());
         renderer.name_world_targets();

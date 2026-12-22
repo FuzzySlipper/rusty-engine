@@ -1140,9 +1140,11 @@ mod tests {
         let delta = world
             .apply(render_model::RenderFrameDiff {
                 ops: vec![
-                    render_model::RenderDiff::SetBackgroundColor {
-                        color: [0.1, 0.3, 0.7, 1.0],
-                    },
+                    render_model::RenderDiff::Environment(
+                        render_model::EnvironmentOp::SetBackgroundColor {
+                            color: [0.1, 0.3, 0.7, 1.0],
+                        },
+                    ),
                     render_model::RenderDiff::Create {
                         handle: render_model::RenderHandle::new(1),
                         parent: None,

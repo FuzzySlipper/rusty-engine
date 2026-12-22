@@ -134,13 +134,13 @@ fn scene() -> Harness {
 }
 
 fn snow(amount: f32, texels_per_metre: f32) -> RenderDiff {
-    RenderDiff::SetSnow {
+    RenderDiff::Environment(EnvironmentOp::SetSnow {
         snow: Some(SnowDescriptor {
             amount,
             color: SNOW_WHITE,
             texels_per_metre,
         }),
-    }
+    })
 }
 
 fn render(
@@ -226,7 +226,9 @@ fn zero_snow_draws_as_none() {
     assert_eq!(render(&mut harness, &across()), bare);
     harness.apply(vec![snow(0.0, 32.0)]);
     assert_eq!(render(&mut harness, &across()), bare);
-    harness.apply(vec![RenderDiff::SetSnow { snow: None }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetSnow {
+        snow: None,
+    })]);
     assert_eq!(render(&mut harness, &across()), bare);
 }
 
@@ -265,7 +267,9 @@ fn an_overhangs_underside_and_what_it_shelters_stay_clear() {
         assert!(changed < 0.5, "the roof's {name} stays clear: {changed:.2}");
     }
     // While the open ground beside the roof is covered.
-    harness.apply(vec![RenderDiff::SetSnow { snow: None }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetSnow {
+        snow: None,
+    })]);
     let open_bare = render(&mut harness, &open_ground());
     harness.apply(vec![snow(1.0, 0.0)]);
     let open = change(
@@ -308,13 +312,13 @@ fn snow_lies_over_wet_ground() {
     let mut harness = scene();
     harness.apply(vec![snow(1.0, 0.0)]);
     let snowy = render(&mut harness, &open_ground());
-    harness.apply(vec![RenderDiff::SetWetness {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetWetness {
         wetness: Some(WetnessDescriptor {
             wetness: 1.0,
             puddles: 0.0,
             frozen: 0.0,
         }),
-    }]);
+    })]);
     let wet = render(&mut harness, &open_ground());
     // Where the cover is whole, the wet ground beneath does not show.
     let mut covered = 0;
@@ -471,7 +475,9 @@ fn sinking_under_the_open_sky_only(casts: bool, amount: f32) {
     let ground_only = render(&mut harness, &view);
     harness.apply(snow_and(amount));
     let ground_snowed = render(&mut harness, &view);
-    harness.apply(vec![RenderDiff::SetSnow { snow: None }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetSnow {
+        snow: None,
+    })]);
     let mut rows = post_row(40, -5.2, -2.0, "material/grass", casts);
     rows.extend(post_row(50, 1.5, -2.0, "material/grass", casts));
     harness.apply(rows);
@@ -535,7 +541,7 @@ fn sinking_under_the_open_sky_only(casts: bool, amount: f32) {
 
     // Posts of a material that does not sink keep their height.
     harness.apply(vec![
-        RenderDiff::SetSnow { snow: None },
+        RenderDiff::Environment(EnvironmentOp::SetSnow { snow: None }),
         RenderDiff::Destroy {
             handle: RenderHandle::new(41),
         },
@@ -617,7 +623,9 @@ fn a_snowfall_and_a_thaw_redraw_the_shadows_of_sinking_copies() {
         differing(&snowed, &standing) > 500,
         "the snow changes the picture"
     );
-    harness.apply(vec![RenderDiff::SetSnow { snow: None }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetSnow {
+        snow: None,
+    })]);
     let thawed = render(&mut harness, &view);
     let fresh = harness.render_fresh(&view).1;
     assert_eq!(

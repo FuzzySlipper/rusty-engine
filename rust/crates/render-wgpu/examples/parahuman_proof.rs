@@ -330,12 +330,12 @@ fn main() {
     // Clean three-point-ish studio stage so both front and dark-cloth back views
     // are legible without crushing dark coats/cloaks to black.
     harness.apply(vec![
-        RenderDiff::SetRendererSettings {
+        RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
                 shadows: true,
                 ..RendererSettingsDescriptor::DEFAULT
             },
-        },
+        }),
         RenderDiff::CreateLight {
             handle: RenderHandle::new(60),
             parent: None,

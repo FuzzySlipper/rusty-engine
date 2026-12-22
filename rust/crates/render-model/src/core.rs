@@ -1880,150 +1880,6 @@ pub enum RenderDiff {
     ReleaseShader {
         id: String,
     },
-    SetSkyBackground {
-        background: Option<SkyBackgroundDescriptor>,
-    },
-    /// Selects one opaque retained viewport clear color and clears any selected sky.
-    SetBackgroundColor {
-        color: [f32; 4],
-    },
-    /// Selects the world's distance fog; None turns it off.
-    SetFog {
-        fog: Option<FogDescriptor>,
-    },
-    SetToneMapping {
-        tone_mapping: ToneMappingDescriptor,
-    },
-    /// Selects the world's bloom; None turns it off.
-    SetBloom {
-        bloom: Option<BloomDescriptor>,
-    },
-    /// Selects auto exposure; None turns it off.
-    SetAutoExposure {
-        auto_exposure: Option<AutoExposureDescriptor>,
-    },
-    /// Selects the world's colour grading; None turns it off.
-    SetColorGrading {
-        color_grading: Option<ColorGradingDescriptor>,
-    },
-    /// Selects the atmosphere: height fog, sun haze and the sun in the sky;
-    /// None turns it off.
-    SetAtmosphere {
-        atmosphere: Option<AtmosphereDescriptor>,
-    },
-    /// Selects sun shafts; None turns them off.
-    SetSunShafts {
-        sun_shafts: Option<SunShaftsDescriptor>,
-    },
-    /// Selects the moon in slot `slot` (below `MOON_SLOTS`); None takes it
-    /// away.
-    SetMoon {
-        slot: u32,
-        moon: Option<MoonDescriptor>,
-    },
-    /// Selects the star field in the sky; None takes it away.
-    SetStars {
-        stars: Option<crate::StarsDescriptor>,
-    },
-    /// Selects the scene's wind; None stills it.
-    SetWind {
-        wind: Option<WindDescriptor>,
-    },
-    /// Selects the sky's cloud layer; None clears the sky of clouds.
-    SetClouds {
-        clouds: Option<CloudsDescriptor>,
-    },
-    /// Selects how wet the scene's surfaces are; None dries them.
-    SetWetness {
-        wetness: Option<WetnessDescriptor>,
-    },
-    /// Selects the snow lying on the scene's surfaces; None clears it.
-    SetSnow {
-        snow: Option<SnowDescriptor>,
-    },
-    /// Links the `Backdrop` layer to the world views of camera `camera`, or
-    /// with None to every view without a link of its own; a None link
-    /// removes it.
-    SetBackdrop {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        camera: Option<String>,
-        backdrop: Option<BackdropDescriptor>,
-    },
-    /// Places or replaces cloud region `id`.
-    SetCloudRegion {
-        id: u32,
-        region: CloudRegionDescriptor,
-    },
-    /// Removes cloud region `id`.
-    RemoveCloudRegion {
-        id: u32,
-    },
-    /// Selects the volumetric fog's medium.
-    SetVolumetricFog {
-        fog: VolumetricFogDescriptor,
-    },
-    /// Places or replaces fog volume `id`.
-    SetFogVolume {
-        id: u32,
-        volume: FogVolumeDescriptor,
-    },
-    /// Removes fog volume `id`.
-    RemoveFogVolume {
-        id: u32,
-    },
-    /// Places or replaces fog region `id`.
-    SetFogRegion {
-        id: u32,
-        region: FogRegionDescriptor,
-    },
-    /// Removes fog region `id`.
-    RemoveFogRegion {
-        id: u32,
-    },
-    /// Places or moves fog stirrer `id`.
-    SetFogStirrer {
-        id: u32,
-        stirrer: FogStirrerDescriptor,
-    },
-    /// Removes fog stirrer `id`.
-    RemoveFogStirrer {
-        id: u32,
-    },
-    /// Places or replaces decal `id`.
-    SetDecal {
-        id: u64,
-        decal: DecalDescriptor,
-    },
-    /// Removes decal `id`.
-    RemoveDecal {
-        id: u64,
-    },
-    /// Selects the textures decals sample; None draws each decal in its
-    /// tint.
-    SetDecalAtlas {
-        atlas: Option<DecalAtlasDescriptor>,
-    },
-    /// Selects the precipitation around the camera; None stops it.
-    SetPrecipitation {
-        precipitation: Option<PrecipitationDescriptor>,
-    },
-    /// Selects the image effect over each primary view's finished picture;
-    /// None removes it.
-    SetImageEffect {
-        effect: Option<ImageEffectDescriptor>,
-    },
-    /// The indirect light volume; `None` turns it off.
-    SetIndirectLight {
-        indirect_light: Option<IndirectLightDescriptor>,
-    },
-    /// Selects the sky's light; None turns it off.
-    SetSkyLight {
-        sky_light: Option<SkyLightDescriptor>,
-    },
-    /// Selects the renderer's settings: its pipeline features and quality.
-    SetRendererSettings {
-        settings: RendererSettingsDescriptor,
-    },
     /// Replaces the named overlay set; an empty set removes it.
     SetOverlaySet {
         name: String,
@@ -2156,6 +2012,10 @@ pub enum RenderDiff {
         view: u32,
         pose: crate::PartsRigPose,
     },
+    /// Changes what the scene is drawn under: its sky, weather, light and
+    /// finish.
+    #[serde(untagged)]
+    Environment(crate::EnvironmentOp),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2192,39 +2052,7 @@ impl RenderFrameDiff {
                 | RenderDiff::ReleaseTexture { .. }
                 | RenderDiff::DefineShader { .. }
                 | RenderDiff::ReleaseShader { .. }
-                | RenderDiff::SetSkyBackground { .. }
-                | RenderDiff::SetBackgroundColor { .. }
-                | RenderDiff::SetFog { .. }
-                | RenderDiff::SetToneMapping { .. }
-                | RenderDiff::SetBloom { .. }
-                | RenderDiff::SetAutoExposure { .. }
-                | RenderDiff::SetColorGrading { .. }
-                | RenderDiff::SetAtmosphere { .. }
-                | RenderDiff::SetSunShafts { .. }
-                | RenderDiff::SetMoon { .. }
-                | RenderDiff::SetStars { .. }
-                | RenderDiff::SetWind { .. }
-                | RenderDiff::SetClouds { .. }
-                | RenderDiff::SetWetness { .. }
-                | RenderDiff::SetSnow { .. }
-                | RenderDiff::SetBackdrop { .. }
-                | RenderDiff::SetCloudRegion { .. }
-                | RenderDiff::RemoveCloudRegion { .. }
-                | RenderDiff::SetVolumetricFog { .. }
-                | RenderDiff::SetFogVolume { .. }
-                | RenderDiff::RemoveFogVolume { .. }
-                | RenderDiff::SetFogRegion { .. }
-                | RenderDiff::RemoveFogRegion { .. }
-                | RenderDiff::SetFogStirrer { .. }
-                | RenderDiff::RemoveFogStirrer { .. }
-                | RenderDiff::SetDecal { .. }
-                | RenderDiff::RemoveDecal { .. }
-                | RenderDiff::SetDecalAtlas { .. }
-                | RenderDiff::SetPrecipitation { .. }
-                | RenderDiff::SetImageEffect { .. }
-                | RenderDiff::SetIndirectLight { .. }
-                | RenderDiff::SetSkyLight { .. }
-                | RenderDiff::SetRendererSettings { .. }
+                | RenderDiff::Environment(_)
                 | RenderDiff::SetOverlaySet { .. }
                 | RenderDiff::DefineSpriteAtlas { .. }
                 | RenderDiff::ReleaseSpriteAtlas { .. }

@@ -629,6 +629,7 @@ impl Renderer {
             let white = &self.white;
             let texture = |slot: usize| {
                 self.tables
+                    .environment
                     .image_effect
                     .as_ref()
                     .and_then(|effect| effect.textures[slot].as_ref())
@@ -637,6 +638,7 @@ impl Renderer {
             };
             let parameters = self
                 .tables
+                .environment
                 .image_effect
                 .as_ref()
                 .map_or([[0.0; 4]; 4], |effect| effect.parameters);

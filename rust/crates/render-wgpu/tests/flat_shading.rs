@@ -62,9 +62,9 @@ fn flat_shading_facets_a_smooth_low_poly_sphere() {
             default_world_lights: false,
             ..RendererOptions::default()
         });
-        let mut ops = vec![RenderDiff::SetBackgroundColor {
+        let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        }];
+        })];
         let mut sphere = coloured_mesh("sphere", smooth_sphere(8, 12), [0.8, 0.8, 0.8, 1.0]);
         if let RenderDiff::DefineMaterial { material } = &mut sphere[0] {
             material.flat_shading = flat;

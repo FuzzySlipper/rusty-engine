@@ -17,9 +17,9 @@ const GOLD: [f32; 4] = [1.0, 0.8, 0.3, 1.0];
 /// right and a blended glass pane in front of the red box, from an eye 1 m
 /// up looking 10° down.
 fn scene(harness: &mut Harness) {
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.2, 0.3, 0.5, 1.0],
-    }];
+    })];
     let mut ground = coloured_mesh("floor", floor(60.0), [0.5, 0.5, 0.5, 1.0]);
     if let Some(RenderDiff::DefineMaterial { material }) = ground.first_mut() {
         material.roughness = 0.3;
@@ -176,9 +176,9 @@ fn guides_draw_under_a_temporal_stage() {
 fn lone_box(harness: &mut Harness, material: RenderMaterialDescriptor) {
     let id = material.id.clone();
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.2, 0.3, 0.5, 1.0],
-        },
+        }),
         RenderDiff::DefineMaterial { material },
         RenderDiff::DefineStaticMesh {
             asset: StaticMeshAsset {

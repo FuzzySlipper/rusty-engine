@@ -1739,10 +1739,6 @@ pub(crate) struct RuntimeAppearanceCall {
     /// This call opened a deferred resource or published a new object:
     /// `state.preparation_batch` is its.
     preparation_batched: bool,
-    /// Caller handles released this call while the sky, a moon, the star
-    /// field or the decal atlas named them: the camera view republishes
-    /// those without them when the call ends.
-    pub(crate) sky_released: Vec<u64>,
 }
 
 impl RuntimeAppearanceCall {
@@ -2195,7 +2191,7 @@ pub(crate) struct RuntimeAppearanceBridge {
     /// Backing of the latest borrowed appearance result.
     pub(crate) borrowed: crate::operation_diagnostics::BorrowedResult,
     content: Option<*const crate::content::RuntimeContentBridge>,
-    camera_view: Option<*const crate::camera_view::RuntimeCameraViewBridge>,
+    camera_view: Option<*mut crate::camera_view::RuntimeCameraViewBridge>,
     staged: Option<RuntimeAppearanceCall>,
     presentation_diagnostics: Vec<StoredPresentationDiagnostic>,
     ghost_plate_realization: BTreeMap<u64, GhostPlateRealizationFact>,
@@ -2340,7 +2336,7 @@ impl RuntimeAppearanceBridge {
 
     pub(crate) fn bind_camera_view(
         &mut self,
-        camera_view: &crate::camera_view::RuntimeCameraViewBridge,
+        camera_view: &mut crate::camera_view::RuntimeCameraViewBridge,
     ) {
         // The composed service set owns this boxed bridge for Appearance's lifetime.
         self.camera_view = Some(camera_view);
@@ -2460,7 +2456,6 @@ impl RuntimeAppearanceBridge {
             clock: self.presentation_clock,
             host_seconds,
             preparation_batched: false,
-            sky_released: Vec::new(),
         });
         self.take_in_partition_cuts();
         self.take_in_character_bodies();
@@ -4028,9 +4023,7 @@ impl RuntimeAppearanceBridge {
         resource: NativeRenderResourceHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let handle = resource.value;
-        let sky_uses_resource = self
-            .camera_view
-            .is_some_and(|camera_view| unsafe { (&*camera_view).uses_sky_texture(handle) });
+        let camera_view = self.camera_view;
         let sink = self.diagnostics_sink.clone();
         let staged = self.staged_mut()?;
         // A body still building, or failed, has nothing to remove.
@@ -4040,7 +4033,11 @@ impl RuntimeAppearanceBridge {
         if !staged.state.render_resources.release_owner(handle)? {
             return Ok(());
         }
-        if sky_uses_resource {
+        // SAFETY: `bind_camera_view` points at the sibling owner retained by
+        // EngineServiceSet, used only during this synchronous callback.
+        if camera_view
+            .is_some_and(|camera_view| unsafe { &mut *camera_view }.resource_released(handle))
+        {
             // The sky names the caller's handles. Released, whether or not an
             // Engine holder keeps the resource alive, it resolves to none,
             // and the camera view republishes what named it when the call
@@ -4060,7 +4057,6 @@ impl RuntimeAppearanceBridge {
                      field, a decal atlas or the image effect uses it; they draw without it"
                 ),
             );
-            staged.sky_released.push(handle);
         }
         if let Some(owner) = resource_live_owner(&staged.state, handle) {
             // The caller's ownership ends now; the resource lives on for its
@@ -16593,7 +16589,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
         bridge.bind_diagnostics_sink(sink.clone());
         let mut camera = crate::camera_view::RuntimeCameraViewBridge::new();
-        bridge.bind_camera_view(&camera);
+        bridge.bind_camera_view(&mut camera);
 
         bridge.begin_call();
         let sky = bridge.open_resource(&resource_request("sky.png")).unwrap();
@@ -16611,8 +16607,6 @@ fn shade(surface: Surface) -> vec4<f32> {
             },
             ABI_OK
         );
-        let call = camera.take_staged_call().unwrap();
-        camera.commit(call);
 
         bridge.begin_call();
         bridge.destroy_resource(sky.handle).unwrap();

@@ -91,7 +91,7 @@ fn torch() -> RenderDiff {
 }
 
 fn volume(ambient: IndirectAmbient, bounces: u32) -> RenderDiff {
-    RenderDiff::SetIndirectLight {
+    RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
         indirect_light: Some(IndirectLightDescriptor {
             center: [0.0, 2.0, 0.0],
             extent: [3.5, 1.5, 3.5],
@@ -99,12 +99,12 @@ fn volume(ambient: IndirectAmbient, bounces: u32) -> RenderDiff {
             bounces,
             ambient,
         }),
-    }
+    })
 }
 
-const NO_VOLUME: RenderDiff = RenderDiff::SetIndirectLight {
+const NO_VOLUME: RenderDiff = RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
     indirect_light: None,
-};
+});
 
 /// From the near half of the room, looking at the divider's near face,
 /// which faces away from the torch.
@@ -165,12 +165,12 @@ fn the_skys_light_comes_through_an_open_roof_before_the_first_frame_and_after() 
         let mut harness = own_lights();
         room(&mut harness, false);
         harness.apply(vec![
-            RenderDiff::SetBackgroundColor {
+            RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
                 color: [0.5, 0.5, 0.5, 1.0],
-            },
-            RenderDiff::SetSkyLight {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetSkyLight {
                 sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
-            },
+            }),
             volume(IndirectAmbient::Sky, 1),
         ]);
         if bake_first {
@@ -225,17 +225,19 @@ fn a_bake_now_bakes_while_another_thread_waits_on_the_device() {
 /// next frames, and the volume follows once it has.
 #[test]
 fn a_sky_that_changes_as_a_bake_starts_lights_the_volume() {
-    let sky = |level: f32| RenderDiff::SetBackgroundColor {
-        color: [level, level, level, 1.0],
+    let sky = |level: f32| {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [level, level, level, 1.0],
+        })
     };
     let settled = |changes: &[f32]| {
         let mut harness = own_lights();
         room(&mut harness, false);
         harness.apply(vec![
             sky(changes[0]),
-            RenderDiff::SetSkyLight {
+            RenderDiff::Environment(EnvironmentOp::SetSkyLight {
                 sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
-            },
+            }),
             volume(IndirectAmbient::Sky, 1),
         ]);
         bake(&mut harness);
@@ -273,12 +275,12 @@ fn sun_at(degrees: f32, intensity: f32) -> LightDescriptor {
 /// A sky this bright whose light is on.
 fn lit_sky(level: f32) -> Vec<RenderDiff> {
     vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [level, level, level, 1.0],
-        },
-        RenderDiff::SetSkyLight {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetSkyLight {
             sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
-        },
+        }),
     ]
 }
 
@@ -393,7 +395,7 @@ fn a_sky_that_drifts_as_a_bake_starts_counts_from_the_light_the_bake_read() {
 /// clouds, which comes some frames after the sky.
 #[test]
 fn a_clouded_sky_that_drifts_as_a_bake_starts_counts_from_the_light_the_bake_read() {
-    drifts_as_a_bake_starts(vec![RenderDiff::SetClouds {
+    drifts_as_a_bake_starts(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
         clouds: Some(CloudsDescriptor {
             coverage: 0.5,
             drift: [0.0, 0.0],
@@ -408,7 +410,7 @@ fn a_clouded_sky_that_drifts_as_a_bake_starts_counts_from_the_light_the_bake_rea
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
         }),
-    }]);
+    })]);
 }
 
 fn drifts_as_a_bake_starts(over_the_sky: Vec<RenderDiff>) {
@@ -452,7 +454,7 @@ fn a_sky_that_drifted_and_went_out_bakes_once() {
     let mut harness = sunlit_room(0.5, 0.0);
     followed(&mut harness);
     assert!(!rebakes_after(&mut harness, lit_sky(0.49)));
-    let off = RenderDiff::SetSkyLight { sky_light: None };
+    let off = RenderDiff::Environment(EnvironmentOp::SetSkyLight { sky_light: None });
     assert!(rebakes_after(&mut harness, vec![off]));
     drawn_until_baked(&mut harness);
     let bakes = harness.renderer.indirect_light_readout().bakes;
@@ -472,9 +474,9 @@ fn a_sky_whose_light_is_off_rebakes_nothing() {
     room(&mut harness, false);
     harness.apply(vec![volume(IndirectAmbient::Sky, 1)]);
     bake(&mut harness);
-    let sky = RenderDiff::SetBackgroundColor {
+    let sky = RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.9, 0.2, 0.1, 1.0],
-    };
+    });
     assert!(!rebakes_after(&mut harness, vec![sky]));
     assert!(rebakes_after(&mut harness, lit_sky(0.5)));
 }
@@ -496,20 +498,20 @@ fn a_new_picture_in_the_sky_rebakes_only_while_its_light_is_on() {
     let red = picture(&mut harness, [200, 30, 30, 255]);
     harness.apply(vec![
         red,
-        RenderDiff::SetSkyBackground {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
             background: Some(SkyBackgroundDescriptor {
                 texture: "texture/sky".to_owned(),
                 blend: None,
             }),
-        },
+        }),
         volume(IndirectAmbient::Sky, 1),
     ]);
     bake(&mut harness);
     let blue = picture(&mut harness, [30, 30, 200, 255]);
     assert!(!rebakes_after(&mut harness, vec![blue]));
-    harness.apply(vec![RenderDiff::SetSkyLight {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetSkyLight {
         sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
-    }]);
+    })]);
     followed(&mut harness);
     let green = picture(&mut harness, [30, 200, 30, 255]);
     assert!(rebakes_after(&mut harness, vec![green]));
@@ -554,7 +556,7 @@ fn a_roof_that_crosses_the_edge_of_the_bricks_keeps_the_sky_out() {
     let mut ops = vec![
         RenderDiff::DefineMaterial { material: stone },
         ambient(0.6),
-        RenderDiff::SetIndirectLight {
+        RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
             indirect_light: Some(IndirectLightDescriptor {
                 center: [8.0, 9.0, 8.0],
                 extent: [6.0, 9.0, 6.0],
@@ -562,7 +564,7 @@ fn a_roof_that_crosses_the_edge_of_the_bricks_keeps_the_sky_out() {
                 bounces: 1,
                 ambient: IndirectAmbient::Sky,
             }),
-        },
+        }),
     ];
     let slabs: [([f32; 3], [f32; 3]); 6] = [
         ([-40.0, 0.0, -40.0], [40.0, 1.0, 40.0]),
@@ -598,7 +600,7 @@ fn a_wall_thinner_than_the_spacing_keeps_the_sky_beyond_it_out_of_a_closed_room(
     room(&mut harness, true);
     harness.apply(vec![
         ambient(0.6),
-        RenderDiff::SetIndirectLight {
+        RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
             indirect_light: Some(IndirectLightDescriptor {
                 center: [0.0, 2.0, 0.0],
                 extent: [7.0, 4.0, 7.0],
@@ -606,7 +608,7 @@ fn a_wall_thinner_than_the_spacing_keeps_the_sky_beyond_it_out_of_a_closed_room(
                 bounces: 1,
                 ambient: IndirectAmbient::Sky,
             }),
-        },
+        }),
     ]);
     if !bake(&mut harness).walls {
         // A software adapter's one-read encoding samples across walls.
@@ -686,9 +688,11 @@ fn ground_with_bricks(harness: &mut Harness) -> IndirectLightDescriptor {
         bounces: 1,
         ambient: IndirectAmbient::Sky,
     };
-    harness.apply(vec![RenderDiff::SetIndirectLight {
-        indirect_light: Some(descriptor),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(descriptor),
+        },
+    )]);
     descriptor
 }
 
@@ -757,12 +761,14 @@ fn moving_the_volume_bakes_only_what_it_newly_covers_and_keeps_drawing() {
     let (_, before) = harness.render(&over_the_ground());
     // One brick east: the probes still covered keep their values and the
     // frame does not flicker while the new cells bake.
-    harness.apply(vec![RenderDiff::SetIndirectLight {
-        indirect_light: Some(IndirectLightDescriptor {
-            center: [16.0, 2.0, 0.0],
-            ..descriptor
-        }),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(IndirectLightDescriptor {
+                center: [16.0, 2.0, 0.0],
+                ..descriptor
+            }),
+        },
+    )]);
     let (_, during) = harness.render(&over_the_ground());
     let moved = bake(&mut harness);
     assert_eq!(moved.bricks, 32);
@@ -1165,11 +1171,13 @@ fn after_a_scroll(
 ) -> Vec<u8> {
     let mut harness = own_lights();
     let descriptor = ground_with_bricks(&mut harness);
-    let at = |x: f32| RenderDiff::SetIndirectLight {
-        indirect_light: Some(IndirectLightDescriptor {
-            center: [x, 2.0, 0.0],
-            ..descriptor
-        }),
+    let at = |x: f32| {
+        RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(IndirectLightDescriptor {
+                center: [x, 2.0, 0.0],
+                ..descriptor
+            }),
+        })
     };
     harness.apply(vec![at(-scrolled)]);
     harness.apply(parts);

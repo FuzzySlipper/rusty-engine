@@ -18,7 +18,7 @@ use glam::{DMat4, Mat4, Vec3};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::{
     AtmosphereDescriptor, ColorGradingDescriptor, FogDescriptor, LightDescriptor, RenderHandle,
-    RenderLayer, ToneMappingDescriptor, ToneMappingOperator, WindDescriptor,
+    RenderLayer, SceneBackground, ToneMappingDescriptor, ToneMappingOperator, WindDescriptor,
 };
 
 use crate::apply::light_row;
@@ -34,7 +34,7 @@ use crate::pipelines::{Layouts, Pipelines};
 use crate::shaders::Features;
 use crate::shadows::{self, ShadowMaps};
 use crate::tables::{
-    Builtin, Environment, GpuMesh, MaterialRef, MeshRef, NodeKind, Part, PartId, PART_ROW_FLOATS,
+    Builtin, GpuMesh, MaterialRef, MeshRef, NodeKind, Part, PartId, PART_ROW_FLOATS,
 };
 use crate::target::{ColorTarget, TargetView};
 use crate::water;
@@ -588,6 +588,7 @@ impl Renderer {
     pub(crate) fn progress_sky_light(&mut self) {
         let wanted = self
             .tables
+            .environment
             .sky_light
             .filter(|sky_light| sky_light.intensity > 0.0)
             .map(|_| {
@@ -697,7 +698,7 @@ impl Renderer {
                 }
             }
         }
-        if self.tables.indirect_light.is_some() {
+        if self.tables.environment.indirect_light.is_some() {
             // A change inside the volume marks the bricks it reaches; they
             // bake once the scene is still.
             let now = crate::Instant::now();
@@ -1198,7 +1199,7 @@ impl Renderer {
             .collect();
         if self.options.shadows
             && self.options.backdrop_shadows
-            && !self.tables.backdrops.is_empty()
+            && !self.tables.environment.backdrops.is_empty()
         {
             let brightness = |candidate: &shadows::ShadowCandidate| {
                 world_rows[candidate.row as usize][..3]
@@ -1623,7 +1624,7 @@ impl Renderer {
     /// The sky's sun: the atmosphere's when it places one, or the brightest
     /// directional light.
     fn sky_sun(&self) -> Option<Sun> {
-        match self.tables.atmosphere {
+        match self.tables.environment.atmosphere {
             Some(atmosphere) if atmosphere.sky_sun_direction != [0.0; 3] => {
                 let toward = crate::convert::vec3(atmosphere.sky_sun_direction).normalize_or_zero();
                 (toward != Vec3::ZERO).then_some(Sun {
@@ -1642,16 +1643,22 @@ impl Renderer {
     fn sun_glow_wanted(&self) -> bool {
         let sun = self
             .tables
+            .environment
             .atmosphere
             .is_some_and(|atmosphere| atmosphere.sun_radiance > 0.0)
             && self.sky_sun().is_some();
         let moon = self
             .tables
+            .environment
             .moons
             .iter()
             .flatten()
             .any(|moon| moon.radiance > 0.0);
-        self.tables.bloom.is_some_and(|bloom| bloom.intensity > 0.0) && (sun || moon)
+        self.tables
+            .environment
+            .bloom
+            .is_some_and(|bloom| bloom.intensity > 0.0)
+            && (sun || moon)
     }
 
     /// Draw the sun's glow (`sky.wgsl` `fs_sun_glow`), through the clouds
@@ -2123,7 +2130,11 @@ impl Renderer {
             !backdrop && self.tables.parts.selecting && self.scatter_select.casts();
         // Selected copies that move with time are timed casters too; the
         // wind moves nothing in still air.
-        let wind_blows = self.tables.wind.is_some_and(|wind| wind.strength > 0.0);
+        let wind_blows = self
+            .tables
+            .environment
+            .wind
+            .is_some_and(|wind| wind.strength > 0.0);
         let selected_timed = selected_shadows && self.scatter_select.casts_moving(wind_blows);
         let retimed = (self.shadows.timed[kind] || selected_timed)
             && self.shadows.time[kind] != self.presentation_time;
@@ -2769,7 +2780,7 @@ impl Renderer {
     /// Bind each moon's texture, or white, with the filter it was opened
     /// with: at a moon's change and a texture's.
     pub(crate) fn rebuild_moons(&mut self) {
-        for (slot, moon) in self.tables.moons.iter().enumerate() {
+        for (slot, moon) in self.tables.environment.moons.iter().enumerate() {
             self.moon_bind_groups[slot] = moon.as_ref().map(|moon| {
                 let texture = moon
                     .texture
@@ -2801,9 +2812,12 @@ impl Renderer {
     fn rebuild_sky(&mut self) {
         self.sky_bind_group = None;
         self.sky_panorama = false;
-        let clouds = drawn_clouds(self.tables.clouds, self.tables.cloud_regions.len());
-        let panorama = match &self.tables.environment {
-            Environment::Sky(sky) => self
+        let clouds = drawn_clouds(
+            self.tables.environment.clouds,
+            self.tables.environment.cloud_regions.len(),
+        );
+        let panorama = match &self.tables.environment.background {
+            SceneBackground::Sky(sky) => self
                 .tables
                 .textures
                 .get(&sky.texture)
@@ -2895,8 +2909,8 @@ impl Renderer {
     /// blends), or the background colour.
     pub(crate) fn sky_source(&self) -> crate::sky_light::SkySource {
         use crate::sky_light::SkySource;
-        match &self.tables.environment {
-            Environment::Sky(sky) => {
+        match &self.tables.environment.background {
+            SceneBackground::Sky(sky) => {
                 let (second, amount) = sky.blend.as_ref().map_or_else(
                     || (sky.texture.clone(), 0.0),
                     |blend| (blend.texture.clone(), blend.amount),
@@ -2917,8 +2931,8 @@ impl Renderer {
     /// The linear colour a world pass clears to: the retained background
     /// colour, or the Engine default behind a sky or with nothing selected.
     pub(crate) fn environment_clear(&self) -> [f32; 4] {
-        match &self.tables.environment {
-            Environment::Color(color) => *color,
+        match &self.tables.environment.background {
+            SceneBackground::Color(color) => *color,
             _ => {
                 let rgb = DEFAULT_CLEAR_SRGB.map(srgb_to_linear);
                 [rgb[0], rgb[1], rgb[2], 1.0]
@@ -2929,10 +2943,10 @@ impl Renderer {
     /// The scene's fog, as the volumetric fog lights it.
     fn fog_scene(&self) -> crate::volumetric_fog::FogScene<'_> {
         crate::volumetric_fog::FogScene {
-            medium: &self.tables.volumetric_fog,
-            volumes: &self.tables.fog_volumes,
-            regions: &self.tables.fog_regions,
-            stirrers: &self.tables.fog_stirrers,
+            medium: &self.tables.environment.volumetric_fog,
+            volumes: &self.tables.environment.fog_volumes,
+            regions: &self.tables.environment.fog_regions,
+            stirrers: &self.tables.environment.fog_stirrers,
         }
     }
 
@@ -2941,7 +2955,7 @@ impl Renderer {
     fn volumetric_fog_reach(&self) -> Option<f32> {
         self.volumetric_fog
             .would_draw(self.options.volumetric_fog, &self.fog_scene())
-            .then_some(self.tables.volumetric_fog.distance)
+            .then_some(self.tables.environment.volumetric_fog.distance)
     }
 
     /// The backdrop camera for a world view (`SetBackdrop`): the view's
@@ -2955,8 +2969,8 @@ impl Renderer {
         camera_id: Option<&str>,
     ) -> Option<BackdropCamera> {
         let link = *camera_id
-            .and_then(|id| self.tables.backdrops.get(&Some(id.to_owned())))
-            .or_else(|| self.tables.backdrops.get(&None))?;
+            .and_then(|id| self.tables.environment.backdrops.get(&Some(id.to_owned())))
+            .or_else(|| self.tables.environment.backdrops.get(&None))?;
         // Perspective only: an orthographic view has no eye to scale about.
         if world.projection.w_axis.w != 0.0 {
             return None;
@@ -3071,9 +3085,12 @@ impl Renderer {
     /// something is shown in the backdrop, wherever the view looks (a
     /// backdrop wholly behind it still stands around its eye).
     fn backdrop_shown(&self, world: &CameraMatrices, camera_id: Option<&str>) -> bool {
-        let linked = camera_id
-            .is_some_and(|id| self.tables.backdrops.contains_key(&Some(id.to_owned())))
-            || self.tables.backdrops.contains_key(&None);
+        let linked = camera_id.is_some_and(|id| {
+            self.tables
+                .environment
+                .backdrops
+                .contains_key(&Some(id.to_owned()))
+        }) || self.tables.environment.backdrops.contains_key(&None);
         if !linked || world.projection.w_axis.w != 0.0 {
             return false;
         }
@@ -3203,9 +3220,14 @@ impl Renderer {
         };
         let on = self
             .tables
+            .environment
             .sky_light
             .is_some_and(|sky_light| sky_light.intensity > 0.0);
-        let clouds = drawn_clouds(self.tables.clouds, self.tables.cloud_regions.len()).is_some();
+        let clouds = drawn_clouds(
+            self.tables.environment.clouds,
+            self.tables.environment.cloud_regions.len(),
+        )
+        .is_some();
         let wanted = on && (clouds || self.backdrop_shown(camera, camera_id));
         if wanted && !self.sky_capture_ready() {
             return;
@@ -3465,7 +3487,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         // The star field over the panorama: its band, then its stars.
-        if let (true, Some(field)) = (view.sky, &self.tables.stars) {
+        if let (true, Some(field)) = (view.sky, &self.tables.environment.stars) {
             if let Some((stars, count)) = self.star_field.stars(field) {
                 let band = field
                     .band
@@ -3491,9 +3513,13 @@ impl Renderer {
         }
         // The sun over the sky or clear colour, when the atmosphere
         // draws a disc or halo and there is a sun.
-        let sun_shown = self.tables.atmosphere.is_some_and(|atmosphere| {
-            atmosphere.sun_radius_degrees > 0.0 || atmosphere.sun_halo > 0.0
-        });
+        let sun_shown = self
+            .tables
+            .environment
+            .atmosphere
+            .is_some_and(|atmosphere| {
+                atmosphere.sun_radius_degrees > 0.0 || atmosphere.sun_halo > 0.0
+            });
         if view.sky && sun_shown && self.sky_sun().is_some() {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_pipeline(&self.pipelines[sky_index].sun);
@@ -3516,7 +3542,11 @@ impl Renderer {
         // The cloud layer over the sky or clear colour and the sun, in a
         // pass of its own so `gpu.passes` times it. Without cover there is no
         // pass and the sky is drawn as before.
-        let covered = drawn_clouds(self.tables.clouds, self.tables.cloud_regions.len()).is_some();
+        let covered = drawn_clouds(
+            self.tables.environment.clouds,
+            self.tables.environment.cloud_regions.len(),
+        )
+        .is_some();
         let volumetric = self.volumetric_clouds_drawn();
         if let (true, true, Some(sky)) = (view.sky, covered, &self.sky_bind_group) {
             // Volumetric clouds march into the view's reduced target first,
@@ -3624,9 +3654,9 @@ impl Renderer {
             bytes.extend_from_slice(&count.to_le_bytes());
         }
         bytes.extend_from_slice(&finish_uniform(
-            self.tables.tone_mapping,
-            self.tables.fog,
-            self.tables.color_grading.is_some(),
+            self.tables.environment.tone_mapping,
+            self.tables.environment.fog,
+            self.tables.environment.color_grading.is_some(),
             self.options.specular_antialiasing,
         ));
         // The presentation time (`set_presentation_time`): it holds while
@@ -3636,25 +3666,25 @@ impl Renderer {
         for value in [self.presentation_time as f32, pixel_angle, 0.0, 0.0] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        for value in grading_uniform(self.tables.color_grading.unwrap_or_default()) {
+        for value in grading_uniform(self.tables.environment.color_grading.unwrap_or_default()) {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        let atmosphere = self.tables.atmosphere.unwrap_or_default();
+        let atmosphere = self.tables.environment.atmosphere.unwrap_or_default();
         for value in atmosphere_uniform(atmosphere, self.sky_sun()) {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        for value in moon_uniform(&self.tables.moons) {
+        for value in moon_uniform(&self.tables.environment.moons) {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         // The sky's light, once its first build is in.
-        let sky_intensity = match self.tables.sky_light {
+        let sky_intensity = match self.tables.environment.sky_light {
             Some(sky_light) if self.sky_light.built() => sky_light.intensity,
             _ => 0.0,
         };
         let roughest = (crate::sky_light::SKY_LEVELS - 1) as f32;
         // The least light bloom spreads (its threshold less its knee): the
         // sun's glow below it is left out.
-        let glow_floor = self.tables.bloom.map_or(0.0, |bloom| {
+        let glow_floor = self.tables.environment.bloom.map_or(0.0, |bloom| {
             bloom.threshold * (1.0 - crate::post::BLOOM_KNEE)
         });
         for value in [sky_intensity, roughest, atmosphere.sun_radiance, glow_floor] {
@@ -3669,7 +3699,7 @@ impl Renderer {
         for value in probes {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        for value in wind_uniform(self.tables.wind) {
+        for value in wind_uniform(self.tables.environment.wind) {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         // The cloud layer shades the directional lights (`clouds.wgsl`), and
@@ -3684,16 +3714,17 @@ impl Renderer {
         };
         let regions: Vec<render_model::CloudRegionDescriptor> = self
             .tables
+            .environment
             .cloud_regions
             .values()
             .take(render_model::CloudRegionDescriptor::MAX_REGIONS)
             .copied()
             .collect();
-        for value in clouds_uniform(self.tables.clouds, &regions, steps) {
+        for value in clouds_uniform(self.tables.environment.clouds, &regions, steps) {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         if !regions.is_empty() {
-            let layer = drawn_clouds(self.tables.clouds, regions.len());
+            let layer = drawn_clouds(self.tables.environment.clouds, regions.len());
             let rows: Vec<[f32; 12]> = regions
                 .iter()
                 .map(|region| {
@@ -3721,17 +3752,22 @@ impl Renderer {
         // lying on them (`snowed`).
         let wetness = self
             .tables
+            .environment
             .wetness
             .unwrap_or(render_model::WetnessDescriptor {
                 wetness: 0.0,
                 puddles: 0.0,
                 frozen: 0.0,
             });
-        let snow = self.tables.snow.unwrap_or(render_model::SnowDescriptor {
-            amount: 0.0,
-            color: [0.0; 3],
-            texels_per_metre: 0.0,
-        });
+        let snow = self
+            .tables
+            .environment
+            .snow
+            .unwrap_or(render_model::SnowDescriptor {
+                amount: 0.0,
+                color: [0.0; 3],
+                texels_per_metre: 0.0,
+            });
         for value in [
             wetness.wetness,
             wetness.puddles,
@@ -4383,9 +4419,10 @@ impl Renderer {
         // world view of a frame. Both read the world resolved.
         let bloom = self
             .tables
+            .environment
             .bloom
             .filter(|bloom| world_layer && bloom.intensity > 0.0);
-        let auto_exposure = self.tables.auto_exposure;
+        let auto_exposure = self.tables.environment.auto_exposure;
         if auto_exposure.is_none() {
             self.finish.post.reset_exposure();
         }
@@ -4397,6 +4434,7 @@ impl Renderer {
         // far the rays reach and their strength.
         let shafts = self
             .tables
+            .environment
             .sun_shafts
             .filter(|shafts| world_layer && shafts.intensity > 0.0)
             .and_then(|shafts| {
@@ -4756,13 +4794,14 @@ impl Renderer {
                     // image effect, or a draw that tests against the depth.
                     let read_after = view.motion.is_some()
                         || view.reconstruct.is_some()
-                        || self.tables.fog.is_some()
+                        || self.tables.environment.fog.is_some()
                         || (world_layer && self.volumetric_fog_reach().is_some())
                         || self.image_effect.active()
                         || effects.particles()
                         || overlay_lines > 0
                         || self
                             .tables
+                            .environment
                             .precipitation
                             .is_some_and(|precipitation| precipitation.drops > 0 && world_layer);
                     let mut drawn_after = false;
@@ -4956,6 +4995,7 @@ impl Renderer {
         // with the world's depth bound to hide and fade the drops.
         let raining = self
             .tables
+            .environment
             .precipitation
             .filter(|precipitation| precipitation.drops > 0 && world_layer);
         if let Some(precipitation) = raining {
@@ -5007,10 +5047,10 @@ impl Renderer {
                 },
                 self.options.volumetric_fog,
                 crate::volumetric_fog::FogScene {
-                    medium: &self.tables.volumetric_fog,
-                    volumes: &self.tables.fog_volumes,
-                    regions: &self.tables.fog_regions,
-                    stirrers: &self.tables.fog_stirrers,
+                    medium: &self.tables.environment.volumetric_fog,
+                    volumes: &self.tables.environment.fog_volumes,
+                    regions: &self.tables.environment.fog_regions,
+                    stirrers: &self.tables.environment.fog_stirrers,
                 },
                 self.presentation_time,
                 world_layer,

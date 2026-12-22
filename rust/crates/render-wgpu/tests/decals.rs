@@ -187,7 +187,7 @@ fn decal(center: [f32; 3], size: [f32; 3]) -> DecalDescriptor {
 }
 
 fn place(id: u64, decal: DecalDescriptor) -> RenderDiff {
-    RenderDiff::SetDecal { id, decal }
+    RenderDiff::Environment(EnvironmentOp::SetDecal { id, decal })
 }
 
 /// Straight down from `height` over (x, z).
@@ -257,7 +257,9 @@ fn a_decal_lays_over_the_ground_inside_its_box_and_removing_it_restores_the_pict
     // A decal whose box stands above the ground lays nothing.
     harness.apply(vec![place(1, decal([0.0, 1.0, 2.0], [1.0, 0.5, 1.0]))]);
     assert_eq!(render(&mut harness, &view), bare);
-    harness.apply(vec![RenderDiff::RemoveDecal { id: 1 }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::RemoveDecal {
+        id: 1,
+    })]);
     assert_eq!(render(&mut harness, &view), bare);
 }
 
@@ -541,13 +543,13 @@ fn a_nearest_mipmapped_atlas_stays_crisp() {
         let atlas = checker_atlas(&mut harness, filter);
         harness.apply(vec![
             atlas,
-            RenderDiff::SetDecalAtlas {
+            RenderDiff::Environment(EnvironmentOp::SetDecalAtlas {
                 atlas: Some(DecalAtlasDescriptor {
                     color: Some(ATLAS.into()),
                     normals: None,
                     emission: None,
                 }),
-            },
+            }),
             place(1, white.clone()),
         ]);
         counts.push(distinct(&render(&mut harness, &view)));
@@ -583,13 +585,13 @@ fn a_normal_atlas_bends_the_light() {
     harness.apply(vec![
         atlas,
         RenderDiff::DefineTexture { texture },
-        RenderDiff::SetDecalAtlas {
+        RenderDiff::Environment(EnvironmentOp::SetDecalAtlas {
             atlas: Some(DecalAtlasDescriptor {
                 color: Some(ATLAS.into()),
                 normals: Some(NORMALS.into()),
                 emission: None,
             }),
-        },
+        }),
     ]);
     let mut flat = decal([0.0, 0.0, 2.0], [1.0, 0.5, 1.0]);
     flat.uv_rect = [0.0, 0.0, 0.25, 0.25];
@@ -675,23 +677,25 @@ fn emission_comes_from_the_colour_atlas_or_an_emission_atlas() {
     harness.apply(vec![
         atlas,
         RenderDiff::DefineTexture { texture },
-        RenderDiff::SetDecalAtlas {
+        RenderDiff::Environment(EnvironmentOp::SetDecalAtlas {
             atlas: Some(DecalAtlasDescriptor {
                 color: Some(ATLAS.into()),
                 normals: None,
                 emission: None,
             }),
-        },
+        }),
         place(1, coal.clone()),
     ]);
     let checkered = render(&mut harness, &view);
-    harness.apply(vec![RenderDiff::SetDecalAtlas {
-        atlas: Some(DecalAtlasDescriptor {
-            color: Some(ATLAS.into()),
-            normals: None,
-            emission: Some(EMISSION.into()),
-        }),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetDecalAtlas {
+            atlas: Some(DecalAtlasDescriptor {
+                color: Some(ATLAS.into()),
+                normals: None,
+                emission: Some(EMISSION.into()),
+            }),
+        },
+    )]);
     let whole = render(&mut harness, &view);
     assert!(
         darkest_red(&checkered) < 40 && distinct(&checkered) < 16,
@@ -786,7 +790,9 @@ fn together_and_alone(
     for decal in decals {
         harness.apply(vec![place(1, decal.clone())]);
         alone.push(render(harness, view));
-        harness.apply(vec![RenderDiff::RemoveDecal { id: 1 }]);
+        harness.apply(vec![RenderDiff::Environment(EnvironmentOp::RemoveDecal {
+            id: 1,
+        })]);
     }
     harness.apply(
         decals
@@ -842,9 +848,9 @@ fn decals_in_one_view_each_sample_their_own_image() {
             [220, 220, 220, 255],
             TextureColorSpace::Srgb,
         ),
-        RenderDiff::SetDecalAtlas {
+        RenderDiff::Environment(EnvironmentOp::SetDecalAtlas {
             atlas: Some(own_atlas("texture/mark", None, None)),
-        },
+        }),
     ];
     harness.apply(images);
     let view = above(0.0, 3.0, 2.0);
@@ -884,7 +890,9 @@ fn decals_in_one_view_each_sample_their_own_image() {
         "16 + 8 + 4 texels square fill a 16-texel page and part of another: {readout:?}"
     );
     let packs = readout.packs;
-    harness.apply(vec![RenderDiff::RemoveDecal { id: 11 }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::RemoveDecal {
+        id: 11,
+    })]);
     render(&mut harness, &view);
     let readout = harness.renderer.gpu_readout().decals;
     assert_eq!((readout.packs, readout.images), (packs, 3), "kept");
@@ -982,8 +990,8 @@ fn each_decal_bends_and_glows_by_its_own_images() {
         "the leaning normals bend the light where they lie, the flat ones do not: {changes:?}"
     );
     harness.apply(vec![
-        RenderDiff::RemoveDecal { id: 1 },
-        RenderDiff::RemoveDecal { id: 2 },
+        RenderDiff::Environment(EnvironmentOp::RemoveDecal { id: 1 }),
+        RenderDiff::Environment(EnvironmentOp::RemoveDecal { id: 2 }),
     ]);
 
     let glowing = |x: f32, color: &str, emission: &str| DecalDescriptor {
@@ -1145,7 +1153,9 @@ fn an_image_the_pages_keep_is_packed_again_when_it_is_defined_again() {
     harness.apply(vec![yellow]);
     harness.apply(vec![place(2, at(1.0, "texture/b"))]);
     let picture = render(&mut harness, &view);
-    harness.apply(vec![RenderDiff::RemoveDecal { id: 1 }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::RemoveDecal {
+        id: 1,
+    })]);
     let solo = render(&mut harness, &view);
     let (pixels, mean) = over(&bare, &solo, &picture);
     assert!(pixels > 200, "the decal shows: {pixels} pixels");
@@ -1174,9 +1184,9 @@ fn a_repeating_atlas_repeats_across_a_wide_region() {
     let bare = render(&mut harness, &view);
     harness.apply(vec![
         atlas,
-        RenderDiff::SetDecalAtlas {
+        RenderDiff::Environment(EnvironmentOp::SetDecalAtlas {
             atlas: Some(own_atlas(ATLAS, None, None)),
-        },
+        }),
         place(
             1,
             DecalDescriptor {
@@ -1225,9 +1235,9 @@ fn an_own_atlas_without_its_image_draws_the_colour_not_the_cameras() {
     };
     harness.apply(vec![
         green,
-        RenderDiff::SetDecalAtlas {
+        RenderDiff::Environment(EnvironmentOp::SetDecalAtlas {
             atlas: Some(own_atlas(ATLAS, None, None)),
-        },
+        }),
         place(
             1,
             DecalDescriptor {
@@ -1291,9 +1301,9 @@ fn an_emission_image_repeats_with_its_repeating_colour_image() {
     harness.apply(vec![
         black,
         glow,
-        RenderDiff::SetDecalAtlas {
+        RenderDiff::Environment(EnvironmentOp::SetDecalAtlas {
             atlas: Some(own_atlas(ATLAS, None, Some(EMISSION))),
-        },
+        }),
         place(
             1,
             DecalDescriptor {
@@ -1368,9 +1378,9 @@ fn a_region_past_a_packed_image_keeps_to_its_image() {
                 sampling,
                 srgb,
             ),
-            RenderDiff::SetDecalAtlas {
+            RenderDiff::Environment(EnvironmentOp::SetDecalAtlas {
                 atlas: Some(own_atlas(ATLAS, None, None)),
-            },
+            }),
         ];
         harness.apply(images);
         let view = above(0.0, 3.0, 2.0);

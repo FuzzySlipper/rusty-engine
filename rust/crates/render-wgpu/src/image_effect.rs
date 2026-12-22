@@ -1,5 +1,5 @@
 //! A product image effect over each primary view's finished picture
-//! (`RenderDiff::SetImageEffect`, `image_effect.wgsl`). While one is set,
+//! (`EnvironmentOp::SetImageEffect`, `image_effect.wgsl`). While one is set,
 //! the view draws into a picture of its own (the render scale's, when there
 //! is one), and a full-screen pass hands every output pixel to the
 //! product's WGSL `fn image_effect(pixel: ImagePixel) -> vec4<f32>`, which

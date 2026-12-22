@@ -362,7 +362,7 @@ fn the_light_around_a_character_is_baked_in_the_pose_it_is_drawn_in() {
             RenderDiff::Destroy {
                 handle: RenderHandle::new(21),
             },
-            RenderDiff::SetIndirectLight {
+            RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
                 indirect_light: Some(IndirectLightDescriptor {
                     center: [0.0, 1.0, 0.0],
                     extent: [2.0, 1.0, 2.0],
@@ -370,7 +370,7 @@ fn the_light_around_a_character_is_baked_in_the_pose_it_is_drawn_in() {
                     bounces: 1,
                     ambient: IndirectAmbient::Sky,
                 }),
-            },
+            }),
         ]);
     }
     let view = &views()[1];

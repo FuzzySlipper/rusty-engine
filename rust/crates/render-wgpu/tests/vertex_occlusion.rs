@@ -42,9 +42,9 @@ fn brightness(occlusion: f32, map: Option<([u8; 3], bool)>) -> f64 {
         ..RendererOptions::default()
     });
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         // Ambient light alone: what occlusion scales.
         RenderDiff::CreateLight {
             handle: RenderHandle::new(77),

@@ -110,9 +110,9 @@ fn create(handle: u64, sprite: SpriteInstanceDescriptor) -> RenderDiff {
 }
 
 fn scene() -> Vec<RenderDiff> {
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.03, 0.04, 0.08, 1.0],
-    }];
+    })];
     ops.extend(coloured_mesh("floor", floor(12.0), [0.45, 0.45, 0.5, 1.0]));
     ops.push(instance(
         1,
@@ -547,9 +547,9 @@ fn world_size_particles_shrink_with_distance_like_sprites() {
     let white = vec![255; 8 * 8 * 4];
     let height = |distance: f32, what: &str| {
         let mut harness = Harness::new(RendererOptions::default());
-        let mut ops = vec![RenderDiff::SetBackgroundColor {
+        let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        }];
+        })];
         let (texture, hash) =
             harness
                 .resources
@@ -655,9 +655,9 @@ fn still_particle_by(
 ) -> Vec<u8> {
     let mut harness = Harness::new(RendererOptions::default());
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(coloured_mesh("floor", floor(8.0), [0.5, 0.5, 0.5, 1.0]));
     ops.push(instance(
         1,
@@ -1045,9 +1045,9 @@ fn blended_sprites_and_blended_meshes_share_one_back_to_front_order() {
             .resources
             .texture("texture/white", 1, 1, &[255; 4], TextureFilter::Nearest);
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         texture,
         RenderDiff::DefineSpriteAtlas {
             atlas: SpriteAtlasDescriptor {
@@ -1141,9 +1141,9 @@ fn pixel_sized_sprites_keep_their_css_size_at_device_pixel_ratio_two() {
         let mut harness = Harness::new(RendererOptions::default());
         harness.target = OffscreenTarget::new(&harness.gpu, WIDTH * ratio, HEIGHT * ratio, 4);
         harness.renderer.set_pixel_ratio(ratio as f32);
-        let mut ops = vec![RenderDiff::SetBackgroundColor {
+        let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        }];
+        })];
         ops.extend(atlas_ops(&mut harness.resources));
         let mut pixel_sized = sprite(1, [0.0, 1.0, -9.0], BillboardMode::Spherical);
         pixel_sized.size_mode = SpriteSizeMode::Pixel;
@@ -1230,9 +1230,9 @@ fn still_sprite(
             .resources
             .texture("texture/white", 1, 1, &[255; 4], TextureFilter::Nearest);
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         texture,
         RenderDiff::DefineSpriteAtlas {
             atlas: SpriteAtlasDescriptor {
@@ -1592,9 +1592,9 @@ fn masked_tint_sprite(masked: bool, tint: [f32; 4], batch: bool) -> Vec<u8> {
         TextureFilter::Nearest,
     );
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         texture,
         mask,
         RenderDiff::DefineSpriteAtlas {
@@ -1681,9 +1681,9 @@ fn lit_hand(
         default_world_lights: false,
         ..RendererOptions::default()
     });
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(atlas_ops(&mut harness.resources));
     let mut hand = sprite(0, [0.0, 0.0, -4.0], BillboardMode::None);
     hand.size = [64.0, 64.0];
@@ -1807,9 +1807,9 @@ fn emissive_harness(request: &Emissive) -> Harness {
         size: None,
     };
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         texture,
         map,
         RenderDiff::DefineSpriteAtlas {
@@ -1996,12 +1996,12 @@ fn a_sprite_emission_above_one_blooms() {
             ..Default::default()
         };
         let mut harness = emissive_harness(&request);
-        harness.apply(vec![RenderDiff::SetBloom {
+        harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBloom {
             bloom: Some(BloomDescriptor {
                 intensity: 1.0,
                 threshold: 1.0,
             }),
-        }]);
+        })]);
         harness.single(&emissive_eye())
     };
     // Black background above the sprite's top edge.
@@ -2063,16 +2063,16 @@ fn windy(ops: Vec<RenderDiff>, strength: f32, time: f64) -> Vec<u8> {
         ..RendererOptions::default()
     });
     let mut all = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
-        RenderDiff::SetWind {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetWind {
             wind: Some(WindDescriptor {
                 direction: [1.0, 0.0],
                 strength,
                 gust: 0.0,
             }),
-        },
+        }),
     ];
     all.extend(atlas_ops(&mut harness.resources));
     all.extend(ops);
@@ -2207,16 +2207,16 @@ fn neighbouring_sprites_lean_apart() {
             ..RendererOptions::default()
         });
         let mut ops = vec![
-            RenderDiff::SetBackgroundColor {
+            RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
                 color: [0.0, 0.0, 0.0, 1.0],
-            },
-            RenderDiff::SetWind {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetWind {
                 wind: Some(WindDescriptor {
                     direction: [1.0, 0.0],
                     strength: 2.0,
                     gust: 1.0,
                 }),
-            },
+            }),
         ];
         ops.extend(atlas_ops(&mut harness.resources));
         ops.push(create(10, one));
@@ -2383,9 +2383,9 @@ fn look_in(
         ..RendererOptions::default()
     });
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         RenderDiff::CreateLight {
             handle: RenderHandle::new(40),
             parent: None,
@@ -2399,24 +2399,26 @@ fn look_in(
                 shadow: Default::default(),
             },
         },
-        RenderDiff::SetWind {
+        RenderDiff::Environment(EnvironmentOp::SetWind {
             wind: Some(WindDescriptor {
                 direction,
                 strength: wind,
                 gust: 0.0,
             }),
-        },
+        }),
     ];
     if occlusion {
-        ops.push(RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor {
-                ambient_occlusion: AmbientOcclusionSettings {
-                    mode: AmbientOcclusionMode::ScreenSpace,
-                    ..AmbientOcclusionSettings::DEFAULT
+        ops.push(RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    ambient_occlusion: AmbientOcclusionSettings {
+                        mode: AmbientOcclusionMode::ScreenSpace,
+                        ..AmbientOcclusionSettings::DEFAULT
+                    },
+                    ..RendererSettingsDescriptor::DEFAULT
                 },
-                ..RendererSettingsDescriptor::DEFAULT
             },
-        });
+        ));
         ops.extend(scene());
         ops.push(RenderDiff::CreateLight {
             handle: RenderHandle::new(41),
@@ -2718,9 +2720,9 @@ fn upright(
     });
     let mut material = masked(SpriteLightingMode::Unlit);
     material.authored_facing = keep;
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(atlas_ops(&mut harness.resources));
     let mut standing = sprite(0, UPRIGHT_AT, billboard);
     standing.pivot = [0.5, 0.0];
@@ -2937,13 +2939,13 @@ fn standing_harness(standing: Standing, shadow: SpriteShadowPolicy) -> Harness {
         Standing::Swaying => {
             shared.material.wind_bend = 0.6;
             ops.push(create(10, shared));
-            ops.push(RenderDiff::SetWind {
+            ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
                 wind: Some(WindDescriptor {
                     direction: [0.0, 1.0],
                     strength: 2.0,
                     gust: 1.0,
                 }),
-            });
+            }));
         }
         Standing::Sprite => ops.push(create(10, shared)),
     }

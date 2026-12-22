@@ -4,7 +4,7 @@
 //! through a callback.
 use crate::operation_diagnostics::serve;
 use crate::{
-    camera_view::RuntimeCameraViewCall, composition::borrowed_utf8,
+    camera_view::RuntimeCameraViewBridge, composition::borrowed_utf8,
     render_resources::RenderOutputResources, CsharpEngineServicesError,
 };
 use csharp_engine_abi::*;
@@ -255,7 +255,7 @@ impl RuntimeRenderOutputBridge {
     pub(crate) fn settle(
         &mut self,
         world: &render_presentation::PresentationWorld,
-        cameras: &RuntimeCameraViewCall,
+        cameras: &RuntimeCameraViewBridge,
         appearance: &crate::appearance::RuntimeAppearanceState,
     ) -> Vec<RenderOutputWork> {
         let mut work = Vec::new();

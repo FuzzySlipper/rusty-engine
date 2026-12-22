@@ -955,9 +955,9 @@ mod tests {
         let delta = world
             .apply(RenderFrameDiff {
                 ops: vec![
-                    RenderDiff::SetBackgroundColor {
+                    RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
                         color: [0.0, 0.0, 0.0, 1.0],
-                    },
+                    }),
                     RenderDiff::Create {
                         handle: RenderHandle::new(1),
                         parent: None,

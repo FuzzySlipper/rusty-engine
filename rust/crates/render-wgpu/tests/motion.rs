@@ -83,9 +83,9 @@ fn assert_close(found: [f32; 2], expected: [f32; 2], tolerance: f32, what: &str)
 /// A cube one metre across at eye height, `distance` metres ahead of the
 /// eye at the origin, under group 5.
 fn cube_ahead(distance: f32) -> Vec<RenderDiff> {
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(coloured_mesh("cube", cube(), [0.7, 0.6, 0.5, 1.0]));
     ops.push(RenderDiff::Create {
         handle: RenderHandle::new(5),
@@ -347,9 +347,9 @@ fn the_viewmodel_moves_with_the_camera() {
 #[test]
 fn swaying_vegetation_moves_by_the_wind_between_frames() {
     let mut harness = harness();
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     let mut post = cube();
     let MeshPayloadSource::Inline { positions, .. } = &mut post.source else {
         unreachable!()
@@ -378,13 +378,13 @@ fn swaying_vegetation_moves_by_the_wind_between_frames() {
         "post",
         transform([0.0, -1.0, -3.0], 0.0, 1.0),
     ));
-    ops.push(RenderDiff::SetWind {
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
         wind: Some(WindDescriptor {
             direction: [1.0, 0.0],
             strength: 2.0,
             gust: 1.0,
         }),
-    });
+    }));
     harness.apply(ops);
     let view = eye(0.0);
     harness.renderer.set_animation_time(3.0);
@@ -414,9 +414,9 @@ fn swaying_vegetation_moves_by_the_wind_between_frames() {
 /// unlit white, bending `bend` per metre in a gusting wind along +x, as
 /// node 6 at `at`.
 fn swaying_post(width: f32, height: f32, bend: f32, at: [f32; 3]) -> Vec<RenderDiff> {
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     let mut post = cube();
     let MeshPayloadSource::Inline { positions, .. } = &mut post.source else {
         unreachable!()
@@ -437,13 +437,13 @@ fn swaying_post(width: f32, height: f32, bend: f32, at: [f32; 3]) -> Vec<RenderD
     }
     ops.extend(swaying);
     ops.push(instance(6, None, "post", transform(at, 0.0, 1.0)));
-    ops.push(RenderDiff::SetWind {
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
         wind: Some(WindDescriptor {
             direction: [1.0, 0.0],
             strength: 2.0,
             gust: 1.0,
         }),
-    });
+    }));
     ops
 }
 
@@ -546,9 +546,11 @@ fn scatter_copies_move_under_their_patch() {
 #[test]
 fn particles_move_from_where_they_were_drawn() {
     let mut harness = harness();
-    harness.apply(vec![RenderDiff::SetBackgroundColor {
-        color: [0.0, 0.0, 0.0, 1.0],
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetBackgroundColor {
+            color: [0.0, 0.0, 0.0, 1.0],
+        },
+    )]);
     let descriptor = ParticleEmitterDescriptor {
         anchor: ParticleAnchor::World {
             position: [0.0, 0.0, -3.0],
@@ -608,10 +610,10 @@ fn particles_move_from_where_they_were_drawn() {
 fn falling_rain_moves_down() {
     let mut harness = harness();
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.05, 0.05, 0.07, 1.0],
-        },
-        RenderDiff::SetPrecipitation {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetPrecipitation {
             precipitation: Some(PrecipitationDescriptor {
                 drops: 20_000,
                 shape: PrecipitationShape::Streak,
@@ -624,7 +626,7 @@ fn falling_rain_moves_down() {
                 height: 6.0,
                 pixel_size: 0.0,
             }),
-        },
+        }),
     ]);
     let view = eye(0.0);
     harness.renderer.set_animation_time(3.0);
@@ -640,10 +642,10 @@ fn falling_rain_moves_down() {
 /// pixels.
 fn pixel_flakes(fall: f32) -> Vec<RenderDiff> {
     vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.05, 0.05, 0.07, 1.0],
-        },
-        RenderDiff::SetPrecipitation {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetPrecipitation {
             precipitation: Some(PrecipitationDescriptor {
                 drops: 4_000,
                 shape: PrecipitationShape::Flake,
@@ -656,7 +658,7 @@ fn pixel_flakes(fall: f32) -> Vec<RenderDiff> {
                 height: 6.0,
                 pixel_size: BLOCK as f32,
             }),
-        },
+        }),
     ]
 }
 
@@ -737,12 +739,14 @@ fn the_history_resets_on_a_cut_a_resize_and_a_settings_change() {
         .resize(&harness.gpu, WIDTH / 2, HEIGHT / 2, 4);
     assert!(reset(&mut harness, &view), "a resize");
     assert!(!reset(&mut harness, &view));
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            shadows: true,
-            ..RendererSettingsDescriptor::DEFAULT
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
         },
-    }]);
+    )]);
     assert!(reset(&mut harness, &view), "a settings change");
     assert!(!reset(&mut harness, &view));
     harness.renderer.set_observer(Some(view.pose));

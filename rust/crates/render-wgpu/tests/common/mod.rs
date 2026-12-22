@@ -352,9 +352,9 @@ pub fn instance(handle: u64, parent: Option<u64>, mesh: &str, transform: Transfo
 
 /// A floor and three coloured boxes around (0, 0, -4).
 pub fn room() -> Vec<RenderDiff> {
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.02, 0.03, 0.06, 1.0],
-    }];
+    })];
     ops.extend(coloured_mesh("floor", floor(10.0), [0.45, 0.45, 0.5, 1.0]));
     ops.extend(coloured_mesh("red", cube(), [0.85, 0.12, 0.1, 1.0]));
     ops.extend(coloured_mesh("green", cube(), [0.15, 0.75, 0.2, 1.0]));

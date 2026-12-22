@@ -1,12 +1,12 @@
-//! `RenderDiff::SetRendererSettings` realized by the renderer: the options it
+//! `EnvironmentOp::SetRendererSettings` realized by the renderer: the options it
 //! changes, the sample count hosts size their targets by, and the readout a
 //! product gets back.
 
 mod support;
 
 use render_model::{
-    AmbientOcclusionMode, AmbientOcclusionSettings, Antialiasing, GlobalIllumination, RenderDiff,
-    RendererSettingsDescriptor, RendererSettingsOverrides,
+    AmbientOcclusionMode, AmbientOcclusionSettings, Antialiasing, EnvironmentOp,
+    GlobalIllumination, RenderDiff, RendererSettingsDescriptor, RendererSettingsOverrides,
 };
 use render_wgpu::{OffscreenTarget, RendererOptions, SettingRefusal};
 use support::{camera, Harness, HEIGHT, WIDTH};
@@ -48,9 +48,11 @@ fn settings_change_the_options_the_renderer_draws_with() {
     );
     assert_eq!(harness.renderer.shadow_report().budget, None);
 
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: settings(),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: settings(),
+        },
+    )]);
     let options = harness.renderer.options();
     assert!(options.shadows);
     assert_eq!(options.shadow_budget, Some(2));
@@ -97,12 +99,14 @@ fn the_players_choices_hold_over_every_product_request() {
 
     // The product asks for 4x and screen-space occlusion: the player's
     // choices stay, the rest of the request is taken.
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            antialiasing: Antialiasing::Msaa4,
-            ..settings()
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                antialiasing: Antialiasing::Msaa4,
+                ..settings()
+            },
         },
-    }]);
+    )]);
     let readout = harness.renderer.settings_readout();
     assert_eq!(readout.product.antialiasing, Antialiasing::Msaa4);
     assert_eq!(readout.requested.antialiasing, Antialiasing::Off);
@@ -130,18 +134,22 @@ fn the_players_choices_hold_over_every_product_request() {
 #[test]
 fn every_admitted_sample_count_draws_or_is_refused_to_four() {
     let mut harness = Harness::new(RendererOptions::default());
-    harness.apply(vec![RenderDiff::SetBackgroundColor {
-        color: [0.2, 0.4, 0.6, 1.0],
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetBackgroundColor {
+            color: [0.2, 0.4, 0.6, 1.0],
+        },
+    )]);
     let view = camera([0.0, 1.0, 4.0], 0.0, 0.0);
     for antialiasing in [Antialiasing::Off, Antialiasing::Msaa2, Antialiasing::Msaa4] {
         let count = antialiasing.samples();
-        harness.apply(vec![RenderDiff::SetRendererSettings {
-            settings: RendererSettingsDescriptor {
-                antialiasing,
-                ..RendererSettingsDescriptor::DEFAULT
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
             },
-        }]);
+        )]);
         // What the host sizes its target by never fails to create or draw.
         let samples = harness.renderer.samples();
         harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
@@ -161,9 +169,11 @@ fn every_admitted_sample_count_draws_or_is_refused_to_four() {
 #[test]
 fn a_single_sample_primary_target_draws_the_same_background() {
     let mut harness = Harness::new(RendererOptions::default());
-    harness.apply(vec![RenderDiff::SetBackgroundColor {
-        color: [0.2, 0.4, 0.6, 1.0],
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetBackgroundColor {
+            color: [0.2, 0.4, 0.6, 1.0],
+        },
+    )]);
     let view = camera([0.0, 1.0, 4.0], 0.0, 0.0);
     let (_, multisampled) = harness.render(&view);
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 1);
@@ -182,9 +192,11 @@ fn a_single_sample_primary_target_draws_the_same_background() {
 #[test]
 fn a_display_without_an_immediate_mode_keeps_vsync_on() {
     let mut harness = Harness::new(RendererOptions::default());
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: settings(),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: settings(),
+        },
+    )]);
     assert!(!harness.renderer.vsync(), "the request turns vsync off");
     assert_eq!(
         harness.renderer.settings_readout().vsync,
@@ -211,7 +223,9 @@ fn a_display_without_an_immediate_mode_keeps_vsync_on() {
 
     let mut on = settings();
     on.vsync = true;
-    harness.apply(vec![RenderDiff::SetRendererSettings { settings: on }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings { settings: on },
+    )]);
     harness
         .renderer
         .set_display_present_modes(&[wgpu::PresentMode::Fifo]);
@@ -225,9 +239,11 @@ fn a_display_without_an_immediate_mode_keeps_vsync_on() {
 #[test]
 fn a_mode_the_window_shows_by_itself_is_the_players_choice() {
     let mut harness = Harness::new(RendererOptions::default());
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: settings(),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: settings(),
+        },
+    )]);
     assert_eq!(
         harness.renderer.window_mode(),
         render_model::WindowMode::Fullscreen
@@ -253,9 +269,11 @@ fn a_mode_the_window_shows_by_itself_is_the_players_choice() {
     );
 
     // The game asking again does not undo the player's choice.
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: settings(),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: settings(),
+        },
+    )]);
     assert_eq!(
         harness.renderer.window_mode(),
         render_model::WindowMode::Maximized
@@ -278,7 +296,9 @@ fn a_window_showing_the_players_mode_leaves_the_games_request_its_own() {
         window_mode: render_model::WindowMode::Windowed,
         ..settings()
     };
-    harness.apply(vec![RenderDiff::SetRendererSettings { settings: windowed }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings { settings: windowed },
+    )]);
     let mut player = RendererSettingsOverrides::default();
     player
         .choose("windowMode", &serde_json::json!("fullscreen"))

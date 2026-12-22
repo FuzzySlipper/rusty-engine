@@ -371,7 +371,6 @@ pub struct CsharpEngineCall {
 /// again when the call finishes, whether or not the call succeeded.
 struct ServiceCalls {
     appearance: RuntimeAppearanceCall,
-    camera_view: crate::camera_view::RuntimeCameraViewCall,
 }
 
 /// Engine observations from one product call.
@@ -502,7 +501,7 @@ impl EngineServiceSet {
         let mut renderer_settings = crate::renderer_settings::RuntimeRendererSettingsBridge::new();
         renderer_settings.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut appearance = crate::appearance::RuntimeAppearanceBridge::new(catalog.0);
-        appearance.bind_camera_view(&camera_view);
+        appearance.bind_camera_view(&mut camera_view);
         appearance.bind_diagnostics_sink(diagnostics_sink.clone());
         appearance.bind_content(&content);
         let mut audio = RuntimeAudioBridge::new();
@@ -719,7 +718,7 @@ impl EngineServiceSet {
         // Each only removes; a refusal would leave the product's own
         // disposal to report what is still in use.
         let _ = self.appearance.retire_snapshot();
-        let _ = self.camera_view.retire_textures();
+        self.camera_view.retire_textures();
     }
 
     pub fn begin_update_call(
@@ -914,11 +913,9 @@ impl EngineServiceSet {
         let input_mapping_replacement = self.input.take_call();
         let mut calls = ServiceCalls {
             appearance: self.appearance.take_staged_call(),
-            camera_view: self.camera_view.take_staged_call()?,
         };
         let output = self.settle_call(&mut calls);
         self.appearance.commit(calls.appearance);
-        self.camera_view.commit(calls.camera_view);
         Ok(CsharpEngineCall {
             input_mapping_replacement,
             output: output?,
@@ -945,35 +942,15 @@ impl EngineServiceSet {
         if let Some(error) = calls.appearance.release_error.take() {
             return Err(error);
         }
-        // Sky resources are owned and admitted by Appearance; what names one
-        // the product released this call goes out again without it.
-        calls
-            .camera_view
-            .restage_released_textures(&calls.appearance.sky_released);
-        let mut sky_frame = crate::camera_view::environment_frame(
-            &mut calls.camera_view,
-            &mut calls.appearance,
-            self.renderer_settings.selected,
-        )?;
-        if let Some(handle) = calls.camera_view.unresolved_effect_shader.take() {
-            self.camera_view.warn_unresolved_effect_shader(handle);
-        }
-        // Backdrop links resolve into their sessions' current frames every
-        // call, so a world-origin rebase re-anchors them with no product call.
-        let mut scene = self.camera_view.backdrop_operations(&calls.camera_view);
-        // Decals placed this call fade on the presentation timeline from the
-        // time it publishes; those whose fade has ended go.
-        scene.extend(crate::camera_view::decal_operations(
-            &mut calls.camera_view,
+        let mut environment = self.camera_view.environment_operations(
             &mut calls.appearance,
             self.presentation_world.elapsed_seconds() + self.call_elapsed_seconds,
-        )?);
-        if !scene.is_empty() {
-            match &mut sky_frame {
-                Some(frame) => frame.ops.extend(scene),
-                None => sky_frame = Some(render_model::RenderFrameDiff::from_ops(scene)),
-            }
-        }
+        )?;
+        environment.extend(self.renderer_settings.selected.map(|settings| {
+            render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetRendererSettings { settings },
+            )
+        }));
         // A selection this call builds or drops the sessions' fields now; the
         // device's answer arrives with the next report.
         if let Some(settings) = self.renderer_settings.selected {
@@ -986,7 +963,7 @@ impl EngineServiceSet {
         }
         // Backdrop presentations measure from where the camera stands in
         // the backdrop, under the links resolved above.
-        let viewer = calls.camera_view.primary_camera().map(|(camera, world)| {
+        let viewer = self.camera_view.primary_camera().map(|(camera, world)| {
             crate::voxel_scene_presentation::PresentationViewer {
                 world,
                 backdrop: self.camera_view.backdrop_eye(camera, world),
@@ -999,9 +976,8 @@ impl EngineServiceSet {
         // drawn there. Vegetation takes in what its workers placed and
         // hands them more.
         let camera_view = &self.camera_view;
-        let cameras = &calls.camera_view;
         let eye = |camera, backdrop| {
-            let world = cameras.camera_position(camera)?;
+            let world = camera_view.camera_position(camera)?;
             if backdrop {
                 camera_view.backdrop_eye(camera, world)
             } else {
@@ -1016,7 +992,7 @@ impl EngineServiceSet {
         // Water fields take the time this call admitted and draw what their
         // workers last published.
         self.water_field.settle()?;
-        let mut output = self.take_raw_outputs(calls, sky_frame);
+        let mut output = self.take_raw_outputs(calls, environment);
         // Water surfaces made before this call are removed ahead of its
         // Graphics work, which may release a material they drew with.
         let early = std::mem::take(&mut self.water_field.early);
@@ -1108,7 +1084,7 @@ impl EngineServiceSet {
         );
         output.render_output = self.render_output.settle(
             &self.presentation_world,
-            &calls.camera_view,
+            &self.camera_view,
             &calls.appearance.state,
         );
         Ok(output)
@@ -1277,7 +1253,7 @@ impl EngineServiceSet {
     fn take_raw_outputs(
         &mut self,
         call: &mut ServiceCalls,
-        sky_frame: Option<render_model::RenderFrameDiff>,
+        environment: Vec<render_model::RenderDiff>,
     ) -> CsharpEngineCallOutput {
         let appearance = std::mem::take(&mut call.appearance.outputs)
             .into_iter()
@@ -1304,7 +1280,9 @@ impl EngineServiceSet {
             .collect()
         };
         let mut frames = Vec::new();
-        frames.extend(sky_frame);
+        if !environment.is_empty() {
+            frames.push(render_model::RenderFrameDiff::from_ops(environment));
+        }
         frames.append(&mut self.voxel_scene_presentation.frames);
         frames.append(&mut self.heightfield.frames);
         frames.append(&mut self.vegetation.frames);
@@ -1312,7 +1290,7 @@ impl EngineServiceSet {
             render_output: Vec::new(),
             appearance,
             frames,
-            view_composition: call.camera_view.take_composition(),
+            view_composition: self.camera_view.take_composition(),
             ui: self.ui.finish_call(),
             presentation: self
                 .audio
@@ -1996,7 +1974,7 @@ mod tests {
             output.frames[0].ops.as_slice(),
             [
                 render_model::RenderDiff::DefineTexture { texture: defined },
-                render_model::RenderDiff::SetSkyBackground { background: Some(background) },
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetSkyBackground { background: Some(background) }),
             ] if defined.id == background.texture
                 && defined.payload.is_some()
                 && defined.identity.is_some()
@@ -2010,7 +1988,7 @@ mod tests {
             frame.ops.as_slice(),
             [
                 render_model::RenderDiff::DefineTexture { texture: defined },
-                render_model::RenderDiff::SetSkyBackground { background: Some(background) },
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetSkyBackground { background: Some(background) }),
             ] if defined.id == background.texture
         ));
 
@@ -2061,9 +2039,11 @@ mod tests {
             .iter()
             .any(|frame| frame.ops.iter().any(|op| matches!(
                 op,
-                render_model::RenderDiff::SetSkyBackground {
-                    background: Some(_)
-                }
+                render_model::RenderDiff::Environment(
+                    render_model::EnvironmentOp::SetSkyBackground {
+                        background: Some(_)
+                    }
+                )
             ))));
 
         services.begin_call(binding());
@@ -2089,7 +2069,7 @@ mod tests {
         let colored_output = colored.take_output();
         assert!(matches!(
             colored_output.frames[0].ops.as_slice(),
-            [render_model::RenderDiff::SetBackgroundColor { color }]
+            [render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetBackgroundColor { color })]
                 if *color == [0.0, 0.0, 0.0, 1.0]
         ));
 
@@ -2109,7 +2089,9 @@ mod tests {
         let cleared_output = cleared.take_output();
         assert!(matches!(
             cleared_output.frames[0].ops.as_slice(),
-            [render_model::RenderDiff::SetSkyBackground { background: None }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetSkyBackground { background: None }
+            )]
         ));
     }
 
@@ -2205,7 +2187,9 @@ mod tests {
         );
         let ops = finish(&mut services);
         assert!(
-            ops.contains(&render_model::RenderDiff::SetSkyBackground { background: None }),
+            ops.contains(&render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetSkyBackground { background: None }
+            )),
             "{ops:?}"
         );
         assert!(!ops
@@ -2226,15 +2210,19 @@ mod tests {
         );
         let ops = finish(&mut services);
         assert!(
-            !ops.iter()
-                .any(|op| matches!(op, render_model::RenderDiff::SetSkyBackground { .. })),
+            !ops.iter().any(|op| matches!(
+                op,
+                render_model::RenderDiff::Environment(
+                    render_model::EnvironmentOp::SetSkyBackground { .. }
+                )
+            )),
             "{ops:?}"
         );
         assert!(!world.snapshot().frame.ops.iter().any(|op| matches!(
             op,
-            render_model::RenderDiff::SetSkyBackground {
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetSkyBackground {
                 background: Some(_)
-            }
+            })
         )));
     }
 
@@ -2517,9 +2505,10 @@ mod tests {
             .published
             .iter()
             .filter_map(|op| match op {
-                render_model::RenderDiff::SetDecal { id, decal } => {
-                    Some((*id, decal.atlas.clone().expect("its own atlas")))
-                }
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetDecal {
+                    id,
+                    decal,
+                }) => Some((*id, decal.atlas.clone().expect("its own atlas"))),
                 _ => None,
             })
             .collect();
@@ -2531,7 +2520,10 @@ mod tests {
             .all(|(_, atlas)| defined.contains(atlas.color.as_ref().expect("a colour"))));
         let faded = |published: &[render_model::RenderDiff]| {
             published.iter().find_map(|op| match op {
-                render_model::RenderDiff::SetDecal { id: 1, decal } => Some(decal.clone()),
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetDecal {
+                    id: 1,
+                    decal,
+                }) => Some(decal.clone()),
                 _ => None,
             })
         };
@@ -2604,9 +2596,9 @@ mod tests {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("image effect"), "{warnings:?}");
         let untextured = |op: &render_model::RenderDiff| {
-            matches!(op, render_model::RenderDiff::SetImageEffect {
+            matches!(op, render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetImageEffect {
                 effect: Some(effect)
-            } if effect.textures == [None, None])
+            }) if effect.textures == [None, None])
         };
         assert!(
             scene.published.iter().any(untextured),
@@ -2731,7 +2723,9 @@ mod tests {
             let on = |op: &render_model::RenderDiff| {
                 matches!(
                     op,
-                    render_model::RenderDiff::SetImageEffect { effect: Some(_) }
+                    render_model::RenderDiff::Environment(
+                        render_model::EnvironmentOp::SetImageEffect { effect: Some(_) }
+                    )
                 )
             };
             assert!(!scene.published.iter().any(on));
@@ -2772,7 +2766,9 @@ mod tests {
         scene.finish();
         assert!(scene
             .published
-            .contains(&render_model::RenderDiff::SetImageEffect { effect: None }));
+            .contains(&render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetImageEffect { effect: None }
+            )));
         no_effect(&scene);
         assert_eq!(effect_warnings(&scene), 2, "that handle warned already");
 
@@ -2806,10 +2802,14 @@ mod tests {
         let gone = |scene: &ViewTextureScene| {
             assert!(scene
                 .published
-                .contains(&render_model::RenderDiff::SetImageEffect { effect: None }));
+                .contains(&render_model::RenderDiff::Environment(
+                    render_model::EnvironmentOp::SetImageEffect { effect: None }
+                )));
             assert!(!scene.world.snapshot().frame.ops.iter().any(|op| matches!(
                 op,
-                render_model::RenderDiff::SetImageEffect { effect: Some(_) }
+                render_model::RenderDiff::Environment(
+                    render_model::EnvironmentOp::SetImageEffect { effect: Some(_) }
+                )
             )));
         };
 
@@ -2879,32 +2879,34 @@ mod tests {
         };
         assert_eq!(set(request, std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("settings call");
-        let selected = render_model::RenderDiff::SetRendererSettings {
-            settings: render_model::RendererSettingsDescriptor {
-                shadows: true,
-                backdrop_shadows: false,
-                shadow_budget: Some(3),
-                ambient_occlusion: render_model::AmbientOcclusionSettings {
-                    mode: render_model::AmbientOcclusionMode::DistanceField,
-                    strength: 0.8,
-                    radius: 1.5,
+        let selected = render_model::RenderDiff::Environment(
+            render_model::EnvironmentOp::SetRendererSettings {
+                settings: render_model::RendererSettingsDescriptor {
+                    shadows: true,
+                    backdrop_shadows: false,
+                    shadow_budget: Some(3),
+                    ambient_occlusion: render_model::AmbientOcclusionSettings {
+                        mode: render_model::AmbientOcclusionMode::DistanceField,
+                        strength: 0.8,
+                        radius: 1.5,
+                    },
+                    antialiasing: render_model::Antialiasing::Msaa2,
+                    render_scale: 0.75,
+                    vsync: false,
+                    window_mode: render_model::WindowMode::Fullscreen,
+                    clustered_lighting: true,
+                    gpu_culling: true,
+                    occlusion_culling: true,
+                    volumetric_fog: render_model::VolumetricFogQuality::Off,
+                    volumetric_clouds: render_model::VolumetricCloudsQuality::Off,
+                    screen_reflections: render_model::ScreenReflectionsQuality::Off,
+                    ray_traced_shadows: false,
+                    global_illumination: render_model::GlobalIllumination::Off,
+                    specular_antialiasing: false,
+                    splat_card_level_bias: -1.25,
                 },
-                antialiasing: render_model::Antialiasing::Msaa2,
-                render_scale: 0.75,
-                vsync: false,
-                window_mode: render_model::WindowMode::Fullscreen,
-                clustered_lighting: true,
-                gpu_culling: true,
-                occlusion_culling: true,
-                volumetric_fog: render_model::VolumetricFogQuality::Off,
-                volumetric_clouds: render_model::VolumetricCloudsQuality::Off,
-                screen_reflections: render_model::ScreenReflectionsQuality::Off,
-                ray_traced_shadows: false,
-                global_illumination: render_model::GlobalIllumination::Off,
-                specular_antialiasing: false,
-                splat_card_level_bias: -1.25,
             },
-        };
+        );
         assert_eq!(call.take_output().frames[0].ops, vec![selected.clone()]);
         let attachment = services.snapshot_outputs(binding());
         let CsharpAppearanceCallOutput::Frame(frame) = &attachment.appearance[0] else {
@@ -3007,8 +3009,9 @@ mod tests {
             );
         }
         let mut call = services.finish_call().expect("trusted call");
-        let render_model::RenderDiff::SetRendererSettings { settings } =
-            call.take_output().frames[0].ops[0]
+        let render_model::RenderDiff::Environment(
+            render_model::EnvironmentOp::SetRendererSettings { settings },
+        ) = call.take_output().frames[0].ops[0]
         else {
             panic!("renderer settings");
         };
@@ -3085,30 +3088,32 @@ mod tests {
         assert_eq!(
             ops,
             [
-                render_model::RenderDiff::SetBloom {
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetBloom {
                     bloom: Some(render_model::BloomDescriptor {
                         threshold: 1.0,
                         intensity: 20.0,
                     }),
-                },
-                render_model::RenderDiff::SetWind {
+                }),
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetWind {
                     wind: Some(render_model::WindDescriptor {
                         direction: [1.0, 0.0],
                         strength: 24.0,
                         gust: 1.0,
                     }),
-                },
-                render_model::RenderDiff::SetVolumetricFog {
-                    fog: render_model::VolumetricFogDescriptor {
-                        density: 3.0,
-                        albedo: [1.5; 3],
-                        anisotropy: 0.5,
-                        base_height: 0.0,
-                        falloff_height: 20.0,
-                        distance: 2_000.0,
-                        ambient: 6.0,
-                    },
-                },
+                }),
+                render_model::RenderDiff::Environment(
+                    render_model::EnvironmentOp::SetVolumetricFog {
+                        fog: render_model::VolumetricFogDescriptor {
+                            density: 3.0,
+                            albedo: [1.5; 3],
+                            anisotropy: 0.5,
+                            base_height: 0.0,
+                            falloff_height: 20.0,
+                            distance: 2_000.0,
+                            ambient: 6.0,
+                        },
+                    }
+                ),
             ]
         );
     }
@@ -3144,20 +3149,20 @@ mod tests {
         );
         let mut call = services.finish_call().expect("environment call");
         let selected = [
-            render_model::RenderDiff::SetBloom {
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetBloom {
                 bloom: Some(render_model::BloomDescriptor {
                     threshold: 1.2,
                     intensity: 0.6,
                 }),
-            },
-            render_model::RenderDiff::SetAutoExposure {
+            }),
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetAutoExposure {
                 auto_exposure: Some(render_model::AutoExposureDescriptor {
                     speed: 1.5,
                     min_exposure: 0.25,
                     max_exposure: 4.0,
                     target_luminance: 0.05,
                 }),
-            },
+            }),
         ];
         assert_eq!(call.take_output().frames[0].ops, selected);
         let attachment = services.snapshot_outputs(binding());
@@ -3234,10 +3239,14 @@ mod tests {
         assert_eq!(
             call.take_output().frames[0].ops,
             [
-                render_model::RenderDiff::SetBloom { bloom: None },
-                render_model::RenderDiff::SetAutoExposure {
-                    auto_exposure: None
-                },
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetBloom {
+                    bloom: None
+                }),
+                render_model::RenderDiff::Environment(
+                    render_model::EnvironmentOp::SetAutoExposure {
+                        auto_exposure: None
+                    }
+                ),
             ]
         );
     }
@@ -3263,9 +3272,10 @@ mod tests {
         };
         assert_eq!(set(0.8, std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("sky light call");
-        let selected = render_model::RenderDiff::SetSkyLight {
-            sky_light: Some(render_model::SkyLightDescriptor { intensity: 0.8 }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetSkyLight {
+                sky_light: Some(render_model::SkyLightDescriptor { intensity: 0.8 }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -3298,7 +3308,9 @@ mod tests {
         let mut call = services.finish_call().expect("off");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetSkyLight { sky_light: None }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetSkyLight { sky_light: None }
+            )]
         );
     }
 
@@ -3336,20 +3348,21 @@ mod tests {
         };
         assert_eq!(set(request(4.0, 0.25), std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("moon call");
-        let selected = render_model::RenderDiff::SetMoon {
-            slot: 0,
-            moon: Some(render_model::MoonDescriptor {
-                direction: [0.3, 0.4, -1.0],
-                radius_degrees: 1.2,
-                color: [1.0, 0.95, 0.85],
-                radiance: 4.0,
-                phase: 0.25,
-                earthshine: 0.05,
-                halo: 0.2,
-                light_intensity: 0.25,
-                ..Default::default()
-            }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetMoon {
+                slot: 0,
+                moon: Some(render_model::MoonDescriptor {
+                    direction: [0.3, 0.4, -1.0],
+                    radius_degrees: 1.2,
+                    color: [1.0, 0.95, 0.85],
+                    radiance: 4.0,
+                    phase: 0.25,
+                    earthshine: 0.05,
+                    halo: 0.2,
+                    light_intensity: 0.25,
+                    ..Default::default()
+                }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -3397,10 +3410,12 @@ mod tests {
         let mut call = services.finish_call().expect("off");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetMoon {
-                slot: 0,
-                moon: None,
-            }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetMoon {
+                    slot: 0,
+                    moon: None,
+                }
+            )]
         );
     }
 
@@ -3466,10 +3481,10 @@ mod tests {
         set(request(1, 0.0));
         let mut call = services.finish_call().expect("moon call");
         let ops = call.take_output().frames[0].ops.clone();
-        let Some(render_model::RenderDiff::SetMoon {
+        let Some(render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetMoon {
             slot: 1,
             moon: Some(moon),
-        }) = ops.last()
+        })) = ops.last()
         else {
             panic!("the moon is published last: {ops:?}");
         };
@@ -3496,9 +3511,11 @@ mod tests {
         let mut call = services.finish_call().expect("moved");
         let ops = call.take_output().frames[0].ops.clone();
         assert_eq!(ops.len(), 1, "only the moon: {ops:?}");
-        assert!(matches!(&ops[0], render_model::RenderDiff::SetMoon {
+        assert!(
+            matches!(&ops[0], render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetMoon {
             moon: Some(moon), ..
-        } if moon.texture.as_ref() == Some(&texture)));
+        }) if moon.texture.as_ref() == Some(&texture))
+        );
 
         // Released while the moon draws with it, the texture goes with a
         // warning, and the release call itself publishes the moon
@@ -3533,10 +3550,10 @@ mod tests {
             .collect();
         assert!(
             ops.iter()
-                .any(|op| matches!(op, render_model::RenderDiff::SetMoon {
+                .any(|op| matches!(op, render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetMoon {
                 slot: 1,
                 moon: Some(moon),
-            } if moon.texture.is_none())),
+            }) if moon.texture.is_none())),
             "{ops:?}"
         );
         services.begin_call(binding());
@@ -3554,9 +3571,9 @@ mod tests {
         let mut call = services.finish_call().expect("an update after the release");
         let ops = call.take_output().frames[0].ops.clone();
         assert!(
-            matches!(&ops[..], [render_model::RenderDiff::SetMoon {
+            matches!(&ops[..], [render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetMoon {
                 moon: Some(moon), ..
-            }] if moon.texture.is_none()),
+            })] if moon.texture.is_none()),
             "{ops:?}"
         );
 
@@ -3576,10 +3593,12 @@ mod tests {
         let mut call = services.finish_call().expect("off");
         assert!(call.take_output().frames[0]
             .ops
-            .contains(&render_model::RenderDiff::SetMoon {
-                slot: 1,
-                moon: None
-            }));
+            .contains(&render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetMoon {
+                    slot: 1,
+                    moon: None
+                }
+            )));
     }
 
     /// A 1×1 image unlike `RGBA_PNG`: equal bytes open as one resource.
@@ -3865,8 +3884,10 @@ mod tests {
         assert!(
             !ops.iter().any(|op| matches!(
                 op,
-                render_model::RenderDiff::SetMoon { moon: Some(_), .. }
-                    | render_model::RenderDiff::DefineTexture { .. }
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetMoon {
+                    moon: Some(_),
+                    ..
+                }) | render_model::RenderDiff::DefineTexture { .. }
             )),
             "nothing of the released texture: {ops:?}"
         );
@@ -3881,10 +3902,10 @@ mod tests {
         let moons: Vec<_> = ops
             .iter()
             .filter_map(|op| match op {
-                render_model::RenderDiff::SetMoon {
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetMoon {
                     slot,
                     moon: Some(moon),
-                } => Some((*slot, moon)),
+                }) => Some((*slot, moon)),
                 _ => None,
             })
             .collect();
@@ -3904,10 +3925,12 @@ mod tests {
         let mut call = services.finish_call().expect("clear, release");
         assert!(call.take_output().frames[0]
             .ops
-            .contains(&render_model::RenderDiff::SetMoon {
-                slot: 1,
-                moon: None
-            }));
+            .contains(&render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetMoon {
+                    slot: 1,
+                    moon: None
+                }
+            )));
     }
 
     /// A moon set and moved in one callback still defines its texture: the
@@ -3919,9 +3942,10 @@ mod tests {
         set_moon(&mut services, textured_moon(0, 1.0, one, 0.5));
         let mut call = services.finish_call().expect("set, moved");
         let ops = call.take_output().frames[0].ops.clone();
-        let Some(render_model::RenderDiff::SetMoon {
-            moon: Some(moon), ..
-        }) = ops.last()
+        let Some(render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetMoon {
+            moon: Some(moon),
+            ..
+        })) = ops.last()
         else {
             panic!("the moon is published last: {ops:?}");
         };
@@ -4016,7 +4040,10 @@ mod tests {
         assert_eq!(set(request(5.0, 0.5), std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("stars call");
         let ops = call.take_output().frames[0].ops.clone();
-        let Some(render_model::RenderDiff::SetStars { stars: Some(field) }) = ops.last() else {
+        let Some(render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetStars {
+            stars: Some(field),
+        })) = ops.last()
+        else {
             panic!("the field is published last: {ops:?}");
         };
         assert!(field.catalogue.starts_with("stars/"));
@@ -4050,7 +4077,9 @@ mod tests {
             ops.into_iter()
                 .rev()
                 .find_map(|op| match op {
-                    render_model::RenderDiff::SetStars { stars } => Some(stars),
+                    render_model::RenderDiff::Environment(
+                        render_model::EnvironmentOp::SetStars { stars },
+                    ) => Some(stars),
                     _ => None,
                 })
                 .expect("the field is published")
@@ -4088,12 +4117,13 @@ mod tests {
         };
         assert_eq!(set(1.5, 0.4, std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("shafts call");
-        let selected = render_model::RenderDiff::SetSunShafts {
-            sun_shafts: Some(render_model::SunShaftsDescriptor {
-                intensity: 1.5,
-                length: 0.4,
-            }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetSunShafts {
+                sun_shafts: Some(render_model::SunShaftsDescriptor {
+                    intensity: 1.5,
+                    length: 0.4,
+                }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -4130,7 +4160,9 @@ mod tests {
         let mut call = services.finish_call().expect("off");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetSunShafts { sun_shafts: None }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetSunShafts { sun_shafts: None }
+            )]
         );
     }
 
@@ -4159,13 +4191,14 @@ mod tests {
         };
         assert_eq!(set(3.0, 4.0, 1.5, 0.4, std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("wind call");
-        let selected = render_model::RenderDiff::SetWind {
-            wind: Some(render_model::WindDescriptor {
-                direction: [3.0, 4.0],
-                strength: 1.5,
-                gust: 0.4,
-            }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetWind {
+                wind: Some(render_model::WindDescriptor {
+                    direction: [3.0, 4.0],
+                    strength: 1.5,
+                    gust: 0.4,
+                }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -4209,7 +4242,9 @@ mod tests {
         let mut call = services.finish_call().expect("still");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetWind { wind: None }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetWind { wind: None }
+            )]
         );
     }
 
@@ -4292,20 +4327,21 @@ mod tests {
             ABI_OK
         );
         let mut call = services.finish_call().expect("precipitation call");
-        let selected = render_model::RenderDiff::SetPrecipitation {
-            precipitation: Some(render_model::PrecipitationDescriptor {
-                drops: 5_000,
-                shape: render_model::PrecipitationShape::Flake,
-                velocity: [1.0, -1.5, 0.0],
-                size: 0.1,
-                streak_seconds: 0.0,
-                color: [1.0, 1.0, 1.0, 0.8],
-                additive: true,
-                radius: 20.0,
-                height: 10.0,
-                pixel_size: 3.0,
-            }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetPrecipitation {
+                precipitation: Some(render_model::PrecipitationDescriptor {
+                    drops: 5_000,
+                    shape: render_model::PrecipitationShape::Flake,
+                    velocity: [1.0, -1.5, 0.0],
+                    size: 0.1,
+                    streak_seconds: 0.0,
+                    color: [1.0, 1.0, 1.0, 0.8],
+                    additive: true,
+                    radius: 20.0,
+                    height: 10.0,
+                    pixel_size: 3.0,
+                }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -4351,9 +4387,11 @@ mod tests {
         let mut call = services.finish_call().expect("stop");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetPrecipitation {
-                precipitation: None
-            }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetPrecipitation {
+                    precipitation: None
+                }
+            )]
         );
     }
 
@@ -4390,13 +4428,14 @@ mod tests {
         assert_eq!(set(0.7, 0.4, 1.5, std::ptr::null_mut()), ABI_OK);
         assert_eq!(read(&api), (0.7, 0.4, 1.0), "frozen clamps");
         let mut call = services.finish_call().expect("wetness call");
-        let selected = render_model::RenderDiff::SetWetness {
-            wetness: Some(render_model::WetnessDescriptor {
-                wetness: 0.7,
-                puddles: 0.4,
-                frozen: 1.0,
-            }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetWetness {
+                wetness: Some(render_model::WetnessDescriptor {
+                    wetness: 0.7,
+                    puddles: 0.4,
+                    frozen: 1.0,
+                }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -4442,7 +4481,9 @@ mod tests {
         let mut call = services.finish_call().expect("dry");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetWetness { wetness: None }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetWetness { wetness: None }
+            )]
         );
     }
 
@@ -4488,13 +4529,14 @@ mod tests {
             "the amount clamps and the cover reads back within the call"
         );
         let mut call = services.finish_call().expect("snow call");
-        let selected = render_model::RenderDiff::SetSnow {
-            snow: Some(render_model::SnowDescriptor {
-                amount: 1.0,
-                color: [0.9, 0.9, 1.0],
-                texels_per_metre: 32.0,
-            }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetSnow {
+                snow: Some(render_model::SnowDescriptor {
+                    amount: 1.0,
+                    color: [0.9, 0.9, 1.0],
+                    texels_per_metre: 32.0,
+                }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -4558,7 +4600,9 @@ mod tests {
         let mut call = services.finish_call().expect("thaw");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetSnow { snow: None }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetSnow { snow: None }
+            )]
         );
     }
 
@@ -4759,21 +4803,22 @@ mod tests {
         let ops = call.take_output().frames[0].ops.clone();
         let placed = |id: u64| {
             ops.iter().find_map(|op| match op {
-                render_model::RenderDiff::SetDecal { id: placed, decal } if *placed == id => {
-                    Some(decal.clone())
-                }
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetDecal {
+                    id: placed,
+                    decal,
+                }) if *placed == id => Some(decal.clone()),
                 _ => None,
             })
         };
         assert!(ops.iter().any(|op| matches!(
             op,
-            render_model::RenderDiff::SetDecalAtlas {
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetDecalAtlas {
                 atlas: Some(render_model::DecalAtlasDescriptor {
                     normals: None,
                     emission: Some(_),
                     ..
                 })
-            }
+            })
         )));
         let lasting = placed(1).expect("decal 1");
         assert_eq!(
@@ -4806,8 +4851,12 @@ mod tests {
         assert_eq!(
             ops,
             [
-                render_model::RenderDiff::RemoveDecal { id: 1 },
-                render_model::RenderDiff::RemoveDecal { id: 2 },
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveDecal {
+                    id: 1
+                }),
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveDecal {
+                    id: 2
+                }),
             ]
         );
         update(&mut services, 19, 1);
@@ -4889,9 +4938,9 @@ mod tests {
             matches!(
                 ops.as_slice(),
                 [
-                    render_model::RenderDiff::SetVolumetricFog { fog },
-                    render_model::RenderDiff::SetFogVolume { id: 3, volume },
-                    render_model::RenderDiff::RemoveFogVolume { id: 3 },
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetVolumetricFog { fog }),
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFogVolume { id: 3, volume }),
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveFogVolume { id: 3 }),
                 ] if fog.density == 0.02 && fog.falloff_height == 20.0
                     && volume.half_extents == [4.0, 2.0, 4.0]
                     && volume.shape == render_model::FogVolumeShape::Box
@@ -4985,10 +5034,10 @@ mod tests {
             matches!(
                 ops.as_slice(),
                 [
-                    render_model::RenderDiff::SetFogRegion { id: 1, region },
-                    render_model::RenderDiff::RemoveFogRegion { id: 1 },
-                    render_model::RenderDiff::SetFogStirrer { id: 7, stirrer },
-                    render_model::RenderDiff::RemoveFogStirrer { id: 7 },
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFogRegion { id: 1, region }),
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveFogRegion { id: 1 }),
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFogStirrer { id: 7, stirrer }),
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveFogStirrer { id: 7 }),
                 ] if region.cells() == [120, 24, 16] && region.edge == 1.0
                     && stirrer.clear == 1.0 && stirrer.velocity == [3.0, 0.0, 0.0]
             ),
@@ -5095,9 +5144,9 @@ mod tests {
                 .iter()
                 .flat_map(|frame| frame.ops.iter())
                 .filter_map(|op| match op {
-                    render_model::RenderDiff::SetBackdrop { camera, backdrop } => {
-                        Some((camera.clone(), backdrop.map(|backdrop| backdrop.anchor)))
-                    }
+                    render_model::RenderDiff::Environment(
+                        render_model::EnvironmentOp::SetBackdrop { camera, backdrop },
+                    ) => Some((camera.clone(), backdrop.map(|backdrop| backdrop.anchor))),
                     _ => None,
                 })
                 .collect()
@@ -5345,8 +5394,8 @@ mod tests {
             matches!(
                 ops.as_slice(),
                 [
-                    render_model::RenderDiff::SetCloudRegion { id: 7, region },
-                    render_model::RenderDiff::RemoveCloudRegion { id: 7 },
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetCloudRegion { id: 7, region }),
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveCloudRegion { id: 7 }),
                 ] if region.center == [100.0, -40.0]
                     && region.drift == [3.0, 0.0]
                     && region.kind == render_model::CloudKind::Cumulonimbus
@@ -5429,22 +5478,23 @@ mod tests {
             ABI_OK
         );
         let mut call = services.finish_call().expect("clouds call");
-        let selected = render_model::RenderDiff::SetClouds {
-            clouds: Some(render_model::CloudsDescriptor {
-                coverage: 0.6,
-                drift: [8.0, 2.0],
-                altitude: 1500.0,
-                scale: 600.0,
-                color: [1.0; 3],
-                thickness: 0.0,
-                kind: render_model::CloudKind::Cumulus,
-                twilight_degrees: 0.0,
-                pixel_metres: 0.0,
-                shade_steps: 0,
-                edge_sharpness: 0.0,
-                detail_erosion: 0.0,
-            }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetClouds {
+                clouds: Some(render_model::CloudsDescriptor {
+                    coverage: 0.6,
+                    drift: [8.0, 2.0],
+                    altitude: 1500.0,
+                    scale: 600.0,
+                    color: [1.0; 3],
+                    thickness: 0.0,
+                    kind: render_model::CloudKind::Cumulus,
+                    twilight_degrees: 0.0,
+                    pixel_metres: 0.0,
+                    shade_steps: 0,
+                    edge_sharpness: 0.0,
+                    detail_erosion: 0.0,
+                }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -5516,22 +5566,24 @@ mod tests {
         let mut call = services.finish_call().expect("clear");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetClouds {
-                clouds: Some(render_model::CloudsDescriptor {
-                    coverage: 0.0,
-                    drift: [8.0, 2.0],
-                    altitude: 1500.0,
-                    scale: 600.0,
-                    color: [1.0; 3],
-                    thickness: 0.0,
-                    kind: render_model::CloudKind::Cumulus,
-                    twilight_degrees: 0.0,
-                    pixel_metres: 0.0,
-                    shade_steps: 0,
-                    edge_sharpness: 0.0,
-                    detail_erosion: 0.0,
-                }),
-            }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetClouds {
+                    clouds: Some(render_model::CloudsDescriptor {
+                        coverage: 0.0,
+                        drift: [8.0, 2.0],
+                        altitude: 1500.0,
+                        scale: 600.0,
+                        color: [1.0; 3],
+                        thickness: 0.0,
+                        kind: render_model::CloudKind::Cumulus,
+                        twilight_degrees: 0.0,
+                        pixel_metres: 0.0,
+                        shade_steps: 0,
+                        edge_sharpness: 0.0,
+                        detail_erosion: 0.0,
+                    }),
+                }
+            )]
         );
     }
 
@@ -5573,20 +5625,21 @@ mod tests {
         };
         assert_eq!(set(request(25.0, 1.5), std::ptr::null_mut()), ABI_OK);
         let mut call = services.finish_call().expect("atmosphere call");
-        let selected = render_model::RenderDiff::SetAtmosphere {
-            atmosphere: Some(render_model::AtmosphereDescriptor {
-                fog_base_height: 40.0,
-                fog_falloff_height: 25.0,
-                haze_color: [1.0, 0.6, 0.3],
-                haze_exponent: 8.0,
-                sun_radius_degrees: 1.5,
-                sun_halo: 0.4,
-                sun_radiance: 40.0,
-                sky_sun_direction: [0.0, -0.05, -1.0],
-                sky_sun_color: [1.0, 0.5, 0.3],
-                sky_sun_intensity: 2.0,
-            }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetAtmosphere {
+                atmosphere: Some(render_model::AtmosphereDescriptor {
+                    fog_base_height: 40.0,
+                    fog_falloff_height: 25.0,
+                    haze_color: [1.0, 0.6, 0.3],
+                    haze_exponent: 8.0,
+                    sun_radius_degrees: 1.5,
+                    sun_halo: 0.4,
+                    sun_radiance: 40.0,
+                    sky_sun_direction: [0.0, -0.05, -1.0],
+                    sky_sun_color: [1.0, 0.5, 0.3],
+                    sky_sun_intensity: 2.0,
+                }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -5666,7 +5719,9 @@ mod tests {
         let mut call = services.finish_call().expect("off");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetAtmosphere { atmosphere: None }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetAtmosphere { atmosphere: None }
+            )]
         );
     }
 
@@ -5690,14 +5745,15 @@ mod tests {
             ABI_OK
         );
         let mut call = services.finish_call().expect("grading call");
-        let selected = render_model::RenderDiff::SetColorGrading {
-            color_grading: Some(render_model::ColorGradingDescriptor {
-                temperature: -0.2,
-                tint: 0.05,
-                contrast: 0.1,
-                saturation: 0.15,
-            }),
-        };
+        let selected =
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetColorGrading {
+                color_grading: Some(render_model::ColorGradingDescriptor {
+                    temperature: -0.2,
+                    tint: 0.05,
+                    contrast: 0.1,
+                    saturation: 0.15,
+                }),
+            });
         assert_eq!(
             call.take_output().frames[0].ops,
             std::slice::from_ref(&selected)
@@ -5734,9 +5790,11 @@ mod tests {
         let mut call = services.finish_call().expect("neutral");
         assert_eq!(
             call.take_output().frames[0].ops,
-            [render_model::RenderDiff::SetColorGrading {
-                color_grading: None
-            }]
+            [render_model::RenderDiff::Environment(
+                render_model::EnvironmentOp::SetColorGrading {
+                    color_grading: None
+                }
+            )]
         );
     }
 
@@ -5784,19 +5842,19 @@ mod tests {
         );
         let mut call = services.finish_call().expect("environment call");
         let selected = [
-            render_model::RenderDiff::SetFog {
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFog {
                 fog: Some(render_model::FogDescriptor::Linear {
                     color: [0.3, 0.35, 0.4],
                     start: 3.0,
                     end: 30.0,
                 }),
-            },
-            render_model::RenderDiff::SetToneMapping {
+            }),
+            render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetToneMapping {
                 tone_mapping: render_model::ToneMappingDescriptor {
                     operator: render_model::ToneMappingOperator::AcesFilmic,
                     exposure: 0.8,
                 },
-            },
+            }),
         ];
         assert_eq!(call.take_output().frames[0].ops, selected);
 
@@ -5882,8 +5940,8 @@ mod tests {
             matches!(
                 ops.as_slice(),
                 [
-                    render_model::RenderDiff::SetFog { fog: None },
-                    render_model::RenderDiff::SetToneMapping { tone_mapping },
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFog { fog: None }),
+                    render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetToneMapping { tone_mapping }),
                 ] if tone_mapping.exposure == -1.0
             ),
             "{ops:?}"

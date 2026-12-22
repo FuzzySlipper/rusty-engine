@@ -2585,7 +2585,11 @@ impl Renderer {
     /// rig, and one placed in the viewport, cast nothing.
     pub(crate) fn prepare_sprite_casters(&mut self) {
         let mut rows_out = Vec::new();
-        let wind_blows = self.tables.wind.is_some_and(|wind| wind.strength > 0.0);
+        let wind_blows = self
+            .tables
+            .environment
+            .wind
+            .is_some_and(|wind| wind.strength > 0.0);
         let time = self.presentation_time.to_bits();
         let time = [time as u32, (time >> 32) as u32];
         let mut bindings = Vec::new();

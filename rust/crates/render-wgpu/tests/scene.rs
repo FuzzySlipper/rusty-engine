@@ -1239,9 +1239,9 @@ fn metal_materials_lose_their_diffuse_and_tint_their_specular() {
     });
     let gold = [1.0, 0.75, 0.3, 1.0];
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.1, 0.1, 0.12, 1.0],
-        },
+        }),
         RenderDiff::CreateLight {
             handle: RenderHandle::new(90),
             parent: None,

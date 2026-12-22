@@ -230,7 +230,7 @@ fn ground_before(glb: Vec<u8>) -> Vec<u8> {
             "material/ground",
         ),
         instance(3, None, "mesh/ground", Transform::IDENTITY),
-        RenderDiff::SetIndirectLight {
+        RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
             indirect_light: Some(IndirectLightDescriptor {
                 center: [0.0, 2.0, 0.0],
                 extent: [24.0, 4.0, 24.0],
@@ -238,7 +238,7 @@ fn ground_before(glb: Vec<u8>) -> Vec<u8> {
                 bounces: 1,
                 ambient: IndirectAmbient::Sky,
             }),
-        },
+        }),
     ]);
     harness.apply(ops);
     let view = camera([0.0, 8.0, 7.0], 0.0, -89.0);

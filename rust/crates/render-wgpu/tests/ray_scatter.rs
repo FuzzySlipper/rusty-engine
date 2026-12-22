@@ -57,19 +57,19 @@ fn scene(harness: &mut Harness, wind: bool) {
 /// `scene` in a wind of `strength` (none without), the posts bending `bend`.
 fn scene_in(harness: &mut Harness, strength: Option<f32>, bend: f32) {
     let mut ops = coloured_mesh(POST, post(), [0.9, 0.9, 0.9, 1.0]);
-    ops.push(RenderDiff::SetBackgroundColor {
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    });
+    }));
     if let Some(RenderDiff::DefineMaterial { material }) = ops.first_mut() {
         material.wind = Some(MaterialWindDescriptor { bend, flutter: 0.0 });
     }
-    ops.push(RenderDiff::SetWind {
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
         wind: strength.map(|strength| WindDescriptor {
             direction: [1.0, 0.0],
             strength,
             gust: 0.0,
         }),
-    });
+    }));
     let mut copies: Vec<ScatterInstance> = NEAR.iter().map(|x| copy(*x, ROW_Z)).collect();
     copies.push(copy(0.0, FAR_Z));
     ops.push(RenderDiff::CreateScatterPatch {
@@ -184,7 +184,9 @@ fn copies_within_the_reach_lean_in_the_wind_and_the_reach_takes_in_more() {
     assert_eq!(hits[1], None, "where the far post stood");
 
     // Without wind the posts stand.
-    harness.apply(vec![RenderDiff::SetWind { wind: None }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetWind {
+        wind: None,
+    })]);
     frame(&mut harness);
     let hits = harness.renderer.trace_rays(&[along(NEAR[1], 0.9, 0.0)]);
     assert!((hit_patch(hits[0], "the standing post") - face).abs() < 1e-3);

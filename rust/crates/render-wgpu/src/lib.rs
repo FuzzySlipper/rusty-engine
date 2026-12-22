@@ -1283,7 +1283,7 @@ impl Renderer {
         }
     }
 
-    /// Realize a product's settings (`RenderDiff::SetRendererSettings`).
+    /// Realize a product's settings (`EnvironmentOp::SetRendererSettings`).
     pub(crate) fn set_settings(&mut self, settings: &RendererSettingsDescriptor) {
         self.set_options(self.options.with_settings(settings));
     }
@@ -1371,6 +1371,7 @@ impl Renderer {
         ];
         if self
             .tables
+            .environment
             .sky_light
             .is_some_and(|sky_light| sky_light.intensity > 0.0)
         {
@@ -1801,8 +1802,8 @@ impl Renderer {
             indirect_light: self.probes.readout(),
             volumetric_fog: self.volumetric_fog.readout(),
             backdrop: self.backdrop,
-            wetness: self.tables.wetness,
-            snow: self.tables.snow,
+            wetness: self.tables.environment.wetness,
+            snow: self.tables.environment.snow,
             decals: self.decals.readout(),
             parts_rig_grid: self.effects.grid_readout(),
             splats: self.splats.readout(),
@@ -1823,19 +1824,16 @@ impl Renderer {
         }
     }
 
-    /// Request the indirect light volume, move the one there is, or with
-    /// `None` drop it, as `RenderDiff::SetIndirectLight` does. A request
-    /// bakes after the scene has been still for `probes::DEBOUNCE`.
     /// The image effect's shader modules composed and pipelines made so
     /// far: a parameter change builds neither.
     pub fn image_effect_builds(&self) -> (u64, u64) {
         self.image_effect.builds()
     }
 
-    /// The volumetric fog's medium, as `RenderDiff::SetVolumetricFog` sets
+    /// The volumetric fog's medium, as `EnvironmentOp::SetVolumetricFog` sets
     /// it.
     pub fn set_volumetric_fog(&mut self, fog: render_model::VolumetricFogDescriptor) {
-        self.tables.volumetric_fog = fog;
+        self.tables.environment.volumetric_fog = fog;
     }
 
     /// Whether the sky's clouds draw raymarched: asked for, and not on a
@@ -1848,9 +1846,9 @@ impl Renderer {
     /// Whether the scene has fog for volumetric fog to light: a medium with
     /// density, fog volumes or fog regions.
     pub fn has_volumetric_fog(&self) -> bool {
-        self.tables.volumetric_fog.density > 0.0
-            || !self.tables.fog_volumes.is_empty()
-            || !self.tables.fog_regions.is_empty()
+        self.tables.environment.volumetric_fog.density > 0.0
+            || !self.tables.environment.fog_volumes.is_empty()
+            || !self.tables.environment.fog_regions.is_empty()
     }
 
     /// The fog regions' cells as this renderer evolved them, waiting for
@@ -1870,8 +1868,11 @@ impl Renderer {
         self.volumetric_fog.seed_field(field);
     }
 
+    /// Request the indirect light volume, move the one there is, or with
+    /// `None` drop it, as `EnvironmentOp::SetIndirectLight` does. A request
+    /// bakes after the scene has been still for `probes::DEBOUNCE`.
     pub fn set_indirect_light(&mut self, indirect_light: Option<IndirectLightDescriptor>) {
-        self.tables.indirect_light = indirect_light;
+        self.tables.environment.indirect_light = indirect_light;
         self.tables.parts.light(indirect_light.is_some());
         if self.probes.request(&self.gpu, indirect_light) {
             self.rebind_frame();
@@ -1890,7 +1891,7 @@ impl Renderer {
     /// upload them: for tools and tests that want the volume before the
     /// next frame. `None` without a request.
     pub fn bake_indirect_light_now(&mut self) -> Option<IndirectLightReadout> {
-        self.tables.indirect_light?;
+        self.tables.environment.indirect_light?;
         // The batch reads the nodes' world state and the sky's light, which a
         // frame would have settled first.
         self.propagate_transforms();

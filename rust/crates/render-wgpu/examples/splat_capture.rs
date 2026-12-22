@@ -507,12 +507,12 @@ fn main() {
     }
     if arguments.floor {
         ops.extend([
-            RenderDiff::SetRendererSettings {
+            RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
                 settings: RendererSettingsDescriptor {
                     shadows: true,
                     ..harness.renderer.options().settings()
                 },
-            },
+            }),
             RenderDiff::DefineMaterial {
                 material: material("material/floor", [0.16, 0.17, 0.2, 1.0], None),
             },
@@ -525,12 +525,12 @@ fn main() {
         ]);
     }
     if let Some(density) = arguments.fog {
-        ops.push(RenderDiff::SetFog {
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetFog {
             fog: Some(FogDescriptor::Exponential {
                 color: [0.5, 0.5, 0.5],
                 density,
             }),
-        });
+        }));
     }
     harness.apply(ops);
 

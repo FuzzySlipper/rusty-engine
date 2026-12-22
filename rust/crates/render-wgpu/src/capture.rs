@@ -15,12 +15,11 @@
 //! back and write PNG. GLB export lives in the `export` module.
 
 use render_host_contracts::{RenderOutputJob, RenderOutputOperation, RendererCameraProjection};
-use render_model::RenderFrameDiff;
+use render_model::{RenderFrameDiff, SceneBackground};
 
 use crate::camera::{self, CameraPose};
 use crate::compose::Conversion;
 use crate::frame::{PassStart, PixelRect, ViewLayer, ViewPass};
-use crate::tables::Environment;
 use crate::target::{fit_to_device, TargetView, DEPTH_FORMAT};
 use crate::{encode_png, ApplyIssue, OffscreenTarget, Renderer, ResourceSource};
 
@@ -206,11 +205,14 @@ impl Renderer {
         // The job's own exposure and tone mapping convert the linear capture;
         // the scene's (auto exposure and grading included) would apply twice.
         // Fog and bloom stay.
-        isolated.tables.tone_mapping = render_model::ToneMappingDescriptor::NONE;
-        isolated.tables.auto_exposure = None;
-        isolated.tables.color_grading = None;
-        let use_environment =
-            *use_camera_background && !matches!(isolated.tables.environment, Environment::Default);
+        isolated.tables.environment.tone_mapping = render_model::ToneMappingDescriptor::NONE;
+        isolated.tables.environment.auto_exposure = None;
+        isolated.tables.environment.color_grading = None;
+        let use_environment = *use_camera_background
+            && !matches!(
+                isolated.tables.environment.background,
+                SceneBackground::Default
+            );
         let capture = isolated.capture(&CaptureRequest {
             pose: camera::descriptor_pose(camera),
             projection: camera.projection,

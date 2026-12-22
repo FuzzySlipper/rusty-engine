@@ -18,9 +18,9 @@ fn scene(gpu: &Gpu, water: MaterialWaterDescriptor) -> Harness {
             ..RendererOptions::default()
         },
     );
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(coloured_mesh("floor", floor(4.0), [0.6, 0.6, 0.6, 1.0]));
     let mut sheet = coloured_mesh("sheet", floor(8.0), [1.0, 1.0, 1.0, 0.3]);
     if let RenderDiff::DefineMaterial { material } = &mut sheet[0] {

@@ -1,5 +1,5 @@
 //! A product image effect over the finished picture (`image_effect.wgsl`,
-//! `RenderDiff::SetImageEffect`): none draws as before, a pass-through
+//! `EnvironmentOp::SetImageEffect`): none draws as before, a pass-through
 //! leaves the picture, its parameters reach the product's WGSL, it samples
 //! the picture anywhere, it reads the depth, its pass is timed, and it draws
 //! over what a temporal stage resolved. Same harness as
@@ -48,22 +48,22 @@ fn define(id: &str, source: &str) -> RenderDiff {
 }
 
 fn effect(shader: &str, flash: f32, shift: f32) -> RenderDiff {
-    RenderDiff::SetImageEffect {
+    RenderDiff::Environment(EnvironmentOp::SetImageEffect {
         effect: Some(ImageEffectDescriptor {
             shader: shader.to_owned(),
             parameters: [[flash, shift, 0.0, 0.0], [0.0; 4], [0.0; 4], [0.0; 4]],
             textures: [None, None],
         }),
-    }
+    })
 }
 
 /// A lit grey ground with a red box on it, under a blue background.
 fn scene() -> Harness {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.2, 0.3, 0.6, 1.0],
-        },
+        }),
         RenderDiff::DefineMaterial {
             material: material("material/ground", [0.5, 0.5, 0.5, 1.0], None),
         },
@@ -113,7 +113,9 @@ fn no_effect_and_a_pass_through_leave_the_picture() {
         close(&plain, &passed),
         "a pass-through effect leaves the picture"
     );
-    harness.apply(vec![RenderDiff::SetImageEffect { effect: None }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetImageEffect { effect: None },
+    )]);
     assert_eq!(look(&mut harness), plain, "no effect draws as before");
 }
 
@@ -210,13 +212,15 @@ fn frames(
     scale: f32,
     frames: usize,
 ) -> (Vec<render_wgpu::FrameStats>, Vec<u8>) {
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: RendererSettingsDescriptor {
-            antialiasing,
-            render_scale: scale,
-            ..RendererSettingsDescriptor::DEFAULT
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                antialiasing,
+                render_scale: scale,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
         },
-    }]);
+    )]);
     harness.target =
         render_wgpu::OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, harness.renderer.samples());
     let view = camera([0.0, 1.5, 2.0], 0.0, -5.0);

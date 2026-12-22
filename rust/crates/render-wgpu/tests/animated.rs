@@ -1697,15 +1697,17 @@ fn shifted_pose(harness: &Harness, x: f32) -> RenderDiff {
 fn a_pose_rebakes_the_indirect_light_once_it_moved_enough_to_see() {
     let mut harness = Harness::new(RendererOptions::default());
     character_scene(&mut harness);
-    harness.apply(vec![RenderDiff::SetIndirectLight {
-        indirect_light: Some(IndirectLightDescriptor {
-            center: [0.0; 3],
-            extent: [4.0; 3],
-            spacing: 1.0,
-            bounces: 1,
-            ambient: IndirectAmbient::Sky,
-        }),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(IndirectLightDescriptor {
+                center: [0.0; 3],
+                extent: [4.0; 3],
+                spacing: 1.0,
+                bounces: 1,
+                ambient: IndirectAmbient::Sky,
+            }),
+        },
+    )]);
     let view = character_view();
     harness.render(&view);
     harness.renderer.bake_indirect_light_now();

@@ -1217,7 +1217,7 @@ impl Renderer {
             scene.runs_stale = false;
         }
         // The parts' rows, leaning in the wind where they sway.
-        let wind = crate::frame::wind_uniform(self.tables.wind);
+        let wind = crate::frame::wind_uniform(self.tables.environment.wind);
         let time = self.presentation_time as f32;
         let mut rows: Vec<u32> = Vec::with_capacity(scene.instances.len() * INSTANCE_WORDS);
         for instance in &scene.instances {

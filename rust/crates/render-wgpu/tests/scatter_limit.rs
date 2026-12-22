@@ -90,9 +90,9 @@ fn harness() -> Harness {
             ..RendererOptions::default()
         },
     );
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(coloured_mesh(POST, post(), [0.9, 0.9, 0.9, 1.0]));
     harness.apply(ops);
     harness

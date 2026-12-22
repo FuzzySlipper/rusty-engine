@@ -817,6 +817,7 @@ impl Renderer {
             .map(|(_, generation)| (shadows.changes, generation));
         let radius = self
             .tables
+            .environment
             .atmosphere
             .as_ref()
             .map_or(SUN_RADIUS_DEGREES, |atmosphere| {

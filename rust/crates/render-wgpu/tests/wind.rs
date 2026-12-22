@@ -76,9 +76,9 @@ fn scene(
     mesh: MeshPayloadDescriptor,
     shadow: bool,
 ) -> Vec<RenderDiff> {
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     let mut swaying = coloured_mesh("swaying", mesh, [0.9, 0.9, 0.9, 1.0]);
     if let RenderDiff::DefineMaterial { material } = &mut swaying[0] {
         material.wind = wind;
@@ -124,7 +124,9 @@ fn a_bending_material_leans_with_the_wind_by_its_height() {
             ..RendererOptions::default()
         });
         let mut ops = scene(wind, post(0.3, 2.0), false);
-        ops.push(RenderDiff::SetWind { wind: scene_wind });
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
+            wind: scene_wind,
+        }));
         harness.apply(ops);
         harness.renderer.set_animation_time(3.0);
         harness.single(&camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0))
@@ -177,13 +179,13 @@ fn a_gusting_lean_moves_with_time_and_its_shadow_follows() {
         post(0.3, 2.0),
         true,
     );
-    ops.push(RenderDiff::SetWind {
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
         wind: Some(WindDescriptor {
             direction: [1.0, 0.0],
             strength: 2.0,
             gust: 1.0,
         }),
-    });
+    }));
     harness.apply(ops);
     // Looking down from behind the post, so its shadow lies across the floor.
     let view = camera("eye", [0.0, 2.0, 0.0], 0.0, -30.0);
@@ -231,13 +233,13 @@ fn time_redraws_only_the_swaying_caster_over_the_cascades_static_depth() {
                 transform([index as f32 - 2.5, -1.0, -6.0], 0.0, 1.0),
             ));
         }
-        ops.push(RenderDiff::SetWind {
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
             wind: Some(WindDescriptor {
                 direction: [1.0, 0.0],
                 strength: 2.0,
                 gust: 1.0,
             }),
-        });
+        }));
         harness.apply(ops);
     };
     let options = || RendererOptions {
@@ -292,13 +294,13 @@ fn a_flutter_moves_vertices_by_their_colour_alpha() {
         card(1.5),
         false,
     );
-    ops.push(RenderDiff::SetWind {
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
         wind: Some(WindDescriptor {
             direction: [0.0, 1.0],
             strength: 1.0,
             gust: 0.0,
         }),
-    });
+    }));
     harness.apply(ops);
     let view = camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0);
     let mut at = |time: f64| {

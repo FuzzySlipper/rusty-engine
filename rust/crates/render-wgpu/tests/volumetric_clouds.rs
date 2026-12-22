@@ -38,12 +38,12 @@ fn scene(clouds: VolumetricCloudsQuality) -> Harness {
             .texture("texture/sky", width, height, &rgba, TextureWrap::Clamp);
     harness.apply(vec![
         RenderDiff::DefineTexture { texture },
-        RenderDiff::SetSkyBackground {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
             background: Some(SkyBackgroundDescriptor {
                 texture: "texture/sky".to_owned(),
                 blend: None,
             }),
-        },
+        }),
         RenderDiff::DefineMaterial {
             material: material("material/ground", [0.5, 0.5, 0.5, 1.0], None),
         },
@@ -71,7 +71,7 @@ fn scene(clouds: VolumetricCloudsQuality) -> Harness {
 }
 
 fn layer(coverage: f32) -> RenderDiff {
-    RenderDiff::SetClouds {
+    RenderDiff::Environment(EnvironmentOp::SetClouds {
         clouds: Some(CloudsDescriptor {
             coverage,
             drift: [0.0, 0.0],
@@ -86,12 +86,12 @@ fn layer(coverage: f32) -> RenderDiff {
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
         }),
-    }
+    })
 }
 
 /// A storm over (x, z), `radius` metres across.
 fn region(id: u32, center: [f32; 2], radius: f32) -> RenderDiff {
-    RenderDiff::SetCloudRegion {
+    RenderDiff::Environment(EnvironmentOp::SetCloudRegion {
         id,
         region: CloudRegionDescriptor {
             center,
@@ -102,7 +102,7 @@ fn region(id: u32, center: [f32; 2], radius: f32) -> RenderDiff {
             thickness: 0.0,
             kind: CloudKind::Cumulus,
         },
-    }
+    })
 }
 
 /// Up into the sky toward `yaw` degrees (0 faces -Z).
@@ -169,7 +169,9 @@ fn a_region_clouds_the_sky_where_it_stands_and_goes_when_removed() {
         "the storm clouds the sky ahead"
     );
     assert!(changed(&behind, &clear) < 0.01, "and nowhere else");
-    harness.apply(vec![RenderDiff::RemoveCloudRegion { id: 1 }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::RemoveCloudRegion { id: 1 },
+    )]);
     assert_eq!(
         look_up(&mut harness, 0.0),
         ahead,
@@ -244,18 +246,20 @@ fn a_tower_and_a_sheet_rise_from_one_base_to_their_own_heights() {
     let render = |kind: CloudKind, thickness: f32| {
         let mut harness = scene(VolumetricCloudsQuality::High);
         harness.apply(vec![layer(0.0)]);
-        harness.apply(vec![RenderDiff::SetCloudRegion {
-            id: 1,
-            region: CloudRegionDescriptor {
-                center: [0.0, -15_000.0],
-                radius: 4000.0,
-                coverage: 1.0,
-                darkness: 0.0,
-                drift: [0.0, 0.0],
-                kind,
-                thickness,
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetCloudRegion {
+                id: 1,
+                region: CloudRegionDescriptor {
+                    center: [0.0, -15_000.0],
+                    radius: 4000.0,
+                    coverage: 1.0,
+                    darkness: 0.0,
+                    drift: [0.0, 0.0],
+                    kind,
+                    thickness,
+                },
             },
-        }]);
+        )]);
         harness.renderer.set_animation_time(2.0);
         let image = harness.render(&camera([0.0, 1.0, 0.0], 0.0, 15.0)).1;
         let refused = harness
@@ -324,7 +328,7 @@ fn a_sun_below_the_horizon_lights_the_side_of_a_tower_facing_it() {
         let mut harness = scene(VolumetricCloudsQuality::High);
         let (elevation, azimuth) = ((-3.0f32).to_radians(), azimuth.to_radians());
         harness.apply(vec![
-            RenderDiff::SetClouds {
+            RenderDiff::Environment(EnvironmentOp::SetClouds {
                 clouds: Some(CloudsDescriptor {
                     twilight_degrees: twilight,
                     pixel_metres: 0.0,
@@ -332,14 +336,14 @@ fn a_sun_below_the_horizon_lights_the_side_of_a_tower_facing_it() {
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
                     ..match layer(0.0) {
-                        RenderDiff::SetClouds {
+                        EnvironmentOp::SetClouds {
                             clouds: Some(clouds),
                         } => clouds,
                         _ => unreachable!(),
                     }
                 }),
-            },
-            RenderDiff::SetCloudRegion {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetCloudRegion {
                 id: 1,
                 region: CloudRegionDescriptor {
                     center: [0.0, -15_000.0],
@@ -350,8 +354,8 @@ fn a_sun_below_the_horizon_lights_the_side_of_a_tower_facing_it() {
                     kind: CloudKind::Cumulonimbus,
                     thickness: 6000.0,
                 },
-            },
-            RenderDiff::SetAtmosphere {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
                 atmosphere: Some(AtmosphereDescriptor {
                     sky_sun_direction: [
                         azimuth.sin() * elevation.cos(),
@@ -362,7 +366,7 @@ fn a_sun_below_the_horizon_lights_the_side_of_a_tower_facing_it() {
                     sky_sun_intensity: 1.0,
                     ..Default::default()
                 }),
-            },
+            }),
         ]);
         harness.renderer.set_animation_time(2.0);
         let view = camera([0.0, 1.0, 0.0], 0.0, 15.0);
@@ -430,7 +434,7 @@ fn drifting() -> Harness {
         None,
         "the hardware adapter draws volumetric clouds"
     );
-    harness.apply(vec![RenderDiff::SetClouds {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
         clouds: Some(CloudsDescriptor {
             coverage: 0.5,
             drift: [12.0, 4.0],
@@ -445,7 +449,7 @@ fn drifting() -> Harness {
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
         }),
-    }]);
+    })]);
     harness
 }
 
@@ -463,13 +467,13 @@ fn up_at(harness: &mut Harness, yaw: f64, time: f64) -> Vec<u8> {
 #[ignore = "hardware-only cloud history sequence; run scripts/gpu-lane-temporal-tests.sh"]
 fn a_capture_leaves_the_outputs_cloud_history_alone() {
     let mut alone = drifting();
-    let temporal = RenderDiff::SetRendererSettings {
+    let temporal = RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
         settings: RendererSettingsDescriptor {
             antialiasing: Antialiasing::Temporal,
             volumetric_clouds: VolumetricCloudsQuality::Low,
             ..RendererSettingsDescriptor::DEFAULT
         },
-    };
+    });
     alone.apply(vec![temporal.clone()]);
     let moments: Vec<_> = (0..5)
         .map(|frame| {
@@ -592,7 +596,7 @@ fn drifting_volumetric_clouds_move_on_a_still_camera() {
 /// A tall broken cumulonimbus layer, 2 km thick, with this edge sharpness
 /// and detail erosion (0, 0: the defaults).
 fn towering(edge_sharpness: f32, detail_erosion: f32) -> RenderDiff {
-    RenderDiff::SetClouds {
+    RenderDiff::Environment(EnvironmentOp::SetClouds {
         clouds: Some(CloudsDescriptor {
             coverage: 0.6,
             drift: [0.0, 0.0],
@@ -607,7 +611,7 @@ fn towering(edge_sharpness: f32, detail_erosion: f32) -> RenderDiff {
             edge_sharpness,
             detail_erosion,
         }),
-    }
+    })
 }
 
 /// The mean luminance step between neighbouring pixels across `rgba`

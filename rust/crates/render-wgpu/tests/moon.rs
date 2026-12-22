@@ -44,27 +44,27 @@ fn scene(sky: [u8; 4]) -> Harness {
             .texture("texture/sky", width, height, &rgba, TextureWrap::Clamp);
     harness.apply(vec![
         RenderDiff::DefineTexture { texture },
-        RenderDiff::SetSkyBackground {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
             background: Some(SkyBackgroundDescriptor {
                 texture: "texture/sky".to_owned(),
                 blend: None,
             }),
-        },
-        RenderDiff::SetAtmosphere {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
             atmosphere: Some(AtmosphereDescriptor {
                 sky_sun_direction: [1.0, -0.2, 0.0],
                 sky_sun_color: [1.0, 0.8, 0.6],
                 sky_sun_intensity: 1.0,
                 ..Default::default()
             }),
-        },
+        }),
     ]);
     harness
 }
 
 fn moon(phase: f32, radiance: f32, earthshine: f32) -> RenderDiff {
     let up = MOON_UP.to_radians();
-    RenderDiff::SetMoon {
+    RenderDiff::Environment(EnvironmentOp::SetMoon {
         slot: 0,
         moon: Some(MoonDescriptor {
             direction: [0.0, up.sin(), -up.cos()],
@@ -77,7 +77,7 @@ fn moon(phase: f32, radiance: f32, earthshine: f32) -> RenderDiff {
             light_intensity: 0.0,
             ..Default::default()
         }),
-    }
+    })
 }
 
 fn look(harness: &mut Harness) -> Vec<u8> {
@@ -165,10 +165,10 @@ fn its_phase_lights_the_limb_toward_the_sun_and_earthshine_the_rest() {
     let mut harness = scene(NIGHT);
     harness.apply(vec![moon(1.0, 1.0, 0.0)]);
     look(&mut harness);
-    harness.apply(vec![RenderDiff::SetMoon {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetMoon {
         slot: 0,
         moon: None,
-    }]);
+    })]);
     assert_eq!(look(&mut harness), sky);
 }
 
@@ -200,15 +200,15 @@ fn clouds_and_the_world_cover_it_and_its_bloom() {
             harness.apply(vec![moon(1.0, 40.0, 0.0)]);
         }
         if bloom {
-            harness.apply(vec![RenderDiff::SetBloom {
+            harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBloom {
                 bloom: Some(BloomDescriptor {
                     threshold: 1.0,
                     intensity: 1.0,
                 }),
-            }]);
+            })]);
         }
         if overcast {
-            harness.apply(vec![RenderDiff::SetClouds {
+            harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
                 clouds: Some(CloudsDescriptor {
                     coverage: 1.0,
                     drift: [0.0, 0.0],
@@ -223,7 +223,7 @@ fn clouds_and_the_world_cover_it_and_its_bloom() {
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
                 }),
-            }]);
+            })]);
         }
         if cover {
             // A ridge 30 m ahead, rising well past the moon.
@@ -268,7 +268,7 @@ fn an_overcast_covers_it_as_much_as_it_covers_the_sky() {
         let mut harness = scene(NIGHT);
         let up = 40.0f32.to_radians();
         if moon_on {
-            harness.apply(vec![RenderDiff::SetMoon {
+            harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetMoon {
                 slot: 0,
                 moon: Some(MoonDescriptor {
                     direction: [0.0, up.sin(), -up.cos()],
@@ -281,10 +281,10 @@ fn an_overcast_covers_it_as_much_as_it_covers_the_sky() {
                     light_intensity: 0.0,
                     ..Default::default()
                 }),
-            }]);
+            })]);
         }
         if overcast {
-            harness.apply(vec![RenderDiff::SetClouds {
+            harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
                 clouds: Some(CloudsDescriptor {
                     coverage: 1.0,
                     drift: [0.0, 0.0],
@@ -299,7 +299,7 @@ fn an_overcast_covers_it_as_much_as_it_covers_the_sky() {
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
                 }),
-            }]);
+            })]);
         }
         harness.render(&camera([0.0, 1.0, 0.0], 0.0, 40.0)).1
     };
@@ -321,7 +321,7 @@ fn it_changes_nothing_else() {
     let render = |moon_on: bool| {
         let mut harness = scene(DAY);
         harness.apply(vec![
-            RenderDiff::SetAtmosphere {
+            RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
                 atmosphere: Some(AtmosphereDescriptor {
                     haze_color: [1.0, 0.5, 0.2],
                     haze_exponent: 4.0,
@@ -331,14 +331,14 @@ fn it_changes_nothing_else() {
                     sky_sun_intensity: 1.0,
                     ..Default::default()
                 }),
-            },
-            RenderDiff::SetFog {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetFog {
                 fog: Some(FogDescriptor::Exponential {
                     color: [0.5, 0.6, 0.7],
                     density: 0.02,
                 }),
-            },
-            RenderDiff::SetClouds {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetClouds {
                 clouds: Some(CloudsDescriptor {
                     coverage: 0.5,
                     drift: [0.0, 0.0],
@@ -353,10 +353,10 @@ fn it_changes_nothing_else() {
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
                 }),
-            },
+            }),
         ]);
         if moon_on {
-            harness.apply(vec![RenderDiff::SetMoon {
+            harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetMoon {
                 slot: 0,
                 moon: Some(MoonDescriptor {
                     direction: [0.0, 0.3, 1.0],
@@ -369,7 +369,7 @@ fn it_changes_nothing_else() {
                     light_intensity: 0.0,
                     ..Default::default()
                 }),
-            }]);
+            })]);
         }
         harness.renderer.set_animation_time(2.0);
         harness.render(&camera([0.0, 1.0, 0.0], 0.0, 10.0)).1
@@ -406,21 +406,21 @@ fn its_light_lights_the_clouds_at_night_toward_it_and_none_leaves_them_as_they_w
         let up = 60.0f32.to_radians();
         harness.apply(vec![
             RenderDiff::DefineTexture { texture },
-            RenderDiff::SetSkyBackground {
+            RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
                 background: Some(SkyBackgroundDescriptor {
                     texture: "texture/sky".to_owned(),
                     blend: None,
                 }),
-            },
-            RenderDiff::SetAtmosphere {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
                 atmosphere: Some(AtmosphereDescriptor {
                     sky_sun_direction: [0.0, -0.7, 0.7],
                     sky_sun_color: [1.0; 3],
                     sky_sun_intensity: 1.0,
                     ..Default::default()
                 }),
-            },
-            RenderDiff::SetClouds {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetClouds {
                 clouds: Some(CloudsDescriptor {
                     coverage: 0.55,
                     drift: [0.0, 0.0],
@@ -435,8 +435,8 @@ fn its_light_lights_the_clouds_at_night_toward_it_and_none_leaves_them_as_they_w
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
                 }),
-            },
-            RenderDiff::SetMoon {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetMoon {
                 slot: 0,
                 moon: Some(MoonDescriptor {
                     direction: [side * up.cos() * 0.7, up.sin(), -up.cos() * 0.7],
@@ -449,7 +449,7 @@ fn its_light_lights_the_clouds_at_night_toward_it_and_none_leaves_them_as_they_w
                     light_intensity: light,
                     ..Default::default()
                 }),
-            },
+            }),
         ]);
         harness.renderer.set_animation_time(2.0);
         let view = camera([0.0, 1.0, 0.0], 0.0, 30.0);
@@ -516,7 +516,7 @@ fn its_light_lights_the_clouds_at_night_toward_it_and_none_leaves_them_as_they_w
 /// this radius and colour, full and bright.
 fn moon_at(slot: u32, offset: f32, radius_degrees: f32, color: [f32; 3]) -> RenderDiff {
     let (up, right) = (MOON_UP.to_radians(), offset.to_radians());
-    RenderDiff::SetMoon {
+    RenderDiff::Environment(EnvironmentOp::SetMoon {
         slot,
         moon: Some(MoonDescriptor {
             direction: [right.sin() * up.cos(), up.sin(), -right.cos() * up.cos()],
@@ -526,7 +526,7 @@ fn moon_at(slot: u32, offset: f32, radius_degrees: f32, color: [f32; 3]) -> Rend
             phase: 1.0,
             ..Default::default()
         }),
-    }
+    })
 }
 
 const RED: [f32; 3] = [1.0, 0.1, 0.1];
@@ -554,10 +554,10 @@ fn moons_in_their_slots_stand_apart_and_move_on_their_own() {
     assert!(above(pixel(&moved, CENTRE), sky, 40), "and stands ahead");
     assert_eq!(pixel(&moved, left), pixel(&both, left), "the red one stays");
 
-    harness.apply(vec![RenderDiff::SetMoon {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetMoon {
         slot: 0,
         moon: None,
-    }]);
+    })]);
     let cleared = look(&mut harness);
     assert!(same(pixel(&cleared, left), sky), "slot 0 is gone");
     assert_eq!(
@@ -596,18 +596,18 @@ fn a_higher_slot_passes_in_front_of_a_lower_one() {
 
     let mut harness = scene(NIGHT);
     let sky = pixel(&look(&mut harness), CENTRE);
-    let RenderDiff::SetMoon {
+    let RenderDiff::Environment(EnvironmentOp::SetMoon {
         moon: Some(new), ..
-    } = moon_at(1, 0.0, 2.0, BLUE)
+    }) = moon_at(1, 0.0, 2.0, BLUE)
     else {
         unreachable!("a set moon");
     };
     harness.apply(vec![
         moon_at(0, 0.0, 4.0, RED),
-        RenderDiff::SetMoon {
+        RenderDiff::Environment(EnvironmentOp::SetMoon {
             slot: 1,
             moon: Some(MoonDescriptor { phase: 0.0, ..new }),
-        },
+        }),
     ]);
     assert!(
         same(pixel(&look(&mut harness), CENTRE), sky),
@@ -632,13 +632,13 @@ fn quadrants(harness: &mut Harness, filter: TextureFilter) -> RenderDiff {
 }
 
 fn textured(uv_min: [f32; 2], uv_max: [f32; 2], phase: f32) -> RenderDiff {
-    let RenderDiff::SetMoon {
+    let RenderDiff::Environment(EnvironmentOp::SetMoon {
         moon: Some(moon), ..
-    } = moon_at(0, 0.0, 4.0, [1.0; 3])
+    }) = moon_at(0, 0.0, 4.0, [1.0; 3])
     else {
         unreachable!("a set moon");
     };
-    RenderDiff::SetMoon {
+    RenderDiff::Environment(EnvironmentOp::SetMoon {
         slot: 0,
         moon: Some(MoonDescriptor {
             phase,
@@ -647,7 +647,7 @@ fn textured(uv_min: [f32; 2], uv_max: [f32; 2], phase: f32) -> RenderDiff {
             uv_max,
             ..moon
         }),
-    }
+    })
 }
 
 /// A texture stands upright on the disc, sampled with its own filter so
@@ -701,7 +701,7 @@ fn a_moons_texture_draws_upright_with_its_filter_and_a_chosen_frame() {
 fn two_moons_light_the_clouds_as_their_sum() {
     let lit = |moons: Vec<RenderDiff>| {
         let mut harness = scene(NIGHT);
-        harness.apply(vec![RenderDiff::SetClouds {
+        harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
             clouds: Some(CloudsDescriptor {
                 coverage: 0.7,
                 drift: [0.0, 0.0],
@@ -716,23 +716,25 @@ fn two_moons_light_the_clouds_as_their_sum() {
                 edge_sharpness: 0.0,
                 detail_erosion: 0.0,
             }),
-        }]);
+        })]);
         harness.apply(moons);
         look(&mut harness)
     };
     // No disc: only their light reaches the frame.
-    let RenderDiff::SetMoon {
+    let RenderDiff::Environment(EnvironmentOp::SetMoon {
         moon: Some(moon), ..
-    } = moon_at(0, 0.0, 0.0, [1.0; 3])
+    }) = moon_at(0, 0.0, 0.0, [1.0; 3])
     else {
         unreachable!("a set moon");
     };
-    let shining = |slot, light_intensity| RenderDiff::SetMoon {
-        slot,
-        moon: Some(MoonDescriptor {
-            light_intensity,
-            ..moon.clone()
-        }),
+    let shining = |slot, light_intensity| {
+        RenderDiff::Environment(EnvironmentOp::SetMoon {
+            slot,
+            moon: Some(MoonDescriptor {
+                light_intensity,
+                ..moon.clone()
+            }),
+        })
     };
     let one = lit(vec![shining(0, 0.6)]);
     let two = lit(vec![shining(0, 0.25), shining(1, 0.35)]);

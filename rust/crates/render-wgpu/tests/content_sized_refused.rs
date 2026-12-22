@@ -126,7 +126,7 @@ fn catalogue(count: usize) -> Vec<u8> {
 }
 
 fn stars(catalogue: &str) -> RenderDiff {
-    RenderDiff::SetStars {
+    RenderDiff::Environment(EnvironmentOp::SetStars {
         stars: Some(StarsDescriptor {
             catalogue: catalogue.to_owned(),
             band: None,
@@ -136,7 +136,7 @@ fn stars(catalogue: &str) -> RenderDiff {
             band_strength: 0.0,
             twinkle: 0.0,
         }),
-    }
+    })
 }
 
 #[test]

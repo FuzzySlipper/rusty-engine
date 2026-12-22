@@ -87,9 +87,11 @@ fn composed_views_split_the_primary_and_present_an_offscreen_target() {
     assert_eq!(again, pixels);
 
     // A delta makes it stale, and the next frame redraws it.
-    harness.apply(vec![RenderDiff::SetBackgroundColor {
-        color: [0.3, 0.05, 0.05, 1.0],
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetBackgroundColor {
+            color: [0.3, 0.05, 0.05, 1.0],
+        },
+    )]);
     let readout = harness.renderer.view_composition_readout();
     assert_eq!(readout.targets[0].status, TargetStatus::Stale);
     let (stats, _) = harness.composition(2.0);
@@ -558,28 +560,30 @@ fn a_capture_keeps_the_scene_bloom_and_sky_light_but_its_own_exposure() {
     };
     let plain = capture(&harness);
     // Auto exposure would scale the capture's exposure: it is left out.
-    harness.apply(vec![RenderDiff::SetAutoExposure {
-        auto_exposure: Some(AutoExposureDescriptor {
-            speed: 1.0,
-            min_exposure: 4.0,
-            max_exposure: 8.0,
-            target_luminance: AutoExposureDescriptor::MIDDLE_GREY,
-        }),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetAutoExposure {
+            auto_exposure: Some(AutoExposureDescriptor {
+                speed: 1.0,
+                min_exposure: 4.0,
+                max_exposure: 8.0,
+                target_luminance: AutoExposureDescriptor::MIDDLE_GREY,
+            }),
+        },
+    )]);
     assert_eq!(capture(&harness), plain);
     // Bloom is the scene's light, kept as its fog is.
-    harness.apply(vec![RenderDiff::SetBloom {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBloom {
         bloom: Some(BloomDescriptor {
             threshold: 0.0,
             intensity: 4.0,
         }),
-    }]);
+    })]);
     let bloomed = capture(&harness);
     assert_ne!(bloomed, plain);
     // So is the sky's light.
-    harness.apply(vec![RenderDiff::SetSkyLight {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetSkyLight {
         sky_light: Some(SkyLightDescriptor { intensity: 2.0 }),
-    }]);
+    })]);
     assert_ne!(capture(&harness), bloomed);
 }
 
@@ -633,20 +637,22 @@ fn largest_difference(a: &[[u8; 4]], b: &[[u8; 4]]) -> u8 {
 #[test]
 fn a_view_blooms_only_its_own_viewport() {
     let mut harness = Harness::new(RendererOptions::default());
-    harness.apply(vec![RenderDiff::SetBackgroundColor {
-        color: [0.02, 0.03, 0.06, 1.0],
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetBackgroundColor {
+            color: [0.02, 0.03, 0.06, 1.0],
+        },
+    )]);
     // Near the left view's right edge, so its glow would cross into the
     // right view.
     harness.apply(lone_box("glow", 1, [0.6, 0.0, -3.0], 8.0));
     harness.renderer.set_view_composition(&back_to_back(), 0.0);
     let (_, plain) = harness.composition(0.0);
-    harness.apply(vec![RenderDiff::SetBloom {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBloom {
         bloom: Some(BloomDescriptor {
             threshold: 1.0,
             intensity: 4.0,
         }),
-    }]);
+    })]);
     let (_, bloomed) = harness.composition(0.0);
     assert!(
         largest_difference(&half(&plain, false), &half(&bloomed, false)) > 20,
@@ -663,17 +669,17 @@ fn auto_exposure_measures_only_the_view_it_adapts_at() {
     let left = |bright_behind: bool| {
         let mut harness = Harness::new(RendererOptions::default());
         harness.apply(vec![
-            RenderDiff::SetBackgroundColor {
+            RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
                 color: [0.02, 0.03, 0.06, 1.0],
-            },
-            RenderDiff::SetAutoExposure {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetAutoExposure {
                 auto_exposure: Some(AutoExposureDescriptor {
                     speed: 1.0,
                     min_exposure: 0.01,
                     max_exposure: 100.0,
                     target_luminance: AutoExposureDescriptor::MIDDLE_GREY,
                 }),
-            },
+            }),
         ]);
         harness.apply(lone_box("ahead", 1, [0.0, 0.0, -3.0], 0.0));
         if bright_behind {
@@ -702,15 +708,15 @@ fn auto_exposure_measures_only_the_view_it_adapts_at() {
 fn every_view_of_a_crowded_frame_blooms() {
     let mut harness = Harness::new(RendererOptions::default());
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.02, 0.03, 0.06, 1.0],
-        },
-        RenderDiff::SetBloom {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetBloom {
             bloom: Some(BloomDescriptor {
                 threshold: 1.0,
                 intensity: 4.0,
             }),
-        },
+        }),
     ]);
     harness.apply(lone_box("glow", 1, [0.0, 0.0, -3.0], 8.0));
     // Sixteen views of one camera, more post passes than a frame starts

@@ -95,9 +95,9 @@ fn scene() -> Harness {
         refraction: 0.0,
     });
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.55, 0.68, 0.85, 1.0],
-        },
+        }),
         RenderDiff::DefineMaterial {
             material: material("material/ground", [0.45, 0.5, 0.3, 1.0], None),
         },

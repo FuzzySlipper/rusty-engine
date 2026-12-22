@@ -194,12 +194,12 @@ fn every_retained_operation_frame() -> RenderFrameDiff {
         RenderDiff::DefineTexture {
             texture: texture.clone(),
         },
-        RenderDiff::SetSkyBackground {
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
             background: Some(SkyBackgroundDescriptor {
                 blend: None,
                 texture: texture.id.clone(),
             }),
-        },
+        }),
         RenderDiff::DefineMaterial {
             material: material(),
         },

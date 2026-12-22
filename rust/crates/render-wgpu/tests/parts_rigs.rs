@@ -210,9 +210,9 @@ fn drawn(rgba: &[u8]) -> usize {
 /// authored (turned 40°), spherical, cylindrical toward the eye, and
 /// cylindrical against the view's heading keeping half its own facing.
 fn standing_squashes(harness: &mut Harness) -> Vec<RenderDiff> {
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.03, 0.04, 0.08, 1.0],
-    }];
+    })];
     ops.extend(coloured_mesh("floor", floor(12.0), [0.45, 0.45, 0.5, 1.0]));
     ops.push(instance(
         1,
@@ -328,9 +328,9 @@ fn compare_with_rigc(
     let mut harness = Harness::new(RendererOptions::default());
     harness.target = OffscreenTarget::new(&harness.gpu, width, height, 1);
     let background = ((232.0f32 / 255.0 + 0.055) / 1.055).powf(2.4);
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [background, background, background, 1.0],
-    }];
+    })];
     let (rig, defined) = rig_ops(&mut harness.resources);
     ops.extend(defined);
     let mut rig_figure = figure(BillboardMode::None, [0.0; 3], 0.0);
@@ -564,9 +564,9 @@ fn assert_near(actual: [u8; 4], expected: [f32; 3], what: &str) {
 #[test]
 fn slot_blend_modes_dark_tint_premultiplied_pages_and_draw_order_follow_their_arithmetic() {
     let mut harness = Harness::new(RendererOptions::default());
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     let (straight, _) = harness.resources.texture(
         "texture/straight",
         8,
@@ -723,9 +723,9 @@ fn checker_page() -> Vec<u8> {
 #[test]
 fn texel_snapped_rigs_draw_whole_cells_of_their_grid() {
     let mut harness = Harness::new(RendererOptions::default());
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     let (page, _) = harness.resources.texture(
         "texture/checker",
         12,
@@ -858,9 +858,9 @@ fn checker_pose(x: f32, y: f32) -> PartsRigPose {
 #[test]
 fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_the_scene() {
     let mut harness = Harness::new(RendererOptions::default());
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(checker_ops(&mut harness));
     // A 37-pixel square of the 320 × 180 view at (100, 50) from its lower
     // left, over a 12-unit frame snapped at a texel a unit: 3 whole pixels
@@ -967,12 +967,12 @@ fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_
         "floor",
         transform([0.0, 0.0, -10.0], 0.0, 1.0),
     ));
-    ops.push(RenderDiff::SetFog {
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetFog {
         fog: Some(FogDescriptor::Exponential {
             color: [0.6, 0.7, 0.85],
             density: 0.5,
         }),
-    });
+    }));
     ops.push(RenderDiff::SetPartsRigPose {
         handle: RenderHandle::new(10),
         view: 0,
@@ -999,26 +999,26 @@ fn a_rig_placed_in_the_viewport_draws_whole_pixel_texels_in_a_steady_frame_over_
     // scene changes and every texel is still its page's colour: the rig
     // draws after the finish.
     harness.apply(vec![
-        RenderDiff::SetToneMapping {
+        RenderDiff::Environment(EnvironmentOp::SetToneMapping {
             tone_mapping: ToneMappingDescriptor {
                 operator: ToneMappingOperator::AcesFilmic,
                 exposure: 4.0,
             },
-        },
-        RenderDiff::SetColorGrading {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetColorGrading {
             color_grading: Some(ColorGradingDescriptor {
                 temperature: 0.4,
                 tint: -0.2,
                 contrast: 1.3,
                 saturation: 0.6,
             }),
-        },
-        RenderDiff::SetBloom {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetBloom {
             bloom: Some(BloomDescriptor {
                 threshold: 0.5,
                 intensity: 1.0,
             }),
-        },
+        }),
     ]);
     let finished = harness.single(&eye);
     assert!(
@@ -1055,9 +1055,9 @@ fn checker_corner(frame: &[u8]) -> Option<(u32, u32)> {
 fn a_placed_rig_follows_its_ui_anchor_while_the_page_reports_it() {
     use render_host_contracts::{RendererViewport, RendererViewportAnchors};
     let mut harness = Harness::new(RendererOptions::default());
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(checker_ops(&mut harness));
     let mut rig = figure(BillboardMode::None, [0.0; 3], 0.0);
     rig.views[0].asset = "parts-rig/checker".to_owned();
@@ -1187,9 +1187,9 @@ fn a_sparse_regions_quad_draws_only_its_own_texels_under_texel_snap() {
     let (u0, v0) = (rx / width as f32, ry / height as f32);
     let (u1, v1) = ((rx + rw) / width as f32, (ry + rh) / height as f32);
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         texture,
         RenderDiff::DefinePartsRig {
             asset: PartsRigAsset {
@@ -1308,9 +1308,9 @@ fn a_rig_without_a_pose_or_drawing_draws_nothing() {
     let mut harness = Harness::new(RendererOptions::default());
     let (rig, squash) = squash_ops(&mut harness.resources);
     let pose = squash_pose(&rig, 0);
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.1, 0.1, 0.1, 1.0],
-    }];
+    })];
     ops.push(RenderDiff::CreatePartsRig {
         handle: RenderHandle::new(10),
         parent: None,
@@ -1365,9 +1365,9 @@ fn flat_rig(id: &str, z: f32, material: SpriteMaterialDescriptor) -> PartsRigIns
 #[test]
 fn a_solid_rigs_additive_multiply_and_screen_pieces_blend_over_the_solids_behind_it() {
     let mut harness = Harness::new(RendererOptions::default());
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.push(blends_rig(&mut harness, "parts-rig/blends"));
     let mask = SpriteMaterialDescriptor {
         alpha: SpriteAlphaMode::Mask { cutoff: 0.5 },
@@ -1504,9 +1504,9 @@ fn authored_normal_and_depth_lighting_read_the_pages_detail_maps() {
         default_world_lights: false,
         ..RendererOptions::default()
     });
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.push(blends_rig(&mut harness, "parts-rig/flat"));
     for (id, tilt, heights) in [
         ("texture/left", -90, false),
@@ -1595,9 +1595,9 @@ fn pages_sharing_a_colour_texture_light_by_their_own_detail_maps() {
         default_world_lights: false,
         ..RendererOptions::default()
     });
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.push(blends_rig(&mut harness, "parts-rig/flat"));
     ops.push(detail_texture(&mut harness, "texture/left", -90, false));
     ops.push(detail_texture(&mut harness, "texture/right", 90, false));
@@ -1665,9 +1665,9 @@ fn a_figure_dome_shades_abutting_pieces_as_one_surface() {
         default_world_lights: false,
         ..RendererOptions::default()
     });
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.push(blends_rig(&mut harness, "parts-rig/one"));
     // A figure 4.5 wide from x = 5.75 and 2.5 tall from y = 3.
     let (width, height, bottom) = (4.5, 2.5, 3.0);
@@ -1814,9 +1814,9 @@ fn a_figure_dome_leaves_authored_normal_lighting_as_it_is() {
         default_world_lights: false,
         ..RendererOptions::default()
     });
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.push(blends_rig(&mut harness, "parts-rig/flat"));
     ops.push(detail_texture(&mut harness, "texture/right", 90, false));
     // The grey quadrant with its page turned a quarter turn: the page's u

@@ -33,9 +33,9 @@ fn scene() -> Harness {
             MATERIAL,
         ),
         instance(10, None, FLOOR, transform([0.0; 3], 0.0, [1.0; 3])),
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.2, 0.3, 0.5, 1.0],
-        },
+        }),
     ];
     for index in 0..6_u64 {
         ops.push(instance(
@@ -69,9 +69,11 @@ fn settings(render_scale: f32) -> RendererSettingsDescriptor {
 }
 
 fn render_at(harness: &mut Harness, render_scale: f32) -> (FrameStats, Vec<u8>) {
-    harness.apply(vec![RenderDiff::SetRendererSettings {
-        settings: settings(render_scale),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: settings(render_scale),
+        },
+    )]);
     harness.render(&view())
 }
 

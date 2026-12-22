@@ -1,4 +1,4 @@
-//! Precipitation around the camera (`RenderDiff::SetPrecipitation`,
+//! Precipitation around the camera (`EnvironmentOp::SetPrecipitation`,
 //! `precipitation.wgsl`): one instanced quad per drop, placed by its index
 //! in a box around the camera that wraps as the camera moves, drawn after
 //! the world over its HDR target with the world's depth bound for hiding

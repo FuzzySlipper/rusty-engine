@@ -148,9 +148,9 @@ fn overlook(harness: &mut Harness, x: f64) -> Vec<u8> {
 fn the_backdrop_shadows_with_the_frames_choice_when_the_pages_change_it() {
     let mut harness = Harness::on(limited(), shadowed());
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.45, 0.6, 0.85, 1.0],
-        },
+        }),
         RenderDiff::CreateLight {
             handle: RenderHandle::new(SUN),
             parent: None,
@@ -184,14 +184,14 @@ fn the_backdrop_shadows_with_the_frames_choice_when_the_pages_change_it() {
         RenderDiff::DefineMaterial {
             material: material("material/rock", [0.55, 0.45, 0.35, 1.0], None),
         },
-        RenderDiff::SetBackdrop {
+        RenderDiff::Environment(EnvironmentOp::SetBackdrop {
             camera: None,
             backdrop: Some(BackdropDescriptor {
                 anchor: [0.0; 3],
                 origin: [0.0; 3],
                 scale: 1000.0,
             }),
-        },
+        }),
     ];
     for (index, (min, max)) in [
         ([-2.0, -0.01, -6.0], [2.0, 0.0, -2.5]),

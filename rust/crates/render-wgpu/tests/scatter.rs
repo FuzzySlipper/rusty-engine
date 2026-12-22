@@ -103,9 +103,9 @@ fn ground_node(handle: u64) -> RenderDiff {
 
 /// The floor and the post mesh; the light casts when `shadow`.
 fn stage(shadow: bool) -> Vec<RenderDiff> {
-    let mut ops = vec![RenderDiff::SetBackgroundColor {
+    let mut ops = vec![RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
         color: [0.0, 0.0, 0.0, 1.0],
-    }];
+    })];
     ops.extend(coloured_mesh(POST, post(), [0.9, 0.9, 0.9, 1.0]));
     ops.extend(coloured_mesh("ground", floor(12.0), [0.3, 0.3, 0.3, 1.0]));
     ops.push(instance(2, None, "ground", transform(GROUND_AT, 0.0, 1.0)));
@@ -1265,13 +1265,13 @@ fn copies_shadows_move_with_the_wind_as_an_instances_do() {
             });
         }
         ops.extend(tree_ops);
-        ops.push(RenderDiff::SetWind {
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
             wind: Some(WindDescriptor {
                 direction: [1.0, 0.0],
                 strength: 3.0,
                 gust: 1.0,
             }),
-        });
+        }));
         let at = [0.0, 0.0, 0.0];
         if scattered {
             let mut created = patch(
@@ -1821,9 +1821,9 @@ fn facing_patch(handle: u64, copies: Vec<ScatterInstance>, fade: ScatterFade) ->
 /// A quad of `color` on black, in a world of ambient π.
 fn facing_stage(billboard: bool, color: [f32; 4]) -> Vec<RenderDiff> {
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         ground_node(5),
     ];
     ops.extend(coloured_mesh(FACING, quad(billboard), color));
@@ -1929,13 +1929,13 @@ fn a_billboard_copy_writes_depth_and_fog_reaches_it() {
     let centre = pixel(&frame, WIDTH, WIDTH / 2, HEIGHT / 2);
     assert!(centre[1] > 150, "the nearer copy hides it: {centre:?}");
 
-    harness.apply(vec![RenderDiff::SetFog {
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetFog {
         fog: Some(FogDescriptor::Linear {
             color: [0.0, 0.0, 1.0],
             start: 0.0,
             end: 8.0,
         }),
-    }]);
+    })]);
     let (_, fogged) = render(&mut harness);
     let centre = pixel(&fogged, WIDTH, WIDTH / 2, HEIGHT / 2);
     assert!(
@@ -2067,13 +2067,13 @@ fn the_wind_leans_a_billboard_copy() {
                 });
             }
         }
-        ops.push(RenderDiff::SetWind {
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
             wind: Some(WindDescriptor {
                 direction: [1.0, 0.0],
                 strength: wind,
                 gust: 0.0,
             }),
-        });
+        }));
         ops.push(facing_patch(
             20,
             vec![copy([0.0; 3], [1.0; 3])],

@@ -1,4 +1,4 @@
-//! Projected decals (`RenderDiff::SetDecal`, `CameraView.SetDecal`): marks
+//! Projected decals (`EnvironmentOp::SetDecal`, `CameraView.SetDecal`): marks
 //! the world pass lays over the opaque surfaces inside a box each
 //! (`rusty::decals::decaled`), lit with them, and the light they emit
 //! added after. A world-space grid of

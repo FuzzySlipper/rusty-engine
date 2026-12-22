@@ -34,9 +34,9 @@ fn options() -> RendererOptions {
 fn scene() -> Harness {
     let mut harness = Harness::new(options());
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor {
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.0, 0.0, 0.0, 1.0],
-        },
+        }),
         RenderDiff::DefineMaterial {
             material: material("material/rock", [0.05, 0.05, 0.05, 1.0], None),
         },
@@ -68,7 +68,7 @@ fn scene() -> Harness {
 /// camera (about 80% opaque through), drifting slowly to +x, without noise
 /// so a hole is all that changes it.
 fn region() -> RenderDiff {
-    RenderDiff::SetFogRegion {
+    RenderDiff::Environment(EnvironmentOp::SetFogRegion {
         id: 1,
         region: FogRegionDescriptor {
             center: [0.0, 1.5, -10.0],
@@ -84,12 +84,12 @@ fn region() -> RenderDiff {
             current: [0.2, 0.0, 0.0],
             settle_seconds: SETTLE_SECONDS,
         },
-    }
+    })
 }
 
 /// A body crossing the sump along +x through its middle at 4 m/s, at `x`.
 fn stirrer(x: f32) -> RenderDiff {
-    RenderDiff::SetFogStirrer {
+    RenderDiff::Environment(EnvironmentOp::SetFogStirrer {
         id: 3,
         stirrer: FogStirrerDescriptor {
             position: [x, 1.5, -10.0],
@@ -98,7 +98,7 @@ fn stirrer(x: f32) -> RenderDiff {
             push: 0.8,
             clear: 1.0,
         },
-    }
+    })
 }
 
 /// From head height looking straight at the sump's middle.
@@ -202,7 +202,9 @@ fn a_crossing_body_clears_a_wake_that_fills_back_in() {
         at(&rest, 4.0)
     );
 
-    harness.apply(vec![RenderDiff::RemoveFogStirrer { id: 3 }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::RemoveFogStirrer { id: 3 },
+    )]);
     let (soon, time) = run(&mut harness, time, 1, None);
     // About six settle times.
     let (settled, time) = run(&mut harness, time, 24, None);
@@ -215,7 +217,9 @@ fn a_crossing_body_clears_a_wake_that_fills_back_in() {
         gap(&settled)
     );
 
-    harness.apply(vec![RenderDiff::RemoveFogRegion { id: 1 }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::RemoveFogRegion { id: 1 },
+    )]);
     look(&mut harness, time);
     assert_eq!(harness.renderer.gpu_readout().volumetric_fog.regions, 0);
 }

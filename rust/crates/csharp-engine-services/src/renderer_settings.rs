@@ -1,6 +1,6 @@
 //! The `RendererSettings` service: a product reads the renderer's settings
 //! in effect and selects new ones. The selection is retained by the
-//! presentation world (`RenderDiff::SetRendererSettings`), so a rebaseline
+//! presentation world (`EnvironmentOp::SetRendererSettings`), so a rebaseline
 //! keeps it; the runtime reports what the renderer draws with between calls.
 
 use std::ffi::c_void;

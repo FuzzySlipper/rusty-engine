@@ -399,12 +399,12 @@ fn main() {
             .and_then(|rig| rig.joints.iter().position(|joint| joint.id == name))
     };
     harness.apply(vec![
-        RenderDiff::SetRendererSettings {
+        RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
             settings: RendererSettingsDescriptor {
                 shadows: true,
                 ..RendererSettingsDescriptor::DEFAULT
             },
-        },
+        }),
         RenderDiff::DefineAnimatedMesh {
             asset: asset.clone(),
         },

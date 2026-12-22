@@ -28,7 +28,7 @@ fn distance(a: [i32; 3], b: [i32; 3]) -> i32 {
 /// a plain background.
 fn box_ahead(harness: &mut Harness, color: [f32; 4]) {
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor { color: BACKGROUND },
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor { color: BACKGROUND }),
         RenderDiff::DefineMaterial {
             material: material("material/box", color, None),
         },
@@ -57,7 +57,7 @@ fn move_box(harness: &mut Harness, z: f32) {
 }
 
 fn fog(harness: &mut Harness, fog: Option<FogDescriptor>) {
-    harness.apply(vec![RenderDiff::SetFog { fog }]);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetFog { fog })]);
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn bright_boxes(harness: &mut Harness) {
         [0.15, 0.35, 1.0, 1.0],
     ];
     let mut ops = vec![
-        RenderDiff::SetBackgroundColor { color: BACKGROUND },
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor { color: BACKGROUND }),
         RenderDiff::CreateLight {
             handle: RenderHandle::new(90),
             parent: None,
@@ -251,9 +251,11 @@ fn bright_boxes(harness: &mut Harness) {
 }
 
 fn tone(harness: &mut Harness, operator: ToneMappingOperator, exposure: f32) -> Vec<u8> {
-    harness.apply(vec![RenderDiff::SetToneMapping {
-        tone_mapping: ToneMappingDescriptor { operator, exposure },
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetToneMapping {
+            tone_mapping: ToneMappingDescriptor { operator, exposure },
+        },
+    )]);
     harness.render(&camera([0.0, 0.0, 0.0], 0.0, 0.0)).1
 }
 
@@ -311,7 +313,7 @@ fn emitted(operator: ToneMappingOperator, emission: [f32; 3]) -> [i32; 3] {
     glow.emission_color = emission;
     glow.emission_intensity = 1.0;
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor { color: BACKGROUND },
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor { color: BACKGROUND }),
         RenderDiff::DefineMaterial { material: glow },
         static_mesh(
             "mesh/glow",
@@ -377,7 +379,7 @@ fn glowing_box(harness: &mut Harness) {
     glow.emission_color = [1.0, 0.8, 0.5];
     glow.emission_intensity = 6.0;
     harness.apply(vec![
-        RenderDiff::SetBackgroundColor { color: BACKGROUND },
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor { color: BACKGROUND }),
         RenderDiff::DefineMaterial { material: glow },
         static_mesh(
             "mesh/glow",
@@ -399,7 +401,9 @@ fn bloom_spreads_bright_light_past_its_surface_and_off_changes_nothing() {
     let render = |bloom: Option<BloomDescriptor>| {
         let mut harness = Harness::new(RendererOptions::default());
         glowing_box(&mut harness);
-        harness.apply(vec![RenderDiff::SetBloom { bloom }]);
+        harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBloom {
+            bloom,
+        })]);
         harness.render(&view).1
     };
     let plain = render(None);
@@ -437,14 +441,16 @@ fn auto_exposure_brings_the_world_to_its_target_luminance() {
         let mut harness = Harness::new(RendererOptions::default());
         box_ahead(&mut harness, [0.2, 0.2, 0.2, 1.0]);
         move_box(&mut harness, -0.7);
-        harness.apply(vec![RenderDiff::SetAutoExposure {
-            auto_exposure: Some(AutoExposureDescriptor {
-                speed: 2.0,
-                min_exposure: 0.01,
-                max_exposure: 100.0,
-                target_luminance,
-            }),
-        }]);
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetAutoExposure {
+                auto_exposure: Some(AutoExposureDescriptor {
+                    speed: 2.0,
+                    min_exposure: 0.01,
+                    max_exposure: 100.0,
+                    target_luminance,
+                }),
+            },
+        )]);
         pixel(&harness.render(&view).1, CENTER)[0]
     };
     let (dim, grey, bright) = (exposed(0.045), exposed(0.18), exposed(0.72));
@@ -479,9 +485,11 @@ fn auto_exposure_brings_bright_and_dim_worlds_toward_middle_grey_over_presentati
     let mut fixed = Harness::new(RendererOptions::default());
     box_ahead(&mut fixed, [1.0; 4]);
     move_box(&mut fixed, -0.7);
-    harness.apply(vec![RenderDiff::SetAutoExposure {
-        auto_exposure: Some(auto),
-    }]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetAutoExposure {
+            auto_exposure: Some(auto),
+        },
+    )]);
     // Bright and dim worlds differ by 20× without it.
     lit(&mut fixed, 1.0);
     let fixed_bright = centre(&mut fixed, 0.0);
@@ -512,20 +520,20 @@ fn the_world_its_bloom_and_exposure_and_its_finish_are_timed() {
     let mut harness = Harness::new(RendererOptions::default());
     glowing_box(&mut harness);
     harness.apply(vec![
-        RenderDiff::SetBloom {
+        RenderDiff::Environment(EnvironmentOp::SetBloom {
             bloom: Some(BloomDescriptor {
                 threshold: 1.0,
                 intensity: 1.0,
             }),
-        },
-        RenderDiff::SetAutoExposure {
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetAutoExposure {
             auto_exposure: Some(AutoExposureDescriptor {
                 speed: 1.0,
                 min_exposure: 0.1,
                 max_exposure: 10.0,
                 target_luminance: AutoExposureDescriptor::MIDDLE_GREY,
             }),
-        },
+        }),
     ]);
     // Stamps read back a frame or more after they are written.
     for frame in 0..30 {
@@ -555,9 +563,11 @@ fn colour_grading_warms_cools_desaturates_and_steepens_the_world_but_not_the_bac
     let render = |color: [f32; 4], grading: Option<ColorGradingDescriptor>| {
         let mut harness = Harness::new(RendererOptions::default());
         box_ahead(&mut harness, color);
-        harness.apply(vec![RenderDiff::SetColorGrading {
-            color_grading: grading,
-        }]);
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetColorGrading {
+                color_grading: grading,
+            },
+        )]);
         harness.render(&view).1
     };
     let grade = |temperature, tint, contrast, saturation| {
@@ -639,7 +649,9 @@ fn atmospheric_fog_thins_with_height_and_turns_toward_the_haze_near_the_sun() {
         if let Some(direction) = sun_direction {
             sun(&mut harness, direction);
         }
-        harness.apply(vec![RenderDiff::SetAtmosphere { atmosphere }]);
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetAtmosphere { atmosphere },
+        )]);
         pixel(&harness.render(&view).1, CENTER)
     };
     let atmosphere = |base: f32, falloff: f32, exponent: f32| AtmosphereDescriptor {
@@ -690,10 +702,14 @@ fn the_sun_draws_its_disc_and_halo_over_the_clear_colour_only_when_set() {
     // Nothing in the world: only the background.
     let render = |atmosphere: Option<AtmosphereDescriptor>| {
         let mut harness = Harness::new(RendererOptions::default());
-        harness.apply(vec![RenderDiff::SetBackgroundColor { color: BACKGROUND }]);
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetBackgroundColor { color: BACKGROUND },
+        )]);
         // Straight ahead of the camera.
         sun(&mut harness, [0.0, 0.0, 1.0]);
-        harness.apply(vec![RenderDiff::SetAtmosphere { atmosphere }]);
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetAtmosphere { atmosphere },
+        )]);
         harness.render(&view).1
     };
     let plain = render(None);
@@ -733,10 +749,14 @@ fn sun_shafts_stream_past_what_covers_the_sun_and_draw_nothing_with_the_sun_out_
         if with_box {
             box_ahead(&mut harness, [0.3, 0.3, 0.3, 1.0]);
         } else {
-            harness.apply(vec![RenderDiff::SetBackgroundColor { color: BACKGROUND }]);
+            harness.apply(vec![RenderDiff::Environment(
+                EnvironmentOp::SetBackgroundColor { color: BACKGROUND },
+            )]);
         }
         sun(&mut harness, travel);
-        harness.apply(vec![RenderDiff::SetSunShafts { sun_shafts: shafts }]);
+        harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetSunShafts {
+            sun_shafts: shafts,
+        })]);
         harness.render(&view).1
     };
     let on = Some(SunShaftsDescriptor {
@@ -817,19 +837,19 @@ fn the_sun_blooms_at_its_radiance_where_it_shows_and_not_through_what_stands_bef
                     shadow: Default::default(),
                 },
             },
-            RenderDiff::SetAtmosphere {
+            RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
                 atmosphere: Some(AtmosphereDescriptor {
                     sun_radius_degrees: 1.5,
                     sun_radiance: radiance,
                     ..Default::default()
                 }),
-            },
-            RenderDiff::SetBloom {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetBloom {
                 bloom: bloom.then_some(BloomDescriptor {
                     threshold: 1.0,
                     intensity: 1.0,
                 }),
-            },
+            }),
         ]);
         if tree {
             // 1.2 m across, 10 m off along the sun: about 7° wide.
@@ -896,7 +916,7 @@ fn a_translucent_surface_over_the_sun_dims_its_bloom_and_takes_none_of_its_light
             ..RendererOptions::default()
         });
         harness.apply(vec![
-            RenderDiff::SetBackgroundColor { color: BACKGROUND },
+            RenderDiff::Environment(EnvironmentOp::SetBackgroundColor { color: BACKGROUND }),
             RenderDiff::CreateLight {
                 handle: RenderHandle::new(50),
                 parent: None,
@@ -910,19 +930,19 @@ fn a_translucent_surface_over_the_sun_dims_its_bloom_and_takes_none_of_its_light
                     shadow: Default::default(),
                 },
             },
-            RenderDiff::SetAtmosphere {
+            RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
                 atmosphere: Some(AtmosphereDescriptor {
                     sun_radius_degrees: 1.5,
                     sun_radiance: 40.0,
                     ..Default::default()
                 }),
-            },
-            RenderDiff::SetBloom {
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetBloom {
                 bloom: intensity.map(|intensity| BloomDescriptor {
                     threshold: 1.0,
                     intensity,
                 }),
-            },
+            }),
         ]);
         if let Some(opacity) = opacity {
             let mut card = material("material/card", [0.0, 0.0, 0.0, opacity], None);

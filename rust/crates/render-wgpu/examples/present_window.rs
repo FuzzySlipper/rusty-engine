@@ -14,7 +14,8 @@ use render_host_contracts::{
     RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
 };
 use render_model::{
-    Geometry, Material, RenderDiff, RenderFrameDiff, RenderHandle, RenderNode, Transform,
+    EnvironmentOp, Geometry, Material, RenderDiff, RenderFrameDiff, RenderHandle, RenderNode,
+    Transform,
 };
 use render_wgpu::{Gpu, NoResources, Renderer, RendererOptions, WindowSurface};
 use winit::{
@@ -85,9 +86,9 @@ impl ApplicationHandler for App {
         let issues = renderer.apply(
             &RenderFrameDiff {
                 ops: vec![
-                    RenderDiff::SetBackgroundColor {
+                    RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
                         color: [0.05, 0.08, 0.12, 1.0],
-                    },
+                    }),
                     RenderDiff::Create {
                         handle: RenderHandle::new(1),
                         parent: None,

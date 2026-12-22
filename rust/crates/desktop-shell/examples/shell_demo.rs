@@ -31,7 +31,8 @@ use render_host_contracts::{
     RendererCompositionView, RendererViewComposition, RendererViewTarget, RendererViewport,
 };
 use render_model::{
-    Geometry, Material, RenderDiff, RenderFrameDiff, RenderHandle, RenderNode, Transform,
+    EnvironmentOp, Geometry, Material, RenderDiff, RenderFrameDiff, RenderHandle, RenderNode,
+    Transform,
 };
 use render_wgpu::NoResources;
 
@@ -55,9 +56,9 @@ impl SpinningCube {
         renderer.apply(
             &RenderFrameDiff {
                 ops: vec![
-                    RenderDiff::SetBackgroundColor {
+                    RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
                         color: [0.05, 0.3, 0.12, 1.0],
-                    },
+                    }),
                     RenderDiff::Create {
                         handle: CUBE,
                         parent: None,
