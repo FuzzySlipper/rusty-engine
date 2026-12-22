@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Text;
 using System.Text.Json;
 using Rusty.Engine;
 using Rusty.Engine.Debugging;
@@ -12,9 +11,7 @@ namespace CsharpControllerInteraction;
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule, IWorldInteractionScene
 {
     private const float Reach = 2.7f, Acquire = .35f, Release = .5f, QueryDistance = 15, EyeHeight = .65f;
-    private const uint UiRootNode = 0;
-    private const string UiKeys = "opentitlecontentstaken";
-    private const string TakeIntent = "container.take";
+    private static readonly UiIntent Take = new("container.take", "controller-interaction.take.v1");
     private const char ItemSeparator = '\n';
     private readonly List<string>[] containerContents = [["Brass compass", "Survey note"], ["Field ration", "Signal flare"], ["Occluded test crate"]];
     private readonly List<string> taken = new();
@@ -59,7 +56,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (input.Physical.Pressed(KeyboardControl.Escape)) CloseContainerPanel();
         foreach (ProductInputEvent intent in update.Input)
         {
-            if (IsTake(intent)) TakeItem(intent);
+            if (Take.TryRead(intent, out ReadOnlyMemory<byte> payload)) TakeItem(payload);
             // While the pointer is unlocked (after Escape, or with a panel
             // open) a click carries where the cursor is: pick under it.
             if (intent.Kind == InputEventKind.PointerButton && intent.Edge == InputEdge.Pressed
@@ -157,17 +154,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void HandlePausedIntents(ReadOnlySpan<ProductInputEvent> intents)
     {
         foreach (ProductInputEvent intent in intents)
-            if (IsTake(intent) && TakeItem(intent)) pausedTakes++;
+            if (Take.TryRead(intent, out ReadOnlyMemory<byte> payload) && TakeItem(payload)) pausedTakes++;
         PublishContainerPanel();
     }
 
-    private static bool IsTake(ProductInputEvent intent) =>
-        intent.Kind == InputEventKind.DirectProductPayload && intent.Intent.Span.SequenceEqual(Encoding.UTF8.GetBytes(TakeIntent));
-
-    private bool TakeItem(ProductInputEvent intent)
+    private bool TakeItem(ReadOnlyMemory<byte> json)
     {
         if (openPanelChest < 0) return false;
-        using JsonDocument payload = JsonDocument.Parse(intent.PayloadData);
+        using JsonDocument payload = JsonDocument.Parse(json);
         if (!payload.RootElement.TryGetProperty("item", out JsonElement item) || !containerContents[openPanelChest].Remove(item.GetString() ?? string.Empty))
             return false;
         taken.Add(item.GetString()!);
@@ -187,19 +181,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         string title = open ? ContainerTitle(openPanelChest) : "Container";
         string contents = open ? string.Join(ItemSeparator, containerContents[openPanelChest]) : string.Empty;
         string takenItems = string.Join(ItemSeparator, taken);
-        uint titleOffset = (uint)Encoding.UTF8.GetByteCount(UiKeys);
-        uint contentsOffset = titleOffset + (uint)Encoding.UTF8.GetByteCount(title);
-        uint takenOffset = contentsOffset + (uint)Encoding.UTF8.GetByteCount(contents);
-        byte[] utf8 = Encoding.UTF8.GetBytes(UiKeys + title + contents + takenItems);
-        StructuredValueNode[] nodes =
-        [
-            new(StructuredValueKind.Object,0,0,0,0,0,0,0,4),
-            new(StructuredValueKind.Bool,open ? 1u : 0u,0,0,4,0,0,0,0),
-            new(StructuredValueKind.String,0,0,4,5,titleOffset,(uint)Encoding.UTF8.GetByteCount(title),0,0),
-            new(StructuredValueKind.String,0,0,9,8,contentsOffset,(uint)Encoding.UTF8.GetByteCount(contents),0,0),
-            new(StructuredValueKind.String,0,0,17,5,takenOffset,(uint)Encoding.UTF8.GetByteCount(takenItems),0,0),
-        ];
-        return new UiValue(nodes,new uint[]{1,2,3,4},UiRootNode,utf8);
+        UiValueBuilder value = new();
+        return value.Build(value.Object(
+            ("open", value.Boolean(open)),
+            ("title", value.String(title)),
+            ("contents", value.String(contents)),
+            ("taken", value.String(takenItems))));
     }
     [DebugCommand("viewpoint.visit",Description="Visit a product-owned inspection pose: entrance, near, or side. This explicitly moves the player; it is not ordinary-input evidence.")]
     public string Visit(string name)

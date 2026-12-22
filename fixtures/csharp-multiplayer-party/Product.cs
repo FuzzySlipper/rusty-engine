@@ -18,7 +18,7 @@ namespace CsharpMultiplayerParty;
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
     private const string Application = "rusty-engine-party/1";
-    private const string UiIntent = "party.ui";
+    private static readonly UiIntent PartyUi = new("party.ui", "party.ui.v1");
     private const string UiContract = "party.ui.v1";
     private const float Cell = 2f;
     private const float EyeHeight = 0.9f;
@@ -78,9 +78,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         foreach (ProductInputEvent intent in intents)
         {
-            if (intent.Kind != InputEventKind.DirectProductPayload
-                || !intent.Intent.Span.SequenceEqual(Encoding.UTF8.GetBytes(UiIntent))) continue;
-            JsonNode? action = JsonNode.Parse(intent.PayloadData.Span);
+            if (!PartyUi.TryRead(intent, out ReadOnlyMemory<byte> payload)) continue;
+            JsonNode? action = JsonNode.Parse(payload.Span);
             if (action is not null) Act(action);
         }
     }

@@ -19,8 +19,8 @@ public sealed class Product(ProductCreateContext context) : IEngineProduct, IDeb
     private const string SaveKey = "greeting";
     private const string ImportTool = "ReleaseImport";
     private const string PickerTitle = "Choose the folder to import";
-    private const string ImportIntent = "release.import";
-    private const string CancelIntent = "release.cancel";
+    private static readonly UiIntent ImportIntent = new("release.import", "release.import.v1");
+    private static readonly UiIntent CancelIntent = new("release.cancel", "release.cancel.v1");
     private const string ScreenStream = "release";
     private const string ScreenContract = "release.screen.v1";
 
@@ -49,8 +49,8 @@ public sealed class Product(ProductCreateContext context) : IEngineProduct, IDeb
     {
         foreach (ProductInputEvent intent in update.Input)
         {
-            if (IsIntent(intent, ImportIntent)) Import(folder: null);
-            if (IsIntent(intent, CancelIntent)) Cancel();
+            if (ImportIntent.Matches(intent)) Import(folder: null);
+            if (CancelIntent.Matches(intent)) Cancel();
         }
         bool changed = FollowChoice() | FollowRun();
         if (changed || !published) Publish();
@@ -189,9 +189,6 @@ public sealed class Product(ProductCreateContext context) : IEngineProduct, IDeb
         engine.Ui.PublishProjection(new UiProjection(screen, UiValues.FromJson(Screen())));
         published = true;
     }
-
-    private static bool IsIntent(ProductInputEvent intent, string id) =>
-        intent.Kind == InputEventKind.DirectProductPayload && intent.Intent.Span.SequenceEqual(Encoding.UTF8.GetBytes(id));
 
     public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar) => registrar.Register(this);
 

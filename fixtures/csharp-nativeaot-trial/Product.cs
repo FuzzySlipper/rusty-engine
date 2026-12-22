@@ -1321,14 +1321,11 @@ public sealed class Product : IEngineProduct
 
     private UiValue UiValue()
     {
-        StructuredValueNode[] nodes =
-        [
-            new(StructuredValueKind.Object, 0, 0, 0, 0, 0, 0, 0, 3),
-            new(StructuredValueKind.Number, 0, _turns, 0, 5, 0, 0, 0, 0),
-            new(StructuredValueKind.Number, 0, _look.YawRadians, 5, 3, 0, 0, 0, 0),
-            new(StructuredValueKind.Number, 0, _x, 8, 1, 0, 0, 0, 0),
-        ];
-        return new UiValue(nodes, new uint[] { 1, 2, 3 }, 0, "turnsyawx"u8.ToArray());
+        UiValueBuilder value = new();
+        return value.Build(value.Object(
+            ("turns", value.Number(_turns)),
+            ("yaw", value.Number(_look.YawRadians)),
+            ("x", value.Number(_x))));
     }
 
     private void PublishAppearanceSnapshot()

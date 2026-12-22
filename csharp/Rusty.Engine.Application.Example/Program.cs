@@ -2,6 +2,7 @@ using Rusty.Engine;
 using Rusty.Engine.Application;
 
 // This executable is a focused helper proof harness, not a recommended product root or architecture template.
+UiExercise.Run();
 var engine = new ExampleEngineContext();
 LookConfig lookConfig = new(1f, 1f, -0.5f, 0.5f, 2f, true, false, true);
 LookState lookBefore = new(0.25f, -0.25f);

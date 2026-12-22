@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Text;
 using System.Text.Json;
 using Rusty.Engine;
 using Rusty.Engine.Application;
@@ -44,12 +43,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     // Object ids.
     private const ulong FloorId = 1, TurretId = 2, RunnerId = 3, DroneIdBase = 10, ProjectileIdBase = 1000;
     private const int DroneCount = 3;
-    private const string ClearIntent = "gameplay-time.clear";
-    private const string QuitIntent = "gameplay-time.quit";
+    private static readonly UiIntent ClearIntent = new("gameplay-time.clear", "gameplay-time.clear.v1");
+    private static readonly UiIntent QuitIntent = new("gameplay-time.quit", "gameplay-time.quit.v1");
 
     private readonly IEngineContext engine;
     private readonly Camera camera;
     private readonly UiStream hud;
+    private readonly UiProjectionPublisher hudPublisher;
+    private readonly UiValueBuilder hudValue = new();
     private readonly Appearance floorLook, turretLook, droneLook, shotLook, orbLook;
     private readonly RenderResource runnerMesh;
     private readonly Appearance runnerLook;
@@ -110,6 +111,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         camera = engine.CameraView.CreateCamera(CameraDescriptor());
         engine.CameraView.SetActiveCamera(camera);
         hud = engine.Ui.OpenStream(new UiStreamRequest("gameplay-time", "gameplay-time.hud.v1"));
+        hudPublisher = new(engine.Ui, hud);
         exitAvailable = engine.Host.Read().ExitAvailable;
         // Opting into gameplay time: from now on every observation updates.
         engine.GameplayTime.Hold();
@@ -132,8 +134,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         bool wait = input.Physical.Pressed(KeyboardControl.KeyB) || input.Physical.Pressed(ControllerButton.Button4);
         foreach (ProductInputEvent intent in update.Input)
         {
-            if (IsClear(intent)) hits = 0;
-            if (IsIntent(intent, QuitIntent)) Quit();
+            if (ClearIntent.Matches(intent)) hits = 0;
+            if (QuitIntent.Matches(intent)) Quit();
         }
 
         // The world, once per admitted step.
@@ -309,18 +311,19 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void PublishHud()
     {
         GameplayTimeReadout time = engine.GameplayTime.Read();
-        HudWriter writer = new();
-        writer.Number("rate", time.Rate);
-        writer.Bool("held", time.Held);
-        writer.Number("advanceSteps", time.AdvanceRemainingSteps);
-        writer.Number("step", simulationStep);
-        writer.Number("cooldownSteps", cooldownReadyStep > simulationStep ? cooldownReadyStep - simulationStep : 0);
-        writer.Bool("crawl", crawl);
-        writer.Bool("realtime", realtime);
-        writer.Number("hits", hits);
-        writer.Number("pausedClears", pausedClears);
-        writer.Bool("exitAvailable", exitAvailable);
-        engine.Ui.PublishProjection(new UiProjection(hud, writer.Value()));
+        hudValue.Clear();
+        uint root = hudValue.Object(
+            ("rate", hudValue.Number(time.Rate)),
+            ("held", hudValue.Boolean(time.Held)),
+            ("advanceSteps", hudValue.Number(time.AdvanceRemainingSteps)),
+            ("step", hudValue.Number(simulationStep)),
+            ("cooldownSteps", hudValue.Number(cooldownReadyStep > simulationStep ? cooldownReadyStep - simulationStep : 0)),
+            ("crawl", hudValue.Boolean(crawl)),
+            ("realtime", hudValue.Boolean(realtime)),
+            ("hits", hudValue.Number(hits)),
+            ("pausedClears", hudValue.Number(pausedClears)),
+            ("exitAvailable", hudValue.Boolean(exitAvailable)));
+        hudPublisher.Publish(hudValue, root);
     }
 
     public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar) => registrar.Register(this);
@@ -368,18 +371,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         foreach (ProductInputEvent intent in intents)
         {
-            if (IsIntent(intent, QuitIntent)) Quit();
-            if (!IsClear(intent)) continue;
+            if (QuitIntent.Matches(intent)) Quit();
+            if (!ClearIntent.Matches(intent)) continue;
             hits = 0;
             pausedClears++;
         }
         PublishHud();
     }
-
-    private static bool IsClear(ProductInputEvent intent) => IsIntent(intent, ClearIntent);
-
-    private static bool IsIntent(ProductInputEvent intent, string id) =>
-        intent.Kind == InputEventKind.DirectProductPayload && intent.Intent.Span.SequenceEqual(Encoding.UTF8.GetBytes(id));
 
     public void Start() { }
     // A menu pause keeps no held controls for resume.
@@ -402,30 +400,5 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         droneLook.Dispose();
         shotLook.Dispose();
         orbLook.Dispose();
-    }
-
-    /// <summary>One flat HUD object of numbers and booleans.</summary>
-    private sealed class HudWriter
-    {
-        private readonly List<StructuredValueNode> nodes = [default];
-        private readonly StringBuilder keys = new();
-
-        public void Number(string key, double value) => Add(key, StructuredValueKind.Number, 0, value);
-        public void Bool(string key, bool value) => Add(key, StructuredValueKind.Bool, value ? 1u : 0u, 0);
-
-        private void Add(string key, StructuredValueKind kind, uint boolValue, double number)
-        {
-            uint offset = (uint)Encoding.UTF8.GetByteCount(keys.ToString());
-            keys.Append(key);
-            nodes.Add(new(kind, boolValue, number, offset, (uint)Encoding.UTF8.GetByteCount(key), 0, 0, 0, 0));
-        }
-
-        public UiValue Value()
-        {
-            uint count = (uint)nodes.Count - 1;
-            nodes[0] = new(StructuredValueKind.Object, 0, 0, 0, 0, 0, 0, 0, count);
-            uint[] edges = Enumerable.Range(1, (int)count).Select(index => (uint)index).ToArray();
-            return new UiValue(nodes.ToArray(), edges, 0, Encoding.UTF8.GetBytes(keys.ToString()));
-        }
     }
 }

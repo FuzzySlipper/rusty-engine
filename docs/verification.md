@@ -11,7 +11,7 @@ gate a review. Pair publications run one at a time.
 | --- | --- |
 | Rust | Formatting, standalone and Cargo dependency boundary checks, workspace tests (including native desktop input/parser tests), Clippy with warnings as errors |
 | Shaders | Exhaustive WGSL composition on shader, dependency, profile or compiler-configuration changes, with weekly rolling-stable and manual runs |
-| C# | Binding generation, a disposable packaged SDK consumer exercised through the Rust CoreCLR host, fixture compilation, and all eight managed example programs' assertions |
+| C# | Binding generation, a disposable packaged SDK consumer exercised through the Rust CoreCLR host, fixture compilation, and every managed example program's assertions |
 | Browser | Browser shell and live-debug bundle build, closed-bundle check, compiled unit tests, performance result tooling tests |
 | Docs | Local links, and that no workflow a pull request triggers reaches a self-hosted runner |
 | Pair | On `main`: build the linux-x64 pair and desktop runtime pack and exercise them with a packaged consumer, build the win-x64 pair (with DLSS) and desktop pack on den-win11's self-hosted runner and check them with the pair's verifier, build the web pack and a product's page from it (`pair-web`), then publish all three; any failing fails `pair` and publishes nothing ([Windows](csharp-distribution.md#windows)) |
@@ -49,10 +49,12 @@ updates without source edits.
 
 C# fixture compilation is distinct from execution: the package smoke runs
 its selected service checks, including copied Perception and WaterField results,
-and the release-pair exercise verifies the shipped archive. The eight managed
-examples build once in Release and execute with `--no-build`. Their fake
-services test managed behavior; they do not replace native or visible product
-exercises. NativeAOT remains opt-in.
+and the release-pair exercise verifies the shipped archive. The managed
+examples (`csharp/*.Example`) build once in Release and execute with
+`--no-build`. Some use fake services and test managed behavior alone; those
+that import `csharp/EngineTestHost.props` run the Engine's own services in
+process, with the test host library the script builds. Neither replaces a
+visible product exercise. NativeAOT remains opt-in.
 
 ### Routing lanes off den-agents
 

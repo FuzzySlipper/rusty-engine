@@ -274,8 +274,7 @@ public sealed class Product : IEngineProduct
 
     private void PublishUi()
     {
-        StructuredValueNode[] nodes = [new(StructuredValueKind.Null, 0, 0, 0, 0, 0, 0, 0, 0)];
-        _engine.Ui.PublishProjection(new UiProjection(_stream, new UiValue(nodes, System.Array.Empty<uint>(), 0, System.Array.Empty<byte>())));
+        _engine.Ui.PublishProjection(new UiProjection(_stream, UiValues.FromJson(null)));
     }
 }
 EOF

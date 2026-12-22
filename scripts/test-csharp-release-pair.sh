@@ -103,11 +103,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource
     public Product(ProductCreateContext context)
     {
         _ui = context.Engine.Ui.OpenStream(new("pair.ui", "pair.ui.v1"));
-        context.Engine.Ui.PublishProjection(new(_ui, new UiValue(
-            new StructuredValueNode[] {
-                new(StructuredValueKind.Object, 0, 0, 0, 0, 0, 0, 0, 1),
-                new(StructuredValueKind.String, 0, 0, 0, 5, 5, 0, 0, 0),
-            }, new uint[] { 1 }, 0, "empty"u8.ToArray())));
+        context.Engine.Ui.PublishProjection(new(_ui, UiValues.FromJson(new System.Text.Json.Nodes.JsonObject { ["empty"] = "" })));
         _outputs = new(context.Engine);
         if (context.Input.CursorMode != InputCursorMode.Unlocked)
             throw new System.InvalidOperationException("Packaged cursor mode did not reach C# composition.");

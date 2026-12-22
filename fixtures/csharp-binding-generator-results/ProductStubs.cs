@@ -5,7 +5,6 @@ public sealed class ProductContent { }
 public sealed class PreparationJobs { }
 public readonly record struct ProductUpdateFacts;
 public readonly record struct ContentChange;
-public readonly record struct StructuredValueNode;
 public enum ProductUpdateResult : uint { None }
 public enum InputCursorMode : uint { PointerLock, Unlocked, Confined }
 public enum InputValueKind : uint { None }

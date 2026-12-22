@@ -254,11 +254,8 @@ internal static class EngineTestHostChecks
         host.Call(engine =>
         {
             using UiStream stream = engine.Ui.OpenStream(new("fixture.ui", "fixture.ui.v1"));
-            var value = new UiValue(new StructuredValueNode[]
-            {
-                new(StructuredValueKind.Object, 0, 0, 0, 0, 0, 0, 0, 1),
-                new(StructuredValueKind.String, 0, 0, 0, 5, 5, 0, 0, 0),
-            }, new uint[] { 1 }, 0, "state"u8.ToArray());
+            UiValueBuilder builder = new();
+            UiValue value = builder.Build(builder.Object(("state", builder.String(""))));
             engine.Ui.PublishProjection(new(stream, value));
             // The Engine numbers each published change, so an unchanged value
             // may be published again.

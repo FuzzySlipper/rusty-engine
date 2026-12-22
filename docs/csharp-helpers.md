@@ -1,6 +1,6 @@
 # C# managed helpers
 
-Optional managed helpers, entity and inventory stores, ordinary numeric stats and resource tracks. Entry page: [C# SDK guide](csharp-sdk.md).
+Optional managed helpers, UI values and intents, entity and inventory stores, ordinary numeric stats and resource tracks. Entry page: [C# SDK guide](csharp-sdk.md).
 
 ## Optional managed helpers
 
@@ -23,6 +23,49 @@ are ordinary C# composition, not Engine framework extension: the Engine ships no
 bus, plugin registry, or RPG rules, and Read → Decide → Apply → Publish is a
 product-style option (see [C# product style](csharp-product-style.md)), never an Engine
 protocol.
+
+### UI values and intents
+
+A product publishes a projection its UI draws and takes the intents the UI
+claims back. The SDK lays out the projection's nodes and reads the intents, so
+a product writes only names and values:
+
+```csharp
+private static readonly UiIntent Take = new("container.take", "container.take.v1");
+private readonly UiValueBuilder _value = new();
+private readonly UiProjectionPublisher _hud;   // new(engine.Ui, stream)
+
+private void PublishHud()
+{
+    _value.Clear();
+    _hud.Publish(_value, _value.Object(
+        ("health", _value.Number(_health)),
+        ("name", _value.String(_name)),
+        ("slots", _value.Array(_value.Boolean(true), _value.Null()))));
+}
+
+private void Handle(in ProductInputEvent input)
+{
+    if (Take.TryRead(input, HudJson.Default.TakeItem, out TakeItem? take)) TakeFrom(take.Item);
+}
+```
+
+`UiValueBuilder` writes a value from its leaves up: each method returns the
+index an enclosing `Object` or `Array` takes. It keeps its storage across
+`Clear`, and `UiProjectionPublisher` compares against its own copy of the last
+value and skips an unchanged one, so a HUD rebuilt every update allocates
+nothing once both have grown to its size, changed or not. Fields passed as
+literal arguments allocate nothing either; a list of varying length needs an
+array the product reuses. `Build` returns a `UiValue` of its own, and
+`UiValues.FromJson` makes one from ordinary JSON: both allocate, for a value
+published now and then.
+
+`UiIntent` names one intent and payload contract as the project's
+`RustyEngineProductInputIntent` item declares them (`Value="payload:…"`).
+`Matches` recognises its input event, and `TryRead` also reads the payload: as
+its raw bytes, or as a type through its `JsonTypeInfo`. Payload JSON of another
+shape throws `JsonException`, since the UI that sends it ships with the
+product.
 
 ### Entity stores, mechanics stores and Engine adapters
 

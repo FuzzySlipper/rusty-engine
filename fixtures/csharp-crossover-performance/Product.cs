@@ -5,9 +5,10 @@ namespace CsharpCrossoverPerformance;
 /// <summary>Small one-step workload shared by the CoreCLR and NativeAOT crossover probes.</summary>
 public sealed class Product : IEngineProduct
 {
-    private const uint RootNode = 0;
     private readonly IEngineContext _engine;
     private readonly UiStream _stream;
+    private readonly UiProjectionPublisher _ui;
+    private readonly UiValueBuilder _value = new();
     private ulong _publishes;
 
     public Product(ProductCreateContext context)
@@ -16,6 +17,7 @@ public sealed class Product : IEngineProduct
         _stream = _engine.Ui.OpenStream(new UiStreamRequest(
             "crossover-performance",
             "crossover.performance.v1"));
+        _ui = new(_engine.Ui, _stream);
     }
 
     public void Start() => Publish();
@@ -34,21 +36,7 @@ public sealed class Product : IEngineProduct
 
     private void Publish()
     {
-        StructuredValueNode[] nodes =
-        [
-            new(
-                Kind: StructuredValueKind.Number,
-                BoolValue: 0,
-                NumberValue: _publishes++,
-                KeyOffset: 0,
-                KeyLen: 0,
-                TextOffset: 0,
-                TextLen: 0,
-                FirstEdge: 0,
-                ChildCount: 0),
-        ];
-        _engine.Ui.PublishProjection(new UiProjection(
-            _stream,
-            new UiValue(nodes, System.Array.Empty<uint>(), RootNode, System.Array.Empty<byte>())));
+        _value.Clear();
+        _ui.Publish(_value, _value.Number(_publishes++));
     }
 }

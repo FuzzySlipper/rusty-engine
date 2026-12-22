@@ -51,10 +51,11 @@ while IFS= read -r fixture_project; do
 done < <(cd "$REPO_ROOT" && git grep -l 'csharp/Rusty.Engine/Rusty.Engine.csproj' -- 'fixtures/csharp-*/*.csproj')
 # The generated debug-command catalog's registration and dispatch assertions.
 dotnet run --project "$REPO_ROOT/fixtures/csharp-debug-command-catalog/CsharpDebugCommandCatalog.csproj" --no-build
-# These executable examples implement generated service interfaces in fakes,
-# and their assertions exercise the managed helpers used by products. Build
-# each once in the same configuration, then run every assertion without
-# triggering a second Release build.
+# These executable examples assert what the managed helpers do. Some run the
+# Engine's own services through EngineTestHost, with the library built here
+# (csharp/EngineTestHost.props). Build each once in the same configuration,
+# then run every assertion without triggering a second Release build.
+cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --locked --package csharp-engine-test-host
 mapfile -t example_projects < <(cd "$REPO_ROOT" && git ls-files -- 'csharp/*.Example/*.csproj')
 for example_project in "${example_projects[@]}"; do
   dotnet build "$REPO_ROOT/$example_project" --configuration Release --nologo --verbosity quiet

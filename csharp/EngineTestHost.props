@@ -1,0 +1,10 @@
+<Project>
+  <!-- An example that runs the Engine's real services through Rusty.Engine.Testing.EngineTestHost
+       takes the library this checkout builds: `cargo build -p csharp-engine-test-host`. -->
+  <PropertyGroup>
+    <RustyEngineTestHostLibrary Condition="'$(RustyEngineTestHostLibrary)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../target/debug/librusty_engine_test_host.so'))</RustyEngineTestHostLibrary>
+  </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Rusty.Engine.TestHostLibrary" Value="$(RustyEngineTestHostLibrary)" />
+  </ItemGroup>
+</Project>

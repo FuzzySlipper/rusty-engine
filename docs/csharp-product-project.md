@@ -38,8 +38,8 @@ advances that clock with [gameplay time](csharp-lifecycle.md#gameplay-time).
 Input intents and mappings are `RustyEngineProductInputIntent` and
 `RustyEngineProductInputMapping` items. An optional UI-projection identity is
 the `RustyEngineProductUiProjectionStream` and
-`RustyEngineProductUiProjectionContract` pair of properties; build a
-projection's `UiValue` from ordinary JSON with `UiValues.FromJson`. A
+`RustyEngineProductUiProjectionContract` pair of properties; the SDK
+[builds the value and reads intents back](csharp-helpers.md#ui-values-and-intents). A
 `UiProjection` names only its stream and value: the Engine numbers each change
 it publishes on a stream, and an unchanged value is not sent again. Declaring
 `RustyEngineProductEntryType` makes that project the product root: the SDK's

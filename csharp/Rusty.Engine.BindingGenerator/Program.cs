@@ -610,9 +610,6 @@ internal static class Emit
             output.AppendLine($"    public {owner}({handleType} handle, Action dispose) {{ Handle = handle; _dispose = dispose ?? throw new ArgumentNullException(nameof(dispose)); }}");
             output.AppendLine($"    public {handleType} Handle {{ get; }}").AppendLine("    private readonly object _disposeGate = new();").AppendLine("    private Action? _dispose;").AppendLine("    public void Dispose() { lock (_disposeGate) { if (_dispose is null) return; _dispose(); _dispose = null; } }").AppendLine("}").AppendLine();
         }
-        output.AppendLine("public sealed class UiValue").AppendLine("{");
-        output.AppendLine("    public UiValue(ReadOnlyMemory<StructuredValueNode> nodes, ReadOnlyMemory<uint> edges, uint root, ReadOnlyMemory<byte> utf8) { Nodes = nodes; Edges = edges; Root = root; Utf8 = utf8; }");
-        output.AppendLine("    public ReadOnlyMemory<StructuredValueNode> Nodes { get; }").AppendLine("    public ReadOnlyMemory<uint> Edges { get; }").AppendLine("    public uint Root { get; }").AppendLine("    public ReadOnlyMemory<byte> Utf8 { get; }").AppendLine("}");
         return output.ToString();
     }
 

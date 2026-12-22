@@ -54,6 +54,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private MaterialShowcase? _showcase;
     private ProductDataWalls? _dataWalls;
     private readonly UiStream _uiStream;
+    private readonly UiProjectionPublisher _ui;
+    private readonly UiValueBuilder _uiValue = new();
     private RingPresentation? _ring;
     private bool _alternatePulse;
     private uint _pulseCount;
@@ -89,6 +91,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         _uiStream = _engine.Ui.OpenStream(new UiStreamRequest(
             "mesh-composition.hud",
             "mesh-composition.ui.snapshot.v1"));
+        _ui = new(_engine.Ui, _uiStream);
 
         CreateAndPublishRing();
     }
@@ -569,24 +572,17 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private void PublishUi(PresentationReadout readout)
     {
-        const string data = "pulsesshaperebuildsobjectsappearancesmaterialsresources";
         string shape = _alternatePulse ? "six-point pulse" : "calm circle";
-        byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(data + shape);
-        uint shapeOffset = (uint)data.Length;
-        StructuredValueNode[] nodes =
-        [
-            new(StructuredValueKind.Object, 0, 0, 0, 0, 0, 0, 0, 7),
-            new(StructuredValueKind.Number, 0, _pulseCount, 0, 6, 0, 0, 0, 0),
-            new(StructuredValueKind.String, 0, 0, 6, 5, shapeOffset, (uint)shape.Length, 0, 0),
-            new(StructuredValueKind.Number, 0, _rebuildCount, 11, 8, 0, 0, 0, 0),
-            new(StructuredValueKind.Number, 0, readout.RetainedObjectCount, 19, 7, 0, 0, 0, 0),
-            new(StructuredValueKind.Number, 0, readout.AppearanceCount, 26, 11, 0, 0, 0, 0),
-            new(StructuredValueKind.Number, 0, readout.MaterialCount, 37, 9, 0, 0, 0, 0),
-            new(StructuredValueKind.Number, 0, readout.ResourceCount, 46, 9, 0, 0, 0, 0),
-        ];
-        _engine.Ui.PublishProjection(new UiProjection(
-            _uiStream,
-            new UiValue(nodes, new uint[] { 1, 2, 3, 4, 5, 6, 7 }, 0, utf8)));
+        _uiValue.Clear();
+        uint root = _uiValue.Object(
+            ("pulses", _uiValue.Number(_pulseCount)),
+            ("shape", _uiValue.String(shape)),
+            ("rebuilds", _uiValue.Number(_rebuildCount)),
+            ("objects", _uiValue.Number(readout.RetainedObjectCount)),
+            ("appearances", _uiValue.Number(readout.AppearanceCount)),
+            ("materials", _uiValue.Number(readout.MaterialCount)),
+            ("resources", _uiValue.Number(readout.ResourceCount)));
+        _ui.Publish(_uiValue, root);
     }
 
     private static void Require(bool condition, string message)
