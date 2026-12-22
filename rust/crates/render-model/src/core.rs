@@ -552,7 +552,7 @@ pub struct CloudRegionDescriptor {
 }
 
 impl CloudRegionDescriptor {
-    /// The most cloud regions a scene holds.
+    /// The most cloud regions drawn, the lowest ids first.
     pub const MAX_REGIONS: usize = 32;
 
     /// Refuses a value that is not finite and a radius of 0 (its fade is
@@ -756,7 +756,7 @@ pub struct FogVolumeDescriptor {
 }
 
 impl FogVolumeDescriptor {
-    /// The most fog volumes a scene holds.
+    /// The most fog volumes drawn, the lowest ids first.
     pub const MAX_VOLUMES: usize = 64;
 
     /// Refuses a value that is not finite: the fog history keeps what the
@@ -828,7 +828,7 @@ pub struct FogRegionDescriptor {
 }
 
 impl FogRegionDescriptor {
-    /// The most fog regions a scene holds.
+    /// The most fog regions drawn, the lowest ids first.
     pub const MAX_REGIONS: usize = 8;
     /// The most cells along one axis of a region.
     pub const MAX_CELLS_PER_AXIS: u32 = 128;
@@ -920,7 +920,7 @@ pub struct FogStirrerDescriptor {
 }
 
 impl FogStirrerDescriptor {
-    /// The most fog stirrers a scene holds.
+    /// The most fog stirrers that stir, the lowest ids first.
     pub const MAX_STIRRERS: usize = 32;
 
     /// Refuses a value that is not finite: the fog regions' cells keep the

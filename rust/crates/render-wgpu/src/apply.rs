@@ -246,13 +246,11 @@ impl Renderer {
                     self.tables.lights_dirty = true;
                 }
             }
+            // The four tables below hold every item the world does; the
+            // uploads take the first of them up to the shaders' limits, in
+            // id order.
             RenderDiff::SetCloudRegion { id, region } => {
-                if self.tables.cloud_regions.len()
-                    < render_model::CloudRegionDescriptor::MAX_REGIONS
-                    || self.tables.cloud_regions.contains_key(id)
-                {
-                    self.tables.cloud_regions.insert(*id, *region);
-                }
+                self.tables.cloud_regions.insert(*id, *region);
                 // The sky's uniform holds the layer regions draw under.
                 self.tables.environment_dirty = true;
             }
@@ -262,31 +260,19 @@ impl Renderer {
             }
             RenderDiff::SetVolumetricFog { fog } => self.tables.volumetric_fog = *fog,
             RenderDiff::SetFogVolume { id, volume } => {
-                if self.tables.fog_volumes.len() < render_model::FogVolumeDescriptor::MAX_VOLUMES
-                    || self.tables.fog_volumes.contains_key(id)
-                {
-                    self.tables.fog_volumes.insert(*id, *volume);
-                }
+                self.tables.fog_volumes.insert(*id, *volume);
             }
             RenderDiff::RemoveFogVolume { id } => {
                 self.tables.fog_volumes.remove(id);
             }
             RenderDiff::SetFogRegion { id, region } => {
-                if self.tables.fog_regions.len() < render_model::FogRegionDescriptor::MAX_REGIONS
-                    || self.tables.fog_regions.contains_key(id)
-                {
-                    self.tables.fog_regions.insert(*id, *region);
-                }
+                self.tables.fog_regions.insert(*id, *region);
             }
             RenderDiff::RemoveFogRegion { id } => {
                 self.tables.fog_regions.remove(id);
             }
             RenderDiff::SetFogStirrer { id, stirrer } => {
-                if self.tables.fog_stirrers.len() < render_model::FogStirrerDescriptor::MAX_STIRRERS
-                    || self.tables.fog_stirrers.contains_key(id)
-                {
-                    self.tables.fog_stirrers.insert(*id, *stirrer);
-                }
+                self.tables.fog_stirrers.insert(*id, *stirrer);
             }
             RenderDiff::RemoveFogStirrer { id } => {
                 self.tables.fog_stirrers.remove(id);

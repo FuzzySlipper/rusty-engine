@@ -1782,8 +1782,8 @@ engine.CameraView.RemoveCloudRegion(new(1));
   it, so a storm overhead shades the ground under it. A region needs no layer
   coverage: it draws under the layer at coverage 0, lit as the layer would
   be (its twilight included), and with no layer set, under a default one
-  1500 m up with 600 m clouds. At most 32 regions; they are retained
-  camera-view state.
+  1500 m up with 600 m clouds. The 32 lowest ids
+  draw, and more are kept and warned of; they are retained camera-view state.
 - Its volumetric clouds take its own `Kind` and `Thickness` (metres from the
   layer's altitude; 0 for the layer's), blending into the layer's over its
   outer third. A towering cumulonimbus front and a thin stratus overcast can
@@ -2151,7 +2151,7 @@ engine.CameraView.RemoveFogVolume(new(1));
   `Distance` (above 0, in metres; 96 by default) how far the fog grid
   reaches; `Ambient` how much ambient and sky light it scatters.
 - **Fog volumes.** `SetFogVolume` places or replaces a box or ellipsoid by
-  `Id` (at most 64): `Density` at its heart, fading to nothing over `Edge` (0
+  `Id` (the 64 lowest ids draw): `Density` at its heart, fading to nothing over `Edge` (0
   to 1, clamped) of its half extent; `Emission` light it gives off per unit of
   density (a glowing storm, an arcane haze); 3D noise cells `NoiseScale`
   metres across thin it by `NoiseStrength` as they drift at `NoiseVelocity`.
@@ -2213,7 +2213,7 @@ engine.CameraView.RemoveFogStirrer(new(7));
 engine.CameraView.RemoveFogRegion(new(1));
 ```
 
-- **A region** (`SetFogRegion`, at most 8, by `Id`): `Density` at rest,
+- **A region** (`SetFogRegion`, by `Id`; the 8 lowest draw): `Density` at rest,
   `Albedo`, `Emission`, `Edge` and the noise as a fog volume's, turned
   `YawDegrees` about the vertical. `CellSize` (above 0) sets its cells: at
   most 128 along an axis, or the call is refused, and 131,072 in all, or
@@ -2223,7 +2223,7 @@ engine.CameraView.RemoveFogRegion(new(1));
   does. Over `SettleSeconds` (above 0; about two thirds gone after that
   long) a disturbance settles: density refills to 1 and the flow returns
   to the current.
-- **A stirrer** (`SetFogStirrer`, at most 32 in the scene, by `Id`) is a
+- **A stirrer** (`SetFogStirrer`, by `Id`; the 32 lowest stir) is a
   sphere of `Radius` metres at `Position` moving at `Velocity`, which the
   product gives; it acts on every region it overlaps. `Push` (0 to 1)
   drags the flow toward the flow round a moving sphere out to three radii:

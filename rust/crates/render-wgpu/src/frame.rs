@@ -3682,8 +3682,13 @@ impl Renderer {
         } else {
             0.0
         };
-        let regions: Vec<render_model::CloudRegionDescriptor> =
-            self.tables.cloud_regions.values().copied().collect();
+        let regions: Vec<render_model::CloudRegionDescriptor> = self
+            .tables
+            .cloud_regions
+            .values()
+            .take(render_model::CloudRegionDescriptor::MAX_REGIONS)
+            .copied()
+            .collect();
         for value in clouds_uniform(self.tables.clouds, &regions, steps) {
             bytes.extend_from_slice(&value.to_le_bytes());
         }

@@ -5473,6 +5473,46 @@ mod tests {
         );
     }
 
+    /// The renderer keeps every region and draws the first 32 by id; the
+    /// product hears of it once, whatever it sets or takes away after.
+    #[test]
+    fn one_cloud_region_past_what_draws_is_published_and_warned_of_once() {
+        let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+        let mut services = services_warning_to(&sink);
+        services.begin_call(binding());
+        let api = services.api();
+        let view = &api.camera_view;
+        let set = |id| {
+            let region = NativeCloudRegionRequest {
+                id,
+                center: NativeVec2 { x: 0.0, y: 0.0 },
+                radius: 100.0,
+                coverage: 1.0,
+                darkness: 0.0,
+                drift: NativeVec2 { x: 0.0, y: 0.0 },
+                thickness: 0.0,
+                kind: NativeCloudKind::Cumulus,
+            };
+            let status =
+                unsafe { (view.set_cloud_region)(view.context, &region, std::ptr::null_mut()) };
+            assert_eq!(status, ABI_OK);
+        };
+        let limit = render_model::CloudRegionDescriptor::MAX_REGIONS as u32;
+        (0..limit).for_each(&set);
+        // Placing a live region again is not one more.
+        set(0);
+        assert!(warned(&sink).is_empty());
+        set(limit);
+        set(limit + 1);
+        assert_eq!(warned(&sink), ["CSHARP_CLOUD_REGION_LIMIT"]);
+        let mut call = services.finish_call().expect("cloud call");
+        assert_eq!(
+            call.take_output().frames[0].ops.len(),
+            limit as usize + 2,
+            "every region is published"
+        );
+    }
+
     #[test]
     fn clouds_publish_as_retained_environment_and_zero_coverage_keeps_the_layer_for_regions() {
         use crate::operation_diagnostics::{empty_receipt, receipt_codes};

@@ -253,6 +253,49 @@ fn a_glowing_fog_volume_brightens_where_it_stands_and_goes_when_removed() {
     assert_eq!(look(&mut harness), bare, "removed, nothing remains");
 }
 
+/// More volumes than draw: the one left out glows once an earlier one goes.
+#[test]
+fn a_fog_volume_past_the_limit_draws_once_an_earlier_one_goes() {
+    let volume = |id, center: [f32; 3]| RenderDiff::SetFogVolume {
+        id,
+        volume: FogVolumeDescriptor {
+            shape: FogVolumeShape::Ellipsoid,
+            center,
+            half_extents: [3.0, 2.0, 3.0],
+            yaw_degrees: 0.0,
+            density: 0.6,
+            albedo: [0.8, 0.8, 0.8],
+            emission: [2.0, 0.4, 1.2],
+            edge: 0.3,
+            noise_scale: 0.0,
+            noise_strength: 0.0,
+            noise_velocity: [0.0; 3],
+        },
+    };
+    let limit = FogVolumeDescriptor::MAX_VOLUMES as u32;
+    let mut harness = scene(VolumetricFogQuality::Low);
+    // Every volume but the last stands behind the camera, out of reach.
+    let far: Vec<_> = (0..limit)
+        .map(|id| volume(id, [0.0, 1.5, 5000.0]))
+        .collect();
+    if refused_on_software(&mut harness, far.clone()) {
+        return;
+    }
+    harness.apply(far);
+    let without = look(&mut harness);
+    harness.apply(vec![volume(limit, [0.0, 1.5, -8.0])]);
+    assert_eq!(look(&mut harness), without, "one too many to draw");
+    harness.apply(vec![RenderDiff::RemoveFogVolume { id: 0 }]);
+    let with = look(&mut harness);
+    let middle = (60..120, 120..200);
+    assert!(
+        luminance(&with, middle.0.clone(), middle.1.clone())
+            > luminance(&without, middle.0, middle.1) + 6.0,
+        "the last volume glows"
+    );
+    assert_eq!(harness.renderer.gpu_readout().volumetric_fog.volumes, limit);
+}
+
 #[test]
 fn volumetric_fog_replaces_the_analytic_fog_as_far_as_it_reaches() {
     // A wall 20 m ahead on the left, inside the grid's 60 m reach, and one

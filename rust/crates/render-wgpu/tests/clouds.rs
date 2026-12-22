@@ -483,6 +483,41 @@ fn the_sky_sun_lights_no_ground() {
     assert_eq!(look_down(&mut harness, 2.0), lit);
 }
 
+/// More regions than draw: the one left out appears when an earlier one
+/// goes, as in a renderer built afresh from what is then set.
+#[test]
+fn a_cloud_region_past_the_limit_draws_once_an_earlier_one_goes() {
+    let region = |id, center: [f32; 2]| RenderDiff::SetCloudRegion {
+        id,
+        region: CloudRegionDescriptor {
+            center,
+            radius: 5000.0,
+            coverage: 1.0,
+            darkness: 0.0,
+            drift: [0.0, 0.0],
+            kind: CloudKind::Cumulus,
+            thickness: 0.0,
+        },
+    };
+    let limit = CloudRegionDescriptor::MAX_REGIONS as u32;
+    // Every region but the last stands far out of the view.
+    let far = |id| region(id, [1.0e6, 1.0e6]);
+    let last = region(limit, [0.0, -6000.0]);
+
+    let mut harness = panorama(VolumetricCloudsQuality::Off, NOON_SKY);
+    harness.apply((0..limit).map(far).collect());
+    let without = look_up(&mut harness, 2.0);
+    harness.apply(vec![last.clone()]);
+    assert_eq!(look_up(&mut harness, 2.0), without, "one too many to draw");
+    harness.apply(vec![RenderDiff::RemoveCloudRegion { id: 0 }]);
+    let with = look_up(&mut harness, 2.0);
+    assert!(clouded(&without, &with).1 > 100, "the last region is seen");
+
+    let mut afresh = panorama(VolumetricCloudsQuality::Off, NOON_SKY);
+    afresh.apply((1..limit).map(far).chain([last]).collect());
+    assert_eq!(look_up(&mut afresh, 2.0), with);
+}
+
 #[test]
 fn a_cloud_region_under_a_clear_twilight_layer_catches_the_sunset_as_under_a_broken_one() {
     // A storm region ahead, under a twilight layer of `coverage` (None: no
