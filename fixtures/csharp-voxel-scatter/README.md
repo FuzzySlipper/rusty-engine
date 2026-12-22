@@ -32,3 +32,16 @@ Live debug commands:
   `scatter.clearExclusions` removes every box.
 - `scatter.camera <x> <y> <z> <targetX> <targetY> <targetZ>`: move the camera;
   patches follow on the next update.
+- `scatter.canyon <rain>`: replace the hill with a meadow and a dirt track on
+  the floor of a rock canyon, dual contoured with triplanar textures, under a
+  sun and clouds (`false`), or in the rain with wet ground and puddles
+  (`true`). Stage with `RustyEngineProductDefaultWorldLights=disabled` so only
+  its own sun and sky light it.
+- `scatter.holdat <seconds>`: run the world to that time after its start and
+  hold it there, so wind, clouds and rain stand at the same moment in every
+  run; `scatter.step` answers `step=N;` for the steps run so far.
+
+The GPU lane's `scatter-hill*` and `canyon-*` scenes are this fixture
+([recapturing scenes](../../docs/verification.md#recapturing-scenes)).
+`content/meadow.png`, `rock.png` and `dirt.png` are the heightfield fixture's
+textures and `day.png` the lighting fixture's panorama.

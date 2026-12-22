@@ -47,6 +47,13 @@ atlas by an emission map, the torch and the sun out and bloom on: only the
 flames stay bright, on the side the frame draws them, and calling it again
 changes the intensity while the playback runs (below 0 clears them);
 `lighting.torch true` then lights the iron around them;
+`lighting.corridor true` shows a brick corridor 64 m long under 50 hanging
+lanterns, each a ranged point light that asks for shadows, with crates and
+three figures held mid-run, the torch and the sun out (`false` clears it);
+nothing in it moves, and the GPU lane draws it for clustered lighting and the
+shadow budget. `generate-corridor.py` writes its four textures, and
+`content/body.glb` is the Kenney character of
+`fixtures/render/assets/kenney-retro-character`;
 `lighting.moon <phase> <radiance>` puts the moon in the sky beside the sun;
 `lighting.moons <degrees per second> <frame>` shows two moons: a large one in
 slot 0 drawing that frame of `content/moon-phases.png` with nearest filtering,

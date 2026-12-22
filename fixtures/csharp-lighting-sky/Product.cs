@@ -604,6 +604,21 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Fact(LanternId,lanternLook!,LanternAt,1),
         Fact(LanternBatchId,lanternBatchLook!,LanternBatchAt,1),
     });
+    // Show (or clear) the corridor of 50 lanterns, with the torch and the sun out; lighting.shadows and lighting.pipeline choose how its lights draw.
+    [DebugCommand("lighting.corridor")]
+    public string ShowCorridor(bool shown)
+    {
+        corridor?.Dispose();
+        corridor = shown ? new Corridor(engine) : null;
+        SetTorch(!shown);
+        engine.Graphics.UpdateLight(new(sun,new(SunId,false,0,Sun(clock) with { Enabled = !shown })));
+        engine.Graphics.UpdateLight(new(hemisphere,new(HemisphereId,false,0,LightDescriptor.Hemisphere(HemisphereSkyColor,HemisphereGroundColor,shown ? CorridorHemisphere : 0,shown))));
+        engine.CameraView.SetBloom(shown ? new(LanternBloomThreshold,LanternBloomIntensity) : new(0,0));
+        engine.CameraView.UpdateCamera(new(camera,shown ? Camera(Corridor.Eye,Corridor.Target) : Camera(RoomEye,RoomTarget)));
+        return Inspect();
+    }
+    private const float CorridorHemisphere = .12f;
+    private Corridor? corridor;
     [DebugCommand("lighting.torch.softness")]
     public string Softness(float scale)
     {
@@ -1075,7 +1090,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return ProductUpdateResult.None;
     }
     public void Pause(){} public void Resume(){} public void Restart(){SetTorch(true);} public void Shutdown(){}
-    public void Dispose(){Lantern(-1); Moons(0,0); engine.CameraView.ClearSkyBackground(default); engine.CameraView.SetStars(default); starCatalogue?.Dispose(); starBand?.Dispose(); Flame(false); Facets(false); MossShaders(false); Wind(-1); Water(-1); Backdrop(0); flameSprite?.Dispose(); emberSprite?.Dispose(); smokeSprite?.Dispose(); presentation?.Dispose(); torch.Dispose(); sun.Dispose(); hemisphere.Dispose(); skyAmbient.Dispose(); camera.Dispose(); stone.Dispose(); scene.Dispose(); day.Dispose(); night.Dispose();}
+    public void Dispose(){corridor?.Dispose(); Lantern(-1); Moons(0,0); engine.CameraView.ClearSkyBackground(default); engine.CameraView.SetStars(default); starCatalogue?.Dispose(); starBand?.Dispose(); Flame(false); Facets(false); MossShaders(false); Wind(-1); Water(-1); Backdrop(0); flameSprite?.Dispose(); emberSprite?.Dispose(); smokeSprite?.Dispose(); presentation?.Dispose(); torch.Dispose(); sun.Dispose(); hemisphere.Dispose(); skyAmbient.Dispose(); camera.Dispose(); stone.Dispose(); scene.Dispose(); day.Dispose(); night.Dispose();}
 }
 internal sealed record LightingSave(uint[] Room,LightDescriptor Torch);
 // A first shader open in an update (lighting.shader): milliseconds in the opens, the materials, the spheres' meshes and appearances, and the whole update's Engine calls; the update's preparation batch, how many updates passed before it was drawn and how long that took.

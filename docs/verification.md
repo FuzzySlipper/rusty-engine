@@ -222,6 +222,11 @@ A pair is a directory laid out as `rusty install` leaves one
 as `scripts/gpu-lane-pair.sh OUT` builds one from a checkout. A capture that
 fails keeps its scene, and a `--scene` that names no recipe is refused.
 
+Wind, clouds and rain stand where the world's time puts them, so a scene that
+shows them captures the same each time only if its recipe holds the world at a
+set time first, as the canyon scenes do with the scatter fixture's
+`scatter.holdat`.
+
 When the snapshot format changes, or a scene should show something new,
 recapture and rebase together:
 

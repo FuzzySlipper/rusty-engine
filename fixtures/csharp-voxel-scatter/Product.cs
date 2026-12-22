@@ -46,6 +46,33 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const int BushRings = 4, BushSegments = 7;
     private const float BushWidth = .6f, BushHeight = .45f;
 
+    // The canyon (scatter.canyon): a meadow with a dirt track on the floor of a rock canyon that winds along z and closes
+    // at its far end, its walls leaning back and ledged, all of it dual contoured with triplanar textures.
+    private const uint TrackSlot = 3;
+    private const double CanyonMiddle = 64, CanyonBend = 13, CanyonBendFrequency = .045, CanyonHalfWidth = 15, CanyonLean = .3;
+    private const double CanyonEnd = 112, CanyonEndTaper = 26;
+    private const double LedgeDepth = 1.4, LedgeFrequency = .7, ButtressDepth = 3.2, ButtressFrequency = .24;
+    private const double FloorHeight = 5, FloorRipple = .8, FloorBank = .012, RimHeight = 25, RimRipple = 3, RimGround = 1.2;
+    private const double TrackHalfWidth = 1.7, TrackWander = 4, TrackWanderFrequency = .11;
+    private const float TriplanarSharpness = 4, GroundRepeat = .5f, RockRepeat = .25f;
+    private const double CanyonFieldOfView = 65;
+    private static readonly Vector3 CanyonEye = new(74, 9.5f, 14), CanyonTarget = new(70, 11, 60);
+    private const float CanyonGrass = 18, CanyonBushes = .06f, CanyonRadius = 70, CanyonWind = 1.2f;
+    // Its light: the sky's ambient, a sun high enough to reach the floor, and haze down its length. In the rain a dim sun
+    // stands ahead of the camera, so the wet ground and its puddles glint.
+    private static readonly Vector3 SunColor = new(1, .95f, .85f), SunTravel = Vector3.Normalize(new(.55f, -1, .35f)), RainSunTravel = Vector3.Normalize(new(.05f, -.5f, -1));
+    private static readonly Vector3 SkyColor = new(.55f, .7f, 1), BounceColor = new(.35f, .32f, .25f);
+    private const float SunIntensity = 2.6f, SkyIntensity = .75f, RainSunIntensity = .8f, RainSkyIntensity = .9f;
+    private static readonly Color Haze = new(.55f, .66f, .8f, 1), RainHaze = new(.36f, .4f, .45f, 1);
+    private const float HazeDensity = .004f, RainHazeDensity = .012f;
+    private static readonly Vector2 CloudDrift = new(6, 2);
+    private const float CloudAltitude = 700, CloudScale = 500, ClearClouds = .4f, RainClouds = .95f;
+    private static readonly Vector3 ClearCloudTint = Vector3.One, RainCloudTint = new(.5f, .53f, .58f);
+    private const float RainWetness = .9f, RainPuddles = .8f;
+    private static readonly PrecipitationRequest Rain = new(12_000, PrecipitationShape.Streak, new(1.5f, -14, .5f), .014f, .04f,
+        new(.8f, .88f, 1, .35f), false, 16, 10);
+    private const ulong SunId = 1, SkyLightId = 2;
+
     private readonly IEngineContext engine;
     private readonly SpatialSession session;
     private readonly Material ground, rock, grass, bush;
@@ -57,6 +84,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly List<VoxelSceneScatterExclusion> exclusions = new();
     private float grassDensity = DefaultGrassDensity, bushDensity = DefaultBushDensity, radius = DefaultRadius;
     private double admissionMs, scatterMs;
+    private ulong step;
+    private readonly List<IDisposable> canyon = [];
+    private Light? sun, skyLight;
 
     public Product(ProductCreateContext context)
     {
@@ -89,7 +119,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void Start()
     {
         long started = Stopwatch.GetTimestamp();
-        Admit();
+        Admit(VoxelResidencyOperationKind.Admit, Hill);
         admissionMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         presentation = engine.VoxelScenePresentation.ProjectScene(new(session,
             new VoxelSceneMaterialBinding[] { new(GroundSlot, ground), new(RockSlot, rock) }));
@@ -139,7 +169,31 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             + RippleHeight * Math.Sin(x * RippleFrequency) * Math.Cos(z * RippleFrequency);
     }
 
-    private void Admit()
+    /// <summary>How far a point is above the hill's ground (below it when negative), and the slot there.</summary>
+    private static (double Distance, uint Slot) Hill(double x, double y, double z)
+    {
+        double distance = y - Height(x, z);
+        return (distance, distance > -GroundDepth ? GroundSlot : RockSlot);
+    }
+
+    /// <summary>How far a point is outside the canyon's rock and floor (inside them when negative), and the slot there.</summary>
+    private static (double Distance, uint Slot) Canyon(double x, double y, double z)
+    {
+        double middle = CanyonMiddle + CanyonBend * Math.Sin(z * CanyonBendFrequency), across = x - middle;
+        double floor = y - (FloorHeight + FloorBank * across * across + FloorRipple * Math.Sin(x * .21) * Math.Cos(z * .17));
+        double ledges = LedgeDepth * Math.Sin(y * LedgeFrequency + .8 * Math.Sin(z * .09));
+        double buttresses = ButtressDepth * Math.Sin(z * ButtressFrequency + (across > 0 ? 1.7 : 0)) * Math.Cos(z * .13 + y * .05);
+        double end = Math.Clamp((z - CanyonEnd) / CanyonEndTaper + 1, 0, 1);
+        double open = CanyonHalfWidth * (1 - end * end) + CanyonLean * (y - FloorHeight) + ledges + buttresses - Math.Abs(across);
+        double rim = y - (RimHeight + RimRipple * Math.Sin(x * .11 + 1) * Math.Cos(z * .08));
+        double distance = Math.Min(floor, Math.Max(open, rim));
+        double track = Math.Abs(across - TrackWander * Math.Sin(z * TrackWanderFrequency));
+        uint slot = floor > -GroundDepth && open > 0 ? track < TrackHalfWidth ? TrackSlot : GroundSlot
+            : rim > -RimGround ? GroundSlot : RockSlot;
+        return (distance, slot);
+    }
+
+    private void Admit(VoxelResidencyOperationKind kind, Func<double, double, double, (double Distance, uint Slot)> land)
     {
         int volume = (int)(ChunkSize * ChunkSize * ChunkSize);
         List<VoxelResidencyOperation> operations = [];
@@ -158,13 +212,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             {
                 double worldX = (cx * ChunkSize + x + CellCentre) * VoxelSize, worldZ = (cz * ChunkSize + z + CellCentre) * VoxelSize;
                 double worldY = (cy * ChunkSize + y + CellCentre) * VoxelSize;
-                float distance = (float)((worldY - Height(worldX, worldZ)) / VoxelSize);
+                (double metres, uint slot) = land(worldX, worldY, worldZ);
+                float distance = (float)(metres / VoxelSize);
                 bool solid = distance < 0;
-                materials[next] = !solid ? 0 : distance > -GroundDepth ? GroundSlot : RockSlot;
+                materials[next] = solid ? slot : 0;
                 densities[next] = solid ? Math.Min(distance, -MinimumDensity) : Math.Max(distance, MinimumDensity);
                 next++;
             }
-            operations.Add(new(VoxelResidencyOperationKind.Admit, new(cx, cy, cz), offset, (uint)volume, offset, (uint)volume));
+            operations.Add(new(kind, new(cx, cy, cz), offset, (uint)volume, offset, (uint)volume));
         }
         engine.Voxel.ApplyResidency(new(ReadOnlyMemory<uint>.Empty, session, operations.ToArray(), materials, densities));
     }
@@ -228,12 +283,79 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             new MeshGroup[] { new(0, 0, (uint)indices.Count) }, new MeshMaterialBinding[] { new(0, material) });
     }
 
-    private static CameraDescriptor Descriptor(Vector3 eye, Vector3 target)
+    private static CameraDescriptor Descriptor(Vector3 eye, Vector3 target, double fieldOfView = FieldOfView)
     {
         CameraQueries.TryLookAtPose(eye, target, 0, out CameraPose pose);
         return new(pose, CameraBasisMode.Derived, default,
-            new(CameraProjectionKind.Perspective, FieldOfView, 0, NearClip, FarClip), CameraViewports.Full);
+            new(CameraProjectionKind.Perspective, fieldOfView, 0, NearClip, FarClip), CameraViewports.Full);
     }
+
+    [DebugCommand("scatter.canyon", Description = "Replaces the hill with a meadow on the floor of a rock canyon, under a sun and clouds, or in the rain.")]
+    public string ShowCanyon(bool rain)
+    {
+        if (canyon.Count == 0)
+        {
+            Admit(VoxelResidencyOperationKind.Replace, Canyon);
+            presentation!.Dispose();
+            presentation = engine.VoxelScenePresentation.ProjectScene(new(session, new VoxelSceneMaterialBinding[]
+            {
+                new(GroundSlot, Textured("meadow.png", GroundRepeat)),
+                new(TrackSlot, Textured("dirt.png", GroundRepeat)),
+                new(RockSlot, Textured("rock.png", RockRepeat)),
+            }));
+            RenderResource sky = engine.Graphics.OpenResource(new("day.png", TextureFilter.Linear, TextureWrap.Clamp)).Handle;
+            canyon.Add(sky);
+            engine.CameraView.SetSkyBackground(sky);
+            (grassDensity, bushDensity, radius) = (CanyonGrass, CanyonBushes, CanyonRadius);
+            engine.CameraView.UpdateCamera(new(camera, Descriptor(CanyonEye, CanyonTarget, CanyonFieldOfView)));
+            sun = engine.Graphics.CreateLight(new(SunId, false, 0, Sun(rain)));
+            skyLight = engine.Graphics.CreateLight(new(SkyLightId, false, 0, Sky(rain)));
+            Grow();
+        }
+
+        engine.Graphics.UpdateLight(new(sun!, new(SunId, false, 0, Sun(rain))));
+        engine.Graphics.UpdateLight(new(skyLight!, new(SkyLightId, false, 0, Sky(rain))));
+        engine.CameraView.SetWind(new(WindDirection, CanyonWind, WindGust));
+        engine.CameraView.SetFog(new(FogMode.ExponentialSquared, rain ? RainHaze : Haze, 0, 0, rain ? RainHazeDensity : HazeDensity));
+        engine.CameraView.SetClouds(new(rain ? RainClouds : ClearClouds, CloudDrift, CloudAltitude, CloudScale, rain ? RainCloudTint : ClearCloudTint));
+        engine.CameraView.SetWetness(rain ? new(RainWetness, RainPuddles) : default);
+        engine.CameraView.SetPrecipitation(rain ? Rain : default);
+        return Inspect();
+    }
+
+    private static LightDescriptor Sun(bool rain) => new(LightKind.Directional, SunColor, rain ? RainSunIntensity : SunIntensity, true,
+        Vector3.Zero, rain ? RainSunTravel : SunTravel, false, 0, 0, 0, 0, LightShadowIntent.Requested);
+
+    private static LightDescriptor Sky(bool rain) => LightDescriptor.Hemisphere(SkyColor, BounceColor, rain ? RainSkyIntensity : SkyIntensity);
+
+    private Material Textured(string path, float repeat)
+    {
+        RenderResource texture = engine.Graphics.OpenResource(new(path, TextureFilter.Linear, TextureWrap.Repeat)).Handle;
+        Color white = new(1, 1, 1, 1);
+        Material material = engine.Graphics.CreateMaterial(new MaterialRequest(white, texture, .95f, white, Vector3.Zero, 0, false) with
+        {
+            TriplanarSharpness = TriplanarSharpness,
+            TextureScale = new(repeat, repeat),
+        });
+        canyon.Add(texture);
+        canyon.Add(material);
+        return material;
+    }
+
+    [DebugCommand("scatter.holdat", Description = "Runs the world to this many seconds after its start and holds it there, so the wind, clouds and rain stand at the same moment in every run.")]
+    public string HoldAt(double seconds)
+    {
+        ulong target = (ulong)Math.Round(seconds * StepsPerSecond);
+        if (target <= step) throw new InvalidOperationException($"the world is already at step {step}, past {target}");
+        // Half a step short: the advance rounds up to whole steps.
+        engine.GameplayTime.Advance((target - step - .5) / StepsPerSecond);
+        return $"running to step={target}";
+    }
+
+    private const double StepsPerSecond = 60;
+
+    [DebugCommand("scatter.step", Description = "Reports how many simulation steps the world has run.")]
+    public string Step() => $"step={step};";
 
     [DebugCommand("scatter.grass", Description = "Grass clumps per square metre of ground; 0 removes the grass.")]
     public string GrassDensity(float density)
@@ -309,7 +431,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     }
 
     public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar) => registrar.Register(this);
-    public ProductUpdateResult Update(ProductUpdate update) => ProductUpdateResult.None;
+    public ProductUpdateResult Update(ProductUpdate update)
+    {
+        step = update.Facts.SimulationStep + update.Facts.AdmittedStepCount;
+        return ProductUpdateResult.None;
+    }
+
     public void Pause() { }
     public void Resume() { }
     public void Restart() { }
@@ -318,6 +445,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void Dispose()
     {
         presentation?.Dispose();
+        sun?.Dispose();
+        skyLight?.Dispose();
+        if (canyon.Count > 0) engine.CameraView.ClearSkyBackground(default);
+        for (int index = canyon.Count - 1; index >= 0; index--) canyon[index].Dispose();
         camera.Dispose();
         grassLook.Dispose();
         bushLook.Dispose();
