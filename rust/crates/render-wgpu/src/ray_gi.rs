@@ -39,6 +39,7 @@
 use glam::{Mat4, Vec3};
 
 use crate::frame::PixelRect;
+use crate::readback::CounterReadback;
 use crate::shaders::Entry;
 use crate::timing::{untimed, GpuPassTiming, PassTimer};
 use crate::{Renderer, SettingRefusal};
@@ -195,8 +196,7 @@ pub(crate) struct RayGi {
     /// Sources the tiles sample, and the cells a readback last counted.
     sources_count: u32,
     active_cells: u32,
-    count_readback: wgpu::Buffer,
-    pending_count: Option<std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
+    count_readback: CounterReadback,
     timers: [Option<PassTimer>; 3],
 }
 
@@ -282,12 +282,7 @@ impl RayGi {
             reset: true,
             sources_count: 0,
             active_cells: 0,
-            count_readback: buffer(
-                "render-wgpu ray gi cells readback",
-                4,
-                wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            ),
-            pending_count: None,
+            count_readback: CounterReadback::new(device, "render-wgpu ray gi cells readback", 1),
             timers: [TILES_PASS, CACHE_PASS, PATHS_PASS].map(|pass| PassTimer::new(gpu, pass)),
         }
     }
@@ -398,15 +393,8 @@ impl RayGi {
         for timer in self.timers.iter_mut().flatten() {
             timer.resolve(encoder);
         }
-        if self.pending_count.is_none() {
-            encoder.copy_buffer_to_buffer(
-                &self.cache,
-                CACHE_COUNT_OFFSET,
-                &self.count_readback,
-                0,
-                4,
-            );
-        }
+        self.count_readback
+            .copy(encoder, &self.cache, CACHE_COUNT_OFFSET);
     }
 
     /// Add the frame's light to `hdr`, single-sample, within the view.
@@ -461,15 +449,7 @@ impl RayGi {
         for timer in self.timers.iter_mut().flatten() {
             timer.submitted();
         }
-        if self.pending_count.is_none() {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            self.count_readback
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = sender.send(result);
-                });
-            self.pending_count = Some(receiver);
-        }
+        self.count_readback.submitted();
     }
 
     /// The cells the last readback counted, and the timers' results.
@@ -477,21 +457,8 @@ impl RayGi {
         for timer in self.timers.iter_mut().flatten() {
             timer.collect(gpu);
         }
-        let Some(receiver) = &self.pending_count else {
-            return;
-        };
-        match receiver.try_recv() {
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) | Ok(Err(_)) => {
-                self.pending_count = None;
-            }
-            Ok(Ok(())) => {
-                self.pending_count = None;
-                if let Ok(mapped) = self.count_readback.slice(..).get_mapped_range() {
-                    self.active_cells = bytemuck::cast_slice::<u8, u32>(&mapped)[0];
-                }
-                self.count_readback.unmap();
-            }
+        if let Some(count) = self.count_readback.take(&gpu.device) {
+            self.active_cells = count[0];
         }
     }
 

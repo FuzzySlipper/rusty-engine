@@ -19,9 +19,9 @@
 //! (`within`), so the order the renderer encodes is the nesting it reports.
 
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, TryRecvError};
 
 use crate::gpu::FrameClock;
+use crate::readback::CounterReadback;
 use crate::Gpu;
 
 /// Begin and end of the pass.
@@ -51,13 +51,12 @@ pub(crate) struct PassTimer {
     pass: &'static str,
     queries: wgpu::QuerySet,
     resolve: wgpu::Buffer,
-    readback: wgpu::Buffer,
+    /// In flight, a timed frame's stamps are mapping.
+    readback: CounterReadback,
     /// Nanoseconds per timestamp tick.
     period: f32,
     /// The renderer's frame clock.
     frames: FrameClock,
-    /// The readback of a timed frame is mapping; its result arrives here.
-    pending: Option<Receiver<Result<(), wgpu::BufferAsyncError>>>,
     /// The frame whose stamps were resolved and wait for the submit, or
     /// whose readback is mapping.
     resolved: Option<u64>,
@@ -88,15 +87,9 @@ impl PassTimer {
                     usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
                     mapped_at_creation: false,
                 }),
-                readback: device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(pass),
-                    size: STAMP_BYTES,
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
+                readback: CounterReadback::new(device, pass, (STAMP_BYTES / 4) as usize),
                 period: gpu.queue.get_timestamp_period(),
                 frames: gpu.frames().clone(),
-                pending: None,
                 resolved: None,
                 recent: VecDeque::with_capacity(WINDOW),
                 within: None,
@@ -106,41 +99,30 @@ impl PassTimer {
     /// Take the time of the pending timed frame if its readback has mapped,
     /// without waiting. Call once per frame before the pass.
     pub fn collect(&mut self, gpu: &Gpu) {
-        let Some(receiver) = self.pending.as_ref() else {
+        if !self.readback.in_flight() {
             return;
-        };
-        // Mapping completes in a poll; this one never blocks.
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        match receiver.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Ok(Ok(())) => {
-                if let Ok(mapped) = self.readback.slice(..).get_mapped_range() {
-                    let stamp = |index: usize| {
-                        u64::from_le_bytes(mapped[index * 8..index * 8 + 8].try_into().unwrap())
-                    };
-                    let ticks = stamp(1).saturating_sub(stamp(0));
-                    let ms = ticks as f64 * f64::from(self.period) / 1_000_000.0;
-                    if self.recent.len() == WINDOW {
-                        self.recent.pop_front();
-                    }
-                    if let Some(frame) = self.resolved {
-                        self.recent.push_back((frame, ms));
-                        self.frames.returned(frame);
-                    }
-                }
-                self.readback.unmap();
-            }
-            // A failed or abandoned map leaves nothing mapped; the next
-            // frame times again.
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => {}
         }
-        self.pending = None;
-        self.resolved = None;
+        if let Some(words) = self.readback.take(&gpu.device) {
+            let stamp =
+                |index: usize| u64::from(words[index * 2]) | u64::from(words[index * 2 + 1]) << 32;
+            let ticks = stamp(1).saturating_sub(stamp(0));
+            let ms = ticks as f64 * f64::from(self.period) / 1_000_000.0;
+            if self.recent.len() == WINDOW {
+                self.recent.pop_front();
+            }
+            if let Some(frame) = self.resolved {
+                self.recent.push_back((frame, ms));
+                self.frames.returned(frame);
+            }
+        }
+        if !self.readback.in_flight() {
+            self.resolved = None;
+        }
     }
 
     /// Whether this frame's pass is timed: no earlier readback is mapping.
     fn armed(&self) -> bool {
-        self.pending.is_none()
+        !self.readback.in_flight()
     }
 
     pub fn render_writes(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
@@ -209,23 +191,16 @@ impl PassTimer {
         if self.armed() {
             self.within = self.frames.within();
             encoder.resolve_query_set(&self.queries, 0..STAMPS, &self.resolve, 0);
-            encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, None);
+            self.readback.copy(encoder, &self.resolve, 0);
             self.resolved = Some(self.frames.now());
         }
     }
 
     /// After the encoder was submitted: start reading the stamps back.
     pub fn submitted(&mut self) {
-        if self.resolved.is_none() || self.pending.is_some() {
-            return;
+        if self.resolved.is_some() {
+            self.readback.submitted();
         }
-        let (sender, receiver) = std::sync::mpsc::channel();
-        self.readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = sender.send(result);
-            });
-        self.pending = Some(receiver);
     }
 
     /// Forget the recent frames, as when the pass changes what it does.
@@ -296,7 +271,7 @@ mod tests {
         // until it has.
         let read_back = |timer: &mut PassTimer| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while timer.pending.is_some() {
+            while timer.readback.in_flight() {
                 assert!(
                     std::time::Instant::now() < deadline,
                     "the timing read-back never came back"

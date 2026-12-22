@@ -24,7 +24,6 @@
 //! resolve the same way every frame and every run.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, TryRecvError};
 
 use glam::{Mat4, Vec3};
 
@@ -33,6 +32,7 @@ use crate::batch::Pass;
 use crate::frame::ViewLayer;
 use crate::mesh_pool::MeshPool;
 use crate::occlusion::Occluders;
+use crate::readback::CounterReadback;
 use crate::shaders::Features;
 use crate::shadows::CopyReach;
 use crate::tables::{GpuMesh, MeshRef};
@@ -191,10 +191,9 @@ pub(crate) struct ScatterSelect {
     scratch_bytes: u64,
     pub args: wgpu::Buffer,
     stats: wgpu::Buffer,
-    stats_readback: wgpu::Buffer,
+    stats_readback: CounterReadback,
     /// Bound in place of a view's occluder pyramid when it has none.
     no_occluders: wgpu::Buffer,
-    pending_stats: Option<Receiver<Result<(), wgpu::BufferAsyncError>>>,
     timer: Option<PassTimer>,
     /// The draws, in order (by features, mesh and material).
     pub draws: Vec<SelectedDraw>,
@@ -337,12 +336,11 @@ impl ScatterSelect {
                 (STATS * 4) as u64,
                 storage | wgpu::BufferUsages::COPY_SRC,
             ),
-            stats_readback: storage_buffer(
+            stats_readback: CounterReadback::new(
+                device,
                 "render-wgpu scatter select stats readback",
-                (STATS * 4) as u64,
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                STATS,
             ),
-            pending_stats: None,
             no_occluders: crate::occlusion::no_pyramid(
                 device,
                 "render-wgpu scatter select no occluders",
@@ -886,9 +884,7 @@ impl ScatterSelect {
         if let Some(timer) = &mut self.timer {
             timer.resolve(encoder);
         }
-        if self.pending_stats.is_none() {
-            encoder.copy_buffer_to_buffer(&self.stats, 0, &self.stats_readback, 0, None);
-        }
+        self.stats_readback.copy(encoder, &self.stats, 0);
     }
 
     /// After the view's encoder was submitted: read the stats and timing.
@@ -899,37 +895,13 @@ impl ScatterSelect {
         if let Some(timer) = &mut self.timer {
             timer.submitted();
         }
-        if self.pending_stats.is_none() {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            self.stats_readback
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = sender.send(result);
-                });
-            self.pending_stats = Some(receiver);
-        }
+        self.stats_readback.submitted();
     }
 
     fn collect(&mut self, gpu: &Gpu) {
-        let Some(receiver) = self.pending_stats.as_ref() else {
-            return;
-        };
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        match receiver.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Ok(Ok(())) => {
-                if let Ok(mapped) = self.stats_readback.slice(..).get_mapped_range() {
-                    for (index, value) in self.values.iter_mut().enumerate() {
-                        *value = u32::from_le_bytes(
-                            mapped[index * 4..index * 4 + 4].try_into().unwrap(),
-                        );
-                    }
-                }
-                self.stats_readback.unmap();
-            }
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => {}
+        if let Some(stats) = self.stats_readback.take(&gpu.device) {
+            self.values.copy_from_slice(stats);
         }
-        self.pending_stats = None;
     }
 
     /// The byte offset of a draw's arguments.

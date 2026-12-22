@@ -67,6 +67,7 @@ mod probes;
 mod ray_gi;
 mod ray_scene;
 mod ray_shadows;
+mod readback;
 mod resources;
 mod scatter;
 mod scatter_select;

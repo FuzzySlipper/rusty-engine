@@ -10,12 +10,11 @@
 //! slices; a cluster past its capacity keeps the first lights and the readout
 //! counts the overflow.
 
-use std::sync::mpsc::{Receiver, TryRecvError};
-
 use glam::Mat4;
 
 use crate::camera::CameraMatrices;
 use crate::frame::LightRange;
+use crate::readback::CounterReadback;
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
 
@@ -32,7 +31,7 @@ const WORKGROUP: u32 = 64;
 /// `ClusterParams`: two matrices and three vectors.
 const PARAMS_BYTES: u64 = 64 + 64 + 16 + 16 + 16;
 /// `stats`: overflowed clusters, binned lights, global lights, spare.
-const STATS_BYTES: u64 = 16;
+const STATS: usize = 4;
 const PASS: &str = "light-clusters";
 
 /// The light clustering of the last world view, for diagnostics.
@@ -68,8 +67,7 @@ pub(crate) struct LightClusters {
     /// Bound at `rusty::view` binding 7 for the lighting module.
     pub clusters: wgpu::Buffer,
     stats: wgpu::Buffer,
-    stats_readback: wgpu::Buffer,
-    pending_stats: Option<Receiver<Result<(), wgpu::BufferAsyncError>>>,
+    stats_readback: CounterReadback,
     timer: Option<PassTimer>,
     enabled: bool,
     fallback: Option<String>,
@@ -182,17 +180,16 @@ impl LightClusters {
             ),
             stats: buffer(
                 "render-wgpu light cluster stats",
-                STATS_BYTES,
+                (STATS * 4) as u64,
                 wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
             ),
-            stats_readback: buffer(
+            stats_readback: CounterReadback::new(
+                device,
                 "render-wgpu light cluster stats readback",
-                STATS_BYTES,
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                STATS,
             ),
-            pending_stats: None,
             timer: PassTimer::new(gpu, PASS),
             enabled: false,
             fallback: None,
@@ -294,9 +291,7 @@ impl LightClusters {
         if let Some(timer) = &mut self.timer {
             timer.resolve(encoder);
         }
-        if self.pending_stats.is_none() {
-            encoder.copy_buffer_to_buffer(&self.stats, 0, &self.stats_readback, 0, None);
-        }
+        self.stats_readback.copy(encoder, &self.stats, 0);
         self.enabled = true;
         self.fallback = None;
         ClusterUniform {
@@ -334,39 +329,16 @@ impl LightClusters {
         if let Some(timer) = &mut self.timer {
             timer.submitted();
         }
-        if self.pending_stats.is_none() {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            self.stats_readback
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = sender.send(result);
-                });
-            self.pending_stats = Some(receiver);
-        }
+        self.stats_readback.submitted();
     }
 
     /// Take the last readback's stats if it has mapped, without waiting.
     fn collect(&mut self, gpu: &Gpu) {
-        let Some(receiver) = self.pending_stats.as_ref() else {
-            return;
-        };
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        match receiver.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Ok(Ok(())) => {
-                if let Ok(mapped) = self.stats_readback.slice(..).get_mapped_range() {
-                    let word = |index: usize| {
-                        u32::from_le_bytes(mapped[index * 4..index * 4 + 4].try_into().unwrap())
-                    };
-                    self.overflowed_clusters = word(0);
-                    self.binned_lights = word(1);
-                    self.global_lights = word(2);
-                }
-                self.stats_readback.unmap();
-            }
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => {}
+        if let Some(stats) = self.stats_readback.take(&gpu.device) {
+            self.overflowed_clusters = stats[0];
+            self.binned_lights = stats[1];
+            self.global_lights = stats[2];
         }
-        self.pending_stats = None;
     }
 
     pub fn timing(&self) -> GpuPassTiming {

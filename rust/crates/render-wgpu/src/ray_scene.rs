@@ -50,9 +50,9 @@
 use crate::Instant;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Weak};
 
+use crate::readback::CounterReadback;
 use crate::tables::{CpuGeometry, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
 use crate::{Gpu, Renderer, SettingRefusal};
 
@@ -620,8 +620,7 @@ pub(crate) struct RayScene {
     pipeline: Option<wgpu::ComputePipeline>,
     params: wgpu::Buffer,
     counters: wgpu::Buffer,
-    counters_readback: wgpu::Buffer,
-    pending_counters: Option<Receiver<Result<(), wgpu::BufferAsyncError>>>,
+    counters_readback: CounterReadback,
     /// The last read-back counters, and whether any have been: the first
     /// build waits for its own.
     counted: [u32; COUNTERS],
@@ -689,12 +688,11 @@ impl RayScene {
                     | wgpu::BufferUsages::COPY_DST
                     | wgpu::BufferUsages::COPY_SRC,
             ),
-            counters_readback: buffer(
+            counters_readback: CounterReadback::new(
+                device,
                 "render-wgpu ray instances counters readback",
-                counter_bytes,
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                COUNTERS,
             ),
-            pending_counters: None,
             counted: [0; COUNTERS],
             counted_once: false,
             stale: true,
@@ -786,20 +784,8 @@ impl RayScene {
 
     /// Take the counters of the last read-back build, without waiting.
     fn collect_counters(&mut self) {
-        let Some(receiver) = &self.pending_counters else {
-            return;
-        };
-        match receiver.try_recv() {
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) | Ok(Err(_)) => self.pending_counters = None,
-            Ok(Ok(())) => {
-                self.pending_counters = None;
-                if let Ok(mapped) = self.counters_readback.slice(..).get_mapped_range() {
-                    let words: &[u32] = bytemuck::cast_slice(&mapped);
-                    self.counted.copy_from_slice(&words[..COUNTERS]);
-                }
-                self.counters_readback.unmap();
-            }
+        if let Some(counted) = self.counters_readback.take(&self.device) {
+            self.counted.copy_from_slice(counted);
         }
     }
 }
@@ -1383,24 +1369,12 @@ impl Renderer {
             }));
             timer.resolve(&mut after);
         }
-        let read_back = scene.pending_counters.is_none();
-        if read_back {
-            after.copy_buffer_to_buffer(&scene.counters, 0, &scene.counters_readback, 0, None);
-        }
+        scene.counters_readback.copy(&mut after, &scene.counters, 0);
         queue.submit([written, raw, after.finish()]);
         if let Some(timer) = &mut scene.timer {
             timer.submitted();
         }
-        if read_back {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            scene
-                .counters_readback
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = sender.send(result);
-                });
-            scene.pending_counters = Some(receiver);
-        }
+        scene.counters_readback.submitted();
         if recorded {
             scene.tlas_builds += 1;
             scene.traceable = true;

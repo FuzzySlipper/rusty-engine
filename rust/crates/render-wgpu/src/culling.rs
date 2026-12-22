@@ -31,13 +31,12 @@
 //! A device without compute shaders, indirect execution or indirect first
 //! instance keeps the CPU draw list and the readout says why.
 
-use std::sync::mpsc::{Receiver, TryRecvError};
-
 use glam::Mat4;
 
 use crate::batch::{Batch, DrawList, Frustum};
 use crate::frame::ViewLayer;
 use crate::occlusion::Occluders;
+use crate::readback::CounterReadback;
 use crate::tables::Aabb;
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
@@ -54,7 +53,7 @@ const PARAMS_STRIDE: u64 = 256;
 const NO_OCCLUDER: u32 = 1 << 31;
 /// `wgpu::util::DrawIndexedIndirectArgs`.
 const ARGS_BYTES: u64 = 20;
-const STATS_BYTES: u64 = 16;
+const STATS: usize = 4;
 /// `shown`: one flag per part slot.
 const SHOWN_BYTES: u64 = 4;
 const PASS: &str = "gpu-cull";
@@ -185,8 +184,7 @@ pub(crate) struct GpuCulling {
     /// The world layer's and the viewmodel layer's uploads (`ViewLayer`).
     layers: [LayerBuffers; 2],
     stats: wgpu::Buffer,
-    stats_readback: wgpu::Buffer,
-    pending_stats: Option<Receiver<Result<(), wgpu::BufferAsyncError>>>,
+    stats_readback: CounterReadback,
     timer: Option<PassTimer>,
     select_timer: Option<PassTimer>,
     multi_draw: bool,
@@ -370,17 +368,16 @@ impl GpuCulling {
             layers: [LayerBuffers::new(device), LayerBuffers::new(device)],
             stats: buffer(
                 "render-wgpu gpu cull stats",
-                STATS_BYTES,
+                (STATS * 4) as u64,
                 wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
             ),
-            stats_readback: buffer(
+            stats_readback: CounterReadback::new(
+                device,
                 "render-wgpu gpu cull stats readback",
-                STATS_BYTES,
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                STATS,
             ),
-            pending_stats: None,
             timer: PassTimer::new(gpu, PASS),
             select_timer: PassTimer::new(gpu, SELECT_PASS),
             // wgpu 30 draws several indirect arguments in one call wherever
@@ -800,9 +797,7 @@ impl GpuCulling {
                 timer.resolve(encoder);
             }
         }
-        if self.pending_stats.is_none() {
-            encoder.copy_buffer_to_buffer(&self.stats, 0, &self.stats_readback, 0, None);
-        }
+        self.stats_readback.copy(encoder, &self.stats, 0);
         if occluders.is_none() {
             // No occluders were selected: that pass reports no time.
             if let Some(timer) = &mut self.select_timer {
@@ -829,36 +824,13 @@ impl GpuCulling {
         {
             timer.submitted();
         }
-        if self.pending_stats.is_none() {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            self.stats_readback
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = sender.send(result);
-                });
-            self.pending_stats = Some(receiver);
-        }
+        self.stats_readback.submitted();
     }
 
     fn collect(&mut self, gpu: &Gpu) {
-        let Some(receiver) = self.pending_stats.as_ref() else {
-            return;
-        };
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        match receiver.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Ok(Ok(())) => {
-                if let Ok(mapped) = self.stats_readback.slice(..).get_mapped_range() {
-                    let stat = |index: usize| {
-                        u32::from_le_bytes(mapped[index * 4..index * 4 + 4].try_into().unwrap())
-                    };
-                    (self.visible, self.occluded, self.occluders) = (stat(0), stat(1), stat(2));
-                }
-                self.stats_readback.unmap();
-            }
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => {}
+        if let Some(stats) = self.stats_readback.take(&gpu.device) {
+            (self.visible, self.occluded, self.occluders) = (stats[0], stats[1], stats[2]);
         }
-        self.pending_stats = None;
     }
 
     pub fn timing(&self) -> GpuPassTiming {

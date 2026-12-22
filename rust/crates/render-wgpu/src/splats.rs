@@ -90,6 +90,7 @@ use glam::{DMat4, Mat4, Vec3};
 
 use crate::glb::GlbSplats;
 use crate::motion::MotionWrite;
+use crate::readback::CounterReadback;
 use crate::resources::DecodedImage;
 use crate::tables::Aabb;
 use crate::target::{ColorTarget, DEPTH_FORMAT};
@@ -3615,13 +3616,12 @@ impl Pipelines {
 /// compacted sizes.
 struct Tally {
     counter: wgpu::Buffer,
-    readback: wgpu::Buffer,
+    readback: CounterReadback,
     /// This frame drew runs, cleared the counters, and copied them.
     drew: bool,
     cleared: bool,
     copied: bool,
-    pending: Option<std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
-    /// The pending readback is from before a frame that kept nothing.
+    /// The readback in flight is from before a frame that kept nothing.
     stale: bool,
     /// Gaussians, then cards.
     last: [u64; 2],
@@ -3649,15 +3649,14 @@ impl Tally {
                     | wgpu::BufferUsages::COPY_DST
                     | wgpu::BufferUsages::COPY_SRC,
             ),
-            readback: buffer(
+            readback: CounterReadback::new(
+                device,
                 "render-wgpu splats tally readback",
-                TALLY_BYTES,
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                (TALLY_BYTES / 4) as usize,
             ),
             drew: false,
             cleared: false,
             copied: false,
-            pending: None,
             stale: false,
             last: [0; 2],
         }
@@ -3670,48 +3669,25 @@ impl Tally {
         self.cleared = false;
         if !std::mem::take(&mut self.drew) {
             self.last = [0; 2];
-            self.stale = self.pending.is_some();
+            self.stale = self.readback.in_flight();
         }
         if std::mem::take(&mut self.copied) {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            self.readback
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = sender.send(result);
-                });
-            self.pending = Some(receiver);
+            self.readback.submitted();
             return;
         }
-        let Some(receiver) = &self.pending else {
-            return;
-        };
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        match receiver.try_recv() {
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Ok(Ok(())) => {
-                if let Ok(mapped) = self.readback.slice(..).get_mapped_range() {
-                    if !self.stale {
-                        let word = |at: usize| {
-                            u64::from(u32::from_le_bytes(
-                                mapped[at..at + 4].try_into().expect("four bytes"),
-                            ))
-                        };
-                        self.last = [word(0), word(4)];
-                    }
-                }
-                self.readback.unmap();
+        if let Some(kept) = self.readback.take(&gpu.device) {
+            if !self.stale {
+                self.last = [u64::from(kept[0]), u64::from(kept[1])];
             }
-            Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
         }
-        self.pending = None;
-        self.stale = false;
+        self.stale &= self.readback.in_flight();
     }
 
     /// Before a view's runs: the frame's first clears the counters, unless
     /// the last copy is still being read.
     fn begin_view(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.drew = true;
-        if !self.cleared && self.pending.is_none() {
+        if !self.cleared && !self.readback.in_flight() {
             encoder.clear_buffer(&self.counter, TALLY_OFFSET, Some(TALLY_BYTES));
             self.cleared = true;
         }
@@ -3720,13 +3696,7 @@ impl Tally {
     /// After a view's runs: copy the frame's counts so far.
     fn end_view(&mut self, encoder: &mut wgpu::CommandEncoder) {
         if self.cleared {
-            encoder.copy_buffer_to_buffer(
-                &self.counter,
-                TALLY_OFFSET,
-                &self.readback,
-                0,
-                Some(TALLY_BYTES),
-            );
+            self.readback.copy(encoder, &self.counter, TALLY_OFFSET);
             self.copied = true;
         }
     }
