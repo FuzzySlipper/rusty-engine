@@ -1,4 +1,4 @@
-use super::tests::{plain_material, primitive_request};
+use super::tests::{plain_material, primitive_request, realtime_sprite_update};
 use super::*;
 use crate::composition::ABI_OK;
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::appearance::tests::realtime_sprite_update;
 use render_presentation::PresentationWorld;
 
 const FEATURES: &str =
