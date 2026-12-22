@@ -27,10 +27,7 @@ fn fixture(path: &str) -> Vec<u8> {
 fn world(ops: Vec<RenderDiff>) -> PresentationWorld {
     let mut world = PresentationWorld::default();
     world
-        .apply(RenderFrameDiff {
-            publication: None,
-            ops,
-        })
+        .apply(RenderFrameDiff { ops })
         .expect("retained model admits the fixture");
     world
 }

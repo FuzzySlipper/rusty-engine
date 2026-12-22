@@ -81,7 +81,7 @@ fn fact(object_id: u64, appearance: NativeAppearanceHandle) -> NativeAppearanceF
 #[test]
 fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() {
     let mut appearance =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
 
     appearance.begin_call();
@@ -408,7 +408,7 @@ fn native_implicit_mesh_generation_keeps_renderer_owners_alive_until_released() 
 fn generation_takes_any_region_count_and_samples_spacing_only_for_interpolated_boundaries() {
     const REGIONS: usize = 300;
     let mut appearance =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
     appearance.begin_call();
     implicit.begin_call();
@@ -590,7 +590,7 @@ fn generation_takes_any_region_count_and_samples_spacing_only_for_interpolated_b
 #[test]
 fn native_sampled_volume_copies_snapshots_and_invalidates_stale_generation() {
     let mut appearance =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
 
     appearance.begin_call();
@@ -812,7 +812,7 @@ fn whole_volume_request(
 #[test]
 fn native_sampled_volume_blocks_carry_sample_materials_and_regenerate_only_dirty_blocks() {
     let mut appearance =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
     appearance.begin_call();
     implicit.begin_call();
@@ -1176,7 +1176,7 @@ fn native_sampled_volume_blocks_carry_sample_materials_and_regenerate_only_dirty
 #[test]
 fn native_implicit_nodes_reject_foreign_tokens() {
     let mut appearance =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
 
     appearance.begin_call();
@@ -1385,7 +1385,7 @@ fn native_implicit_nodes_reject_foreign_tokens() {
 #[test]
 fn native_implicit_frustum_samples_taper_with_start_to_end_orientation() {
     let mut appearance =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
 
     appearance.begin_call();
@@ -1492,7 +1492,7 @@ fn implicit_backend_panics_return_their_diagnostic() {
 #[test]
 fn capturing_an_audit_piece_id_again_replaces_the_earlier_capture() {
     let mut appearance =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let mut implicit = RuntimeImplicitBridge::new();
     appearance.begin_call();
     implicit.begin_call();

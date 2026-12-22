@@ -628,7 +628,6 @@ pub struct NavPathReadout {
     pub outcome: NavPathOutcome,
     pub visited: usize,
     pub path: Vec<VoxelCoord>,
-    pub path_hash: u64,
     /// On `NoPath`, the visited cell nearest the goal.
     pub nearest: Option<VoxelCoord>,
 }
@@ -782,7 +781,6 @@ pub struct WeightedNavPathReadout {
     pub visited: usize,
     pub total_cost: u64,
     pub path: Vec<VoxelCoord>,
-    pub path_hash: u64,
 }
 
 /// Why a weighted navigation query could not produce an ordinary readout.
@@ -900,7 +898,6 @@ pub struct VolumetricNavReadout {
     pub visited: usize,
     pub path_len: usize,
     pub path: Vec<VoxelCoord>,
-    pub path_hash: u64,
 }
 
 /// Deterministic weighted path facts over resident voxel space.
@@ -910,7 +907,6 @@ pub struct WeightedVolumetricNavPathReadout {
     pub visited: usize,
     pub total_cost: u64,
     pub path: Vec<VoxelCoord>,
-    pub path_hash: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -970,7 +966,6 @@ pub struct DirectNavMovementReadout {
     pub next_waypoint: Vec3,
     pub distance_units: f32,
     pub reached: bool,
-    pub path_hash: u64,
 }
 
 /// Why a direct-nav movement request was rejected. A step target can be a
@@ -1085,14 +1080,6 @@ fn voxel_is_solid(world: &VoxelWorld, coord: VoxelCoord) -> bool {
         .get(chunk)
         .and_then(|data| data.get(local))
         .is_some_and(|value| value.is_solid())
-}
-
-/// Query a deterministic shortest path through the nav projection.
-pub fn find_path(
-    projection: &NavProjection,
-    query: NavPathQuery,
-) -> Result<NavPathReadout, NavError> {
-    find_path_with_policy(projection, query, PlanarNavNeighborPolicy::default())
 }
 
 /// Query a deterministic shortest path with explicit vertical step tolerance.
@@ -1322,7 +1309,6 @@ fn nav_readout(search: PlanarSearch) -> NavPathReadout {
         PlanarSearch::Reached { visited, path, .. } => NavPathReadout {
             outcome: NavPathOutcome::Reached,
             visited,
-            path_hash: hash_path(&path),
             path,
             nearest: None,
         },
@@ -1332,7 +1318,6 @@ fn nav_readout(search: PlanarSearch) -> NavPathReadout {
             outcome: NavPathOutcome::NoPath,
             visited,
             path: Vec::new(),
-            path_hash: hash_path(&[]),
             nearest: Some(nearest),
         },
     }
@@ -1671,7 +1656,7 @@ fn column_steps(
 
 /// Query a deterministic, bounded 3D path through resident voxel space.
 ///
-/// This is intentionally separate from [`find_path`]: planar walkable-surface
+/// This is intentionally separate from [`find_path_with_policy`]: planar walkable-surface
 /// navigation remains the default runtime movement substrate, while this opt-in
 /// query exists for procgen/conformance checks that need vertical connectivity.
 /// Missing/unloaded chunks are non-traversable so searches cannot leak into
@@ -1846,7 +1831,7 @@ pub fn find_weighted_volumetric_path(
 /// This is intentionally small: it is not a full pathfinding replacement, nor
 /// does it mutate authority. It gives host callers a canonical service readout
 /// for simple enemy approach behavior while fuller
-/// voxel-derived path following remains on [`find_path`].
+/// voxel-derived path following remains on [`find_path_with_policy`].
 pub fn propose_direct_nav_movement(
     request: DirectNavMovementRequest,
 ) -> Result<DirectNavMovementReadout, DirectNavMovementError> {
@@ -1862,17 +1847,12 @@ pub fn propose_direct_nav_movement(
     } else {
         request.from + (delta * (request.max_step_units / distance))
     };
-    let readout = DirectNavMovementReadout {
+    Ok(DirectNavMovementReadout {
         from: round_vec3(request.from),
         target: round_vec3(request.target),
         next_waypoint: round_vec3(next_waypoint),
         distance_units: round_f32(distance),
         reached,
-        path_hash: 0,
-    };
-    Ok(DirectNavMovementReadout {
-        path_hash: hash_direct_nav_movement(&readout),
-        ..readout
     })
 }
 
@@ -1968,7 +1948,6 @@ fn volumetric_readout(
         outcome,
         visited,
         path_len: path.len(),
-        path_hash: hash_path(&path),
         path,
     }
 }
@@ -1983,7 +1962,6 @@ fn weighted_volumetric_readout(
         outcome,
         visited,
         total_cost,
-        path_hash: hash_path(&path),
         path,
     }
 }
@@ -1998,7 +1976,6 @@ fn weighted_nav_readout(
         outcome,
         visited,
         total_cost,
-        path_hash: hash_path(&path),
         path,
     }
 }
@@ -2016,30 +1993,6 @@ fn reconstruct_path(
     }
     path.reverse();
     path
-}
-
-/// Human-reviewable deterministic summary used by committed fixtures.
-pub fn describe_nav_path(projection: &NavProjection, readout: &NavPathReadout) -> String {
-    let mut out = String::new();
-    out.push_str("nav-path 1\n");
-    out.push_str(&format!("walkable={}\n", projection.walkable_len()));
-    out.push_str(&format!(
-        "projection_hash={:016x}\n",
-        projection.projection_hash()
-    ));
-    out.push_str(&format!("outcome={:?}\n", readout.outcome));
-    out.push_str(&format!("visited={}\n", readout.visited));
-    out.push_str(&format!("path_len={}\n", readout.path.len()));
-    out.push_str("path=");
-    for (index, coord) in readout.path.iter().enumerate() {
-        if index > 0 {
-            out.push_str(" -> ");
-        }
-        out.push_str(&format!("{},{},{}", coord.x, coord.y, coord.z));
-    }
-    out.push('\n');
-    out.push_str(&format!("path_hash={:016x}\n", readout.path_hash));
-    out
 }
 
 /// A projection hashes to the sum of its cells' hashes, so local refreshes
@@ -2062,15 +2015,6 @@ fn edge_hash(from: VoxelCoord, to: VoxelCoord) -> u64 {
     let mut h = fnv_offset();
     feed_coord(&mut h, from);
     feed_coord(&mut h, to);
-    h
-}
-
-fn hash_path(path: &[VoxelCoord]) -> u64 {
-    let mut h = fnv_offset();
-    feed_u64(&mut h, path.len() as u64);
-    for coord in path {
-        feed_coord(&mut h, *coord);
-    }
     h
 }
 
@@ -2101,26 +2045,6 @@ fn feed_u64(h: &mut u64, value: u64) {
     }
 }
 
-fn hash_direct_nav_movement(readout: &DirectNavMovementReadout) -> u64 {
-    let mut h = fnv_offset();
-    feed_vec3_bits(&mut h, readout.from);
-    feed_vec3_bits(&mut h, readout.target);
-    feed_vec3_bits(&mut h, readout.next_waypoint);
-    feed_f32_bits(&mut h, readout.distance_units);
-    feed_byte(&mut h, u8::from(readout.reached));
-    h
-}
-
-fn feed_vec3_bits(h: &mut u64, value: Vec3) {
-    feed_f32_bits(h, value.x);
-    feed_f32_bits(h, value.y);
-    feed_f32_bits(h, value.z);
-}
-
-fn feed_f32_bits(h: &mut u64, value: f32) {
-    feed_u64(h, value.to_bits() as u64);
-}
-
 fn vec3_is_finite(value: Vec3) -> bool {
     value.x.is_finite() && value.y.is_finite() && value.z.is_finite()
 }
@@ -2136,6 +2060,13 @@ fn round_f32(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn find_path(
+        projection: &NavProjection,
+        query: NavPathQuery,
+    ) -> Result<NavPathReadout, NavError> {
+        find_path_with_policy(projection, query, PlanarNavNeighborPolicy::default())
+    }
     use core_space::{ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
     use core_voxel::VoxelValue;
     use svc_volume::VoxelChunk;
@@ -2234,7 +2165,6 @@ mod tests {
             .expect("stair path");
             assert_eq!(readout.outcome, NavPathOutcome::Reached);
             assert_eq!(readout.path, expected);
-            assert_eq!(readout.path_hash, hash_path(&expected));
         }
     }
 
@@ -2599,7 +2529,6 @@ mod tests {
             vec![start, detour[0], detour[1], detour[2], detour[3], detour[4], goal]
         );
         assert_eq!(readout.total_cost, 6);
-        assert_eq!(readout.path_hash, hash_path(&readout.path));
     }
 
     #[test]
@@ -2929,7 +2858,7 @@ mod tests {
     }
 
     #[test]
-    fn path_readout_matches_committed_golden() {
+    fn a_path_leaves_the_tunnel_by_its_cells() {
         let projection = projection();
         let (start, goal) = tunnel_nav_endpoints();
         let readout = find_path(
@@ -2941,9 +2870,22 @@ mod tests {
             },
         )
         .expect("path");
+        assert_eq!(readout.outcome, NavPathOutcome::Reached);
+        assert_eq!(readout.visited, 9);
         assert_eq!(
-            describe_nav_path(&projection, &readout),
-            include_str!("../../../../fixtures/nav/generated-tunnel-path.snapshot.txt")
+            readout.path,
+            [
+                (4, 8),
+                (3, 8),
+                (2, 8),
+                (2, 7),
+                (2, 6),
+                (2, 5),
+                (2, 4),
+                (2, 3),
+                (2, 2)
+            ]
+            .map(|(x, z)| VoxelCoord::new(x, 1, z))
         );
     }
 
@@ -2971,7 +2913,6 @@ mod tests {
         assert_eq!(readout.path, vertical_path);
         assert_eq!(readout.path_len, 4);
         assert_eq!(readout.visited, 4);
-        assert_ne!(readout.path_hash, 0);
     }
 
     #[test]
@@ -3117,18 +3058,7 @@ mod tests {
     #[test]
     fn volumetric_path_output_is_deterministic_and_planar_defaults_hold() {
         let projection = projection();
-        let (start, goal) = tunnel_nav_endpoints();
-        let planar = find_path(
-            &projection,
-            NavPathQuery {
-                start,
-                goal,
-                max_visited: 128,
-            },
-        )
-        .expect("planar path");
         assert_eq!(projection.projection_hash(), 0x3143_6e7d_f5df_baee);
-        assert_eq!(planar.path_hash, 0x09ed_0284_f7c1_75e1);
 
         let mut world = solid_test_world();
         let path = [
@@ -3146,7 +3076,6 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(first.outcome, VolumetricNavOutcome::Reached);
         assert_eq!(first.path, path);
-        assert_ne!(first.path_hash, planar.path_hash);
     }
 
     #[test]
@@ -3279,7 +3208,6 @@ mod tests {
         assert_eq!(readout.next_waypoint, Vec3::new(0.0, 0.598, -2.264));
         assert_eq!(readout.distance_units, 4.01);
         assert!(!readout.reached);
-        assert_eq!(readout.path_hash, 0x69ed_74d6_9292_2db7);
     }
 
     /// Path queries over a rolling 64×64 box of columns with diagonal

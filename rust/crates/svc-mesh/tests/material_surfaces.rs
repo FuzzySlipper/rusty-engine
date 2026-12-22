@@ -6,13 +6,16 @@ use std::collections::BTreeSet;
 use core_space::{ChunkCoord, ChunkDims, Direction6, GridId, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::{VoxelMaterialId, VoxelValue};
 use svc_mesh::{
-    mesh_cells_standalone_with_options, mesh_chunk_in_world_with_options, mesh_scalar_samples,
-    mesh_scalar_surface, MaterialSurface, MeshPayload, MeshVoxelCell, ScalarRegion, ScalarVolume,
-    SurfaceCharacter, SurfaceMaterials, SurfaceMeshLimits, SurfaceMeshOptions, SurfaceMode,
-    VertexPlacement,
+    mesh_chunk_in_world_with_options, mesh_scalar_samples, mesh_scalar_surface, MaterialSurface,
+    MeshError, MeshPayload, ScalarRegion, ScalarVolume, SurfaceCharacter, SurfaceMaterials,
+    SurfaceMeshLimits, SurfaceMeshOptions, SurfaceMode, VertexPlacement,
 };
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
+
+#[path = "support/cells.rs"]
+mod cells;
+use cells::{mesh_cells, MeshVoxelCell};
 
 const STONE: u16 = 1;
 const BRICK: u16 = 2;
@@ -88,9 +91,8 @@ fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
 #[test]
 fn a_blocky_cube_of_voxels_meshes_as_a_cube_with_flat_faces() {
     let blocky = character(VertexPlacement::Blocky, 0.0, 0.0);
-    let mesh = mesh_cells_standalone_with_options(
+    let mesh = mesh_cells(
         1.0,
-        [0.0; 3],
         &cube(0, 3, BRICK),
         options(&[(BRICK, SurfaceMode::DualContouring, blocky)]),
     )
@@ -129,9 +131,8 @@ fn a_blocky_cube_of_voxels_meshes_as_a_cube_with_flat_faces() {
 #[test]
 fn smooth_placement_rounds_the_corners_that_sharp_placement_keeps() {
     let corner = |placement| {
-        let mesh = mesh_cells_standalone_with_options(
+        let mesh = mesh_cells(
             1.0,
-            [0.0; 3],
             &cube(0, 3, STONE),
             options(&[(
                 STONE,
@@ -154,9 +155,8 @@ fn smooth_placement_rounds_the_corners_that_sharp_placement_keeps() {
 #[test]
 fn roughness_displaces_vertices_deterministically_within_their_cells() {
     let mesh = |roughness| {
-        mesh_cells_standalone_with_options(
+        mesh_cells(
             1.0,
-            [0.0; 3],
             &cube(0, 4, STONE),
             options(&[(
                 STONE,
@@ -197,9 +197,8 @@ fn cube_materials_keep_greedy_faces_beside_a_dual_contoured_material() {
             material_slot: BRICK,
         });
     }
-    let mesh = mesh_cells_standalone_with_options(
+    let mesh = mesh_cells(
         1.0,
-        [0.0; 3],
         &cells,
         options(&[(BRICK, SurfaceMode::GreedyCubes, SurfaceCharacter::default())]),
     )
@@ -477,8 +476,7 @@ fn characters_clamp_into_range_and_a_repeated_slot_takes_its_last_surface() {
 
 #[test]
 fn triangles_carry_finite_geometry() {
-    let mesh = mesh_cells_standalone_with_options(1.0, [0.0; 3], &cube(0, 2, STONE), options(&[]))
-        .unwrap();
+    let mesh = mesh_cells(1.0, &cube(0, 2, STONE), options(&[])).unwrap();
     for (a, b, c) in triangles(&mesh) {
         assert!(face_normal(a, b, c).iter().all(|v| v.is_finite()));
     }
@@ -647,9 +645,8 @@ fn non_occluding_materials_show_the_faces_behind_them_but_not_their_own_inner_fa
                 ..cell
             }),
     );
-    let mesh = mesh_cells_standalone_with_options(
+    let mesh = mesh_cells(
         1.0,
-        [0.0; 3],
         &cells,
         SurfaceMeshOptions {
             non_occluding: BTreeSet::from([WATER]),

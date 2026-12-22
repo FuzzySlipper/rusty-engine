@@ -397,16 +397,6 @@ pub struct MeshPayload {
     pub distance_field: Option<distance_field::DistanceField>,
 }
 
-/// One local-space material cell accepted by the standalone object mesher.
-///
-/// The mesher deliberately owns no durable voxel-object schema. Asset admission
-/// resolves that schema into this small service input before asking for a mesh.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MeshVoxelCell {
-    pub coordinate: [i64; 3],
-    pub material_slot: u16,
-}
-
 /// A meshing failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeshError {
@@ -450,9 +440,6 @@ pub enum MeshError {
     },
     InvalidScalarOrigin,
     InvalidIsovalue,
-    DuplicateCell {
-        coordinate: [i64; 3],
-    },
 }
 
 impl core::fmt::Display for MeshError {
@@ -507,9 +494,6 @@ impl core::fmt::Display for MeshError {
             ),
             MeshError::InvalidScalarOrigin => write!(f, "scalar sample origin must be finite"),
             MeshError::InvalidIsovalue => write!(f, "scalar isovalue must be finite"),
-            MeshError::DuplicateCell { coordinate } => {
-                write!(f, "duplicate mesh cell at {coordinate:?}")
-            }
         }
     }
 }
@@ -726,51 +710,6 @@ fn quad_corners(quad: Quad) -> [[i64; 3]; 4] {
 }
 
 // ── Mesher ─────────────────────────────────────────────────────────────────────
-
-/// Mesh a single chunk in isolation: out-of-chunk neighbours are treated as
-/// **empty**, so all border faces are emitted. Good for standalone fixtures.
-pub fn mesh_chunk_standalone(
-    spec: &VoxelGridSpec,
-    coord: ChunkCoord,
-    chunk: &VoxelChunk,
-) -> Result<MeshPayload, MeshError> {
-    mesh_core(
-        spec,
-        coord,
-        chunk,
-        |_| true,
-        |_, v, _| {
-            let (c, l) = spec.voxel_to_chunk_local(v);
-            c == coord && chunk.get(l).is_some_and(|x| x.is_opaque())
-        },
-        None,
-    )
-}
-
-/// Mesh a complete local-space cell arrangement around an explicit pivot.
-///
-/// Cells are canonicalized by coordinate before face emission, making output
-/// independent of caller iteration order. Omitted neighbours are empty. The
-/// face limit bounds both work and the renderer payload allocation.
-pub fn mesh_cells_standalone(
-    cell_size: f64,
-    pivot: [f64; 3],
-    cells: &[MeshVoxelCell],
-    max_faces: u32,
-) -> Result<MeshPayload, MeshError> {
-    mesh_cells_standalone_with_options(
-        cell_size,
-        pivot,
-        cells,
-        SurfaceMeshOptions {
-            limits: SurfaceMeshLimits {
-                max_source_faces: u64::from(max_faces),
-                ..SurfaceMeshLimits::default()
-            },
-            ..SurfaceMeshOptions::default()
-        },
-    )
-}
 
 /// Extract a dual-contoured surface from an explicit, bounded scalar lattice.
 ///
@@ -1035,181 +974,6 @@ pub fn mesh_scalar_surface(
     })
 }
 
-/// Mesh a complete local-space cell arrangement with an explicit derived
-/// presentation mode. The sampled field and all reconstructed geometry remain
-/// disposable projections of `cells`.
-pub fn mesh_cells_standalone_with_options(
-    cell_size: f64,
-    pivot: [f64; 3],
-    cells: &[MeshVoxelCell],
-    options: SurfaceMeshOptions,
-) -> Result<MeshPayload, MeshError> {
-    if !cell_size.is_finite() || cell_size <= 0.0 {
-        return Err(MeshError::InvalidCellSize);
-    }
-    if !pivot.iter().all(|value| value.is_finite()) {
-        return Err(MeshError::InvalidPivot);
-    }
-
-    let mut occupied = BTreeMap::new();
-    for cell in cells {
-        if occupied
-            .insert(cell.coordinate, cell.material_slot)
-            .is_some()
-        {
-            return Err(MeshError::DuplicateCell {
-                coordinate: cell.coordinate,
-            });
-        }
-    }
-
-    let greedy_faces = |include: &dyn Fn(u16) -> bool,
-                        hides: &dyn Fn(u16, u16) -> bool|
-     -> Result<(Vec<Face>, u32), MeshError> {
-        let mut faces = Vec::new();
-        let mut faces_culled = 0_u32;
-        for (&coordinate, &slot) in &occupied {
-            if !include(slot) {
-                continue;
-            }
-            for dir in Direction6::ALL {
-                let normal = dir.normal();
-                let neighbour = [
-                    coordinate[0] + normal.x as i64,
-                    coordinate[1] + normal.y as i64,
-                    coordinate[2] + normal.z as i64,
-                ];
-                if occupied
-                    .get(&neighbour)
-                    .is_some_and(|neighbour| hides(slot, *neighbour))
-                {
-                    faces_culled = faces_culled.saturating_add(1);
-                } else {
-                    let face_count = faces.len() as u64 + 1;
-                    if face_count > options.limits.max_source_faces {
-                        return Err(MeshError::TooManyFaces {
-                            faces: face_count,
-                            limit: options.limits.max_source_faces,
-                        });
-                    }
-                    faces.push(Face {
-                        state: 0,
-                        slot,
-                        coordinate,
-                        dir,
-                        occlusion: OPEN_CORNERS,
-                    });
-                }
-            }
-        }
-        Ok((faces, faces_culled))
-    };
-
-    if options.all_greedy() {
-        let (faces, faces_culled) =
-            greedy_faces(&|_| true, &|slot, neighbour| options.hides(slot, neighbour))?;
-        let source_faces = faces.len() as u32;
-        let quads = greedy_merge_faces(faces)?;
-        return emit_quads(
-            &quads,
-            cell_size,
-            pivot,
-            [0; 3],
-            source_faces,
-            faces_culled,
-            options.limits,
-            None,
-        );
-    }
-
-    // Every face a solid voxel exposes to empty space: the work charged
-    // to reconstructed admission, whichever mode draws it.
-    let (exposed, _) = greedy_faces(&|_| true, &|_, _| true)?;
-    let Some((&first, _)) = occupied.first_key_value() else {
-        return Ok(empty_payload(options.mode));
-    };
-    let mut minimum = first;
-    let mut maximum = first;
-    for coordinate in occupied.keys() {
-        for axis in 0..3 {
-            minimum[axis] = minimum[axis].min(coordinate[axis]);
-            maximum[axis] = maximum[axis].max(coordinate[axis]);
-        }
-    }
-    let mut low = [0_i64; 3];
-    let mut dims = [0_usize; 3];
-    for axis in 0..3 {
-        low[axis] = minimum[axis]
-            .checked_sub(1)
-            .ok_or(MeshError::CoordinateRangeTooLarge)?;
-        let high = maximum[axis]
-            .checked_add(2)
-            .ok_or(MeshError::CoordinateRangeTooLarge)?;
-        dims[axis] =
-            usize::try_from(high - low[axis]).map_err(|_| MeshError::CoordinateRangeTooLarge)?;
-    }
-    let mut lattice = surface::Lattice::voxels(low, dims, options.limits)?;
-    for (&coordinate, &slot) in &occupied {
-        lattice.set_voxel(
-            coordinate,
-            Some(slot),
-            -svc_volume::DEFAULT_DENSITY_MAGNITUDE,
-        );
-    }
-    let owner = surface::Owner {
-        min: minimum,
-        max: maximum.map(|value| value + 1),
-    };
-    let smooth = reconstruct(lattice, &options, owner, cell_size, pivot, None, None)?;
-    let greedy = |slot: u16| options.surface(slot).mode == SurfaceMode::GreedyCubes;
-    let (faces, faces_culled) = greedy_faces(&greedy, &|slot, neighbour| {
-        greedy(neighbour) && options.hides(slot, neighbour)
-    })?;
-    let mut payload = if faces.is_empty() {
-        smooth
-    } else {
-        let source_faces = faces.len() as u32;
-        let quads = greedy_merge_faces(faces)?;
-        let cubes = emit_quads(
-            &quads,
-            cell_size,
-            pivot,
-            [0; 3],
-            source_faces,
-            faces_culled,
-            options.limits,
-            None,
-        )?;
-        merge_payloads(cubes, smooth, options.mode, options.limits)?
-    };
-    payload.stats.source_faces = exposed.len() as u32;
-    Ok(payload)
-}
-
-/// Reconstruct the owned surface of a voxel lattice in every reconstructed
-/// mode its materials use.
-fn reconstruct(
-    lattice: surface::Lattice,
-    options: &SurfaceMeshOptions,
-    owner: surface::Owner,
-    cell_size: f64,
-    pivot: [f64; 3],
-    layers: Option<&terrain_layers::LayerField<'_>>,
-    occlusion: Option<&occlusion::OcclusionField>,
-) -> Result<MeshPayload, MeshError> {
-    surface::voxel_payload(
-        reconstruction(lattice, options, owner)?,
-        options.characters(),
-        cell_size,
-        pivot,
-        [0.0; 3],
-        1.0,
-        options.limits,
-        layers,
-        occlusion,
-    )
-}
-
 /// The occlusion field around a chunk when the options ask for vertex
 /// occlusion.
 fn occlusion_field(
@@ -1366,42 +1130,6 @@ fn bounds_of(points: impl Iterator<Item = [f32; 3]>) -> MeshBounds {
             max: [0.0; 3],
         }
     }
-}
-
-fn empty_payload(mode: SurfaceMode) -> MeshPayload {
-    MeshPayload {
-        surface_mode: mode,
-        positions: Vec::new(),
-        normals: Vec::new(),
-        tile_coordinates: Vec::new(),
-        layer_weights: Vec::new(),
-        layer_palette: Vec::new(),
-        wide_weights: Vec::new(),
-        occlusion: Vec::new(),
-        indices: Vec::new(),
-        groups: Vec::new(),
-        triangle_owners: Vec::new(),
-        triangle_owner_spans: Vec::new(),
-        bounds: MeshBounds {
-            min: [0.0; 3],
-            max: [0.0; 3],
-        },
-        stats: MeshStats {
-            surface_mode: mode,
-            ..MeshStats::default()
-        },
-        distance_field: None,
-    }
-}
-
-/// Mesh a resident chunk using its **resident neighbour chunks** for border
-/// culling (faces against a non-resident/absent neighbour are emitted). Returns
-/// `None` if `coord` is not resident in `world`.
-pub fn mesh_chunk_in_world(
-    world: &VoxelWorld,
-    coord: ChunkCoord,
-) -> Option<Result<MeshPayload, MeshError>> {
-    mesh_chunk_in_world_with_options(world, coord, &SurfaceMeshOptions::default())
 }
 
 /// Mesh one resident chunk with its materials' surface modes.
@@ -2073,51 +1801,14 @@ fn emit_quads(
     })
 }
 
-impl MeshPayload {
-    /// A deterministic, human-readable dump for golden fixtures.
-    pub fn to_fixture_string(&self) -> String {
-        use core::fmt::Write;
-        let mut s = String::new();
-        let st = self.stats;
-        let _ = writeln!(
-            s,
-            "mesh v={} i={} quads={} emitted={} source={} culled={}",
-            st.vertices, st.indices, st.quads, st.faces_emitted, st.source_faces, st.faces_culled
-        );
-        let _ = writeln!(
-            s,
-            "bounds min={:?} max={:?}",
-            self.bounds.min, self.bounds.max
-        );
-        for g in &self.groups {
-            if let Some(direction) = g.direction {
-                let _ = writeln!(
-                    s,
-                    "group slot={} direction={direction:?} start={} count={}",
-                    g.material_slot, g.start, g.count
-                );
-            } else {
-                let _ = writeln!(
-                    s,
-                    "group slot={} start={} count={}",
-                    g.material_slot, g.start, g.count
-                );
-            }
-        }
-        for (i, p) in self.positions.as_chunks::<3>().0.iter().enumerate() {
-            let n = &self.normals[i * 3..i * 3 + 3];
-            let _ = writeln!(s, "v{i} pos={:?} nrm={:?}", p, n);
-        }
-        for (t, tri) in self.indices.as_chunks::<3>().0.iter().enumerate() {
-            let _ = writeln!(s, "t{t} {} {} {}", tri[0], tri[1], tri[2]);
-        }
-        s
-    }
-}
+#[cfg(test)]
+#[path = "../tests/support/cells.rs"]
+mod cells;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cells::{mesh_cells, mesh_chunk, MeshVoxelCell};
     use core_space::{ChunkDims, GridId, LocalVoxelCoord};
     use core_voxel::VoxelValue;
     use texture_mapping::{project_voxel_surface_tile_corners, repeat_voxel_tile_coordinate};
@@ -2138,10 +1829,65 @@ mod tests {
         LocalVoxelCoord::new(x, y, z)
     }
 
+    fn mesh_cubes(cell_size: f64, cells: &[MeshVoxelCell]) -> MeshPayload {
+        mesh_cells(cell_size, cells, SurfaceMeshOptions::default()).unwrap()
+    }
+
+    fn mesh_chunk_cubes(coord: ChunkCoord, chunk: &VoxelChunk) -> MeshPayload {
+        mesh_chunk(&spec(), coord, chunk, &SurfaceMeshOptions::default()).unwrap()
+    }
+
+    impl MeshPayload {
+        /// A deterministic, human-readable dump for golden fixtures.
+        fn to_fixture_string(&self) -> String {
+            use core::fmt::Write;
+            let mut s = String::new();
+            let st = self.stats;
+            let _ = writeln!(
+                s,
+                "mesh v={} i={} quads={} emitted={} source={} culled={}",
+                st.vertices,
+                st.indices,
+                st.quads,
+                st.faces_emitted,
+                st.source_faces,
+                st.faces_culled
+            );
+            let _ = writeln!(
+                s,
+                "bounds min={:?} max={:?}",
+                self.bounds.min, self.bounds.max
+            );
+            for g in &self.groups {
+                if let Some(direction) = g.direction {
+                    let _ = writeln!(
+                        s,
+                        "group slot={} direction={direction:?} start={} count={}",
+                        g.material_slot, g.start, g.count
+                    );
+                } else {
+                    let _ = writeln!(
+                        s,
+                        "group slot={} start={} count={}",
+                        g.material_slot, g.start, g.count
+                    );
+                }
+            }
+            for (i, p) in self.positions.as_chunks::<3>().0.iter().enumerate() {
+                let n = &self.normals[i * 3..i * 3 + 3];
+                let _ = writeln!(s, "v{i} pos={:?} nrm={:?}", p, n);
+            }
+            for (t, tri) in self.indices.as_chunks::<3>().0.iter().enumerate() {
+                let _ = writeln!(s, "t{t} {} {} {}", tri[0], tri[1], tri[2]);
+            }
+            s
+        }
+    }
+
     #[test]
     fn single_voxel_emits_six_faces() {
         let c = chunk_with(&[(l(1, 1, 1), 1)]);
-        let m = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
+        let m = mesh_chunk_cubes(ChunkCoord::ORIGIN, &c);
         assert_eq!(m.stats.quads, 6);
         assert_eq!(m.stats.source_faces, 6);
         assert_eq!(m.stats.vertices, 24);
@@ -2164,7 +1910,7 @@ mod tests {
     #[test]
     fn emitted_winding_matches_emitted_normal() {
         let c = chunk_with(&[(l(1, 1, 1), 1), (l(2, 1, 1), 1)]);
-        let m = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
+        let m = mesh_chunk_cubes(ChunkCoord::ORIGIN, &c);
         for tri in m.indices.as_chunks::<3>().0.iter() {
             let p: Vec<[f32; 3]> = tri
                 .iter()
@@ -2200,7 +1946,7 @@ mod tests {
     #[test]
     fn two_adjacent_voxels_cull_the_shared_face() {
         let c = chunk_with(&[(l(1, 1, 1), 1), (l(2, 1, 1), 1)]);
-        let m = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
+        let m = mesh_chunk_cubes(ChunkCoord::ORIGIN, &c);
         // 12 potential faces, 2 shared faces culled, and the remaining ten
         // source faces merge into the six rectangles of one cuboid.
         assert_eq!(m.stats.quads, 6);
@@ -2211,7 +1957,7 @@ mod tests {
     #[test]
     fn full_solid_chunk_emits_only_the_exterior_shell() {
         let c = VoxelChunk::filled(spec().id(), spec().chunk_dims(), VoxelValue::solid_raw(1));
-        let m = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
+        let m = mesh_chunk_cubes(ChunkCoord::ORIGIN, &c);
         assert_eq!(m.stats.quads, 6);
         assert_eq!(m.stats.source_faces, 6 * 4 * 4);
         assert_eq!(m.bounds.min, [0.0; 3]);
@@ -2221,7 +1967,7 @@ mod tests {
     #[test]
     fn faces_are_grouped_by_material_slot_and_direction() {
         let c = chunk_with(&[(l(0, 0, 0), 3), (l(2, 2, 2), 1)]);
-        let m = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
+        let m = mesh_chunk_cubes(ChunkCoord::ORIGIN, &c);
         assert_eq!(m.groups.len(), 12);
         assert_eq!(
             m.groups
@@ -2242,8 +1988,8 @@ mod tests {
     #[test]
     fn meshing_is_deterministic() {
         let c = chunk_with(&[(l(1, 1, 1), 1), (l(2, 1, 1), 2), (l(0, 3, 0), 1)]);
-        let a = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
-        let b = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
+        let a = mesh_chunk_cubes(ChunkCoord::ORIGIN, &c);
+        let b = mesh_chunk_cubes(ChunkCoord::ORIGIN, &c);
         assert_eq!(a, b);
     }
 
@@ -2257,9 +2003,13 @@ mod tests {
         world.insert(ChunkCoord::new(0, 0, 0), c0);
         world.insert(ChunkCoord::new(1, 0, 0), c1);
 
-        let with_neighbor = mesh_chunk_in_world(&world, ChunkCoord::new(0, 0, 0))
-            .unwrap()
-            .unwrap();
+        let with_neighbor = mesh_chunk_in_world_with_options(
+            &world,
+            ChunkCoord::new(0, 0, 0),
+            &SurfaceMeshOptions::default(),
+        )
+        .unwrap()
+        .unwrap();
         // The +X face is culled by the neighbour → 5 faces (vs 6 standalone).
         assert_eq!(with_neighbor.stats.quads, 5);
         assert_eq!(with_neighbor.stats.faces_culled, 1);
@@ -2268,7 +2018,7 @@ mod tests {
     #[test]
     fn empty_chunk_meshes_to_nothing() {
         let c = VoxelChunk::from_spec(&spec());
-        let m = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
+        let m = mesh_chunk_cubes(ChunkCoord::ORIGIN, &c);
         assert_eq!(m.stats.quads, 0);
         assert!(m.positions.is_empty() && m.indices.is_empty() && m.groups.is_empty());
         assert_eq!(
@@ -2284,52 +2034,14 @@ mod tests {
     fn two_voxel_line_matches_committed_golden() {
         // The named golden fixture; regenerate intentionally if the mesher changes.
         let c = chunk_with(&[(l(0, 0, 0), 1), (l(1, 0, 0), 1)]);
-        let m = mesh_chunk_standalone(&spec(), ChunkCoord::ORIGIN, &c).unwrap();
+        let m = mesh_chunk_cubes(ChunkCoord::ORIGIN, &c);
         let golden = include_str!("../../../../fixtures/voxel-mesh/two-voxel-line.mesh.txt");
         assert_eq!(m.to_fixture_string(), golden);
     }
 
-    #[test]
-    fn object_cells_are_order_independent_and_apply_fractional_pivot() {
-        let cells = [
-            MeshVoxelCell {
-                coordinate: [1, 0, 0],
-                material_slot: 2,
-            },
-            MeshVoxelCell {
-                coordinate: [0, 0, 0],
-                material_slot: 2,
-            },
-        ];
-        let reversed = [cells[1], cells[0]];
-        let a = mesh_cells_standalone(0.5, [0.5, 0.0, 0.0], &cells, 100).unwrap();
-        let b = mesh_cells_standalone(0.5, [0.5, 0.0, 0.0], &reversed, 100).unwrap();
-
-        assert_eq!(a, b);
-        assert_eq!(a.stats.quads, 6);
-        assert_eq!(a.stats.source_faces, 10);
-        assert_eq!(a.bounds.min, [-0.25, 0.0, 0.0]);
-        assert_eq!(a.bounds.max, [0.75, 0.5, 0.5]);
-    }
-
-    #[test]
-    fn object_cell_face_budget_fails_before_payload_allocation() {
-        let cells = [MeshVoxelCell {
-            coordinate: [0, 0, 0],
-            material_slot: 1,
-        }];
-        let exact = mesh_cells_standalone(1.0, [0.0; 3], &cells, 6).unwrap();
-        assert_eq!(exact.stats.source_faces, 6);
-        assert_eq!(
-            mesh_cells_standalone(1.0, [0.0; 3], &cells, 5),
-            Err(MeshError::TooManyFaces { faces: 6, limit: 5 })
-        );
-    }
-
     fn reconstructed(mode: SurfaceMode, cells: &[MeshVoxelCell]) -> MeshPayload {
-        mesh_cells_standalone_with_options(
+        mesh_cells(
             1.0,
-            [0.0; 3],
             cells,
             SurfaceMeshOptions {
                 mode,
@@ -2593,19 +2305,19 @@ mod tests {
     fn every_surface_mode_matches_its_committed_golden_hash() {
         let cells = [
             MeshVoxelCell {
-                coordinate: [-1, 0, 0],
+                coordinate: [0, 0, 0],
                 material_slot: 2,
             },
             MeshVoxelCell {
-                coordinate: [0, 0, 0],
+                coordinate: [1, 0, 0],
                 material_slot: 1,
             },
             MeshVoxelCell {
-                coordinate: [0, 1, 0],
+                coordinate: [1, 1, 0],
                 material_slot: 1,
             },
             MeshVoxelCell {
-                coordinate: [0, 1, 1],
+                coordinate: [1, 1, 1],
                 material_slot: 3,
             },
         ];
@@ -2616,7 +2328,7 @@ mod tests {
         ];
         assert_eq!(
             actual,
-            ["4b47c7382d4377e3", "8ba5fdd72bee82c0", "443126b87c391206"]
+            ["824508ac67d6e268", "5c33d0d3f66e8374", "ef2eb49eaae203b9"]
         );
     }
 
@@ -2715,9 +2427,8 @@ mod tests {
                 material_slot: 1,
             },
         ];
-        let error = mesh_cells_standalone_with_options(
+        let error = mesh_cells(
             1.0,
-            [0.0; 3],
             &cells,
             SurfaceMeshOptions {
                 mode: SurfaceMode::DualContouring,
@@ -2731,9 +2442,8 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, MeshError::TooManySampledCells { .. }));
 
-        let error = mesh_cells_standalone_with_options(
+        let error = mesh_cells(
             1.0,
-            [0.0; 3],
             &cells[..1],
             SurfaceMeshOptions {
                 mode: SurfaceMode::MarchingCubes,
@@ -2798,9 +2508,7 @@ mod tests {
                 mode,
                 ..SurfaceMeshOptions::default()
             };
-            let global =
-                mesh_cells_standalone_with_options(1.0, [0.0; 3], &global_cells, options.clone())
-                    .unwrap();
+            let global = mesh_cells(1.0, &global_cells, options.clone()).unwrap();
             let left = mesh_chunk_in_world_with_options(&world, ChunkCoord::new(0, 0, 0), &options)
                 .unwrap()
                 .unwrap();
@@ -2857,7 +2565,7 @@ mod tests {
         assert!(quads.iter().any(|quad| quad.slot == 1));
         assert!(quads.iter().any(|quad| quad.slot == 2));
 
-        let mesh = mesh_cells_standalone(1.0, [0.0; 3], &cells, 1_000).unwrap();
+        let mesh = mesh_cubes(1.0, &cells);
         assert_eq!(mesh.stats.source_faces as usize, faces.len());
         assert_eq!(mesh.stats.quads as usize, quads.len());
         assert_eq!(mesh.bounds.min, [0.0, 0.0, 0.0]);
@@ -2906,7 +2614,7 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        let mesh = mesh_cells_standalone(0.25, [0.0; 3], &cells, 4_000).unwrap();
+        let mesh = mesh_cubes(0.25, &cells);
 
         assert_eq!(mesh.stats.source_faces, 3_232);
         assert_eq!(mesh.stats.quads, 6);
@@ -2926,7 +2634,7 @@ mod tests {
                     })
                 })
                 .collect::<Vec<_>>();
-            let mesh = mesh_cells_standalone(1.0, [0.0; 3], &cells, 100).unwrap();
+            let mesh = mesh_cubes(1.0, &cells);
             assert_eq!(mesh.stats.source_faces, source_faces);
             assert_eq!(mesh.stats.quads, quads);
             assert_eq!(mesh.stats.vertices, quads * 4);
@@ -2943,7 +2651,7 @@ mod tests {
                 material_slot: 2,
             },
         ];
-        let mesh = mesh_cells_standalone(1.0, [0.0; 3], &mixed, 100).unwrap();
+        let mesh = mesh_cubes(1.0, &mixed);
         assert_eq!(mesh.stats.source_faces, 10);
         assert_eq!(mesh.stats.quads, 10);
         assert_eq!(mesh.groups.len(), 10);
@@ -3014,17 +2722,8 @@ mod tests {
         // Chunk (1, 0, 0) starts at voxel (4, 0, 0): its tile coordinates
         // are an object's at cell zero, and its groups' offsets carry the 4.
         let chunk = chunk_with(&[(l(0, 0, 0), 1)]);
-        let world_mesh = mesh_chunk_standalone(&spec(), ChunkCoord::new(1, 0, 0), &chunk).unwrap();
-        let object_mesh = mesh_cells_standalone(
-            1.0,
-            [0.0; 3],
-            &[MeshVoxelCell {
-                coordinate: [0, 0, 0],
-                material_slot: 1,
-            }],
-            10,
-        )
-        .unwrap();
+        let world_mesh = mesh_chunk_cubes(ChunkCoord::new(1, 0, 0), &chunk);
+        let object_mesh = mesh_chunk_cubes(ChunkCoord::ORIGIN, &chunk);
         assert_eq!(world_mesh.tile_coordinates, object_mesh.tile_coordinates);
         let offsets: Vec<[f64; 2]> = world_mesh
             .groups
@@ -3038,19 +2737,6 @@ mod tests {
             })
             .collect();
         assert!(offsets.iter().flatten().any(|offset| offset.abs() == 4.0));
-
-        let pivoted = mesh_cells_standalone(
-            1.0,
-            [0.75, -0.5, 2.0],
-            &[MeshVoxelCell {
-                coordinate: [0, 0, 0],
-                material_slot: 1,
-            }],
-            10,
-        )
-        .unwrap();
-        assert_eq!(object_mesh.tile_coordinates, pivoted.tile_coordinates);
-        assert_ne!(object_mesh.positions, pivoted.positions);
     }
 
     #[test]
@@ -3080,16 +2766,13 @@ mod tests {
 
     #[test]
     fn representative_corpora_record_exact_tile_attribute_cost() {
-        let sparse = mesh_cells_standalone(
+        let sparse = mesh_cubes(
             1.0,
-            [0.0; 3],
             &[MeshVoxelCell {
                 coordinate: [0, 0, 0],
                 material_slot: 1,
             }],
-            10,
-        )
-        .unwrap();
+        );
         let solid_cells = (0..4)
             .flat_map(|x| (0..4).flat_map(move |y| (0..4).map(move |z| [x, y, z])))
             .map(|coordinate| MeshVoxelCell {
@@ -3097,7 +2780,7 @@ mod tests {
                 material_slot: 1,
             })
             .collect::<Vec<_>>();
-        let solid = mesh_cells_standalone(1.0, [0.0; 3], &solid_cells, 512).unwrap();
+        let solid = mesh_cubes(1.0, &solid_cells);
         let checker_cells = (0..4)
             .flat_map(|x| (0..4).map(move |y| [x, y, 0]))
             .map(|coordinate| MeshVoxelCell {
@@ -3109,14 +2792,14 @@ mod tests {
                 },
             })
             .collect::<Vec<_>>();
-        let checker = mesh_cells_standalone(1.0, [0.0; 3], &checker_cells, 256).unwrap();
+        let checker = mesh_cubes(1.0, &checker_cells);
         let strip_cells = (0..128)
             .map(|x| MeshVoxelCell {
                 coordinate: [x, 0, 0],
                 material_slot: 1,
             })
             .collect::<Vec<_>>();
-        let strip = mesh_cells_standalone(1.0, [0.0; 3], &strip_cells, 1024).unwrap();
+        let strip = mesh_cubes(1.0, &strip_cells);
 
         let mut world = VoxelWorld::new(spec());
         for x in 0..2 {
@@ -3126,9 +2809,13 @@ mod tests {
         }
         let multi = (0..2)
             .map(|x| {
-                mesh_chunk_in_world(&world, ChunkCoord::new(x, 0, 0))
-                    .unwrap()
-                    .unwrap()
+                mesh_chunk_in_world_with_options(
+                    &world,
+                    ChunkCoord::new(x, 0, 0),
+                    &SurfaceMeshOptions::default(),
+                )
+                .unwrap()
+                .unwrap()
             })
             .collect::<Vec<_>>();
 

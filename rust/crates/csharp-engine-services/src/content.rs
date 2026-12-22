@@ -115,19 +115,6 @@ impl StagedContent {
         self.0.is_empty()
     }
 
-    pub(crate) fn get(&self, path: &str) -> Option<&ContentFile> {
-        self.0.get(path)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    /// The files as a dependency snapshot.
-    pub(crate) fn files(&self) -> ContentFiles {
-        ContentFiles::snapshot(self.0.clone())
-    }
-
     /// The bytes alone, by path.
     pub fn bytes(&self) -> BTreeMap<String, ContentBytes> {
         self.0
@@ -150,15 +137,6 @@ impl ContentIdentity {
     /// The identity staging would state for `bytes`.
     pub(crate) fn staged(bytes: &[u8]) -> Self {
         Self::stated(&Sha256::digest(bytes).into())
-    }
-}
-
-#[cfg(test)]
-impl StagedContent {
-    /// Adds a file stated by hashing it, as staging would.
-    pub(crate) fn add(&mut self, path: String, bytes: ContentBytes) {
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
-        self.insert(path, bytes, Some(digest));
     }
 }
 

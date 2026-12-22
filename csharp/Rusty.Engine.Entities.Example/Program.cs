@@ -873,7 +873,6 @@ sealed class GraphicsServiceFake : IGraphicsService
     public void UpdateMaterial(MaterialUpdateRequest arg0) => throw new NotSupportedException();
     public Material ReplaceMaterial(MaterialUpdateRequest arg0) => throw new NotSupportedException();
     public Appearance CreatePrimitive(PrimitiveAppearanceRequest arg0) => throw new NotSupportedException();
-    public Appearance ReplacePrimitive(PrimitiveAppearanceReplaceRequest arg0) => throw new NotSupportedException();
     public MeshPartition PartitionMesh(MeshPartitionRequest request) => throw new NotSupportedException();
     public MeshPartitionReadout ReadMeshPartition(MeshPartition partition) => throw new NotSupportedException();
     public MeshResource TakeMeshPartitionPart(MeshPartitionPartRequest request) => throw new NotSupportedException();
@@ -881,14 +880,10 @@ sealed class GraphicsServiceFake : IGraphicsService
     public Appearance CreateMeshAppearance(MeshResource arg0) => throw new NotSupportedException();
     public Appearance CreateStaticMesh(StaticMeshAppearanceRequest arg0) => throw new NotSupportedException();
     public Appearance CreateStaticMeshFromContent(StaticMeshContentAppearanceRequest arg0) => throw new NotSupportedException();
-    public Appearance ReplaceStaticMesh(Appearance arg0, StaticMeshAppearanceRequest arg1) => throw new NotSupportedException();
-    public Appearance ReplaceStaticMeshFromContent(Appearance arg0, StaticMeshContentAppearanceRequest arg1) => throw new NotSupportedException();
     public void UpdateStaticMeshMaterials(StaticMeshMaterialUpdateRequest arg0) => throw new NotSupportedException();
     public Appearance CreateSprite(SpriteAppearanceRequest arg0) => throw new NotSupportedException();
-    public Appearance ReplaceSprite(SpriteAppearanceReplaceRequest arg0) => throw new NotSupportedException();
     public SpriteAtlas CreateSpriteAtlas(SpriteAtlasCreateRequest arg0) => throw new NotSupportedException();
     public Appearance CreateSpriteFromAtlas(SpriteFromAtlasRequest arg0) => throw new NotSupportedException();
-    public Appearance ReplaceSpriteFromAtlas(SpriteFromAtlasReplaceRequest arg0) => throw new NotSupportedException();
     public Appearance CreateSpriteBatch(SpriteBatchRequest arg0) => throw new NotSupportedException();
     public void SetSpriteFrame(SpriteFrameUpdateRequest arg0) => throw new NotSupportedException();
     public void SetSpriteViewport(SpriteViewportUpdateRequest arg0) => throw new NotSupportedException();
@@ -1168,7 +1163,6 @@ sealed class DynamicsServiceFake : IDynamicsService
     public ReadOnlyMemory<DynamicsSoftBodyParticle> ReadSoftBodyParticles(DynamicsSoftBody softBody) => throw new NotSupportedException();
     public Appearance CreateSoftBodyAppearance(DynamicsSoftBodyAppearanceRequest request) => throw new NotSupportedException();
     public DynamicsBody CreateBody(DynamicsCreateBodyRequest request) => throw new NotSupportedException();
-    public DynamicsBody CreateSphereBody(DynamicsCreateSphereBodyRequest request) => throw new NotSupportedException();
     public DynamicsBody CreateCuboidBody(DynamicsCreateCuboidBodyRequest request) => throw new NotSupportedException();
     public DynamicsAnchorObservation ObserveAnchor(DynamicsObserveAnchorRequest request) => throw new NotSupportedException();
     public DynamicsStepReceipt StepWithReactions(DynamicsStepWithReactionsRequest request) => throw new NotSupportedException();

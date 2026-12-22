@@ -1451,7 +1451,11 @@ mod tests {
             ("no such type", source(shapeless, 4)),
             ("no such accessor", source(short, 99)),
         ] {
-            assert!(import(&bytes).mesh.is_none(), "{name}");
+            let checked = crate::ParsedGlb::parse(&bytes).map(|glb| crate::check_glb(&glb));
+            assert!(
+                !checked.is_ok_and(|checked| checked.mesh.is_some()),
+                "{name}"
+            );
             let trusted = import_trusted(&bytes);
             let named = |outcome: &crate::GlbImport| {
                 outcome

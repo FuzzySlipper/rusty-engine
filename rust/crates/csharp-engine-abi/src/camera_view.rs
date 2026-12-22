@@ -113,14 +113,6 @@ pub struct NativeCameraTargetUpdateRequest {
     pub descriptor: NativeCameraTargetDescriptor,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct NativeCameraTargetReplaceRequest {
-    /// The prior handle becomes a tombstone if replacement succeeds.
-    pub target: NativeCameraTargetHandle,
-    pub replacement: NativeCameraTargetDescriptor,
-}
-
 /// A target reference of zero selects the Engine primary surface. Nonzero
 /// references select retained Engine-owned offscreen targets.
 #[repr(C)]

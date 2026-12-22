@@ -94,7 +94,6 @@ impl ApplicationHandler for App {
                         node: cube,
                     },
                 ],
-                ..RenderFrameDiff::new()
             },
             &NoResources,
         );

@@ -36,9 +36,7 @@ use crate::appearance::{
     create_static_mesh_appearance, create_static_mesh_from_content_appearance, destroy_appearance,
     destroy_light, destroy_material, destroy_sprite_atlas, destroy_sprite_playback,
     open_render_resource, publish_appearance_snapshot, read_light, read_presentation, read_sprite,
-    read_sprite_playback, replace_light, replace_material, replace_primitive_appearance,
-    replace_sprite_appearance, replace_sprite_from_atlas, replace_static_mesh_appearance,
-    replace_static_mesh_from_content_appearance, sample_sprite_playback,
+    read_sprite_playback, replace_light, replace_material, sample_sprite_playback,
     select_sprite_playback_frame, set_sprite_emission, set_sprite_frame, set_sprite_viewport,
     update_light, update_material, update_static_mesh_material_factors,
     update_static_mesh_materials, RuntimeAppearanceBridge, RuntimeAppearanceCall,
@@ -126,7 +124,6 @@ fn engine_api(
             replace_material,
             destroy_material,
             create_primitive: create_primitive_appearance,
-            replace_primitive: replace_primitive_appearance,
             create_mesh_resource,
             destroy_mesh_resource: crate::appearance::destroy_mesh_resource,
             create_mesh_appearance: crate::appearance::create_mesh_appearance,
@@ -136,17 +133,13 @@ fn engine_api(
             destroy_mesh_partition,
             create_static_mesh: create_static_mesh_appearance,
             create_static_mesh_from_content: create_static_mesh_from_content_appearance,
-            replace_static_mesh: replace_static_mesh_appearance,
-            replace_static_mesh_from_content: replace_static_mesh_from_content_appearance,
             update_static_mesh_materials,
             update_static_mesh_material_factors,
             create_sprite: create_sprite_appearance,
-            replace_sprite: replace_sprite_appearance,
             create_sprite_atlas,
             destroy_sprite_atlas,
             create_sprite_from_atlas,
             create_sprite_batch,
-            replace_sprite_from_atlas,
             set_sprite_frame,
             set_sprite_viewport,
             set_sprite_emission,
@@ -205,7 +198,6 @@ fn engine_api(
             destroy_camera: crate::camera_view::destroy_camera,
             create_camera_target: crate::camera_view::create_camera_target,
             update_camera_target: crate::camera_view::update_camera_target,
-            replace_camera_target: crate::camera_view::replace_camera_target,
             destroy_camera_target: crate::camera_view::destroy_camera_target,
             set_camera_composition: crate::camera_view::set_camera_composition,
             set_active_camera: crate::camera_view::set_active_camera,
@@ -494,14 +486,13 @@ impl EngineServiceSet {
         diagnostics_sink: RuntimeDiagnosticsSink,
         direct_intents: Vec<runtime_input::DirectInputIntentDescriptor>,
     ) -> Result<Self, CsharpEngineServicesError> {
-        let content_resources = content_resources.into();
         let mut spatial = crate::spatial::RuntimeSpatialBridge::new();
         spatial.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut perception = crate::perception::RuntimePerceptionBridge::new(&spatial);
         perception.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut dynamics = crate::dynamics::RuntimeDynamicsBridge::new(spatial.collision_source());
         dynamics.bind_diagnostics_sink(diagnostics_sink.clone());
-        let content = Box::new(RuntimeContentBridge::new(content_resources.clone()));
+        let content = Box::new(RuntimeContentBridge::new(content_resources));
         spatial.bind_content(&content);
         let mut authored_content = RuntimeAuthoredContentBridge::new();
         authored_content.bind_content(&content);
@@ -520,15 +511,15 @@ impl EngineServiceSet {
         camera_view.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut renderer_settings = crate::renderer_settings::RuntimeRendererSettingsBridge::new();
         renderer_settings.bind_diagnostics_sink(diagnostics_sink.clone());
-        let mut appearance = crate::appearance::create(catalog.0, content_resources.clone());
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::new(catalog.0);
         appearance.bind_camera_view(&camera_view);
         appearance.bind_diagnostics_sink(diagnostics_sink.clone());
         appearance.bind_content(&content);
-        let mut audio = RuntimeAudioBridge::new(content_resources.clone());
+        let mut audio = RuntimeAudioBridge::new();
         audio.bind_diagnostics_sink(diagnostics_sink.clone());
         audio.bind_content(&content);
         audio.set_collision_source(spatial.collision_source());
-        let mut video = RuntimeVideoBridge::new(content_resources.clone());
+        let mut video = RuntimeVideoBridge::new();
         video.bind_content(&content);
         let mut voxel_content = RuntimeVoxelContentBridge::new();
         voxel_content.bind_content(&content);
@@ -773,15 +764,10 @@ impl EngineServiceSet {
         self.appearance.tweens_playing()
     }
 
-    /// Returns every committed renderer stream continuation point. Detached
-    /// attachment projectors deliberately do not participate: their revision
-    /// only describes the fresh baseline construction, not the active product
-    /// publication frontier that the replacement renderer must continue.
-    pub fn renderer_publication_frontiers(&self) -> Vec<(String, u64)> {
-        vec![(
-            render_presentation::PRESENTATION_WORLD_STREAM.to_owned(),
-            self.presentation_world.revision(),
-        )]
+    /// The revision of what is shown: it counts the committed changes, so a
+    /// baseline built for a new renderer does not move it.
+    pub fn presentation_world_revision(&self) -> u64 {
+        self.presentation_world.revision()
     }
 
     /// Returns one completed update sample after the C# callback has returned.
@@ -1160,11 +1146,6 @@ impl EngineServiceSet {
             &calls.appearance.state,
         );
         Ok(output)
-    }
-
-    pub fn seal_resource_selection(&mut self) {
-        self.appearance.seal_resource_selection();
-        self.audio.seal_resource_selection();
     }
 
     /// Committed retained-audio baseline (voices at their Engine cursors and
@@ -2059,7 +2040,7 @@ mod tests {
 
         // Re-selecting the same retained texture cannot emit a stale version
         // update or advance the canonical graphics frontier.
-        let frontier = services.renderer_publication_frontiers();
+        let shown = services.presentation_world_revision();
         services.begin_call(binding());
         let api = services.api();
         assert_eq!(
@@ -2078,7 +2059,7 @@ mod tests {
             .frames
             .iter()
             .all(|frame| frame.ops.is_empty()));
-        assert_eq!(services.renderer_publication_frontiers(), frontier);
+        assert_eq!(services.presentation_world_revision(), shown);
 
         services.begin_call(binding());
         let api = services.api();

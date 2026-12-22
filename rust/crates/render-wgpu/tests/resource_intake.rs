@@ -237,10 +237,7 @@ fn intake(harness: &mut Harness, batch: &Batch, round: u32, report: bool, deferr
         ("instances", instance_ops),
     ] {
         let count = ops.len();
-        let frame = RenderFrameDiff {
-            publication: None,
-            ops,
-        };
+        let frame = RenderFrameDiff { ops };
         let started = Instant::now();
         let delta = harness.world.apply(frame).expect("retained model");
         let world = ms(started);

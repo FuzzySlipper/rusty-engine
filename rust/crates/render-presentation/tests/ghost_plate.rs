@@ -167,7 +167,6 @@ fn canonical_capture_survives_source_changes_and_explicit_recapture_replaces_it(
                 parent: None,
                 node: RenderNode::new(Geometry::Cube),
             }],
-            ..RenderFrameDiff::new()
         })
         .unwrap();
     let create = PresentationFrameDiff::from_ops(vec![PresentationOp::GhostPlate {
@@ -197,7 +196,6 @@ fn canonical_capture_survives_source_changes_and_explicit_recapture_replaces_it(
                 visible: None,
                 metadata: None,
             }],
-            ..RenderFrameDiff::new()
         })
         .unwrap();
     let baseline = world.with_retained_captures(vec![create.clone()]);

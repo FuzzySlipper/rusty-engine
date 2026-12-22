@@ -398,14 +398,6 @@ pub struct NativePresentationFactsResult {
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativePresentationDiagnosticDomain {
-    None = 0,
-    Billboard = 1,
-    Particle = 2,
-}
-
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativePresentationDiagnosticCode {
     None = 0,
     InvalidDescriptor = 1,

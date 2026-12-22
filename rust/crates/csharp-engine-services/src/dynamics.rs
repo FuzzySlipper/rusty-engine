@@ -466,13 +466,6 @@ impl RuntimeDynamicsBridge {
         self.create_body_with_config(request.world.value, cuboid_body_config(request.body)?)
     }
 
-    fn create_sphere_body(
-        &mut self,
-        request: &NativeDynamicsCreateSphereBodyRequest,
-    ) -> Result<NativeDynamicsBodyHandle, CsharpEngineServicesError> {
-        self.create_body_with_config(request.world.value, sphere_body_config(request.body)?)
-    }
-
     fn create_cuboid_body(
         &mut self,
         request: &NativeDynamicsCreateCuboidBodyRequest,
@@ -1217,22 +1210,6 @@ fn cuboid_body_config(
     body_config_with_properties(transform, shape, value.properties)
 }
 
-fn sphere_body_config(
-    value: NativeDynamicsSphereBodyConfig,
-) -> Result<BodyConfig, CsharpEngineServicesError> {
-    let transform = checked_transform(value.transform);
-    body_config(
-        transform,
-        RigidBodyShape::Sphere {
-            radius: value.radius,
-        },
-        value.mass,
-        value.mass_policy,
-        value.axis_locks,
-        value.gravity_scale,
-    )
-}
-
 fn cuboid_body_properties_config(
     value: NativeDynamicsCuboidBodyConfig,
 ) -> Result<BodyConfig, CsharpEngineServicesError> {
@@ -1287,34 +1264,6 @@ fn rigid_body_inertia_policy(
                 value.explicit.principal_inertia_local_frame,
             ),
         },
-    })
-}
-
-fn body_config(
-    transform: EntityTransform,
-    shape: RigidBodyShape,
-    mass: f32,
-    mass_policy: NativeDynamicsMassPolicy,
-    axis_locks: NativeAxisLocks,
-    gravity_scale: f32,
-) -> Result<BodyConfig, CsharpEngineServicesError> {
-    let mut body = RigidBody::dynamic(shape, mass);
-    body.inertia = rigid_body_inertia_policy(mass_policy)?;
-    body.locked_translation_axes = [
-        axis_locks.translation_x,
-        axis_locks.translation_y,
-        axis_locks.translation_z,
-    ];
-    body.locked_rotation_axes = [
-        axis_locks.rotation_x,
-        axis_locks.rotation_y,
-        axis_locks.rotation_z,
-    ];
-    body.gravity_scale = gravity_scale;
-    Ok(BodyConfig {
-        transform,
-        body,
-        sleep: DynamicsSleep::default(),
     })
 }
 
@@ -1487,20 +1436,6 @@ unsafe extern "C" fn create_body(
         handle,
         operation_error,
         |bridge: &mut RuntimeDynamicsBridge| bridge.create_body(&*request),
-    )
-}
-
-unsafe extern "C" fn create_sphere_body(
-    context: *mut c_void,
-    request: *const NativeDynamicsCreateSphereBodyRequest,
-    handle: *mut NativeDynamicsBodyHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        handle,
-        operation_error,
-        |bridge: &mut RuntimeDynamicsBridge| bridge.create_sphere_body(&*request),
     )
 }
 
@@ -1781,7 +1716,6 @@ pub(crate) fn api(bridge: &mut RuntimeDynamicsBridge) -> NativeDynamicsApi {
         create_world,
         destroy_world,
         create_body,
-        create_sphere_body,
         create_cuboid_body,
         create_sphere_body_with_properties,
         create_capsule_body,

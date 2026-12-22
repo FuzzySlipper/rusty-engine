@@ -187,23 +187,22 @@ public readonly partial record struct NavigationClearRequest
 
 public readonly partial record struct NavigationPathResult
 {
-    /// <summary>A result without per-edge kinds, as before jump edges.</summary>
+    /// <summary>A result without per-edge kinds.</summary>
     public NavigationPathResult(
         ReadOnlyMemory<PlanarNavCell> path,
         NavigationPathOutcome outcome,
         NavigationProjectionKind kind,
         uint visited,
         ulong navigationRevision,
-        ulong projectionHash,
-        ulong pathHash)
-        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, kind, visited, navigationRevision, projectionHash, pathHash)
+        ulong projectionHash)
+        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, kind, visited, navigationRevision, projectionHash)
     {
     }
 }
 
 public readonly partial record struct NavigationWeightedPathResult
 {
-    /// <summary>A result without per-edge kinds, as before jump edges.</summary>
+    /// <summary>A result without per-edge kinds.</summary>
     public NavigationWeightedPathResult(
         ReadOnlyMemory<PlanarNavCell> path,
         NavigationPathOutcome outcome,
@@ -211,16 +210,15 @@ public readonly partial record struct NavigationWeightedPathResult
         uint visited,
         ulong totalTraversalCost,
         ulong navigationRevision,
-        ulong projectionHash,
-        ulong pathHash)
-        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, kind, visited, totalTraversalCost, navigationRevision, projectionHash, pathHash)
+        ulong projectionHash)
+        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, kind, visited, totalTraversalCost, navigationRevision, projectionHash)
     {
     }
 }
 
 public readonly partial record struct NavigationStepResult
 {
-    /// <summary>A result without per-edge kinds, as before jump edges.</summary>
+    /// <summary>A result without per-edge kinds.</summary>
     public NavigationStepResult(
         ReadOnlyMemory<PlanarNavCell> path,
         NavigationPathOutcome outcome,
@@ -230,11 +228,10 @@ public readonly partial record struct NavigationStepResult
         uint visited,
         ulong navigationRevision,
         ulong projectionHash,
-        ulong pathHash,
         bool nearestPresent,
         PlanarNavCell nearestCell,
         Vector3 nearest)
-        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, nextWaypoint, nextPathCell, NavigationEdgeKind.Walk, 0f, reached, visited, navigationRevision, projectionHash, pathHash, nearestPresent, nearestCell, nearest)
+        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, nextWaypoint, nextPathCell, NavigationEdgeKind.Walk, 0f, reached, visited, navigationRevision, projectionHash, nearestPresent, nearestCell, nearest)
     {
     }
 }

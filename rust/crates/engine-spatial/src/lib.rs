@@ -49,9 +49,7 @@ mod trigger;
 mod voxel_density;
 mod voxel_edit;
 mod voxel_picking;
-mod voxel_primitive;
 mod voxel_residency;
-mod voxel_template;
 mod world_origin;
 
 pub use character_controller::{
@@ -145,18 +143,10 @@ pub use voxel_edit::{
     VoxelProjectionRevisions, VoxelSourceRevision, MAX_VOXEL_COORDINATE_ABS,
 };
 pub use voxel_picking::{VoxelPickError, VoxelPickRay, VoxelPickService};
-pub use voxel_primitive::{
-    VoxelBoxFill, VoxelPrimitive, VoxelPrimitiveEditService, VoxelPrimitiveError,
-    VoxelPrimitiveMaterial, VoxelPrimitiveRequest,
-};
 pub use voxel_residency::{
     DeferredChunkRebuild, ResidentVoxelChunk, VoxelChunkIdentity, VoxelChunkPayload,
     VoxelChunkResidencyApplyError, VoxelChunkResidencyOperation, VoxelChunkResidencyReceipt,
     VoxelChunkResidencyRejection, VoxelChunkResidencyService,
-};
-pub use voxel_template::{
-    VoxelTemplate, VoxelTemplateEditService, VoxelTemplateError, VoxelTemplateRequest,
-    VOXEL_HOUSE_TEMPLATE_BOUNDS,
 };
 pub use world_origin::{
     PreparedWorldOriginRebase, WorldOriginAffectedTransform, WorldOriginEntity, WorldOriginReadout,

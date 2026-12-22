@@ -2685,8 +2685,7 @@ pub(crate) mod tests {
         (root, bin)
     }
 
-    /// A GLB whose node tree is cyclic is refused at admission, naming the
-    /// cycle, so a pose model is only ever decoded from an acyclic tree here;
+    /// A GLB whose node tree is cyclic is refused at admission, so a pose model is only ever decoded from an acyclic tree here;
     /// a pose-only reader outside admission gets the cut from
     /// `PoseModel::repairs` instead.
     #[test]
@@ -2719,7 +2718,10 @@ pub(crate) mod tests {
         )
         .err()
         .expect("a cyclic GLB is refused");
-        assert!(error.detail().contains("contains a cycle"), "{error:?}");
+        assert!(
+            error.detail().contains("by more than one path"),
+            "{error:?}"
+        );
     }
 
     /// A companion buffer longer than its declared `byteLength` is packed as

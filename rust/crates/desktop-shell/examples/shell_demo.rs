@@ -64,7 +64,6 @@ impl SpinningCube {
                         node: cube,
                     },
                 ],
-                ..RenderFrameDiff::new()
             },
             &NoResources,
         );
@@ -94,7 +93,6 @@ impl DesktopScene for SpinningCube {
                     visible: None,
                     metadata: None,
                 }],
-                ..RenderFrameDiff::new()
             },
             &NoResources,
         );

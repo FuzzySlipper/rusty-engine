@@ -188,12 +188,6 @@ pub type NativeCreateDynamicsBody = unsafe extern "C" fn(
     *mut NativeDynamicsBodyHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeCreateDynamicsSphereBody = unsafe extern "C" fn(
-    *mut c_void,
-    *const NativeDynamicsCreateSphereBodyRequest,
-    *mut NativeDynamicsBodyHandle,
-    *mut NativeOperationErrorReceipt,
-) -> i32;
 pub type NativeCreateDynamicsCuboidBody = unsafe extern "C" fn(
     *mut c_void,
     *const NativeDynamicsCreateCuboidBodyRequest,
@@ -693,12 +687,6 @@ pub type NativeOpenAudioClip = unsafe extern "C" fn(
     *mut NativeAudioClipHandle,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativePlayVideo = unsafe extern "C" fn(
-    *mut c_void,
-    *const NativePlayVideoRequest,
-    *mut NativeVideoPlaybackHandle,
-    *mut crate::NativeOperationErrorReceipt,
-) -> i32;
 pub type NativePlayVideoFromContent = unsafe extern "C" fn(
     *mut c_void,
     *const NativePlayVideoFromContentRequest,
@@ -873,12 +861,6 @@ pub type NativeCreatePrimitiveAppearance = unsafe extern "C" fn(
     *mut NativeAppearanceHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeReplacePrimitiveAppearance = unsafe extern "C" fn(
-    *mut c_void,
-    NativePrimitiveAppearanceReplaceRequest,
-    *mut NativeAppearanceHandle,
-    *mut crate::NativeOperationErrorReceipt,
-) -> i32;
 pub type NativeCreateMeshResource = unsafe extern "C" fn(
     *mut c_void,
     *const NativeMeshResourceCreateRequest,
@@ -932,20 +914,6 @@ pub type NativeCreateStaticMeshContentAppearance = unsafe extern "C" fn(
     *mut NativeAppearanceHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeReplaceStaticMeshAppearance = unsafe extern "C" fn(
-    *mut c_void,
-    NativeAppearanceHandle,
-    *const NativeStaticMeshAppearanceRequest,
-    *mut NativeAppearanceHandle,
-    *mut crate::NativeOperationErrorReceipt,
-) -> i32;
-pub type NativeReplaceStaticMeshContentAppearance = unsafe extern "C" fn(
-    *mut c_void,
-    NativeAppearanceHandle,
-    *const NativeStaticMeshContentAppearanceRequest,
-    *mut NativeAppearanceHandle,
-    *mut crate::NativeOperationErrorReceipt,
-) -> i32;
 pub type NativeUpdateStaticMeshMaterials = unsafe extern "C" fn(
     *mut c_void,
     *const NativeStaticMeshMaterialUpdateRequest,
@@ -959,12 +927,6 @@ pub type NativeUpdateStaticMeshMaterialFactors = unsafe extern "C" fn(
 pub type NativeCreateSpriteAppearance = unsafe extern "C" fn(
     *mut c_void,
     NativeSpriteAppearanceRequest,
-    *mut NativeAppearanceHandle,
-    *mut crate::NativeOperationErrorReceipt,
-) -> i32;
-pub type NativeReplaceSpriteAppearance = unsafe extern "C" fn(
-    *mut c_void,
-    NativeSpriteAppearanceReplaceRequest,
     *mut NativeAppearanceHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
@@ -988,12 +950,6 @@ pub type NativeCreateSpriteFromAtlas = unsafe extern "C" fn(
 pub type NativeCreateSpriteBatch = unsafe extern "C" fn(
     *mut c_void,
     *const NativeSpriteBatchRequest,
-    *mut NativeAppearanceHandle,
-    *mut crate::NativeOperationErrorReceipt,
-) -> i32;
-pub type NativeReplaceSpriteFromAtlas = unsafe extern "C" fn(
-    *mut c_void,
-    NativeSpriteFromAtlasReplaceRequest,
     *mut NativeAppearanceHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
@@ -1213,13 +1169,6 @@ pub type NativeCreateAnimatedMeshAppearance = unsafe extern "C" fn(
     *mut NativeAppearanceHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeReplaceAnimatedMeshAppearance = unsafe extern "C" fn(
-    *mut c_void,
-    NativeAppearanceHandle,
-    *const NativeAnimatedMeshAppearanceRequest,
-    *mut NativeAppearanceHandle,
-    *mut crate::NativeOperationErrorReceipt,
-) -> i32;
 pub type NativeSetAnimatedMeshInspection = unsafe extern "C" fn(
     *mut c_void,
     *const NativeAnimatedMeshInspectionRequest,
@@ -1373,12 +1322,6 @@ pub type NativeCreateCameraTarget = unsafe extern "C" fn(
 pub type NativeUpdateCameraTarget = unsafe extern "C" fn(
     *mut c_void,
     *const NativeCameraTargetUpdateRequest,
-    *mut crate::NativeOperationErrorReceipt,
-) -> i32;
-pub type NativeReplaceCameraTarget = unsafe extern "C" fn(
-    *mut c_void,
-    *const NativeCameraTargetReplaceRequest,
-    *mut NativeCameraTargetHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeDestroyCameraTarget = unsafe extern "C" fn(
@@ -1790,7 +1733,6 @@ pub struct NativeDynamicsApi {
     pub create_world: NativeCreateDynamicsWorld,
     pub destroy_world: NativeDestroyDynamicsWorld,
     pub create_body: NativeCreateDynamicsBody,
-    pub create_sphere_body: NativeCreateDynamicsSphereBody,
     pub create_cuboid_body: NativeCreateDynamicsCuboidBody,
     pub create_sphere_body_with_properties: NativeCreateDynamicsSphereBodyWithProperties,
     pub create_capsule_body: NativeCreateDynamicsCapsuleBody,
@@ -1949,7 +1891,6 @@ pub struct NativeGraphicsApi {
     pub replace_material: NativeReplaceMaterial,
     pub destroy_material: NativeDestroyMaterial,
     pub create_primitive: NativeCreatePrimitiveAppearance,
-    pub replace_primitive: NativeReplacePrimitiveAppearance,
     pub create_mesh_resource: NativeCreateMeshResource,
     pub destroy_mesh_resource: NativeDestroyMeshResource,
     /// An appearance draws nothing by itself: an object shows it once a
@@ -1961,16 +1902,12 @@ pub struct NativeGraphicsApi {
     pub destroy_mesh_partition: NativeDestroyMeshPartition,
     pub create_static_mesh: NativeCreateStaticMeshAppearance,
     pub create_static_mesh_from_content: NativeCreateStaticMeshContentAppearance,
-    pub replace_static_mesh: NativeReplaceStaticMeshAppearance,
-    pub replace_static_mesh_from_content: NativeReplaceStaticMeshContentAppearance,
     pub update_static_mesh_materials: NativeUpdateStaticMeshMaterials,
     pub update_static_mesh_material_factors: NativeUpdateStaticMeshMaterialFactors,
     pub create_sprite: NativeCreateSpriteAppearance,
-    pub replace_sprite: NativeReplaceSpriteAppearance,
     pub create_sprite_atlas: NativeCreateSpriteAtlas,
     pub destroy_sprite_atlas: NativeDestroySpriteAtlas,
     pub create_sprite_from_atlas: NativeCreateSpriteFromAtlas,
-    pub replace_sprite_from_atlas: NativeReplaceSpriteFromAtlas,
     pub create_sprite_batch: NativeCreateSpriteBatch,
     pub set_sprite_frame: NativeSetSpriteFrame,
     pub set_sprite_viewport: NativeSetSpriteViewport,
@@ -2089,7 +2026,6 @@ pub struct NativeAnimationApi {
     pub associate_animation_clip_pack_by_joint_names: NativeAssociateAnimationClipPack,
     pub fit_animation_clip_translation: NativeFitAnimationClipTranslation,
     pub create_animated_mesh_appearance: NativeCreateAnimatedMeshAppearance,
-    pub replace_animated_mesh_appearance: NativeReplaceAnimatedMeshAppearance,
     pub set_mesh_inspection: NativeSetAnimatedMeshInspection,
     pub set_splat_appearance: NativeSetSplatAppearance,
     pub set_splat_group_tint: NativeSetSplatGroupTint,
@@ -2159,7 +2095,6 @@ pub struct NativeAudioApi {
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVideoApi {
     pub context: *mut c_void,
-    pub play: NativePlayVideo,
     pub play_from_content: NativePlayVideoFromContent,
     pub stop: NativeStopVideo,
     pub skip: NativeSkipVideo,
@@ -2178,7 +2113,6 @@ pub struct NativeCameraViewApi {
     pub destroy_camera: NativeDestroyCamera,
     pub create_camera_target: NativeCreateCameraTarget,
     pub update_camera_target: NativeUpdateCameraTarget,
-    pub replace_camera_target: NativeReplaceCameraTarget,
     pub destroy_camera_target: NativeDestroyCameraTarget,
     pub set_camera_composition: NativeSetCameraComposition,
     pub set_active_camera: NativeSetActiveCamera,

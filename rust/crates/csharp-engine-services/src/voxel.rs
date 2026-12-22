@@ -1800,7 +1800,7 @@ mod tests {
     /// adds and paints as brushes do (#9505).
     #[test]
     fn an_implicit_stamp_carves_as_the_brush_of_its_shape() {
-        let mut appearance = crate::appearance::RuntimeAppearanceBridge::new(
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
             render_projection::RuntimeAppearanceCatalog::default(),
             crate::StagedContent::default(),
         );

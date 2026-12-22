@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_severed_part_cuts_its_joint_off_falls_as_a_body_and_is_released_with_its_instance() {
-        let mut appearance = crate::appearance::create(
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
             Default::default(),
             BTreeMap::from([("body.glb".to_owned(), crate::ContentBytes::from(BODY_GLB))]),
         );

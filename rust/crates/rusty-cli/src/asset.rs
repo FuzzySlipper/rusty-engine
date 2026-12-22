@@ -118,15 +118,15 @@ mod tests {
         assert!(!admitted);
         assert_eq!(codes(&diagnostics), ["unsupportedFeature"]);
         assert_eq!(diagnostics[0].locus, "source.extensionsUsed");
-        // ...the glTF parser refuses an unknown extension it requires...
+        // ...as it does one the source requires...
         let required = edited(|root| {
             root["extensionsUsed"] = json!(["KHR_draco_mesh_compression"]);
             root["extensionsRequired"] = json!(["KHR_draco_mesh_compression"]);
         });
         let (admitted, diagnostics) = check_glb(&required);
         assert!(!admitted);
-        assert_eq!(codes(&diagnostics), ["invalidContainer"]);
-        assert!(diagnostics[0].message.contains("extensionsRequired"));
+        assert_eq!(codes(&diagnostics), ["unsupportedFeature"]);
+        assert_eq!(diagnostics[0].locus, "source.extensionsRequired");
         // ...and an admitted one, declared, passes.
         let webp = edited(|root| root["extensionsUsed"] = json!(["EXT_texture_webp"]));
         assert!(check_glb(&webp).0);

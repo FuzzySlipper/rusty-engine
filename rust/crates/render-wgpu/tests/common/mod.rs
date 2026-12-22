@@ -111,10 +111,7 @@ impl Harness {
     pub fn apply(&mut self, ops: Vec<RenderDiff>) {
         let delta = self
             .world
-            .apply(RenderFrameDiff {
-                publication: None,
-                ops,
-            })
+            .apply(RenderFrameDiff { ops })
             .expect("retained model admits the fixture");
         // What the workers prepare (a product shader's variants) is
         // waited for, as a snapshot waits, so what is drawn next draws it.

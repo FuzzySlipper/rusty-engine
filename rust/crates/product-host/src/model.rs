@@ -374,7 +374,6 @@ pub struct ProductHostRuntimeReadout {
     runtime: ProductHostRuntimeBinding,
     state: ProductHostRuntimeState,
     admitted_simulation_steps: CanonicalU64,
-    admitted_presentations: CanonicalU64,
     dropped_realtime_steps: CanonicalU64,
     clock_regressions: CanonicalU64,
     scaled_remainder: u32,
@@ -388,7 +387,6 @@ impl ProductHostRuntimeReadout {
             runtime,
             state,
             admitted_simulation_steps: CanonicalU64::new(0),
-            admitted_presentations: CanonicalU64::new(0),
             dropped_realtime_steps: CanonicalU64::new(0),
             clock_regressions: CanonicalU64::new(0),
             scaled_remainder: 0,
@@ -400,12 +398,10 @@ impl ProductHostRuntimeReadout {
     pub fn with_counters(
         mut self,
         admitted_simulation_steps: u64,
-        admitted_presentations: u64,
         dropped_realtime_steps: u64,
         clock_regressions: u64,
     ) -> Self {
         self.admitted_simulation_steps = CanonicalU64::new(admitted_simulation_steps);
-        self.admitted_presentations = CanonicalU64::new(admitted_presentations);
         self.dropped_realtime_steps = CanonicalU64::new(dropped_realtime_steps);
         self.clock_regressions = CanonicalU64::new(clock_regressions);
         self
@@ -1768,7 +1764,7 @@ mod tests {
         };
         let running = |steps: u64| {
             ProductHostRuntimeReadout::new(binding, ProductHostRuntimeState::Running)
-                .with_counters(steps, steps, 0, 0)
+                .with_counters(steps, 0, 0)
                 .with_clock(3, Some(steps * 16_666_667))
         };
         assert!(!running(2).changes_browser_view(&running(1)));

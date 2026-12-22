@@ -843,53 +843,6 @@ impl RuntimeCameraViewBridge {
         Ok(())
     }
 
-    fn replace_target(
-        &mut self,
-        request: NativeCameraTargetReplaceRequest,
-    ) -> Result<NativeCameraTargetHandle, CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let state = &mut staged.state;
-        if !state.targets.contains_key(&request.target.value) {
-            return Err(CsharpEngineServicesError::new(
-                "CSHARP_CAMERA_TARGET_HANDLE",
-                "target handle is not live",
-            ));
-        }
-        let handle = state.next_target;
-        let next_target = handle + 1;
-        let target = CameraTargetState {
-            descriptor: request.replacement,
-            revision: 1,
-        };
-        let rendered = composition_target(handle, target);
-        rendered.validate().map_err(target_descriptor_error)?;
-        // The replacement takes the old target's place in every view.
-        let over_budget = state
-            .composition
-            .over_target_budget(request.target.value, &rendered);
-        state.next_target = next_target;
-        state.targets.remove(&request.target.value);
-        state.targets.insert(handle, target);
-        let replacement = NativeCameraTargetHandle { value: handle };
-        for view in &mut state.views {
-            if view.target.value == request.target.value {
-                view.target = NativeCameraTargetReference { value: handle };
-            }
-        }
-        for presentation in &mut state.presentations {
-            if presentation.source_target == request.target {
-                presentation.source_target = replacement;
-            }
-        }
-        state.rebuild_composition();
-        staged.composition_changed = true;
-        if let Some(error) = over_budget {
-            self.warnings
-                .warn("CSHARP_CAMERA_COMPOSITION", || composition_warning(error));
-        }
-        Ok(replacement)
-    }
-
     fn destroy_target(
         &mut self,
         target: NativeCameraTargetHandle,
@@ -2787,20 +2740,6 @@ pub(crate) unsafe extern "C" fn update_camera_target(
     )
 }
 
-pub(crate) unsafe extern "C" fn replace_camera_target(
-    context: *mut c_void,
-    request: *const NativeCameraTargetReplaceRequest,
-    result: *mut NativeCameraTargetHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        operation_error,
-        |bridge: &mut RuntimeCameraViewBridge| bridge.replace_target(*request),
-    )
-}
-
 pub(crate) unsafe extern "C" fn destroy_camera_target(
     context: *mut c_void,
     target: NativeCameraTargetHandle,
@@ -4046,13 +3985,12 @@ mod tests {
             largest.width
         );
         bridge
-            .replace_target(NativeCameraTargetReplaceRequest {
+            .update_target(NativeCameraTargetUpdateRequest {
                 target: targets[2],
-                replacement: largest,
+                descriptor: largest,
             })
-            .expect("a replacement over the budget");
+            .expect("and a third");
         let state = staged_state(&bridge);
-        assert!(!state.targets.contains_key(&targets[2].value));
         assert_eq!(
             state
                 .targets
@@ -4060,7 +3998,7 @@ mod tests {
                 .filter(|target| target.descriptor.width == largest.width)
                 .count(),
             3,
-            "the first, the update and the replacement"
+            "the first and the two updates"
         );
         let views = [NativeCameraCompositionView {
             camera: cameras[0],
@@ -4589,12 +4527,6 @@ mod tests {
                 }),
             })
             .expect("camera replacement");
-        let replacement_target = bridge
-            .replace_target(NativeCameraTargetReplaceRequest {
-                target,
-                replacement: target_descriptor(),
-            })
-            .expect("target replacement");
         let mut replacement = bridge.take_staged_call().expect("replacement composition");
         let composition = replacement.take_composition().unwrap();
         assert!(composition
@@ -4603,13 +4535,13 @@ mod tests {
             .any(|view| view.camera_id == format!("csharp-camera-{}", replacement_camera.value)));
         assert_eq!(
             composition.targets[0].id,
-            format!("csharp-target-{}", replacement_target.value)
+            format!("csharp-target-{}", target.value)
         );
         bridge.commit(replacement);
 
         bridge.begin_call();
         bridge
-            .destroy_target(replacement_target)
+            .destroy_target(target)
             .expect("target destroys dependent composition facts");
         let mut removal = bridge.take_staged_call().expect("target removal");
         let composition = removal.take_composition().unwrap();

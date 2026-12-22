@@ -3510,7 +3510,7 @@ impl RuntimeSpatialBridge {
                 )
             },
         );
-        let (outcome, visited, path, path_hash) = match result {
+        let (outcome, visited, path) = match result {
             Ok(result) => (
                 match result.outcome {
                     NavPathOutcome::Reached => NativeNavigationPathOutcome::Reached,
@@ -3518,9 +3518,8 @@ impl RuntimeSpatialBridge {
                 },
                 result.visited,
                 result.path,
-                result.path_hash,
             ),
-            Err(error) => (navigation_outcome(error), 0, Vec::new(), 0),
+            Err(error) => (navigation_outcome(error), 0, Vec::new()),
         };
         let edge_kinds = navigation.path_edge_kinds(&path);
         let path = native_path(&path);
@@ -3534,7 +3533,6 @@ impl RuntimeSpatialBridge {
             visited: u32::try_from(visited).unwrap_or(u32::MAX),
             navigation_revision: navigation.revision,
             projection_hash: navigation.projection_hash(),
-            path_hash,
         };
         self.borrowed.hold((path, edge_kinds));
         Ok(result)
@@ -3576,7 +3574,7 @@ impl RuntimeSpatialBridge {
                 )
             },
         );
-        let (outcome, visited, total_traversal_cost, path, path_hash) = match result {
+        let (outcome, visited, total_traversal_cost, path) = match result {
             Ok(result) => (
                 match result.outcome {
                     WeightedNavPathOutcome::Reached => NativeNavigationPathOutcome::Reached,
@@ -3588,9 +3586,8 @@ impl RuntimeSpatialBridge {
                 result.visited,
                 result.total_cost,
                 result.path,
-                result.path_hash,
             ),
-            Err(error) => (weighted_navigation_outcome(error), 0, 0, Vec::new(), 0),
+            Err(error) => (weighted_navigation_outcome(error), 0, 0, Vec::new()),
         };
         let edge_kinds = navigation.path_edge_kinds(&path);
         let path = native_path(&path);
@@ -3605,7 +3602,6 @@ impl RuntimeSpatialBridge {
             total_traversal_cost,
             navigation_revision: navigation.revision,
             projection_hash: navigation.projection_hash(),
-            path_hash,
         };
         self.borrowed.hold((path, edge_kinds));
         Ok(result)
@@ -3643,7 +3639,7 @@ impl RuntimeSpatialBridge {
                 config: volumetric_config(request.config),
             },
         );
-        let (outcome, visited, path, path_hash) = match result {
+        let (outcome, visited, path) = match result {
             Ok(result) => (
                 match result.outcome {
                     VolumetricNavOutcome::Reached => NativeNavigationPathOutcome::Reached,
@@ -3654,9 +3650,8 @@ impl RuntimeSpatialBridge {
                 },
                 result.visited,
                 result.path,
-                result.path_hash,
             ),
-            Err(error) => (volumetric_navigation_outcome(error), 0, Vec::new(), 0),
+            Err(error) => (volumetric_navigation_outcome(error), 0, Vec::new()),
         };
         let edge_kinds = vec![NativeNavigationPathEdge::default(); path.len()].into_boxed_slice();
         let path = native_path(&path);
@@ -3670,7 +3665,6 @@ impl RuntimeSpatialBridge {
             visited: u32::try_from(visited).unwrap_or(u32::MAX),
             navigation_revision: revision,
             projection_hash,
-            path_hash,
         };
         self.borrowed.hold((path, edge_kinds));
         Ok(result)
@@ -3710,7 +3704,7 @@ impl RuntimeSpatialBridge {
                 config: volumetric_config(request.config),
             },
         );
-        let (outcome, visited, total_traversal_cost, path, path_hash) = match result {
+        let (outcome, visited, total_traversal_cost, path) = match result {
             Ok(result) => (
                 match result.outcome {
                     WeightedNavPathOutcome::Reached => NativeNavigationPathOutcome::Reached,
@@ -3722,14 +3716,12 @@ impl RuntimeSpatialBridge {
                 result.visited,
                 result.total_cost,
                 result.path,
-                result.path_hash,
             ),
             Err(error) => (
                 weighted_volumetric_navigation_outcome(error),
                 0,
                 0,
                 Vec::new(),
-                0,
             ),
         };
         let path = native_path(&path);
@@ -3742,7 +3734,6 @@ impl RuntimeSpatialBridge {
             total_traversal_cost,
             navigation_revision: revision,
             volumetric_source_hash: source_hash,
-            path_hash,
         };
         self.borrowed.hold(path);
         Ok(result)
@@ -3921,7 +3912,6 @@ fn evaluate_navigation_step_facts(
             visited: path.visited as u32,
             navigation_revision: navigation.revision,
             projection_hash: navigation.projection_hash(),
-            path_hash: path.path_hash,
             ..Default::default()
         },
         path.path,
@@ -7850,7 +7840,7 @@ mod tests {
 
     #[test]
     fn mesh_resource_collision_is_copied_before_graphics_release() {
-        let mut appearance = crate::appearance::RuntimeAppearanceBridge::new(
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
             render_projection::RuntimeAppearanceCatalog::default(),
             BTreeMap::new(),
         );
@@ -12816,7 +12806,6 @@ mod tests {
                 cells(&[after.next_path_cell]),
                 cells(&[before.next_path_cell])
             );
-            assert_eq!(after.path_hash, before.path_hash);
             assert!(
                 close(
                     after.next_waypoint,

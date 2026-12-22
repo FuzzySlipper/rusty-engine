@@ -64,8 +64,6 @@ impl PresentationOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PresentationFrameDiff {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publication: Option<render_model::RenderFramePublication>,
     pub schema_version: u32,
     pub ops: Vec<PresentationOp>,
 }
@@ -80,7 +78,6 @@ impl PresentationFrameDiff {
     pub const fn new() -> Self {
         Self {
             schema_version: PRESENTATION_FRAME_SCHEMA_VERSION,
-            publication: None,
             ops: Vec::new(),
         }
     }
@@ -88,7 +85,6 @@ impl PresentationFrameDiff {
     pub fn from_ops(ops: Vec<PresentationOp>) -> Self {
         Self {
             schema_version: PRESENTATION_FRAME_SCHEMA_VERSION,
-            publication: None,
             ops,
         }
     }

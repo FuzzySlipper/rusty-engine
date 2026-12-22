@@ -755,7 +755,7 @@ Use the same asset admissions during Create or a later product update:
 | Animated meshes and animation packs | `Animation.OpenAnimatedMeshFromContent`, `OpenAnimationClipPackFromContent` | GLB, including same-bundle relative dependencies |
 | Fonts | `Graphics.OpenResourceFromContent` | WOFF2 |
 | Audio clips | `Audio.OpenClipFromContent` | WAV, Ogg Vorbis, Ogg Opus, MP3, FLAC ([memory policy](recorded-audio.md)) |
-| Full-viewport video | `Video.Play`, `Video.Stop`, `Video.Skip` | WebM (`video/webm`; VP9+Opus or video-only VP9) |
+| Full-viewport video | `Video.PlayFromContent`, `Video.Stop`, `Video.Skip` | WebM (`video/webm`; VP9+Opus or video-only VP9) |
 | Voxel assets | `VoxelContent.LoadAssetFromContent` | Voxel asset JSON |
 | Asset catalogs and spatial artifacts | Typed `ContentReference` consumers | Their Engine document formats |
 | Text and arbitrary bytes | Bundle `ReadText`, `ReadBytes`, `ReadDirectory`, or Content reference reads | No asset decoder required |
@@ -949,7 +949,7 @@ does not bind draws with the lit fallback.
 `triangle.static-mesh.json` in this form.
 
 A loose `.rmesh` opened with `Graphics.OpenResourceFromContent` is admitted by
-its extension, unread. `Graphics.CreateStaticMesh` (and `ReplaceStaticMesh`) pairs it
+its extension, unread. `Graphics.CreateStaticMesh` pairs it
 with the request's counts, stream offsets and groups, checks them against the
 resource and reads its index stream once so every index names a vertex
 (`CSHARP_STATIC_MESH_LAYOUT` otherwise); the other streams are not read.

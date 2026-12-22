@@ -501,10 +501,7 @@ mod tests {
             job: RenderOutputJob {
                 id,
                 source: RenderHandle::new(1),
-                frame: render_model::RenderFrameDiff {
-                    publication: None,
-                    ops: Vec::new(),
-                },
+                frame: render_model::RenderFrameDiff { ops: Vec::new() },
                 operation: RenderOutputOperation::Glb {
                     include_animations: false,
                 },

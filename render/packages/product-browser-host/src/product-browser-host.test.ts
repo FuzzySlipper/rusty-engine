@@ -91,7 +91,6 @@ test('pre-mount buffering keeps the newest readout and the newest projection per
     runtime: { instanceId: '1', generation: '1', controlRevision: '1' },
     state: 'running' as const,
     admittedSimulationSteps: '1',
-    admittedPresentations: '1',
     droppedRealtimeSteps: '0',
     clockRegressions: '0',
     scaledRemainder: 0,
@@ -191,7 +190,7 @@ test('mounted UI pauses and resumes the runtime it is bound to and follows its r
     const PAUSED = { ...RUNNING, controlRevision: '3' } as const;
     const readout = (runtime: typeof RUNNING | typeof PAUSED, state: 'running' | 'paused') => ({
       runtime, state,
-      admittedSimulationSteps: '1', admittedPresentations: '1', droppedRealtimeSteps: '0',
+      admittedSimulationSteps: '1', droppedRealtimeSteps: '0',
       clockRegressions: '0', scaledRemainder: 0, lastObservedTimeNs: null, fault: null,
     });
     const requests: unknown[] = [];
@@ -265,7 +264,7 @@ test('a lifecycle response that settles after a newer published change does not 
     const RESUMED = { ...RUNNING, controlRevision: '4' } as const;
     const readout = (runtime: typeof RUNNING | typeof PAUSED | typeof RESUMED, state: 'running' | 'paused') => ({
       runtime, state,
-      admittedSimulationSteps: '1', admittedPresentations: '1', droppedRealtimeSteps: '0',
+      admittedSimulationSteps: '1', droppedRealtimeSteps: '0',
       clockRegressions: '0', scaledRemainder: 0, lastObservedTimeNs: null, fault: null,
     });
     const requests: unknown[] = [];

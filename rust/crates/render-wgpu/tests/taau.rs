@@ -432,7 +432,6 @@ fn fresh_msaa_frame(harness: &Harness, view: &RendererCompositionCamera) -> Vec<
     let issues = renderer.apply(&harness.world.snapshot().frame, &harness.resources);
     assert!(issues.is_empty(), "{issues:?}");
     let msaa = RenderFrameDiff {
-        publication: None,
         ops: vec![RenderDiff::SetRendererSettings {
             settings: RendererSettingsDescriptor::DEFAULT,
         }],

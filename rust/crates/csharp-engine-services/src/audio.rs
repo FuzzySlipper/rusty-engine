@@ -209,7 +209,6 @@ pub(crate) struct RuntimeAudioCall {
 /// runtime's audio output; post-Create admission retains the selected body in this owner.
 pub(crate) struct RuntimeAudioBridge {
     state: AudioState,
-    content_resources: crate::StagedContent,
     staged: Option<RuntimeAudioCall>,
     realized_facts: VecDeque<AudioRealizationFact>,
     renderer_evicted_fact_count: u64,
@@ -225,8 +224,17 @@ pub(crate) struct RuntimeAudioBridge {
 }
 
 impl RuntimeAudioBridge {
-    pub(crate) fn new(content_resources: impl Into<crate::StagedContent>) -> Self {
-        let content_resources = content_resources.into();
+    /// A bridge over content of its own, which lives as long as the process.
+    #[cfg(test)]
+    pub(crate) fn over_content(content: impl Into<crate::StagedContent>) -> Self {
+        let mut bridge = Self::new();
+        bridge.bind_content(Box::leak(Box::new(
+            crate::content::RuntimeContentBridge::new(content),
+        )));
+        bridge
+    }
+
+    pub(crate) fn new() -> Self {
         Self {
             state: AudioState {
                 projector: AudioProjector::default(),
@@ -243,7 +251,6 @@ impl RuntimeAudioBridge {
                 next_signal: 1,
                 acoustic_space: None,
             },
-            content_resources,
             staged: None,
             realized_facts: VecDeque::new(),
             renderer_evicted_fact_count: 0,
@@ -370,10 +377,6 @@ impl RuntimeAudioBridge {
         let call = self.take_staged_call().expect("an open audio call");
         self.commit(call);
     }
-    pub(crate) fn seal_resource_selection(&mut self) {
-        self.content_resources.clear();
-    }
-
     pub(crate) fn render_resources(&self) -> impl Iterator<Item = &CsharpRenderResource> {
         self.state.clips.values().map(|clip| &clip.resource)
     }
@@ -503,19 +506,13 @@ impl RuntimeAudioBridge {
             .content
             .and_then(|content| unsafe { content.as_ref() })
             .and_then(|content| content.retained_path(relative_path))
-            .map(|content| self.clip_source_from_retained(content))
-            .transpose()?
-            .or_else(|| {
-                self.content_resources
-                    .get(relative_path)
-                    .map(|file| (relative_path.to_owned(), file.bytes.clone(), file.identity))
-            });
-        retained.ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_AUDIO_RESOURCE_UNKNOWN",
-                format!("product content has no audio resource `{relative_path}`"),
-            )
-        })
+            .ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_AUDIO_RESOURCE_UNKNOWN",
+                    format!("product content has no audio resource `{relative_path}`"),
+                )
+            })?;
+        self.clip_source_from_retained(retained)
     }
 
     fn clip_source_from_reference(
@@ -1697,7 +1694,7 @@ mod tests {
 
     #[test]
     fn clips_are_found_by_identity_and_resource_until_disposed() {
-        let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeAudioBridge::over_content(BTreeMap::new());
         bridge.begin_call();
         let handles: Vec<_> = (0..64_u8)
             .map(|n| {
@@ -1777,7 +1774,7 @@ mod tests {
                 include_bytes!("../../../../fixtures/audio-containers/tone.flac"),
             ),
         ];
-        let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeAudioBridge::over_content(BTreeMap::new());
         bridge.begin_call();
         for (extension, bytes) in samples {
             let path = format!("audio/tone.{extension}");
@@ -1872,7 +1869,7 @@ mod tests {
     fn stages_admitted_audio_one_shots_and_retained_voice_lifetimes() {
         let mut content = BTreeMap::new();
         content.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let request = NativeAudioClipRequest {
@@ -1927,7 +1924,6 @@ mod tests {
         let staged = bridge.take_staged_call().expect("staged call");
         assert_eq!(staged.frame.as_ref().expect("audio frame").ops.len(), 6);
         bridge.commit(staged);
-        bridge.seal_resource_selection();
         assert_eq!(bridge.render_resources().count(), 1);
         bridge.begin_call();
         bridge
@@ -1952,7 +1948,7 @@ mod tests {
         );
         let sink =
             RuntimeDiagnosticsSink::new(Default::default()).expect("bounded diagnostics sink");
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.bind_diagnostics_sink(sink.clone());
         bridge.begin_call();
         let request = |path: &'static [u8]| NativeAudioClipRequest {
@@ -1999,7 +1995,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(codes, vec!["CSHARP_AUDIO_PRELOAD_SKIPPED_MISSING"]);
 
-        let mut required = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut required = RuntimeAudioBridge::over_content(BTreeMap::new());
         required.begin_call();
         assert!(
             required.open_clip(&request(b"audio/missing.wav")).is_err(),
@@ -2011,7 +2007,7 @@ mod tests {
     fn coalesces_repeated_projector_diagnostics_without_eviction() {
         let mut content = BTreeMap::new();
         content.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2054,7 +2050,7 @@ mod tests {
     fn stages_typed_voice_and_fixed_bus_controls_with_projector_readouts() {
         let mut content = BTreeMap::new();
         content.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2137,7 +2133,7 @@ mod tests {
     fn refused_voice_create_and_replace_leave_retained_voices_unchanged() {
         let mut content = BTreeMap::new();
         content.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2183,7 +2179,7 @@ mod tests {
 
     #[test]
     fn a_clip_is_disposable_once_its_last_voice_goes() {
-        let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeAudioBridge::over_content(BTreeMap::new());
         bridge.begin_call();
         let mut other = wav().to_vec();
         other[44] = 7;
@@ -2233,7 +2229,7 @@ mod tests {
     fn carries_spatial_range_and_rolloff_to_the_projection_and_refuses_invalid_ranges() {
         let mut content = BTreeMap::new();
         content.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2302,7 +2298,7 @@ mod tests {
     fn a_large_entity_and_loud_fast_voice_reach_the_frame_and_the_baseline() {
         let mut content = BTreeMap::new();
         content.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2352,7 +2348,7 @@ mod tests {
     fn baseline_recreates_retained_audio_without_replaying_one_shots() {
         let mut content = BTreeMap::new();
         content.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2412,7 +2408,7 @@ mod tests {
     fn staged_update_time_restores_playing_cursor_and_quiets_completed_one_shot_voices() {
         let mut content = BTreeMap::new();
         content.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2458,7 +2454,7 @@ mod tests {
     fn each_bus_cursor_advances_on_its_clock_and_a_product_can_change_it() {
         let mut content = BTreeMap::new();
         content.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(content);
+        let mut bridge = RuntimeAudioBridge::over_content(content);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2555,7 +2551,7 @@ mod tests {
 
     #[test]
     fn one_report_larger_than_the_store_keeps_its_newest_facts() {
-        let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeAudioBridge::over_content(BTreeMap::new());
         let fact = |fact_id| AudioRealizationFact::NaturalCompletionRetainedVoice {
             fact_id,
             sequence: 0,
@@ -2582,7 +2578,7 @@ mod tests {
 
     #[test]
     fn retains_realization_facts_separately_with_cumulative_evictions() {
-        let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeAudioBridge::over_content(BTreeMap::new());
         bridge
             .ingest_realized_feedback(
                 true,
@@ -2654,7 +2650,7 @@ mod tests {
     fn reopening_a_clip_reuses_its_content_identity_under_any_filename() {
         const PATH: &str = "audio/ß #1 звук.wav";
         let content = RuntimeContentBridge::new(BTreeMap::from([(PATH.to_owned(), wav())]));
-        let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeAudioBridge::over_content(BTreeMap::new());
         bridge.bind_content(&content);
         bridge.begin_call();
         let request = NativeAudioClipRequest {
@@ -2702,9 +2698,8 @@ mod tests {
             ABI_OK
         );
 
-        let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeAudioBridge::over_content(BTreeMap::new());
         bridge.bind_content(&content);
-        bridge.seal_resource_selection();
         bridge.begin_call();
         let first = bridge
             .open_clip_from_content(NativeAudioClipFromContentRequest { content: reference })
@@ -2769,7 +2764,7 @@ mod tests {
     fn waits_for_one_shot_completion_before_releasing_final_clip_owner() {
         let mut resources = BTreeMap::new();
         resources.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(resources);
+        let mut bridge = RuntimeAudioBridge::over_content(resources);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2821,7 +2816,7 @@ mod tests {
     fn retires_pending_one_shot_before_releasing_final_clip_owner() {
         let mut resources = BTreeMap::new();
         resources.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(resources);
+        let mut bridge = RuntimeAudioBridge::over_content(resources);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2870,7 +2865,7 @@ mod tests {
     fn retiring_completed_one_shot_is_idempotent() {
         let mut resources = BTreeMap::new();
         resources.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(resources);
+        let mut bridge = RuntimeAudioBridge::over_content(resources);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2922,7 +2917,7 @@ mod tests {
     fn terminal_one_shot_diagnostic_releases_only_its_matching_clip() {
         let mut resources = BTreeMap::new();
         resources.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(resources);
+        let mut bridge = RuntimeAudioBridge::over_content(resources);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -2971,7 +2966,7 @@ mod tests {
 
     #[test]
     fn admits_distinct_content_versions_at_one_path_as_distinct_audio_assets() {
-        let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeAudioBridge::over_content(BTreeMap::new());
         let first = wav();
         let mut second = first.to_vec();
         second[44] = 7;
@@ -3001,7 +2996,7 @@ mod tests {
     fn feedback_overflow_requires_owner_reset_before_pending_one_shot_release() {
         let mut resources = BTreeMap::new();
         resources.insert("audio/trial.wav".to_owned(), wav());
-        let mut bridge = RuntimeAudioBridge::new(resources);
+        let mut bridge = RuntimeAudioBridge::over_content(resources);
         bridge.begin_call();
         let path = b"audio/trial.wav";
         let clip = bridge
@@ -3059,7 +3054,7 @@ mod tests {
             },
             ABI_OK
         );
-        let mut bridge = RuntimeAudioBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeAudioBridge::over_content(BTreeMap::new());
         bridge.set_collision_source(spatial_bridge.collision_source());
         let audio = api(&mut bridge);
         let mut error: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };

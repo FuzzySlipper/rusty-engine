@@ -95,7 +95,8 @@ fn character_view() -> render_host_contracts::RendererCompositionCamera {
     camera([4.0, 3.0, 6.0], -33.690_067, -11.750_674)
 }
 
-fn character_scene(harness: &mut Harness) {
+/// The character's scene, answering its body.
+fn character_scene(harness: &mut Harness) -> AnimatedMeshAsset {
     let body = admit(harness, "csharp-joint-attachments/content/body.glb");
     let weapon = admit(harness, "csharp-joint-attachments/content/weapon.glb");
     harness.apply(vec![
@@ -128,6 +129,7 @@ fn character_scene(harness: &mut Harness) {
             joint: Some("RightHand".to_owned()),
         },
     ]);
+    body
 }
 
 #[test]
@@ -472,11 +474,10 @@ fn a_controller_drives_its_target_on_the_engine_timeline_and_blends_a_transition
 #[test]
 fn redefining_a_live_animated_asset_keeps_its_resources_and_image() {
     let mut harness = Harness::new(RendererOptions::default());
-    character_scene(&mut harness);
+    let body = character_scene(&mut harness);
     let view = character_view();
     let (before, pixels_before) = harness.render(&view);
     let counts_before = harness.renderer.table_counts();
-    let body = admit(&mut harness, "csharp-joint-attachments/content/body.glb");
     harness.apply(vec![RenderDiff::DefineAnimatedMesh { asset: body }]);
     let (after, pixels_after) = harness.render(&view);
     assert_eq!(harness.renderer.table_counts(), counts_before);

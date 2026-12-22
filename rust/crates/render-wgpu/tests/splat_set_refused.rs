@@ -77,7 +77,6 @@ fn a_set_past_the_devices_binding_limit_is_left_out_and_reported() {
     let delta = harness
         .world
         .apply(RenderFrameDiff {
-            publication: None,
             ops: vec![
                 RenderDiff::DefineAnimatedMesh {
                     asset: large.clone(),

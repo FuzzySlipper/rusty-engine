@@ -419,16 +419,8 @@ pub fn take_audio_ops(outputs: &mut [RuntimePublication]) -> Vec<PresentationOp>
             .partition(|op| matches!(op, PresentationOp::Audio { .. }));
         taken.extend(audio);
         frame.ops = rest;
-        recount(frame);
     }
     taken
-}
-
-fn recount(frame: &mut PresentationFrameDiff) {
-    if let Some(publication) = frame.publication.as_mut() {
-        publication.operation_count = u32::try_from(frame.ops.len())
-            .expect("a frame that fit its count still fits after removal");
-    }
 }
 
 fn native_audio_diagnostic_code(
@@ -544,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_ops_leave_the_publication_and_its_count_follows() {
+    fn audio_ops_leave_the_frame() {
         let audio = PresentationOp::Audio {
             meta: PresentationOpMeta::new(1),
             op: AudioProjectionOp::BusControl {
@@ -560,12 +552,6 @@ mod tests {
         };
         let mut frame = PresentationFrameDiff::new();
         frame.ops = vec![audio.clone(), other.clone()];
-        frame.publication = Some(render_model::RenderFramePublication {
-            stream: "presentation-world".to_owned(),
-            base_revision: 4,
-            revision: 5,
-            operation_count: 2,
-        });
         let mut outputs = vec![RuntimePublication::Presentation(frame)];
 
         assert_eq!(take_audio_ops(&mut outputs), [audio]);
@@ -573,7 +559,5 @@ mod tests {
             unreachable!();
         };
         assert_eq!(frame.ops, [other]);
-        let publication = frame.publication.as_ref().expect("stamp kept");
-        assert_eq!((publication.revision, publication.operation_count), (5, 1));
     }
 }

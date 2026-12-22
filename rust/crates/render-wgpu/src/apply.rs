@@ -4382,10 +4382,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             let green = pngs.texture("texture/green", [0, 255, 0, 255]);
             let mut blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
             blue.deferred = true;
-            let diff = |ops| RenderFrameDiff {
-                publication: None,
-                ops,
-            };
+            let diff = |ops| RenderFrameDiff { ops };
             assert!(renderer
                 .apply(
                     &diff(vec![
@@ -4499,10 +4496,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mut renderer = Renderer::new(&gpu, RendererOptions::default());
         let mut pngs = Pngs::default();
         let black = pngs.texture("texture/glow", [0, 0, 0, 255]);
-        let diff = |ops| RenderFrameDiff {
-            publication: None,
-            ops,
-        };
+        let diff = |ops| RenderFrameDiff { ops };
         let mut glowing = material("material/glow", 0.0);
         glowing.emission_color = [1.0; 3];
         glowing.emission_intensity = 2.0;
@@ -4565,10 +4559,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         let red = pngs.texture("texture/red", [255, 0, 0, 255]);
         let mut blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
         blue.deferred = true;
-        let diff = |ops| RenderFrameDiff {
-            publication: None,
-            ops,
-        };
+        let diff = |ops| RenderFrameDiff { ops };
         assert!(renderer
             .apply(
                 &diff(vec![
@@ -4644,10 +4635,7 @@ fn shade(surface: Surface) -> vec4<f32> {
         let blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
         let mut grey = pngs.texture("texture/blue", [128, 128, 128, 255]);
         grey.deferred = true;
-        let diff = |ops| RenderFrameDiff {
-            publication: None,
-            ops,
-        };
+        let diff = |ops| RenderFrameDiff { ops };
         // A card of three triangles, one a slot.
         let attribute = |name, components| MeshAttribute {
             name,

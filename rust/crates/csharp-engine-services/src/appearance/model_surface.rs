@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn a_placed_prop_answers_nearest_points_and_rays_on_its_own_triangles() {
         let glb = two_cube_prop();
-        let mut bridge = RuntimeAppearanceBridge::new(
+        let mut bridge = RuntimeAppearanceBridge::over_content(
             RuntimeAppearanceCatalog::default(),
             BTreeMap::from([(
                 "prop.glb".to_owned(),
@@ -450,8 +450,10 @@ mod tests {
         let mut content = Box::new(crate::content::RuntimeContentBridge::new(BTreeMap::from([
             (PATH.to_owned(), cube_at(0.0)),
         ])));
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.bind_content(&content);
         bridge.begin_call();
         let request = NativeAnimatedMeshResourceRequest {
@@ -493,7 +495,7 @@ mod tests {
         points: &[NativeVec3],
         rays: &[NativeModelRay],
     ) -> (Vec<NativeModelSurfacePoint>, Vec<NativeModelRayHit>) {
-        let mut bridge = RuntimeAppearanceBridge::new(
+        let mut bridge = RuntimeAppearanceBridge::over_content(
             RuntimeAppearanceCatalog::default(),
             BTreeMap::from([("prop.glb".to_owned(), crate::ContentBytes::from(glb))]),
         );

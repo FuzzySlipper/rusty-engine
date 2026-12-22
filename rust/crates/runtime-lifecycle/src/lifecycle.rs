@@ -1,10 +1,9 @@
 use crate::model::{
     GameplayRate, GameplayTime, HostMonotonicTime, LifecycleOperation, LifecycleReceipt,
-    PresentationAdmission, PresentationToken, RealtimeAdvance, RuntimeControlOperation,
-    RuntimeControlRevision, RuntimeFault, RuntimeGeneration, RuntimeInstanceId,
-    RuntimeLifecycleConfig, RuntimeLifecycleError, RuntimeLifecycleReadout, RuntimePhaseToken,
-    RuntimeState, SimulationAdmission, SimulationStep, SimulationToken, GAMEPLAY_RATE_REALTIME_PPM,
-    SCALED_NANOSECONDS_PER_SECOND,
+    RealtimeAdvance, RuntimeControlOperation, RuntimeControlRevision, RuntimeFault,
+    RuntimeGeneration, RuntimeInstanceId, RuntimeLifecycleConfig, RuntimeLifecycleError,
+    RuntimeLifecycleReadout, RuntimePhaseToken, RuntimeState, SimulationAdmission, SimulationStep,
+    SimulationToken, GAMEPLAY_RATE_REALTIME_PPM, SCALED_NANOSECONDS_PER_SECOND,
 };
 /// Realtime debt is kept in `nanoseconds * hertz * rate ppm`, so one whole
 /// step is this many units and a rate change keeps the fraction exactly.
@@ -45,7 +44,6 @@ pub struct RuntimeLifecycle {
     generation: RuntimeGeneration,
     control_revision: RuntimeControlRevision,
     next_simulation_step: u64,
-    next_presentation: u64,
     dropped_realtime_steps: u128,
     clock_regressions: u64,
     realtime: RealtimeState,
@@ -63,7 +61,6 @@ impl RuntimeLifecycle {
             generation: RuntimeGeneration::ZERO,
             control_revision: RuntimeControlRevision::ZERO,
             next_simulation_step: 0,
-            next_presentation: 0,
             dropped_realtime_steps: 0,
             clock_regressions: 0,
             realtime: RealtimeState::new(),
@@ -351,22 +348,6 @@ impl RuntimeLifecycle {
         self.clear_realtime_baseline();
     }
 
-    /// Admits one presentation attempt without scheduling simulation.
-    ///
-    /// This remains available while paused for menus and inspection. It is not
-    /// available before start, after fault, or after shutdown.
-    pub fn admit_presentation(&mut self) -> Result<PresentationAdmission, RuntimeLifecycleError> {
-        self.require_presentation_state(LifecycleOperation::AdmitPresentation)?;
-        let token = PresentationToken::new(
-            self.instance_id,
-            self.generation,
-            self.control_revision,
-            self.next_presentation,
-        );
-        self.next_presentation += 1;
-        Ok(PresentationAdmission::new(token))
-    }
-
     /// Validates a simulation token as idempotent correlation evidence.
     pub fn validate_simulation_token(
         &self,
@@ -380,9 +361,7 @@ impl RuntimeLifecycle {
             token.instance_id(),
             token.generation(),
             token.control_revision(),
-            token.step().value() < self.next_simulation_step,
-            Some(token.step()),
-            None,
+            token.step(),
         )
     }
 
@@ -401,22 +380,6 @@ impl RuntimeLifecycle {
         self.validate_simulation_token(token.simulation())
     }
 
-    /// Validates a presentation token while running or paused.
-    pub fn validate_presentation_token(
-        &self,
-        token: PresentationToken,
-    ) -> Result<(), RuntimeLifecycleError> {
-        self.require_presentation_state(LifecycleOperation::ValidatePresentationToken)?;
-        self.require_current_token(
-            token.instance_id(),
-            token.generation(),
-            token.control_revision(),
-            token.sequence() < self.next_presentation,
-            None,
-            Some(token.sequence()),
-        )
-    }
-
     /// Returns current lifecycle facts without advancing time or admitting work.
     pub fn readout(&self) -> RuntimeLifecycleReadout {
         RuntimeLifecycleReadout {
@@ -425,7 +388,6 @@ impl RuntimeLifecycle {
             generation: self.generation,
             control_revision: self.control_revision,
             admitted_simulation_steps: self.next_simulation_step,
-            admitted_presentations: self.next_presentation,
             dropped_realtime_steps: self.dropped_realtime_steps,
             clock_regressions: self.clock_regressions,
             scaled_remainder: scaled_remainder_u32(self.realtime.scaled_remainder),
@@ -442,7 +404,6 @@ impl RuntimeLifecycle {
         self.generation = RuntimeGeneration(self.generation.0 + 1);
         self.state = RuntimeState::Running;
         self.next_simulation_step = 0;
-        self.next_presentation = 0;
         self.dropped_realtime_steps = 0;
         self.clock_regressions = 0;
         self.fault = None;
@@ -520,21 +481,12 @@ impl RuntimeLifecycle {
         }
     }
 
-    fn require_presentation_state(
-        &self,
-        operation: LifecycleOperation,
-    ) -> Result<(), RuntimeLifecycleError> {
-        self.require_state(operation, &[RuntimeState::Running, RuntimeState::Paused])
-    }
-
     fn require_current_token(
         &self,
         received_instance_id: RuntimeInstanceId,
         received_generation: RuntimeGeneration,
         received_control_revision: RuntimeControlRevision,
-        known: bool,
-        step: Option<SimulationStep>,
-        presentation_sequence: Option<u64>,
+        step: SimulationStep,
     ) -> Result<(), RuntimeLifecycleError> {
         if received_instance_id != self.instance_id {
             return Err(RuntimeLifecycleError::ForeignInstance {
@@ -552,14 +504,10 @@ impl RuntimeLifecycle {
                 received_control_revision,
             });
         }
-        if known {
-            return Ok(());
+        if step.value() >= self.next_simulation_step {
+            return Err(RuntimeLifecycleError::UnknownSimulationStep { step });
         }
-        match (step, presentation_sequence) {
-            (Some(step), None) => Err(RuntimeLifecycleError::UnknownSimulationStep { step }),
-            (None, Some(sequence)) => Err(RuntimeLifecycleError::UnknownPresentation { sequence }),
-            _ => unreachable!("token validation identifies exactly one token family"),
-        }
+        Ok(())
     }
 }
 

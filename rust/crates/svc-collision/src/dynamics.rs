@@ -2289,7 +2289,7 @@ mod tests {
         // Dig out the floor under the second ball.
         let coord = ChunkCoord::new(1, -1, 0);
         world.insert(coord, VoxelChunk::from_spec(&spec()));
-        projection.rebuild_chunk(&world, coord);
+        projection.reconcile(&world, &[coord]);
         let edited = solver.bind_environment(&projection);
         assert_eq!(
             (edited.retained, edited.inserted, edited.removed),

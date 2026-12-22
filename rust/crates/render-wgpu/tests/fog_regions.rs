@@ -331,10 +331,7 @@ fn a_rebaseline_keeps_the_regions_cells() {
     };
     let call = |ops: Vec<RenderDiff>, step| CommittedCall {
         changes: vec![
-            SceneChange::Frame(RenderFrameDiff {
-                publication: None,
-                ops,
-            }),
+            SceneChange::Frame(RenderFrameDiff { ops }),
             SceneChange::ViewComposition(composition_of(camera([0.0, 1.5, 0.0], 0.0, 0.0))),
         ],
         resources: Box::new(NoResources),

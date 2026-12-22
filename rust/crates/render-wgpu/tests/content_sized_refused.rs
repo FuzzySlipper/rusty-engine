@@ -148,7 +148,6 @@ fn a_star_catalogue_past_the_devices_buffer_size_is_refused_and_the_scene_draws(
     let delta = harness
         .world
         .apply(RenderFrameDiff {
-            publication: None,
             ops: vec![stars("stars/large")],
         })
         .expect("retained model admits the stars");

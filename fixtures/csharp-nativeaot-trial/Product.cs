@@ -1224,15 +1224,20 @@ public sealed class Product : IEngineProduct
             new[] { new StaticMeshInstance(1, 1, new Transform(Vector3.Zero, Quaternion.Identity, Vector3.One)) }));
         DynamicsWorld sphereWorld = _engine.Dynamics.CreateWorld(new DynamicsWorldConfig(Vector3.Zero));
         _engine.Dynamics.BindWorldCollision(new DynamicsWorldCollisionBindingRequest(sphereWorld, _spatial));
-        DynamicsBody sphere = _engine.Dynamics.CreateSphereBody(new DynamicsCreateSphereBodyRequest(
+        DynamicsBody sphere = _engine.Dynamics.CreateSphereBodyWithProperties(new DynamicsCreateSphereBodyPropertiesRequest(
             sphereWorld,
-            new DynamicsSphereBodyConfig(
+            new DynamicsSphereBodyPropertiesConfig(
                 new Transform(new Vector3(0.0f, 0.4f, 0.0f), Quaternion.Identity, Vector3.One),
                 0.5f,
-                2.0f,
-                new DynamicsMassPolicy(DynamicsMassPolicyKind.DeriveFromShapeAndMass, default),
-                new AxisLocks(false, false, false, false, false, false),
-                0.0f)));
+                explicitProperties with
+                {
+                    Mass = 2.0f,
+                    MassPolicy = new DynamicsMassPolicy(DynamicsMassPolicyKind.DeriveFromShapeAndMass, default),
+                    LinearVelocity = Vector3.Zero,
+                    AngularVelocity = Vector3.Zero,
+                    AxisLocks = new AxisLocks(false, false, false, false, false, false),
+                    GravityScale = 0.0f,
+                })));
         DynamicsReadout sphereInitial = _engine.Dynamics.Read(new DynamicsReadRequest(sphere));
         Require(
             sphereInitial.MassProperties.PrincipalInertia.X == sphereInitial.MassProperties.PrincipalInertia.Y

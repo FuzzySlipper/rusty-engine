@@ -100,10 +100,7 @@ impl Harness {
     fn apply_reporting(&mut self, ops: Vec<RenderDiff>) -> Vec<render_wgpu::ApplyIssue> {
         let delta = self
             .world
-            .apply(RenderFrameDiff {
-                publication: None,
-                ops,
-            })
+            .apply(RenderFrameDiff { ops })
             .expect("retained model admits the fixture");
         self.renderer.apply(&delta, &self.resources)
     }
@@ -112,10 +109,7 @@ impl Harness {
     fn apply(&mut self, ops: Vec<RenderDiff>) {
         let delta = self
             .world
-            .apply(RenderFrameDiff {
-                publication: None,
-                ops,
-            })
+            .apply(RenderFrameDiff { ops })
             .expect("retained model admits the fixture");
         let issues = self.renderer.apply(&delta, &self.resources);
         assert!(

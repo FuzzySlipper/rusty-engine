@@ -954,7 +954,6 @@ mod tests {
         let magenta = [1.0, 0.0, 1.0, 1.0];
         let delta = world
             .apply(RenderFrameDiff {
-                publication: None,
                 ops: vec![
                     RenderDiff::SetBackgroundColor {
                         color: [0.0, 0.0, 0.0, 1.0],

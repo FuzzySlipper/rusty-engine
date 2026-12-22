@@ -14,7 +14,6 @@ const READOUT = {
   mode: 'realtime',
   state: 'running',
   admittedSimulationSteps: '1',
-  admittedPresentations: '0',
   droppedRealtimeSteps: '0',
   clockRegressions: '0',
   scaledRemainder: 0,

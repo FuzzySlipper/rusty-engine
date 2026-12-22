@@ -787,7 +787,6 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
             let mut call = services.finish_call()?;
             // Convert once and retain the owned create output for the first Start.
             let initial_output = call_outputs(&outputs, call.take_output())?;
-            services.seal_resource_selection();
             Ok((
                 initial_output,
                 call.take_input_mapping_replacement(),
@@ -1144,7 +1143,6 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
                             "fault exercise simulation counter overflowed",
                         )
                     })?
-            || faulted.admitted_presentations() != before_fault.admitted_presentations()
         {
             return Err(CsharpProductRuntimeError::new(
                 "CSHARP_EXERCISE_FAULT",
@@ -1177,7 +1175,6 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         if restarted.state() != RuntimeState::Running
             || restarted.generation().value() != before_fault.generation().value() + 1
             || restarted.admitted_simulation_steps() != 0
-            || restarted.admitted_presentations() != 0
             || restarted.fault().is_some()
         {
             return Err(CsharpProductRuntimeError::new(
@@ -3464,7 +3461,6 @@ fn dev_readout(readout: RuntimeLifecycleReadout) -> ProductHostRuntimeReadout {
     let mut projected = ProductHostRuntimeReadout::new(dev_binding(readout), state)
         .with_counters(
             readout.admitted_simulation_steps(),
-            readout.admitted_presentations(),
             readout.dropped_realtime_steps().min(u128::from(u64::MAX)) as u64,
             readout.clock_regressions(),
         )
@@ -3590,9 +3586,6 @@ fn lifecycle_error_code(error: &runtime_lifecycle::RuntimeLifecycleError) -> &'s
         RuntimeLifecycleError::WrongPhaseToken { .. } => "CSHARP_LIFECYCLE_WRONG_PHASE_TOKEN",
         RuntimeLifecycleError::UnknownSimulationStep { .. } => {
             "CSHARP_LIFECYCLE_UNKNOWN_SIMULATION_STEP"
-        }
-        RuntimeLifecycleError::UnknownPresentation { .. } => {
-            "CSHARP_LIFECYCLE_UNKNOWN_PRESENTATION"
         }
         RuntimeLifecycleError::GameplayAdvanceWithoutRate => {
             "CSHARP_LIFECYCLE_GAMEPLAY_ADVANCE_WITHOUT_RATE"
@@ -4751,14 +4744,11 @@ fn clear_reason(value: runtime_input::InputClearReason) -> NativeInputClearReaso
     }
 }
 
-/// A call's frame with no operations and no publication revision changes
-/// nothing a renderer holds. Baselines are built separately and keep theirs.
+/// A call's frame with no operations changes nothing a renderer holds.
 fn is_empty_frame(output: &RuntimePublication) -> bool {
     match output {
-        RuntimePublication::Frame(frame) => frame.ops.is_empty() && frame.publication.is_none(),
-        RuntimePublication::Presentation(frame) => {
-            frame.ops.is_empty() && frame.publication.is_none()
-        }
+        RuntimePublication::Frame(frame) => frame.ops.is_empty(),
+        RuntimePublication::Presentation(frame) => frame.ops.is_empty(),
         _ => false,
     }
 }
@@ -6152,7 +6142,7 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let binding = runtime.binding();
-        let frontier = runtime.services.renderer_publication_frontiers();
+        let shown = runtime.services.presentation_world_revision();
         let (_, first) = runtime.connect().unwrap().into_parts();
         let (_, second) = runtime.connect().unwrap().into_parts();
         assert_eq!(
@@ -6161,7 +6151,7 @@ mod tests {
             "attachment invokes no product code"
         );
         assert_eq!(runtime.binding(), binding);
-        assert_eq!(runtime.services.renderer_publication_frontiers(), frontier);
+        assert_eq!(runtime.services.presentation_world_revision(), shown);
         assert_eq!(first, second);
         let baseline = complete_voxel_baseline(&first).unwrap();
         // All required operation kinds spread across separate frames must not
@@ -6232,9 +6222,7 @@ mod tests {
             .iter()
             .find(|frame| !frame.ops.is_empty())
             .unwrap();
-        let publication = delta.publication.as_ref().unwrap();
-        assert_eq!(publication.stream, "presentation-world");
-        assert_eq!(publication.base_revision, frontier[0].1);
+        assert!(runtime.services.presentation_world_revision() > shown);
         assert!(serde_json::to_value(delta).unwrap()["ops"]
             .as_array()
             .unwrap()
@@ -6902,7 +6890,7 @@ mod tests {
                     .any(|op| op["op"]["control"]["muted"] == true)
         }));
         assert!(encoded.iter().any(|output| output["kind"] == "frame"));
-        assert_eq!(runtime.services.renderer_publication_frontiers()[0].1, 1);
+        assert_eq!(runtime.services.presentation_world_revision(), 1);
         drop(runtime);
         fs::remove_dir_all(root).unwrap();
     }
@@ -9554,7 +9542,6 @@ mod tests {
             ProductHostRuntimeReadout::new(dev_binding(faulted), ProductHostRuntimeState::Faulted)
                 .with_counters(
                     before_fault.admitted_simulation_steps(),
-                    before_fault.admitted_presentations(),
                     before_fault
                         .dropped_realtime_steps()
                         .min(u128::from(u64::MAX)) as u64,
@@ -9570,7 +9557,7 @@ mod tests {
             dev_binding(restarted),
             ProductHostRuntimeState::Running,
         )
-        .with_counters(0, 0, 0, 0)
+        .with_counters(0, 0, 0)
         .with_clock(0, None);
         assert_eq!(dev_readout(restarted), expected_restarted);
     }

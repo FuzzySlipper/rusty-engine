@@ -8,14 +8,19 @@ public sealed class Product(ProductCreateContext context) : IEngineProduct, IDeb
     [DebugCommand("video.proof.play")]
     public string Play()
     {
-        active = context.Engine.Video.Play(new("proof.webm"));
+        active = PlayFile("proof.webm");
         return $"playback={active.Value}";
     }
     [DebugCommand("video.proof.fail")]
     public string Fail()
     {
-        active = context.Engine.Video.Play(new("invalid.webm"));
+        active = PlayFile("invalid.webm");
         return $"playback={active.Value}";
+    }
+    private VideoPlaybackHandle PlayFile(string path)
+    {
+        using ContentReference clip = context.Engine.Content.OpenReference(new(path));
+        return context.Engine.Video.PlayFromContent(new(clip));
     }
     [DebugCommand("video.proof.skip")]
     public void Skip() => context.Engine.Video.Skip(active);

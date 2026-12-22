@@ -1045,7 +1045,7 @@ renderer's fallback colour when that has no material. The retained palette
 may also contain slots not currently meshed, so adding/removing voxels or
 streaming chunks does not require trimming the palette. Face overrides require
 a corresponding base binding, even when that slot is currently absent. `RefreshScene` uses the
-retained palette; use `UpdateScene` or `UpdateSceneDirectional` when adding a
+retained palette; use `UpdateSceneDirectional` when adding a
 new material binding. `MaterialCount` counts the retained base palette,
 including currently unused slots.
 

@@ -141,7 +141,6 @@ fn contains(message: &[u8], run: &[u8]) -> bool {
 #[test]
 fn a_mesh_definition_and_a_scatter_patch_cross_as_their_bytes() {
     let frame = RenderFrameDiff {
-        publication: None,
         ops: vec![mesh(), patch()],
     };
     let message = rusty_web_wire::encode(&frame);

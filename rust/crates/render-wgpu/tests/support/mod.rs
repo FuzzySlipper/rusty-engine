@@ -159,10 +159,7 @@ impl Harness {
     /// Apply ops through the retained model and hand the renderer its delta.
     /// Returns the delta the renderer received.
     pub fn apply(&mut self, ops: Vec<RenderDiff>) -> RenderFrameDiff {
-        let frame = RenderFrameDiff {
-            publication: None,
-            ops,
-        };
+        let frame = RenderFrameDiff { ops };
         self.poses
             .observe_frame(&frame, self.world.elapsed_seconds());
         let delta = self

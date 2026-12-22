@@ -1,6 +1,6 @@
 //! Typed Engine-owned full-viewport video presentation.
 
-use crate::{NativeContentReferenceHandle, NativeUtf8Slice};
+use crate::NativeContentReferenceHandle;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -8,12 +8,6 @@ pub struct NativeVideoPlaybackHandle {
     pub value: u64,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct NativePlayVideoRequest {
-    /// Normalized product-content path of an admitted `.webm` resource.
-    pub path: NativeUtf8Slice,
-}
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativePlayVideoFromContentRequest {

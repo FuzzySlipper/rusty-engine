@@ -2161,21 +2161,7 @@ pub enum RenderDiff {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenderFrameDiff {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publication: Option<RenderFramePublication>,
     pub ops: Vec<RenderDiff>,
-}
-
-/// Optional monotonic publication identity for one independently ordered
-/// retained stream. The operation count makes a clipped chunk update reject
-/// before any renderer state changes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RenderFramePublication {
-    pub stream: String,
-    pub base_revision: u64,
-    pub revision: u64,
-    pub operation_count: u32,
 }
 
 impl RenderFrameDiff {
@@ -2272,10 +2258,7 @@ impl RenderFrameDiff {
     /// value was validated where it entered the Engine; the frame is not
     /// validated again on its way to the renderer.
     pub fn from_ops(ops: Vec<RenderDiff>) -> Self {
-        Self {
-            publication: None,
-            ops,
-        }
+        Self { ops }
     }
 
     pub fn push(&mut self, operation: RenderDiff) {
@@ -2289,11 +2272,6 @@ impl RenderFrameDiff {
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum RenderFrameError {
-    PublicationOperationCount { expected: u32, actual: usize },
 }
 
 #[cfg(test)]

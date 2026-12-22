@@ -7,8 +7,8 @@ use render_model::{
     wrap_by_period, Geometry, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName,
     MeshBoundsDescriptor, MeshBufferLayout, MeshDistanceField, MeshGroupDescriptor, MeshIndexWidth,
     MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, MeshTextureSpace, RenderDiff,
-    RenderFrameDiff, RenderFramePublication, RenderHandle, RenderLayer, RenderMaterialDescriptor,
-    RenderMetadata, RenderNode, Transform,
+    RenderFrameDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor, RenderMetadata,
+    RenderNode, Transform,
 };
 use svc_mesh::texture_mapping::voxel_tile_offset;
 
@@ -173,8 +173,6 @@ pub struct VoxelRenderProjector {
     scatter_fields: BTreeMap<String, VoxelScatterField>,
     /// Instances drawn in a layer other than the scene's.
     layers: BTreeMap<String, RenderLayer>,
-    publication_stream: Option<String>,
-    publication_revision: u64,
 }
 
 impl Default for VoxelRenderProjector {
@@ -192,15 +190,6 @@ impl VoxelRenderProjector {
             levels: BTreeMap::new(),
             scatter_fields: BTreeMap::new(),
             layers: BTreeMap::new(),
-            publication_stream: None,
-            publication_revision: 0,
-        }
-    }
-
-    pub fn with_publication_stream(stream: impl Into<String>) -> Self {
-        Self {
-            publication_stream: Some(stream.into()),
-            ..Self::new()
         }
     }
 
@@ -645,24 +634,7 @@ impl VoxelRenderProjector {
             snapshot.source_revision = scene.source_revision().raw();
         }
 
-        let stream = self
-            .publication_stream
-            .get_or_insert_with(|| {
-                voxel_publication_stream(plans.iter().map(|plan| &plan.instance.instance_id))
-            })
-            .clone();
-        let base_revision = self.publication_revision;
-        self.publication_revision += 1;
-        let frame = RenderFrameDiff {
-            publication: Some(RenderFramePublication {
-                stream,
-                base_revision,
-                revision: self.publication_revision,
-                operation_count: u32::try_from(operations.len())
-                    .expect("a voxel frame holds fewer than 2^32 operations"),
-            }),
-            ops: operations,
-        };
+        let frame = RenderFrameDiff { ops: operations };
         Ok(VoxelProjectionResult {
             readout: VoxelProjectionReadout {
                 instance_count: self.last_instances.len(),
@@ -706,15 +678,6 @@ impl VoxelRenderProjector {
             instance: instance_id.to_string(),
             chunk,
         })
-    }
-
-    /// The active consumer's continuation point. Attachment projections use a
-    /// detached projector with a fresh frame revision, so callers recovering a
-    /// renderer must obtain this from the committed projector instead.
-    pub fn publication_frontier(&self) -> Option<(&str, u64)> {
-        self.publication_stream
-            .as_deref()
-            .map(|stream| (stream, self.publication_revision))
     }
 }
 
@@ -844,23 +807,6 @@ impl ChunkProjection<'_> {
             });
         }
         Ok(())
-    }
-}
-
-fn voxel_publication_stream<'a>(instances: impl Iterator<Item = &'a String>) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    let mut empty = true;
-    for instance in instances {
-        empty = false;
-        for byte in instance.as_bytes().iter().copied().chain([0xff]) {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-    if empty {
-        "voxel:default".to_string()
-    } else {
-        format!("voxel:{hash:016x}")
     }
 }
 
@@ -2121,45 +2067,6 @@ mod tests {
         assert_eq!(normals.as_ptr(), chunk.normals.as_ptr());
         assert_eq!(uvs.as_ref().unwrap().as_ref(), &chunk.tile_coordinates[..]);
         assert_eq!(indices.as_ptr(), chunk.indices.as_ptr());
-    }
-
-    #[test]
-    fn active_publication_frontier_is_not_a_detached_baseline_revision() {
-        let scene = VoxelCollisionScene::from_material_voxels(
-            1.0,
-            16,
-            [MaterialVoxel {
-                state: 0,
-                address: [0, 0, 0],
-                material_slot: 1,
-            }],
-        )
-        .unwrap();
-        let instances = [VoxelProjectionInstance {
-            instance_id: "room".to_string(),
-            asset_id: "voxel-object/room".to_string(),
-            transform: Transform::IDENTITY,
-            scene: &scene,
-        }];
-        let materials = BTreeMap::from([(1, material(1))]);
-        let mut active = VoxelRenderProjector::new();
-        active.project(&instances, &materials).unwrap();
-        active.project(&instances, &materials).unwrap();
-        let mut detached = VoxelRenderProjector::new();
-        let baseline = detached.project(&instances, &materials).unwrap();
-
-        assert_eq!(
-            active.publication_frontier().map(|(_, revision)| revision),
-            Some(2)
-        );
-        assert_eq!(
-            baseline
-                .frame
-                .publication
-                .as_ref()
-                .map(|value| value.revision),
-            Some(1)
-        );
     }
 
     #[test]

@@ -1374,7 +1374,6 @@ pub struct NativeNavigationPathResult {
     pub visited: u32,
     pub navigation_revision: u64,
     pub projection_hash: u64,
-    pub path_hash: u64,
 }
 
 impl Default for NativeNavigationPathResult {
@@ -1389,7 +1388,6 @@ impl Default for NativeNavigationPathResult {
             visited: 0,
             navigation_revision: 0,
             projection_hash: 0,
-            path_hash: 0,
         }
     }
 }
@@ -1424,7 +1422,6 @@ pub struct NativeNavigationWeightedPathResult {
     pub total_traversal_cost: u64,
     pub navigation_revision: u64,
     pub projection_hash: u64,
-    pub path_hash: u64,
 }
 
 impl Default for NativeNavigationWeightedPathResult {
@@ -1440,7 +1437,6 @@ impl Default for NativeNavigationWeightedPathResult {
             total_traversal_cost: 0,
             navigation_revision: 0,
             projection_hash: 0,
-            path_hash: 0,
         }
     }
 }
@@ -1472,7 +1468,6 @@ pub struct NativeNavigationVolumetricWeightedPathResult {
     pub total_traversal_cost: u64,
     pub navigation_revision: u64,
     pub volumetric_source_hash: u64,
-    pub path_hash: u64,
 }
 
 impl Default for NativeNavigationVolumetricWeightedPathResult {
@@ -1486,7 +1481,6 @@ impl Default for NativeNavigationVolumetricWeightedPathResult {
             total_traversal_cost: 0,
             navigation_revision: 0,
             volumetric_source_hash: 0,
-            path_hash: 0,
         }
     }
 }
@@ -2507,7 +2501,6 @@ pub struct NativeNavigationStepResult {
     pub visited: u32,
     pub navigation_revision: u64,
     pub projection_hash: u64,
-    pub path_hash: u64,
     /// On `NoPath` or `BudgetExhausted`, the visited cell nearest the goal
     /// and where it stands.
     pub nearest_present: bool,
@@ -2534,7 +2527,6 @@ impl Default for NativeNavigationStepResult {
             nearest: Default::default(),
             navigation_revision: 0,
             projection_hash: 0,
-            path_hash: 0,
         }
     }
 }

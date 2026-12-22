@@ -568,13 +568,6 @@ pub struct NativeSpriteBatchRequest {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct NativeSpriteFromAtlasReplaceRequest {
-    pub appearance: NativeAppearanceHandle,
-    pub replacement: NativeSpriteFromAtlasRequest,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
 pub struct NativeSpriteFrameUpdateRequest {
     pub appearance: NativeAppearanceHandle,
     pub frame_id: u32,
@@ -1027,14 +1020,6 @@ pub struct NativePrimitiveAppearanceRequest {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct NativePrimitiveAppearanceReplaceRequest {
-    /// The prior handle becomes a tombstone if replacement succeeds.
-    pub appearance: NativeAppearanceHandle,
-    pub replacement: NativePrimitiveAppearanceRequest,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
 pub struct NativeMeshGroup {
     pub material_slot: u32,
     pub start: u32,
@@ -1223,14 +1208,6 @@ pub struct NativeSpriteAppearanceRequest {
     /// Linear RGBA multiplying the sprite's texture.
     pub tint: NativeColor,
     pub material: NativeSpriteMaterialDescriptor,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct NativeSpriteAppearanceReplaceRequest {
-    /// The prior handle becomes a tombstone if replacement succeeds.
-    pub appearance: NativeAppearanceHandle,
-    pub replacement: NativeSpriteAppearanceRequest,
 }
 
 /// One complete renderer-neutral product appearance fact.

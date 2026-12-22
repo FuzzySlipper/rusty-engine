@@ -701,19 +701,6 @@ impl RuntimeVoxelScenePresentationBridge {
         Ok(())
     }
 
-    fn update(
-        &mut self,
-        request: NativeUpdateVoxelScenePresentationRequest,
-    ) -> Result<NativeVoxelScenePresentationReadout, CsharpEngineServicesError> {
-        self.update_directional(NativeUpdateVoxelScenePresentationDirectionalRequest {
-            presentation: request.presentation,
-            materials: request.materials,
-            materials_len: request.materials_len,
-            face_materials: std::ptr::null(),
-            face_materials_len: 0,
-        })
-    }
-
     fn update_directional(
         &mut self,
         request: NativeUpdateVoxelScenePresentationDirectionalRequest,
@@ -1319,12 +1306,8 @@ fn project_presentations(
                     })
             }))
             .collect::<Result<Vec<_>, _>>()?;
-        // The definitions go ahead of the projected operations, and a
-        // published frame counts them.
+        // The definitions go ahead of the projected operations.
         operations.append(&mut frame.ops);
-        if let Some(publication) = &mut frame.publication {
-            publication.operation_count = operations.len() as u32;
-        }
         frame.ops = operations;
     }
     Ok(frame)
@@ -1468,7 +1451,6 @@ pub(crate) fn api(
         context: (bridge as *mut RuntimeVoxelScenePresentationBridge).cast(),
         project_scene,
         refresh_scene,
-        update_scene,
         destroy_scene,
         clear,
         project_scene_directional,
@@ -1592,15 +1574,6 @@ unsafe extern "C" fn refresh_scene(
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
     timed(context, output, error, |bridge| bridge.refresh(handle))
-}
-
-unsafe extern "C" fn update_scene(
-    context: *mut c_void,
-    request: *const NativeUpdateVoxelScenePresentationRequest,
-    output: *mut NativeVoxelScenePresentationReadout,
-    error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    timed(context, output, error, |bridge| bridge.update(*request))
 }
 
 unsafe extern "C" fn update_scene_directional(
@@ -1825,8 +1798,10 @@ mod tests {
     fn distant_chunks_draw_coarse_from_the_primary_camera_until_turned_off() {
         let mut spatial = RuntimeSpatialBridge::new();
         let session = four_chunk_floor(&mut spatial);
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let stone = material(&mut appearance);
         let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
@@ -1924,8 +1899,10 @@ mod tests {
     fn a_refresh_after_several_edits_projects_only_their_chunks() {
         let mut spatial = RuntimeSpatialBridge::new();
         let session = four_chunk_floor(&mut spatial);
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let stone = material(&mut appearance);
         let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
@@ -1998,8 +1975,10 @@ mod tests {
     fn a_backdrop_presentation_draws_coarse_by_distance_from_the_backdrop_eye() {
         let mut spatial = RuntimeSpatialBridge::new();
         let session = four_chunk_floor(&mut spatial);
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let stone = material(&mut appearance);
         let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
@@ -2188,8 +2167,10 @@ mod tests {
             },
             ABI_OK
         );
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let stone = material(&mut appearance);
         let blades = material(&mut appearance);
@@ -2420,8 +2401,10 @@ mod tests {
     fn palette_can_precede_voxels_and_survive_removal_and_reintroduction() {
         let mut spatial = RuntimeSpatialBridge::new();
         let session = session_with_voxel(&mut spatial);
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let first = material(&mut appearance);
         let second = material_with_color(
@@ -2503,8 +2486,10 @@ mod tests {
     fn rejected_binding_diagnostics_are_copied_releasable_and_leave_projection_usable() {
         let mut spatial = RuntimeSpatialBridge::new();
         let session = session_with_voxel(&mut spatial);
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let material = material(&mut appearance);
         let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
@@ -2563,10 +2548,12 @@ mod tests {
             .unwrap();
         assert_eq!(projection.value, 1);
         assert!(bridge
-            .update(NativeUpdateVoxelScenePresentationRequest {
+            .update_directional(NativeUpdateVoxelScenePresentationDirectionalRequest {
                 presentation: projection,
                 materials: past_limit.as_ptr(),
                 materials_len: past_limit.len(),
+                face_materials: std::ptr::null(),
+                face_materials_len: 0,
             })
             .is_err());
         assert_eq!(bridge.refresh(projection).unwrap().material_count, 1);
@@ -2577,8 +2564,10 @@ mod tests {
         let mut spatial = RuntimeSpatialBridge::new();
         // The scene's voxel uses slot 1; only slot 2 is bound.
         let session = session_with_voxel(&mut spatial);
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let material = material(&mut appearance);
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
@@ -2673,8 +2662,10 @@ mod tests {
             ABI_OK
         );
         let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         bridge.begin_call();
         let material = material(&mut appearance);
@@ -2716,8 +2707,10 @@ mod tests {
         let mut spatial = RuntimeSpatialBridge::new();
         let session = session_with_voxel(&mut spatial);
         let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
 
         appearance.begin_call();
         bridge.begin_call();
@@ -2818,8 +2811,10 @@ mod tests {
         let mut spatial = RuntimeSpatialBridge::new();
         let session = session_with_voxel(&mut spatial);
         let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         bridge.begin_call();
         let side = material(&mut appearance);
@@ -3135,8 +3130,10 @@ mod tests {
         let second_session =
             session_with_voxel_mode(&mut spatial, NativeVoxelSurfaceMode::MarchingCubes);
         let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         bridge.begin_call();
         let first_material = material(&mut appearance);
@@ -3235,8 +3232,10 @@ mod tests {
         let first_session = session_with_voxel(&mut spatial);
         let second_session = session_with_voxel(&mut spatial);
         let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
 
         appearance.begin_call();
         bridge.begin_call();
@@ -3436,7 +3435,7 @@ mod tests {
             ),
         );
         let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), resources);
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), resources);
 
         appearance.begin_call();
         bridge.begin_call();
@@ -3584,10 +3583,12 @@ mod tests {
             material: super::tests::material(&mut appearance),
         }];
         bridge
-            .update(NativeUpdateVoxelScenePresentationRequest {
+            .update_directional(NativeUpdateVoxelScenePresentationDirectionalRequest {
                 presentation: retained,
                 materials: plain.as_ptr(),
                 materials_len: 1,
+                face_materials: std::ptr::null(),
+                face_materials_len: 0,
             })
             .unwrap();
         bridge.refresh(retained).unwrap();
@@ -3739,8 +3740,10 @@ mod tests {
             started.elapsed().as_secs_f64() * 1e3
         );
 
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let stone = material(&mut appearance);
         let grass = material_with_color(
@@ -3940,8 +3943,10 @@ mod tests {
             started.elapsed().as_secs_f64() * 1e3
         );
 
-        let mut appearance =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let stone = material(&mut appearance);
         let grass = material_with_color(

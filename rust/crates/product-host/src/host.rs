@@ -3939,7 +3939,7 @@ mod tests {
                     runtime,
                     crate::ProductHostRuntimeState::Running,
                 )
-                .with_counters(tick + 1, 0, 0, 0)
+                .with_counters(tick + 1, 0, 0)
                 .with_clock(0, Some(tick + 1)),
             ),
         ]

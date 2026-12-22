@@ -705,7 +705,6 @@ impl FrameOutput {
                 "worldReadiness": "unavailable",
             });
         };
-        let frontiers = |revision: u64| json!([{ "stream": render_presentation::PRESENTATION_WORLD_STREAM, "revision": revision }]);
         let viewport = json!({
             "cssWidth": frame.width,
             "cssHeight": frame.height,
@@ -733,7 +732,7 @@ impl FrameOutput {
                 "surfaceId": format!("runtime-stream-{}", frame.renderer_id),
                 "state": if inspection.pending { "pending" } else { "submitted" },
                 "pendingRealizations": 0,
-                "realizedPublicationFrontiers": frontiers(frame.world_revision),
+                "realizedWorldRevision": frame.world_revision,
                 "realizedViewRevision": frame.composition_revision,
                 "submitted": {
                     "renderSequence": frame.sequence,
@@ -741,7 +740,7 @@ impl FrameOutput {
                     "simulationStep": frame.step,
                     "held": frame.held,
                     "video": frame.video,
-                    "publicationFrontiers": frontiers(frame.world_revision),
+                    "worldRevision": frame.world_revision,
                     "viewRevision": frame.composition_revision,
                     "viewport": viewport,
                     "fallbackCamera": null,
@@ -922,10 +921,7 @@ fn scene_change(publication: &mut RuntimePublication) -> Option<SceneChange> {
 pub(crate) fn scene_state(services: &EngineServiceSet, simulation: Simulation) -> SceneState {
     SceneState {
         elapsed_seconds: services.presentation_elapsed_seconds(),
-        world_revision: services
-            .renderer_publication_frontiers()
-            .first()
-            .map_or(0, |(_, revision)| *revision),
+        world_revision: services.presentation_world_revision(),
         step: simulation.step,
         held: simulation.held,
         lead: simulation.lead,

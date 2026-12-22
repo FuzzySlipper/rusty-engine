@@ -660,10 +660,7 @@ impl GhostPlate {
 }
 
 fn unpublished(ops: Vec<RenderDiff>) -> RenderFrameDiff {
-    RenderFrameDiff {
-        publication: None,
-        ops,
-    }
+    RenderFrameDiff { ops }
 }
 
 /// The isolated-lighting studio rig for one sector: an ambient light and key

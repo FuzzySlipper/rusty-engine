@@ -772,7 +772,7 @@ mod tests {
 
     #[test]
     fn a_ragdoll_spawns_from_the_evaluated_pose_and_places_its_bones_until_released() {
-        let mut appearance = crate::appearance::create(
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
             Default::default(),
             BTreeMap::from([("body.glb".to_owned(), crate::ContentBytes::from(BODY_GLB))]),
         );
@@ -947,7 +947,7 @@ mod tests {
 
     #[test]
     fn a_driven_ragdoll_aims_at_the_pose_below_its_layer_and_falls_when_released() {
-        let mut appearance = crate::appearance::create(
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
             Default::default(),
             BTreeMap::from([("body.glb".to_owned(), crate::ContentBytes::from(BODY_GLB))]),
         );
@@ -1193,7 +1193,7 @@ mod tests {
 
     #[test]
     fn animated_bones_follow_the_pose_ahead_and_simulated_bones_hang_from_them() {
-        let mut appearance = crate::appearance::create(
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
             Default::default(),
             BTreeMap::from([("body.glb".to_owned(), crate::ContentBytes::from(BODY_GLB))]),
         );
@@ -1314,7 +1314,7 @@ mod tests {
     /// evaluated pose yet.
     #[test]
     fn a_ragdoll_needs_an_evaluated_pose() {
-        let mut appearance = crate::appearance::create(
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
             Default::default(),
             BTreeMap::from([("body.glb".to_owned(), crate::ContentBytes::from(BODY_GLB))]),
         );

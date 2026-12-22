@@ -152,25 +152,13 @@ fn pause_resume_resets_baseline_and_keeps_presentation_available() {
         .unwrap();
 
     let generation = lifecycle.generation();
-    let running_token = lifecycle.admit_presentation().unwrap().token();
     let paused = lifecycle.pause().unwrap();
     assert_eq!(paused.generation(), generation);
     assert_eq!(lifecycle.state(), RuntimeState::Paused);
-    assert!(lifecycle
-        .validate_presentation_token(running_token)
-        .is_err());
-
-    let paused_presentation = lifecycle.admit_presentation().unwrap().token();
-    lifecycle
-        .validate_presentation_token(paused_presentation)
-        .unwrap();
     assert!(lifecycle.admit_manual_step().is_err());
 
     let resumed = lifecycle.resume().unwrap();
     assert_eq!(resumed.generation(), generation);
-    assert!(lifecycle
-        .validate_presentation_token(paused_presentation)
-        .is_err());
     let after_resume_baseline = lifecycle
         .advance_realtime(HostMonotonicTime::from_nanoseconds(10_000_000_000))
         .unwrap();
@@ -237,35 +225,11 @@ fn fault_stops_simulation_until_a_new_generation_restarts() {
 fn shutdown_is_terminal_and_invalidates_every_admission_path() {
     let mut lifecycle = stepped();
     lifecycle.start().unwrap();
-    let token = lifecycle.admit_presentation().unwrap().token();
     lifecycle.shutdown().unwrap();
     assert_eq!(lifecycle.state(), RuntimeState::Shutdown);
     assert!(lifecycle.start().is_err());
     assert!(lifecycle.restart().is_err());
     assert!(lifecycle.admit_manual_step().is_err());
-    assert!(lifecycle.admit_presentation().is_err());
-    assert!(lifecycle.validate_presentation_token(token).is_err());
-}
-
-#[test]
-fn presentation_is_never_implicitly_admitted_by_realtime_advance() {
-    let mut lifecycle = realtime(60, 4);
-    lifecycle.start().unwrap();
-    let presentation = lifecycle.admit_presentation().unwrap();
-    assert_eq!(lifecycle.readout().admitted_simulation_steps(), 0);
-    assert_eq!(lifecycle.readout().admitted_presentations(), 1);
-    lifecycle
-        .validate_presentation_token(presentation.token())
-        .unwrap();
-
-    lifecycle
-        .advance_realtime(HostMonotonicTime::from_nanoseconds(0))
-        .unwrap();
-    lifecycle
-        .advance_realtime(HostMonotonicTime::from_nanoseconds(16_666_667))
-        .unwrap();
-    assert_eq!(lifecycle.readout().admitted_simulation_steps(), 1);
-    assert_eq!(lifecycle.readout().admitted_presentations(), 1);
 }
 
 #[test]

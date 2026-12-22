@@ -1185,18 +1185,6 @@ impl CollisionProjection {
         self.prepare_chunk_parts(coord, &voxels, 0, || None)
     }
 
-    /// Rebuild one chunk's collider from `world`. If the chunk is not resident its
-    /// collider is dropped. Bumps the version.
-    pub fn rebuild_chunk(&mut self, world: &VoxelWorld, coord: ChunkCoord) {
-        match world.get(coord) {
-            Some(chunk) => self.set_chunk(coord, chunk),
-            None => {
-                self.drop_collider(coord);
-            }
-        }
-        self.version += 1;
-    }
-
     /// Reconcile a batch of changed chunks (e.g. the partition's drained dirty set)
     /// deterministically. One version bump for the whole batch.
     pub fn reconcile(&mut self, world: &VoxelWorld, changed: &[ChunkCoord]) {
@@ -1211,48 +1199,7 @@ impl CollisionProjection {
         self.version += 1;
     }
 
-    /// Replace the colliders of the given chunks with colliders built from the
-    /// supplied contents (`None` drops the chunk). Callers pass contents that
-    /// differ from resident voxels, such as chunks with noncollidable materials
-    /// cleared. Unlisted chunks keep their shapes. One version bump.
-    pub fn reconcile_chunks<'a>(
-        &mut self,
-        chunks: impl IntoIterator<Item = (ChunkCoord, Option<&'a VoxelChunk>)>,
-    ) {
-        for (coord, chunk) in chunks {
-            match chunk {
-                Some(chunk) => self.set_chunk(coord, chunk),
-                None => {
-                    self.drop_collider(coord);
-                }
-            }
-        }
-        self.version += 1;
-    }
-
-    /// Replace one chunk's collider with explicit parts: boxes merged over
-    /// the `cubes` voxels and the reconstructed `surface` drawn for the chunk.
-    /// For chunks whose materials are drawn as reconstructed surfaces, so
-    /// collision follows what is drawn, the owner supplies cubes only for
-    /// cube materials and for solid voxels deep enough that no surface passes
-    /// through them. A neighbour's arrival rebuilds a chunk's mesh without
-    /// always changing it, so parts equal to the current ones are kept: the
-    /// cuboids when the voxel list is unchanged, and the surface when
-    /// `surface_key` (the triangles' identity, such as the mesh's content
-    /// hash) is unchanged; `surface` is only called otherwise. Does not bump
-    /// the version; call [`Self::touch`] after a batch.
-    pub fn set_chunk_parts(
-        &mut self,
-        coord: ChunkCoord,
-        cube_voxels: &[VoxelCoord],
-        surface_key: u64,
-        surface: impl FnOnce() -> Option<ChunkSurfaceCollider>,
-    ) {
-        let prepared = self.prepare_chunk_parts(coord, cube_voxels, surface_key, surface);
-        self.install_chunk_parts(coord, prepared);
-    }
-
-    /// The parts [`Self::set_chunk_parts`] would install, built without
+    /// The parts [`Self::install_chunk_parts`] installs, built without
     /// changing the projection, so several chunks' can be built at once.
     pub fn prepare_chunk_parts(
         &self,
@@ -1431,7 +1378,7 @@ impl CollisionProjection {
         }
     }
 
-    /// Mark a batch of [`Self::set_chunk_parts`] changes with one version bump.
+    /// Mark a batch of [`Self::install_chunk_parts`] changes with one version bump.
     pub fn touch(&mut self) {
         self.version += 1;
     }
@@ -2134,6 +2081,19 @@ fn keep_deepest_character_overlap(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl CollisionProjection {
+        fn set_chunk_parts(
+            &mut self,
+            coord: ChunkCoord,
+            cube_voxels: &[VoxelCoord],
+            surface_key: u64,
+            surface: impl FnOnce() -> Option<ChunkSurfaceCollider>,
+        ) {
+            let prepared = self.prepare_chunk_parts(coord, cube_voxels, surface_key, surface);
+            self.install_chunk_parts(coord, prepared);
+        }
+    }
     use core_space::{ChunkDims, GridId, LocalVoxelCoord, VoxelCoord};
 
     fn spec() -> VoxelGridSpec {
@@ -2178,7 +2138,7 @@ mod tests {
             .unwrap()
             .set(LocalVoxelCoord::new(1, 0, 0), VoxelValue::solid_raw(1))
             .unwrap();
-        projection.rebuild_chunk(&world, coord);
+        projection.reconcile(&world, &[coord]);
         assert!(!Arc::ptr_eq(
             projection.chunks[&coord].cubes.as_ref().unwrap(),
             snapshot.chunks[&coord].cubes.as_ref().unwrap()
@@ -2709,7 +2669,7 @@ mod tests {
         assert!(proj.contains_point(WorldPos::new(1.5, 1.5, 1.5)));
 
         world.remove(chunk).unwrap();
-        proj.rebuild_chunk(&world, chunk);
+        proj.reconcile(&world, &[chunk]);
         assert!(!proj.has_collider(chunk));
     }
 
@@ -2725,7 +2685,7 @@ mod tests {
             .unwrap()
             .set(LocalVoxelCoord::new(0, 0, 0), VoxelValue::solid_raw(1))
             .unwrap();
-        proj.rebuild_chunk(&world, chunk);
+        proj.reconcile(&world, &[chunk]);
         assert!(proj.has_collider(chunk));
     }
 

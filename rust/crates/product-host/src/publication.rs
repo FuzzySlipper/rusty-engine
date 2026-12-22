@@ -113,7 +113,6 @@ mod tests {
     #[test]
     fn transient_presentation_drops_retained_operations() {
         let frame = PresentationFrameDiff {
-            publication: None,
             schema_version: render_presentation::PRESENTATION_FRAME_SCHEMA_VERSION,
             ops: vec![PresentationOp::Audio {
                 meta: PresentationOpMeta::new(0),

@@ -43,10 +43,7 @@ fn measure(mode: SurfaceMode, scenario: &str, edits: &[VoxelEdit]) {
     let materials = BTreeMap::from([(1, material())]);
 
     let full_scene = fixture(options.clone());
-    let mut full_projector = VoxelRenderProjector::with_publication_stream(format!(
-        "benchmark:{}:{scenario}:full",
-        mode.as_str()
-    ));
+    let mut full_projector = VoxelRenderProjector::new();
     let full_base = project(&mut full_projector, &full_scene, "terrain-v1", &materials);
     let full_started = Instant::now();
     let full_candidate = edited_fixture(options.clone(), edits);
@@ -67,10 +64,7 @@ fn measure(mode: SurfaceMode, scenario: &str, edits: &[VoxelEdit]) {
     write_frame_pair(mode, scenario, "whole", &full_base.frame, &full.frame);
 
     let mut scene = fixture(options);
-    let mut projector = VoxelRenderProjector::with_publication_stream(format!(
-        "benchmark:{}:{scenario}:incremental",
-        mode.as_str()
-    ));
+    let mut projector = VoxelRenderProjector::new();
     let incremental_base = project(&mut projector, &scene, "terrain-v1", &materials);
     let incremental_started = Instant::now();
     let receipt = VoxelEditService::apply(&mut scene, edits)

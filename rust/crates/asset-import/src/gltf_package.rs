@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use gltf::{buffer::Source as BufferSource, image::Source as ImageSource};
 use serde_json::{Map, Value};
 
-use crate::glb_document::{decode_glb_document, parse_gltf_document, ParsedGltf};
+use crate::glb_document::{decode_glb_document, parse_glb_document, ParsedGltf};
 use crate::{ImportCode, ImportDiagnostic};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,7 +325,7 @@ fn parse_glb_root(root_glb: &[u8]) -> Result<ParsedGltf<'_>, ImportDiagnostic> {
             ));
         }
     }
-    let parsed = parse_gltf_document(root_glb).map_err(|failure| {
+    let parsed = parse_glb_document(root_glb).map_err(|failure| {
         error(
             ImportCode::InvalidContainer,
             "source",

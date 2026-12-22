@@ -1049,8 +1049,8 @@ fn shade(surface: Surface) -> vec4<f32> {
   start of a later call, usually a few frames on (seconds with a cold driver
   shader cache), so the window, the stream and a capture show it from the
   same frame. A material updated in place stays as it was until then, for
-  every object drawing it, and so does a static mesh object whose
-  appearance is replaced (`ReplaceStaticMesh`) or whose material bindings
+  every object drawing it, and so does a static mesh object given
+  another appearance or whose material bindings
   are updated (`UpdateStaticMeshMaterials`): it draws its old appearance
   until the new one is in. The material's call joins a [preparation
   batch](csharp-product-project.md#deferred-textures-and-meshes), so

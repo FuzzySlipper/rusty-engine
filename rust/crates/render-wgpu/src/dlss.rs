@@ -1139,7 +1139,6 @@ mod tests {
         let mut world = render_presentation::PresentationWorld::default();
         let delta = world
             .apply(render_model::RenderFrameDiff {
-                publication: None,
                 ops: vec![
                     render_model::RenderDiff::SetBackgroundColor {
                         color: [0.1, 0.3, 0.7, 1.0],

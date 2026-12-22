@@ -235,7 +235,6 @@ fn a_product_shader_that_does_not_compose_is_reported_by_line_and_shades_as_stan
     let frame = harness
         .world
         .apply(RenderFrameDiff {
-            publication: None,
             ops: vec![
                 shader("shader/flat", &broken),
                 RenderDiff::DefineMaterial {
@@ -1247,8 +1246,8 @@ fn a_part_waiting_for_its_variant_draws_with_the_definition_it_drew_with() {
 }
 
 /// The box's entity given a new node drawing a product shader material
-/// whose variant is not made yet: its appearance replaced by another mesh
-/// (`ReplaceStaticMesh`), or its material bindings changed
+/// whose variant is not made yet: given another mesh's
+/// appearance, or its material bindings changed
 /// (`UpdateStaticMeshMaterials`), which the projection makes as a node in
 /// place of the one destroyed. The old box draws in every frame until the
 /// new one does: with the old mesh and its material released in the same

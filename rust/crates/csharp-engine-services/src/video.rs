@@ -5,7 +5,6 @@ use csharp_engine_abi::*;
 use render_presentation::{video_frame, VideoClipRef, VideoPlaybackHandle, VideoProjector};
 
 use crate::{
-    composition::borrowed_utf8,
     content::{ContentIdentity, RuntimeContentBridge},
     render_resources::CsharpRenderResource,
     CsharpEngineServicesError,
@@ -56,7 +55,6 @@ impl VideoRealizationFact {
 
 pub(crate) struct RuntimeVideoBridge {
     state: VideoState,
-    content_resources: crate::StagedContent,
     staged: Option<RuntimeVideoCall>,
     facts: VecDeque<VideoRealizationFact>,
     evicted: u64,
@@ -68,15 +66,23 @@ pub(crate) struct RuntimeVideoBridge {
 }
 
 impl RuntimeVideoBridge {
-    pub(crate) fn new(content_resources: impl Into<crate::StagedContent>) -> Self {
-        let content_resources = content_resources.into();
+    /// A bridge over content of its own, which lives as long as the process.
+    #[cfg(test)]
+    pub(crate) fn over_content(content: impl Into<crate::StagedContent>) -> Self {
+        let mut bridge = Self::new();
+        bridge.bind_content(Box::leak(Box::new(
+            crate::content::RuntimeContentBridge::new(content),
+        )));
+        bridge
+    }
+
+    pub(crate) fn new() -> Self {
         Self {
             state: VideoState {
                 projector: VideoProjector::default(),
                 active: None,
                 next_handle: 1,
             },
-            content_resources,
             staged: None,
             facts: VecDeque::new(),
             evicted: 0,
@@ -187,27 +193,6 @@ impl RuntimeVideoBridge {
         staged.state.active = Some((handle, resource));
         staged.frame = Some(video_frame([op]));
         Ok(NativeVideoPlaybackHandle { value: handle })
-    }
-    fn play(
-        &mut self,
-        request: &NativePlayVideoRequest,
-    ) -> Result<NativeVideoPlaybackHandle, CsharpEngineServicesError> {
-        let path =
-            unsafe { borrowed_utf8(request.path.bytes, request.path.len, "video resource path")? };
-        if let Some(content) = self
-            .content
-            .and_then(|pointer| unsafe { pointer.as_ref() })
-            .and_then(|content| content.retained_path(path))
-        {
-            return self.play_selected(path, content.bytes, &content.identity);
-        }
-        let file = self.content_resources.get(path).cloned().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_VIDEO_RESOURCE_UNKNOWN",
-                format!("product content has no video resource `{path}`"),
-            )
-        })?;
-        self.play_selected(path, file.bytes, &file.identity)
     }
     fn play_from_content(
         &mut self,
@@ -324,19 +309,6 @@ macro_rules! call {
         }
     };
 }
-pub(crate) unsafe extern "C" fn play_video(
-    context: *mut c_void,
-    request: *const NativePlayVideoRequest,
-    result: *mut NativeVideoPlaybackHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        operation_error,
-        |bridge: &mut RuntimeVideoBridge| bridge.play(&*request),
-    )
-}
 pub(crate) unsafe extern "C" fn play_video_from_content(
     context: *mut c_void,
     request: *const NativePlayVideoFromContentRequest,
@@ -380,7 +352,6 @@ call!(read_video_realization, read_realization => NativeVideoRealizationResult);
 pub(crate) fn api(bridge: &mut RuntimeVideoBridge) -> NativeVideoApi {
     NativeVideoApi {
         context: (bridge as *mut RuntimeVideoBridge).cast(),
-        play: play_video,
         play_from_content: play_video_from_content,
         stop: stop_video,
         skip: skip_video,
@@ -422,7 +393,7 @@ mod tests {
             },
             ABI_OK
         );
-        let mut bridge = RuntimeVideoBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeVideoBridge::over_content(BTreeMap::new());
         bridge.bind_content(&content);
         bridge.begin_call();
         let handle = bridge
@@ -441,7 +412,7 @@ mod tests {
 
     #[test]
     fn renderer_and_runtime_evictions_accumulate_independently() {
-        let mut bridge = RuntimeVideoBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeVideoBridge::over_content(BTreeMap::new());
         bridge
             .ingest_realized_feedback(
                 true,
@@ -463,7 +434,7 @@ mod tests {
 
     #[test]
     fn realization_readout_preserves_renderer_eviction_count_and_reset_clears_it() {
-        let mut bridge = RuntimeVideoBridge::new(BTreeMap::new());
+        let mut bridge = RuntimeVideoBridge::over_content(BTreeMap::new());
         bridge
             .ingest_realized_feedback(
                 true,

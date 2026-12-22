@@ -312,7 +312,6 @@ mod tests {
     fn inline_meshes_become_binary_resources_and_read_back() {
         let directory = tempfile::tempdir().unwrap();
         let frame = RenderFrameDiff {
-            publication: None,
             ops: vec![RenderDiff::DefineStaticMesh {
                 asset: StaticMeshAsset {
                     asset: "mesh/triangle".into(),

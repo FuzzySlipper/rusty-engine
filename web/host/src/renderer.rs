@@ -336,10 +336,7 @@ fn committed_call(
         entities: services.entity_world_positions().into_iter().collect(),
         state: wire::State {
             elapsed_seconds: services.presentation_elapsed_seconds(),
-            world_revision: services
-                .renderer_publication_frontiers()
-                .first()
-                .map_or(0, |(_, revision)| *revision),
+            world_revision: services.presentation_world_revision(),
             step: simulation.step,
             held: simulation.held,
             lead: simulation.lead.map(Into::into),

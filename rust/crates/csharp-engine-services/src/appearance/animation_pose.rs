@@ -1251,14 +1251,15 @@ mod tests {
 
     #[test]
     fn a_sampled_pose_needs_no_renderer_and_follows_the_clip_controls_and_placement() {
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), {
-            let mut content = BTreeMap::new();
-            content.insert(
-                "body.glb".to_owned(),
-                crate::ContentBytes::from(CHARACTER_GLB),
-            );
-            content
-        });
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), {
+                let mut content = BTreeMap::new();
+                content.insert(
+                    "body.glb".to_owned(),
+                    crate::ContentBytes::from(CHARACTER_GLB),
+                );
+                content
+            });
         bridge.begin_call();
         let (instance, joints) = character_for_test(&mut bridge);
         let hand = joints["RightHand"];
@@ -1404,14 +1405,15 @@ mod tests {
     /// timeline, posed at its end, across calls and through a cross-fade.
     #[test]
     fn current_playback_is_sampled_at_the_time_the_call_is_drawn() {
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), {
-            let mut content = BTreeMap::new();
-            content.insert(
-                "body.glb".to_owned(),
-                crate::ContentBytes::from(CHARACTER_GLB),
-            );
-            content
-        });
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), {
+                let mut content = BTreeMap::new();
+                content.insert(
+                    "body.glb".to_owned(),
+                    crate::ContentBytes::from(CHARACTER_GLB),
+                );
+                content
+            });
         let play = |bridge: &mut RuntimeAppearanceBridge,
                     instance,
                     clip: &'static str,
@@ -1502,14 +1504,15 @@ mod tests {
     /// clip, and a malformed start point is refused.
     #[test]
     fn play_starts_its_clip_at_the_normalized_time() {
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), {
-            let mut content = BTreeMap::new();
-            content.insert(
-                "body.glb".to_owned(),
-                crate::ContentBytes::from(CHARACTER_GLB),
-            );
-            content
-        });
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), {
+                let mut content = BTreeMap::new();
+                content.insert(
+                    "body.glb".to_owned(),
+                    crate::ContentBytes::from(CHARACTER_GLB),
+                );
+                content
+            });
         let play = |instance,
                     clip: &'static str,
                     restart: bool,
@@ -1655,18 +1658,19 @@ mod tests {
     /// half weight and an additive nod, sampled as the instance plays.
     #[test]
     fn clip_layers_from_a_skeleton_only_pack_lay_over_the_playback() {
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), {
-            let mut content = BTreeMap::new();
-            content.insert(
-                "body.glb".to_owned(),
-                crate::ContentBytes::from(CHARACTER_GLB),
-            );
-            content.insert(
-                "body.clips.glb".to_owned(),
-                crate::ContentBytes::from(CLIP_PACK_GLB),
-            );
-            content
-        });
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), {
+                let mut content = BTreeMap::new();
+                content.insert(
+                    "body.glb".to_owned(),
+                    crate::ContentBytes::from(CHARACTER_GLB),
+                );
+                content.insert(
+                    "body.clips.glb".to_owned(),
+                    crate::ContentBytes::from(CLIP_PACK_GLB),
+                );
+                content
+            });
         bridge.set_presentation_clock(0.0, 0.25);
         bridge.begin_call();
         let resource = bridge
@@ -1909,18 +1913,19 @@ mod tests {
             })
         };
         for first_goes in [true, false] {
-            let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), {
-                let mut content = BTreeMap::new();
-                content.insert(
-                    "body.glb".to_owned(),
-                    crate::ContentBytes::from(CHARACTER_GLB),
-                );
-                content.insert(
-                    "body.clips.glb".to_owned(),
-                    crate::ContentBytes::from(CLIP_PACK_GLB),
-                );
-                content
-            });
+            let mut bridge =
+                RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), {
+                    let mut content = BTreeMap::new();
+                    content.insert(
+                        "body.glb".to_owned(),
+                        crate::ContentBytes::from(CHARACTER_GLB),
+                    );
+                    content.insert(
+                        "body.clips.glb".to_owned(),
+                        crate::ContentBytes::from(CLIP_PACK_GLB),
+                    );
+                    content
+                });
             bridge.begin_call();
             let first = open(&mut bridge, 7);
             let second = open(&mut bridge, 8);
@@ -1953,14 +1958,15 @@ mod tests {
     /// decoded afresh when the model is opened again.
     #[test]
     fn a_sampled_model_is_released_with_its_resource() {
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), {
-            let mut content = BTreeMap::new();
-            content.insert(
-                "body.glb".to_owned(),
-                crate::ContentBytes::from(CHARACTER_GLB),
-            );
-            content
-        });
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), {
+                let mut content = BTreeMap::new();
+                content.insert(
+                    "body.glb".to_owned(),
+                    crate::ContentBytes::from(CHARACTER_GLB),
+                );
+                content
+            });
         let path = b"body.glb";
         let open = |bridge: &mut RuntimeAppearanceBridge| {
             bridge
@@ -2032,8 +2038,10 @@ mod tests {
             "body.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let mut world = render_presentation::PresentationWorld::default();
         let path = b"body.glb";
         bridge.begin_call();
@@ -2183,8 +2191,10 @@ mod tests {
             "body.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let mut world = render_presentation::PresentationWorld::default();
         bridge.begin_call();
         let (instance, _) = character_for_test(&mut bridge);
@@ -2275,8 +2285,10 @@ mod tests {
             "body.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
         bridge.bind_diagnostics_sink(sink.clone());
         let mut world = render_presentation::PresentationWorld::default();
@@ -2367,7 +2379,8 @@ mod tests {
             "body.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         )]);
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         let (instance, _) = character_for_test(&mut bridge);
         (bridge, instance)
@@ -2376,7 +2389,8 @@ mod tests {
     /// A character body, whose eyes turn and whose face has expressions.
     fn character() -> (RuntimeAppearanceBridge, NativeAnimationInstanceHandle) {
         let content = characters::tests::characters_content_for_test();
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         let instance = characters::tests::body_for_test(&mut bridge);
         (bridge, instance)
@@ -2911,8 +2925,10 @@ mod tests {
             "body.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let mut world = render_presentation::PresentationWorld::default();
         bridge.begin_call();
         let (instance, _) = character_for_test(&mut bridge);

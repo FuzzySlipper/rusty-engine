@@ -1030,7 +1030,10 @@ mod tests {
 
     #[test]
     fn a_soft_body_appearance_is_reshaped_by_the_steps_that_move_it() {
-        let mut appearance = crate::appearance::create(Default::default(), BTreeMap::new());
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
+            Default::default(),
+            BTreeMap::new(),
+        );
         appearance.begin_call();
         let spatial = crate::spatial::RuntimeSpatialBridge::new();
         let mut dynamics = RuntimeDynamicsBridge::new(spatial.collision_source());
@@ -1087,7 +1090,7 @@ mod tests {
 
     #[test]
     fn joint_attachments_carry_cloth_with_the_posed_character() {
-        let mut appearance = crate::appearance::create(
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
             Default::default(),
             BTreeMap::from([("body.glb".to_owned(), crate::ContentBytes::from(BODY_GLB))]),
         );

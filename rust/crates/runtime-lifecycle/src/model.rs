@@ -199,9 +199,7 @@ pub enum LifecycleOperation {
     ReleaseControl,
     AdvanceRealtime,
     AdmitManualStep,
-    AdmitPresentation,
     ValidateSimulationToken,
-    ValidatePresentationToken,
     SelectGameplayTime,
 }
 
@@ -494,66 +492,6 @@ impl SimulationStepAdmission {
     }
 }
 
-/// Correlation evidence for one presentation attempt.
-///
-/// Presentation tokens are independent from simulation admission and remain
-/// valid while the simulation lifecycle is paused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PresentationToken {
-    instance_id: RuntimeInstanceId,
-    generation: RuntimeGeneration,
-    control_revision: RuntimeControlRevision,
-    sequence: u64,
-}
-
-impl PresentationToken {
-    pub(crate) const fn new(
-        instance_id: RuntimeInstanceId,
-        generation: RuntimeGeneration,
-        control_revision: RuntimeControlRevision,
-        sequence: u64,
-    ) -> Self {
-        Self {
-            instance_id,
-            generation,
-            control_revision,
-            sequence,
-        }
-    }
-
-    pub const fn instance_id(self) -> RuntimeInstanceId {
-        self.instance_id
-    }
-
-    pub const fn generation(self) -> RuntimeGeneration {
-        self.generation
-    }
-
-    pub const fn control_revision(self) -> RuntimeControlRevision {
-        self.control_revision
-    }
-
-    pub const fn sequence(self) -> u64 {
-        self.sequence
-    }
-}
-
-/// A presentation plan deliberately separate from simulation admission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PresentationAdmission {
-    token: PresentationToken,
-}
-
-impl PresentationAdmission {
-    pub(crate) const fn new(token: PresentationToken) -> Self {
-        Self { token }
-    }
-
-    pub const fn token(self) -> PresentationToken {
-        self.token
-    }
-}
-
 /// Result of a supplied realtime clock reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RealtimeAdvance {
@@ -683,7 +621,6 @@ pub struct RuntimeLifecycleReadout {
     pub(crate) generation: RuntimeGeneration,
     pub(crate) control_revision: RuntimeControlRevision,
     pub(crate) admitted_simulation_steps: u64,
-    pub(crate) admitted_presentations: u64,
     pub(crate) dropped_realtime_steps: u128,
     pub(crate) clock_regressions: u64,
     pub(crate) scaled_remainder: u32,
@@ -707,9 +644,6 @@ impl RuntimeLifecycleReadout {
     }
     pub const fn admitted_simulation_steps(self) -> u64 {
         self.admitted_simulation_steps
-    }
-    pub const fn admitted_presentations(self) -> u64 {
-        self.admitted_presentations
     }
     pub const fn dropped_realtime_steps(self) -> u128 {
         self.dropped_realtime_steps
@@ -755,9 +689,6 @@ pub enum RuntimeLifecycleError {
     },
     UnknownSimulationStep {
         step: SimulationStep,
-    },
-    UnknownPresentation {
-        sequence: u64,
     },
     /// A bounded gameplay advance needs a positive rate to make progress.
     GameplayAdvanceWithoutRate,

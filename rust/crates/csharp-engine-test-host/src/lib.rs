@@ -31,7 +31,6 @@ const BINDING: RuntimeUiRuntimeBinding = RuntimeUiRuntimeBinding::new(
 
 struct TestHost {
     services: Box<EngineServiceSet>,
-    sealed: bool,
     refusal: Refusal,
 }
 
@@ -192,7 +191,6 @@ unsafe fn create(
     let engine = services.api();
     let host = Box::new(TestHost {
         services,
-        sealed: false,
         refusal: Refusal::default(),
     });
     Ok(NativeEngineTestHostApi {
@@ -244,12 +242,6 @@ unsafe extern "C" fn finish_call(
     }
     let host = unsafe { &mut *context.cast::<TestHost>() };
     let finished = host.services.finish_call();
-    // The runtime drops the constructor's content snapshot once the product
-    // exists; the first finished call stands for that point.
-    if !host.sealed {
-        host.services.seal_resource_selection();
-        host.sealed = true;
-    }
     match finished {
         Ok(_) => ABI_OK,
         Err(error) => {

@@ -42,7 +42,6 @@ fn colour_sets_past_the_devices_binding_limit_are_left_out_and_reported() {
     let delta = harness
         .world
         .apply(RenderFrameDiff {
-            publication: None,
             ops: vec![
                 RenderDiff::DefineAnimatedMesh {
                     asset: asset.clone(),

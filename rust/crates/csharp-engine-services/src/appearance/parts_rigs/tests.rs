@@ -30,7 +30,7 @@ fn bridge() -> RuntimeAppearanceBridge {
             crate::ContentBytes::from(PAGE),
         ),
     ]);
-    RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content)
+    RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content)
 }
 
 fn utf8(value: &str) -> NativeUtf8Slice {
@@ -419,7 +419,7 @@ fn events_a_clip_passes_are_read_in_the_next_update() {
 
 #[test]
 fn a_document_that_is_not_a_rig_c_model_is_refused_by_name() {
-    let mut bridge = RuntimeAppearanceBridge::new(
+    let mut bridge = RuntimeAppearanceBridge::over_content(
         RuntimeAppearanceCatalog::default(),
         BTreeMap::from([(
             "rig/skeleton.model.json".to_owned(),

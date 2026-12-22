@@ -1032,10 +1032,7 @@ impl RuntimeAppearanceProjector {
             });
         }
         operations.extend(light_updates);
-        Ok(RenderFrameDiff {
-            ops: operations,
-            ..RenderFrameDiff::default()
-        })
+        Ok(RenderFrameDiff { ops: operations })
     }
 
     fn commit_object(&mut self, id: u64, change: Change<RetainedObject>) {

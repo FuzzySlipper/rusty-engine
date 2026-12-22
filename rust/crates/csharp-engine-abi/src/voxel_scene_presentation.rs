@@ -63,16 +63,6 @@ pub struct NativeProjectVoxelSceneDirectionalRequest {
     pub face_materials_len: usize,
 }
 
-/// Rebinds the complete material palette for an existing retained scene
-/// projection.  The Engine copies resolved descriptors before returning.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct NativeUpdateVoxelScenePresentationRequest {
-    pub presentation: NativeVoxelScenePresentationHandle,
-    pub materials: *const NativeVoxelSceneMaterialBinding,
-    pub materials_len: usize,
-}
-
 /// Complete base bindings plus sparse face overrides for an existing retained
 /// presentation. All inputs are copied before the callback returns.
 #[repr(C)]
@@ -273,12 +263,6 @@ pub type NativeRefreshVoxelScenePresentation = unsafe extern "C" fn(
     *mut NativeVoxelScenePresentationReadout,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeUpdateVoxelScenePresentation = unsafe extern "C" fn(
-    *mut c_void,
-    *const NativeUpdateVoxelScenePresentationRequest,
-    *mut NativeVoxelScenePresentationReadout,
-    *mut NativeOperationErrorReceipt,
-) -> i32;
 pub type NativeUpdateVoxelScenePresentationDirectional = unsafe extern "C" fn(
     *mut c_void,
     *const NativeUpdateVoxelScenePresentationDirectionalRequest,
@@ -340,7 +324,6 @@ pub struct NativeVoxelScenePresentationApi {
     pub context: *mut c_void,
     pub project_scene: NativeProjectVoxelScene,
     pub refresh_scene: NativeRefreshVoxelScenePresentation,
-    pub update_scene: NativeUpdateVoxelScenePresentation,
     pub destroy_scene: NativeDestroyVoxelScenePresentation,
     pub clear: NativeClearVoxelScenePresentations,
     pub project_scene_directional: NativeProjectVoxelSceneDirectional,

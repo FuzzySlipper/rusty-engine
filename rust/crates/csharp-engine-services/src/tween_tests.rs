@@ -105,7 +105,7 @@ fn request(
 /// A bridge with a white cube published as `OBJECT` at x = 2.
 fn published_cube() -> (RuntimeAppearanceBridge, NativeAppearanceHandle) {
     let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     bridge.begin_call();
     let cube = bridge.create_primitive(primitive_request()).unwrap();
     unsafe { bridge.stage_snapshot(&fact(cube, 2.0), 1) }.unwrap();
@@ -924,7 +924,7 @@ fn colourless(bridge: &mut RuntimeAppearanceBridge) -> NativeAppearanceHandle {
 #[test]
 fn a_tint_on_an_object_with_no_colour_plays_as_given_and_is_warned_of_once() {
     let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
         .expect("diagnostics sink");
     bridge.bind_diagnostics_sink(sink.clone());

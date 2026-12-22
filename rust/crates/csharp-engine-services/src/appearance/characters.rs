@@ -2528,8 +2528,10 @@ pub(super) mod tests {
     }
 
     fn bridge(skip: &str) -> RuntimeAppearanceBridge {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content(skip));
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content(skip),
+        );
         bridge.begin_call();
         bridge
     }
@@ -3019,7 +3021,8 @@ pub(super) mod tests {
             "mixamo_cm.clips.glb".to_owned(),
             crate::ContentBytes::from(wrap_pack_with_mixamo_armature(PACK)),
         );
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), files);
         bridge.begin_call();
         let bundle = open(&mut bridge);
         let scaled_pack = bridge
@@ -3135,7 +3138,8 @@ pub(super) mod tests {
             patch_piece_image(&hair_glb, REAL_WEBP_3X2, "image/webp").into(),
         );
 
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), files);
         bridge.begin_call();
         let bundle = open(&mut bridge);
         let pack = pack(&mut bridge);
@@ -3264,7 +3268,8 @@ pub(super) mod tests {
             crate::ContentBytes::from(serde_json::to_vec(&doc).unwrap()),
         );
 
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), files);
         bridge.begin_call();
         let bundle = open(&mut bridge);
         let pack = pack(&mut bridge);
@@ -3573,7 +3578,8 @@ pub(super) mod tests {
     fn an_overlay_after_the_first_body_or_one_the_builder_cannot_read_is_refused() {
         let mut files = content("");
         files.remove("people/overlay/garments/tunic/overlay-tunic.png");
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), files);
         let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
             .expect("diagnostics sink");
         bridge.bind_diagnostics_sink(sink.clone());
@@ -3604,7 +3610,8 @@ pub(super) mod tests {
         // GLB is refused, as a bundle's would be.
         let mut files = content("");
         files.remove("people/overlay/wardrobe/hat/synth-hat.glb");
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), files);
         bridge.begin_call();
         let bundle = open(&mut bridge);
         let broken = extend(&mut bridge, bundle, OVERLAY).unwrap_err();
@@ -3751,7 +3758,8 @@ pub(super) mod tests {
             "people/parahuman/manifest.json".to_owned(),
             warned_manifest.into_bytes().into(),
         );
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), files);
         let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
             .expect("diagnostics sink");
         bridge.bind_diagnostics_sink(sink.clone());
@@ -4294,7 +4302,8 @@ pub(super) mod tests {
             crate::ContentBytes::from(pack_missing_head),
         );
 
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), files);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), files);
         let sink = runtime_diagnostics::RuntimeDiagnosticsSink::new(Default::default())
             .expect("diagnostics sink");
         bridge.bind_diagnostics_sink(sink.clone());
@@ -4417,7 +4426,8 @@ pub(super) mod tests {
         pack_pak(&base_dir, &base_pak);
         pack_pak(&overlay_dir, &overlay_pak);
 
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), loose);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), loose);
         bridge.bind_content(&content_bridge);
         bridge.begin_call();
         let characters_api = api(&mut bridge);

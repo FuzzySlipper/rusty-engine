@@ -152,7 +152,6 @@ fn a_skinned_mesh_too_large_for_the_device_is_refused_and_the_frame_draws() {
     let delta = harness
         .world
         .apply(RenderFrameDiff {
-            publication: None,
             ops: vec![RenderDiff::CreateAnimatedMeshInstance {
                 handle: RenderHandle::new(1),
                 parent: None,

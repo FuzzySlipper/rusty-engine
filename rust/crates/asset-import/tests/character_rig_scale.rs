@@ -227,7 +227,10 @@ fn a_trusted_clip_pack_is_neither_validated_nor_hashed_again() {
     let pack = with_json(&character_glb(54, 3, 30, false), |json| {
         json.replacen('{', "{\"samplers\":[{\"magFilter\":1}],", 1)
     });
-    assert!(admit(&pack).mesh.is_none(), "the checked import validates");
+    assert!(
+        asset_import::ParsedGlb::parse(&pack).is_err(),
+        "a tool validates"
+    );
     let identity = "ab".repeat(32);
     let parsed = asset_import::ParsedGlb::decode(&pack).expect("the pack decodes");
     let outcome = asset_import::import_trusted_glb(&parsed, &identity);

@@ -508,7 +508,6 @@ mod tests {
         let mut world = render_presentation::PresentationWorld::default();
         world
             .apply(RenderFrameDiff {
-                publication: None,
                 ops: vec![
                     cube(1, None, RenderLayer::Scene),
                     cube(5, None, RenderLayer::Viewmodel),
@@ -748,7 +747,6 @@ mod tests {
 
         renderer.set_preparation_batch(2);
         let light = RenderFrameDiff {
-            publication: None,
             ops: vec![RenderDiff::SetSkyLight {
                 sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
             }],
@@ -1040,10 +1038,7 @@ mod tests {
         assert!(!renderer.pipelines.iter().any(|set| set.target.ray_shadows));
 
         renderer.set_preparation_batch(2);
-        let sun = RenderFrameDiff {
-            publication: None,
-            ops: vec![sun()],
-        };
+        let sun = RenderFrameDiff { ops: vec![sun()] };
         assert!(renderer.apply(&sun, &NoResources).is_empty());
         renderer.name_world_targets();
         assert!(renderer.pipelines.iter().any(|set| set.target.ray_shadows));
@@ -1098,7 +1093,6 @@ mod tests {
             unreachable!("a light");
         };
         let before = RenderFrameDiff {
-            publication: None,
             ops: vec![
                 RenderDiff::Create {
                     handle: group,
@@ -1162,10 +1156,7 @@ mod tests {
             metadata: None,
         };
         let apply = |renderer: &mut Renderer, ops| {
-            let frame = RenderFrameDiff {
-                publication: None,
-                ops,
-            };
+            let frame = RenderFrameDiff { ops };
             assert!(renderer.apply(&frame, &NoResources).is_empty());
         };
         apply(&mut renderer, vec![cube(1)]);
@@ -1228,10 +1219,7 @@ mod tests {
             },
         };
         let apply = |renderer: &mut Renderer, ops| {
-            let frame = RenderFrameDiff {
-                publication: None,
-                ops,
-            };
+            let frame = RenderFrameDiff { ops };
             assert!(renderer.apply(&frame, &NoResources).is_empty());
         };
         let solid = Material::DEFAULT;
@@ -1276,10 +1264,7 @@ mod tests {
         let mut renderer = Renderer::new(&gpu, RendererOptions::default());
         renderer.name_world_targets();
         let apply = |renderer: &mut Renderer, ops| {
-            let frame = RenderFrameDiff {
-                publication: None,
-                ops,
-            };
+            let frame = RenderFrameDiff { ops };
             assert!(renderer.apply(&frame, &NoResources).is_empty());
         };
         let node = |handle| RenderDiff::Create {
@@ -1373,10 +1358,7 @@ mod tests {
             ]
         };
         let apply = |renderer: &mut Renderer, ops: Vec<RenderDiff>| {
-            let frame = RenderFrameDiff {
-                publication: None,
-                ops,
-            };
+            let frame = RenderFrameDiff { ops };
             assert!(renderer.apply(&frame, &NoResources).is_empty());
             assert!(renderer.preparation_readout().pending > 0);
             assert!(renderer.settle_prepared().is_empty());
@@ -1502,10 +1484,7 @@ mod tests {
             ]
         };
         let apply = |renderer: &mut Renderer, ops: Vec<RenderDiff>| {
-            let frame = RenderFrameDiff {
-                publication: None,
-                ops,
-            };
+            let frame = RenderFrameDiff { ops };
             assert!(renderer.apply(&frame, &NoResources).is_empty());
             assert!(renderer.preparation_readout().pending > 0);
             assert!(renderer.settle_prepared().is_empty());
@@ -1581,10 +1560,7 @@ mod tests {
         let mut renderer = Renderer::new(&gpu, RendererOptions::default());
         renderer.name_world_targets();
         let apply = |renderer: &mut Renderer, ops: Vec<RenderDiff>| {
-            let frame = RenderFrameDiff {
-                publication: None,
-                ops,
-            };
+            let frame = RenderFrameDiff { ops };
             assert!(renderer.apply(&frame, &NoResources).is_empty());
             assert!(renderer.preparation_readout().pending > 0);
             assert!(renderer.settle_prepared().is_empty());
@@ -1726,10 +1702,7 @@ mod tests {
             },
         };
         let apply = |renderer: &mut Renderer, ops| {
-            let frame = RenderFrameDiff {
-                publication: None,
-                ops,
-            };
+            let frame = RenderFrameDiff { ops };
             assert!(renderer.apply(&frame, &NoResources).is_empty());
         };
         let draws = |renderer: &Renderer, handle| {

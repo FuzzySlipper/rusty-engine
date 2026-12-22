@@ -1442,7 +1442,7 @@ fn shade(surface: Surface) -> vec4<f32> {
 "[..],
             ),
         );
-        let mut appearance = crate::appearance::RuntimeAppearanceBridge::new(
+        let mut appearance = crate::appearance::RuntimeAppearanceBridge::over_content(
             render_projection::RuntimeAppearanceCatalog::default(),
             content,
         );

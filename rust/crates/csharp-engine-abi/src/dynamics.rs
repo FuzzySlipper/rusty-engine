@@ -314,26 +314,6 @@ pub struct NativeDynamicsCreateBodyRequest {
     pub body: NativeDynamicsBodyConfig,
 }
 
-/// Dynamic sphere admission deliberately remains separate from the established
-/// cuboid request so existing product contracts stay source-compatible.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct NativeDynamicsSphereBodyConfig {
-    pub transform: NativeTransform,
-    pub radius: f32,
-    pub mass: f32,
-    pub mass_policy: NativeDynamicsMassPolicy,
-    pub axis_locks: NativeAxisLocks,
-    pub gravity_scale: f32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct NativeDynamicsCreateSphereBodyRequest {
-    pub world: NativeDynamicsWorldHandle,
-    pub body: NativeDynamicsSphereBodyConfig,
-}
-
 /// Attaches a Dynamics world to the current immutable collision projection of
 /// an Engine-owned Spatial session. The resulting world keeps that projection
 /// snapshot until a later explicit bind; product code never owns the scene.

@@ -70,10 +70,7 @@ fn a_mesh_too_large_for_the_device_is_refused_and_the_frame_draws() {
     ));
     let delta = harness
         .world
-        .apply(RenderFrameDiff {
-            publication: None,
-            ops,
-        })
+        .apply(RenderFrameDiff { ops })
         .expect("retained model admits the strip");
     let issues = harness.renderer.apply(&delta, &harness.resources);
     let [issue] = issues.as_slice() else {
@@ -134,7 +131,6 @@ fn a_texture_the_device_cannot_hold_is_refused_alone() {
     let delta = harness
         .world
         .apply(RenderFrameDiff {
-            publication: None,
             ops: vec![
                 raw_texture("texture/empty", 0, 4),
                 raw_texture("texture/wide", 65_536, 1),
@@ -235,10 +231,7 @@ fn a_repaired_animated_mesh_is_reported_for_its_asset() {
     ];
     let delta = harness
         .world
-        .apply(RenderFrameDiff {
-            publication: None,
-            ops,
-        })
+        .apply(RenderFrameDiff { ops })
         .expect("retained model admits the meshes");
     let issues = harness.renderer.apply(&delta, &harness.resources);
     let details: Vec<(&str, &str)> = issues

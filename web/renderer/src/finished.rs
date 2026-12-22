@@ -94,7 +94,6 @@ mod tests {
         if level {
             let frame = render_presentation::PresentationWorld::default()
                 .apply(RenderFrameDiff {
-                    publication: None,
                     ops: vec![RenderDiff::Create {
                         handle: RenderHandle::new(1),
                         parent: None,

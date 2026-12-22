@@ -2324,7 +2324,6 @@ fn cards_whose_atlas_the_device_cannot_make_are_left_out_and_reported() {
     let delta = harness
         .world
         .apply(RenderFrameDiff {
-            publication: None,
             ops: vec![
                 RenderDiff::DefineAnimatedMesh {
                     asset: refused.clone(),

@@ -254,7 +254,7 @@ fn atlas_sprite_request(
 }
 
 #[cfg(test)]
-fn legacy_sprite_request(texture: NativeRenderResourceHandle) -> NativeSpriteAppearanceRequest {
+fn sprite_request(texture: NativeRenderResourceHandle) -> NativeSpriteAppearanceRequest {
     NativeSpriteAppearanceRequest {
         texture,
         uv_min: NativeVec2::default(),
@@ -284,8 +284,10 @@ fn sprite_atlas_admits_more_frames_than_the_former_cap() {
         "atlas.png".to_owned(),
         crate::ContentBytes::from(tests::RGBA_PNG),
     );
-    let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let mut bridge = RuntimeAppearanceBridge::over_content(
+        RuntimeAppearanceCatalog::default(),
+        content_resources,
+    );
     let frames: Vec<_> = (0..5_000_u32)
         .map(|frame_id| NativeSpriteAtlasFrame {
             frame_id,
@@ -329,8 +331,10 @@ fn a_sprite_batch_is_one_appearance_object_and_draw_over_shared_instances() {
         "atlas.png".to_owned(),
         crate::ContentBytes::from(tests::RGBA_PNG),
     );
-    let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let mut bridge = RuntimeAppearanceBridge::over_content(
+        RuntimeAppearanceCatalog::default(),
+        content_resources,
+    );
     let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
     bridge.bind_diagnostics_sink(sink.clone());
     let frames = [4_u32, 7].map(|frame_id| NativeSpriteAtlasFrame {
@@ -441,8 +445,10 @@ fn sprite_atlas_copies_frames_resolves_readout_and_releases_with_appearance() {
         "atlas.png".to_owned(),
         crate::ContentBytes::from(tests::RGBA_PNG),
     );
-    let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let mut bridge = RuntimeAppearanceBridge::over_content(
+        RuntimeAppearanceCatalog::default(),
+        content_resources,
+    );
     let frames = [
         NativeSpriteAtlasFrame {
             frame_id: 7,
@@ -525,8 +531,10 @@ fn sprite_viewport_updates_retain_valid_placement_and_clear_it_when_disabled() {
         "atlas.png".to_owned(),
         crate::ContentBytes::from(tests::RGBA_PNG),
     );
-    let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let mut bridge = RuntimeAppearanceBridge::over_content(
+        RuntimeAppearanceCatalog::default(),
+        content_resources,
+    );
     let frames = [NativeSpriteAtlasFrame {
         frame_id: 7,
         uv_min: NativeVec2::default(),
@@ -585,14 +593,16 @@ fn sprite_viewport_updates_retain_valid_placement_and_clear_it_when_disabled() {
 
 #[cfg(test)]
 #[test]
-fn atlas_sprite_failures_and_legacy_replacement_leave_or_release_the_lease() {
+fn atlas_sprite_failures_leave_the_sprite_and_its_atlas() {
     let mut content_resources = BTreeMap::new();
     content_resources.insert(
         "atlas.png".to_owned(),
         crate::ContentBytes::from(tests::RGBA_PNG),
     );
-    let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let mut bridge = RuntimeAppearanceBridge::over_content(
+        RuntimeAppearanceCatalog::default(),
+        content_resources,
+    );
     let frames = [NativeSpriteAtlasFrame {
         frame_id: 4,
         uv_min: NativeVec2::default(),
@@ -635,38 +645,15 @@ fn atlas_sprite_failures_and_legacy_replacement_leave_or_release_the_lease() {
             frame_id: 4,
         })
         .expect("a known frame");
-    let sprite = bridge
-        .replace_sprite_from_atlas(NativeSpriteFromAtlasReplaceRequest {
-            appearance: sprite,
-            replacement: atlas_sprite_request(atlas, 99),
-        })
-        .expect("an unknown replacement frame draws the whole texture");
-    assert_eq!(bridge.read_sprite(sprite).expect("replaced").frame_id, 99);
-    let sprite = bridge
-        .replace_sprite_from_atlas(NativeSpriteFromAtlasReplaceRequest {
-            appearance: sprite,
-            replacement: atlas_sprite_request(atlas, 4),
-        })
-        .expect("replaced again");
-    // A NaN tint reaches the shaded colour: refused, the sprite left as it was.
-    let mut invalid_descriptor = atlas_sprite_request(atlas, 7);
+    // A NaN tint reaches the shaded colour: refused.
+    let mut invalid_descriptor = atlas_sprite_request(atlas, 4);
     invalid_descriptor.tint.r = f32::NAN;
     assert_eq!(
         bridge
-            .replace_sprite_from_atlas(NativeSpriteFromAtlasReplaceRequest {
-                appearance: sprite,
-                replacement: invalid_descriptor,
-            })
-            .expect_err("invalid replacement descriptor")
+            .create_sprite_from_atlas(invalid_descriptor)
+            .expect_err("invalid descriptor")
             .code(),
         "CSHARP_SPRITE_ATLAS_FRAME"
-    );
-    assert_eq!(
-        bridge
-            .read_sprite(sprite)
-            .expect("invalid descriptor left sprite intact")
-            .frame_id,
-        4
     );
     let primitive = bridge
         .create_primitive(tests::primitive_request())
@@ -681,35 +668,19 @@ fn atlas_sprite_failures_and_legacy_replacement_leave_or_release_the_lease() {
             .code(),
         "CSHARP_SPRITE_ATLAS_APPEARANCE"
     );
-    let mut invalid_legacy = legacy_sprite_request(texture);
-    invalid_legacy.tint.a = f32::INFINITY;
+    let mut invalid = sprite_request(texture);
+    invalid.tint.a = f32::INFINITY;
     assert_eq!(
         bridge
-            .replace_sprite(NativeSpriteAppearanceReplaceRequest {
-                appearance: sprite,
-                replacement: invalid_legacy,
-            })
+            .create_sprite(invalid)
             .expect_err("an infinite tint is refused")
             .code(),
         "CSHARP_SPRITE_FRAME"
     );
-    assert_eq!(
-        bridge
-            .read_sprite(sprite)
-            .expect("a refused legacy replacement leaves the sprite")
-            .frame_id,
-        4
-    );
-    let replacement = bridge
-        .replace_sprite(NativeSpriteAppearanceReplaceRequest {
-            appearance: sprite,
-            replacement: legacy_sprite_request(texture),
-        })
-        .expect("legacy replacement validates before releasing atlas sprite");
-    assert_ne!(replacement.value, sprite.value);
+    bridge.destroy_appearance(sprite).expect("released");
     bridge
         .destroy_sprite_atlas(atlas)
-        .expect("legacy replacement released atlas lease");
+        .expect("no sprite holds it");
 }
 
 #[cfg(test)]
@@ -766,8 +737,10 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
         "atlas.png".to_owned(),
         crate::ContentBytes::from(tests::RGBA_PNG),
     );
-    let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let mut bridge = RuntimeAppearanceBridge::over_content(
+        RuntimeAppearanceCatalog::default(),
+        content_resources,
+    );
     let atlas_frames = [
         NativeSpriteAtlasFrame {
             frame_id: 7,
@@ -1030,7 +1003,7 @@ fn sprite_playback_advances_repeated_frames_once_and_controls_lifetime() {
 #[test]
 fn an_appearance_released_under_a_scatter_warns_once() {
     let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
     let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
     bridge.bind_diagnostics_sink(sink.clone());
     bridge.begin_call();
@@ -1041,14 +1014,8 @@ fn an_appearance_released_under_a_scatter_warns_once() {
         .hold_for_scatter(appearance.value, true)
         .expect("scatter grows it");
     bridge
-        .replace_primitive(NativePrimitiveAppearanceReplaceRequest {
-            appearance,
-            replacement: tests::primitive_request(),
-        })
-        .expect("replaced under its scatter");
-    bridge
         .destroy_appearance(appearance)
-        .expect("disposed again");
+        .expect("disposed under its scatter");
     bridge.destroy_appearance(appearance).expect("and again");
     let warned = sink
         .snapshot()
@@ -1067,8 +1034,10 @@ fn sprite_playback_advances_again_after_a_product_pause_and_resume() {
         "atlas.png".to_owned(),
         crate::ContentBytes::from(tests::RGBA_PNG),
     );
-    let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let mut bridge = RuntimeAppearanceBridge::over_content(
+        RuntimeAppearanceCatalog::default(),
+        content_resources,
+    );
     let atlas_frames = [7, 9].map(|frame_id| NativeSpriteAtlasFrame {
         frame_id,
         uv_min: NativeVec2::default(),
@@ -1168,8 +1137,10 @@ fn sprite_playback_loop_sampling_restart_and_creation_drawn_as_given() {
         "atlas.png".to_owned(),
         crate::ContentBytes::from(tests::RGBA_PNG),
     );
-    let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let mut bridge = RuntimeAppearanceBridge::over_content(
+        RuntimeAppearanceCatalog::default(),
+        content_resources,
+    );
     let atlas_frames = [NativeSpriteAtlasFrame {
         frame_id: 4,
         uv_min: NativeVec2::default(),
@@ -1345,8 +1316,10 @@ fn sprite_playback_frame_selection_updates_cursor_and_renderer_atomically() {
         "atlas.png".to_owned(),
         crate::ContentBytes::from(tests::RGBA_PNG),
     );
-    let mut bridge =
-        RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+    let mut bridge = RuntimeAppearanceBridge::over_content(
+        RuntimeAppearanceCatalog::default(),
+        content_resources,
+    );
     let atlas_frames = [
         NativeSpriteAtlasFrame {
             frame_id: 7,
@@ -1792,9 +1765,16 @@ pub(crate) enum RuntimeAppearanceCallOutput {
 
 const MAX_PRESENTATION_DIAGNOSTICS: usize = 128;
 
+/// Which presentation family a diagnostic is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiagnosticDomain {
+    Billboard,
+    Particle,
+}
+
 #[derive(Clone, Copy)]
 struct StoredPresentationDiagnostic {
-    domain: NativePresentationDiagnosticDomain,
+    domain: DiagnosticDomain,
     receipt: NativePresentationDiagnostic,
 }
 
@@ -2202,7 +2182,6 @@ pub(crate) struct RuntimeAppearanceBridge {
     pub(crate) state: RuntimeAppearanceState,
     /// Held in `state` while a product call owns the real state.
     idle_state: RuntimeAppearanceState,
-    content_resources: crate::StagedContent,
     imports: RenderResourceImports,
     /// Parahuman character bundles the product opened (`Characters`).
     characters: characters::CharacterLibrary,
@@ -2239,11 +2218,20 @@ pub(crate) struct RuntimeAppearanceBridge {
 }
 
 impl RuntimeAppearanceBridge {
-    pub(crate) fn new(
+    /// A bridge over content of its own, which lives as long as the process.
+    #[cfg(test)]
+    pub(crate) fn over_content(
         catalog: RuntimeAppearanceCatalog,
-        content_resources: impl Into<crate::StagedContent>,
+        content: impl Into<crate::StagedContent>,
     ) -> Self {
-        let content_resources = content_resources.into();
+        let mut bridge = Self::new(catalog);
+        bridge.bind_content(Box::leak(Box::new(
+            crate::content::RuntimeContentBridge::new(content),
+        )));
+        bridge
+    }
+
+    pub(crate) fn new(catalog: RuntimeAppearanceCatalog) -> Self {
         let state = RuntimeAppearanceState::from(RuntimeAppearanceData {
             projector: RuntimeAppearanceProjector::new(catalog),
             preparation_batch: 0,
@@ -2315,7 +2303,6 @@ impl RuntimeAppearanceBridge {
         Self {
             idle_state: state.clone(),
             state,
-            content_resources,
             imports: RenderResourceImports::default(),
             characters: Default::default(),
             borrowed: Default::default(),
@@ -2371,25 +2358,14 @@ impl RuntimeAppearanceBridge {
         &self,
         path: &str,
     ) -> Result<crate::content::RetainedContent, CsharpEngineServicesError> {
-        if let Some(content) = self
-            .content
+        self.content
             .and_then(|content| unsafe { &*content }.retained_path(path))
-        {
-            return Ok(content);
-        }
-        let file = self.content_resources.get(path).cloned().ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_RENDER_RESOURCE_UNKNOWN",
-                format!("product content has no renderer resource `{path}`"),
-            )
-        })?;
-        Ok(crate::content::RetainedContent {
-            path: path.to_owned(),
-            identity: file.identity,
-            bytes: file.bytes,
-            transient: false,
-            files: self.content_resources.files(),
-        })
+            .ok_or_else(|| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_RENDER_RESOURCE_UNKNOWN",
+                    format!("product content has no renderer resource `{path}`"),
+                )
+            })
     }
 
     pub(crate) fn bind_authored_content(
@@ -2616,12 +2592,6 @@ impl RuntimeAppearanceBridge {
     pub(crate) fn end_call(&mut self) {
         let call = self.take_staged_call();
         self.commit(call);
-    }
-
-    pub(crate) fn seal_resource_selection(&mut self) {
-        // Product content has moved to RuntimeContentBridge. This only drops
-        // the legacy constructor snapshot after composition is complete.
-        self.content_resources.clear();
     }
 
     /// Reconstructs retained non-graphics presentation state for a fresh
@@ -2910,7 +2880,7 @@ impl RuntimeAppearanceBridge {
             }
             Err(diagnostic) => {
                 self.record_presentation_diagnostic(
-                    NativePresentationDiagnosticDomain::Particle,
+                    DiagnosticDomain::Particle,
                     native_particle_diagnostic_code(diagnostic.code),
                     diagnostic.sequence,
                     0,
@@ -3069,8 +3039,8 @@ impl RuntimeAppearanceBridge {
                 .map(|diagnostic| diagnostic.receipt)
                 .collect::<Box<[_]>>()
         };
-        let billboard_diagnostics = diagnostics(NativePresentationDiagnosticDomain::Billboard);
-        let particle_diagnostics = diagnostics(NativePresentationDiagnosticDomain::Particle);
+        let billboard_diagnostics = diagnostics(DiagnosticDomain::Billboard);
+        let particle_diagnostics = diagnostics(DiagnosticDomain::Particle);
         let result = NativePresentationFactsResult {
             billboard_diagnostics: billboard_diagnostics.as_ptr(),
             billboard_diagnostics_len: billboard_diagnostics.len(),
@@ -3275,7 +3245,7 @@ impl RuntimeAppearanceBridge {
 
     fn record_presentation_diagnostic(
         &mut self,
-        domain: NativePresentationDiagnosticDomain,
+        domain: DiagnosticDomain,
         code: NativePresentationDiagnosticCode,
         sequence: u32,
         logical_id: u64,
@@ -3865,7 +3835,7 @@ impl RuntimeAppearanceBridge {
             }
             Err(diagnostic) => {
                 self.record_presentation_diagnostic(
-                    NativePresentationDiagnosticDomain::Billboard,
+                    DiagnosticDomain::Billboard,
                     native_billboard_diagnostic_code(diagnostic.code),
                     diagnostic.sequence,
                     diagnostic.handle.map_or(logical_id, BillboardHandle::raw),
@@ -3901,7 +3871,7 @@ impl RuntimeAppearanceBridge {
             }
             Err(diagnostic) => {
                 self.record_presentation_diagnostic(
-                    NativePresentationDiagnosticDomain::Particle,
+                    DiagnosticDomain::Particle,
                     native_particle_diagnostic_code(diagnostic.code),
                     diagnostic.sequence,
                     diagnostic
@@ -4753,14 +4723,6 @@ impl RuntimeAppearanceBridge {
         release_unowned_internal_resources(&mut staged.state);
         staged.reconcile_resources = true;
         Ok(())
-    }
-
-    fn replace_primitive(
-        &mut self,
-        request: NativePrimitiveAppearanceReplaceRequest,
-    ) -> Result<NativeAppearanceHandle, CsharpEngineServicesError> {
-        self.destroy_appearance(request.appearance)?;
-        self.create_primitive(request.replacement)
     }
 
     unsafe fn update_static_mesh_materials(
@@ -5870,18 +5832,6 @@ impl RuntimeAppearanceBridge {
         Ok(self.install_sprite(built))
     }
 
-    fn replace_sprite_from_atlas(
-        &mut self,
-        request: NativeSpriteFromAtlasReplaceRequest,
-    ) -> Result<NativeAppearanceHandle, CsharpEngineServicesError> {
-        // A call keeps what it did, so the replacement is refused before the
-        // prior appearance is released.
-        let built = self.build_sprite_from_atlas(request.replacement)?;
-        self.ensure_live_appearance(request.appearance)?;
-        self.destroy_appearance(request.appearance)?;
-        Ok(self.install_sprite(built))
-    }
-
     fn set_sprite_frame(
         &mut self,
         request: NativeSpriteFrameUpdateRequest,
@@ -6534,25 +6484,6 @@ impl RuntimeAppearanceBridge {
             })
     }
 
-    fn ensure_live_appearance(
-        &mut self,
-        appearance: NativeAppearanceHandle,
-    ) -> Result<(), CsharpEngineServicesError> {
-        if self
-            .staged_mut()?
-            .state
-            .appearances
-            .contains_key(&appearance.value)
-        {
-            Ok(())
-        } else {
-            Err(CsharpEngineServicesError::new(
-                "CSHARP_APPEARANCE_HANDLE",
-                "appearance is not live",
-            ))
-        }
-    }
-
     fn create_sprite(
         &mut self,
         request: NativeSpriteAppearanceRequest,
@@ -6627,18 +6558,6 @@ impl RuntimeAppearanceBridge {
             ]),
             perceived,
         })
-    }
-
-    fn replace_sprite(
-        &mut self,
-        request: NativeSpriteAppearanceReplaceRequest,
-    ) -> Result<NativeAppearanceHandle, CsharpEngineServicesError> {
-        // A call keeps what it did, so the replacement is refused before the
-        // prior appearance is released.
-        let built = self.build_sprite(request.replacement)?;
-        self.ensure_live_appearance(request.appearance)?;
-        self.destroy_appearance(request.appearance)?;
-        Ok(self.install_sprite(built))
     }
 
     fn open_animated_mesh(
@@ -7237,20 +7156,6 @@ impl RuntimeAppearanceBridge {
         }
         self.set_appearance_resources(appearance.value, [request.resource.value])?;
         Ok(appearance)
-    }
-
-    fn replace_animated_mesh_appearance(
-        &mut self,
-        appearance: NativeAppearanceHandle,
-        request: NativeAnimatedMeshAppearanceRequest,
-    ) -> Result<NativeAppearanceHandle, CsharpEngineServicesError> {
-        // Refuse an unusable replacement before the prior appearance is released.
-        animated_mesh_asset(
-            &self.staged_ref()?.state.render_resources,
-            request.resource.value,
-        )?;
-        self.destroy_appearance(appearance)?;
-        self.create_animated_mesh_appearance(request)
     }
 
     fn create_animation_instance(
@@ -9473,13 +9378,6 @@ fn sample_sprite_playback_at(
     }
 }
 
-pub(crate) fn create(
-    catalog: RuntimeAppearanceCatalog,
-    content_resources: impl Into<crate::StagedContent>,
-) -> RuntimeAppearanceBridge {
-    RuntimeAppearanceBridge::new(catalog, content_resources)
-}
-
 pub(crate) unsafe extern "C" fn open_render_resource(
     context: *mut c_void,
     request: *const NativeRenderResourceRequest,
@@ -9518,20 +9416,6 @@ pub(crate) unsafe extern "C" fn create_primitive_appearance(
         result,
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| bridge.create_primitive(request),
-    )
-}
-
-pub(crate) unsafe extern "C" fn replace_primitive_appearance(
-    context: *mut c_void,
-    request: NativePrimitiveAppearanceReplaceRequest,
-    result: *mut NativeAppearanceHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        operation_error,
-        |bridge: &mut RuntimeAppearanceBridge| bridge.replace_primitive(request),
     )
 }
 
@@ -9590,44 +9474,6 @@ pub(crate) unsafe extern "C" fn create_static_mesh_from_content_appearance(
     )
 }
 
-pub(crate) unsafe extern "C" fn replace_static_mesh_appearance(
-    context: *mut c_void,
-    appearance: NativeAppearanceHandle,
-    request: *const NativeStaticMeshAppearanceRequest,
-    result: *mut NativeAppearanceHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        operation_error,
-        |bridge: &mut RuntimeAppearanceBridge| unsafe {
-            let request = &*request;
-            bridge.destroy_appearance(appearance)?;
-            bridge.create_static_mesh(request)
-        },
-    )
-}
-
-pub(crate) unsafe extern "C" fn replace_static_mesh_from_content_appearance(
-    context: *mut c_void,
-    appearance: NativeAppearanceHandle,
-    request: *const NativeStaticMeshContentAppearanceRequest,
-    result: *mut NativeAppearanceHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        operation_error,
-        |bridge: &mut RuntimeAppearanceBridge| {
-            let request = &*request;
-            bridge.destroy_appearance(appearance)?;
-            bridge.create_static_mesh_from_content(request)
-        },
-    )
-}
-
 pub(crate) unsafe extern "C" fn update_static_mesh_materials(
     context: *mut c_void,
     request: *const NativeStaticMeshMaterialUpdateRequest,
@@ -9667,20 +9513,6 @@ pub(crate) unsafe extern "C" fn create_sprite_appearance(
         result,
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| bridge.create_sprite(request),
-    )
-}
-
-pub(crate) unsafe extern "C" fn replace_sprite_appearance(
-    context: *mut c_void,
-    request: NativeSpriteAppearanceReplaceRequest,
-    result: *mut NativeAppearanceHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        operation_error,
-        |bridge: &mut RuntimeAppearanceBridge| bridge.replace_sprite(request),
     )
 }
 
@@ -9736,20 +9568,6 @@ pub(crate) unsafe extern "C" fn create_sprite_from_atlas(
         result,
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| bridge.create_sprite_from_atlas(request),
-    )
-}
-
-pub(crate) unsafe extern "C" fn replace_sprite_from_atlas(
-    context: *mut c_void,
-    request: NativeSpriteFromAtlasReplaceRequest,
-    result: *mut NativeAppearanceHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        operation_error,
-        |bridge: &mut RuntimeAppearanceBridge| bridge.replace_sprite_from_atlas(request),
     )
 }
 
@@ -10259,22 +10077,6 @@ pub(crate) unsafe extern "C" fn create_animated_mesh_appearance(
         |bridge: &mut RuntimeAppearanceBridge| bridge.create_animated_mesh_appearance(*request),
     )
 }
-pub(crate) unsafe extern "C" fn replace_animated_mesh_appearance(
-    context: *mut c_void,
-    appearance: NativeAppearanceHandle,
-    request: *const NativeAnimatedMeshAppearanceRequest,
-    result: *mut NativeAppearanceHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        operation_error,
-        |bridge: &mut RuntimeAppearanceBridge| {
-            bridge.replace_animated_mesh_appearance(appearance, *request)
-        },
-    )
-}
 pub(crate) unsafe extern "C" fn set_mesh_inspection(
     context: *mut c_void,
     request: *const NativeAnimatedMeshInspectionRequest,
@@ -10622,7 +10424,6 @@ pub(crate) fn animation_api(bridge: &mut RuntimeAppearanceBridge) -> NativeAnima
         associate_animation_clip_pack_by_joint_names,
         fit_animation_clip_translation,
         create_animated_mesh_appearance,
-        replace_animated_mesh_appearance,
         set_mesh_inspection,
         set_splat_appearance,
         set_splat_group_tint,
@@ -12468,7 +12269,7 @@ pub(super) mod tests {
             ),
         );
         let fresh = || {
-            RuntimeAppearanceBridge::new(
+            RuntimeAppearanceBridge::over_content(
                 RuntimeAppearanceCatalog::default(),
                 content_resources.clone(),
             )
@@ -12540,8 +12341,10 @@ pub(super) mod tests {
             "triangle.json".to_owned(),
             crate::ContentBytes::from(triangle_mesh_json()),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         // Each sampling is its own texture; the same one opened again is the
         // one already open, deferred or not.
         let open_texture = |bridge: &mut RuntimeAppearanceBridge, deferred, wrap| {
@@ -12638,8 +12441,10 @@ pub(super) mod tests {
 
     #[test]
     fn landmark_measures_read_back_as_the_renderer_reported_them() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         let read = |bridge: &mut RuntimeAppearanceBridge, set: &'static str| {
             let request = NativeLandmarkReadRequest {
                 set: NativeUtf8Slice {
@@ -12715,8 +12520,10 @@ pub(super) mod tests {
 
     #[test]
     fn an_overlay_set_reaches_the_call_as_one_set_overlay_op() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let text = |s: &'static str| NativeUtf8Slice {
             bytes: s.as_ptr(),
@@ -12888,7 +12695,7 @@ pub(super) mod tests {
         const BODY: &[u8] = include_bytes!(
             "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
         );
-        let mut bridge = RuntimeAppearanceBridge::new(
+        let mut bridge = RuntimeAppearanceBridge::over_content(
             RuntimeAppearanceCatalog::default(),
             BTreeMap::from([("body.glb".to_owned(), crate::ContentBytes::from(BODY))]),
         );
@@ -12991,7 +12798,7 @@ pub(super) mod tests {
         const BODY: &[u8] = include_bytes!(
             "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
         );
-        let mut bridge = RuntimeAppearanceBridge::new(
+        let mut bridge = RuntimeAppearanceBridge::over_content(
             RuntimeAppearanceCatalog::default(),
             BTreeMap::from([("body.glb".to_owned(), crate::ContentBytes::from(BODY))]),
         );
@@ -13100,8 +12907,10 @@ pub(super) mod tests {
 
     #[test]
     fn large_object_ids_and_zero_rotations_publish_and_non_finite_transforms_are_refused() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let parent = bridge.create_primitive(primitive_request()).unwrap();
         let child = bridge.create_primitive(primitive_request()).unwrap();
@@ -13167,8 +12976,10 @@ pub(super) mod tests {
     fn product_call_snapshot_shares_immutable_resource_bodies() {
         let bytes: Arc<[u8]> = Arc::from(vec![0x5a; 8 * 1024 * 1024]);
         let pointer = bytes.as_ptr();
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge
             .state
             .render_resources
@@ -13188,8 +12999,10 @@ pub(super) mod tests {
     #[ignore = "run by scripts/run-performance-regression.sh"]
     fn performance_probe_appearance_call_stage() {
         const ITERATIONS: usize = 10_000;
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge
             .state
             .render_resources
@@ -13253,7 +13066,8 @@ pub(super) mod tests {
     fn emission_and_occlusion_maps_and_unlit_reach_the_material_descriptor() {
         let mut content = BTreeMap::new();
         content.insert("glow.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         let colour = bridge.open_resource(&resource_request("glow.png")).unwrap();
         let mut data_request = resource_request("glow.png");
@@ -13413,8 +13227,10 @@ pub(super) mod tests {
 
     #[test]
     fn static_mesh_instances_take_per_slot_factors_over_one_material() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let positions = [
             NativeVec3::default(),
@@ -13712,8 +13528,10 @@ pub(super) mod tests {
 
     #[test]
     fn mesh_partition_transfers_parts_and_retains_materials_independently() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let color = NativeColor {
             r: 1.0,
@@ -14139,8 +13957,10 @@ pub(super) mod tests {
 
     #[test]
     fn a_deferred_partition_is_cut_off_the_call_and_holds_its_batch_until_taken_in() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let material = plain_material(&mut bridge);
         // Create, cut and destroy the source in one call: the source is
@@ -14232,8 +14052,10 @@ pub(super) mod tests {
 
     #[test]
     fn a_partition_destroyed_while_cut_and_a_failed_cut_hold_nothing() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let material = plain_material(&mut bridge);
         let source = two_cell_mesh(&mut bridge, material, false);
@@ -14295,8 +14117,10 @@ pub(super) mod tests {
 
     #[test]
     fn generated_mesh_appearance_projects_copied_streams_and_releases_exactly() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let color = NativeColor {
             r: 1.0,
@@ -14490,8 +14314,10 @@ pub(super) mod tests {
 
     #[test]
     fn a_shown_appearance_released_keeps_its_object_and_a_republished_fact_warns_once() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
         bridge.bind_diagnostics_sink(sink.clone());
         let codes = |code: &str| {
@@ -14558,17 +14384,13 @@ pub(super) mod tests {
             "{ops:?}"
         );
 
-        // Replacing a shown appearance goes ahead the same way.
+        // Another made in its place is another appearance.
         bridge.begin_call();
         let shown = bridge.create_primitive(primitive_request()).unwrap();
         let fact = appearance_fact(shown);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let replacement = bridge
-            .replace_primitive(NativePrimitiveAppearanceReplaceRequest {
-                appearance: shown,
-                replacement: primitive_request(),
-            })
-            .unwrap();
+        bridge.destroy_appearance(shown).unwrap();
+        let replacement = bridge.create_primitive(primitive_request()).unwrap();
         assert_ne!(replacement.value, shown.value);
         assert_eq!(codes("CSHARP_APPEARANCE_IN_USE"), 2);
         finish(&mut bridge);
@@ -14576,8 +14398,10 @@ pub(super) mod tests {
 
     #[test]
     fn line_primitive_uses_existing_retained_geometry_and_snapshot_lifecycle() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let line = bridge
             .create_primitive(NativePrimitiveAppearanceRequest {
@@ -14607,8 +14431,10 @@ pub(super) mod tests {
     /// call publishing one is a preparation batch; a call moving it is not.
     #[test]
     fn a_call_that_publishes_a_new_object_joins_a_preparation_batch() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let cube = bridge.create_primitive(primitive_request()).unwrap();
         assert_eq!(bridge.preparation_batch(), 0, "an appearance draws nothing");
@@ -14643,8 +14469,10 @@ pub(super) mod tests {
 
     #[test]
     fn appearance_snapshot_copies_parent_identity_into_the_retained_graph() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let parent = bridge
             .create_primitive(NativePrimitiveAppearanceRequest {
@@ -14789,8 +14617,10 @@ pub(super) mod tests {
 
     #[test]
     fn ghost_plate_is_product_id_owned_and_preserves_live_state_on_failed_update() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let appearance = bridge.create_primitive(primitive_request()).unwrap();
         let source = appearance_fact(appearance);
@@ -14891,8 +14721,10 @@ pub(super) mod tests {
 
     #[test]
     fn ghost_plate_realization_snapshot_replaces_active_observations_with_empty() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.ingest_ghost_plate_realization(
             false,
             [GhostPlateRealizationFact {
@@ -14916,8 +14748,10 @@ pub(super) mod tests {
 
     #[test]
     fn lights_are_owned_readable_and_compose_with_the_retained_appearance_frame() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let appearance = bridge.create_primitive(primitive_request()).unwrap();
         let fact = appearance_fact(appearance);
@@ -14958,8 +14792,10 @@ pub(super) mod tests {
 
     #[test]
     fn a_parented_light_shows_while_its_parent_is_in_the_published_scene() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let appearance = bridge.create_primitive(primitive_request()).unwrap();
         // Created before the publish that first shows its parent: it waits.
@@ -15014,8 +14850,10 @@ pub(super) mod tests {
     /// light waits and shows once the parent names a live appearance.
     #[test]
     fn a_left_out_parent_keeps_its_children_and_lights_waiting() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let released = bridge.create_primitive(primitive_request()).unwrap();
         let live = bridge.create_primitive(primitive_request()).unwrap();
@@ -15051,8 +14889,10 @@ pub(super) mod tests {
 
     #[test]
     fn parented_lights_follow_the_parent_they_name_now() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let appearance = bridge.create_primitive(primitive_request()).unwrap();
         let fact = |object_id| NativeAppearanceFact {
@@ -15108,8 +14948,10 @@ pub(super) mod tests {
 
     #[test]
     fn material_replacement_succeeds_and_an_invalid_one_keeps_the_prior_material() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let color = NativeColor {
             r: 0.2,
@@ -15435,8 +15277,10 @@ pub(super) mod tests {
 
     #[test]
     fn a_directional_light_range_is_its_shadow_distance_and_reads_back() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let mut sun = point_light_request(93, None);
         sun.descriptor.kind = NativeLightKind::Directional;
@@ -15466,8 +15310,10 @@ pub(super) mod tests {
 
     #[test]
     fn invalid_light_replacement_preserves_the_committed_owner_and_requested_facts() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let light = bridge.create_light(point_light_request(91, None)).unwrap();
         let staged = bridge.take_staged_call();
@@ -15505,7 +15351,8 @@ pub(super) mod tests {
     fn normal_maps_are_linear_textures_retained_beside_the_base_texture() {
         let mut content = BTreeMap::new();
         content.insert("stone.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         let colour = bridge
             .open_resource(&resource_request("stone.png"))
@@ -15607,7 +15454,8 @@ fn shade(surface: Surface) -> vec4<f32> {
             "shaders/binary.wgsl".to_owned(),
             crate::ContentBytes::from(&[0xff_u8, 0xfe, 0x00][..]),
         );
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         // Composed where it draws, by the renderer, which names the file and
         // line of an error; opening it only reads it.
@@ -15742,7 +15590,8 @@ fn shade(surface: Surface) -> vec4<f32> {
             crate::ContentBytes::from(GLOW.as_bytes()),
         );
         content.insert("noise.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         let open = |bridge: &mut RuntimeAppearanceBridge, keywords: &'static str| {
             let mut request = resource_request("shaders/glow.wgsl");
@@ -15895,8 +15744,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             (MESH.to_owned(), crate::ContentBytes::from(bytes)),
             (BAD.to_owned(), crate::ContentBytes::from(outside)),
         ])));
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.bind_content(&content);
         bridge.begin_call();
         let group = NativeMeshGroup {
@@ -15967,8 +15818,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             (MESH.to_owned(), crate::ContentBytes::from(mesh)),
         ]));
         let content = Box::new(content);
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.bind_content(&content);
         bridge.begin_call();
         let first = bridge.open_resource(&resource_request(TEXTURE)).unwrap();
@@ -16123,7 +15976,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mut content = BTreeMap::new();
         content.insert("tiles.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
         content.insert("alias.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         let clamp = bridge
             .open_resource(&resource_request("tiles.png"))
@@ -16249,7 +16103,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         content.insert("normal.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
         content.insert("mask.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
         content.insert("glow.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         let mut sprite_texture_request = resource_request("sprite.png");
         sprite_texture_request.filter = NativeTextureFilter::Linear;
@@ -16420,8 +16275,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "unselected.png".to_owned(),
             crate::ContentBytes::from(&b"not an RGBA PNG"[..]),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
 
         bridge.begin_call();
         let selected = bridge
@@ -16468,7 +16325,8 @@ fn shade(surface: Surface) -> vec4<f32> {
             "release.png".to_owned(),
             crate::ContentBytes::from(RGBA_PNG),
         );
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
         bridge.bind_diagnostics_sink(sink.clone());
 
@@ -16599,7 +16457,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mut content = BTreeMap::new();
         content.insert("foam.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
         content.insert("glow.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         let foam = bridge.open_resource(&resource_request("foam.png")).unwrap();
         let glow = bridge
@@ -16722,7 +16581,8 @@ fn shade(surface: Surface) -> vec4<f32> {
     fn render_resource_release_under_the_retained_sky_warns_and_goes_ahead() {
         let mut content = BTreeMap::new();
         content.insert("sky.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
         bridge.bind_diagnostics_sink(sink.clone());
         let mut camera = crate::camera_view::RuntimeCameraViewBridge::new();
@@ -16850,8 +16710,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "unbound.json".to_owned(),
             crate::ContentBytes::from(serde_json::to_vec(&unbound).expect("mesh JSON")),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         bridge.begin_call();
         let invalid = NativeColor {
             r: f32::NAN,
@@ -16953,7 +16815,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                         serde_json::to_vec(&triangle_mesh_document()).expect("mesh JSON"),
                     ),
                 );
-                let mut bridge = RuntimeAppearanceBridge::new(
+                let mut bridge = RuntimeAppearanceBridge::over_content(
                     RuntimeAppearanceCatalog::default(),
                     content_resources,
                 );
@@ -17008,9 +16870,9 @@ fn shade(surface: Surface) -> vec4<f32> {
                         Kind::ContentMeshes => self
                             .bridge
                             .create_static_mesh_from_content(&mesh_content_request()),
-                        Kind::LegacySprites => self
-                            .bridge
-                            .create_sprite(legacy_sprite_request(self.texture)),
+                        Kind::LegacySprites => {
+                            self.bridge.create_sprite(sprite_request(self.texture))
+                        }
                     };
                     self.live.push_back(created.expect("appearance"));
                     self.made += 1;
@@ -17076,8 +16938,10 @@ fn shade(surface: Surface) -> vec4<f32> {
     #[test]
     fn a_call_naming_an_undefined_material_draws_its_fallback_and_warns() {
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.bind_diagnostics_sink(sink.clone());
         bridge.begin_call();
         let projector = &mut bridge.staged_mut().unwrap().state.projector;
@@ -17136,7 +17000,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     ),
                 );
                 let mut catalog = Self {
-                    bridge: RuntimeAppearanceBridge::new(
+                    bridge: RuntimeAppearanceBridge::over_content(
                         RuntimeAppearanceCatalog::default(),
                         content_resources,
                     ),
@@ -17222,8 +17086,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "mesh.json".to_owned(),
             crate::ContentBytes::from(serde_json::to_vec(&document).expect("mesh JSON")),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let request = mesh_content_request();
 
         bridge.begin_call();
@@ -17314,7 +17180,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         glb.extend_from_slice(&bin);
         let mut content = BTreeMap::new();
         content.insert("splats.glb".to_owned(), crate::ContentBytes::from(glb));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.begin_call();
         let path = b"splats.glb";
         let resource = bridge
@@ -17417,8 +17284,10 @@ fn shade(surface: Surface) -> vec4<f32> {
         };
 
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content.clone());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content.clone(),
+        );
         bridge.bind_diagnostics_sink(sink.clone());
         let associate = open(&mut bridge);
         for _ in 0..2 {
@@ -17475,7 +17344,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         // By rig, the renamed joints make the signatures differ: it binds,
         // with one warning.
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         bridge.bind_diagnostics_sink(sink.clone());
         let associate = open(&mut bridge);
         bridge
@@ -17496,7 +17366,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         let mut content = BTreeMap::new();
         content.insert("figure.glb".to_owned(), crate::ContentBytes::from(FIGURE));
         content.insert("pack.glb".to_owned(), crate::ContentBytes::from(PACK));
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         let utf8 = |bytes: &'static [u8]| NativeUtf8Slice {
             bytes: bytes.as_ptr(),
             len: bytes.len(),
@@ -17725,7 +17596,8 @@ fn shade(surface: Surface) -> vec4<f32> {
             "character.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge = RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+        let mut bridge =
+            RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
         let mut world = render_presentation::PresentationWorld::default();
         for _ in 0..2 {
             bridge.begin_call();
@@ -17806,8 +17678,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "character.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let resource_path = b"character.glb";
 
         bridge.begin_call();
@@ -17904,8 +17778,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "character.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let resource_path = b"character.glb";
         bridge.begin_call();
         let resource = bridge
@@ -17997,7 +17873,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 relative_path.to_owned(),
                 crate::ContentBytes::from(CHARACTER_GLB),
             );
-            let mut bridge = RuntimeAppearanceBridge::new(
+            let mut bridge = RuntimeAppearanceBridge::over_content(
                 RuntimeAppearanceCatalog::default(),
                 content_resources,
             );
@@ -18044,8 +17920,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "actors/Textures/character.png".to_owned(),
             crate::ContentBytes::from(RGBA_PNG),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let resource_path = b"actors/character.glb";
         let clip = b"idle";
 
@@ -18127,8 +18005,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "../../../../fixtures/render/assets/kenney-retro-character/character-medium.glb"
         );
         let mut content = crate::content::RuntimeContentBridge::new(BTreeMap::new());
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.bind_content(&content);
         bridge.begin_call();
         let admit = |content: &mut crate::content::RuntimeContentBridge, bytes: &[u8]| {
@@ -18237,8 +18117,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "loading-bay/Textures/colormap.png".to_owned(),
             crate::ContentBytes::from(RGBA_PNG),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let resource_path = b"loading-bay/button-floor-square.glb";
         let clip = b"toggle-on";
 
@@ -18296,8 +18178,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "actors/textures/character.png".to_owned(),
             crate::ContentBytes::from(RGBA_PNG),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let sink = RuntimeDiagnosticsSink::new(Default::default()).expect("diagnostics sink");
         bridge.bind_diagnostics_sink(sink.clone());
         let resource_path = b"actors/character.glb";
@@ -18341,8 +18225,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "character.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let path = b"character.glb";
 
         bridge.begin_call();
@@ -18529,8 +18415,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "pack.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let primary_path = b"primary.glb";
         let pack_path = b"pack.glb";
         let hash = format!("sha256:{:x}", Sha256::digest(CHARACTER_GLB));
@@ -18580,7 +18468,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 .into_iter()
                 .collect::<BTreeMap<_, _>>();
             let mut colliding =
-                RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content);
+                RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), content);
             colliding.bind_diagnostics_sink(sink.clone());
             colliding.begin_call();
             let primary = colliding
@@ -18737,8 +18625,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "character.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let path = b"character.glb";
         let graph_id = b"controller";
         let idle = b"idle";
@@ -18875,17 +18765,17 @@ fn shade(surface: Surface) -> vec4<f32> {
     fn presentation_material_and_animation_calls_read_only_the_resources_they_name() {
         let (mut bridge, appearance, controller) = animated_controller_setup();
         // Many unrelated resources beside the ones the calls name.
-        bridge
-            .content_resources
-            .add("sky.png".to_owned(), crate::ContentBytes::from(RGBA_PNG));
+        let mut content =
+            BTreeMap::from([("sky.png".to_owned(), crate::ContentBytes::from(RGBA_PNG))]);
         let fonts: Vec<String> = (0..200_u32).map(|n| format!("fonts/{n}.woff2")).collect();
         for (n, path) in fonts.iter().enumerate() {
             let mut bytes = b"wOF2".to_vec();
             bytes.extend_from_slice(&(n as u32).to_le_bytes());
-            bridge
-                .content_resources
-                .add(path.clone(), crate::ContentBytes::from(bytes));
+            content.insert(path.clone(), crate::ContentBytes::from(bytes));
         }
+        bridge.bind_content(Box::leak(Box::new(
+            crate::content::RuntimeContentBridge::new(content),
+        )));
         let open = |bridge: &mut RuntimeAppearanceBridge, path: &str| {
             let mut request = resource_request("");
             request.path = NativeUtf8Slice {
@@ -19111,8 +19001,10 @@ fn shade(surface: Surface) -> vec4<f32> {
 
     #[test]
     fn a_released_logical_light_id_is_free_for_another_light() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.begin_call();
         let code = |error: CsharpEngineServicesError| error.code().to_owned();
         let first = bridge.create_light(point_light_request(5, None)).unwrap();
@@ -19690,8 +19582,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "pack.glb".to_owned(),
             crate::ContentBytes::from(variant(b"fbx2gltf")),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let slice = |bytes: &[u8]| NativeUtf8Slice {
             bytes: bytes.as_ptr(),
             len: bytes.len(),
@@ -19864,8 +19758,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "character.glb".to_owned(),
             crate::ContentBytes::from(CHARACTER_GLB),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let path = b"character.glb";
         let graph_id = b"controller";
         let idle = b"idle";
@@ -19984,8 +19880,10 @@ fn shade(surface: Surface) -> vec4<f32> {
 
     #[test]
     fn presentation_facts_stage_projected_billboard_and_particle_frames() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         let key = b"status";
         let text = b"Ready";
         let font = b"sans-serif";
@@ -20194,8 +20092,10 @@ fn shade(surface: Surface) -> vec4<f32> {
 
     #[test]
     fn rejected_presentation_fact_keeps_bounded_diagnostic_after_call_commit() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         let key = b"status";
         let text = b"Ready";
         let font = b"sans-serif";
@@ -20263,8 +20163,10 @@ fn shade(surface: Surface) -> vec4<f32> {
     fn particle_recoverable_admission_diagnostics_use_the_product_sink_once_per_code() {
         let sink =
             RuntimeDiagnosticsSink::new(Default::default()).expect("bounded diagnostics sink");
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         bridge.bind_diagnostics_sink(sink.clone());
         bridge.report_particle_recoverable(
             "CSHARP_PARTICLE_EMISSION_DROPPED",
@@ -20289,8 +20191,10 @@ fn shade(surface: Surface) -> vec4<f32> {
             "ui.woff2".to_owned(),
             crate::ContentBytes::from(&b"wOF2font-body"[..]),
         );
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), content_resources);
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            content_resources,
+        );
         let key = b"status";
         let text = b"Ready";
         let family = b"Ui Font";
@@ -20351,8 +20255,10 @@ fn shade(surface: Surface) -> vec4<f32> {
 
     #[test]
     fn structured_billboard_updates_atomically_and_keeps_projector_diagnostic() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         let key = b"shield";
         let fallback = b"Shield";
         let meter_id = b"armor";
@@ -20492,8 +20398,10 @@ fn shade(surface: Surface) -> vec4<f32> {
 
     #[test]
     fn particle_descriptor_enums_left_at_default_take_their_zero_meaning() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         let color = NativeColor {
             r: 1.0,
             g: 1.0,
@@ -20558,8 +20466,10 @@ fn shade(surface: Surface) -> vec4<f32> {
 
     #[test]
     fn particle_collision_create_update_and_emit_preserve_projected_facts() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         let signal = b"collision-burst";
         let slice = |value: &[u8]| NativeUtf8Slice {
             bytes: value.as_ptr(),
@@ -20757,8 +20667,10 @@ mod graphics_call_tests {
     use super::*;
     #[test]
     fn a_call_owns_the_graphics_state_so_writes_never_copy_it() {
-        let mut bridge =
-            RuntimeAppearanceBridge::new(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
         // The first call detaches the state from the idle placeholder once.
         bridge.begin_call();
         bridge.staged.as_mut().unwrap().state.next_appearance += 1;

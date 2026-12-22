@@ -14,8 +14,6 @@ use render_model::*;
 mod scene_readout;
 pub use scene_readout::*;
 
-pub const PRESENTATION_WORLD_STREAM: &str = "presentation-world";
-
 #[derive(Debug, Clone, PartialEq)]
 enum NodeKind {
     Primitive(RenderNode),
@@ -436,7 +434,6 @@ impl std::ops::DerefMut for SharedGraphics {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PresentationWorldError {
-    Frame(RenderFrameError),
     RevisionExhausted,
     InvalidPlayback,
     UnknownNode(RenderHandle),
@@ -581,25 +578,9 @@ impl PresentationWorld {
             return Ok(RenderFrameDiff::new());
         }
         // Every operation carries values admitted where they entered the
-        // Engine, copied without modification. Only the publication metadata
-        // is new.
-        let operation_count = u32::try_from(operations.len()).map_err(|_| {
-            PresentationWorldError::Frame(RenderFrameError::PublicationOperationCount {
-                expected: u32::MAX,
-                actual: operations.len(),
-            })
-        })?;
-        let delta = RenderFrameDiff {
-            publication: Some(RenderFramePublication {
-                stream: PRESENTATION_WORLD_STREAM.to_owned(),
-                base_revision: self.revision,
-                revision,
-                operation_count,
-            }),
-            ops: operations,
-        };
+        // Engine, copied without modification.
         self.revision = revision;
-        Ok(delta)
+        Ok(RenderFrameDiff { ops: operations })
     }
 
     /// Complete a baseline that named mechanisms built from their current
@@ -701,16 +682,6 @@ impl PresentationWorld {
                 }
             }
         }
-        output.publication = Some(RenderFramePublication {
-            stream: PRESENTATION_WORLD_STREAM.to_owned(),
-            base_revision: self.revision,
-            revision,
-            operation_count: output
-                .ops
-                .len()
-                .try_into()
-                .map_err(|_| PresentationWorldError::RevisionExhausted)?,
-        });
         self.revision = revision;
         Ok(output)
     }
@@ -788,10 +759,7 @@ impl PresentationWorld {
                 ops.push(RenderDiff::SetEvaluatedPose { handle, pose });
             }
         }
-        Some(RenderFrameDiff {
-            publication: capture.publication.clone(),
-            ops,
-        })
+        Some(RenderFrameDiff { ops })
     }
 
     /// Keep a ghost plate's capture, in place of any it held before.
@@ -1252,10 +1220,7 @@ impl PresentationWorld {
         }
         PresentationSnapshot {
             revision: self.revision,
-            frame: RenderFrameDiff {
-                ops,
-                ..RenderFrameDiff::new()
-            },
+            frame: RenderFrameDiff { ops },
         }
     }
 
@@ -3045,7 +3010,6 @@ mod tests {
         let snapshot = world.snapshot();
         assert_eq!(world, before, "snapshot cannot advance active state");
         assert_eq!(snapshot.revision, 2);
-        assert!(snapshot.frame.publication.is_none());
         assert!(
             matches!(&snapshot.frame.ops[1], RenderDiff::Create { handle, .. } if *handle == parent)
         );
@@ -3057,10 +3021,10 @@ mod tests {
         reconstructed.apply(snapshot.frame.clone()).unwrap();
         assert_eq!(reconstructed.snapshot().frame, snapshot.frame);
 
-        let delta = world
+        world
             .apply(frame(vec![RenderDiff::Destroy { handle: parent }]))
             .unwrap();
-        assert_eq!(delta.publication.unwrap().base_revision, snapshot.revision);
+        assert_eq!(world.revision(), snapshot.revision + 1);
         reconstructed
             .apply(frame(vec![RenderDiff::Destroy { handle: parent }]))
             .unwrap();
@@ -3072,18 +3036,19 @@ mod tests {
     }
 
     #[test]
-    fn graphics_and_effects_share_one_reconstructible_frontier() {
+    fn graphics_and_effects_share_one_revision() {
         use crate::{
             AudioBus, AudioBusControl, AudioProjectionOp, PresentationOp, PresentationOpMeta,
         };
         let mut world = PresentationWorld::default();
-        let graphics = world
+        world
             .apply(frame(vec![RenderDiff::Create {
                 handle: RenderHandle::new(1),
                 parent: None,
                 node: RenderNode::new(Geometry::Cube),
             }]))
             .unwrap();
+        assert_eq!(world.revision(), 1);
         let retained = PresentationFrameDiff::from_ops(vec![PresentationOp::Audio {
             meta: PresentationOpMeta::new(0),
             op: AudioProjectionOp::BusControl {
@@ -3091,22 +3056,19 @@ mod tests {
                 control: AudioBusControl::SetMuted { muted: true },
             },
         }]);
-        let effect_delta = world.apply_presentation(retained.clone()).unwrap();
-        assert_eq!(
-            effect_delta.publication.as_ref().unwrap().base_revision,
-            graphics.publication.unwrap().revision
-        );
+        world.apply_presentation(retained.clone()).unwrap();
+        assert_eq!(world.revision(), 2);
         assert_eq!(
             world.with_retained_captures(vec![retained.clone()]),
             vec![retained]
         );
         assert_eq!(world.snapshot().revision, 2);
-        let next = world
+        world
             .apply(frame(vec![RenderDiff::Destroy {
                 handle: RenderHandle::new(1),
             }]))
             .unwrap();
-        assert_eq!(next.publication.unwrap().base_revision, 2);
+        assert_eq!(world.revision(), 3);
     }
 
     #[test]
