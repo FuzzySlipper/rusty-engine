@@ -60,9 +60,10 @@ pub fn glb_model_triangles(source: &[u8]) -> Result<GlbModelTriangles, String> {
     std::panic::catch_unwind(|| {
         let parsed = decode_glb_document(source)
             .map_err(|error| format!("undecodable GLB 2.0 source: {error}"))?;
-        let mesh = read_scene(&parsed, true, &mut ImportMode::new(true))
+        let mut mesh = read_scene(&parsed, true, &mut ImportMode::new(true))
             .and_then(|scene| flatten(&scene, Degenerate::Drop))
             .map_err(|fault| format!("{}: {}", fault.locus, fault.message))?;
+        mesh.keep_named_vertices();
         Ok(GlbModelTriangles {
             positions: mesh.positions,
             triangles: mesh.triangles,
@@ -220,7 +221,11 @@ fn measure(
         } else {
             Degenerate::Refuse
         };
-        let mesh = flatten(&scene, degenerate)?;
+        let mut mesh = flatten(&scene, degenerate)?;
+        // A static mesh is measured over every vertex it holds.
+        if animated {
+            mesh.keep_named_vertices();
+        }
         (mesh.bounds(), mesh.material_slots)
     };
     let rig = if animated {

@@ -37,6 +37,31 @@ pub(crate) struct SceneMesh {
 }
 
 impl SceneMesh {
+    /// Leaves out the vertices no triangle names.
+    pub(crate) fn keep_named_vertices(&mut self) {
+        let mut named = vec![false; self.positions.len()];
+        for index in self.triangles.iter().flatten() {
+            named[*index as usize] = true;
+        }
+        let mut kept = 0;
+        let moved: Vec<u32> = named
+            .iter()
+            .map(|named| {
+                let index = kept;
+                kept += u32::from(*named);
+                index
+            })
+            .collect();
+        let mut index = 0;
+        self.positions.retain(|_| {
+            index += 1;
+            named[index - 1]
+        });
+        for index in self.triangles.iter_mut().flatten() {
+            *index = moved[*index as usize];
+        }
+    }
+
     pub(crate) fn bounds(&self) -> MeshBounds {
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
@@ -755,7 +780,7 @@ pub(crate) fn inverse_bind_matrices(skin: &gltf::Skin<'_>, blob: Option<&[u8]>) 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Degenerate {
     Refuse,
-    /// Leaves it out, and the vertices only it names.
+    /// Leaves it out.
     Drop,
 }
 
@@ -841,9 +866,6 @@ pub(crate) fn flatten(
             "default scene produced no indexed triangle geometry",
         ));
     }
-    if degenerate == Degenerate::Drop {
-        keep_named_vertices(&mut mesh);
-    }
     Ok(mesh)
 }
 
@@ -875,30 +897,6 @@ fn place_vertex(
         }
     }
     skinned
-}
-
-fn keep_named_vertices(mesh: &mut SceneMesh) {
-    let mut named = vec![false; mesh.positions.len()];
-    for index in mesh.triangles.iter().flatten() {
-        named[*index as usize] = true;
-    }
-    let mut kept = 0;
-    let moved: Vec<u32> = named
-        .iter()
-        .map(|named| {
-            let index = kept;
-            kept += u32::from(*named);
-            index
-        })
-        .collect();
-    let mut index = 0;
-    mesh.positions.retain(|_| {
-        index += 1;
-        named[index - 1]
-    });
-    for index in mesh.triangles.iter_mut().flatten() {
-        *index = moved[*index as usize];
-    }
 }
 
 fn is_degenerate(positions: &[[f64; 3]], triangle: [u32; 3]) -> bool {

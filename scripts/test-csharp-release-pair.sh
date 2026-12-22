@@ -148,7 +148,7 @@ cp "$repo_root/scripts/fixtures/CharacterMeshChecks.cs" "$consumer/CharacterMesh
 cp "$repo_root/scripts/fixtures/PlaytestDebugChecks.cs" "$consumer/PlaytestDebugChecks.cs"
 cp "$repo_root/scripts/fixtures/RenderOutputChecks.cs" "$consumer/RenderOutputChecks.cs"
 cp "$repo_root/fixtures/render/assets/kenney-retro-character/character-medium.glb" "$consumer/content/animated.glb"
-cp "$repo_root/fixtures/voxel-conversion/kenney-wall-a.glb" "$consumer/content/static.glb"
+cp "$repo_root/fixtures/csharp-static-mesh/kenney-wall-a.glb" "$consumer/content/static.glb"
 mkdir -p "$consumer/content/Textures"
 cp "$repo_root/fixtures/csharp-nativeaot-trial/content/trial.png" "$consumer/content/Textures/wall_lines.png"
 cp "$repo_root/fixtures/csharp-nativeaot-trial/content/trial.png" "$consumer/content/Textures/concrete.png"

@@ -572,6 +572,48 @@ fn a_glb_without_clips_or_skin_is_a_mesh_with_neither() {
     assert_eq!(mesh.embedded_material_slots.len(), 1);
 }
 
+/// A static mesh is measured over every vertex it holds, whether a tool
+/// checks it or a running product opens it.
+#[test]
+fn a_static_mesh_is_measured_with_the_vertices_no_triangle_names() {
+    let mut bin = Vec::new();
+    for value in [
+        0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 0.0,
+    ] {
+        bin.extend_from_slice(&value.to_le_bytes());
+    }
+    for index in [0u16, 1, 2, 0] {
+        bin.extend_from_slice(&index.to_le_bytes());
+    }
+    let glb = test_glb(
+        r#"{
+          "asset":{"version":"2.0"},
+          "scene":0,
+          "scenes":[{"nodes":[0]}],
+          "nodes":[{"mesh":0}],
+          "buffers":[{"byteLength":56}],
+          "bufferViews":[
+            {"buffer":0,"byteOffset":0,"byteLength":48,"target":34962},
+            {"buffer":0,"byteOffset":48,"byteLength":6,"target":34963}
+          ],
+          "accessors":[
+            {"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,0],"max":[10,1,0]},
+            {"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}
+          ],
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"mode":4}]}]
+        }"#,
+        &bin,
+    );
+    let checked = import(&glb).mesh.unwrap();
+    let trusted = import_trusted_glb(&ParsedGlb::decode(&glb).unwrap(), "test")
+        .mesh
+        .unwrap();
+    assert_eq!(checked.bounds.max, [10.0, 1.0, 0.0]);
+    assert_eq!(trusted.bounds, checked.bounds);
+    // A surface query needs only the vertices its triangles name.
+    assert_eq!(glb_model_triangles(&glb).unwrap().positions.len(), 3);
+}
+
 /// A skinned triangle mesh without clips of its own admits, measured as an
 /// animated mesh in its bind pose, with the rig its skin names: the same
 /// joints the GLB with its clips names, so a clip pack binds to it by joint
