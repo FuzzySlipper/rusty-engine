@@ -22,7 +22,7 @@
 //! front, then particle cubes and billboards. A soft billboard (a positive
 //! `softness_metres`) fades out as it nears the world behind it, which needs
 //! the world's depth as a texture, so soft billboards draw last in their own
-//! pass over the world's HDR target (`frame.rs`, "render-wgpu particles"),
+//! pass over the world's HDR target (`frame/view.rs`, "render-wgpu particles"),
 //! testing and fading against that depth in their fragment shader.
 //!
 //! Beside a motion target (`motion.rs`), particles write their motion from

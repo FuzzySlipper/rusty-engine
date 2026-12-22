@@ -542,15 +542,7 @@ impl Occlusion {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_viewport(
-            region.x as f32,
-            region.y as f32,
-            region.width as f32,
-            region.height as f32,
-            0.0,
-            1.0,
-        );
-        pass.set_scissor_rect(region.x, region.y, region.width, region.height);
+        region.set_on(&mut pass);
         draw(&mut pass);
     }
 

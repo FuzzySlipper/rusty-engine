@@ -33,7 +33,7 @@
 //! composite marks the reactive mask under the rest of the layer. Writing
 //! the surface target costs about as much as the layer's colour, so a run
 //! keeps it only when something after it reads the view's depth or motion
-//! (`frame.rs` says what does); otherwise the run leaves the depth as the
+//! (`frame/view.rs` says what does); otherwise the run leaves the depth as the
 //! opaque world left it.
 //!
 //! **Pixel grid.** An instance on a pixel grid (`SplatAppearance`) draws in

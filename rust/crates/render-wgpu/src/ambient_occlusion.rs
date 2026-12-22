@@ -3,7 +3,7 @@
 //! compute pass foundation (#9509).
 //!
 //! Before a world view pass draws, its opaque batches draw depth only into a
-//! half-resolution depth texture (the pre-pass, encoded by `frame.rs` with
+//! half-resolution depth texture (the pre-pass, encoded by `frame/view.rs` with
 //! the shadow caster shaders and the camera in the shadow matrices' camera
 //! slot). The occlusion pass reads that depth, by the compute path (a
 //! workgroup's depth tile in shared memory) or the raster path (a full-screen
@@ -519,7 +519,7 @@ impl AmbientOcclusionPass {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            set_region(&mut pass, view.region);
+            view.region.set_on(&mut pass);
             draw(&mut pass);
         }
     }
@@ -606,7 +606,7 @@ impl AmbientOcclusionPass {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                set_region(&mut pass, view.region);
+                view.region.set_on(&mut pass);
                 pass.set_pipeline(&self.raster);
                 pass.set_bind_group(0, &target.raster, &[]);
                 pass.draw(0..3, 0..1);
@@ -634,7 +634,7 @@ impl AmbientOcclusionPass {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            set_region(&mut pass, view.region);
+            view.region.set_on(&mut pass);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
@@ -889,16 +889,4 @@ fn occlusion_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttach
             store: wgpu::StoreOp::Store,
         },
     }
-}
-
-fn set_region(pass: &mut wgpu::RenderPass<'_>, region: PixelRect) {
-    pass.set_viewport(
-        region.x as f32,
-        region.y as f32,
-        region.width as f32,
-        region.height as f32,
-        0.0,
-        1.0,
-    );
-    pass.set_scissor_rect(region.x, region.y, region.width, region.height);
 }

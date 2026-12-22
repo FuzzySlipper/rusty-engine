@@ -1,0 +1,1959 @@
+//! One view pass (`Renderer::encode_view`): [`ViewPlan`] decides what the
+//! view draws and what its later passes read, then each stage encodes from
+//! the plan in a function of its own, in the order `encode_view` calls them.
+
+use render_model::{AutoExposureDescriptor, BloomDescriptor, PrecipitationDescriptor};
+
+use super::*;
+use crate::ambient_occlusion::ViewOcclusion;
+use crate::finish::HdrViews;
+use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
+use crate::volumetric_fog::{FogLookup, FogView};
+
+/// What a view pass draws, and what each of its stages reads of the others,
+/// decided before any of it is encoded.
+struct ViewPlan<'a> {
+    /// The view's layer is the world.
+    world: bool,
+    /// Every layer's lights are in one buffer; the view's.
+    lights: LightRange,
+    /// What every stage up to the finish draws into, over the view's
+    /// viewport: its size and samples, and the format its pipelines are made
+    /// for.
+    size: (u32, u32, u32),
+    hdr_format: ColorTarget,
+    /// Its colour attachments: the HDR colour, then the motion target and
+    /// the guide targets when the view has them.
+    attached: usize,
+    /// The pipeline sets (`Renderer::pipelines`) for `hdr_format` and for
+    /// the view's own image.
+    pipelines: usize,
+    background_pipelines: usize,
+    /// What the finish and everything after it draw into: the view's own
+    /// image, or Ray Reconstruction's at output size.
+    output: ViewOutput<'a>,
+    effects: EffectsPass,
+    /// Overlay lines the view's own passes draw.
+    overlay_lines: u32,
+
+    /// The list's opaque parts are GPU-cull candidates.
+    culled: bool,
+    /// The layer draws scatter copies the GPU selects.
+    selected: bool,
+    occluding: Occluding,
+    /// The CPU list's opaque batches, for the passes that draw the view's
+    /// opaque depth: the occlusion's pre-pass and the ray mask's.
+    prepass: Vec<batch::Batch>,
+    occlusion: Option<ViewOcclusion>,
+    rays: ViewRays,
+    /// The background draws in the view's own encoder.
+    background: bool,
+    lighting: Lighting,
+
+    /// Where the list's blended batches start.
+    blend_start: usize,
+    /// The opaque batches in two, when some reflect the scene: those drawn
+    /// before the copy the reflecting ones read, then the reflecting ones.
+    reflecting: Option<(Vec<batch::Batch>, Vec<batch::Batch>)>,
+    /// A blended water surface reads a copy of the opaque depth, and with
+    /// `water_color` of the opaque colour.
+    water: bool,
+    water_color: bool,
+    splats: Vec<SplatInstance>,
+    /// The blended draws and the splat runs among them; `splats_read` says
+    /// of each run whether anything after it reads its depth and motion.
+    blended: BlendedOrder,
+    splats_read: Vec<bool>,
+
+    /// Rain or snow draws over the world.
+    precipitation: Option<PrecipitationDescriptor>,
+    /// What reads the finished HDR colour, single-sample.
+    post: ViewPost,
+
+    /// Parts uploaded and pipelines compiled while deciding.
+    instances_uploaded: u32,
+    pipelines_created: u32,
+}
+
+impl ViewPlan<'_> {
+    /// Something draws or reads between the opaque draws and the blended
+    /// ones, which then take a pass each.
+    fn split(&self) -> bool {
+        self.water || self.rays.gi || !self.blended.runs.is_empty() || self.reflecting.is_some()
+    }
+
+    /// A stage reads the camera's row of the shadow matrices: the depth-only
+    /// passes from the view's own camera.
+    fn draws_depth(&self) -> bool {
+        self.occlusion.is_some() || self.rays.mask || !matches!(self.occluding, Occluding::Nothing)
+    }
+
+    fn target_size(&self) -> (u32, u32) {
+        (self.size.0, self.size.1)
+    }
+}
+
+/// See [`ViewPlan::output`].
+struct ViewOutput<'a> {
+    target: TargetView<'a>,
+    area: PixelRect,
+    size: (u32, u32, u32),
+    /// Rigs placed in the viewport draw after the finish, into the image it
+    /// finished, one sample a pixel; a primary pass's beside the frame's
+    /// motion target when a temporal stage reads that image, marking its
+    /// reactive mask as labels do (`labels.rs`).
+    rig_motion: Option<wgpu::TextureView>,
+    rig_format: ColorTarget,
+}
+
+impl ViewOutput<'_> {
+    fn viewport(&self) -> [u32; 4] {
+        [self.area.x, self.area.y, self.area.width, self.area.height]
+    }
+}
+
+/// What rays trace for a world view.
+#[derive(Default)]
+struct ViewRays {
+    /// The sun's shadows, into a mask, from the view's opaque depth drawn
+    /// again at full size (`ray_shadows.rs`); `shadows` binds both.
+    mask: bool,
+    shadows: Option<wgpu::BindGroup>,
+    /// The view's global illumination: its pass draws direct light alone,
+    /// and what the rays bring joins between the pass's halves.
+    gi: bool,
+}
+
+/// What a world view draws depth-only first, from its own camera, to drop
+/// what is hidden behind it (`occlusion.rs`).
+enum Occluding {
+    Nothing,
+    /// The culled parts are tested against those last found visible, which
+    /// the cull selects.
+    Parts,
+    /// The selected copies are tested against these batches of the CPU's
+    /// list.
+    Copies(Vec<batch::Batch>),
+}
+
+/// How a view's fragments find their lights.
+enum Lighting {
+    /// In the clusters the lights are binned into.
+    Clustered,
+    /// By looping over them all, though the host asks for clusters: more
+    /// unbounded lights than the clusters' global list holds, or no light
+    /// with a range to bin.
+    Overfull,
+    Unranged,
+    /// By looping over them all.
+    Looped,
+}
+
+/// The sun's glow for bloom.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Glow {
+    None,
+    /// The view draws it. A backdrop pass keeps its own for the world's
+    /// bloom, where the backdrop leaves the sky open.
+    Drawn,
+    /// The world view's backdrop pass kept it.
+    Kept,
+}
+
+/// What reads the HDR colour resolved, after everything drew into it.
+struct ViewPost {
+    /// Bloom spreads the world's light.
+    bloom: Option<BloomDescriptor>,
+    /// Auto exposure adapts at the first world view of a frame. A reading
+    /// takes the exposure the output adapted to, and moves it on no further.
+    adapting: Option<AutoExposureDescriptor>,
+    /// Sun shafts stream from the sun's place in the view: its uv, how far
+    /// the rays reach and their strength.
+    shafts: Option<([f32; 2], f32, f32)>,
+    glow: Glow,
+}
+
+impl ViewPost {
+    fn encodes(&self) -> bool {
+        self.bloom.is_some() || self.adapting.is_some() || self.shafts.is_some()
+    }
+
+    fn reads_resolved(&self) -> bool {
+        self.encodes() || self.glow != Glow::None
+    }
+}
+
+/// What a view's render passes drew.
+#[derive(Clone, Copy, Default)]
+struct PartsDrawn {
+    encoded: Encoded,
+    /// The multi-draws of culled batches among them.
+    multi_draws: u32,
+}
+
+impl AddAssign for PartsDrawn {
+    fn add_assign(&mut self, other: Self) {
+        self.encoded += other.encoded;
+        self.multi_draws += other.multi_draws;
+    }
+}
+
+/// What the stages found as they encoded, for the timers and counters they
+/// left to read back once the encoder is submitted.
+struct ViewEncoded {
+    shadow_layers: u32,
+    clustered: bool,
+    fog: bool,
+    multi_draws: u32,
+}
+
+impl Renderer {
+    /// Encode and submit one view pass. Each pass writes the frame uniform
+    /// and submits on its own, so passes with different cameras never share
+    /// one uniform write.
+    pub(crate) fn encode_view(&mut self, view: ViewPass<'_>) -> ViewStats {
+        let view = &view;
+        let backdrop = view.layer == ViewLayer::World && self.begin_world_view(view);
+        let mut plan = match self.plan_view(view, backdrop) {
+            Ok(plan) => plan,
+            Err(nothing_drawn) => return nothing_drawn,
+        };
+        self.write_view(view, &plan);
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("render-wgpu view"),
+            });
+
+        // What the view's pass reads: the visible parts and copies, the
+        // shadows, the occlusion, the background and the light clusters.
+        self.encode_culling(&mut encoder, view, &plan);
+        self.encode_copy_occluders(&mut encoder, view, &plan);
+        self.encode_selection(&mut encoder, view, &plan);
+        let shadows = match view.layer {
+            ViewLayer::World => self.encode_shadows(&mut encoder, false),
+            ViewLayer::Backdrop => self.encode_shadows(&mut encoder, true),
+            ViewLayer::Viewmodel => Default::default(),
+        };
+        self.encode_ambient_occlusion(&mut encoder, view, &plan);
+        self.encode_ray_shadows(&mut encoder, view, &plan);
+        if plan.background {
+            self.encode_background(&mut encoder, view, plan.background_pipelines);
+        }
+        plan.pipelines_created += self.prepare_sky_motion(view, &plan);
+        // Made after the occlusion's own targets: where a driver places it
+        // moves their passes' cost.
+        let (width, height, samples) = plan.size;
+        let resolved = plan.post.reads_resolved();
+        let hdr = &self
+            .finish
+            .target(&self.gpu, width, height, samples, resolved);
+        let clustered = self.encode_light_clusters(&mut encoder, view, &plan);
+        // Grid rigs draw smooth into their scratch regions, lit as the
+        // world pass lights them, before it cuts them into blocks.
+        self.effects.encode_grid(
+            &mut encoder,
+            &self.frame_bind_group,
+            &plan.effects,
+            view.viewport,
+        );
+
+        // The view's pass, and what draws over it.
+        let parts = self.encode_parts(&mut encoder, view, &plan, hdr);
+        self.encode_soft_effects(&mut encoder, view, &plan, hdr);
+        self.encode_precipitation(&mut encoder, view, &plan, hdr);
+        let fog = self.encode_volumetric_fog(&mut encoder, view, &plan);
+        if let Some(gi) = self.ray_gi.as_ref().filter(|_| plan.rays.gi) {
+            gi.resolve(&mut encoder);
+        }
+
+        // Ray Reconstruction takes the world's HDR here. Everything after
+        // goes on at output size, from its result.
+        let mut overlay_lines = plan.overlay_lines;
+        if let Some(reconstruct) = &view.reconstruct {
+            let (lines, next) = self.reconstruct_view(view, reconstruct, hdr, plan.size, encoder);
+            overlay_lines += lines;
+            encoder = next;
+        }
+        self.encode_view_post(&mut encoder, view, &plan);
+        self.encode_finish(&mut encoder, view, &plan, fog);
+        self.encode_finished_rigs(&mut encoder, &plan);
+
+        self.gpu.queue.submit([encoder.finish()]);
+        self.view_submitted(
+            view,
+            &plan,
+            ViewEncoded {
+                shadow_layers: shadows.layers,
+                clustered,
+                fog: fog.is_some(),
+                multi_draws: parts.multi_draws,
+            },
+        );
+
+        let cache = self.view_cache(view.layer);
+        let candidates = cache.candidates.as_ref();
+        ViewStats {
+            draws: parts.encoded.draws + plan.effects.draws(),
+            instances: cache.list.drawn()
+                + candidates.map_or(0, |candidates| candidates.list.instances()),
+            instances_uploaded: plan.instances_uploaded,
+            shadow_draws: shadows.encoded.draws,
+            shadow_layers: shadows.layers,
+            shadow_casters: shadows.casters,
+            sprite_candidates: plan.effects.sprite_candidates,
+            sprite_batch_instances: plan.effects.batch_instances,
+            pipeline_binds: parts.encoded.pipeline_binds + shadows.encoded.pipeline_binds,
+            draw_calls: parts.encoded.draw_calls + shadows.encoded.draw_calls,
+            pipelines_created: plan.pipelines_created + shadows.pipelines_created,
+            overlay_lines,
+        }
+    }
+
+    /// What a world view needs before its own passes: the frame's shadowing
+    /// lights chosen, its backdrop and, under Ray Reconstruction, its
+    /// background drawn in submissions of their own, the cascades fitted and
+    /// the ray scene built. Whether a backdrop drew, with the background
+    /// behind it.
+    fn begin_world_view(&mut self, view: &ViewPass<'_>) -> bool {
+        // A budget, or the device's atlas pages where they left a light out,
+        // chooses casting lights near the first world view of each frame,
+        // before its backdrop's shadows draw with them.
+        if (self.options.settings.shadow_budget.is_some() || self.shadows_limited)
+            && !self.shadows_chosen
+        {
+            self.shadows_chosen = true;
+            self.shadow_eye = view.camera.eye;
+            if self.choose_shadows(None) {
+                self.cull_casters(&HashSet::new(), false);
+            }
+        }
+        // Under Ray Reconstruction the background draws at output size, by
+        // the unjittered camera: RR takes only what the world drew.
+        let background = view.reconstruct.map(|reconstruct| ViewPass {
+            target: reconstruct.target,
+            viewport: reconstruct.area,
+            camera: view.camera,
+            layer: view.layer,
+            start: view.start,
+            clear: view.clear,
+            sky: view.sky,
+            backdrop: view.backdrop,
+            camera_id: view.camera_id,
+            overlays: None,
+            jitter: None,
+            motion: None,
+            reconstruct: None,
+            render_scale: 1.0,
+        });
+        let backdrop = self
+            .encode_backdrop(background.as_ref().unwrap_or(view))
+            .is_some();
+        if let Some(background) = background.as_ref().filter(|_| !backdrop) {
+            self.submit_background(background);
+        }
+        self.fit_cascades(&view.camera, None);
+        // The ray scene's TLAS, from the frame's first world view, and
+        // what the traced shadows bind beside it.
+        self.build_ray_tlas(view.camera.eye);
+        self.bind_ray_shadows(view.jitter.is_some());
+        backdrop
+    }
+
+    /// Decide what the view draws, making the targets, lists and pipelines
+    /// it draws with; `backdrop` drew its background. A viewmodel or
+    /// backdrop pass with nothing to draw has no plan, only its counts.
+    fn plan_view<'a>(
+        &mut self,
+        view: &ViewPass<'a>,
+        backdrop: bool,
+    ) -> Result<ViewPlan<'a>, ViewStats> {
+        let world = view.layer == ViewLayer::World;
+        let lights = match view.layer {
+            ViewLayer::World => self.lights.world,
+            ViewLayer::Viewmodel => self.lights.viewmodel,
+            ViewLayer::Backdrop => self.lights.backdrop,
+        };
+        let view_proj = view.camera.view_proj;
+        let eye = view.camera.eye;
+        let samples = view.target.samples;
+        let size = (view.target.width, view.target.height);
+
+        let rays = self.plan_rays(view);
+        let instances_uploaded = self.update_view_list(&view_proj, eye, view.layer);
+        // The world, sprites and particles draw into the view's HDR target,
+        // with the view's depth and its samples; the background and the
+        // finished world into the view's own image, single-sample.
+        let hdr_format = ColorTarget {
+            format: HDR_FORMAT,
+            samples,
+            motion: view.motion.is_some(),
+            guides: view
+                .motion
+                .as_ref()
+                .is_some_and(|motion| motion.guides.is_some()),
+            ray_shadows: rays.shadows.is_some(),
+            ray_gi: rays.gi,
+            // Reflecting materials march the view's copy of the opaque
+            // scene (`water.rs`) where the device binds it.
+            screen_reflections: self.screen_reflection_march().is_some()
+                && self.layouts.reflect.is_some(),
+        };
+        let output = self.view_output(view);
+        let effects = self.prepare_effects(view, hdr_format, output.rig_format);
+        // Ray Reconstruction would take lines for its picture: they draw
+        // after it.
+        let overlay_lines = view
+            .overlays
+            .filter(|_| view.reconstruct.is_none())
+            .map_or(0, |key| self.overlays.lines(view.layer, key));
+        let selected = matches!(view.layer, ViewLayer::World | ViewLayer::Backdrop)
+            && self.tables.parts.selecting
+            && !self.selection(view.layer).draws.is_empty();
+        if !world && !selected && overlay_lines == 0 && effects.draws() == 0 {
+            let cache = self.view_cache(view.layer);
+            let candidates = cache.candidates.as_ref();
+            if cache.list.batches.is_empty()
+                && candidates.is_none_or(|candidates| candidates.list.batches.is_empty())
+            {
+                return Err(ViewStats {
+                    instances_uploaded,
+                    sprite_candidates: effects.sprite_candidates,
+                    ..ViewStats::default()
+                });
+            }
+        }
+        if overlay_lines > 0 {
+            self.overlays.ensure_pipelines(&self.gpu.device, hdr_format);
+        }
+
+        // Format and sample count: every pipeline drawing here must match.
+        let pipelines = self.pipeline_set(hdr_format);
+        let background_pipelines = self.pipeline_set(view.target.key());
+        // A target a layer first draws into, not named before
+        // (`name_world_targets`), makes every known variant of the layer.
+        let mut pipelines_created = self.layouts.draw_world_on(
+            &self.gpu.device,
+            &mut self.pipelines[pipelines],
+            view.layer,
+        );
+
+        let occlusion = if world {
+            self.plan_occlusion(view)
+        } else {
+            None
+        };
+        let culled = self.view_cache(view.layer).candidates.is_some();
+        let (occluding, occluder_pipelines) = self.plan_occluders(view, culled, selected);
+        pipelines_created += occluder_pipelines;
+        let draws_prepass = occlusion.is_some() || rays.mask;
+        if draws_prepass || matches!(occluding, Occluding::Copies(_)) {
+            pipelines_created += self.layouts.start_prepass(&self.gpu.device);
+        }
+        let prepass = if draws_prepass {
+            self.opaque_batches(view.layer)
+        } else {
+            Vec::new()
+        };
+        if world {
+            // Ghost plates snap per view; a view is known by its viewport.
+            let area = view.viewport;
+            let key = (u64::from(area.x) << 48)
+                ^ (u64::from(area.y) << 32)
+                ^ (u64::from(area.width) << 16)
+                ^ u64::from(area.height);
+            self.select_ghost_sectors(eye, key, hdr_format);
+        }
+
+        // Splat instances take their places among the blended draws; their
+        // runs draw into layers between the opaque and blended passes.
+        let splats = if self.splats.draws() {
+            self.splat_instances(view.layer, &view_proj, eye, true)
+        } else {
+            Vec::new()
+        };
+        if !splats.is_empty() {
+            let lit = splats.iter().any(|instance| instance.light.is_some());
+            self.splats
+                .prepare_target(&self.gpu.device, hdr_format, lit);
+        }
+        let batches = &self.view_cache(view.layer).list.batches;
+        let blend_start = batches
+            .iter()
+            .position(|batch| batch.pass >= batch::Pass::Blend)
+            .unwrap_or(batches.len());
+        let blended_batches = &batches[blend_start..];
+        let (water, reads_scene) = water::WaterScene::wanted(
+            blended_batches
+                .iter()
+                .map(|batch| self.tables.parts.state[batch.part as usize].class.features),
+        );
+        let blended = self.blended_order(blended_batches, &effects, eye, &splats);
+        let reflecting = self.reflecting_batches(view.layer, hdr_format, blend_start);
+        self.splats.refused_instances(blended.refused);
+
+        let precipitation = self
+            .tables
+            .environment
+            .precipitation
+            .filter(|precipitation| precipitation.drops > 0 && world);
+        // A splat run's depth and motion are read by a draw blended after
+        // it, and once all are drawn by the finish's fog, a temporal stage or
+        // Ray Reconstruction (both draw motion), an image effect, or a draw
+        // that tests against the depth.
+        let read_after = view.motion.is_some()
+            || view.reconstruct.is_some()
+            || self.tables.environment.fog.is_some()
+            || (world && self.volumetric_fog_reach().is_some())
+            || self.image_effect.active()
+            || effects.particles()
+            || overlay_lines > 0
+            || precipitation.is_some();
+        let mut splats_read = vec![true; blended.runs.len()];
+        if let Some(Blended::Splats(last)) = blended.order.last() {
+            splats_read[*last] = read_after;
+        }
+
+        Ok(ViewPlan {
+            world,
+            lights,
+            size: (size.0, size.1, samples),
+            hdr_format,
+            attached: 1 + view
+                .motion
+                .as_ref()
+                .map_or(0, crate::motion::MotionPass::attached),
+            pipelines,
+            background_pipelines,
+            output,
+            effects,
+            overlay_lines,
+            culled,
+            selected,
+            occluding,
+            prepass,
+            occlusion,
+            rays,
+            background: world && !backdrop && view.reconstruct.is_none(),
+            lighting: self.plan_lighting(world, lights),
+            blend_start,
+            reflecting,
+            water,
+            // The opaque colour too where a water reads it or the view
+            // reflects in its water.
+            water_color: water && (reads_scene || self.screen_reflection_march().is_some()),
+            splats,
+            blended,
+            splats_read,
+            precipitation,
+            post: self.plan_post(view),
+            instances_uploaded,
+            pipelines_created,
+        })
+    }
+
+    /// Ready what rays trace for the view.
+    fn plan_rays(&mut self, view: &ViewPass<'_>) -> ViewRays {
+        if view.layer != ViewLayer::World {
+            return ViewRays::default();
+        }
+        let size = (view.target.width, view.target.height);
+        let eye = view.camera.eye;
+        let mask = self.ray_sun_toward.is_some_and(|toward| {
+            self.prepare_ray_mask(size, &view.camera.view_proj, eye, toward, view.viewport)
+        });
+        let shadows = self
+            .ray_shadows
+            .as_ref()
+            .and_then(|shadows| shadows.world_group(size))
+            .filter(|_| mask)
+            .cloned();
+        let surfaces = view.motion.as_ref().and_then(|motion| {
+            Some(crate::ray_gi::ViewSurfaces {
+                depth: view.target.depth,
+                guides: motion.guides()?,
+                motion: motion.resolved(),
+            })
+        });
+        let gi = match surfaces {
+            Some(surfaces) if self.ray_gi_draws(view.target.samples) => self.prepare_ray_gi(
+                size,
+                &view.drawn_camera().view_proj,
+                eye,
+                view.viewport,
+                surfaces,
+            ),
+            _ => false,
+        };
+        if let Some(skipped) = self.ray_gi.as_mut().filter(|_| !gi) {
+            skipped.skipped();
+        }
+        ViewRays { mask, shadows, gi }
+    }
+
+    /// A world view's ambient occlusion, readied. Rays occlude once a TLAS
+    /// is built; the raster path until then and on a device that refuses
+    /// them.
+    fn plan_occlusion(&mut self, view: &ViewPass<'_>) -> Option<ViewOcclusion> {
+        let mut options = self.options;
+        let traceable = self
+            .ray_shadows
+            .as_ref()
+            .is_some_and(crate::ray_shadows::RayShadows::traceable);
+        if !traceable && options.ambient_occlusion_path() == AmbientOcclusionPath::RayTraced {
+            options.settings.ambient_occlusion = AmbientOcclusionMode::ScreenSpace;
+        }
+        self.ambient_occlusion.begin_view(
+            &self.gpu,
+            &options,
+            (view.target.width, view.target.height),
+            view.viewport,
+            &view.camera,
+            &self.distance_fields,
+        )
+    }
+
+    /// A world view's lights are binned into clusters when the host asks;
+    /// the viewmodel's few lights loop. So does a world view with no ranged
+    /// light to bin: every fragment sees every light anyway, and the loop
+    /// reads no cluster.
+    fn plan_lighting(&self, world: bool, lights: LightRange) -> Lighting {
+        if !world || !self.options.settings.clustered_lighting {
+            Lighting::Looped
+        } else if self.global_lights > CLUSTER_CAPACITY {
+            Lighting::Overfull
+        } else if lights.count <= self.global_lights {
+            Lighting::Unranged
+        } else {
+            Lighting::Clustered
+        }
+    }
+
+    fn view_output<'a>(&self, view: &ViewPass<'a>) -> ViewOutput<'a> {
+        let rig_motion = self
+            .temporal
+            .single_sample_target()
+            .filter(|_| view.motion.is_some() && view.reconstruct.is_none())
+            .cloned();
+        let (target, area, samples) = match view.reconstruct {
+            Some(reconstruct) => (reconstruct.target, reconstruct.area, 1),
+            None => (view.target, view.viewport, view.target.samples),
+        };
+        ViewOutput {
+            target,
+            area,
+            size: (target.width, target.height, samples),
+            rig_format: ColorTarget {
+                motion: rig_motion.is_some(),
+                ..target.key()
+            },
+            rig_motion,
+        }
+    }
+
+    /// The occluders are the opaque parts other than scatter copies whose
+    /// materials keep every sample they cover, at the view's samples per
+    /// pixel. A product shader's shade stage may discard, so its materials
+    /// never occlude. Makes their pipelines, returning how many it compiled,
+    /// and the depth they draw into.
+    fn plan_occluders(
+        &mut self,
+        view: &ViewPass<'_>,
+        culled: bool,
+        selected: bool,
+    ) -> (Occluding, u32) {
+        let features =
+            |this: &Self, part: PartId| this.tables.parts.state[part as usize].class.features;
+        let mut occluders: Vec<batch::Batch>;
+        let occluding = if view.layer != ViewLayer::World {
+            return (Occluding::Nothing, 0);
+        } else if culled && self.occludes_parts() {
+            let candidates = self.view_candidates(view.layer);
+            occluders = candidates
+                .runs
+                .iter()
+                .filter(|run| candidates.occludes[run.start])
+                .map(|run| candidates.list.batches[run.start])
+                .collect();
+            Occluding::Parts
+        } else if selected && self.options.settings.occlusion_culling && self.occlusion.available()
+        {
+            occluders = self.opaque_batches(view.layer);
+            occluders.retain(|draw| occludes(features(self, draw.part)));
+            Occluding::Copies(occluders.clone())
+        } else {
+            return (Occluding::Nothing, 0);
+        };
+        // The list groups batches by pass and features: each set once.
+        occluders.dedup_by_key(|draw| (features(self, draw.part), draw.pass));
+        let mut created = 0;
+        for draw in &occluders {
+            created += u32::from(self.layouts.prepare_occluder(
+                &self.gpu.device,
+                features(self, draw.part),
+                draw.pass,
+                view.target.samples,
+            ));
+        }
+        self.occlusion.prepare_depth(
+            &self.gpu,
+            (view.target.width, view.target.height),
+            view.target.samples,
+        );
+        (occluding, created)
+    }
+
+    /// The opaque batches in two where some draw reflections of the opaque
+    /// scene (`water.rs`, `rusty::scene_reflection`), the culled ones too:
+    /// those that do not, then those that do.
+    fn reflecting_batches(
+        &self,
+        layer: ViewLayer,
+        format: ColorTarget,
+        blend_start: usize,
+    ) -> Option<(Vec<batch::Batch>, Vec<batch::Batch>)> {
+        if !format.screen_reflections {
+            return None;
+        }
+        let cache = self.view_cache(layer);
+        let opaque = &cache.list.batches[..blend_start];
+        let part_reflects = |batch: &batch::Batch| {
+            let class = &self.tables.parts.state[batch.part as usize].class;
+            reflects(format, class.features)
+        };
+        let any = opaque.iter().any(part_reflects)
+            || cache
+                .candidates
+                .as_ref()
+                .is_some_and(|candidates| candidates.list.batches.iter().any(part_reflects));
+        any.then(|| {
+            opaque
+                .iter()
+                .copied()
+                .partition(|batch| !part_reflects(batch))
+        })
+    }
+
+    fn plan_post(&self, view: &ViewPass<'_>) -> ViewPost {
+        let world = view.layer == ViewLayer::World;
+        let environment = &self.tables.environment;
+        ViewPost {
+            bloom: environment
+                .bloom
+                .filter(|bloom| world && bloom.intensity > 0.0),
+            adapting: environment
+                .auto_exposure
+                .filter(|_| world && !self.exposure_adapted && !self.reading),
+            shafts: environment
+                .sun_shafts
+                .filter(|shafts| world && shafts.intensity > 0.0)
+                .and_then(|shafts| {
+                    let (uv, fade) = sun_in_view(self.sky_sun()?.toward, &view.camera.view_proj)?;
+                    let length = if shafts.length > 0.0 {
+                        shafts.length
+                    } else {
+                        crate::post::DEFAULT_SHAFT_LENGTH
+                    };
+                    Some((uv, length, shafts.intensity * fade))
+                }),
+            glow: match view.layer {
+                _ if !self.sun_glow_wanted() => Glow::None,
+                ViewLayer::World if !view.sky => Glow::None,
+                ViewLayer::World if self.glow_kept => Glow::Kept,
+                ViewLayer::World | ViewLayer::Backdrop => Glow::Drawn,
+                ViewLayer::Viewmodel => Glow::None,
+            },
+        }
+    }
+
+    fn view_cache(&self, layer: ViewLayer) -> &ViewCache {
+        self.views[layer as usize]
+            .as_ref()
+            .expect("the view's list is current")
+    }
+
+    fn view_candidates(&self, layer: ViewLayer) -> &CandidateList {
+        self.view_cache(layer)
+            .candidates
+            .as_ref()
+            .expect("a culled view has candidates")
+    }
+
+    /// The CPU list's opaque batches: every one, or with GPU culling its
+    /// scatter runs beside the culled candidates.
+    fn opaque_batches(&self, layer: ViewLayer) -> Vec<batch::Batch> {
+        self.view_cache(layer)
+            .list
+            .batches
+            .iter()
+            .copied()
+            .filter(|draw| draw.pass < batch::Pass::Lines)
+            .collect()
+    }
+
+    /// The uniforms the view's stages share.
+    fn write_view(&mut self, view: &ViewPass<'_>, plan: &ViewPlan<'_>) {
+        let bytes = self.frame_uniform(
+            &view.drawn_camera(),
+            plan.lights,
+            view.target.samples,
+            view.viewport.height,
+            view.backdrop,
+        );
+        // The cluster fields follow once the view's clusters are encoded.
+        self.gpu.queue.write_buffer(&self.frame_buffer, 0, &bytes);
+        if let Some(motion) = &view.motion {
+            self.temporal.write(&self.gpu, motion);
+        }
+        if plan.overlay_lines > 0 {
+            // Lines draw with the unjittered camera (`motion.rs`).
+            self.overlays
+                .write_camera(&self.gpu.queue, &view.camera.view_proj);
+        }
+        if plan.draws_depth() {
+            self.shadows
+                .write_camera(&self.gpu.queue, &view.camera.view_proj);
+        }
+    }
+
+    /// The GPU cull writes the opaque visible runs and indirect arguments
+    /// every pass, before anything draws them. With occlusion, it first
+    /// selects the parts it last found visible, which the view draws
+    /// depth-only and reduces to the pyramid the cull then tests against
+    /// (`occlusion.rs`).
+    fn encode_culling(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        if !plan.culled {
+            self.culling.skipped(view.layer);
+            return;
+        }
+        let candidates = self.views[view.layer as usize]
+            .as_ref()
+            .and_then(|cache| cache.candidates.as_ref())
+            .expect("a culled view has candidates");
+        let view_proj = &view.camera.view_proj;
+        let occluding = matches!(plan.occluding, Occluding::Parts);
+        if occluding {
+            let samples = view.target.samples;
+            self.culling.encode_occluders(
+                &self.gpu,
+                encoder,
+                &self.instances_buffer,
+                view.layer,
+                candidates,
+                view_proj,
+            );
+            self.occlusion.encode_depth(encoder, view.viewport, |pass| {
+                self.bind_view_depth(pass);
+                self.draw_batches_indirect(
+                    pass,
+                    view.layer,
+                    candidates,
+                    true,
+                    true,
+                    |_| true,
+                    |pass, features| self.layouts.prepass.sampled(pass, features, samples),
+                );
+            });
+            self.occlusion
+                .build(&self.gpu, encoder, view.viewport, true);
+        }
+        self.culling.encode(
+            &self.gpu,
+            encoder,
+            &self.instances_buffer,
+            view.layer,
+            candidates,
+            view_proj,
+            if occluding {
+                self.occlusion.occluders()
+            } else {
+                None
+            },
+        );
+    }
+
+    /// The depth the selected copies are tested against, and its pyramid.
+    fn encode_copy_occluders(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        match &plan.occluding {
+            Occluding::Copies(occluders) => {
+                let samples = view.target.samples;
+                self.occlusion.encode_depth(encoder, view.viewport, |pass| {
+                    self.bind_view_depth(pass);
+                    self.draw_depth(pass, occluders, |pass, features| {
+                        self.layouts.prepass.sampled(pass, features, samples)
+                    });
+                });
+                self.occlusion
+                    .build(&self.gpu, encoder, view.viewport, false);
+            }
+            Occluding::Nothing if plan.world => self.occlusion.skipped(),
+            Occluding::Nothing | Occluding::Parts => {}
+        }
+    }
+
+    /// The layer's scatter runs, copy by copy, before anything draws them
+    /// (`scatter_select.rs`).
+    fn encode_selection(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        if !plan.selected {
+            return;
+        }
+        // `update_view_list` reserved the selection's region.
+        let base = self.selection_base();
+        let buffers = [
+            &self.parts_buffer,
+            self.scatter_copies.buffer(),
+            &self.instances_buffer,
+        ];
+        let (view_proj, eye) = (&view.camera.view_proj, view.camera.eye);
+        if !plan.world {
+            // The backdrop's, from its camera, after the world's entries;
+            // they cast into no shadow layer and are tested against no
+            // occluders.
+            self.backdrop_select.encode(
+                &self.gpu,
+                encoder,
+                buffers,
+                base + self.scatter_select.entries,
+                view_proj,
+                eye,
+                Vec::new(),
+                None,
+            );
+            return;
+        }
+        self.scatter_select.encode(
+            &self.gpu,
+            encoder,
+            buffers,
+            base,
+            view_proj,
+            eye,
+            // Copies cast only where a world shadow layer reaches.
+            if self.options.settings.shadows {
+                self.shadows
+                    .layers
+                    .iter()
+                    .filter_map(shadows::ShadowLayer::copy_reach)
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            match plan.occluding {
+                Occluding::Nothing => None,
+                Occluding::Parts | Occluding::Copies(_) => self.occlusion.occluders(),
+            },
+        );
+        // A fixed layer the copies cast into follows the shadows' list
+        // as the eye moves; the cascades refit with the camera anyway.
+        if self.scatter_select.eye_moved() && self.scatter_select.casts() {
+            for layer in &mut self.shadows.layers {
+                if !layer.is_cascade() {
+                    layer.stale = true;
+                }
+            }
+        }
+    }
+
+    /// Bind what the pre-pass pipelines read beside a material, with the
+    /// view's camera in the shadow matrices' camera slot (`write_view`).
+    fn bind_view_depth(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let camera_offset = ShadowMaps::layer_offset(self.shadows.camera_slot());
+        pass.set_bind_group(0, &self.caster_bind_group, &[]);
+        pass.set_bind_group(2, &self.shadows.layer_bind_group, &[camera_offset]);
+    }
+
+    /// The view's opaque parts and selected copies, depth-only.
+    fn draw_view_depth(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        layer: ViewLayer,
+        plan: &ViewPlan<'_>,
+    ) {
+        self.bind_view_depth(pass);
+        let pipeline = |pass, features| self.layouts.prepass.get(pass, features);
+        if plan.culled {
+            self.draw_batches_indirect(
+                pass,
+                layer,
+                self.view_candidates(layer),
+                true,
+                false,
+                |_| true,
+                pipeline,
+            );
+        }
+        self.draw_depth(pass, &plan.prepass, pipeline);
+        if plan.selected {
+            self.draw_selected(pass, false, layer, pipeline);
+        }
+    }
+
+    /// The view's ambient occlusion from a depth pre-pass of its own.
+    fn encode_ambient_occlusion(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        let Some(occlusion) = &plan.occlusion else {
+            return;
+        };
+        self.ambient_occlusion
+            .encode_prepass(encoder, occlusion, |pass| {
+                self.draw_view_depth(pass, view.layer, plan);
+            });
+        let region = occlusion.region();
+        match occlusion.path() {
+            AmbientOcclusionPath::DistanceField => {
+                self.gather_field_entries();
+                let (_, entries) = self.field_entries.as_ref().expect("gathered above");
+                self.distance_fields
+                    .begin_view(&self.gpu, &view.camera, region, entries);
+            }
+            AmbientOcclusionPath::RayTraced => {
+                let (depth, raw) = self.ambient_occlusion.view_textures(occlusion);
+                let (depth, raw) = (depth.clone(), raw.clone());
+                self.prepare_ray_occlusion(
+                    &view.camera.view_proj,
+                    view.camera.eye,
+                    self.options.settings.ambient_occlusion_radius,
+                    region,
+                    &depth,
+                    &raw,
+                );
+            }
+            _ => {}
+        }
+        let rays = &self.ray_shadows;
+        self.ambient_occlusion.encode(
+            &self.gpu,
+            encoder,
+            occlusion,
+            &self.distance_fields,
+            |encoder, writes| {
+                rays.as_ref()
+                    .map_or(0, |rays| rays.encode_occlusion(encoder, region, writes))
+            },
+        );
+    }
+
+    /// The sun's shadow mask, traced from the view's opaque depth at full
+    /// size.
+    fn encode_ray_shadows(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        if !plan.rays.mask {
+            return;
+        }
+        let size = plan.target_size();
+        let shadows = self.ray_shadows.as_ref().expect("the plan prepared it");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("render-wgpu ray mask depth"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(depth_attachment(
+                shadows.mask_depth(size).expect("the plan prepared it"),
+                wgpu::LoadOp::Clear(1.0),
+            )),
+            timestamp_writes: shadows
+                .timer()
+                .and_then(|timer| timer.render_writes_between(true, false)),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        view.viewport.set_on(&mut pass);
+        self.draw_view_depth(&mut pass, view.layer, plan);
+        drop(pass);
+        self.encode_ray_mask(encoder, size, view.viewport);
+    }
+
+    /// The pipeline that writes the sky's motion through the clouds the
+    /// view's background drew; how many it compiled.
+    fn prepare_sky_motion(&mut self, view: &ViewPass<'_>, plan: &ViewPlan<'_>) -> u32 {
+        if !writes_sky_motion(view) {
+            return 0;
+        }
+        u32::from(self.layouts.prepare_sky_motion(
+            &self.gpu.device,
+            &mut self.pipelines[plan.pipelines],
+            self.sky_clouds.index(),
+        ))
+    }
+
+    /// Bin the view's lights into clusters as planned, and write what the
+    /// frame uniform says of them. Whether they were binned: a device may
+    /// not take the pass.
+    fn encode_light_clusters(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) -> bool {
+        let clusters = match plan.lighting {
+            Lighting::Clustered => self.light_clusters.encode(
+                &self.gpu,
+                encoder,
+                &self.lights_buffer,
+                &view.camera,
+                plan.lights,
+            ),
+            Lighting::Overfull => {
+                self.light_clusters.looped(self.global_lights);
+                ClusterUniform::LOOP
+            }
+            Lighting::Unranged => {
+                self.light_clusters.unranged(plan.lights.count);
+                ClusterUniform::LOOP
+            }
+            Lighting::Looped => {
+                if plan.world {
+                    self.light_clusters.skipped();
+                }
+                ClusterUniform::LOOP
+            }
+        };
+        const FIRST: usize = frame_float::CLUSTER_GRID;
+        let mut rows = [0.0; frame_float::END - FIRST];
+        for (at, row) in [
+            (frame_float::CLUSTER_GRID, clusters.grid.map(f32::from_bits)),
+            (frame_float::CLUSTER_DEPTH, clusters.depth),
+        ] {
+            rows[at - FIRST..][..row.len()].copy_from_slice(&row);
+        }
+        self.gpu.queue.write_buffer(
+            &self.frame_buffer,
+            4 * FIRST as u64,
+            bytemuck::cast_slice(&rows),
+        );
+        clusters.grid[3] == 1
+    }
+
+    /// The view's parts: its opaque draws, what reads them, then its blended
+    /// draws, in one pass where nothing comes between them.
+    fn encode_parts(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) -> PartsDrawn {
+        let mut drawn;
+        if plan.split() {
+            {
+                let mut pass = self.begin_opaque(encoder, view, plan, hdr);
+                drawn = self.draw_opaque(&mut pass, view, plan);
+            }
+            drawn += self.encode_reflecting(encoder, view, plan, hdr);
+            self.encode_ray_light(encoder, plan, hdr);
+            if plan.water {
+                self.water.capture(
+                    &self.gpu,
+                    encoder,
+                    &view.target,
+                    plan.water_color.then_some(&hdr.color),
+                );
+            }
+            self.encode_splat_runs(encoder, view, plan);
+            let mut pass = later_pass(
+                encoder,
+                "render-wgpu world blended",
+                view,
+                plan,
+                hdr,
+                Some(view.target.depth),
+                self.finish.layer_writes_between(view.layer, false, true),
+            );
+            self.bind_parts(
+                &mut pass,
+                plan,
+                self.ambient_occlusion.apply_bind_group(None),
+            );
+            drawn.encoded += self.draw_over(&mut pass, view, plan);
+        } else {
+            let mut pass = self.begin_opaque(encoder, view, plan, hdr);
+            drawn = self.draw_opaque(&mut pass, view, plan);
+            drawn.encoded += self.draw_over(&mut pass, view, plan);
+        }
+        self.finish.resolve_layer(view.layer, encoder);
+        drawn
+    }
+
+    /// Bind what every part pipeline reads beside its material: the frame,
+    /// `scene` (the occlusion, or what a reflecting material marches), the
+    /// decals and the traced shadows.
+    fn bind_parts(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        plan: &ViewPlan<'_>,
+        scene: &wgpu::BindGroup,
+    ) {
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(2, scene, &[]);
+        // World views lay the decals; nothing else binds group 3.
+        pass.set_bind_group(3, self.decals.bind_group(plan.world), &[]);
+        // A world view whose sun's shadows rays trace binds them in 4.
+        if let Some(ray_shadows) = &plan.rays.shadows {
+            pass.set_bind_group(4, ray_shadows, &[]);
+        }
+    }
+
+    /// Begin the view's pass on its HDR target, cleared as the view starts.
+    fn begin_opaque<'e>(
+        &mut self,
+        encoder: &'e mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) -> wgpu::RenderPass<'e> {
+        let whole = view.start == PassStart::Target;
+        let [diffuse, specular, normal] = view
+            .motion
+            .as_ref()
+            .map_or([None, None, None], |motion| motion.guide_attachments(whole));
+        let attachments = [
+            Some(wgpu::RenderPassColorAttachment {
+                view: &hdr.color,
+                depth_slice: None,
+                resolve_target: hdr.resolve.as_ref(),
+                ops: wgpu::Operations {
+                    load: if whole {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                },
+            }),
+            view.motion.as_ref().map(|motion| motion.attachment(whole)),
+            diffuse,
+            specular,
+            normal,
+        ];
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(match view.layer {
+                ViewLayer::World => "render-wgpu world",
+                ViewLayer::Viewmodel => "render-wgpu viewmodel",
+                ViewLayer::Backdrop => "render-wgpu backdrop",
+            }),
+            color_attachments: &attachments[..plan.attached],
+            // A viewmodel pass breaks depth here, and a world pass clears
+            // its backdrop's.
+            depth_stencil_attachment: Some(depth_attachment(
+                view.target.depth,
+                if whole {
+                    wgpu::LoadOp::Clear(1.0)
+                } else {
+                    wgpu::LoadOp::Load
+                },
+            )),
+            timestamp_writes: self
+                .finish
+                .layer_writes_between(view.layer, true, !plan.split()),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        view.viewport.set_on(&mut pass);
+        if !whole {
+            // A viewport of a shared HDR target clears with a triangle,
+            // depth included unless the pass keeps it.
+            self.finish.clear_viewport(
+                &self.gpu.device,
+                &mut pass,
+                view.target.samples,
+                view.start != PassStart::KeepDepth,
+                view.motion.as_ref().map(|motion| motion.clear),
+                plan.hdr_format.guides,
+            );
+        }
+        pass
+    }
+
+    /// The opaque parts but the reflecting ones, the selected copies, the
+    /// ghost plates, the sky's motion and the solid sprites. Leaves the
+    /// occlusion off.
+    fn draw_opaque(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) -> PartsDrawn {
+        let occlusion = &self.ambient_occlusion;
+        self.bind_parts(
+            pass,
+            plan,
+            occlusion.apply_bind_group(plan.occlusion.as_ref()),
+        );
+        let pipelines = &self.pipelines[plan.pipelines];
+        let pipeline = |pass, features| pipelines.get(pass, features);
+        let mut drawn = PartsDrawn::default();
+        if plan.culled {
+            (drawn.encoded, drawn.multi_draws) = self.draw_batches_indirect(
+                pass,
+                view.layer,
+                self.view_candidates(view.layer),
+                false,
+                false,
+                |features| plan.reflecting.is_none() || !reflects(plan.hdr_format, features),
+                pipeline,
+            );
+        }
+        // With GPU culling, the scatter runs the CPU lists beside the
+        // candidates.
+        let opaque = match &plan.reflecting {
+            Some((others, _)) => others,
+            None => &self.view_cache(view.layer).list.batches[..plan.blend_start],
+        };
+        drawn.encoded += self.draw_batches(pass, opaque, pipeline);
+        if plan.selected {
+            drawn.encoded += self.draw_selected(pass, false, view.layer, pipeline);
+        }
+        if plan.world {
+            drawn.encoded.draws += self.draw_ghost_plates(pass, plan.hdr_format);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        }
+        // The sky's motion at the far plane, after the opaque world and
+        // before what blends over it.
+        if let Some(pipeline) = pipelines
+            .sky_motion(self.sky_clouds.index())
+            .filter(|_| writes_sky_motion(view))
+        {
+            pass.set_pipeline(pipeline);
+            if let (SkyClouds::Flat | SkyClouds::Marched(_), Some(sky)) =
+                (self.sky_clouds, &self.sky_bind_group)
+            {
+                pass.set_bind_group(1, sky, &[]);
+            }
+            if let SkyClouds::Marched(index) = self.sky_clouds {
+                let frame = crate::cloud_march::CloudFrame { index };
+                pass.set_bind_group(2, self.cloud_march.composite_group(&frame), &[]);
+            }
+            pass.draw(0..3, 0..1);
+            pass.set_bind_group(2, occlusion.apply_bind_group(None), &[]);
+        }
+        // Blended parts are not in the pre-pass's depth, so the occlusion
+        // under them belongs to what they cover: they draw without it.
+        if plan.occlusion.is_some() {
+            pass.set_bind_group(2, occlusion.apply_bind_group(None), &[]);
+        }
+        self.effects
+            .draw_solid_sprites(pass, plan.hdr_format, &plan.effects);
+        drawn
+    }
+
+    /// The opaque scene so far, which the reflecting parts march, then those
+    /// parts over it in a pass of their own.
+    fn encode_reflecting(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) -> PartsDrawn {
+        let mut drawn = PartsDrawn::default();
+        let Some((_, reflecting)) = &plan.reflecting else {
+            return drawn;
+        };
+        self.water
+            .capture(&self.gpu, encoder, &view.target, Some(&hdr.color));
+        let scene = self.water.reflect_bind_group(
+            &self.gpu,
+            self.layouts
+                .reflect
+                .as_ref()
+                .expect("a reflecting device's layout"),
+            self.ambient_occlusion
+                .apply_entries(plan.occlusion.as_ref()),
+        );
+        let mut pass = later_pass(
+            encoder,
+            "render-wgpu world reflecting",
+            view,
+            plan,
+            hdr,
+            Some(view.target.depth),
+            None,
+        );
+        self.bind_parts(&mut pass, plan, &scene);
+        let pipelines = &self.pipelines[plan.pipelines];
+        let pipeline = |pass, features| pipelines.get(pass, features);
+        if plan.culled {
+            (drawn.encoded, drawn.multi_draws) = self.draw_batches_indirect(
+                &mut pass,
+                view.layer,
+                self.view_candidates(view.layer),
+                false,
+                false,
+                |features| reflects(plan.hdr_format, features),
+                pipeline,
+            );
+        }
+        drawn.encoded += self.draw_batches(&mut pass, reflecting, pipeline);
+        drawn
+    }
+
+    /// The light rays trace over the opaque world, added to it.
+    fn encode_ray_light(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) {
+        if !plan.rays.gi {
+            return;
+        }
+        let rays = self
+            .ray_shadows
+            .as_ref()
+            .and_then(crate::ray_shadows::RayShadows::trace_group);
+        if let (Some(gi), Some(rays)) = (self.ray_gi.as_mut(), rays) {
+            gi.encode(encoder, &self.frame_bind_group, rays);
+            gi.composite(encoder, &hdr.color);
+        }
+    }
+
+    /// The splat runs, each into the layer its blended draw composites. A
+    /// run keeps its depth and motion only for something after it that reads
+    /// them.
+    fn encode_splat_runs(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        if plan.blended.runs.is_empty() {
+            return;
+        }
+        let runs: Vec<SplatRun<'_>> = plan
+            .blended
+            .runs
+            .iter()
+            .zip(&plan.splats_read)
+            .map(|(run, &read_after)| {
+                let instances = || run.iter().map(|&instance| &plan.splats[instance]);
+                let sets = instances()
+                    .flat_map(|instance| {
+                        instance
+                            .sets
+                            .iter()
+                            .enumerate()
+                            .map(|(index, draw)| (instance.handle, index, draw))
+                    })
+                    .filter_map(|(handle, index, draw)| {
+                        Some(RunSet {
+                            set: crate::animated::splat_set(&self.tables, draw.set)?,
+                            draw,
+                            key: (handle, index),
+                        })
+                    })
+                    .collect();
+                // A gridded instance is alone in its run; the instances of a
+                // run share its lighting and opacity, and those see-through
+                // draw their base meshes in its layer.
+                let first = &plan.splats[run[0]];
+                SplatRun {
+                    sets,
+                    depth_range: splat_depth_range(
+                        &view.camera.view,
+                        instances().map(|instance| &instance.bounds),
+                    ),
+                    read_after,
+                    grid: first.grid.as_ref().map(|grid| (grid, first.bounds)),
+                    light: first.light,
+                    base: instances()
+                        .flat_map(|instance| {
+                            crate::animated::base_draws(
+                                &self.tables,
+                                instance.handle,
+                                &instance.base,
+                            )
+                        })
+                        .collect(),
+                    opacity: first.opacity,
+                }
+            })
+            .collect();
+        self.splats.encode_runs(
+            &self.gpu,
+            encoder,
+            &runs,
+            &SplatTarget {
+                depth: view.target.depth,
+                width: view.target.width,
+                height: view.target.height,
+                samples: view.target.samples,
+                viewport: view.viewport,
+                camera: view.drawn_camera(),
+                render_scale: view.render_scale,
+                motion: view.motion.as_ref().map(|motion| {
+                    let (previous_view_proj, to_pixels, previous_eye) =
+                        motion.previous_projection();
+                    SplatMotion {
+                        frame: self.temporal.motion_frames(),
+                        previous_view_proj,
+                        to_pixels,
+                        previous_eye,
+                    }
+                }),
+                occlusion: self
+                    .options
+                    .settings
+                    .occlusion_culling
+                    .then(|| self.occlusion.pipelines())
+                    .flatten(),
+                card_level_bias: self.options.settings.splat_card_level_bias,
+            },
+        );
+        self.splats
+            .drew_instances(plan.blended.runs.iter().map(Vec::len).sum::<usize>() as u32);
+    }
+
+    /// The blended draws, the particles and the overlay lines, over the
+    /// opaque ones.
+    fn draw_over(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) -> Encoded {
+        let pipelines = &self.pipelines[plan.pipelines];
+        // A water batch takes the depth copy in group 2; the others the
+        // occlusion off.
+        let occlusion_off = self.ambient_occlusion.apply_bind_group(None);
+        let mut encoded = self.draw_blended(
+            pass,
+            plan.hdr_format,
+            &self.view_cache(view.layer).list.batches[plan.blend_start..],
+            &plan.effects,
+            &plan.blended.order,
+            |pass, features| pipelines.get(pass, features),
+            |pass, features| {
+                if plan.water {
+                    pass.set_bind_group(
+                        2,
+                        if features.contains(Features::WATER) {
+                            self.water.bind_group()
+                        } else {
+                            occlusion_off
+                        },
+                        &[],
+                    );
+                }
+            },
+        );
+        self.effects.draw_particles(
+            pass,
+            plan.hdr_format,
+            &plan.effects,
+            self.builtins.get(&Builtin::Cube),
+        );
+        if plan.overlay_lines > 0 {
+            encoded.draws += self.overlays.draw(
+                pass,
+                view.layer,
+                plan.hdr_format,
+                view.overlays.unwrap_or_default(),
+            );
+        }
+        encoded
+    }
+
+    /// Soft billboards fade against the world's depth, which the world pass
+    /// was drawing into, so they draw over its HDR target in a pass of their
+    /// own with that depth bound as a texture.
+    fn encode_soft_effects(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) {
+        if !plan.effects.soft() {
+            return;
+        }
+        let mut pass = later_pass(
+            encoder,
+            "render-wgpu particles",
+            view,
+            plan,
+            hdr,
+            None,
+            self.finish.particles_writes(plan.world),
+        );
+        self.bind_scene_depth(&mut pass, view);
+        self.effects
+            .draw_soft_sprites(&mut pass, plan.hdr_format, &plan.effects);
+        self.effects
+            .draw_soft_particles(&mut pass, plan.hdr_format, &plan.effects);
+        drop(pass);
+        if plan.world {
+            self.finish.resolve_particles(encoder);
+        }
+    }
+
+    /// Rain or snow around the camera, over the world and its particles,
+    /// with the world's depth bound to hide and fade the drops.
+    fn encode_precipitation(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) {
+        let Some(precipitation) = &plan.precipitation else {
+            return;
+        };
+        let drop_view = crate::precipitation::DropView {
+            scale: view.render_scale,
+            size: [view.viewport.width as f32, view.viewport.height as f32],
+            jitter: view.jitter.unwrap_or_default().to_array(),
+        };
+        self.precipitation
+            .write(&self.gpu, precipitation, self.presentation_time, drop_view);
+        if view.motion.is_some() {
+            self.precipitation
+                .prepare_motion(&self.gpu.device, &mut self.layouts.shaders);
+        }
+        let mut pass = later_pass(
+            encoder,
+            "render-wgpu precipitation",
+            view,
+            plan,
+            hdr,
+            None,
+            self.finish.precipitation_writes(),
+        );
+        self.bind_scene_depth(&mut pass, view);
+        self.precipitation
+            .draw(&self.gpu.device, &mut pass, plan.hdr_format, precipitation);
+        drop(pass);
+        self.finish.resolve_precipitation(encoder);
+    }
+
+    /// Bind the frame, and the view's depth as a texture.
+    fn bind_scene_depth(&self, pass: &mut wgpu::RenderPass<'_>, view: &ViewPass<'_>) {
+        let scene_depth = self.effects.scene_depth_bind_group(
+            &self.gpu.device,
+            view.target.samples,
+            view.target.depth,
+        );
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(2, &scene_depth, &[]);
+    }
+
+    /// Volumetric fog: a world view's froxel grid lit through its shadows
+    /// and integrated, for the finish pass to read.
+    fn encode_volumetric_fog(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) -> Option<FogLookup> {
+        if !plan.world {
+            return None;
+        }
+        let area = view.viewport;
+        let environment = &self.tables.environment;
+        self.volumetric_fog.encode(
+            &self.gpu,
+            encoder,
+            &self.frame_bind_group,
+            FogView {
+                camera: view.camera_id,
+                viewport: [area.x, area.y, area.width, area.height],
+                matrices: &view.camera,
+                reading: self.reading,
+            },
+            self.options.settings.volumetric_fog,
+            crate::volumetric_fog::FogScene {
+                medium: &environment.volumetric_fog,
+                volumes: &environment.fog_volumes,
+                regions: &environment.fog_regions,
+                stirrers: &environment.fog_stirrers,
+            },
+            self.presentation_time,
+            true,
+        )
+    }
+
+    /// The sun's glow, then the bloom, exposure and sun shafts read from the
+    /// finished HDR colour.
+    fn encode_view_post(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        let (post, output) = (&plan.post, &plan.output);
+        let (size, viewport) = (output.size, output.viewport());
+        // Bloom adds the glow where the world leaves the sky open. A world
+        // view with a backdrop takes what the backdrop's pass kept.
+        let mut glow_drawn = false;
+        if post.glow == Glow::Drawn {
+            if let Some(target) = self.finish.glow_target(&self.gpu, size, viewport) {
+                glow_drawn = plan.world;
+                self.draw_sun_glow(encoder, &target, plan.world);
+                if view.layer == ViewLayer::Backdrop {
+                    self.finish.uncover_glow(&self.gpu, encoder, size, viewport);
+                    self.glow_kept = true;
+                }
+            }
+        }
+        if self.tables.environment.auto_exposure.is_none() {
+            self.finish.post.reset_exposure();
+        }
+        if post.encodes() {
+            self.exposure_adapted |= post.adapting.is_some();
+            self.finish.encode_post(
+                &self.gpu,
+                encoder,
+                size,
+                viewport,
+                post.bloom,
+                (plan.world && post.glow != Glow::None, glow_drawn),
+                post.adapting,
+                post.shafts.map(|(uv, length, _)| (uv, length)),
+                self.presentation_time,
+                plan.world,
+            );
+        }
+    }
+
+    /// The finished world into the view's image, over its background.
+    fn encode_finish(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        fog: Option<FogLookup>,
+    ) {
+        let (post, output) = (&plan.post, &plan.output);
+        let finish = FinishPost {
+            bloom: post.bloom.map_or(0.0, |bloom| bloom.intensity),
+            shafts: post.shafts.map_or(0.0, |(_, _, strength)| strength),
+            auto_exposure: self.tables.environment.auto_exposure.is_some(),
+            fog,
+            // Volumetric fog replaces the analytic fog as far as it
+            // reaches: a world view's own, and for the backdrop the
+            // world's, which covers it there.
+            analytic_start: match view.layer {
+                ViewLayer::World => fog.map_or(0.0, |fog| fog.distance),
+                ViewLayer::Backdrop => self.volumetric_fog_reach().unwrap_or(0.0),
+                ViewLayer::Viewmodel => 0.0,
+            },
+        };
+        self.finish.encode(
+            &self.gpu,
+            encoder,
+            &output.target,
+            output.viewport(),
+            &self.frame_buffer,
+            finish,
+            self.volumetric_fog.lookup_view(fog.is_some()),
+            &self.volumetric_fog.sampler,
+            plan.world,
+        );
+    }
+
+    /// The rigs placed in the viewport, over the finished image.
+    fn encode_finished_rigs(&mut self, encoder: &mut wgpu::CommandEncoder, plan: &ViewPlan<'_>) {
+        if !plan.effects.finishes() {
+            return;
+        }
+        let output = &plan.output;
+        let attachments = [
+            Some(kept_color(output.target.color, None)),
+            output
+                .rig_motion
+                .as_ref()
+                .map(|motion| kept_color(motion, None)),
+        ];
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("render-wgpu finished parts rigs"),
+            color_attachments: &attachments[..1 + usize::from(output.rig_motion.is_some())],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        output.area.set_on(&mut pass);
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        self.effects
+            .draw_finished(&mut pass, output.rig_format, &plan.effects);
+    }
+
+    /// After the view's encoder was submitted: read back the timers and
+    /// counters of the stages it holds.
+    fn view_submitted(&mut self, view: &ViewPass<'_>, plan: &ViewPlan<'_>, encoded: ViewEncoded) {
+        self.effects.grid_submitted();
+        self.splats.submitted();
+        if encoded.fog {
+            self.volumetric_fog.submitted();
+        }
+        if let Some(shadows) = self.ray_shadows.as_mut().filter(|_| plan.rays.mask) {
+            shadows.submitted();
+        }
+        if let Some(gi) = self.ray_gi.as_mut().filter(|_| plan.rays.gi) {
+            gi.submitted();
+        }
+        if plan.water || plan.reflecting.is_some() {
+            self.water.submitted();
+        }
+        if plan.occlusion.is_some() {
+            self.ambient_occlusion.submitted();
+        }
+        if encoded.shadow_layers > 0 {
+            let timer = match view.layer {
+                ViewLayer::Backdrop => &mut self.backdrop_shadow_timer,
+                _ => &mut self.shadow_timer,
+            };
+            if let Some(timer) = timer {
+                timer.submitted();
+            }
+        }
+        self.finish.submitted();
+        if encoded.clustered {
+            self.light_clusters.submitted();
+        }
+        if plan.world {
+            self.occlusion.submitted();
+        }
+        if plan.selected {
+            if plan.world {
+                self.scatter_select.submitted();
+            } else {
+                self.backdrop_select.submitted();
+            }
+        }
+        if plan.culled {
+            self.culling.drew(encoded.multi_draws);
+            self.culling.submitted();
+        }
+    }
+}
+
+/// Under a motion target a world pass writes the sky's motion where it
+/// leaves the sky (or its backdrop) open (`motion.rs`).
+fn writes_sky_motion(view: &ViewPass<'_>) -> bool {
+    view.layer == ViewLayer::World && view.sky && view.motion.is_some()
+}
+
+/// The nearest and farthest view depth of `bounds` from the camera
+/// `view`: what a splat run's sort keys span.
+fn splat_depth_range<'a>(
+    view: &Mat4,
+    bounds: impl Iterator<Item = &'a crate::tables::Aabb>,
+) -> (f32, f32) {
+    let (mut near, mut far) = (f32::MAX, 0.0f32);
+    for bounds in bounds {
+        for corner in 0..8 {
+            let point = Vec3::new(
+                if corner & 1 == 0 {
+                    bounds.min.x
+                } else {
+                    bounds.max.x
+                },
+                if corner & 2 == 0 {
+                    bounds.min.y
+                } else {
+                    bounds.max.y
+                },
+                if corner & 4 == 0 {
+                    bounds.min.z
+                } else {
+                    bounds.max.z
+                },
+            );
+            let depth = -view.transform_point3(point).z;
+            near = near.min(depth);
+            far = far.max(depth);
+        }
+    }
+    (near.max(0.0).min(far), far)
+}
+
+/// Whether an opaque part of `features` marches the copied scene.
+fn reflects(format: ColorTarget, features: Features) -> bool {
+    crate::pipelines::compiled(format, features, batch::Pass::Opaque)
+        .contains(Features::SCREEN_REFLECTION)
+}
+
+/// Begin a later pass over what the view drew, keeping it: its HDR colour,
+/// its motion and guide targets when it has them, and `depth` to test
+/// against.
+fn later_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    view: &ViewPass<'_>,
+    plan: &ViewPlan<'_>,
+    hdr: &HdrViews,
+    depth: Option<&wgpu::TextureView>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    let motion = view.motion.as_ref();
+    let [diffuse, specular, normal] =
+        motion.map_or([None, None, None], |motion| motion.guide_attachments(false));
+    let attachments = [
+        Some(kept_color(&hdr.color, hdr.resolve.as_ref())),
+        motion.map(crate::motion::MotionPass::kept),
+        diffuse,
+        specular,
+        normal,
+    ];
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &attachments[..plan.attached],
+        depth_stencil_attachment: depth.map(|depth| depth_attachment(depth, wgpu::LoadOp::Load)),
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    view.viewport.set_on(&mut pass);
+    pass
+}
+
+fn kept_color<'a>(
+    view: &'a wgpu::TextureView,
+    resolve_target: Option<&'a wgpu::TextureView>,
+) -> wgpu::RenderPassColorAttachment<'a> {
+    wgpu::RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target,
+        ops: wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        },
+    }
+}
+
+fn depth_attachment(
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(wgpu::Operations {
+            load,
+            store: wgpu::StoreOp::Store,
+        }),
+        stencil_ops: None,
+    }
+}
