@@ -1698,8 +1698,9 @@ struct BuiltMaterial {
     textures: Vec<TextureDescriptor>,
     shader: Option<render_model::ShaderDescriptor>,
     held: BTreeSet<u64>,
-    /// What the request asked for outside its range, drawn as given.
-    perceived: Option<String>,
+    /// What the request asked for outside its range, drawn as given, and
+    /// the code that warns of it.
+    perceived: Option<(&'static str, String)>,
 }
 
 /// A sprite appearance create that every refusal has passed, ready to
@@ -4326,10 +4327,18 @@ impl RuntimeAppearanceBridge {
         &self,
         request: NativeMaterialRequest,
     ) -> Result<BuiltMaterial, CsharpEngineServicesError> {
-        let state = &self.staged_ref()?.state;
-        let resources = &state.render_resources;
-        let (descriptor, perceived) =
-            material_descriptor(runtime_material_id(state.next_material), request, resources)?;
+        let id = runtime_material_id(self.staged_ref()?.state.next_material);
+        self.build_material_as(id, request)
+    }
+
+    /// The same under catalog id `id`, which an update keeps.
+    fn build_material_as(
+        &self,
+        id: String,
+        request: NativeMaterialRequest,
+    ) -> Result<BuiltMaterial, CsharpEngineServicesError> {
+        let resources = &self.staged_ref()?.state.render_resources;
+        let (descriptor, perceived) = material_descriptor(id, request, resources)?;
         let textures = texture_descriptors_for_material(&descriptor, resources)?;
         let shader = material_shader(resources, request.shader)?.map(|(_, shader)| shader);
         Ok(BuiltMaterial {
@@ -4337,37 +4346,48 @@ impl RuntimeAppearanceBridge {
             textures,
             shader,
             held: material_request_resources(&request),
-            perceived,
+            perceived: perceived.map(|perceived| ("CSHARP_MATERIAL", perceived)),
         })
     }
 
+    /// Gives a built material the next handle, which its catalog id was
+    /// made from.
     fn install_material(&mut self, built: BuiltMaterial) -> NativeMaterialHandle {
-        if let Some(perceived) = &built.perceived {
-            self.request_warnings
-                .warn("CSHARP_MATERIAL", || perceived.clone());
+        let state = &mut self
+            .staged
+            .as_mut()
+            .expect("a built material installs in its call")
+            .state;
+        let handle = state.next_material;
+        state.next_material = handle + 1;
+        state.materials.insert(handle, built.descriptor.id.clone());
+        self.retain_material(handle, built);
+        NativeMaterialHandle { value: handle }
+    }
+
+    /// Puts a built material in the catalog under its id, in place of the
+    /// one there, with what it draws with. Every material goes through here.
+    fn retain_material(&mut self, handle: u64, built: BuiltMaterial) {
+        if let Some((code, perceived)) = built.perceived {
+            self.request_warnings.warn(code, || perceived);
         }
         let staged = self
             .staged
             .as_mut()
             .expect("a built material installs in its call");
-        let handle = staged.state.next_material;
-        staged.state.next_material = handle + 1;
-        let id = built.descriptor.id.clone();
         let resources = staged.state.projector.resources_mut();
         for texture in built.textures {
             retain_texture_descriptor(&mut resources.textures, texture);
         }
-        let shaded = built.shader.is_some();
         if let Some(shader) = built.shader {
             retain_shader_descriptor(&mut resources.shaders, shader);
         }
+        let shaded = built.descriptor.shader.is_some();
         resources.materials.push(built.descriptor);
         if shaded {
             staged.compile_product_shader();
         }
-        staged.state.materials.insert(handle, id);
         staged.state.set_held(Holder::Material, handle, built.held);
-        NativeMaterialHandle { value: handle }
     }
 
     fn create_authored_material(
@@ -4386,9 +4406,8 @@ impl RuntimeAppearanceBridge {
             )
         })?;
         let mut material = authored.project_renderer_material(request.catalog, material_id)?;
-        let staged = self.staged_mut()?;
-        let handle = staged.state.next_material;
-        staged.state.next_material = handle + 1;
+        let state = &self.staged_ref()?.state;
+        let handle = state.next_material;
         material.id = format!("material/csharp-authored-{handle}");
 
         let texture = match material.texture.as_deref() {
@@ -4408,8 +4427,7 @@ impl RuntimeAppearanceBridge {
                         "textured authored material requires a selected texture resource",
                     ));
                 }
-                let resource = staged
-                    .state
+                let resource = state
                     .render_resources
                     .get(request.texture.value)
                     .ok_or_else(|| {
@@ -4442,77 +4460,47 @@ impl RuntimeAppearanceBridge {
             }
         };
         material.normal_map = normal_map_descriptor(
-            &staged.state.render_resources,
+            &state.render_resources,
             request.normal_map,
             request.normal_scale,
         )?;
         material.triplanar = triplanar_descriptor(request.triplanar_sharpness);
-        material.water = water_descriptor(
-            &staged.state.render_resources,
-            request.water,
-            request.normal_scale,
-        )?;
-        let shader = material_shader(&staged.state.render_resources, request.shader)?;
+        material.water =
+            water_descriptor(&state.render_resources, request.water, request.normal_scale)?;
+        let shader = material_shader(&state.render_resources, request.shader)?;
         material.shader = shader.as_ref().map(|(used, _)| used.clone());
-        // The shader's own textures, beside the selected and normal ones.
-        let shader_textures = texture_descriptors_for_material(
+        // The opened textures it draws with, beside the selected one, which
+        // it retains under a name of its own.
+        let opened = texture_descriptors_for_material(
             &RenderMaterialDescriptor {
                 texture: None,
-                normal_map: None,
                 ..material.clone()
             },
-            &staged.state.render_resources,
+            &state.render_resources,
         )?;
-        let normal_texture = match &material.normal_map {
-            Some(map) => Some(
-                texture_descriptors_for_material(
-                    &RenderMaterialDescriptor {
-                        texture: Some(map.texture.clone()),
-                        normal_map: None,
-                        triplanar: None,
-                        ..material.clone()
-                    },
-                    &staged.state.render_resources,
-                )?
-                .remove(0),
-            ),
-            None => None,
-        };
         let perceived = material.validate().map_err(|error| {
             CsharpEngineServicesError::new(
                 "CSHARP_AUTHORED_MATERIAL",
                 format!("projected authored material is invalid: {error:?}"),
             )
         })?;
-        let resources = staged.state.projector.resources_mut();
-        for texture in texture
-            .into_iter()
-            .chain(normal_texture)
-            .chain(shader_textures)
-        {
-            retain_texture_descriptor(&mut resources.textures, texture);
-        }
-        if let Some((_, shader)) = shader {
-            retain_shader_descriptor(&mut resources.shaders, shader);
-        }
-        resources.materials.push(material.clone());
-        staged.state.materials.insert(handle, material.id);
-        staged.state.set_held(
-            Holder::Material,
-            handle,
-            resource_set(
+        Ok(self.install_material(BuiltMaterial {
+            descriptor: material,
+            textures: texture.into_iter().chain(opened).collect(),
+            shader: shader.map(|(_, shader)| shader),
+            held: resource_set(
                 [request.texture.value, request.normal_map.value]
                     .into_iter()
                     .chain(material_shader_resources(request.shader))
                     .chain(material_water_resources(request.water)),
             ),
-        );
-        if let Some(perceived) = perceived {
-            self.request_warnings.warn("CSHARP_AUTHORED_MATERIAL", || {
-                format!("authored material is drawn as given: {perceived:?}")
-            });
-        }
-        Ok(NativeMaterialHandle { value: handle })
+            perceived: perceived.map(|perceived| {
+                (
+                    "CSHARP_AUTHORED_MATERIAL",
+                    format!("authored material is drawn as given: {perceived:?}"),
+                )
+            }),
+        }))
     }
 
     fn create_terrain_layer_material(
@@ -4522,8 +4510,7 @@ impl RuntimeAppearanceBridge {
         let invalid = |message: &str| {
             CsharpEngineServicesError::new("CSHARP_TERRAIN_LAYER_MATERIAL", message.to_owned())
         };
-        let staged = self.staged_mut()?;
-        let state = &*staged.state;
+        let state = &self.staged_ref()?.state;
         let surface_material = |handle: NativeMaterialHandle| {
             let id = state
                 .materials
@@ -4561,8 +4548,9 @@ impl RuntimeAppearanceBridge {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        // The layers' textures stay live while this material holds them.
-        let resources = std::iter::once(request.base)
+        // The layers' textures, and the base's shader, stay live while this
+        // material holds them.
+        let held = std::iter::once(request.base)
             .chain(handles.iter().copied())
             .flat_map(|handle| {
                 state
@@ -4573,9 +4561,7 @@ impl RuntimeAppearanceBridge {
                     .copied()
             })
             .collect();
-        let handle = state.next_material;
-        let next_material = handle + 1;
-        material.id = runtime_material_id(handle);
+        material.id = runtime_material_id(state.next_material);
         material.terrain_layers = Some(render_model::MaterialTerrainLayersDescriptor {
             layers,
             contrast: request.contrast,
@@ -4585,35 +4571,33 @@ impl RuntimeAppearanceBridge {
                 "the terrain layer material is invalid ({error:?}): the contrast must be finite and above 0"
             ))
         })?;
-        staged.state.next_material = next_material;
-        staged
-            .state
-            .projector
-            .resources_mut()
-            .materials
-            .push(material.clone());
-        staged.state.materials.insert(handle, material.id);
-        staged.state.set_held(Holder::Material, handle, resources);
-        if let Some(perceived) = perceived {
-            self.request_warnings
-                .warn("CSHARP_TERRAIN_LAYER_MATERIAL", || {
+        Ok(self.install_material(BuiltMaterial {
+            descriptor: material,
+            // The catalog has what the base and the layers draw with.
+            textures: Vec::new(),
+            shader: None,
+            held,
+            perceived: perceived.map(|perceived| {
+                (
+                    "CSHARP_TERRAIN_LAYER_MATERIAL",
                     format!(
                         "terrain layer material is drawn as given ({perceived:?}): 1 to 31 layers and a contrast of 1 or more are the range"
-                    )
-                });
-        }
-        Ok(NativeMaterialHandle { value: handle })
+                    ),
+                )
+            }),
+        }))
     }
 
     fn update_material(
         &mut self,
         request: NativeMaterialUpdateRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let staged = self.staged_mut()?;
-        let id = staged
+        let handle = request.material.value;
+        let id = self
+            .staged_ref()?
             .state
             .materials
-            .get(&request.material.value)
+            .get(&handle)
             .cloned()
             .ok_or_else(|| {
                 CsharpEngineServicesError::new(
@@ -4621,37 +4605,8 @@ impl RuntimeAppearanceBridge {
                     "material handle is not live",
                 )
             })?;
-        let (descriptor, perceived) = material_descriptor(
-            id.clone(),
-            request.replacement,
-            &staged.state.render_resources,
-        )?;
-        let textures =
-            texture_descriptors_for_material(&descriptor, &staged.state.render_resources)?;
-        let shader = material_shader(&staged.state.render_resources, request.replacement.shader)?;
-        let resources = staged.state.projector.resources_mut();
-        for texture in textures {
-            retain_texture_descriptor(&mut resources.textures, texture);
-        }
-        let shaded = shader.is_some();
-        if let Some((_, shader)) = shader {
-            retain_shader_descriptor(&mut resources.shaders, shader);
-        }
-        let material = resources.materials.get_mut(&id).ok_or_else(|| {
-            CsharpEngineServicesError::new("CSHARP_MATERIAL", "material catalog drifted")
-        })?;
-        *material = descriptor;
-        if shaded {
-            staged.compile_product_shader();
-        }
-        staged.state.set_held(
-            Holder::Material,
-            request.material.value,
-            material_request_resources(&request.replacement),
-        );
-        if let Some(perceived) = perceived {
-            self.request_warnings.warn("CSHARP_MATERIAL", || perceived);
-        }
+        let built = self.build_material_as(id, request.replacement)?;
+        self.retain_material(handle, built);
         Ok(())
     }
 

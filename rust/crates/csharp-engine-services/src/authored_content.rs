@@ -3497,6 +3497,18 @@ mod tests {
             "pattern.png".to_owned(),
             crate::ContentBytes::from(crate::appearance::tests::RGBA_PNG),
         );
+        content.insert(
+            "ground.wgsl".to_owned(),
+            crate::ContentBytes::from(
+                &b"#import rusty::types::Surface
+#import rusty::shade::standard_shade
+
+fn shade(surface: Surface) -> vec4<f32> {
+    return standard_shade(surface);
+}
+"[..],
+            ),
+        );
         let mut appearance = crate::appearance::RuntimeAppearanceBridge::new(
             render_projection::RuntimeAppearanceCatalog::default(),
             content,
@@ -3531,11 +3543,30 @@ mod tests {
             },
             ABI_OK
         );
+        // The repeat material is shaded by a product's own shader.
+        let mut shader = NativeRenderResourceInfo::default();
+        assert_eq!(
+            unsafe {
+                crate::appearance::open_render_resource(
+                    context,
+                    &crate::appearance::tests::resource_request("ground.wgsl"),
+                    &mut shader,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        assert_eq!(appearance.preparation_batch(), 0);
         let mut handles = Vec::new();
         for material_id in [b"material/repeat".as_slice(), b"material/atlas".as_slice()] {
             let atlas = material_id == b"material/atlas";
             let request = NativeAuthoredMaterialAppearanceRequest {
-                shader: Default::default(),
+                shader: csharp_engine_abi::NativeMaterialShader {
+                    shader: NativeRenderResourceReference {
+                        value: if atlas { 0 } else { shader.handle.value },
+                    },
+                    ..Default::default()
+                },
                 water: Default::default(),
                 triplanar_sharpness: 0.0,
                 catalog: NativeAuthoredCatalogHandle { value: 1 },
@@ -3565,6 +3596,14 @@ mod tests {
             );
             handles.push(material);
         }
+        // Its shader compiles with this call's batch, as any material's
+        // does, and so does the layered material's below, which is shaded
+        // as its base is.
+        assert_eq!(appearance.preparation_batch(), 1);
+        let compiles = |appearance: &mut crate::appearance::RuntimeAppearanceBridge| {
+            std::mem::take(&mut appearance.staged_mut().unwrap().reconcile_resources)
+        };
+        assert!(compiles(&mut appearance));
         // The atlas material as terrain layer 1 over the repeat material.
         let layered = |layers: &[NativeMaterialHandle], contrast: f32| {
             let mut material = NativeMaterialHandle::default();
@@ -3595,8 +3634,10 @@ mod tests {
         ] {
             assert_eq!(layered(&layers, contrast).0, 0, "{layers:?} {contrast}");
         }
+        assert!(!compiles(&mut appearance), "a refused one compiles nothing");
         let (status, _) = layered(&[handles[1]], 4.0);
         assert_eq!(status, ABI_OK);
+        assert!(compiles(&mut appearance));
         let (status, _) = layered(&[handles[1]], 0.5);
         assert_eq!(status, ABI_OK, "a soft contrast is drawn");
         assert_eq!(
