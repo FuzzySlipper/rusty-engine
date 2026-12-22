@@ -900,7 +900,8 @@ pub(crate) struct PartState {
     pub mirrored: bool,
     /// A transform under the node's world (an animated GLB node's pose).
     pub local: Option<Mat4>,
-    /// Effectively visible.
+    /// Effectively visible; a removed part is not, so what walks every part
+    /// asks this alone and never reads `Parts::meta`.
     pub shown: bool,
     /// The root's layer.
     pub layer: RenderLayer,
@@ -1100,9 +1101,9 @@ impl Parts {
         if let Some(part) = self.meta[id as usize].take() {
             self.release_key(part);
         }
-        if let Some(copies) = self.state[id as usize].copies.take() {
-            self.freed_copies.push(copies);
-        }
+        let state = &mut self.state[id as usize];
+        state.shown = false;
+        self.freed_copies.extend(state.copies.take());
         self.dirty.remove(&id);
         self.free.push(id);
         self.regrouped = true;

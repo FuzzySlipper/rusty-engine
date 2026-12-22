@@ -1418,10 +1418,7 @@ impl Renderer {
         let parts = &self.tables.parts;
         let live = |id: PartId| {
             let state = &parts.state[id as usize];
-            parts.meta[id as usize].is_some()
-                && state.shown
-                && state.layer == render_model::RenderLayer::Scene
-                && !state.class.blend
+            state.shown && state.layer == render_model::RenderLayer::Scene && !state.class.blend
         };
         let mut handles: Vec<_> = self.tables.scatter_runs.keys().copied().collect();
         handles.sort_unstable();

@@ -140,8 +140,7 @@ pub(crate) fn view_list(
 ) -> DrawList {
     let mut entries: Vec<Entry> = Vec::new();
     for (id, state) in parts.state.iter().enumerate() {
-        if parts.meta[id].is_none()
-            || !state.shown
+        if !state.shown
             || ViewLayer::of(state.layer) != layer
             || !parts.listed(id as PartId)
             || !frustum.intersects(parts.cull_bounds(id as PartId))
@@ -189,8 +188,7 @@ fn farthest_first(distance_squared: f32) -> u64 {
 pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> DrawList {
     let mut entries: Vec<Entry> = Vec::new();
     for (id, state) in parts.state.iter().enumerate() {
-        if parts.meta[id].is_none()
-            || !state.shown
+        if !state.shown
             || ViewLayer::of(state.layer) != layer
             || state.copies.is_some()
             || !parts.listed(id as PartId)
@@ -224,11 +222,7 @@ pub(crate) fn cpu_list(
 ) -> DrawList {
     let mut entries: Vec<Entry> = Vec::new();
     for (id, state) in parts.state.iter().enumerate() {
-        if parts.meta[id].is_none()
-            || !state.shown
-            || ViewLayer::of(state.layer) != layer
-            || !parts.listed(id as PartId)
-        {
+        if !state.shown || ViewLayer::of(state.layer) != layer || !parts.listed(id as PartId) {
             continue;
         }
         let pass = Pass::of(state.class, state.mirrored);
@@ -285,8 +279,7 @@ pub(crate) fn caster_candidates(parts: &Parts, layer: RenderLayer) -> Vec<PartId
 /// Whether a part is a caster candidate of `layer` (`caster_candidates`).
 pub(crate) fn casts(parts: &Parts, id: PartId, layer: RenderLayer) -> bool {
     let state = &parts.state[id as usize];
-    parts.meta[id as usize].is_some()
-        && state.shown
+    state.shown
         && state.layer == layer
         && may_cast(state.class, state.casts_shadows, state.layer)
         && parts.listed(id)

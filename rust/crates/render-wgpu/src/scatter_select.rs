@@ -442,10 +442,7 @@ impl ScatterSelect {
         let parts = &tables.parts;
         let live = |id: PartId| {
             let state = &parts.state[id as usize];
-            parts.meta[id as usize].is_some()
-                && state.shown
-                && ViewLayer::of(state.layer) == self.layer
-                && !state.class.blend
+            state.shown && ViewLayer::of(state.layer) == self.layer && !state.class.blend
         };
         let mut handles: Vec<_> = tables.scatter_runs.keys().copied().collect();
         handles.sort_unstable();

@@ -2985,10 +2985,7 @@ impl Renderer {
         };
         let parts = &self.tables.parts;
         for (id, state) in parts.state.iter().enumerate() {
-            if parts.meta[id].is_some()
-                && state.shown
-                && ViewLayer::of(state.layer) == ViewLayer::Backdrop
-            {
+            if state.shown && ViewLayer::of(state.layer) == ViewLayer::Backdrop {
                 let bounds = parts.cull_bounds(id as PartId);
                 reach(bounds.min, bounds.max);
             }
@@ -3076,11 +3073,8 @@ impl Renderer {
             return false;
         }
         let parts = &self.tables.parts;
-        let part = parts.state.iter().enumerate().any(|(id, state)| {
-            parts.meta[id].is_some()
-                && state.shown
-                && ViewLayer::of(state.layer) == ViewLayer::Backdrop
-        });
+        let part = (parts.state.iter())
+            .any(|state| state.shown && ViewLayer::of(state.layer) == ViewLayer::Backdrop);
         let sprite = || {
             self.tables.sprites.iter().any(|handle| {
                 self.tables.nodes.get(handle).is_some_and(|node| {
